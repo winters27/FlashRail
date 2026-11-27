@@ -287,6 +287,126 @@ impl Drop for StartWatch {
     }
 }
 
+/// A Windows-key or mask event the recorder heard: its key, whether it was the key's up, and
+/// whether it carried Flashrail's mark.
+type Heard = (u32, bool, bool);
+
+/// The left Windows key and the mask's key, as the recorder names them.
+const LEFT_WINDOWS: u32 = 0x5B;
+const MASK: u32 = 0xFF;
+
+static HEARD: std::sync::Mutex<Vec<Heard>> = std::sync::Mutex::new(Vec::new());
+
+/// A second low-level keyboard hook in the case's process, on a thread of its own, put in before
+/// the core's (W1b, CHECK-DELTA-DIFF-W1 M1). Hooks are called newest first, so it hears each
+/// event after the core's hook passed it on, the mask the core's hook sends among them: what keeps
+/// Start shut is asserted where it happens, not through Start, which the launcher's own summon can
+/// hide. Hears only the two Windows keys and the mask's key, and takes nothing. A mask sent from
+/// inside the core's callback was heard here ahead of the down it masks (26300), which is why the
+/// core sends it from its pump once the callback has returned.
+struct Recorder {
+    thread: u32,
+    joined: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Recorder {
+    fn start() -> Recorder {
+        use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CallNextHookEx, GetMessageW, PeekMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
+            KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE, WH_KEYBOARD_LL, WM_KEYUP, WM_SYSKEYUP,
+        };
+        unsafe extern "system" fn heard(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            if code >= 0 {
+                // SAFETY: for `code >= 0` lparam is a KBDLLHOOKSTRUCT.
+                let event = unsafe { *(lparam.0 as *const KBDLLHOOKSTRUCT) };
+                if matches!(event.vkCode, LEFT_WINDOWS | 0x5C | MASK) {
+                    let message = wparam.0 as u32;
+                    HEARD.lock().unwrap_or_else(|e| e.into_inner()).push((
+                        event.vkCode,
+                        message == WM_KEYUP || message == WM_SYSKEYUP,
+                        event.dwExtraInfo == flashrail_core::synthetic::FLASHRAIL_SYNTHETIC,
+                    ));
+                }
+            }
+            // SAFETY: the chain is always continued with what Windows handed in.
+            unsafe { CallNextHookEx(None, code, wparam, lparam) }
+        }
+        HEARD.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let (started, thread) = std::sync::mpsc::channel();
+        let joined = std::thread::spawn(move || {
+            let mut message = MSG::default();
+            // SAFETY: the thread's queue made before its id is handed out, so the quit posted to
+            // it lands; the hook is installed, pumped and taken out on this thread.
+            unsafe {
+                let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
+                let Ok(hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(heard), None, 0) else {
+                    let _ = started.send(0);
+                    return;
+                };
+                let _ = started.send(GetCurrentThreadId());
+                while GetMessageW(&mut message, None, 0, 0).as_bool() {}
+                let _ = UnhookWindowsHookEx(hook);
+            }
+        });
+        let thread = thread
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the recorder's thread started");
+        assert_ne!(thread, 0, "the recorder hook could not be installed");
+        Recorder {
+            thread,
+            joined: Some(joined),
+        }
+    }
+
+    /// Forgets what was heard, before a press.
+    fn clear(&self) {
+        HEARD.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    /// What was heard of the press since [`Recorder::clear`], through the left Windows key's
+    /// first up: the events after it are no part of the press.
+    async fn press(&self, cx: &mut AsyncApp) -> Vec<Heard> {
+        let up = |heard: &[Heard]| heard.iter().position(|&(vk, up, _)| vk == LEFT_WINDOWS && up);
+        until(cx, "the recorder heard the Windows key's up", |_| {
+            up(&HEARD.lock().unwrap_or_else(|e| e.into_inner())).is_some()
+        })
+        .await;
+        let heard = HEARD.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let end = up(&heard).expect("the up was heard");
+        heard[..=end].to_vec()
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+        // SAFETY: posts to the recorder's own thread, which ends its pump on it.
+        let _ = unsafe { PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        if let Some(joined) = self.joined.take() {
+            let _ = joined.join();
+        }
+    }
+}
+
+/// The press the core masked, as the input stream carried it: the Windows key down, the mask's
+/// key down and up carrying Flashrail's mark, then the Windows key up.
+const MASKED: [Heard; 4] = [
+    (LEFT_WINDOWS, false, false),
+    (MASK, false, true),
+    (MASK, true, true),
+    (LEFT_WINDOWS, true, false),
+];
+
+/// The cases that hear the input stream with a [`Recorder`].
+const RECORDED: &[&str] = &[
+    "a_windows_key_tap_opens_flashrail_and_not_start",
+    "a_tap_with_the_launcher_up_puts_it_away",
+    "with_the_windows_key_off_start_opens",
+];
+
 /// For `ms`, Start stays shut; found open, it is closed before the case fails.
 async fn start_stays_shut(cx: &mut AsyncApp, ms: u64, what: &str) {
     let began = Instant::now();
@@ -311,11 +431,20 @@ async fn launcher_up(test: &Case, cx: &mut AsyncApp, what: &str) {
 
 /// Runs the child case `name`.
 pub async fn run(name: &str, test: &Case, cx: &mut AsyncApp) {
+    // In before the core's hook, so it is called after it.
+    let hearing = RECORDED.contains(&name).then(Recorder::start);
+    let recorder = || hearing.as_ref().expect("this case hears the input stream");
     hook_in(test, cx).await;
     match name {
         "a_windows_key_tap_opens_flashrail_and_not_start" => {
             let watch = StartWatch::new();
+            recorder().clear();
             tap(test, cx).await;
+            assert_eq!(
+                recorder().press(cx).await,
+                MASKED,
+                "the tap's mask is not in the input stream between the Windows key's down and up"
+            );
             launcher_up(test, cx, "the tap opened Flashrail").await;
             start_stays_shut(cx, 1_000, "a tap that opened Flashrail").await;
             assert!(!watch.seen(), "Start took the foreground at the tap, then lost it");
@@ -355,14 +484,26 @@ pub async fn run(name: &str, test: &Case, cx: &mut AsyncApp) {
             toggle(test, cx).await;
             launcher_up(test, cx, "the launcher is summoned").await;
             let watch = StartWatch::new();
+            recorder().clear();
             tap(test, cx).await;
+            assert_eq!(
+                recorder().press(cx).await,
+                MASKED,
+                "the tap's mask is not in the input stream with the launcher up"
+            );
             put_away(test, cx, "the tap put the launcher away").await;
             start_stays_shut(cx, 1_000, "a tap that put the launcher away").await;
             assert!(!watch.seen(), "Start took the foreground at the tap, then lost it");
         }
         "with_the_windows_key_off_start_opens" => {
             test.core.expander.set_windows_key(false);
+            recorder().clear();
             tap(test, cx).await;
+            assert_eq!(
+                recorder().press(cx).await,
+                [(LEFT_WINDOWS, false, false), (LEFT_WINDOWS, true, false)],
+                "a mask was sent with the Windows key off"
+            );
             let began = Instant::now();
             while !start_open() && began.elapsed() < Duration::from_secs(2) {
                 pause(cx, 20).await;
