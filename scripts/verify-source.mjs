@@ -5915,6 +5915,44 @@ if (tracked.status !== 0) {
 }
 
 /*
+ * Flashrail's questions are cards inside the launcher (D258, SECTION-CS3): `MessageBoxW` appears
+ * only where no launcher exists to draw one, the start's "a file is missing" notice
+ * (`flashrail-native/src/launch.rs`) and the supervisor's stop notice (`stop.rs`). A message box
+ * anywhere else is a question the launcher's card rules (Cancel first, the settle, the quit) do
+ * not reach.
+ */
+{
+  const ALLOWED = [pin(`${NATIVE_CRATE}/src/launch.rs`), pin(`${SUPERVISOR_CRATE}/src/stop.rs`)];
+  const bare = (text) => text.replace(/\r\n/g, "\n").replace(/\/\/[^\n]*/g, "");
+  /** Problems in one file: [line, what]. */
+  const boxes = (path, text) => {
+    if (ALLOWED.includes(path)) return [];
+    const body = bare(text);
+    return [...body.matchAll(/\bMessageBox(?:W|A|ExW|IndirectW)?\b/g)].map((m) => [
+      lineOf(body, m.index),
+      `uses ${m[0]}: a question is a card in the launcher (flashrail_core::questions), and a ` +
+        "message box is allowed only in the start's and the supervisor's notices",
+    ]);
+  };
+  // Self-tests: a box named elsewhere fails, the two notices and a comment do not.
+  if (
+    boxes(`${CORE_SRC}/actions/mod.rs`, "fn f() { unsafe { MessageBoxW(None, &t, &c, MB_OK) }; }").length !== 1 ||
+    boxes(ALLOWED[0], "fn f() { unsafe { MessageBoxW(None, &t, &c, MB_OK) }; }").length !== 0 ||
+    boxes(ALLOWED[1], "use windows::Win32::UI::WindowsAndMessaging::MessageBoxW;").length !== 0 ||
+    boxes(`${NATIVE_CRATE}/src/ui/dialog.rs`, "// MessageBoxW was here\nfn f() {}").length !== 0
+  ) {
+    fail("scripts/verify-source.mjs", null, "the message-box rule no longer tells a box from a notice (self-test)");
+  }
+  for (const root of [CORE_CRATE, NATIVE_CRATE, SUPERVISOR_CRATE]) {
+    for (const file of walked(root)) {
+      const path = file.split(sep).join("/");
+      if (extname(path) !== ".rs") continue;
+      for (const [line, what] of boxes(path, readFileSync(file, "utf8"))) fail(path, line, what);
+    }
+  }
+}
+
+/*
  * The pins that ran, and the helpers refusing what they exist to refuse.
  *
  * A rule that stops reading its file checks nothing and stays green, so the
@@ -5924,7 +5962,7 @@ if (tracked.status !== 0) {
  * went.
  */
 {
-  const PINS_EXPECTED = 46;
+  const PINS_EXPECTED = 48;
   const RETIRED = [
     "the renderer-exemption rule (`suspend` asks `may_suspend`): the renderer timer it guarded " +
       "left sleep.rs with the webview, and whatever draws the dictation panel keeps it painted",

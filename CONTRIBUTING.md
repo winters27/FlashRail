@@ -147,7 +147,9 @@ A feature unrelated to search should not make search slower.
 New operations belong in the action system, which decides what can run,
 what it applies to, whether it needs confirmation, whether it can be
 undone, and what policy governs it. A button is one way to invoke an
-action, not the place to implement one.
+action, not the place to implement one. A confirmation is a question
+asked through `flashrail_core::questions`, drawn as a card inside the
+launcher; only Windows' file and folder pickers are dialogs.
 
 ## The design system is enforced
 
