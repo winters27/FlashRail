@@ -192,6 +192,9 @@ pub const CARD_WIDTH: f32 = 440.0;
 pub const CARD_RADIUS: f32 = 10.0;
 pub const CARD_PADDING: f32 = 20.0;
 pub const CARD_TITLE_SIZE: f32 = 15.0;
+/// The title's line, and the leading above its caps the top padding gives back.
+pub const CARD_TITLE_LINE: f32 = 20.0;
+pub const CARD_TITLE_LEADING: f32 = 4.0;
 pub const CARD_TEXT_SIZE: f32 = 13.0;
 pub const CARD_TEXT_GAP: f32 = 8.0;
 pub const CARD_TEXT_LINES: usize = 4;
@@ -4009,10 +4012,14 @@ impl LauncherView {
             .flex()
             .flex_col()
             .p(px(CARD_PADDING))
+            // The title's line carries leading above its caps: the top is a step shorter, so
+            // the caps sit as far from the top edge as the words do from the sides.
+            .pt(px(CARD_PADDING - CARD_TITLE_LEADING))
             .rounded(px(CARD_RADIUS))
             .bg(inks.face)
-            .border_1()
-            .border_color(inks.ring)
+            // The ring is a 1 px spread drawn behind the face, not a border: a border is painted
+            // over the card's children, and it hid the lit top edge drawn on it.
+            .shadow(vec![BoxShadow::new(px(0.), px(0.), inks.ring).spread_radius(px(1.))])
             // A press on the card's body answers nothing, and reaches nothing under it.
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 guard("a press on the card", || cx.stop_propagation())
@@ -4035,6 +4042,7 @@ impl LauncherView {
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_size(px(CARD_TITLE_SIZE))
+                    .line_height(px(CARD_TITLE_LINE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(inks.title)
                     .child(front.title.clone()),
