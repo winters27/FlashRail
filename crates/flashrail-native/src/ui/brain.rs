@@ -57,6 +57,9 @@ pub trait Brain: Send + Sync + 'static {
     fn shown(&self, took_focus: bool);
     /// The first frame with the field focused and its text selected is on the screen.
     fn painted(&self);
+    /// What the summon's parts took, timed by the presenter, said with the summon's line and
+    /// counted from the key in `steps` when one asked; told just before [`Brain::shown`].
+    fn summon_steps(&self, _steps: flashrail_core::timing::Steps) {}
     /// The launcher is putting itself away: counts the dismissal and runs what
     /// every dismissal runs. Handing the keyboard back is the caller's, after the hide.
     fn dismissing(&self);
@@ -284,6 +287,10 @@ impl Brain for CoreBrain {
 
     fn painted(&self) {
         self.0.timings.summon_painted();
+    }
+
+    fn summon_steps(&self, steps: flashrail_core::timing::Steps) {
+        self.0.timings.summon_steps(steps);
     }
 
     fn dismissing(&self) {

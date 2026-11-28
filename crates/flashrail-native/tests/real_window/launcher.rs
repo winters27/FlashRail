@@ -138,6 +138,7 @@ pub const CHILDREN: &[(&str, u32)] = &[
     ("a_tap_with_the_launcher_up_puts_it_away", 0),
     ("with_the_windows_key_off_start_opens", 0),
     ("the_windows_key_down_is_handled_within_2_ms", 0),
+    ("the_launcher_shows_and_hides_without_a_transition", 0),
 ];
 
 /// Runs `case` in a child process and fails unless it ends with its code. A
@@ -942,6 +943,9 @@ impl Brain for Counting {
         self.painted.fetch_add(1, Ordering::SeqCst);
         self.inner.painted();
     }
+    fn summon_steps(&self, steps: flashrail_core::timing::Steps) {
+        self.inner.summon_steps(steps);
+    }
     fn dismissing(&self) {
         self.inner.dismissing();
     }
@@ -1574,6 +1578,7 @@ const BLUR_GUARD_OFF: &[&str] = &[
     "a_long_run_of_summons_stops_climbing",
     "a_long_run_of_folds_stops_climbing",
     "frames_with_and_without_effects_are_timed",
+    "the_launcher_shows_and_hides_without_a_transition",
     "summon_type_dismiss",
     "the_brains_own_search_answers",
     "typing_searches_and_enter_opens_the_selected_row",
@@ -1857,6 +1862,9 @@ pub fn child(case: &str) {
                 "a_file_named_what_was_typed_goes_above_the_typed_address" => {
                     a_file_named_what_was_typed_goes_above_the_typed_address(&test, cx).await
                 }
+                "the_launcher_shows_and_hides_without_a_transition" => {
+                    the_launcher_shows_and_hides_without_a_transition(&test, cx).await
+                }
                 "shots" => shots(&test, cx, "spectral").await,
                 "shots_light" => shots(&test, cx, "light").await,
                 "shots_oilslick" => shots(&test, cx, "oilslick").await,
@@ -2127,6 +2135,12 @@ pub(crate) async fn toggle(test: &Case, cx: &mut AsyncApp) {
 /// The summon key, sent as the launcher is: a launcher that is up but behind another window is
 /// brought forward by it rather than hidden.
 pub(crate) async fn toggle_unfocused(test: &Case, cx: &mut AsyncApp) {
+    toggle_pressed(test, cx, Duration::ZERO).await;
+}
+
+/// [`toggle_unfocused`] for a key pressed `ago` before the summon is asked for: the summon's
+/// line counts from the key.
+pub(crate) async fn toggle_pressed(test: &Case, cx: &mut AsyncApp, ago: Duration) {
     // With the tray menu up the summon is what closes it, so nothing else takes the keyboard.
     if !shown(test) {
         // The launcher takes the keyboard from whoever has it: a key the person presses while
@@ -2147,7 +2161,8 @@ pub(crate) async fn toggle_unfocused(test: &Case, cx: &mut AsyncApp) {
             .store(test.core.launcher.went_away_count(), Ordering::SeqCst);
         test.summons.fetch_add(1, Ordering::SeqCst);
     }
-    flashrail_core::summon::toggle_main(test.core, Instant::now());
+    let pressed = Instant::now().checked_sub(ago).unwrap_or_else(Instant::now);
+    flashrail_core::summon::toggle_main(test.core, pressed);
 }
 
 /// Summoned: shown, in front, the field focused with its text selected, the paint reported.
@@ -3657,6 +3672,144 @@ fn hooks_out() {
     if let Err(why) = crate::made::remove() {
         panic!("the handle hooks would not come out: {why}");
     }
+}
+
+/// The launcher's list row on the screen, read by a thread of its own until `stop` (at most
+/// 10 s), each read with its time and whether the window was visible; the UI thread keeps
+/// drawing meanwhile. A read of the screen waits for a composition, so reads come a refresh or
+/// more apart (about 7 to 14 ms under load), with a 2 ms spin between them.
+fn watch_row(
+    raw: isize,
+    row: (i32, i32, i32, i32),
+    stop: Arc<std::sync::atomic::AtomicBool>,
+) -> std::thread::JoinHandle<Vec<(Instant, bool, crate::shot::Picture)>> {
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        let mut seen = Vec::new();
+        while !stop.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(10) {
+            // SAFETY: a read of a window's visibility; a window that has gone answers false.
+            let visible =
+                unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd(raw)) }
+                    .as_bool();
+            seen.push((Instant::now(), visible, crate::shot::capture(row)));
+            // A spin, not a sleep: a sleep is a whole timer tick (15.6 ms) unless something has
+            // raised the timer's rate.
+            let read = Instant::now();
+            while read.elapsed() < Duration::from_millis(2) {
+                std::hint::spin_loop();
+            }
+        }
+        seen
+    })
+}
+
+/// How far two reads of one row differ: the mean change of a channel, 0 to 255.
+fn row_change(a: &crate::shot::Picture, b: &crate::shot::Picture) -> f64 {
+    let pixels = (a.pixels.len().min(b.pixels.len()) / 4).max(1);
+    let total: f64 = a
+        .pixels
+        .chunks_exact(4)
+        .zip(b.pixels.chunks_exact(4))
+        .map(|(x, y)| (0..3).map(|c| (f64::from(x[c]) - f64::from(y[c])).abs()).sum::<f64>() / 3.0)
+        .sum();
+    total / pixels as f64
+}
+
+/// The launcher shows and hides with no transition of Windows' own (SECTION-FEEL D1): read from
+/// the screen over a plain black window laid under it, its list row is whole within 34 ms of
+/// its first change on the screen, and the screen behind it is back within 50 ms of the window
+/// being hidden, where Windows' fade and zoom take 100 ms and more. The summon, asked for 40 ms
+/// after its key, is timed from the key and says its steps (D2).
+async fn the_launcher_shows_and_hides_without_a_transition(test: &Case, cx: &mut AsyncApp) {
+    // One summon and hide first, so the summon read is not the window's first frame.
+    toggle(test, cx).await;
+    summoned(test, cx, 0).await;
+    toggle(test, cx).await;
+    put_away(test, cx, "the first summon hides").await;
+    let raw = launcher(test);
+    let ground = crate::shot::backdrop(raw, false);
+    pause(cx, 300).await;
+    let placed = crate::shot::window_rect(raw);
+    let (left, top, width, height) = placed;
+    let row = (left + width / 10, top + height / 2, width * 8 / 10, 1);
+    let behind = crate::shot::capture(row);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watching = watch_row(raw, row, stop.clone());
+    toggle_pressed(test, cx, Duration::from_millis(40)).await;
+    summoned(test, cx, 1).await;
+    assert_eq!(
+        crate::shot::window_rect(raw),
+        placed,
+        "the summon placed the launcher away from the row being read"
+    );
+    pause(cx, 450).await;
+    toggle(test, cx).await;
+    put_away(test, cx, "the summon that was read hides").await;
+    pause(cx, 300).await;
+    stop.store(true, Ordering::SeqCst);
+    let seen = watching.join().expect("the screen's reads");
+    // SAFETY: destroys the case's own window, on the thread that made it.
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd(ground)) };
+    let shown = seen
+        .iter()
+        .position(|(_, visible, _)| *visible)
+        .expect("the launcher was never read visible");
+    let hidden = shown
+        + seen[shown..]
+            .iter()
+            .position(|(_, visible, _)| !*visible)
+            .expect("the launcher was never read hidden");
+    assert!(hidden > shown + 1, "the launcher was read visible only once");
+    let whole = &seen[hidden - 1].2;
+    let first = (shown..hidden)
+        .find(|&at| row_change(&seen[at].2, &behind) > 4.0)
+        .expect("nothing of the launcher was ever on the screen");
+    let settled = (first..hidden)
+        .rev()
+        .take_while(|&at| row_change(&seen[at].2, whole) <= 4.0)
+        .last()
+        .unwrap_or(hidden - 1);
+    let arriving = seen[settled].0.duration_since(seen[first].0);
+    let back = (hidden..seen.len())
+        .rev()
+        .take_while(|&at| row_change(&seen[at].2, &behind) <= 4.0)
+        .last()
+        .expect("the screen behind the launcher did not come back after the hide");
+    let leaving = seen[back].0.duration_since(seen[hidden].0);
+    // Said whether it passes or not: the reads' pace is what the two bounds are read against.
+    let period = seen[seen.len() - 1].0.duration_since(seen[0].0).as_secs_f64() * 1000.0
+        / seen.len().max(1) as f64;
+    println!(
+        "real_window: R1 read the row {} times, every {period:.1} ms on average; arriving \
+         {arriving:?}, leaving {leaving:?}",
+        seen.len()
+    );
+    assert!(
+        arriving <= Duration::from_millis(34),
+        "the launcher took {arriving:?} from its first change on the screen to whole (Windows' \
+         transition), over {} reads",
+        hidden - shown
+    );
+    assert!(
+        leaving <= Duration::from_millis(50),
+        "the launcher stayed on the screen {leaving:?} after it was hidden (Windows' transition)"
+    );
+    let timed = test
+        .core
+        .timings
+        .report()
+        .summons
+        .last()
+        .map(|one| one.shown_ms);
+    assert!(
+        timed.is_some_and(|ms| ms >= 40),
+        "the summon was timed from where the drain began, not from its key 40 ms before: \
+         {timed:?} ms to show"
+    );
+    assert!(
+        test.core.timings.last_steps().is_some(),
+        "the summon's line said no steps"
+    );
 }
 
 /// The row icons of the launcher on screen: answered, asked and not answered yet, failed.

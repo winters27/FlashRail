@@ -211,6 +211,44 @@ impl Summon {
     }
 }
 
+/// What a summon's parts took, timed by the presenter that ran them, for the summon's line.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Steps {
+    /// When the key that asked for the summon was heard, when one did: the line counts from it.
+    pub pressed_at: Option<Instant>,
+    /// From the key to the presenter beginning the summon: the hook's hand-off and the queue.
+    pub queued: Duration,
+    /// The brain's part of the show ([`crate::summon::show`]).
+    pub brain: Duration,
+    /// The view's summon: its status, history and question read, its checks asked for.
+    pub view: Duration,
+    /// Placing the window on its screen.
+    pub place: Duration,
+    /// `ShowWindow`.
+    pub show: Duration,
+    /// Taking the foreground.
+    pub foreground: Duration,
+}
+
+/// The summon's line: `summon {total} ms ({shown} to show, {painted} to paint)`, the head the
+/// measuring scripts read, then each step in milliseconds when they were timed.
+pub fn summon_line(total: u128, shown: u128, painted: u128, steps: Option<&Steps>) -> String {
+    let mut line = format!("summon {total} ms ({shown} to show, {painted} to paint)");
+    if let Some(steps) = steps {
+        let ms = |took: Duration| took.as_secs_f64() * 1000.0;
+        line.push_str(&format!(
+            ", steps {:.1} queued, {:.1} brain, {:.1} view, {:.1} place, {:.1} show, {:.1} foreground",
+            ms(steps.queued),
+            ms(steps.brain),
+            ms(steps.view),
+            ms(steps.place),
+            ms(steps.show),
+            ms(steps.foreground),
+        ));
+    }
+    line
+}
+
 /// What has been measured so far.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -301,6 +339,10 @@ impl Painted {
 struct Inner {
     /// When the summon in flight began, if there is one.
     began: Option<Instant>,
+    /// What the summon in flight's parts took, when its presenter said.
+    steps: Option<Steps>,
+    /// The steps the last summon's line said.
+    said: Option<Steps>,
     /// Whether the summon in flight has been shown but not yet painted.
     awaiting_paint: bool,
     kept: VecDeque<Summon>,
@@ -405,6 +447,7 @@ impl Timings {
             }
 
             inner.began = Some(Instant::now());
+            inner.steps = None;
         }
     }
 
@@ -428,6 +471,25 @@ impl Timings {
         }
     }
 
+    /// What the summon in flight's parts took, timed by the presenter that ran them, for its
+    /// line; told before [`Timings::summon_shown`]. A key heard before the summon began moves
+    /// the summon's start back to it, so the line counts from the key.
+    pub fn summon_steps(&self, steps: Steps) {
+        if let Ok(mut inner) = self.inner.lock() {
+            if let (Some(began), Some(pressed)) = (inner.began, steps.pressed_at) {
+                if pressed < began {
+                    inner.began = Some(pressed);
+                }
+            }
+            inner.steps = Some(steps);
+        }
+    }
+
+    /// The steps the last summon's line said.
+    pub fn last_steps(&self) -> Option<Steps> {
+        self.inner.lock().ok().and_then(|inner| inner.said)
+    }
+
     /// The page has painted, which is when somebody can actually type.
     pub fn summon_painted(&self) {
         let line = {
@@ -446,6 +508,8 @@ impl Timings {
             };
 
             inner.awaiting_paint = false;
+            let steps = inner.steps.take();
+            inner.said = steps;
 
             let Some(last) = inner.kept.back_mut() else {
                 return;
@@ -454,10 +518,11 @@ impl Timings {
             let total = began.elapsed().as_millis();
             last.painted_ms = Some(total.saturating_sub(last.shown_ms));
 
-            format!(
-                "summon {total} ms ({} to show, {} to paint)",
+            summon_line(
+                total,
                 last.shown_ms,
                 last.painted_ms.unwrap_or(0),
+                steps.as_ref(),
             )
         };
 
@@ -863,6 +928,52 @@ mod tests {
         // The oldest went, not the newest.
         assert_eq!(kept.front().map(|s| s.shown_ms), Some(5));
         assert_eq!(kept.back().map(|s| s.shown_ms), Some((KEPT + 4) as u128));
+    }
+
+    /// A summon asked for by a key is timed from the key, and its line says what each part of
+    /// the show took, after the head the measuring scripts read.
+    #[test]
+    fn a_summon_is_timed_from_its_key_and_says_its_steps() {
+        let timings = Timings::new();
+        let pressed = Instant::now()
+            .checked_sub(Duration::from_millis(30))
+            .expect("a clock past 30 ms");
+        timings.summon_began();
+        timings.summon_steps(Steps {
+            pressed_at: Some(pressed),
+            foreground: Duration::from_micros(7_400),
+            ..Steps::default()
+        });
+        timings.summon_shown();
+        timings.summon_painted();
+        let report = timings.report();
+        assert!(
+            report.summons[0].shown_ms >= 30,
+            "timed from where the summon began, not from its key: {:?}",
+            report.summons[0]
+        );
+        assert_eq!(
+            timings.last_steps().map(|steps| steps.foreground),
+            Some(Duration::from_micros(7_400))
+        );
+        let steps = Steps {
+            pressed_at: None,
+            queued: Duration::from_micros(600),
+            brain: Duration::from_micros(300),
+            view: Duration::from_micros(900),
+            place: Duration::from_micros(400),
+            show: Duration::from_micros(2_100),
+            foreground: Duration::from_micros(7_000),
+        };
+        assert_eq!(
+            summon_line(14, 11, 3, Some(&steps)),
+            "summon 14 ms (11 to show, 3 to paint), steps 0.6 queued, 0.3 brain, 0.9 view, \
+             0.4 place, 2.1 show, 7.0 foreground"
+        );
+        assert_eq!(
+            summon_line(14, 11, 3, None),
+            "summon 14 ms (11 to show, 3 to paint)"
+        );
     }
 
     /// A paint arriving with no summon behind it is not attributed to the one

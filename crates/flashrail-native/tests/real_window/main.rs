@@ -104,6 +104,7 @@ in_child!(
     the_mouse_hook_lives_only_while_the_windows_key_is_down,
     a_tap_with_the_launcher_up_puts_it_away,
     the_windows_key_down_is_handled_within_2_ms,
+    the_launcher_shows_and_hides_without_a_transition,
 );
 
 fn a_long_run_of_summons_stops_climbing() {
@@ -359,6 +360,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "hold::the_banner_is_kept_out_of_every_capture",
         hold::the_banner_is_kept_out_of_every_capture,
+    ),
+    (
+        "launcher::the_launcher_shows_and_hides_without_a_transition",
+        the_launcher_shows_and_hides_without_a_transition,
     ),
     ("launcher::shots", shots),
     ("launcher::shots_light", shots_light),

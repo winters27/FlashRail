@@ -15,7 +15,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flashrail_core::launcher::place;
 use flashrail_core::presenter::{Dismiss, LauncherSize, Look, Summon};
@@ -73,6 +73,9 @@ pub struct Presenter {
     pub restart: Arc<std::sync::atomic::AtomicBool>,
     /// A compact launcher's fold, open or closed, and the task that eases it.
     folding: fold::Shared,
+    /// When the key of the summon being applied was heard, for the summon's line; set only
+    /// while its command is fed.
+    pressed_at: Option<Instant>,
 }
 
 impl Presenter {
@@ -103,6 +106,7 @@ impl Presenter {
             failure: None,
             restart: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             folding: fold::at_rest(),
+            pressed_at: None,
         }
     }
 
@@ -280,7 +284,13 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
                 Summon::Toggle { .. } => Input::Toggle,
                 _ => Input::Show,
             };
+            // The key's time goes with the summon it asks for, so the summon's line counts from it.
+            presenter.pressed_at = match &request {
+                Summon::Toggle { pressed_at } | Summon::Show { pressed_at } => Some(*pressed_at),
+                _ => None,
+            };
             feed(driver, presenter, input, cx);
+            presenter.pressed_at = None;
             // Shown, then told what more was asked: a view it does not draw yet is named in
             // place of the list, a command run by its id is launched.
             if !matches!(request, Summon::Toggle { .. } | Summon::Show { .. }) {
@@ -563,14 +573,19 @@ impl Ops for Effects<'_> {
     }
 
     fn summon(&mut self) {
+        // Each part is timed for the summon's line, from the key that asked when one did.
+        let pressed_at = self.presenter.pressed_at.take();
         let presenter = &*self.presenter;
+        let began = Instant::now();
         presenter.brain.showing();
+        let brain_done = Instant::now();
         // The view's summon first: what it says (a restart's notice) decides whether a compact
         // launcher is placed as its bar or open.
         with_view(presenter, self.cx, |view, window, cx| {
             view.summoned(window, cx);
             window.refresh();
         });
+        let view_done = Instant::now();
         let area =
             flashrail_core::placement::area_for_window(presenter.hwnd, presenter.brain.summon_on());
         match area {
@@ -579,9 +594,21 @@ impl Ops for Effects<'_> {
                 .brain
                 .placement(Some("Windows did not say where any screen is")),
         }
+        let placed = Instant::now();
         // SAFETY: shows a window of this process, outside any update.
         let _ = unsafe { ShowWindow(hwnd(presenter.hwnd), SW_SHOW) };
+        let showed = Instant::now();
         let took = flashrail_core::summon::force_foreground(hwnd(presenter.hwnd));
+        let fronted = Instant::now();
+        presenter.brain.summon_steps(flashrail_core::timing::Steps {
+            pressed_at,
+            queued: pressed_at.map_or(Duration::ZERO, |at| began.saturating_duration_since(at)),
+            brain: brain_done.duration_since(began),
+            view: view_done.duration_since(brain_done),
+            place: placed.duration_since(view_done),
+            show: showed.duration_since(placed),
+            foreground: fronted.duration_since(showed),
+        });
         presenter.brain.shown(took);
         let brain = presenter.brain.clone();
         let raw = presenter.hwnd;
