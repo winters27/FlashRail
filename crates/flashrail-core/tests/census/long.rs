@@ -18,6 +18,9 @@
 //!
 //! Not read: heaps other than the process heap (locking a heap made without serialization is
 //! undefined; their growth shows in private bytes), and what is let go again within a rest.
+//! So memory kept outside the process heap (a DLL's own heap, `VirtualAlloc`) fails a summons
+//! run only from about 26 KB a summon (one [`PRIVATE_UNIT`] a stretch of [`SPAN`]), and is not
+//! bounded in a fold run, whose private bytes wander by megabytes.
 
 #![allow(dead_code)]
 

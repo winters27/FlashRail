@@ -28,7 +28,12 @@ npm run verify:source    # source-shape checks, catches design-system drift
 npm run check            # svelte-check
 npm run gate:views       # loads real Raycast extensions
 npm run extensions:fetch # needed once on a fresh clone for the gate
+npm run verify:native-long # the real launcher's long runs, about 10 minutes of the keyboard
 ```
+
+`verify:native-long` runs at L1.4, before every release, and in any slice that
+touches the launcher window's lifecycle or adds a source that calls into
+Windows; ordinary `verify:native-real` prints it as NOT RUN.
 
 Run the dev build with `tauri dev`, never a hand-rolled dev server.
 
