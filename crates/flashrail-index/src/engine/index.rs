@@ -912,6 +912,13 @@ impl Index {
                 total: now.len() as u32,
             });
         }
+        // A folder the tree did not place at the snapshot is in neither the new base nor the
+        // tail: it leaves the known set too, as a reopen of the new pair would leave it, so the
+        // follower lists it again when a parent's listing places it.
+        let carried: HashSet<u64> = tail.iter().map(|repl| repl.header.key).collect();
+        fresh
+            .stamps
+            .retain(|key, _| carried.contains(key) || new_base.ordinal(*key).is_some());
         let list = storage::list_name(id, n, 0);
         let header = ListHeader {
             unit: id,

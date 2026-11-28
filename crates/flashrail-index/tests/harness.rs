@@ -4651,7 +4651,14 @@ impl Real {
             {
                 continue;
             }
-            if self.handed.get(&(unit, key)) == Some(&stamp) {
+            // Handed at this stamp already, unless the index no longer knows it (a rebuild drops
+            // a folder its tree did not place): a follower lists a folder the index does not
+            // know.
+            let known = self
+                .engine
+                .tables(unit)
+                .is_none_or(|tables| tables.known(key as u64));
+            if self.handed.get(&(unit, key)) == Some(&stamp) && known {
                 continue;
             }
             self.handed.insert((unit, key), stamp);

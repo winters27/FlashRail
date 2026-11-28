@@ -297,6 +297,37 @@ fn writes_since(fake: &Fake, from: usize) -> (usize, usize) {
 
 // ------------------------------------------------------------------ the tests
 
+/// A folder listed before a rebuild's snapshot that the tree does not place at the snapshot (its
+/// parent's listing left it out for a while) is in neither the new base nor the tail, and it
+/// leaves the known set with them, so a follower lists it again when a parent's listing places it
+/// and its files answer (seed 188 of `index_equals_model_real_long`). Kept known with its content
+/// gone, nothing would list it again.
+#[test]
+fn unplaced_folder_leaves_the_known_set_at_a_rebuild() {
+    let mut fake = Fake::new(12);
+    let mut world = World::new();
+    let wide = world.mkdir(ROOT, "Wide");
+    world.put(wide, file("w0.dat", 1, 5));
+    world.put(wide, file("w1.dat", 2, 5));
+    let mut index = open(&mut fake, 1).expect("open");
+    batch(&mut index, &mut fake, world.all()).expect("a batch");
+    let entry = world.remove(ROOT, "Wide").expect("its entry");
+    batch(&mut index, &mut fake, vec![world.listing(ROOT)]).expect("a batch");
+    rebuild(&mut index, &mut fake);
+    assert!(
+        !index.tables(0).expect("tables").known(wide),
+        "the rebuild dropped the folder's content and kept it known"
+    );
+    world.put(ROOT, entry);
+    // As a follower does: the parent's listing, and each folder in it the index does not know.
+    let mut listings = vec![world.listing(ROOT)];
+    if !index.tables(0).expect("tables").known(wide) {
+        listings.push(world.listing(wide));
+    }
+    batch(&mut index, &mut fake, listings).expect("a batch");
+    assert_eq!(rows(&index, &fake), world.rows(), "the folder's files are lost");
+}
+
 /// An equal re-list appends nothing (S15, S20): 0 bytes, 0 writes, 0 flushes, with the list
 /// empty and with records in it.
 #[test]
