@@ -5014,9 +5014,10 @@ impl IndexUnderTest for Real {
             .map(|part| part.as_bytes().to_vec())
             .collect();
         format!(
-            "the real index: job {:?} waiting {} uncommitted {}; along the path {}\n  its stub: {}",
+            "the real index: job {:?} waiting {} blocked {:?} uncommitted {}; along the path {}\n  its stub: {}",
             self.engine.job(),
             self.engine.waiting(),
+            self.engine.blocked(),
             self.uncommitted,
             self.engine.describe(row.unit, &names),
             self.stub.explain(row)
@@ -5433,6 +5434,11 @@ fn settle<I: IndexUnderTest>(
     feedback: &mut Feedback,
 ) -> Option<String> {
     let mut left = if config.wake_always { 31 } else { 0 };
+    // A check that failed inside the rest stands: an index stopped there has not settled, and
+    // saying so would hide what failed.
+    if world.borrow().failure.is_some() {
+        return None;
+    }
     while !index.settled() {
         if left == 0 {
             let row = Row {
