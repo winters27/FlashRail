@@ -92,6 +92,49 @@ pub const KEY_PLUS_GAP: f32 = 4.0;
 pub const GRAIN_FADE: f32 = 16.0;
 /// How long the summon's light takes to rise, in milliseconds (SECTION-CE 5.3).
 pub const RISE_MS: f32 = 120.0;
+/// How long an icon that lands after its row was drawn takes to come in, in milliseconds (none
+/// with less motion asked for or with "Reduce effects"); one drawn with its row never fades.
+pub const ICON_FADE_MS: f32 = 100.0;
+
+/// How the file icons of the rows on screen arrived this summon: of the paths drawn (each
+/// counted at the first frame of its query's list that drew it), how many drew their icon in
+/// that frame, how many drew it later, and the latest of those after that frame. Said once a
+/// summon, as `icons: 10 of 12 with their rows, 2 late, last +34 ms`, then the picture files'
+/// own count when any was drawn, as `; pictures: 1 of 2 with their rows, 1 late, last +912 ms`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IconTally {
+    pub of: usize,
+    pub with: usize,
+    pub late: usize,
+    pub last_ms: u64,
+}
+
+/// How the row icons on screen are arriving this summon.
+#[derive(Default)]
+struct IconArrival {
+    /// The paths of this query's list counted so far.
+    counted: std::collections::HashSet<String>,
+    /// The paths drawn with no icon yet, each with the frame that first drew it so.
+    waiting: std::collections::HashMap<String, std::time::Instant>,
+    /// When each path that came late was first drawn with its icon: what its fade counts from.
+    arrived: std::collections::HashMap<String, std::time::Instant>,
+    /// Every row but a picture file's.
+    tally: IconTally,
+    /// The rows of picture files (`flashrail_core::icons::thumbnailed_name`), counted apart: a
+    /// thumbnail is read in a table of its own and a process's first takes half a second or
+    /// more, which the other rows' figures would otherwise carry.
+    pictures: IconTally,
+}
+
+impl IconArrival {
+    /// Another query's list is on screen: each row's icon is counted again as it is first drawn
+    /// (rows landing below the same query's list keep the counts and times they have).
+    fn next_list(&mut self) {
+        self.counted.clear();
+        self.waiting.clear();
+        self.arrived.clear();
+    }
+}
 /// The room between a row's own shortcut and its kind (SECTION-CE 4.9).
 pub const SHORTCUT_GAP: f32 = 12.0;
 /// Spectral's footer menu button's glyph box (D281): three rounded 2 px lines in it, the middle
@@ -671,6 +714,14 @@ pub struct LauncherView {
     /// The wait for each row icon asked for and not answered yet, by path: dropped when the list
     /// changes, so an ask for a row no longer drawn stops being waited for.
     icon_asks: std::collections::HashMap<String, gpui_kit::Task<()>>,
+    /// Pictures of icons let go while a frame was being drawn: their textures go at the next
+    /// frame, where the window is at hand.
+    icons_to_drop: Vec<Arc<gpui_kit::RenderImage>>,
+    /// How the row icons of the lists drawn this summon arrived: each late one's fade, and the
+    /// summon's line.
+    icon_arrival: IconArrival,
+    /// An icon was still fading in at the last frame drawn: it asks for the next.
+    icons_fading: bool,
     /// Each footer control's fill as last drawn, by its id.
     footer_fills: std::collections::HashMap<&'static str, Hsla>,
     /// The face and features a few runs of words were painted in last: the field's, an
@@ -1056,6 +1107,9 @@ impl LauncherView {
             completing_ask: None,
             preview_ask: None,
             icon_asks: Default::default(),
+            icons_to_drop: Vec::new(),
+            icon_arrival: IconArrival::default(),
+            icons_fading: false,
             footer_fills: Default::default(),
             styles: Default::default(),
             strip: Default::default(),
@@ -1660,6 +1714,8 @@ impl LauncherView {
         self.up = true;
         // The light rises from the summon's first frame.
         self.light_since = None;
+        // The summon's first frame counts the icons of the rows it draws.
+        self.icon_arrival = IconArrival::default();
         self.images_in_use
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.menu = None;
@@ -1778,6 +1834,27 @@ impl LauncherView {
         if self.strip.hidden() == preview::Step::Forget {
             self.brain.forget_file_previews();
         }
+        // How this summon's row icons arrived, said once as it ends: picture files apart.
+        let (tally, pictures) = (self.icon_arrival.tally, self.icon_arrival.pictures);
+        if tally.of + pictures.of > 0 {
+            let pictures = if pictures.of > 0 {
+                format!(
+                    "; pictures: {} of {} with their rows, {} late, last +{} ms",
+                    pictures.with, pictures.of, pictures.late, pictures.last_ms
+                )
+            } else {
+                String::new()
+            };
+            flashrail_core::say!(
+                "icons: {} of {} with their rows, {} late, last +{} ms{}",
+                tally.with,
+                tally.of,
+                tally.late,
+                tally.last_ms,
+                pictures
+            );
+        }
+        self.icon_arrival = IconArrival::default();
         // Nothing is drawn while it is away: no look and no icon is waited for.
         self.preview_ask = None;
         self.icon_asks.clear();
@@ -1913,6 +1990,130 @@ impl LauncherView {
         }
     }
 
+    /// The paths of the file icons on screen: the rows as the list was last drawn, and the
+    /// compact bar's favorites.
+    fn paths_on_screen(&self) -> std::collections::HashSet<String> {
+        let path = |row: &Row| match &row.icon {
+            Icon::File { path, .. } => Some(path.clone()),
+            _ => None,
+        };
+        list::visible(&self.lines, self.scroll_top, self.viewport)
+            .filter_map(|at| self.lines[at].row())
+            .filter_map(|index| self.rows.get(index).and_then(path))
+            .chain(self.favorites.iter().filter_map(path))
+            .collect()
+    }
+
+    /// The first ask for `path`'s icon: what the brain already holds in memory is kept at once,
+    /// so this frame draws it, and the ask still goes (it checks the file, off this thread).
+    fn first_ask(&mut self, path: &str, cx: &mut Context<Self>) {
+        if let Some(png) = self.brain.held_icon(path) {
+            let forgotten = self.icons.answered(path.to_string(), Ok(Some(png)));
+            self.icons_to_drop.extend(forgotten);
+        }
+        self.ask_icon(path.to_string(), cx);
+    }
+
+    /// The rows a viewport below those drawn: their icons are asked for now (what the brain
+    /// holds kept at once, no picture made until drawn), so a key or a scroll down finds them
+    /// answered.
+    fn ask_ahead(&mut self, cx: &mut Context<Self>) {
+        let ahead = list::visible(&self.lines, self.scroll_top + self.viewport, self.viewport);
+        for at in ahead {
+            let Some(index) = self.lines[at].row() else {
+                continue;
+            };
+            let Some(Row {
+                icon: Icon::File { path, .. },
+                ..
+            }) = self.rows.get(index)
+            else {
+                continue;
+            };
+            if matches!(self.icons.held(path), Held::Unknown) {
+                let path = path.clone();
+                self.first_ask(&path, cx);
+            }
+        }
+    }
+
+    /// A row's file icon about to be drawn at `now`: one an earlier frame drew without an icon,
+    /// drawn now, came late, and its fade starts here.
+    fn icon_landing(&mut self, path: &str, now: std::time::Instant) {
+        let Some(since) = self.icon_arrival.waiting.get(path).copied() else {
+            return;
+        };
+        if self.icons.has_picture(path) {
+            let picture = flashrail_core::icons::thumbnailed_name(path);
+            let arrival = &mut self.icon_arrival;
+            arrival.waiting.remove(path);
+            arrival.arrived.insert(path.to_string(), now);
+            let tally = if picture {
+                &mut arrival.pictures
+            } else {
+                &mut arrival.tally
+            };
+            tally.late += 1;
+            let after = now.saturating_duration_since(since).as_millis() as u64;
+            tally.last_ms = tally.last_ms.max(after);
+        } else if matches!(self.icons.held(path), Held::Answered(None) | Held::Failed) {
+            self.icon_arrival.waiting.remove(path);
+        }
+    }
+
+    /// A row's file icon drawn at `now`: counted once a path, at the first frame of its query's
+    /// list that drew it (a picture file's apart); one with no icon yet waits from this frame.
+    fn icon_counted(&mut self, path: &str, now: std::time::Instant) {
+        if !self.icon_arrival.counted.insert(path.to_string()) {
+            return;
+        }
+        let drawn = self.icons.has_picture(path);
+        let waiting = matches!(self.icons.held(path), Held::Asking | Held::Unknown);
+        let picture = flashrail_core::icons::thumbnailed_name(path);
+        let arrival = &mut self.icon_arrival;
+        let tally = if picture {
+            &mut arrival.pictures
+        } else {
+            &mut arrival.tally
+        };
+        tally.of += 1;
+        if drawn {
+            tally.with += 1;
+        } else if waiting {
+            arrival.waiting.insert(path.to_string(), now);
+        }
+    }
+
+    /// How strongly `path`'s icon is drawn at `now`: whole, unless it came after its row was
+    /// drawn, when it comes in over [`ICON_FADE_MS`] from the frame that first drew it, easing
+    /// out (whole at once with less motion asked for or with "Reduce effects").
+    pub fn icon_strength(&self, path: &str, now: std::time::Instant) -> f32 {
+        let reduced = self.reduce_motion
+            || self.look.effects == flashrail_core::preferences::Effects::Reduced;
+        let Some(since) = self.icon_arrival.arrived.get(path).filter(|_| !reduced) else {
+            return 1.0;
+        };
+        let t = (now.saturating_duration_since(*since).as_secs_f32() * 1000.0 / ICON_FADE_MS)
+            .clamp(0.0, 1.0);
+        1.0 - (1.0 - t) * (1.0 - t)
+    }
+
+    /// When `path`'s icon was first drawn after its row, if it came late in the list on screen.
+    pub fn icon_arrived(&self, path: &str) -> Option<std::time::Instant> {
+        self.icon_arrival.arrived.get(path).copied()
+    }
+
+    /// How the row icons of this summon have arrived so far, every row but a picture file's:
+    /// what its line will say first.
+    pub fn icon_tally(&self) -> IconTally {
+        self.icon_arrival.tally
+    }
+
+    /// How many row icons drawn without their icon have not been drawn with it or lettered yet.
+    pub fn icons_waiting(&self) -> usize {
+        self.icon_arrival.waiting.len()
+    }
+
     /// Asks the brain for the icon of `path`, once, and draws again when it answers.
     fn ask_icon(&mut self, path: String, cx: &mut Context<Self>) {
         self.icons.asking(&path);
@@ -1942,13 +2143,14 @@ impl LauncherView {
     ) {
         // The ask that brought this is over; its handle is let go.
         self.icon_asks.remove(&path);
+        let same = self.icons.holds(&path, &icon);
         for image in self.icons.answered(path, icon) {
-            if let Some(render) = image.clone().get_render_image(window, cx) {
-                cx.drop_image(render, Some(window));
-            }
-            image.remove_asset(cx);
+            cx.drop_image(image, Some(window));
         }
-        cx.notify();
+        // The icon already drawn, answered again: nothing on screen changes.
+        if !same {
+            cx.notify();
+        }
     }
 
     /// What the icons and marks hold, as the memory registry reads it.
@@ -1971,9 +2173,10 @@ impl LauncherView {
     /// A memory trim reached the launcher. While it is hidden or in the tray everything stays:
     /// the next summon's first frame draws these rows and marks at once, and an icon let go
     /// would come back as a lettered tile and then jump. Under memory pressure, a hidden
-    /// launcher lets every file icon and mark go, from GPUI's image cache and atlas too; each is
-    /// asked for or drawn again as it is next needed. One that comes while the launcher is up
-    /// is kept, the highest, and applied as it is put away.
+    /// launcher lets go of every file icon but those of the rows on screen, which the next
+    /// summon's first frame draws, their textures too; the marks stay. Each icon let go is
+    /// asked for again as its row is next drawn. One that comes while the launcher is up is
+    /// kept, the highest, and applied as it is put away.
     pub fn trim(
         &mut self,
         level: flashrail_core::resources::Trim,
@@ -1987,11 +2190,9 @@ impl LauncherView {
             self.pending_trim = self.pending_trim.max(Some(level));
             return;
         }
-        for image in self.icons.forget_all() {
-            if let Some(render) = image.clone().get_render_image(window, cx) {
-                cx.drop_image(render, Some(window));
-            }
-            image.remove_asset(cx);
+        let keep = self.paths_on_screen();
+        for image in self.icons.forget_but(&keep) {
+            cx.drop_image(image, Some(window));
         }
         self.let_go_of_grain();
         self.count_images();
@@ -2947,7 +3148,7 @@ impl LauncherView {
 
     /// Whether a state change was still moving in the last frame drawn.
     pub fn state_moving(&self) -> bool {
-        self.tweens.moving
+        self.tweens.moving || self.icons_fading
     }
 
     /// The size, in logical pixels, the chroma wash was last worked out at.
@@ -3428,6 +3629,8 @@ impl LauncherView {
         self.icon_asks.clear();
         self.icons.cancel_asks();
         if !same_query {
+            // Another query's list: each row's icon is counted again as it is first drawn.
+            self.icon_arrival.next_list();
             self.scroll_top = 0.0;
         }
         self.showing = query;
@@ -5174,8 +5377,26 @@ pub fn popover_shadow(colours: &RowColours) -> Vec<BoxShadow> {
 }
 
 impl LauncherView {
-    /// The icon slot of the row at `index`, asking for a file's icon the first time it is drawn.
+    /// The icon slot of the row at `index`, its file icon's arrival counted for the summon's
+    /// line and its fade.
     fn icon_slot(&mut self, index: usize, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let file = match &self.rows[index].icon {
+            Icon::File { path, .. } if self.up => Some(path.clone()),
+            _ => None,
+        };
+        let now = cx.background_executor().now();
+        if let Some(path) = &file {
+            self.icon_landing(path, now);
+        }
+        let drawn = self.icon_slot_drawn(index, cx);
+        if let Some(path) = &file {
+            self.icon_counted(path, now);
+        }
+        drawn
+    }
+
+    /// The icon slot of the row at `index`, asking for a file's icon the first time it is drawn.
+    fn icon_slot_drawn(&mut self, index: usize, cx: &mut Context<Self>) -> gpui_kit::Div {
         // Moved down off the row's middle onto the title's cap middle, which sits below it.
         let slot = icon_box().relative().top(px(TILE_DROP));
         let row = &self.rows[index];
@@ -5329,18 +5550,35 @@ impl LauncherView {
                         }),
                 )
             }
-            Icon::File { path, letter } => match self.icons.at(&path, pixels) {
-                // A picture of the slot's size in device pixels, drawn pixel for pixel.
-                Held::Answered(Some(image)) => {
-                    slot.child(img(image).size_full().object_fit(ObjectFit::Contain))
+            Icon::File { path, letter } => {
+                if matches!(self.icons.held(&path), Held::Unknown) {
+                    self.first_ask(&path, cx);
                 }
-                Held::Answered(None) | Held::Failed => slot.child(lettered(&letter, colours)),
-                Held::Asking => slot,
-                Held::Unknown => {
-                    self.ask_icon(path, cx);
-                    slot
+                let renderer = cx.svg_renderer();
+                match self.icons.at(&path, pixels, &renderer) {
+                    // A picture of the slot's size in device pixels, decoded already, so this
+                    // frame draws it pixel for pixel.
+                    Held::Answered(Some(image)) => {
+                        let now = cx.background_executor().now();
+                        // An icon that waited and is drawn now (kept from the brain this very
+                        // frame, as on a re-show of the same query) lands here, so this frame
+                        // starts its fade instead of drawing it whole for one frame first.
+                        self.icon_landing(&path, now);
+                        let strength = self.icon_strength(&path, now);
+                        self.icons_fading |= strength < 1.0;
+                        slot.child(
+                            div()
+                                .size_full()
+                                .opacity(strength)
+                                .child(img(image).size_full().object_fit(ObjectFit::Contain)),
+                        )
+                    }
+                    Held::Answered(None) | Held::Failed => {
+                        slot.child(lettered(&letter, colours))
+                    }
+                    Held::Asking | Held::Unknown => slot,
                 }
-            },
+            }
             Icon::Letter(letter) => slot.child(lettered(&letter, colours)),
         }
     }
@@ -5760,6 +5998,9 @@ impl LauncherView {
                     .into_any_element(),
             );
         }
+        if self.up {
+            self.ask_ahead(cx);
+        }
         // Rows running on under the footer fade into it, the thumb drawn over the fade. It ends
         // in the footer's own colour, and in full for the last few pixels, so no sliver of the
         // next row shows against the footer's edge. Not in Spectral: its footer is darker than
@@ -6042,7 +6283,11 @@ impl LauncherView {
                     Icon::Letter(letter) => letter_face(letter, slot),
                     Icon::File { path, letter }
                         if matches!(
-                            self.icons.at(&path, device_pixels(FAVORITE_ICON, self.scale)),
+                            self.icons.at(
+                                &path,
+                                device_pixels(FAVORITE_ICON, self.scale),
+                                &cx.svg_renderer()
+                            ),
                             Held::Answered(None) | Held::Failed
                         ) =>
                     {
@@ -6085,6 +6330,12 @@ impl LauncherView {
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::Div {
         self.scale = window.scale_factor();
         self.tweens.begin();
+        // Nothing has faded in yet this frame; the pictures let go during the last one lose
+        // their textures now, with the window at hand.
+        self.icons_fading = false;
+        for image in std::mem::take(&mut self.icons_to_drop) {
+            cx.drop_image(image, Some(window));
+        }
         self.sweep_still = !window.is_window_active();
         self.card_frame(window, cx);
         // The panel's filter field: emptied with a panel that opens empty, the keyboard's while
@@ -6603,7 +6854,7 @@ impl LauncherView {
         // What moved this frame asks for the next while the launcher is up, in front or not: a
         // change started in a window left on screen behind another runs to its end.
         self.tweens.end();
-        if self.tweens.moving && self.up {
+        if (self.tweens.moving || self.icons_fading) && self.up {
             window.request_animation_frame();
         }
         root

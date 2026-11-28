@@ -122,6 +122,14 @@ pub trait Brain: Send + Sync + 'static {
     fn keys(&self) -> Answer<KeyPrefs>;
     /// The icon of the file at `path`, as PNG bytes, or none when it has none.
     fn icon(&self, path: String) -> Answer<Result<Option<Vec<u8>>, String>>;
+    /// The icon of the file at `path` as PNG bytes when the brain already holds it in memory: a
+    /// look that waits only for the cache's brief lock (never held across I/O or an
+    /// extraction), stats nothing and extracts nothing, so a row drawn for the first time draws
+    /// its icon in that frame. `None` when it is not held or is not a PNG; the view asks
+    /// [`Brain::icon`] all the same, which checks the file.
+    fn held_icon(&self, _path: &str) -> Option<Vec<u8>> {
+        None
+    }
     /// Runs Flashrail's global hotkey `accelerator`, pressed while the launcher had the keyboard.
     fn press_hotkey(&self, accelerator: String);
     /// Opens Flashrail's settings, at `section` or their front page.
@@ -596,6 +604,11 @@ impl Brain for CoreBrain {
         })
     }
 
+    fn held_icon(&self, path: &str) -> Option<Vec<u8>> {
+        let held = self.0.icons.peek(path)?;
+        flashrail_core::launcher::marks::png_of(&held)
+    }
+
     fn press_hotkey(&self, accelerator: String) {
         let core = self.0;
         drop(core.run(async move {
@@ -920,6 +933,8 @@ pub struct FakeBrain {
     gap: Mutex<Option<Row>>,
     update: Mutex<flashrail_core::update::Progress>,
     icons: Mutex<std::collections::HashMap<String, Result<Option<Vec<u8>>, String>>>,
+    /// What `held_icon` answers: the icons the brain holds in memory.
+    held_icons: Mutex<std::collections::HashMap<String, Vec<u8>>>,
     building: Mutex<bool>,
     opened: Mutex<Option<Result<Opened, String>>>,
     actions: Mutex<Vec<ActionInfo>>,
@@ -958,6 +973,7 @@ impl Default for FakeBrain {
             gap: Mutex::new(None),
             update: Mutex::new(flashrail_core::update::Progress::Unknown),
             icons: Mutex::new(std::collections::HashMap::new()),
+            held_icons: Mutex::new(std::collections::HashMap::new()),
             building: Mutex::new(false),
             opened: Mutex::new(None),
             actions: Mutex::new(Vec::new()),
@@ -1223,6 +1239,15 @@ impl FakeBrain {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(path.to_string(), answer);
+    }
+
+    /// What the brain holds in memory for the file at `path` from now on, which `held_icon`
+    /// answers at once; `set_icon` still decides what the ask answers.
+    pub fn set_held_icon(&self, path: &str, png: Vec<u8>) {
+        self.held_icons
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(path.to_string(), png);
     }
 
     /// What the preview of the file at `path` answers from now on; a path never set shows
@@ -1498,6 +1523,14 @@ impl Brain for FakeBrain {
             });
         }
         Box::pin(std::future::ready(icon))
+    }
+
+    fn held_icon(&self, path: &str) -> Option<Vec<u8>> {
+        self.held_icons
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(path)
+            .cloned()
     }
 
     fn press_hotkey(&self, accelerator: String) {

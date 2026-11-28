@@ -137,6 +137,7 @@ pub const CHILDREN: &[(&str, u32)] = &[
     ("the_mouse_hook_lives_only_while_the_windows_key_is_down", 0),
     ("a_tap_with_the_launcher_up_puts_it_away", 0),
     ("with_the_windows_key_off_start_opens", 0),
+    ("icons_arrive_with_their_rows", 0),
     ("the_windows_key_down_is_handled_within_2_ms", 0),
     ("the_launcher_shows_and_hides_without_a_transition", 0),
 ];
@@ -416,6 +417,19 @@ fn scripted(query: &str) -> Vec<Row> {
     }
     if query == crate::win_key::BINDINGS_QUERY {
         return crate::win_key::binding_rows();
+    }
+    if query == WARM_ICONS {
+        return WARM
+            .iter()
+            .enumerate()
+            .map(|(at, exe)| program_row(&format!("app:warm-{at}"), &system_program(exe)))
+            .collect();
+    }
+    if let Some(list) = query
+        .strip_prefix(COLD_ICONS)
+        .and_then(|n| n.parse::<usize>().ok())
+    {
+        return cold_programs(list);
     }
     if query == "many" {
         return (1..=30)
@@ -1276,6 +1290,9 @@ impl Brain for Counting {
     fn keys(&self) -> Answer<KeyPrefs> {
         self.inner.keys()
     }
+    fn held_icon(&self, path: &str) -> Option<Vec<u8>> {
+        self.inner.held_icon(path)
+    }
     fn icon(&self, path: String) -> Answer<Result<Option<Vec<u8>>, String>> {
         if path == RENDER_PANIC {
             // Asked for by the list's drawing, inside the launcher's render.
@@ -1578,6 +1595,7 @@ const BLUR_GUARD_OFF: &[&str] = &[
     "a_long_run_of_summons_stops_climbing",
     "a_long_run_of_folds_stops_climbing",
     "frames_with_and_without_effects_are_timed",
+    "icons_arrive_with_their_rows",
     "the_launcher_shows_and_hides_without_a_transition",
     "summon_type_dismiss",
     "the_brains_own_search_answers",
@@ -1865,6 +1883,7 @@ pub fn child(case: &str) {
                 "the_launcher_shows_and_hides_without_a_transition" => {
                     the_launcher_shows_and_hides_without_a_transition(&test, cx).await
                 }
+                "icons_arrive_with_their_rows" => icons_arrive_with_their_rows(&test, cx).await,
                 "shots" => shots(&test, cx, "spectral").await,
                 "shots_light" => shots(&test, cx, "light").await,
                 "shots_oilslick" => shots(&test, cx, "oilslick").await,
@@ -2163,6 +2182,176 @@ pub(crate) async fn toggle_pressed(test: &Case, cx: &mut AsyncApp, ago: Duration
     }
     let pressed = Instant::now().checked_sub(ago).unwrap_or_else(Instant::now);
     flashrail_core::summon::toggle_main(test.core, pressed);
+}
+
+/// The query whose rows are [`WARM`]'s programs, whose icons R2 has the brain extract first.
+const WARM_ICONS: &str = "warmicons";
+
+/// Four programs of Windows' own with icons of their own, left out of the cold lists.
+const WARM: [&str; 4] = ["charmap.exe", "osk.exe", "magnify.exe", "narrator.exe"];
+
+/// The queries whose rows are eight programs of Windows' own never drawn before: `icons07` is
+/// the eighth eight.
+const COLD_ICONS: &str = "icons";
+
+/// A row of the program at `path`, wearing its file icon.
+fn program_row(id: &str, path: &str) -> Row {
+    let title = std::path::Path::new(path)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let mut one = scripted_row(id, &title, "", "Application", &[]);
+    one.target = path.to_string();
+    one.icon = flashrail_core::launcher::marks::Icon::File {
+        path: path.to_string(),
+        letter: flashrail_core::launcher::marks::letter(&title),
+    };
+    one
+}
+
+/// Cold list `list`: eight of Windows' own programs, sorted, none of the root list's or
+/// [`WARM`]'s.
+fn cold_programs(list: usize) -> Vec<Row> {
+    static PROGRAMS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let programs = PROGRAMS.get_or_init(|| {
+        let skipped: Vec<String> = ["notepad.exe", "cmd.exe"]
+            .iter()
+            .chain(WARM.iter())
+            .map(|exe| format!("\\{exe}"))
+            .collect();
+        let mut found: Vec<String> = std::fs::read_dir(system_program(""))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.path().to_string_lossy().to_string())
+                    .filter(|path| path.to_ascii_lowercase().ends_with(".exe"))
+                    .filter(|path| {
+                        let lower = path.to_ascii_lowercase();
+                        !skipped.iter().any(|skip| lower.ends_with(skip.as_str()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        found.sort();
+        found
+    });
+    programs
+        .iter()
+        .skip(list * 8)
+        .take(8)
+        .enumerate()
+        .map(|(at, path)| program_row(&format!("app:cold-{list}-{at}"), path))
+        .collect()
+}
+
+/// How the row icons of this summon have arrived so far.
+fn icon_tally(cx: &mut AsyncApp) -> flashrail_native::ui::launcher::IconTally {
+    let windows = cx.update(|cx| cx.windows());
+    for window in windows {
+        let read = window.update(cx, |_, _, cx| current(cx).map(|view| view.read(cx).icon_tally()));
+        if let Ok(Some(tally)) = read {
+            return tally;
+        }
+    }
+    Default::default()
+}
+
+/// Whether every file icon of the rows on screen has been answered and drawn as it came, none
+/// still waiting for the frame that draws it.
+fn icons_settled(cx: &mut AsyncApp) -> bool {
+    use flashrail_native::ui::icons::Held;
+    let windows = cx.update(|cx| cx.windows());
+    for window in windows {
+        let read = window.update(cx, |_, _, cx| {
+            current(cx).map(|view| {
+                let view = view.read(cx);
+                let answered = view.rows().0.iter().all(|row| match &row.icon {
+                    flashrail_core::launcher::marks::Icon::File { path, .. } => {
+                        !matches!(view.icons().held(path), Held::Unknown | Held::Asking)
+                    }
+                    _ => true,
+                });
+                answered && view.icons_waiting() == 0
+            })
+        });
+        if let Ok(Some(settled)) = read {
+            return settled;
+        }
+    }
+    false
+}
+
+/// The most a cold list's last icon may come after its rows' first frame, in 19 of 20 summons,
+/// in this debug build: V5's figure with headroom. The release pair is held to 100 ms (G3).
+const COLD_ICONS_MOST_MS: u64 = 250;
+
+/// The row icons arrive with their rows (SECTION-FEEL D5, D10): a summon whose rows' icons the
+/// brain already holds draws every one in the frame that first draws its row, and twenty
+/// summons over lists of Windows' own programs never drawn before have every icon on screen
+/// within [`COLD_ICONS_MOST_MS`] of the frame that first drew its row in nineteen of them (p95
+/// of 20).
+async fn icons_arrive_with_their_rows(test: &Case, cx: &mut AsyncApp) {
+    until(cx, "the window is made", |_| launcher(test) != 0).await;
+    let core = test.core;
+    // The root list's programs and WARM's, extracted as an earlier summon would have, off this
+    // thread.
+    std::thread::spawn(move || {
+        for exe in ["notepad.exe", "cmd.exe"].into_iter().chain(WARM) {
+            let path = system_program(exe);
+            assert!(core.icons.data_uri(&path).is_some(), "no icon for {path}");
+        }
+    })
+    .join()
+    .expect("the warm icons were extracted");
+    toggle(test, cx).await;
+    summoned(test, cx, 0).await;
+    type_into(launcher(test), WARM_ICONS);
+    until(cx, "the warm list is on screen", |cx| {
+        rows(cx).0.first().map(String::as_str) == Some("app:warm-0")
+    })
+    .await;
+    within(cx, 10, "the warm list's icons are drawn", |cx| {
+        icon_tally(cx).of >= WARM.len() && icons_settled(cx)
+    })
+    .await;
+    let warm = icon_tally(cx);
+    assert_eq!(
+        (warm.with, warm.late),
+        (warm.of, 0),
+        "icons the brain held were not drawn with their rows: {warm:?}"
+    );
+    toggle(test, cx).await;
+    put_away(test, cx, "the launcher hides after the warm list").await;
+    let mut summons = Vec::new();
+    for list in 0..20 {
+        toggle(test, cx).await;
+        summoned(test, cx, list + 1).await;
+        type_into(launcher(test), &format!("{COLD_ICONS}{list:02}"));
+        let first = format!("app:cold-{list}-0");
+        until(cx, "the cold list is on screen", |cx| {
+            rows(cx).0.first() == Some(&first)
+        })
+        .await;
+        within(cx, 10, "the cold list's icons are answered and drawn", |cx| {
+            icons_settled(cx)
+        })
+        .await;
+        summons.push(icon_tally(cx));
+        toggle(test, cx).await;
+        put_away(test, cx, "the launcher hides after a cold list").await;
+    }
+    let mut lasts: Vec<u64> = summons.iter().map(|tally| tally.last_ms).collect();
+    lasts.sort_unstable();
+    // Said whether it passes or not: V5 records it against the bound.
+    println!(
+        "real_window: R2's cold lists, last icon after the rows' first frame, sorted: {lasts:?} ms"
+    );
+    assert!(
+        lasts[18] <= COLD_ICONS_MOST_MS,
+        "the cold lists' icons were not all on screen within {COLD_ICONS_MOST_MS} ms of their \
+         rows' first frame in 19 of 20 summons ({} ms): {summons:?}",
+        lasts[18]
+    );
 }
 
 /// Summoned: shown, in front, the field focused with its text selected, the paint reported.

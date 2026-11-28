@@ -1,10 +1,11 @@
 //! The images a row's icon slot draws: file icons the brain extracted, and Flashrail's marks.
 //!
 //! A file icon is asked for once per path and kept, at most [`KEPT`] of them, the oldest
-//! forgotten first, and let go by GPUI too (its decoded image and its texture); until its
-//! answer lands the slot is empty, and a path with no icon draws the
-//! lettered tile. A failed ask is not kept: the row is lettered until the list next changes,
-//! and asked again then. A mark is Phosphor's
+//! forgotten first, its texture let go from every window's atlas; what the brain already holds
+//! is kept the moment its row is first drawn, until an answer lands the slot is empty, and a
+//! path with no icon draws the lettered tile. Each picture is decoded here as it is made, so
+//! the frame that asks for it draws it. A failed ask is not kept: the row is lettered until the
+//! list next changes, and asked again then. A mark is Phosphor's
 //! path data made into a small SVG, drawn by GPUI's own image element.
 //!
 //! The brain extracts a file icon larger than any slot draws it (64 pixels). GPUI samples an
@@ -16,7 +17,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use gpui_kit::{Image, ImageFormat};
+use gpui_kit::{Image, ImageFormat, RenderImage, SvgRenderer};
 
 /// How many file icons are kept.
 pub const KEPT: usize = 400;
@@ -31,8 +32,8 @@ pub const KEPT_BYTES: usize = 32 * 1024 * 1024;
 pub enum Held {
     /// Asked for, and not answered yet.
     Asking,
-    /// The file's icon, or none.
-    Answered(Option<Arc<Image>>),
+    /// The file's icon as a decoded picture, or none.
+    Answered(Option<Arc<RenderImage>>),
     /// Not asked for yet, or asked and failed before the list last changed.
     Unknown,
     /// Asked, and the ask failed: lettered until the list changes and it is asked again.
@@ -43,36 +44,56 @@ pub enum Held {
 struct Found {
     /// The PNG the brain answered.
     png: Vec<u8>,
-    /// Its picture at each size in device pixels it was drawn at, the latest last.
-    drawn: Vec<(u32, Arc<Image>)>,
+    /// Its picture at each size in device pixels it was drawn at, decoded, the latest last.
+    drawn: Vec<(u32, Arc<RenderImage>)>,
+    /// A picture of it would not decode: the row is lettered, and it is not tried again.
+    broken: bool,
 }
 
 impl Found {
-    /// Its picture `pixels` across, made once: the answered PNG made smaller by [`picture`], or
-    /// the PNG itself when it is no larger.
-    fn at(&mut self, pixels: u32) -> Arc<Image> {
+    fn new(png: Vec<u8>) -> Found {
+        Found {
+            png,
+            drawn: Vec::new(),
+            broken: false,
+        }
+    }
+
+    /// Its picture `pixels` across, made and decoded once, here on the UI thread, so the frame
+    /// that asks for it draws it (GPUI decodes an `Image` in the background, a frame later):
+    /// the answered PNG made smaller by [`picture`], or the PNG itself when it is no larger.
+    /// `None` when it does not decode.
+    fn at(&mut self, pixels: u32, renderer: &SvgRenderer) -> Option<Arc<RenderImage>> {
         if let Some(at) = self.drawn.iter().position(|(size, _)| *size == pixels) {
             let picture = self.drawn.remove(at);
             self.drawn.push(picture);
         } else {
+            if self.broken {
+                return None;
+            }
             let bytes = picture(&self.png, pixels).unwrap_or_else(|| self.png.clone());
-            let image = Arc::new(Image::from_bytes(ImageFormat::Png, bytes));
-            self.drawn.push((pixels, image));
+            match Image::from_bytes(ImageFormat::Png, bytes).to_image_data(renderer.clone()) {
+                Ok(image) => self.drawn.push((pixels, image)),
+                Err(_) => {
+                    self.broken = true;
+                    return None;
+                }
+            }
         }
-        self.drawn.last().expect("just pushed").1.clone()
+        self.drawn.last().map(|(_, image)| image.clone())
     }
 
-    /// What it holds: the answered PNG, and each picture's bytes and GPUI's decoded copy.
+    /// What it holds: the answered PNG, and each decoded picture.
     fn bytes(&self) -> usize {
         self.png.len()
             + self
                 .drawn
                 .iter()
-                .map(|(_, image)| image.bytes().len() + decoded_png(image.bytes()))
+                .map(|(_, image)| image.as_bytes(0).map_or(0, <[u8]>::len))
                 .sum::<usize>()
     }
 
-    fn images(self) -> impl Iterator<Item = Arc<Image>> {
+    fn images(self) -> impl Iterator<Item = Arc<RenderImage>> {
         self.drawn.into_iter().map(|(_, image)| image)
     }
 }
@@ -199,11 +220,26 @@ impl Icons {
         Held::Unknown
     }
 
+    /// Whether `path` has an answered icon to draw: one not known to fail to decode.
+    pub fn has_picture(&self, path: &str) -> bool {
+        matches!(self.files.get(path), Some(Some(found)) if !found.broken)
+    }
+
+    /// Whether `answer` is the icon already held for `path`, byte for byte: answering it again
+    /// changes nothing, on screen or here.
+    pub fn holds(&self, path: &str, answer: &Result<Option<Vec<u8>>, String>) -> bool {
+        matches!(
+            (self.files.get(path), answer),
+            (Some(Some(found)), Ok(Some(png))) if found.png == *png
+        )
+    }
+
     /// What is held for `path`, an answered icon as its picture `pixels` across in device
-    /// pixels, made the first time it is drawn at that size.
-    pub fn at(&mut self, path: &str, pixels: u32) -> Held {
+    /// pixels, made and decoded the first time it is drawn at that size (`renderer` is GPUI's);
+    /// an icon whose picture does not decode is answered as none.
+    pub fn at(&mut self, path: &str, pixels: u32, renderer: &SvgRenderer) -> Held {
         match self.files.get_mut(path) {
-            Some(Some(found)) => Held::Answered(Some(found.at(pixels))),
+            Some(Some(found)) => Held::Answered(found.at(pixels, renderer)),
             Some(None) => Held::Answered(None),
             None => self.held(path),
         }
@@ -238,16 +274,20 @@ impl Icons {
         &mut self,
         path: String,
         answer: Result<Option<Vec<u8>>, String>,
-    ) -> Vec<Arc<Image>> {
+    ) -> Vec<Arc<RenderImage>> {
         self.asking.remove(&path);
         let Ok(bytes) = answer else {
             self.failed.insert(path);
             return Vec::new();
         };
-        let icon = bytes.map(|png| Found {
-            png,
-            drawn: Vec::new(),
-        });
+        // The same bytes again (the ask that checks a file the brain already held) change
+        // nothing: the pictures drawn stay, so the row does not blink.
+        if let (Some(Some(found)), Some(png)) = (self.files.get(&path), bytes.as_ref()) {
+            if found.png == *png {
+                return Vec::new();
+            }
+        }
+        let icon = bytes.map(Found::new);
         let mut forgotten = Vec::new();
         match self.files.insert(path.clone(), icon) {
             None => self.order.push_back(path),
@@ -271,7 +311,7 @@ impl Icons {
                 .values()
                 .flatten()
                 .flat_map(|found| found.drawn.iter())
-                .any(|(_, kept)| kept.id() == image.id())
+                .any(|(_, kept)| kept.id == image.id)
         });
         forgotten
     }
@@ -296,20 +336,27 @@ impl Icons {
             .sum()
     }
 
-    /// Lets every file icon and mark go, handing back the images GPUI still holds for them.
-    /// The containers are replaced, not cleared, so their room goes too.
-    pub fn forget_all(&mut self) -> Vec<Arc<Image>> {
+    /// Lets every file icon go but those of `keep` (the rows on screen, which the next summon's
+    /// first frame draws), handing back the pictures let go, whose textures the caller lets go
+    /// from the atlas. The marks stay: each a small drawing, kept so a summon after a trim
+    /// draws its tiles in its first frame. The containers are replaced, not cleared, so the
+    /// room of what went goes too.
+    pub fn forget_but(&mut self, keep: &HashSet<String>) -> Vec<Arc<RenderImage>> {
         let files = std::mem::take(&mut self.files);
-        self.order = VecDeque::new();
-        let marks = std::mem::take(&mut self.marks);
-        let ai_marks = std::mem::take(&mut self.ai_marks);
-        files
-            .into_values()
-            .flatten()
-            .flat_map(Found::images)
-            .chain(marks.into_values())
-            .chain(ai_marks.into_values())
-            .collect()
+        let order = std::mem::take(&mut self.order);
+        let mut forgotten = Vec::new();
+        for (path, found) in files {
+            if keep.contains(&path) {
+                self.files.insert(path, found);
+            } else {
+                forgotten.extend(found.into_iter().flat_map(Found::images));
+            }
+        }
+        self.order = order
+            .into_iter()
+            .filter(|path| self.files.contains_key(path))
+            .collect();
+        forgotten
     }
 
     /// How many marks are kept now.
@@ -461,9 +508,10 @@ mod tests {
                 for (path, png) in &pngs {
                     icons.answered(path.clone(), Ok(Some(png.clone())));
                 }
+                let renderer = gpui_kit::SvgRenderer::new(Arc::new(()));
                 let started = std::time::Instant::now();
                 for (path, _) in &pngs {
-                    let _ = icons.at(path, pixels);
+                    let _ = icons.at(path, pixels, &renderer);
                 }
                 times.push(started.elapsed().as_secs_f64() * 1000.0);
             }
@@ -481,11 +529,12 @@ mod tests {
             square.fill(tiny_skia::Color::from_rgba8(n, 0, 7, 255));
             square.encode_png().expect("a PNG")
         };
-        // Each drawn at its own size, so GPUI's copy of it is 4 MiB.
+        // Each drawn at its own size, so its decoded picture is 4 MiB.
+        let renderer = gpui_kit::SvgRenderer::new(Arc::new(()));
         for n in 0..100u8 {
             let path = format!("C:\\big{n}.exe");
             icons.answered(path.clone(), Ok(Some(png(n))));
-            icons.at(&path, 1024);
+            icons.at(&path, 1024, &renderer);
         }
         // The next answer makes room.
         icons.answered("C:\\none.exe".to_string(), Ok(None));
@@ -518,31 +567,26 @@ mod tests {
         square.fill(tiny_skia::Color::from_rgba8(200, 40, 40, 255));
         let png = square.encode_png().expect("a PNG");
         icons.answered("C:\\app.exe".to_string(), Ok(Some(png.clone())));
+        let renderer = gpui_kit::SvgRenderer::new(Arc::new(()));
         let side = |held: Held| match held {
             Held::Answered(Some(image)) => {
-                let bytes = image.bytes();
-                (
-                    u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]),
-                    u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]),
-                )
+                let size = image.size(0);
+                (size.width.0 as u32, size.height.0 as u32)
             }
             _ => panic!("no picture"),
         };
-        assert_eq!(side(icons.at("C:\\app.exe", 26)), (26, 26), "at 100 %");
-        assert_eq!(side(icons.at("C:\\app.exe", 39)), (39, 39), "at 150 %");
-        let Held::Answered(Some(again)) = icons.at("C:\\app.exe", 26) else {
+        assert_eq!(side(icons.at("C:\\app.exe", 26, &renderer)), (26, 26), "at 100 %");
+        assert_eq!(side(icons.at("C:\\app.exe", 39, &renderer)), (39, 39), "at 150 %");
+        let Held::Answered(Some(again)) = icons.at("C:\\app.exe", 26, &renderer) else {
             panic!("no picture");
         };
-        let Held::Answered(Some(first)) = icons.at("C:\\app.exe", 26) else {
+        let Held::Answered(Some(first)) = icons.at("C:\\app.exe", 26, &renderer) else {
             panic!("no picture");
         };
         assert!(Arc::ptr_eq(&again, &first), "the picture was made again");
-        let Held::Answered(Some(whole)) = icons.at("C:\\app.exe", 64) else {
-            panic!("no picture");
-        };
         assert_eq!(
-            whole.bytes(),
-            &png[..],
+            side(icons.at("C:\\app.exe", 64, &renderer)),
+            (64, 64),
             "a picture made at the icon's own size"
         );
     }
@@ -582,6 +626,34 @@ mod tests {
             );
         }
         assert_eq!(picture(&stripes.encode_png().expect("a PNG"), 64), None);
+    }
+
+    /// The same icon answered again (the ask that checks a file whose icon the brain already
+    /// held) keeps the pictures drawn of it: its row does not blink.
+    #[test]
+    fn an_answer_with_the_same_bytes_keeps_its_pictures() {
+        let renderer = gpui_kit::SvgRenderer::new(Arc::new(()));
+        let mut icons = Icons::default();
+        let mut square = tiny_skia::Pixmap::new(64, 64).expect("a pixmap");
+        square.fill(tiny_skia::Color::from_rgba8(20, 120, 60, 255));
+        let png = square.encode_png().expect("a PNG");
+        icons.answered("C:\\app.exe".to_string(), Ok(Some(png.clone())));
+        let Held::Answered(Some(first)) = icons.at("C:\\app.exe", 26, &renderer) else {
+            panic!("no picture");
+        };
+        assert!(
+            icons
+                .answered("C:\\app.exe".to_string(), Ok(Some(png)))
+                .is_empty(),
+            "the same icon answered again let a picture go"
+        );
+        let Held::Answered(Some(again)) = icons.at("C:\\app.exe", 26, &renderer) else {
+            panic!("no picture");
+        };
+        assert!(
+            Arc::ptr_eq(&first, &again),
+            "the same icon answered again was made again: its row would blink"
+        );
     }
 
     /// A line drawn heavier carries an 8-unit stroke in its own ink round its fill, and is kept

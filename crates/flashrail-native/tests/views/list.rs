@@ -215,11 +215,11 @@ fn a_file_icon_is_asked_for_once_and_kept(cx: &mut TestAppContext) {
     drop(settled);
 }
 
-/// The oldest of more than 400 file icons is let go by GPUI too: once a 401st distinct icon is
-/// answered, its decoded image is no longer in GPUI's asset cache and its texture no longer in
-/// the window's atlas. Every icon is a real PNG, so the drawn one decodes and has a texture.
+/// The oldest of more than 400 file icons is let go from the window's atlas too: once a 401st
+/// distinct icon is answered, its texture is no longer there. Every icon is a real PNG, so the
+/// drawn one decodes and has a texture.
 #[gpui::test]
-fn a_forgotten_file_icon_leaves_gpuis_image_cache_and_texture_atlas(cx: &mut TestAppContext) {
+fn a_forgotten_file_icon_leaves_the_texture_atlas(cx: &mut TestAppContext) {
     use flashrail_native::ui::icons::{Held, KEPT};
     let mut file = row("app", "Notepad", "", "Application");
     file.icon = Icon::File {
@@ -244,17 +244,9 @@ fn a_forgotten_file_icon_leaves_gpuis_image_cache_and_texture_atlas(cx: &mut Tes
     let first = launcher
         .view
         .read_with(launcher.cx, |view, _| view.icons().held("C:\\notepad.exe"));
-    let Held::Answered(Some(first)) = first else {
+    let Held::Answered(Some(drawn)) = first else {
         panic!("the first icon was not answered");
     };
-    assert!(
-        launcher.cx.update(|_, cx| first.is_asset_cached(cx)),
-        "the drawn icon is not in GPUI's cache"
-    );
-    let drawn = launcher
-        .cx
-        .update(|window, cx| first.clone().get_render_image(window, cx))
-        .expect("the drawn icon decoded");
     assert!(
         launcher
             .cx
@@ -271,10 +263,6 @@ fn a_forgotten_file_icon_leaves_gpuis_image_cache_and_texture_atlas(cx: &mut Tes
         })
     });
     launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(
-        !launcher.cx.update(|_, cx| first.is_asset_cached(cx)),
-        "the forgotten icon is still in GPUI's cache"
-    );
     assert!(
         !launcher
             .cx
@@ -353,8 +341,7 @@ fn a_rows_icon_is_drawn_at_the_tiles_size_in_device_pixels(cx: &mut TestAppConte
     let Held::Answered(Some(image)) = held else {
         panic!("the icon was not answered");
     };
-    let bytes = image.bytes();
-    let side = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let side = image.size(0).width.0 as u32;
     assert_eq!(
         side,
         (TILE * scale).round() as u32,
@@ -362,38 +349,82 @@ fn a_rows_icon_is_drawn_at_the_tiles_size_in_device_pixels(cx: &mut TestAppConte
          samples it down"
     );
     assert!(
-        launcher.cx.update(|_, cx| image.is_asset_cached(cx)),
-        "the picture the row draws is not the one GPUI holds"
+        launcher.cx.update(|window, _| window.has_image_atlas_entry(&image)),
+        "the picture the row draws is not the one in the window's atlas"
     );
 }
 
-/// A launcher with one drawn file icon (a real PNG), its image in GPUI's cache.
-fn drawn_icon(cx: &mut TestAppContext) -> (crate::Launcher<'_>, std::sync::Arc<gpui::Image>) {
-    use flashrail_native::ui::icons::Held;
-    let mut file = row("app", "Notepad", "", "Application");
-    file.icon = Icon::File {
-        path: "C:\\notepad.exe".into(),
-        letter: "N".into(),
-    };
-    let mut square = tiny_skia::Pixmap::new(16, 16).expect("a pixmap");
-    square.fill(tiny_skia::Color::from_rgba8(30, 60, 90, 255));
-    let brain = std::sync::Arc::new(flashrail_native::ui::brain::FakeBrain::new());
-    brain.set_rows(vec![file]);
-    brain.set_icon("C:\\notepad.exe", Ok(Some(square.encode_png().expect("a PNG"))));
-    let launcher = crate::open_over(cx, brain);
+/// A path no row on screen has now, whose icon an earlier list drew and the view holds all the
+/// same.
+const GONE: &str = "C:\\gone.exe";
+
+/// Draws the launcher until its asks are answered and drawn.
+fn settle(launcher: &mut crate::Launcher<'_>) {
     for _ in 0..3 {
         launcher.view.update(launcher.cx, |_, cx| cx.notify());
         launcher.cx.run_until_parked();
         launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
     }
+}
+
+/// The picture the view draws for `path`, in the window's atlas.
+fn drawn_picture(
+    launcher: &mut crate::Launcher<'_>,
+    path: &str,
+) -> std::sync::Arc<gpui::RenderImage> {
+    use flashrail_native::ui::icons::Held;
     let held = launcher
         .view
-        .read_with(launcher.cx, |view, _| view.icons().held("C:\\notepad.exe"));
+        .read_with(launcher.cx, |view, _| view.icons().held(path));
     let Held::Answered(Some(image)) = held else {
-        panic!("the icon was not answered");
+        panic!("the icon of {path} was not answered");
     };
-    assert!(launcher.cx.update(|_, cx| image.is_asset_cached(cx)));
-    (launcher, image)
+    assert!(
+        launcher
+            .cx
+            .update(|window, _| window.has_image_atlas_entry(&image)),
+        "the icon of {path} is not in the window's atlas"
+    );
+    image
+}
+
+/// A launcher whose first list drew [`GONE`]'s icon (a real PNG), and whose list now is one row
+/// with a file icon and one with a mark: the row's picture and [`GONE`]'s, both in the window's
+/// atlas.
+fn drawn_icon(
+    cx: &mut TestAppContext,
+) -> (
+    crate::Launcher<'_>,
+    std::sync::Arc<gpui::RenderImage>,
+    std::sync::Arc<gpui::RenderImage>,
+) {
+    let mut file = row("app", "Notepad", "", "Application");
+    file.icon = Icon::File {
+        path: "C:\\notepad.exe".into(),
+        letter: "N".into(),
+    };
+    let mut mark = row("files", "Search Files", "", "Command");
+    mark.icon = Icon::Tile("files".into());
+    let mut gone = row("gone", "Gone", "", "Application");
+    gone.icon = Icon::File {
+        path: GONE.into(),
+        letter: "G".into(),
+    };
+    let mut square = tiny_skia::Pixmap::new(16, 16).expect("a pixmap");
+    square.fill(tiny_skia::Color::from_rgba8(30, 60, 90, 255));
+    let png = square.encode_png().expect("a PNG");
+    let brain = std::sync::Arc::new(flashrail_native::ui::brain::FakeBrain::new());
+    brain.set_rows(vec![gone]);
+    brain.set_icon(GONE, Ok(Some(png.clone())));
+    brain.set_icon("C:\\notepad.exe", Ok(Some(png)));
+    let mut launcher = crate::open_over(cx, brain.clone());
+    settle(&mut launcher);
+    let gone = drawn_picture(&mut launcher, GONE);
+    brain.set_rows(vec![file, mark]);
+    launcher.typed("n");
+    settle(&mut launcher);
+    let image = drawn_picture(&mut launcher, "C:\\notepad.exe");
+    (launcher, image, gone)
 }
 
 fn trim(launcher: &mut crate::Launcher<'_>, level: flashrail_core::resources::Trim) {
@@ -412,63 +443,280 @@ fn put_away(launcher: &mut crate::Launcher<'_>) {
     launcher.cx.run_until_parked();
 }
 
-/// Kept icons and marks, and whether the icon is still in GPUI's cache.
-fn kept(launcher: &mut crate::Launcher<'_>, image: &std::sync::Arc<gpui::Image>) -> (usize, usize, bool) {
-    let (icons, marks) = launcher
-        .view
-        .read_with(launcher.cx, |view, _| (view.icons().len(), view.icons().marks_kept()));
-    (icons, marks, launcher.cx.update(|_, cx| image.is_asset_cached(cx)))
+/// Whether the row's icon and [`GONE`]'s are kept, how many marks are, and whether the row's
+/// picture is still in the window's atlas.
+fn kept(
+    launcher: &mut crate::Launcher<'_>,
+    image: &std::sync::Arc<gpui::RenderImage>,
+) -> (bool, bool, usize, bool) {
+    let (row, gone, marks) = launcher.view.read_with(launcher.cx, |view, _| {
+        (
+            view.icons().has_picture("C:\\notepad.exe"),
+            view.icons().has_picture(GONE),
+            view.icons().marks_kept(),
+        )
+    });
+    (
+        row,
+        gone,
+        marks,
+        launcher
+            .cx
+            .update(|window, _| window.has_image_atlas_entry(image)),
+    )
 }
 
-/// A trim for low memory on a hidden launcher lets every file icon and mark go, from GPUI's cache
-/// too; a rest's trim keeps them.
+/// A trim for low memory on a hidden launcher lets go of every file icon but those of the rows
+/// on screen, and keeps every mark, so the next summon draws its rows' icons in its first frame;
+/// a rest's trim lets nothing go.
 #[gpui::test]
-fn a_hidden_launcher_lets_its_images_go_under_pressure(cx: &mut TestAppContext) {
+fn a_hidden_launcher_keeps_the_icons_on_screen_under_pressure(cx: &mut TestAppContext) {
     use flashrail_core::resources::Trim;
-    let (mut launcher, image) = drawn_icon(cx);
+    let (mut launcher, image, gone) = drawn_icon(cx);
     put_away(&mut launcher);
     trim(&mut launcher, Trim::Background);
-    assert_eq!(kept(&mut launcher, &image).0, 1, "a rest's trim let the icon go");
+    let marks = kept(&mut launcher, &image).2;
+    assert!(marks > 0, "no mark was drawn, so the trim's keeping of marks is not read");
+    assert_eq!(
+        kept(&mut launcher, &image),
+        (true, true, marks, true),
+        "a rest's trim let something go"
+    );
     trim(&mut launcher, Trim::Pressure);
-    assert_eq!(kept(&mut launcher, &image), (0, 0, false), "icons, marks, cached");
+    assert_eq!(
+        kept(&mut launcher, &image),
+        (true, false, marks, true),
+        "the row's icon, the other icon, the marks and the row's texture after the trim: the \
+         icon of the row on screen was let go, or one off it was kept"
+    );
+    assert!(
+        !launcher
+            .cx
+            .update(|window, _| window.has_image_atlas_entry(&gone)),
+        "the icon let go by the trim kept its texture in the window's atlas"
+    );
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|window, cx| view.update(cx, |view, cx| view.summoned(window, cx)));
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let tally = launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.icon_tally());
+    assert_eq!(
+        (tally.with, tally.late),
+        (1, 0),
+        "the summon after the trim did not draw its row's icon in its first frame: {tally:?}"
+    );
 }
 
-/// A trim for low memory that comes while the launcher is up keeps what it draws, and lets it
-/// go as the launcher is put away.
+/// A trim for low memory that comes while the launcher is up keeps everything, and lets go of
+/// all but the icons on screen as the launcher is put away.
 #[gpui::test]
 fn a_pressure_trim_while_shown_waits_for_the_hide(cx: &mut TestAppContext) {
     use flashrail_core::resources::Trim;
-    let (mut launcher, image) = drawn_icon(cx);
+    let (mut launcher, image, _) = drawn_icon(cx);
     trim(&mut launcher, Trim::Pressure);
-    assert_eq!(kept(&mut launcher, &image).0, 1, "a shown launcher let its icon go");
-    assert!(kept(&mut launcher, &image).2, "a shown launcher's icon left GPUI's cache");
+    assert!(kept(&mut launcher, &image).1, "a shown launcher let an icon go");
     // Read in the same turn as the hide: GPUI's test window, unlike a hidden one, would draw
     // the rows again at the next park and ask for their icons.
     let view = launcher.view.clone();
     let after = launcher.cx.update(|window, cx| {
         view.update(cx, |view, cx| view.put_away(window, cx));
         let shown = view.read(cx);
-        let (icons, marks) = (shown.icons().len(), shown.icons().marks_kept());
-        (icons, marks, image.is_asset_cached(cx))
+        (
+            shown.icons().has_picture("C:\\notepad.exe"),
+            shown.icons().has_picture(GONE),
+            window.has_image_atlas_entry(&image),
+        )
     });
-    assert_eq!(after, (0, 0, false), "icons, marks, cached after the hide");
+    assert_eq!(
+        after,
+        (true, false, true),
+        "the row's icon, the other icon and the row's texture after the hide"
+    );
 }
 
 /// A trim for low memory that came while the launcher was up is dropped when memory recovers:
-/// the hide that follows keeps every icon and mark, for a pressure long over.
+/// the hide that follows keeps every icon, for a pressure long over.
 #[gpui::test]
 fn a_pressure_trim_kept_for_the_hide_is_dropped_when_memory_recovers(cx: &mut TestAppContext) {
     use flashrail_core::resources::Trim;
-    let (mut launcher, image) = drawn_icon(cx);
+    let (mut launcher, image, _) = drawn_icon(cx);
     trim(&mut launcher, Trim::Pressure);
     let view = launcher.view.clone();
     let after = launcher.cx.update(|window, cx| {
         view.update(cx, |view, _| view.pressure_over());
         view.update(cx, |view, cx| view.put_away(window, cx));
         let shown = view.read(cx);
-        (shown.icons().len(), image.is_asset_cached(cx))
+        (
+            shown.icons().has_picture(GONE),
+            window.has_image_atlas_entry(&image),
+        )
     });
-    assert_eq!(after, (1, true), "the hide let go what memory no longer asked for");
+    assert_eq!(after, (true, true), "the hide let go what memory no longer asked for");
+}
+
+/// A 64-pixel PNG of one color.
+fn square_png() -> Vec<u8> {
+    let mut square = tiny_skia::Pixmap::new(64, 64).expect("a pixmap");
+    square.fill(tiny_skia::Color::from_rgba8(30, 60, 90, 255));
+    square.encode_png().expect("a PNG")
+}
+
+/// A row whose icon the brain already holds draws it in the row's first frame, though the ask
+/// for it (which checks the file) never answers here: the summon's count says so, the picture
+/// is in the window's atlas, it does not fade, and the ask still went.
+#[gpui::test]
+fn a_row_draws_the_icon_the_brain_holds_in_its_first_frame(cx: &mut TestAppContext) {
+    use flashrail_native::ui::icons::Held;
+    let path = "C:\\notepad.exe";
+    let mut file = row("app", "Notepad", "", "Application");
+    file.icon = Icon::File {
+        path: path.into(),
+        letter: "N".into(),
+    };
+    let brain = std::sync::Arc::new(flashrail_native::ui::brain::FakeBrain::new());
+    brain.set_rows(vec![file]);
+    brain.hold_icons();
+    brain.set_held_icon(path, square_png());
+    let launcher = crate::open_over(cx, brain.clone());
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let (tally, held, strength, arrived) = launcher.view.read_with(launcher.cx, |view, cx| {
+        let now = cx.background_executor().now();
+        (
+            view.icon_tally(),
+            view.icons().held(path),
+            view.icon_strength(path, now),
+            view.icon_arrived(path),
+        )
+    });
+    assert_eq!(
+        (tally.of, tally.with, tally.late),
+        (1, 1, 0),
+        "the row's icon was not drawn in the frame that drew the row: {tally:?}"
+    );
+    let Held::Answered(Some(image)) = held else {
+        panic!("the icon the brain held was not kept");
+    };
+    assert!(
+        launcher
+            .cx
+            .update(|window, _| window.has_image_atlas_entry(&image)),
+        "the row's picture is not in the window's atlas"
+    );
+    assert_eq!((strength, arrived), (1.0, None), "an icon drawn with its row faded in");
+    assert_eq!(
+        brain.waiting_asks(),
+        1,
+        "the row's icon was not still asked for, to check its file"
+    );
+    brain.let_asks_go();
+}
+
+/// An icon that lands after its row was drawn comes in over about 100 ms from the frame that
+/// first draws it, asking for frames only while it does, and whole at once with less motion.
+#[gpui::test]
+fn an_icon_that_comes_late_fades_in(cx: &mut TestAppContext) {
+    let path = "C:\\notepad.exe";
+    let mut file = row("app", "Notepad", "", "Application");
+    file.icon = Icon::File {
+        path: path.into(),
+        letter: "N".into(),
+    };
+    let brain = std::sync::Arc::new(flashrail_native::ui::brain::FakeBrain::new());
+    brain.set_rows(vec![file]);
+    brain.set_icon(path, Ok(Some(square_png())));
+    // The ask waits until the row's first counted frame is drawn, so the icon lands after it:
+    // opening the window draws and asks before the summon counts anything.
+    brain.hold_icons();
+    let mut launcher = crate::open_over(cx, brain.clone());
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    brain.let_asks_go();
+    launcher.cx.run_until_parked();
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let (tally, arrived) = launcher
+        .view
+        .read_with(launcher.cx, |view, _| (view.icon_tally(), view.icon_arrived(path)));
+    assert_eq!((tally.of, tally.with, tally.late), (1, 0, 1), "{tally:?}");
+    let arrived = arrived.expect("the late icon's first frame");
+    let strength = |launcher: &mut Launcher, ms: u64| {
+        launcher.view.read_with(launcher.cx, |view, _| {
+            view.icon_strength(path, arrived + std::time::Duration::from_millis(ms))
+        })
+    };
+    assert!(strength(&mut launcher, 0) < 0.1, "a late icon came in at full strength");
+    let half = strength(&mut launcher, 50);
+    assert!(half > 0.3 && half < 1.0, "half way in, the icon is drawn at {half}");
+    assert!(strength(&mut launcher, 100) >= 0.999, "the fade did not end at 100 ms");
+    // The landing draw found the icon fading, so it asked for the frame after it.
+    assert!(
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.state_moving()),
+        "a fading icon asked for no next frame"
+    );
+    launcher
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(150));
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        !launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.state_moving()),
+        "something still moving after the fade"
+    );
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, _| view.set_reduce_motion(true)));
+    assert_eq!(
+        strength(&mut launcher, 0),
+        1.0,
+        "a late icon faded with less motion asked for"
+    );
+}
+
+/// The rows a viewport below those on screen have their icons asked for with the list's first
+/// frame, so a key or a wheel that brings them up finds them answered; nothing further down is.
+#[gpui::test]
+fn the_rows_a_viewport_below_are_asked_for_with_the_first_frame(cx: &mut TestAppContext) {
+    let rows: Vec<_> = (0..40)
+        .map(|at| {
+            let mut one = row("app", &format!("Item {at:02}"), "", "Application");
+            one.icon = Icon::File {
+                path: format!("C:\\app{at:02}.exe"),
+                letter: "I".into(),
+            };
+            one
+        })
+        .collect();
+    let brain = std::sync::Arc::new(flashrail_native::ui::brain::FakeBrain::new());
+    brain.hold_icons();
+    let mut launcher = crate::open_over(cx, brain.clone());
+    at_default_size(&mut launcher);
+    // The rows arrive at the default size, so its first frame is the one that asks.
+    brain.set_rows(rows);
+    launcher.typed("i");
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let asked: Vec<String> = launcher
+        .calls()
+        .iter()
+        .filter_map(|call| match call {
+            BrainCall::Icon(path) => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        asked.iter().any(|path| path == "C:\\app14.exe"),
+        "a row a viewport below was not asked for: {asked:?}"
+    );
+    assert!(
+        !asked.iter().any(|path| path == "C:\\app30.exe"),
+        "a row two viewports below was asked for: {asked:?}"
+    );
+    brain.let_asks_go();
 }
 
 /// A row keeps its width whether or not the list runs past the window: the scrollbar is drawn

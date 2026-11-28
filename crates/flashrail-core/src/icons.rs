@@ -176,6 +176,18 @@ impl Icons {
         Some(entry.icon.as_deref().map(str::to_string))
     }
 
+    /// What is remembered for `path`, as it was last made, without statting the file or making
+    /// anything: for the launcher's UI thread, which draws a row's icon from it in the row's
+    /// first frame and still asks [`Icons::data_uri`], which checks the file. It waits for the
+    /// cache's lock, which is held only to read or insert and never across a stat, a file read
+    /// or an extraction, so the wait is short and bounded; a `try_lock` would miss whenever a
+    /// read for another row holds it that instant. `None` when nothing is remembered or the
+    /// path has no icon.
+    pub fn peek(&self, path: &str) -> Option<Arc<str>> {
+        let cache = self.held();
+        cache.entries.get(path)?.icon.clone()
+    }
+
     /// Remembers `icon` for `path` as an extraction would, for the cases that cannot extract.
     #[cfg(test)]
     pub(crate) fn remember(&self, path: &str, icon: &str) {
@@ -738,6 +750,27 @@ pub(crate) fn wants_recall(attributes: u32) -> bool {
     const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
 
     attributes & (RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0
+}
+
+/// The picture files whose icon is their own picture: the formats Windows makes thumbnails of
+/// with nothing else installed (WebP through its codec, SECTION-FEEL S7). An `.svg` has none.
+#[cfg(windows)]
+const THUMBNAILED: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
+
+/// Whether `path` names a picture file whose icon is its own picture ([`THUMBNAILED`]), by its
+/// name alone, with no stat: the launcher's view counts these rows apart in the summon's line,
+/// and `app_icon_png` reads their icons in a table of their own (`Core::thumbnail_reads`), as a
+/// thumbnail can take half a second or more to make (a process's first).
+#[cfg(windows)]
+pub fn thumbnailed_name(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    THUMBNAILED.iter().any(|extension| lower.ends_with(extension))
+}
+
+/// No picture file has a thumbnail for an icon here: every icon is the extraction's.
+#[cfg(not(windows))]
+pub fn thumbnailed_name(_path: &str) -> bool {
+    false
 }
 
 /// Image files are returned as-is rather than going through GDI.

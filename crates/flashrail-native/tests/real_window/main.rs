@@ -103,6 +103,7 @@ in_child!(
     a_held_windows_key_opens_nothing,
     the_mouse_hook_lives_only_while_the_windows_key_is_down,
     a_tap_with_the_launcher_up_puts_it_away,
+    icons_arrive_with_their_rows,
     the_windows_key_down_is_handled_within_2_ms,
     the_launcher_shows_and_hides_without_a_transition,
 );
@@ -364,6 +365,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "launcher::the_launcher_shows_and_hides_without_a_transition",
         the_launcher_shows_and_hides_without_a_transition,
+    ),
+    (
+        "launcher::icons_arrive_with_their_rows",
+        icons_arrive_with_their_rows,
     ),
     ("launcher::shots", shots),
     ("launcher::shots_light", shots_light),
