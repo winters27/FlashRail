@@ -36,17 +36,25 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
 
+use flashrail_index::engine::index::{
+    Bounds as EngineBounds, Index, Listed, Scope as EngineScope, UnitBatch, UnitMeta,
+};
+use flashrail_index::engine::publish::{Row as EngineRow, Search as EngineSearch};
+use flashrail_index::engine::records::{
+    self, Entry, Kind as EntryKind, Outcome as EngineOutcome,
+};
+use flashrail_index::engine::storage;
 use flashrail_index::platform::fake::faults::FakeFaults;
 use flashrail_index::platform::fake::points::Point as FakePoint;
-use flashrail_index::platform::fake::store::{StopKind, WriteKind as StoreKind};
+use flashrail_index::platform::fake::store::{FakeStore, StopHook, StopKind, WriteKind as StoreKind};
 use flashrail_index::platform::fake::volume::{Disk, FakeNode, FsOp};
 use flashrail_index::platform::fake::Fake;
 use flashrail_index::platform::{
     Arm, Change, ChangeSource, ChildKind, Cursor, Fingerprint, FolderKey, Lister, Outcome,
-    PowerSource, SourceKind, Storage, StoreError, Target, UnitId, Volumes,
+    Points as _, PowerSource, SourceKind, Storage, StoreError, Target, UnitId, Volumes,
 };
 use flashrail_match::reference::generator::{
-    world_for, Feedback, Generator, Held, Op, OpKind, Platform, Point, Stop, WriteKind,
+    world_for, Bounds, Feedback, Generator, Held, Op, OpKind, Platform, Point, Stop, WriteKind,
     QUIET_EVERY, WIDE_CLASS,
 };
 use flashrail_match::reference::history::{History, Reach};
@@ -113,12 +121,20 @@ struct JobSteps {
 }
 
 /// What an index's search side answers, usable while a wake is in progress, as the real
-/// index's search thread is.
+/// index's search thread is. It reads the store it maps, as the search thread reads its
+/// mappings (card F1.1b's code check, M8).
 trait Search {
     /// Every row of the state it last mapped, or `None` before its first publish.
-    fn rows(&self) -> Option<Vec<Row>>;
+    fn rows(&self, store: &dyn Storage) -> Option<Vec<Row>>;
     /// What a query answers now, best first, at most `limit`, with `now` as the clock.
-    fn query(&self, text: &str, only_in: &[String], limit: usize, now: u32) -> Vec<Row>;
+    fn query(
+        &self,
+        store: &dyn Storage,
+        text: &str,
+        only_in: &[String],
+        limit: usize,
+        now: u32,
+    ) -> Vec<Row>;
 }
 
 /// Everything the harness asks of an index. The toy implements it now; the real index from
@@ -128,11 +144,13 @@ trait IndexUnderTest: Sized {
     type Config: Clone;
 
     /// Opens the index on the fake's store as process `owner`, with the settings the core holds
-    /// (changed in place by the harness, read by the index when it wakes).
+    /// (changed in place by the harness, read by the index when it wakes) and the seed's bounds
+    /// (design 11.4: tiny on half the seeds; card F1.1b's code check, M7).
     fn open(
         fake: &mut Fake,
         owner: u32,
         settings: Rc<RefCell<Scope>>,
+        bounds: Bounds,
         config: &Self::Config,
     ) -> Result<Self, StoreError>;
     /// One wake: a hidden arm's, a timer's, or the catch-up of a summon. The harness wakes the
@@ -189,9 +207,10 @@ impl<I: IndexUnderTest> IndexUnderTest for Opaque<I> {
         fake: &mut Fake,
         owner: u32,
         settings: Rc<RefCell<Scope>>,
+        bounds: Bounds,
         config: &Self::Config,
     ) -> Result<Self, StoreError> {
-        I::open(fake, owner, settings, config).map(Opaque)
+        I::open(fake, owner, settings, bounds, config).map(Opaque)
     }
     fn wake(&mut self, fake: &mut Fake) -> Woke {
         self.0.wake(fake)
@@ -1254,6 +1273,11 @@ struct World {
     in_burst: bool,
     /// The last publish before a stop, until the first publish after it is checked.
     reopen_before: Option<Vec<Row>>,
+    /// What the search side showed when the store last stopped, read by the store's stop hook
+    /// while its mappings still read (card F1.1b's code check, M8).
+    stopped_rows: Option<Vec<Row>>,
+    /// The seed's bounds, which every open hands the index (card F1.1b's code check, M7).
+    bounds: Bounds,
     /// Every row any publish showed since the last rest, the rest's own answer included: a row
     /// the last publish before a stop no longer showed had its removal published (card F1.1c,
     /// C2).
@@ -1621,12 +1645,12 @@ impl World {
     }
 
     /// A query placed at a point, through the search side.
-    fn check_query_at_point(&mut self, search: &dyn Search, now: u32) {
+    fn check_query_at_point(&mut self, search: &dyn Search, store: &dyn Storage, now: u32) {
         let text = match self.rng.pick(&self.history.rest) {
             Some(row) => row.name().chars().take(2).collect::<String>(),
             None => "e".to_string(),
         };
-        let got = search.query(&text, &[], 20, now);
+        let got = search.query(store, &text, &[], 20, now);
         let what = format!("the query {text:?} at a point");
         if got.len() > 20 {
             self.fail(format!("{what}: {} rows at limit 20", got.len()));
@@ -1721,6 +1745,7 @@ impl World {
     fn check_at_rest<I: IndexUnderTest>(
         &mut self,
         index: &I,
+        store: &FakeStore,
         rng: &mut flashrail_match::reference::generator::Rng,
         now: u32,
         quiet: bool,
@@ -1733,9 +1758,18 @@ impl World {
         self.stats.rests += 1;
         if quiet {
             self.stats.quiet += 1;
+            // Every delete-on-close file a power loss left was swept by the open after it
+            // (design 6.3; card F1.1b's code check, M10).
+            let left = store.scratch_left();
+            if !left.is_empty() {
+                self.fail(format!(
+                    "at a quiet rest, delete-on-close files made before the last stop are still there: {left:?}"
+                ));
+                return keyed;
+            }
         }
         let search = index.search();
-        let rows = search.rows();
+        let rows = search.rows(store);
         // What the index shows at the rest is the first publish of the next step's record.
         self.shown_since_rest = rows.iter().flatten().cloned().collect();
         let mut model_rows: Vec<Row> = keyed.iter().map(|(row, _)| row.clone()).collect();
@@ -1815,7 +1849,7 @@ impl World {
                 bucket,
             );
             for limit in LIMITS {
-                let got = search.query(&query.text, &query.only_in, limit, now);
+                let got = search.query(store, &query.text, &query.only_in, limit, now);
                 if got.len() > limit {
                     self.fail(format!(
                         "at rest, {query:?} at limit {limit} answers {} rows",
@@ -1968,12 +2002,20 @@ struct ToySearch {
 }
 
 impl Search for ToySearch {
-    fn rows(&self) -> Option<Vec<Row>> {
+    /// The toy keeps what it published in memory: it maps nothing.
+    fn rows(&self, _store: &dyn Storage) -> Option<Vec<Row>> {
         let answering = self.answering.borrow();
         answering.published.then(|| answering.rows.clone())
     }
 
-    fn query(&self, text: &str, only_in: &[String], limit: usize, now: u32) -> Vec<Row> {
+    fn query(
+        &self,
+        _store: &dyn Storage,
+        text: &str,
+        only_in: &[String],
+        limit: usize,
+        now: u32,
+    ) -> Vec<Row> {
         let key = (text.to_string(), only_in.to_vec(), now);
         let mut cache = self.cache.borrow_mut();
         let answering = self.answering.borrow();
@@ -2049,6 +2091,9 @@ enum Flaw {
     WrongDemoted,
     /// Answers each excluded folder's own row.
     AnswersExcludedFolder,
+    /// Keeps the delete-on-close scratch files a power loss left: its open sweeps nothing but
+    /// the files `CURRENT` names a successor of.
+    NoSweepAfterPowerLoss,
 }
 
 /// The last content of one listed folder.
@@ -2063,6 +2108,8 @@ struct Known {
     partial: bool,
     /// Where the folder itself said it is: its parent's key and its name (design 4.2).
     parent: Option<(FolderKey, Vec<u16>)>,
+    /// The path its listing reported (the follower stub hands it to the real index).
+    path: Vec<Vec<u16>>,
     /// While the folder will not list: the children it answered when it stopped. The design
     /// stores what its filters and scope admitted at the last listing (5.1); the toy keeps every
     /// entry and judges at its walk, so without this a rule input that went away would admit
@@ -2159,6 +2206,20 @@ struct Toy {
     job_blocked: bool,
     /// The battery saver, as the last power event (or the open) said.
     saver: bool,
+    /// The seed's bounds: a list rewrite falls due past `rewrite_floor` bytes (design 4.1).
+    bounds: Bounds,
+    /// The follower stub of card F1.2: it lists and admits as the toy does and stores nothing;
+    /// the real index beside it takes its listings, writes, publishes and answers.
+    follower: bool,
+    /// Whether this process made its listing scratch.
+    scratch_made: bool,
+}
+
+/// The toy's listing scratch, delete-on-close for the length of a crawl and named by the
+/// process (the stops before it), so one a power loss left is never the next process's own:
+/// the next open's sweep is the only thing that removes it (design 6.3).
+fn toy_scratch(store: &FakeStore) -> String {
+    format!("scratch-{}.tmp", store.stops_seen)
 }
 
 fn list_name(base: u64, list: u64) -> String {
@@ -2440,6 +2501,7 @@ fn decode_kept(text: &str) -> Kept {
                         rules: BTreeMap::new(),
                         stamp: parts[6].parse().unwrap_or(0),
                         parent,
+                        path: Vec::new(),
                         answered: None,
                         marks: Vec::new(),
                     },
@@ -2572,9 +2634,10 @@ impl IndexUnderTest for Toy {
         fake: &mut Fake,
         owner: u32,
         settings: Rc<RefCell<Scope>>,
+        bounds: Bounds,
         flaw: &Flaw,
     ) -> Result<Self, StoreError> {
-        Toy::open(fake, owner, *flaw, settings)
+        Toy::open(fake, owner, *flaw, settings, bounds)
     }
 
     fn wake(&mut self, fake: &mut Fake) -> Woke {
@@ -2724,9 +2787,36 @@ impl Toy {
         owner: u32,
         flaw: Flaw,
         settings: Rc<RefCell<Scope>>,
+        bounds: Bounds,
     ) -> Result<Self, StoreError> {
         fake.store.site = "open: lock";
         fake.store.lock(owner)?;
+        let mut toy = Self::blank(fake, flaw, settings, bounds);
+        toy.read_durable(fake, flaw)?;
+        Ok(toy)
+    }
+
+    /// The follower stub (card F1.2): it lists and admits as the toy does, keeps what it listed
+    /// in memory only, and writes nothing; it resumes each unit's change source at the real
+    /// index's durable cursor, so its first wake crawls from what the index holds.
+    fn open_follower(
+        fake: &mut Fake,
+        settings: Rc<RefCell<Scope>>,
+        bounds: Bounds,
+        cursors: BTreeMap<UnitId, Cursor>,
+    ) -> Self {
+        let mut toy = Self::blank(fake, Flaw::None, settings, bounds);
+        toy.follower = true;
+        toy.cursors = cursors.clone();
+        toy.committed_cursors = cursors;
+        for unit in fake.derive() {
+            toy.present.insert(unit.id, unit.present);
+            fake.resume(unit.id, toy.cursors.get(&unit.id).copied());
+        }
+        toy
+    }
+
+    fn blank(fake: &mut Fake, flaw: Flaw, settings: Rc<RefCell<Scope>>, bounds: Bounds) -> Self {
         let answering = Rc::new(RefCell::new(Answering::default()));
         let search = Rc::new(ToySearch {
             answering: answering.clone(),
@@ -2735,7 +2825,7 @@ impl Toy {
             cache: RefCell::new(HashMap::new()),
         });
         let scope = settings.borrow().clone();
-        let mut toy = Self {
+        Self {
             flaw,
             scope,
             present: BTreeMap::new(),
@@ -2782,7 +2872,16 @@ impl Toy {
             summoned: false,
             job_blocked: false,
             saver: fake.power.saver(),
-        };
+            bounds,
+            follower: false,
+            scratch_made: false,
+        }
+    }
+
+    /// The toy's own durable state: its commit point, its last whole record, every file the
+    /// commit point does not name deleted, then the first publish.
+    fn read_durable(&mut self, fake: &mut Fake, flaw: Flaw) -> Result<(), StoreError> {
+        let toy = self;
         if let Ok(current) = fake.store.read("CURRENT") {
             let (record, _) = last_record(&current);
             if let Some(record) = record {
@@ -2824,6 +2923,9 @@ impl Toy {
             list_name(toy.base, toy.list),
         ];
         for file in fake.store.files() {
+            if flaw == Flaw::NoSweepAfterPowerLoss && file.starts_with("scratch-") {
+                continue;
+            }
             if !named.contains(&file) {
                 toy.deletes.push(file);
             }
@@ -2832,6 +2934,16 @@ impl Toy {
         // A delete is a write point: a stop there ends this open.
         if fake.store.stopped {
             return Err(StoreError::Stopped);
+        }
+        // The listing scratch, delete-on-close and held for the process's life: a kill closes
+        // it, a power loss leaves it for the next open's sweep (design 6.3). It is the open's
+        // first write, so a seed that stops at an open's first write stops here.
+        let scratch = toy_scratch(&fake.store);
+        fake.store.site = "open: scratch";
+        match fake.store.create(&scratch, true) {
+            Ok(()) => toy.scratch_made = true,
+            Err(StoreError::Stopped) => return Err(StoreError::Stopped),
+            Err(_) => {}
         }
         if list.is_none() {
             // A first open: an empty list, named by the commit point.
@@ -2846,9 +2958,10 @@ impl Toy {
             fake.resume(unit.id, toy.cursors.get(&unit.id).copied());
         }
         if flaw != Flaw::OpensSilent {
-            toy.publish(fake, toy.durable.clone(), "open");
+            let durable = toy.durable.clone();
+            toy.publish(fake, durable, "open");
         }
-        Ok(toy)
+        Ok(())
     }
 
     fn write_current(&mut self, fake: &mut Fake, base: u64, list: u64) -> Result<(), StoreError> {
@@ -2881,6 +2994,10 @@ impl Toy {
 
     /// Publishes rows: the search side maps the pair they came from, then answers from them.
     fn publish(&mut self, fake: &mut Fake, mut rows: Vec<Row>, why: &str) {
+        if self.follower {
+            // The real index publishes.
+            return;
+        }
         match self.flaw {
             Flaw::PreviousStep => rows = std::mem::replace(&mut self.previous, rows),
             Flaw::WrongFacts => {
@@ -2958,7 +3075,7 @@ impl Toy {
                 .unwrap_or_else(|| (String::new(), SourceKind::Journal));
             let present = self.present.get(unit).copied().unwrap_or(false)
                 || self.flaw == Flaw::AnswersAbsent;
-            let mut node = Node::folder(Name::new(""), 1, 0);
+            let mut node = Node::folder(Name::new(""), *root as u64, 0);
             self.fill(*unit, *root, &mut node, &mut Vec::new(), &mount);
             // Named roots the tree from the unit's root does not reach (below a refused
             // folder): placed by the path their own listings gave.
@@ -2974,7 +3091,8 @@ impl Toy {
                             // No listing of the parent names it (refused, or never listed while
                             // busy), so the toy has no facts for its row: kept out of the walk
                             // from above as hidden, walked only as the named root's path.
-                            let mut made = Node::folder(Name::from_units(name.clone()), 0, 0);
+                            let mut made =
+                                Node::folder(Name::from_units(name.clone()), keys[depth] as u64, 0);
                             made.hidden = true;
                             // Its own listing gives what is below it, with their facts, so the
                             // next name along the path is found there, as is anything a named
@@ -3046,7 +3164,7 @@ impl Toy {
                 {
                     continue;
                 }
-                let mut node = Node::folder(Name::from_units(mark.clone()), 0, 0);
+                let mut node = Node::folder(Name::from_units(mark.clone()), *at as u64, 0);
                 node.hidden = true;
                 above.push(key);
                 let below = format!("{path}\\{}", String::from_utf16_lossy(mark));
@@ -3079,9 +3197,11 @@ impl Toy {
                 continue;
             }
             let name = Name::from_units(child.name.clone());
+            // A folder carries the fake's key, so the model's identities name the real folder
+            // (the follower stub reads them).
             let mut node = match child.kind {
                 ChildKind::File => Node::file(name, child.kib, child.time),
-                _ => Node::folder(name, 0, child.time),
+                _ => Node::folder(name, child.key.unwrap_or(0) as u64, child.time),
             };
             node.hidden = child.hidden;
             node.reparse = child.kind == ChildKind::Link;
@@ -3433,6 +3553,7 @@ impl Toy {
                         rules,
                         stamp,
                         parent: listing.parent,
+                        path: listing.path.clone(),
                         answered: None,
                         marks,
                     },
@@ -3492,6 +3613,7 @@ impl Toy {
                                 // Older than any listing.
                                 stamp: 0,
                                 parent: listing.parent,
+                                path: listing.path.clone(),
                                 answered: None,
                                 marks,
                             },
@@ -3517,8 +3639,20 @@ impl Toy {
         }
     }
 
-    /// Lists every folder of each present unit in `which` from its root.
+    /// Lists every folder of each present unit in `which` from its root, with a listing scratch
+    /// file open while it does.
     fn crawl(&mut self, fake: &mut Fake, which: &BTreeSet<UnitId>) {
+        // A process that could not make its listing scratch at its open (a full disk) makes it
+        // at a crawl. The follower stub writes nothing.
+        if !self.follower && !self.scratch_made {
+            let scratch = toy_scratch(&fake.store);
+            fake.store.site = "open: scratch";
+            self.scratch_made = fake.store.create(&scratch, true).is_ok();
+        }
+        self.crawl_inner(fake, which);
+    }
+
+    fn crawl_inner(&mut self, fake: &mut Fake, which: &BTreeSet<UnitId>) {
         self.grafts.retain(|(unit, _, _)| !which.contains(unit));
         let units: Vec<UnitId> = self
             .roots
@@ -3733,6 +3867,7 @@ impl Toy {
                             rules,
                             stamp,
                             parent: listing.parent,
+                            path: listing.path.clone(),
                             // A listing: what it admits is set at the walk that follows.
                             answered: None,
                             marks,
@@ -4186,6 +4321,10 @@ impl Toy {
     /// Appends one record of the batch in sectors and flushes it; the publish follows only a
     /// flushed commit.
     fn commit(&mut self, fake: &mut Fake, rows: &[Row]) -> Result<(), StoreError> {
+        if self.follower {
+            // The real index appends what the stub hands it after the wake.
+            return Ok(());
+        }
         let kept = Kept {
             known: self.known.clone(),
             stale: self.stale.clone(),
@@ -4209,6 +4348,9 @@ impl Toy {
         self.durable = rows.to_vec();
         self.durable_kept = kept;
         self.committed_cursors = self.cursors.clone();
+        // The toy rewrites past 64 KB whatever the seed's bounds (its flaws' paths were fixed
+        // with it); the real index's rewrites fall due at the seed's own floor.
+        let _ = self.bounds;
         if self.list_len > 64 * 1024 && self.job.is_none() {
             self.job = Some(Job::Rewrite(0));
         }
@@ -4322,6 +4464,566 @@ impl Toy {
     }
 }
 
+// ------------------------------------------------------------------ the real index (card F1.2)
+
+/// The engine's index under the harness, with its follower stubbed (card F1.2): the toy in
+/// follower mode reads the change sources, re-lists every folder of a unit whose records or
+/// events said so, and judges what the scope admits through the model's own walk over its
+/// listings, as the toy does; it stores nothing. After each of its wakes the stub hands the
+/// index every folder it holds listed, each child kept as the walk admits it (a row's file or
+/// folder), as a rule file the scope reads, or as a chain folder on a named root's path. The
+/// exclusions are left to the index: the stub's walk runs with none, and the index's scope
+/// predicate drops each excluded folder from its parent's content. Everything else (the change
+/// list and its records, `current_tree`, the publish, the base and its build, `CURRENT`,
+/// `LOCK`, the rebuild, the switch and the rewrite, the search side) is the engine's.
+struct Real {
+    engine: Index,
+    stub: Toy,
+    /// The core's settings, and the stub's copy of them without the exclusions.
+    settings: Rc<RefCell<Scope>>,
+    stripped: Rc<RefCell<Scope>>,
+    search: Rc<RealSearch>,
+    /// A batch the store refused, owed at a wake that happens anyway.
+    uncommitted: bool,
+    /// The settings changed since the last wake.
+    rescoped: bool,
+    /// The model's identities the stub's last tree admits, with the tree they came from.
+    admitted: Option<(Model, HashSet<Ident>)>,
+    bounds: EngineBounds,
+    /// What the last hand-over judged by: the admitted identities and the chain folders. When
+    /// either changes every folder is handed again; otherwise only those listed since.
+    handed_by: Option<(HashSet<Ident>, HashSet<(UnitId, FolderKey)>)>,
+    /// Each folder's listing stamp when it was last handed.
+    handed: HashMap<(UnitId, FolderKey), u64>,
+    /// The header each folder was last handed with: a folder the stub's crawl no longer reaches
+    /// is forgotten, as the toy forgets it, and handed once more as `unlisted` with nothing in
+    /// it, so the index never answers it from a listing of another time.
+    headers: HashMap<(UnitId, FolderKey), records::Header>,
+    /// Forgotten folders' listings a refused batch still owes.
+    owed: Vec<(UnitId, Listed)>,
+}
+
+/// The real index's search side, answering in the model's row type.
+struct RealSearch {
+    inner: EngineSearch,
+    settings: Rc<RefCell<Scope>>,
+}
+
+fn row_of(row: &EngineRow) -> Row {
+    Row {
+        unit: row.unit,
+        path: row.path.clone(),
+        is_dir: row.is_dir,
+        kib: row.kib,
+        time: row.time,
+        demoted: row.demoted,
+    }
+}
+
+impl Search for RealSearch {
+    fn rows(&self, store: &dyn Storage) -> Option<Vec<Row>> {
+        self.inner
+            .rows(store)
+            .map(|rows| rows.iter().map(row_of).collect())
+    }
+
+    fn query(
+        &self,
+        store: &dyn Storage,
+        text: &str,
+        only_in: &[String],
+        limit: usize,
+        now: u32,
+    ) -> Vec<Row> {
+        let bucket = self.settings.borrow().bucket;
+        self.inner
+            .query(store, text, only_in, limit, now, bucket)
+            .iter()
+            .map(row_of)
+            .collect()
+    }
+}
+
+fn engine_scope(scope: &Scope) -> EngineScope {
+    EngineScope {
+        roots: scope.roots.clone(),
+        excluded: scope.excluded.clone(),
+        drop_system: scope.system == model::SystemRule::Drop,
+        noise_version: scope.noise_version,
+        defaults_version: scope.defaults_version,
+    }
+}
+
+fn stripped(scope: &Scope) -> Scope {
+    Scope {
+        excluded: Vec::new(),
+        ..scope.clone()
+    }
+}
+
+/// The harness's bounds as the engine takes them, the list growing in 4 KB steps so the fake
+/// store's files stay small (the design's 1 MB is the full bounds' own).
+fn engine_bounds(bounds: Bounds) -> EngineBounds {
+    EngineBounds {
+        cap: u64::from(bounds.cap),
+        dead: u64::from(bounds.dead),
+        priority: u64::from(bounds.priority),
+        rewrite_floor: u64::from(bounds.rewrite_floor),
+        growth: 4096,
+        run_bytes: 8 << 20,
+    }
+}
+
+fn wtf8_path(names: &[Vec<u16>]) -> Vec<Vec<u8>> {
+    names.iter().map(|name| records::wtf8(name)).collect()
+}
+
+/// Whether a file's name is one the scope's rules read.
+fn is_rule_file(name: &[u16]) -> bool {
+    let text = String::from_utf16_lossy(name);
+    RULE_FILES.iter().any(|rule| rule.eq_ignore_ascii_case(&text))
+}
+
+impl Real {
+    fn metas(&self) -> Vec<UnitMeta> {
+        self.stub
+            .roots
+            .iter()
+            .map(|(unit, root)| UnitMeta {
+                id: *unit,
+                mount: self
+                    .stub
+                    .mounts
+                    .get(unit)
+                    .map(|(mount, _)| mount.clone())
+                    .unwrap_or_default(),
+                root: *root as u64,
+                present: self.stub.present.get(unit).copied().unwrap_or(false),
+            })
+            .collect()
+    }
+
+    /// The identities the stub's last tree admits.
+    fn admitted(&mut self) -> HashSet<Ident> {
+        let Some((tree, _)) = &self.stub.last_tree else {
+            return HashSet::new();
+        };
+        if let Some((was, idents)) = &self.admitted {
+            if was == tree {
+                return idents.clone();
+            }
+        }
+        let idents: HashSet<Ident> = tree
+            .entries_keyed()
+            .into_iter()
+            .map(|(_, ident)| ident)
+            .collect();
+        self.admitted = Some((tree.clone(), idents.clone()));
+        idents
+    }
+
+    /// Every folder the stub holds listed, placed in its tree and admitted, on a named root's
+    /// path, or a unit's root, as the index takes it.
+    fn batches(&mut self) -> Vec<UnitBatch> {
+        let idents = self.admitted();
+        let placed = self.stub.placed.borrow().clone();
+        let chains: HashSet<(UnitId, FolderKey)> = self
+            .stub
+            .grafts
+            .iter()
+            .flat_map(|(unit, _, keys)| keys.iter().map(move |key| (*unit, *key)))
+            .collect();
+        let mut by_unit: BTreeMap<UnitId, Vec<Listed>> = BTreeMap::new();
+        let judged_by = (idents.clone(), chains.clone());
+        let all = self.handed_by.as_ref() != Some(&judged_by) || self.uncommitted;
+        if all {
+            self.handed.clear();
+        }
+        self.handed_by = Some(judged_by);
+        let mut keys: Vec<&(UnitId, FolderKey)> = self.stub.known.keys().collect();
+        keys.sort();
+        for &(unit, key) in keys {
+            // A folder that will not list now is handed its last good listing; one never listed
+            // in this process (its stamp 0: only its rule files were read) is not.
+            let stamp = self.stub.known[&(unit, key)].stamp;
+            if (self.stub.stale.contains(&(unit, key)) && stamp == 0)
+                || !placed.contains_key(&(unit, key))
+            {
+                continue;
+            }
+            if self.handed.get(&(unit, key)) == Some(&stamp) {
+                continue;
+            }
+            self.handed.insert((unit, key), stamp);
+            if self.stub.present.get(&unit) != Some(&true) {
+                continue;
+            }
+            let root = self.stub.roots.get(&unit).copied();
+            let wanted = root == Some(key)
+                || idents.contains(&(key as u64, Vec::new()))
+                || chains.contains(&(unit, key));
+            if !wanted {
+                continue;
+            }
+            let known = &self.stub.known[&(unit, key)];
+            let mut entries = Vec::new();
+            for child in &known.children {
+                let kind = match child.kind {
+                    ChildKind::File => {
+                        if idents.contains(&(key as u64, child.name.clone())) {
+                            EntryKind::File
+                        } else if is_rule_file(&child.name) {
+                            EntryKind::Rule
+                        } else {
+                            continue;
+                        }
+                    }
+                    ChildKind::Folder | ChildKind::Link | ChildKind::Partial => {
+                        let Some(child_key) = child.key else {
+                            continue;
+                        };
+                        if idents.contains(&(child_key as u64, Vec::new())) {
+                            match child.kind {
+                                ChildKind::Folder => EntryKind::Folder,
+                                ChildKind::Link => EntryKind::Link,
+                                _ => EntryKind::Partial,
+                            }
+                        } else if child.kind == ChildKind::Folder
+                            && chains.contains(&(unit, child_key))
+                        {
+                            EntryKind::Chain
+                        } else {
+                            continue;
+                        }
+                    }
+                };
+                entries.push(Entry {
+                    name: records::wtf8(&child.name),
+                    kind,
+                    hidden: child.hidden,
+                    kib: if kind == EntryKind::File { child.kib } else { 0 },
+                    time: child.time,
+                    key: child.key.map_or(0, |key| key as u64),
+                });
+            }
+            // A named root below a folder that lists nothing (refused, a placeholder, a link)
+            // is reached by its path: the next folder on it is a chain entry there.
+            for (graft_unit, names, graft_keys) in &self.stub.grafts {
+                if *graft_unit != unit {
+                    continue;
+                }
+                for depth in 0..graft_keys.len() {
+                    let above = if depth == 0 { root } else { Some(graft_keys[depth - 1]) };
+                    if above != Some(key) {
+                        continue;
+                    }
+                    let name = records::wtf8(&names[depth]);
+                    if !entries.iter().any(|entry| entry.name == name) {
+                        entries.push(Entry {
+                            name,
+                            kind: EntryKind::Chain,
+                            hidden: false,
+                            kib: 0,
+                            time: 0,
+                            key: graft_keys[depth] as u64,
+                        });
+                    }
+                }
+            }
+            entries.sort_by(|a, b| a.name.cmp(&b.name));
+            let (parent, name) = match (&known.parent, root == Some(key)) {
+                (_, true) | (None, _) => (0, Vec::new()),
+                (Some((parent, name)), false) => (*parent as u64, records::wtf8(name)),
+            };
+            let outcome = if known.refused {
+                EngineOutcome::Refused
+            } else if known.partial {
+                EngineOutcome::Partial
+            } else {
+                EngineOutcome::Listed
+            };
+            let path = if root == Some(key) {
+                Vec::new()
+            } else {
+                wtf8_path(&known.path)
+            };
+            let header = records::Header {
+                key: key as u64,
+                parent,
+                name,
+                path: records::join_path(&path),
+                time: 0,
+                hidden: false,
+                outcome,
+                case_sensitive: known.case_sensitive,
+                stamp: 0,
+            };
+            self.headers.insert((unit, key), header.clone());
+            by_unit
+                .entry(unit)
+                .or_default()
+                .push(Listed { header, entries });
+        }
+        // Folders the stub's crawl no longer reaches, in a unit it holds present.
+        let forgotten: Vec<(UnitId, FolderKey)> = self
+            .headers
+            .keys()
+            .filter(|(unit, key)| {
+                self.stub.present.get(unit) == Some(&true)
+                    && !self.stub.known.contains_key(&(*unit, *key))
+            })
+            .copied()
+            .collect();
+        for (unit, key) in forgotten {
+            let mut header = self.headers.remove(&(unit, key)).expect("handed");
+            header.outcome = EngineOutcome::Unlisted;
+            self.handed.remove(&(unit, key));
+            self.owed.push((
+                unit,
+                Listed {
+                    header,
+                    entries: Vec::new(),
+                },
+            ));
+        }
+        // Owed until a batch takes them, unless listed again since.
+        let known = &self.stub.known;
+        self.owed
+            .retain(|(unit, listed)| !known.contains_key(&(*unit, listed.header.key as u128)));
+        for (unit, listed) in &self.owed {
+            by_unit.entry(*unit).or_default().push(listed.clone());
+        }
+        by_unit
+            .into_iter()
+            .map(|(unit, listings)| UnitBatch {
+                unit,
+                listings,
+                cursor: self.stub.cursors.get(&unit).copied(),
+            })
+            .collect()
+    }
+
+    /// The batch the index failed to append: its follower goes back to the durable cursors and
+    /// does it again at a wake that happens anyway (design 4.1).
+    fn roll_back(&mut self, fake: &mut Fake) {
+        self.uncommitted = true;
+        self.stub.uncommitted = true;
+        let mut committed = BTreeMap::new();
+        for unit in self.engine.units() {
+            if let Some(cursor) = self.engine.cursor(unit) {
+                committed.insert(unit, cursor);
+            }
+        }
+        for (unit, cursor) in &self.stub.cursors.clone() {
+            let back = committed.get(unit).copied();
+            if back != Some(*cursor) {
+                fake.resume(*unit, back);
+            }
+        }
+        self.stub.cursors = committed;
+    }
+}
+
+impl IndexUnderTest for Real {
+    type Config = ();
+
+    fn open(
+        fake: &mut Fake,
+        owner: u32,
+        settings: Rc<RefCell<Scope>>,
+        bounds: Bounds,
+        _config: &(),
+    ) -> Result<Self, StoreError> {
+        let units = fake.derive();
+        let metas = units
+            .iter()
+            .map(|unit| UnitMeta {
+                id: unit.id,
+                mount: unit.display.clone(),
+                root: unit.root as u64,
+                present: unit.present,
+            })
+            .collect();
+        let bounds = engine_bounds(bounds);
+        // The settings are read before the open, whose publish reaches a point where the harness
+        // may change them.
+        let scope = engine_scope(&settings.borrow());
+        let stripped_scope = Rc::new(RefCell::new(stripped(&settings.borrow())));
+        let engine = Index::open(fake, owner, scope, bounds, metas)?;
+        let mut cursors = BTreeMap::new();
+        for unit in &units {
+            if let Some(cursor) = engine.cursor(unit.id) {
+                cursors.insert(unit.id, cursor);
+            }
+        }
+        let mut stub = Toy::open_follower(fake, stripped_scope.clone(), Bounds::FULL, cursors);
+        for unit in units {
+            stub.roots.insert(unit.id, unit.root);
+            stub.mounts
+                .insert(unit.id, (unit.display.clone(), unit.source));
+        }
+        let search = Rc::new(RealSearch {
+            inner: engine.search(),
+            settings: settings.clone(),
+        });
+        Ok(Real {
+            engine,
+            stub,
+            settings,
+            stripped: stripped_scope,
+            search,
+            uncommitted: false,
+            rescoped: false,
+            admitted: None,
+            bounds,
+            handed_by: None,
+            handed: HashMap::new(),
+            headers: HashMap::new(),
+            owed: Vec::new(),
+        })
+    }
+
+    fn wake(&mut self, fake: &mut Fake) -> Woke {
+        if fake.store.stopped {
+            return Woke::Died;
+        }
+        if std::mem::take(&mut self.rescoped) {
+            let scope = engine_scope(&self.settings.borrow());
+            if self.engine.set_scope(fake, scope).is_err() {
+                return Woke::Died;
+            }
+        }
+        let stub = self.stub.wake_inner(fake);
+        if fake.store.stopped {
+            return Woke::Died;
+        }
+        let metas = self.metas();
+        if self.engine.set_units(fake, metas).is_err() {
+            return if fake.store.stopped {
+                Woke::Died
+            } else {
+                Woke::Idle
+            };
+        }
+        let batches = self.batches();
+        let appended = match self.engine.batch(fake, batches) {
+            Ok(appended) => {
+                self.uncommitted = false;
+                self.stub.uncommitted = false;
+                self.owed.clear();
+                appended
+            }
+            Err(StoreError::Stopped) => return Woke::Died,
+            Err(_) => {
+                if fake.store.stopped {
+                    return Woke::Died;
+                }
+                self.roll_back(fake);
+                return Woke::Idle;
+            }
+        };
+        let stepped = self.engine.wants_a_step();
+        if let Err(StoreError::Stopped) = self.engine.step(fake) {
+            return Woke::Died;
+        }
+        if fake.store.stopped {
+            return Woke::Died;
+        }
+        if stub == Woke::Worked || appended || stepped {
+            Woke::Worked
+        } else {
+            Woke::Idle
+        }
+    }
+
+    fn summon(&mut self, fake: &mut Fake) {
+        self.stub.summon(fake);
+        // A wake that happens anyway: a refused step and a waiting switch try again.
+        let _ = self.engine.retry(fake);
+    }
+
+    fn hide(&mut self, _fake: &mut Fake) {}
+
+    fn settings_changed(&mut self, fake: &mut Fake) {
+        *self.stripped.borrow_mut() = stripped(&self.settings.borrow());
+        self.stub.settings_changed(fake);
+        self.rescoped = true;
+        // The index judges every listing by the new predicate: each is handed again.
+        self.handed_by = None;
+    }
+
+    fn volumes_changed(&mut self, fake: &mut Fake) {
+        self.stub.volumes_changed(fake);
+    }
+
+    fn power_changed(&mut self, fake: &mut Fake) {
+        self.stub.power_changed(fake);
+    }
+
+    fn search(&self) -> Rc<dyn Search> {
+        self.search.clone()
+    }
+
+    fn start(&mut self, job: Job) {
+        self.engine.start(matches!(job, Job::Rebuild(_)));
+    }
+
+    fn abandon(&mut self, fake: &mut Fake) {
+        let _ = self.engine.abandon(fake);
+    }
+
+    fn file(&self, role: Held) -> Option<String> {
+        let (n, k, _) = self.engine.pair(0)?;
+        Some(match role {
+            Held::Current => storage::current_name(0),
+            Held::List => storage::list_name(0, n, k),
+            Held::OldBase => flashrail_index::engine::base::file_name(0, n, "nodes.bin"),
+        })
+    }
+
+    fn next_deadline(&self, fake: &Fake) -> Option<u64> {
+        self.engine.wants_a_step().then_some(fake.clock.millis)
+    }
+
+    fn job_steps(&self) -> JobSteps {
+        JobSteps {
+            rebuild: 3,
+            switch: 3,
+            rewrite: 3,
+        }
+    }
+
+    fn settled(&self) -> bool {
+        self.engine.settled() && !self.uncommitted && !self.stub.uncommitted
+    }
+
+    fn explain(&self, row: &Row) -> String {
+        let _ = self.bounds;
+        let mount = self
+            .stub
+            .mounts
+            .get(&row.unit)
+            .map(|(mount, _)| mount.clone())
+            .unwrap_or_default();
+        let names: Vec<Vec<u8>> = row
+            .path
+            .strip_prefix(&mount)
+            .unwrap_or(&row.path)
+            .split('\\')
+            .filter(|part| !part.is_empty())
+            .map(|part| part.as_bytes().to_vec())
+            .collect();
+        format!(
+            "the real index: job {:?} waiting {} uncommitted {}; along the path {}\n  its stub: {}",
+            self.engine.job(),
+            self.engine.waiting(),
+            self.uncommitted,
+            self.engine.describe(row.unit, &names),
+            self.stub.explain(row)
+        )
+    }
+}
+
 fn sorted_children(
     mut children: Vec<flashrail_index::platform::Child>,
 ) -> Vec<flashrail_index::platform::Child> {
@@ -4415,6 +5117,40 @@ struct Run {
     /// How many ranges the index registered for its mapped views: none, and no in-page error
     /// can land.
     registered: u32,
+    /// The lists and bases jobs made in steps that drew no job, and of them the rewrites' lists.
+    rewrites: usize,
+    bound_rewrites: usize,
+}
+
+/// The lists and bases jobs made in a stretch of the store's log, by their names: a rewrite's
+/// list `changes-<n>-<k>` with `k` past 0, a rebuild's `base-<n>` past the first.
+fn jobs_made(
+    log: &[flashrail_index::platform::fake::store::Logged],
+    seen: &mut BTreeSet<String>,
+) -> (usize, usize) {
+    let mut rewrites: BTreeSet<&str> = BTreeSet::new();
+    let mut rebuilds: BTreeSet<&str> = BTreeSet::new();
+    for logged in log {
+        let file = logged.file.as_str();
+        if !seen.insert(file.to_string()) {
+            continue;
+        }
+        let name = file.rsplit('\\').next().unwrap_or(file);
+        if name.starts_with("changes-")
+            && name
+                .trim_end_matches(".log")
+                .rsplit('-')
+                .next()
+                .is_some_and(|k| k != "0")
+        {
+            rewrites.insert(file);
+        }
+        // Each unit's first base comes from its first listings on every seed.
+        if name == "header.bin" && !file.contains("base-0\\") && !file.contains("base-1\\") {
+            rebuilds.insert(file);
+        }
+    }
+    (rewrites.len(), rebuilds.len())
 }
 
 /// The rest of the run after a stop: the index opened again through every stop the store is
@@ -4430,11 +5166,12 @@ fn open_index<I: IndexUnderTest>(
         fake.process_ended();
         world.borrow_mut().event(Event::Start);
         let settings = world.borrow().scope_now.clone();
-        match I::open(fake, 1, settings, config) {
+        let bounds = world.borrow().bounds;
+        match I::open(fake, 1, settings, bounds, config) {
             Ok(index) => {
                 // An open publishes its durable state before any crawl, so a crash check
                 // compares what was durable, never what a catch-up healed (card F1.1c, M3).
-                if index.search().rows().is_none() {
+                if index.search().rows(&fake.store).is_none() {
                     return Err("the index opened without publishing its durable state".into());
                 }
                 *world.borrow().search.borrow_mut() = Some(index.search());
@@ -4462,8 +5199,9 @@ fn reopen<I: IndexUnderTest>(
 ) -> Result<(), String> {
     out.crashes
         .push(fake.store.log.last().map_or("", |logged| logged.site));
-    // What the index showed when it stopped: its last publish.
-    let before = index.search().rows().unwrap_or_default();
+    // What the index showed when it stopped: its last publish, read by the store's stop hook
+    // while the mappings still read (card F1.1b's code check, M8).
+    let before = world.borrow_mut().stopped_rows.take().unwrap_or_default();
     world.borrow_mut().reopen_before = Some(before);
     *index = open_index(fake, world, out, config)?;
     first_publish(index, fake, world);
@@ -4489,7 +5227,7 @@ fn after_call<I: IndexUnderTest>(
 
 /// Checks the first publish after a stop against the last one before it.
 fn first_publish<I: IndexUnderTest>(index: &I, fake: &Fake, world: &Rc<RefCell<World>>) {
-    let Some(rows) = index.search().rows() else {
+    let Some(rows) = index.search().rows(&fake.store) else {
         return;
     };
     let Some(before) = world.borrow_mut().reopen_before.take() else {
@@ -4600,7 +5338,7 @@ fn rest<I: IndexUnderTest>(
         if reason.is_none() {
             if fake.points.waiting() > 0 {
                 for pending in fake.points.drain() {
-                    pending(&mut fake.disk, &mut fake.faults);
+                    pending(&mut fake.disk, &mut fake.faults, &fake.store);
                 }
                 again = false;
                 continue;
@@ -4670,7 +5408,7 @@ fn rest<I: IndexUnderTest>(
         // again, as its records would.
         again = woke == Woke::Worked || world.borrow().applied != applied_before;
         if woke == Woke::Worked {
-            if let Some(rows) = index.search().rows() {
+            if let Some(rows) = index.search().rows(&fake.store) {
                 let mut w = world.borrow_mut();
                 w.check_in_step(&rows, "a publish");
                 w.shown(&rows);
@@ -4761,6 +5499,8 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
         order: Vec::new(),
         in_burst: false,
         reopen_before: None,
+        stopped_rows: None,
+        bounds: generator.bounds,
         shown_since_rest: HashSet::new(),
         notify: Notify::default(),
         owed: None,
@@ -4780,6 +5520,18 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
     {
         let world = world.clone();
         fake.observer = Some(Box::new(move |_| world.borrow_mut().observe()));
+    }
+    {
+        // A stop reads what the search side shows first, while its mappings still read (card
+        // F1.1b's code check, M8).
+        let world = world.clone();
+        let hook: Rc<RefCell<dyn FnMut(&FakeStore)>> =
+            Rc::new(RefCell::new(move |store: &FakeStore| {
+                let search = world.borrow().search.borrow().clone();
+                let rows = search.and_then(|search| search.rows(store));
+                world.borrow_mut().stopped_rows = Some(rows.unwrap_or_default());
+            }));
+        fake.store.before_stop = StopHook(Some(hook));
     }
     let mut out = Run::default();
     // Some seeds stop at the very first open's writes, so they are crash points too.
@@ -4809,6 +5561,7 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
     // Timed platform states: (step they end at, what ends).
     let mut ends: Vec<(u64, Platform)> = Vec::new();
     let mut restart_next = false;
+    let mut job_files: BTreeSet<String> = BTreeSet::new();
     let mut feedback = Feedback::default();
     let first = rest(
         &mut index,
@@ -4837,7 +5590,7 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
         let now = fake.clock.seconds();
         let mut w = world.borrow_mut();
         w.event(Event::Rest);
-        let keyed = w.check_at_rest(&index, &mut rng, now, true);
+        let keyed = w.check_at_rest(&index, &fake.store, &mut rng, now, true);
         w.rested(keyed, true, fake.store.full);
     }
     for _ in 0..steps {
@@ -4931,9 +5684,9 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
             // The next start, which ends a regained window: a kill, so its first publish is
             // held to the last one before it as any stop's is (card F1.1c, M2).
             restart_next = false;
-            let before = index.search().rows().unwrap_or_default();
             drop(index);
             fake.store.stop(StopKind::Kill);
+            let before = world.borrow_mut().stopped_rows.take().unwrap_or_default();
             world.borrow_mut().reopen_before = Some(before);
             index = match open_index(&mut fake, &world, &mut out, &config.index) {
                 Ok(index) => index,
@@ -5030,7 +5783,8 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
                     Platform::SecondProcess => {
                         let before = fake.store.log.len();
                         let settings = world.borrow().scope_now.clone();
-                        let second = I::open(&mut fake, 2, settings, &config.index);
+                        let bounds = world.borrow().bounds;
+                        let second = I::open(&mut fake, 2, settings, bounds, &config.index);
                         if !matches!(second, Err(StoreError::Locked))
                             || fake.store.log.len() != before
                         {
@@ -5071,25 +5825,26 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
                     let pending_op = op.clone();
                     let now = step.now;
                     let pending: flashrail_index::platform::fake::points::Pending =
-                        Box::new(move |disk: &mut Disk, faults: &mut FakeFaults| {
+                        Box::new(move |disk: &mut Disk, faults: &mut FakeFaults, store: &FakeStore| {
                             // A query at the point: what the index answers now is checked
-                            // first, through its search side.
+                            // first, through its search side, reading its mappings.
                             let search = pending_world.borrow().search.borrow().clone();
                             if let Some(search) = search {
+                                let rows = search.rows(store);
                                 let mut w = pending_world.borrow_mut();
-                                if let Some(rows) = search.rows() {
+                                if let Some(rows) = rows {
                                     w.check_in_step(&rows, "a query at a point");
                                 } else {
                                     w.observe();
                                 }
-                                w.check_query_at_point(&*search, now);
+                                w.check_query_at_point(&*search, store, now);
                             }
                             let mut w = pending_world.borrow_mut();
                             w.apply(at, &pending_op, disk, now);
                             raise_faults(&pending_op, faults, &mut w);
                         });
                     if let Some(now_pending) = fake.points.push(fake_point(point), pending) {
-                        now_pending(&mut fake.disk, &mut fake.faults);
+                        now_pending(&mut fake.disk, &mut fake.faults, &fake.store);
                     }
                 }
             }
@@ -5167,6 +5922,21 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
                 break;
             }
         }
+        // Jobs the index started on its own: the lists and bases it made in a step that drew no
+        // rebuild or rewrite, by their names in the store's log (card F1.1b's code check, M7).
+        let asked = step.ops.iter().any(|op| {
+            op.platform
+                .iter()
+                .any(|platform| matches!(platform, Platform::Rebuild | Platform::Rewrite))
+        });
+        // A job's files written again (a refused switch or rewrite retried) are its own first
+        // step's: only names new to the run count.
+        let (rewrites, rebuilds) =
+            jobs_made(&fake.store.log[before.min(fake.store.log.len())..], &mut job_files);
+        if !asked {
+            out.rewrites += rewrites + rebuilds;
+            out.bound_rewrites += rewrites;
+        }
         for logged in &fake.store.log[before.min(fake.store.log.len())..] {
             let at = match logged.kind {
                 StoreKind::Write => 0,
@@ -5202,7 +5972,7 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
         w.event(Event::Rest);
         let open = w.windows.open();
         w.rest_windows.push((step.number, open));
-        let keyed = w.check_at_rest(&index, &mut rng, now, step.quiet);
+        let keyed = w.check_at_rest(&index, &fake.store, &mut rng, now, step.quiet);
         w.rested(keyed, step.quiet, fake.store.full);
     }
     let mut w = world.borrow_mut();
@@ -5384,6 +6154,21 @@ fn seeds_holding_the_machine<I: IndexUnderTest>(
 where
     I::Config: Sync,
 {
+    seeds_from::<I>(0..seeds, steps, config)
+}
+
+/// Every seed of `range`, as `seeds_holding_the_machine` runs them; a range of even length
+/// starting at an even seed keeps its even seeds first.
+fn seeds_from<I: IndexUnderTest>(
+    range: std::ops::Range<u64>,
+    steps: u64,
+    config: &Config<I::Config>,
+) -> Vec<Run>
+where
+    I::Config: Sync,
+{
+    let first = range.start;
+    let seeds = range.end.saturating_sub(range.start);
     let threads = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
         .min(seeds as usize)
@@ -5403,11 +6188,12 @@ where
                         // The even seeds, whose wide folder is the larger, go first, so the
                         // slowest runs are not the last to start.
                         let evens = seeds.div_ceil(2);
-                        let seed = if at < evens {
-                            at * 2
-                        } else {
-                            (at - evens) * 2 + 1
-                        };
+                        let seed = first
+                            + if at < evens {
+                                at * 2
+                            } else {
+                                (at - evens) * 2 + 1
+                            };
                         TIMES.with(|times| *times.borrow_mut() = [0.0; 16]);
                         let began = Instant::now();
                         let mut ran = run::<I>(seed, steps, config);
@@ -5468,13 +6254,88 @@ fn all_points_but(kept: Option<FakePoint>) -> Vec<FakePoint> {
 /// M18): an outside load raises it, and the asserts are on counts only.
 #[test]
 fn index_equals_model() {
+    equals_model::<Toy>(0..100, 200, &Config::of(Flaw::None), "index_equals_model");
+}
+
+/// The seeds the real index's long runs take: `FLASHRAIL_SEEDS` as `from..to`, else the
+/// default.
+fn seed_range(default: std::ops::Range<u64>) -> std::ops::Range<u64> {
+    std::env::var("FLASHRAIL_SEEDS")
+        .ok()
+        .and_then(|text| {
+            let (from, to) = text.split_once("..")?;
+            Some(from.trim().parse().ok()?..to.trim().parse().ok()?)
+        })
+        .unwrap_or(default)
+}
+
+/// Card F1.2's real index, its follower stubbed (S8): 0 differences at every quiet rest, 0
+/// breaches between them, on 100 seeds of 200 steps.
+#[test]
+fn index_equals_model_real() {
+    let steps = std::env::var("FLASHRAIL_STEPS")
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(200);
+    equals_model::<Real>(
+        seed_range(0..100),
+        steps,
+        &Config::of(()),
+        "index_equals_model_real",
+    );
+}
+
+/// The same on 10,000 seeds of 1,000 steps in release (design 11.4), in parts of
+/// `FLASHRAIL_SEEDS` so each fits a build slot.
+#[test]
+#[ignore = "release, through build-slot, FLASHRAIL_SEEDS=from..to"]
+fn index_equals_model_real_long() {
+    let seeds = seed_range(0..10_000);
+    equals_model::<Real>(seeds, 1_000, &Config::of(()), "index_equals_model_real_long");
+}
+
+/// The wide seed class (D223 (b)) against the real index: folders of 65,536, 131,072 and 71,172
+/// entries from the start, edited, on the same three seeds.
+#[test]
+#[ignore = "the wide seed class: release, through build-slot"]
+fn index_equals_model_real_wide() {
+    let _machine = MACHINE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    for entries in WIDE_CLASS {
+        for seed in 0..3 {
+            let began = Instant::now();
+            let mut config = Config::of(());
+            config.wide = Some(entries);
+            let ran = run::<Real>(seed, 8, &config);
+            if let Some(failure) = ran.failure {
+                panic!("{entries} entries: {failure}");
+            }
+            println!(
+                "BENCH index_equals_model_real_wide entries={entries} seed={seed} steps=8 wall {:.2} s",
+                began.elapsed().as_secs_f64()
+            );
+        }
+    }
+}
+
+/// The runs of `seeds` against the model, each held to every count the harness keeps.
+fn equals_model<I: IndexUnderTest>(
+    seeds: std::ops::Range<u64>,
+    steps: u64,
+    config: &Config<I::Config>,
+    name: &str,
+) where
+    I::Config: Sync,
+{
     let machine = MACHINE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let began = Instant::now();
-    let runs = seeds_holding_the_machine::<Toy>(100, 200, &Config::of(Flaw::None));
+    let runs = seeds_from::<I>(seeds.clone(), steps, config);
     let took = began.elapsed().as_secs_f64();
     drop(machine);
+    let count = seeds.end - seeds.start;
     let mut wakes = 0;
     let mut crashes = 0;
     let mut stats = Stats::default();
@@ -5519,7 +6380,7 @@ fn index_equals_model() {
     }
     let times = TIMES.with(|times| *times.borrow());
     println!(
-        "INDEX_EQUALS_MODEL seeds=100 steps=200 wakes={wakes} crashes={crashes} rests={} queries={} (observe {:.1}, in-step checks {:.1}, rest checks {:.1}, wakes {:.1} including observe, generator {:.1})",
+        "INDEX_EQUALS_MODEL {name} seeds={count} steps={steps} wakes={wakes} crashes={crashes} rests={} queries={} (observe {:.1}, in-step checks {:.1}, rest checks {:.1}, wakes {:.1} including observe, generator {:.1})",
         stats.rests, stats.queries, times[0], times[1], times[2], times[3], times[4]
     );
     println!(
@@ -5533,11 +6394,42 @@ fn index_equals_model() {
     println!(
         "INDEX_EQUALS_MODEL points the index reached by kind {points:?}; drained at rest {drained}"
     );
+    // The seed's bounds reach the index (card F1.1b's code check, M7): the jobs a real index's
+    // tiny seeds start on their own (by the names in the store's log, never the index's word)
+    // far outnumber the full seeds', whose bounds a harness world never reaches.
+    if runs.iter().any(|run| !run.through) && count >= 20 {
+        let (mut tiny, mut full) = (0, 0);
+        for (at, run) in runs.iter().enumerate() {
+            if (seeds.start + at as u64) % 2 == 0 {
+                tiny += run.rewrites;
+            } else {
+                full += run.rewrites;
+            }
+        }
+        let rewrites = |even: bool| -> usize {
+            runs.iter()
+                .enumerate()
+                .filter(|(at, _)| ((seeds.start + *at as u64) % 2 == 0) == even)
+                .map(|(_, run)| run.bound_rewrites)
+                .sum()
+        };
+        println!(
+            "INDEX_EQUALS_MODEL jobs made: tiny seeds {tiny}, full seeds {full}; rewrites alone: tiny {}, full {}",
+            rewrites(true),
+            rewrites(false)
+        );
+        // Measured 2.5 times over 20 seeds; a job asked for whose first write a full disk or a
+        // scanner put off to a later step counts on both sides.
+        assert!(
+            tiny * 5 > full * 8,
+            "the tiny seeds made {tiny} jobs against the full seeds' {full}: the bounds did not reach the index"
+        );
+    }
     let busiest = BUSIEST.with(std::cell::Cell::get);
     // D228 (a): 60 s of the busiest thread in either profile.
     let budget = 60.0;
     println!(
-        "BENCH index_equals_model wall {took:.2} s, busiest thread {busiest:.2} s on a processor, budget {budget} s: {}",
+        "BENCH {name} wall {took:.2} s, busiest thread {busiest:.2} s on a processor, budget {budget} s: {}",
         if busiest <= budget { "ok" } else { "FAIL" }
     );
     let short: Vec<String> = FakePoint::KINDS
@@ -5639,7 +6531,7 @@ fn harness_catches_each_new_rule() {
                 config.stops = false;
                 config.fills = false;
             }
-            Flaw::GoesOnAfterStop => config.stops = false,
+            Flaw::GoesOnAfterStop | Flaw::NoSweepAfterPowerLoss => config.stops = false,
             Flaw::JobWithoutDeadline => config.wake_always = true,
             Flaw::IgnoresJournalGap => config.gaps = false,
             _ => config.holds_busy = false,
@@ -5663,9 +6555,103 @@ fn harness_catches_each_new_rule() {
             Flaw::GoesOnAfterStop,
             "the index went on after its store stopped",
         ),
+        (
+            Flaw::NoSweepAfterPowerLoss,
+            "at a quiet rest, delete-on-close files made before the last stop are still there",
+        ),
     ] {
         red_through(20, &Config::of(flaw), check);
         green_over_20(&off(flaw), "with what reaches it turned off");
+    }
+}
+
+thread_local! {
+    /// The bounds each open of a `Bounded` index was handed, in order.
+    static OPENED_WITH: RefCell<Vec<Bounds>> = const { RefCell::new(Vec::new()) };
+}
+
+/// An index that notes the bounds its every open is handed.
+struct Bounded<I>(I);
+
+impl<I: IndexUnderTest> IndexUnderTest for Bounded<I> {
+    type Config = I::Config;
+
+    fn open(
+        fake: &mut Fake,
+        owner: u32,
+        settings: Rc<RefCell<Scope>>,
+        bounds: Bounds,
+        config: &Self::Config,
+    ) -> Result<Self, StoreError> {
+        OPENED_WITH.with(|opened| opened.borrow_mut().push(bounds));
+        I::open(fake, owner, settings, bounds, config).map(Bounded)
+    }
+    fn wake(&mut self, fake: &mut Fake) -> Woke {
+        self.0.wake(fake)
+    }
+    fn summon(&mut self, fake: &mut Fake) {
+        self.0.summon(fake)
+    }
+    fn hide(&mut self, fake: &mut Fake) {
+        self.0.hide(fake)
+    }
+    fn settings_changed(&mut self, fake: &mut Fake) {
+        self.0.settings_changed(fake)
+    }
+    fn volumes_changed(&mut self, fake: &mut Fake) {
+        self.0.volumes_changed(fake)
+    }
+    fn power_changed(&mut self, fake: &mut Fake) {
+        self.0.power_changed(fake)
+    }
+    fn search(&self) -> Rc<dyn Search> {
+        self.0.search()
+    }
+    fn start(&mut self, job: Job) {
+        self.0.start(job)
+    }
+    fn abandon(&mut self, fake: &mut Fake) {
+        self.0.abandon(fake)
+    }
+    fn file(&self, role: Held) -> Option<String> {
+        self.0.file(role)
+    }
+    fn next_deadline(&self, fake: &Fake) -> Option<u64> {
+        self.0.next_deadline(fake)
+    }
+    fn job_steps(&self) -> JobSteps {
+        self.0.job_steps()
+    }
+    fn settled(&self) -> bool {
+        self.0.settled()
+    }
+    fn answers_through_the_model(&self) -> bool {
+        self.0.answers_through_the_model()
+    }
+    fn explain(&self, row: &Row) -> String {
+        self.0.explain(row)
+    }
+}
+
+/// Every open of a seed hands the index that seed's bounds, tiny on the even seeds and full on
+/// the odd (design 11.4; card F1.1b's code check, M7), crash reopens and second processes
+/// included. That the real index's tiny seeds reach their bounds is held by
+/// `index_equals_model_real`'s counts from the store's log.
+#[test]
+fn bounds_reach_the_index() {
+    for seed in 0..6u64 {
+        OPENED_WITH.with(|opened| opened.borrow_mut().clear());
+        let ran = run::<Bounded<Toy>>(seed, 40, &Config::of(Flaw::None));
+        if let Some(failure) = ran.failure {
+            panic!("{failure}");
+        }
+        let want = Generator::new(seed).bounds;
+        let opened = OPENED_WITH.with(|opened| opened.borrow().clone());
+        assert!(!opened.is_empty(), "seed {seed}: never opened");
+        assert!(
+            opened.iter().all(|bounds| *bounds == want),
+            "seed {seed}: opened with {opened:?}, its bounds are {want:?}"
+        );
     }
 }
 

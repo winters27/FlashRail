@@ -1,0 +1,620 @@
+//! Card F1.2's tests (design 12.1): the storage and what answers, on the fake platform, each
+//! against its gate. The sabotage of each is a temporary edit of the engine, run once and
+//! restored by copy (PROOF `## F1.2` names each and what it turned red).
+
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+use flashrail_index::engine::index::{Bounds, Index, Listed, Scope, UnitBatch, UnitMeta};
+use flashrail_index::engine::publish::Row;
+use flashrail_index::engine::records::{
+    self, Commit, Entry, Header, Kind, Outcome, Repl, REPL_FIXED,
+};
+use flashrail_index::engine::storage;
+use flashrail_index::platform::fake::store::WriteKind;
+use flashrail_index::platform::fake::Fake;
+use flashrail_index::platform::StoreError;
+
+pub const ROOT: u64 = 1;
+
+/// A plain tree the tests list from: each folder's parent, name and children.
+#[derive(Clone, Debug, Default)]
+pub struct World {
+    pub folders: BTreeMap<u64, Folder>,
+    pub next: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Folder {
+    pub parent: u64,
+    pub name: String,
+    pub children: BTreeMap<String, Entry>,
+}
+
+pub fn file(name: &str, kib: u32, time: u32) -> Entry {
+    Entry {
+        name: name.as_bytes().to_vec(),
+        kind: Kind::File,
+        hidden: false,
+        kib,
+        time,
+        key: 0,
+    }
+}
+
+impl World {
+    pub fn new() -> Self {
+        let mut world = World {
+            folders: BTreeMap::new(),
+            next: 100,
+        };
+        world.folders.insert(
+            ROOT,
+            Folder {
+                parent: 0,
+                name: String::new(),
+                children: BTreeMap::new(),
+            },
+        );
+        world
+    }
+
+    /// A new folder `name` in `parent`, with a key never used before.
+    pub fn mkdir(&mut self, parent: u64, name: &str) -> u64 {
+        self.next += 1;
+        let key = self.next;
+        self.folders.insert(
+            key,
+            Folder {
+                parent,
+                name: name.into(),
+                children: BTreeMap::new(),
+            },
+        );
+        self.folders.get_mut(&parent).expect("a parent").children.insert(
+            name.into(),
+            Entry {
+                name: name.as_bytes().to_vec(),
+                kind: Kind::Folder,
+                hidden: false,
+                kib: 0,
+                time: 1,
+                key,
+            },
+        );
+        key
+    }
+
+    pub fn put(&mut self, folder: u64, entry: Entry) {
+        let name = String::from_utf8(entry.name.clone()).expect("a name");
+        self.folders
+            .get_mut(&folder)
+            .expect("a folder")
+            .children
+            .insert(name, entry);
+    }
+
+    pub fn remove(&mut self, folder: u64, name: &str) -> Option<Entry> {
+        self.folders.get_mut(&folder)?.children.remove(name)
+    }
+
+    /// Removes a folder and everything below it.
+    pub fn rmdir(&mut self, key: u64) {
+        let Some(folder) = self.folders.remove(&key) else {
+            return;
+        };
+        if let Some(parent) = self.folders.get_mut(&folder.parent) {
+            parent.children.remove(&folder.name);
+        }
+        let below: Vec<u64> = folder
+            .children
+            .values()
+            .filter(|entry| entry.kind == Kind::Folder)
+            .map(|entry| entry.key)
+            .collect();
+        for child in below {
+            self.rmdir(child);
+        }
+    }
+
+    /// Moves a folder under `to` as `name`.
+    pub fn mv(&mut self, key: u64, to: u64, name: &str) {
+        let (from, old) = {
+            let folder = &self.folders[&key];
+            (folder.parent, folder.name.clone())
+        };
+        let mut entry = self
+            .folders
+            .get_mut(&from)
+            .expect("a parent")
+            .children
+            .remove(&old)
+            .expect("its entry");
+        entry.name = name.as_bytes().to_vec();
+        self.folders
+            .get_mut(&to)
+            .expect("a parent")
+            .children
+            .insert(name.into(), entry);
+        let folder = self.folders.get_mut(&key).expect("a folder");
+        folder.parent = to;
+        folder.name = name.into();
+    }
+
+    pub fn path(&self, key: u64) -> Vec<Vec<u8>> {
+        let mut names = Vec::new();
+        let mut at = key;
+        while at != ROOT {
+            let folder = &self.folders[&at];
+            names.push(folder.name.as_bytes().to_vec());
+            at = folder.parent;
+        }
+        names.reverse();
+        names
+    }
+
+    /// A folder's listing, as a follower hands it.
+    pub fn listing(&self, key: u64) -> Listed {
+        let folder = &self.folders[&key];
+        let mut entries: Vec<Entry> = folder.children.values().cloned().collect();
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        Listed {
+            header: Header {
+                key,
+                parent: folder.parent,
+                name: folder.name.as_bytes().to_vec(),
+                path: records::join_path(&self.path(key)),
+                time: 0,
+                hidden: false,
+                outcome: Outcome::Listed,
+                case_sensitive: false,
+                stamp: 0,
+            },
+            entries,
+        }
+    }
+
+    /// Every folder's listing.
+    pub fn all(&self) -> Vec<Listed> {
+        self.folders.keys().map(|key| self.listing(*key)).collect()
+    }
+
+    /// Every row the tree answers below `C:\`.
+    pub fn rows(&self) -> Vec<Row> {
+        let mut out = Vec::new();
+        let mut stack = vec![(ROOT, "C:".to_string())];
+        while let Some((key, path)) = stack.pop() {
+            for entry in self.folders[&key].children.values() {
+                let name = String::from_utf8(entry.name.clone()).expect("a name");
+                let at = format!("{path}\\{name}");
+                out.push(Row {
+                    unit: 0,
+                    path: at.clone(),
+                    is_dir: entry.kind == Kind::Folder,
+                    kib: entry.kib,
+                    time: entry.time,
+                    demoted: false,
+                });
+                if entry.kind == Kind::Folder {
+                    stack.push((entry.key, at));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+}
+
+pub fn scope() -> Scope {
+    Scope {
+        roots: vec!["C:\\".into()],
+        excluded: Vec::new(),
+        drop_system: false,
+        noise_version: 1,
+        defaults_version: 1,
+    }
+}
+
+pub fn meta() -> UnitMeta {
+    UnitMeta {
+        id: 0,
+        mount: "C:".into(),
+        root: ROOT,
+        present: true,
+    }
+}
+
+pub fn small_bounds() -> Bounds {
+    Bounds {
+        growth: 4096,
+        ..Bounds::FULL
+    }
+}
+
+pub fn open(fake: &mut Fake, owner: u32) -> Result<Index, StoreError> {
+    Index::open(fake, owner, scope(), small_bounds(), vec![meta()])
+}
+
+pub fn batch(index: &mut Index, fake: &mut Fake, listings: Vec<Listed>) -> Result<bool, StoreError> {
+    index.batch(
+        fake,
+        vec![UnitBatch {
+            unit: 0,
+            listings,
+            cursor: None,
+        }],
+    )
+}
+
+pub fn rows(index: &Index, fake: &Fake) -> Vec<Row> {
+    index
+        .search()
+        .rows(&fake.store)
+        .map(|rows| rows.to_vec())
+        .unwrap_or_default()
+}
+
+/// Runs the index's job to its end, a step at a time.
+pub fn finish_job(index: &mut Index, fake: &mut Fake) {
+    for _ in 0..16 {
+        if !index.wants_a_step() {
+            break;
+        }
+        index.step(fake).expect("a job step");
+    }
+}
+
+/// A rebuild run to its install: everything in the list folds into a new base.
+pub fn rebuild(index: &mut Index, fake: &mut Fake) {
+    index.start(true);
+    finish_job(index, fake);
+    assert!(index.settled(), "the rebuild did not install: {:?}", index.job());
+}
+
+/// A world of `folders` folders of `files` files each under the root, listed and rebuilt into a
+/// base.
+pub fn based(fake: &mut Fake, folders: u32, files: u32) -> (Index, World) {
+    let mut world = World::new();
+    for at in 0..folders {
+        let key = world.mkdir(ROOT, &format!("D{at:03}"));
+        for one in 0..files {
+            world.put(key, file(&format!("f{one:05}.txt"), 1 + one % 7, 1000 + one));
+        }
+    }
+    let mut index = open(fake, 1).expect("open");
+    batch(&mut index, fake, world.all()).expect("the first batch");
+    rebuild(&mut index, fake);
+    (index, world)
+}
+
+fn writes_since(fake: &Fake, from: usize) -> (usize, usize) {
+    let log = &fake.store.log[from..];
+    (
+        log.iter().filter(|logged| logged.kind == WriteKind::Write).count(),
+        log.iter().filter(|logged| logged.kind == WriteKind::Flush).count(),
+    )
+}
+
+// ------------------------------------------------------------------ the tests
+
+/// An equal re-list appends nothing (S15, S20): 0 bytes, 0 writes, 0 flushes, with the list
+/// empty and with records in it.
+#[test]
+fn equal_relist_appends_nothing() {
+    let mut fake = Fake::new(1);
+    let (mut index, mut world) = based(&mut fake, 3, 5);
+    for round in 0..2 {
+        let before = fake.store.log.len();
+        let end = index.pair(0).expect("a pair").2;
+        assert!(!batch(&mut index, &mut fake, world.all()).expect("a batch"));
+        assert_eq!(
+            writes_since(&fake, before),
+            (0, 0),
+            "round {round}: an equal re-list wrote"
+        );
+        assert_eq!(index.pair(0).expect("a pair").2, end, "round {round}: bytes appended");
+        assert_eq!(rows(&index, &fake), world.rows());
+        // Records in the list: an equal re-list over them is equal too.
+        let folder = *world.folders.keys().nth(1).expect("a folder");
+        world.put(folder, file("new.txt", 3, 77));
+        batch(&mut index, &mut fake, world.all()).expect("a batch");
+    }
+}
+
+/// One changed file in a base folder appends one `REPL` of exactly 56 bytes plus the folder's
+/// name, its path and the changed child's entry, one `COMMIT` and one flush (S20, round 7
+/// design m10).
+#[test]
+fn one_change_one_repl() {
+    let mut fake = Fake::new(2);
+    let (mut index, mut world) = based(&mut fake, 3, 5);
+    let folder = *world.folders.keys().nth(2).expect("a folder");
+    let changed = file("f00003.txt", 9, 4242);
+    world.put(folder, changed.clone());
+    let before = fake.store.log.len();
+    let end = index.pair(0).expect("a pair").2;
+    assert!(batch(&mut index, &mut fake, world.all()).expect("a batch"));
+    let (writes, flushes) = writes_since(&fake, before);
+    let appended = index.pair(0).expect("a pair").2 - end;
+    let commit = Commit::default().encode().len() as u64;
+    let header = world.listing(folder).header;
+    let want = REPL_FIXED + header.name.len() + header.path.len() + changed.encoded_len();
+    println!(
+        "ONE_CHANGE appended {appended} bytes: a REPL of {} and a COMMIT of {commit}; {writes} writes, {flushes} flush",
+        appended - commit
+    );
+    assert_eq!(appended - commit, want as u64, "the REPL is not 56 bytes plus its parts");
+    assert_eq!((writes, flushes), (2, 1), "one REPL, one COMMIT, one flush");
+    assert_eq!(rows(&index, &fake), world.rows());
+}
+
+/// One file into a 71,172-entry folder (P0's widest; round 7 design M10): the record's body is
+/// under 1 KB and holds 1 changed entry, the publish anchors 1 entry, and the merge of the
+/// listing with the content takes at most 71,173 steps.
+#[test]
+fn wide_folder_edit_appends_the_change() {
+    let mut fake = Fake::new(3);
+    let (mut index, mut world) = based(&mut fake, 1, 71_172);
+    let wide = *world.folders.keys().nth(1).expect("the wide folder");
+    world.put(wide, file("new one.txt", 5, 99));
+    let end = index.pair(0).expect("a pair").2;
+    let steps = index.counts.merge_steps;
+    let anchored = index.shared().borrow().anchoring.anchored;
+    let listing = world.listing(wide);
+    assert!(batch(&mut index, &mut fake, vec![listing]).expect("a batch"));
+    let appended = index.pair(0).expect("a pair").2 - end;
+    let body = appended - Commit::default().encode().len() as u64;
+    let merged = index.counts.merge_steps - steps;
+    let anchors = index.shared().borrow().anchoring.anchored - anchored;
+    let changed = index
+        .tree(0)
+        .expect("a tree")
+        .changes
+        .iter()
+        .filter(|change| change.folder == wide)
+        .count();
+    println!(
+        "WIDE_FOLDER record {body} bytes, changed entries {changed}, anchored {anchors}, merge steps {merged}"
+    );
+    assert!(body < 1024, "the record is {body} bytes");
+    assert_eq!(changed, 1);
+    assert_eq!(anchors, 1);
+    assert!(merged <= 71_173, "the merge took {merged} steps");
+}
+
+/// A folder deleted and made again under the same name is a new folder, and so is a swap of
+/// two names (round 7 design M1): none of the old files answers.
+#[test]
+fn recreated_folder_is_new() {
+    let mut fake = Fake::new(4);
+    let mut world = World::new();
+    let a = world.mkdir(ROOT, "A");
+    world.put(a, file("a1", 1, 1));
+    world.put(a, file("a2", 1, 1));
+    let c = world.mkdir(ROOT, "C");
+    world.put(c, file("c1", 1, 1));
+    let mut index = open(&mut fake, 1).expect("open");
+    batch(&mut index, &mut fake, world.all()).expect("a batch");
+    rebuild(&mut index, &mut fake);
+    assert_eq!(rows(&index, &fake), world.rows());
+    // rmdir A; mkdir A.
+    world.rmdir(a);
+    let again = world.mkdir(ROOT, "A");
+    world.put(again, file("n1", 1, 2));
+    batch(
+        &mut index,
+        &mut fake,
+        vec![world.listing(ROOT), world.listing(again)],
+    )
+    .expect("a batch");
+    let now = rows(&index, &fake);
+    assert!(
+        !now.iter().any(|row| row.path.ends_with("a1") || row.path.ends_with("a2")),
+        "an old file answers in the recreated folder: {now:?}"
+    );
+    assert_eq!(now, world.rows());
+    // A swap of A and C through a temporary.
+    rebuild(&mut index, &mut fake);
+    world.mv(again, ROOT, "T");
+    world.mv(c, ROOT, "A");
+    world.mv(again, ROOT, "C");
+    batch(
+        &mut index,
+        &mut fake,
+        vec![world.listing(ROOT), world.listing(again), world.listing(c)],
+    )
+    .expect("a batch");
+    assert_eq!(rows(&index, &fake), world.rows(), "after the swap");
+}
+
+/// F moved out of a busy folder P, its deep re-list stopped after every one of its listings:
+/// nothing answers under `P\F` at any of them, and at rest the rows are the tree's (round 7
+/// design M5).
+#[test]
+fn move_out_of_a_busy_folder() {
+    let mut fake = Fake::new(5);
+    let mut world = World::new();
+    let p = world.mkdir(ROOT, "P");
+    let q = world.mkdir(ROOT, "Q");
+    let f = world.mkdir(p, "F");
+    world.put(f, file("f1", 1, 1));
+    let g = world.mkdir(f, "G");
+    world.put(g, file("g1", 1, 1));
+    let h = world.mkdir(g, "H");
+    world.put(h, file("h1", 1, 1));
+    let mut index = open(&mut fake, 1).expect("open");
+    batch(&mut index, &mut fake, world.all()).expect("a batch");
+    rebuild(&mut index, &mut fake);
+    world.mv(f, q, "F");
+    // P is busy: no listing of it. The move's records re-list Q and F, which says itself where
+    // it is now; then F's deep re-list goes on one folder at a time.
+    let deep = [
+        vec![world.listing(q), world.listing(f)],
+        vec![world.listing(g)],
+        vec![world.listing(h)],
+    ];
+    for (at, listings) in deep.iter().enumerate() {
+        batch(&mut index, &mut fake, listings.clone()).expect("a batch");
+        let now = rows(&index, &fake);
+        let under = now
+            .iter()
+            .filter(|row| row.path.starts_with("C:\\P\\F"))
+            .collect::<Vec<_>>();
+        assert!(
+            under.is_empty(),
+            "after listing {at} of the deep re-list, rows answer under P\\F: {under:?}"
+        );
+    }
+    // P frees and lists again: at rest the rows are the tree's.
+    batch(&mut index, &mut fake, vec![world.listing(p)]).expect("a batch");
+    assert_eq!(rows(&index, &fake), world.rows());
+}
+
+/// 10,000 in-place edits of one folder's files: each answers once, with its new facts.
+#[test]
+fn in_place_edit_answers_once() {
+    let mut fake = Fake::new(6);
+    let (mut index, mut world) = based(&mut fake, 2, 100);
+    let folder = *world.folders.keys().nth(1).expect("a folder");
+    let mut rng = 0x2545_F491_4F6C_DD1Du64;
+    for edit in 0..10_000u32 {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        let name = format!("f{:05}.txt", rng % 100);
+        let facts = file(&name, 1 + (rng >> 20) as u32 % 50, 2000 + edit);
+        world.put(folder, facts.clone());
+        batch(&mut index, &mut fake, vec![world.listing(folder)]).expect("a batch");
+        let path = format!("C:\\{}\\{name}", world.folders[&folder].name);
+        let now = rows(&index, &fake);
+        let answering: Vec<&Row> = now.iter().filter(|row| row.path == path).collect();
+        assert_eq!(
+            answering.len(),
+            1,
+            "edit {edit}: {path} answers {} times: {answering:?}",
+            answering.len()
+        );
+        assert_eq!((answering[0].kib, answering[0].time), (facts.kib, facts.time));
+    }
+    assert_eq!(rows(&index, &fake), world.rows());
+}
+
+/// A second instance on the same store opens nothing and says the index is busy; the first goes
+/// on unaffected over 1,000 steps (round 7 design M7).
+#[test]
+fn second_writer_waits() {
+    let mut fake = Fake::new(7);
+    let (mut index, mut world) = based(&mut fake, 3, 4);
+    let folder = *world.folders.keys().nth(1).expect("a folder");
+    for step in 0..1_000u32 {
+        let before = fake.store.log.len();
+        match open(&mut fake, 2) {
+            Err(StoreError::Locked) => {}
+            Ok(_) => panic!("step {step}: a second process opened the data folder"),
+            Err(error) => panic!("step {step}: the second open failed with {error:?}"),
+        }
+        assert_eq!(
+            fake.store.log.len(),
+            before,
+            "step {step}: the second process wrote"
+        );
+        world.put(folder, file(&format!("s{}", step % 13), 1, step));
+        batch(&mut index, &mut fake, vec![world.listing(folder)]).expect("a batch");
+    }
+    assert_eq!(rows(&index, &fake), world.rows());
+}
+
+/// A scanner holds `CURRENT` without delete sharing for 50 batches: the new pair is kept, the
+/// switch's two steps are retried at each batch, it installs when the scanner lets go, and no
+/// rebuild is redone (round 7 design M8).
+#[test]
+fn commit_replace_retries() {
+    let mut fake = Fake::new(8);
+    let (mut index, mut world) = based(&mut fake, 3, 4);
+    let base = index.pair(0).expect("a pair").0;
+    let folder = *world.folders.keys().nth(1).expect("a folder");
+    world.put(folder, file("before.txt", 1, 1));
+    batch(&mut index, &mut fake, world.all()).expect("a batch");
+    let rebuilds = index.counts.rebuilds;
+    let tries = index.counts.switch_tries;
+    fake.store.hold(&storage::current_name(0), false);
+    index.start(true);
+    finish_job(&mut index, &mut fake);
+    assert!(index.waiting(), "the switch did not wait for the scanner");
+    for at in 0..50u32 {
+        world.put(folder, file(&format!("held{at}.txt"), 1, at));
+        batch(&mut index, &mut fake, vec![world.listing(folder)]).expect("a batch");
+        assert!(index.waiting(), "batch {at}: the switch stopped waiting");
+        assert_eq!(rows(&index, &fake), world.rows(), "batch {at}");
+    }
+    fake.store.release();
+    batch(&mut index, &mut fake, world.all()).expect("a batch");
+    let installed = index.pair(0).expect("a pair").0;
+    println!(
+        "COMMIT_RETRIES rebuilds {} switch tries {} installed base {installed} (was {base})",
+        index.counts.rebuilds - rebuilds,
+        index.counts.switch_tries - tries
+    );
+    assert_eq!(installed, base + 1, "the new pair never installed");
+    assert_eq!(index.counts.rebuilds - rebuilds, 1, "a rebuild was redone");
+    assert_eq!(index.counts.switch_tries - tries, 52, "the switch was not retried each batch");
+    assert_eq!(rows(&index, &fake), world.rows());
+}
+
+/// A scanner holding `CURRENT` with delete sharing: the handle rename passes it at the first try.
+#[test]
+fn handle_rename_passes_a_sharing_holder() {
+    let mut fake = Fake::new(9);
+    let (mut index, mut world) = based(&mut fake, 3, 4);
+    let folder = *world.folders.keys().nth(1).expect("a folder");
+    world.put(folder, file("x.txt", 1, 1));
+    batch(&mut index, &mut fake, world.all()).expect("a batch");
+    let tries = index.counts.switch_tries;
+    let base = index.pair(0).expect("a pair").0;
+    fake.store.hold(&storage::current_name(0), true);
+    index.start(true);
+    finish_job(&mut index, &mut fake);
+    assert!(!index.waiting(), "the switch waits for a holder that shares delete");
+    assert_eq!(index.counts.switch_tries - tries, 1);
+    assert_eq!(index.pair(0).expect("a pair").0, base + 1);
+    assert_eq!(rows(&index, &fake), world.rows());
+}
+
+/// A query right after publishing one change in the 71,172-entry folder (round 7 design m5):
+/// the publish anchors 1 entry, and the query's time is printed against S7's at-the-cap row
+/// (single word, at most 50 ms; a bench line).
+#[test]
+fn publish_after_the_widest_folder() {
+    let mut fake = Fake::new(10);
+    let (mut index, mut world) = based(&mut fake, 1, 71_172);
+    let wide = *world.folders.keys().nth(1).expect("the wide folder");
+    // Every row mapped once, as the search side holds it between publishes.
+    rows(&index, &fake);
+    let anchored = index.shared().borrow().anchoring.anchored;
+    world.put(wide, file("report 2026.pdf", 40, 99));
+    assert!(batch(&mut index, &mut fake, vec![world.listing(wide)]).expect("a batch"));
+    let anchors = index.shared().borrow().anchoring.anchored - anchored;
+    let began = Instant::now();
+    let found = index
+        .search()
+        .query(&fake.store, "report", &[], 20, 1_800_000_000, true);
+    let took = began.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "BENCH publish_after_the_widest_folder anchored {anchors}, the query {took:.1} ms (S7 at the cap: 50 ms max): {}",
+        if took <= 50.0 { "ok" } else { "FAIL" }
+    );
+    assert_eq!(anchors, 1, "the publish anchored {anchors} entries");
+    assert_eq!(found.len(), 1);
+}
+
+/// A record's bytes as the list holds them, for a reading.
+#[allow(dead_code)]
+fn repl_len(repl: &Repl) -> usize {
+    repl.encoded_len()
+}
+
+/// The time an operation took, in seconds.
+#[allow(dead_code)]
+fn secs(began: Instant) -> f64 {
+    began.elapsed().as_secs_f64()
+}
