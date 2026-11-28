@@ -28,6 +28,9 @@ use census as handles;
 mod made;
 #[path = "census/notes.rs"]
 mod notes;
+/// The long run's rule, its levels and arc-swap's saturation: the real-window suite's too.
+#[path = "census/long.rs"]
+mod long;
 #[path = "census/symbols.rs"]
 mod symbols;
 
@@ -628,6 +631,19 @@ fn the_cycle_gates_tools_hold_in_this_binary() {
     notes::self_check();
     notes::own_self_check();
     made::rules_check();
+    long::self_check();
+    // arc-swap's list, once filled, takes a second filling without a byte: the list is reused,
+    // so a cycle gate that fills it first cannot meet a new node inside its readings.
+    shut_every_core_down();
+    let swap = arc_swap::ArcSwap::from_pointee(0u8);
+    long::saturate(&|| drop(swap.load()));
+    let filled = live();
+    long::saturate(&|| drop(swap.load()));
+    assert_eq!(
+        live(),
+        filled,
+        "a second filling of arc-swap's list left bytes behind"
+    );
 }
 
 /// The census this gate reads: an Event made is one more Event, and a thread this executable
@@ -773,6 +789,8 @@ fn twenty_summons_and_hides_come_back_to_where_they_began() {
     core.resources.register(Arc::new(Counted::default()));
     // The views' release, a deadline each hide arms, runs here 200 ms after the hide.
     core.launcher.set_release_after(Duration::from_millis(200));
+    // arc-swap's list of per-thread nodes filled before the first summon (`long::saturate`).
+    long::saturate(&|| drop(core.registry.ranking()));
     let cycle = || {
         flashrail_core::summon::show(core);
         assert!(!core.rest.waiting(), "a summon left the last hide's rest waiting");
@@ -821,6 +839,67 @@ fn twenty_summons_and_hides_come_back_to_where_they_began() {
         "twenty summons came back changed: {}\n{report}{moved}",
         failed.join("; ")
     );
+    core.shutdown();
+}
+
+/// A long run of summons and hides stops climbing ([`long`]): after a warm-up, a level of every
+/// total of the process is read at rest, then one more after each of ten stretches of forty
+/// summons, and no total may be higher after nearly every stretch than before it. Every kernel
+/// handle is counted whoever made it, with the process heap's blocks and bytes that are not
+/// Rust's, private bytes, GDI and USER objects, threads and Rust's live bytes. A failure names
+/// each climbing total with its eleven values and who made the handles that came.
+#[test]
+fn a_long_run_of_summons_stops_climbing() {
+    let _one = one_at_a_time();
+    shut_every_core_down();
+    let dir = tempfile::tempdir().expect("a temp folder");
+    let (core, shell, platform) = core_with(dir.path());
+    shell.keep_no_calls();
+    platform.keep_no_calls();
+    platform.set_open_windows(the_open_windows());
+    core.resources.register(Arc::new(Counted::default()));
+    core.launcher.set_release_after(Duration::from_millis(200));
+    long::saturate(&|| drop(core.registry.ranking()));
+    let cycle = || {
+        flashrail_core::summon::show(core);
+        flashrail_core::summon::put_away(core);
+        settle(core);
+    };
+    // Asked before any level: the ask runs a callback on the thread pool; and the census's names
+    // of the types learned once.
+    let _ = census::pool_worker_place();
+    drop(census::by_type());
+    let level = |round: u32| {
+        let rust_bytes = at_rest(core, round).bytes;
+        made::reading(|| notes::own(|| long::level(round, rust_bytes, &resources::process())))
+    };
+    let mut round = 0u32;
+    for _ in 0..long::WARM_UP {
+        round += 1;
+        cycle();
+    }
+    // Made whole before the first level, as the gate's own, so no level grows it.
+    let mut levels: Vec<long::Level> = notes::own(|| Vec::with_capacity(long::SPANS + 1));
+    levels.push(level(round));
+    let first = made::reading(|| notes::own(made::census));
+    for _ in 0..long::SPANS {
+        for _ in 0..long::SPAN {
+            round += 1;
+            cycle();
+        }
+        levels.push(level(round));
+    }
+    let (report, climbing) = long::climbs(&levels);
+    println!("{report}");
+    if !climbing.is_empty() {
+        let last = made::reading(|| notes::own(made::census));
+        panic!(
+            "the long run is still climbing: {}\n{report}handles made since the first level and \
+             still open, by who made them:\n  {}",
+            climbing.join("; "),
+            long::newcomers(&first, &last).join("\n  ")
+        );
+    }
     core.shutdown();
 }
 

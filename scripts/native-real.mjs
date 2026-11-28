@@ -43,15 +43,18 @@ function restoreLayouts(when) {
 if (!restoreLayouts("before the suite")) {
   process.exit(1);
 }
+// `--long`: only the long runs (`a_long_run_of_...`), which every other run reports as not run.
+const long = process.argv.includes("--long");
 let r;
 let restoredAfter = false;
 try {
-  r = spawnSync("cargo", ["test", "--workspace", "--locked", "--all-features", "--test", "real_window"], {
+  const cases = long ? ["--", "a_long_run_of_"] : [];
+  r = spawnSync("cargo", ["test", "--workspace", "--locked", "--all-features", "--test", "real_window", ...cases], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 1 << 28,
     stdio: ["ignore", "pipe", "inherit"],
-    env: { ...process.env, FLASHRAIL_REAL_WINDOW: "1" },
+    env: { ...process.env, FLASHRAIL_REAL_WINDOW: "1", ...(long ? { FLASHRAIL_LONG_RUNS: "1" } : {}) },
   });
 } finally {
   restoredAfter = restoreLayouts("after the suite");

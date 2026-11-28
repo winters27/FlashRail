@@ -80,6 +80,8 @@ pub const CHILDREN: &[(&str, u32)] = &[
         0,
     ),
     ("twenty_folds_come_back_to_where_they_began", 0),
+    ("a_long_run_of_summons_stops_climbing", 0),
+    ("a_long_run_of_folds_stops_climbing", 0),
     (
         "a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app",
         flashrail_supervisor::code::QUIT,
@@ -161,7 +163,9 @@ pub fn run_child_for_pid(case: &str) -> u32 {
     spec.arg("--child").arg(case).env("RUST_BACKTRACE", "1");
     let mut child = flashrail_core::helper::spawn_person(&spec).expect("the child starts");
     front.grant(child.id());
-    let bound = if case == "a_thousand_dismissals_each_run_once" {
+    let bound = if case.starts_with("a_long_run_of_") {
+        Duration::from_secs(3_000)
+    } else if case == "a_thousand_dismissals_each_run_once" {
         Duration::from_secs(600)
     } else if case == "twenty_summons_and_hides_come_back_to_where_they_began"
         || case == "the_windows_key_down_is_handled_within_2_ms"
@@ -1564,6 +1568,8 @@ const BLUR_GUARD_OFF: &[&str] = &[
     "a_compact_launcher_folds_back_when_another_program_takes_the_keyboard",
     "twenty_folds_come_back_to_where_they_began",
     "twenty_summons_and_hides_come_back_to_where_they_began",
+    "a_long_run_of_summons_stops_climbing",
+    "a_long_run_of_folds_stops_climbing",
     "summon_type_dismiss",
     "the_brains_own_search_answers",
     "typing_searches_and_enter_opens_the_selected_row",
@@ -1782,6 +1788,8 @@ pub fn child(case: &str) {
                     panic!("the restart did not end the app");
                 }
                 "a_thousand_dismissals_each_run_once" => a_thousand_dismissals(&test, cx).await,
+                "a_long_run_of_summons_stops_climbing" => a_long_run(&test, cx, false).await,
+                "a_long_run_of_folds_stops_climbing" => a_long_run(&test, cx, true).await,
                 "twenty_summons_and_hides_come_back_to_where_they_began" => {
                     twenty_summons_and_hides(&test, cx).await
                 }
@@ -3555,6 +3563,7 @@ async fn at_rest(test: &Case, cx: &mut AsyncApp) -> (usize, flashrail_core::reso
         if handles(&now) == handles(&last) {
             held += 1;
             least = least.min(live());
+            last.commit = last.commit.min(now.commit);
         } else {
             held = 0;
             last = now;
@@ -3629,6 +3638,8 @@ fn reading(
 pub const JUDGES_HANDLES: &[&str] = &[
     "twenty_summons_and_hides_come_back_to_where_they_began",
     "twenty_folds_come_back_to_where_they_began",
+    "a_long_run_of_summons_stops_climbing",
+    "a_long_run_of_folds_stops_climbing",
 ];
 
 /// Takes the handle hooks out once a case has judged its readings.
@@ -3701,6 +3712,9 @@ async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
     // For attribution only: the first reading at the eighteenth summon whatever the icons say,
     // so what the named warm-up waits out shows inside the readings.
     let unsettled = std::env::var("FLASHRAIL_CYCLE_NO_SETTLE").as_deref() == Ok("1");
+    // arc-swap's list of per-thread nodes filled before the first summon (`long::saturate`).
+    let core = test.core;
+    crate::long::saturate(&|| drop(core.registry.ranking()));
     if tracing {
         crate::handles::tracing::start();
     }
@@ -3867,6 +3881,158 @@ async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
         failed.join("; ")
     );
     hooks_out();
+}
+
+/// Runs the child case `case` only when `variable` is 1: a case too long for every run, or one
+/// that measures and judges nothing. Otherwise the case is counted as not run, saying how to run
+/// it.
+pub fn asked_for(case: &str, variable: &str, how: &str) {
+    if std::env::var(variable).as_deref() == Ok("1") {
+        run_child(case);
+    } else {
+        crate::not_run(&format!("runs only when asked: set {variable}=1 ({how})"));
+    }
+}
+
+/// Which cycle a long run repeats.
+#[derive(Clone, Copy)]
+enum Long {
+    /// A summon, two letters typed, a hide, the hide's work run to its end.
+    Summons,
+    /// The compact launcher folded open and closed, each waited out: its two heights.
+    Folds { open: i32, bar: i32 },
+}
+
+/// One cycle of a long run.
+async fn one_cycle(test: &Case, cx: &mut AsyncApp, kind: Long, round: u32) {
+    match kind {
+        Long::Summons => {
+            let painted = test.brain.painted.load(Ordering::SeqCst);
+            toggle(test, cx).await;
+            summoned(test, cx, painted).await;
+            type_into(launcher(test), "fi");
+            until(cx, "the text reaches the field", |cx| field(cx).0.contains("fi")).await;
+            toggle(test, cx).await;
+            put_away(test, cx, &format!("round {round}: a second press hides it")).await;
+            until(cx, "the hide's work is done", |_| {
+                test.core.launcher.behind_the_hide_done()
+            })
+            .await;
+        }
+        Long::Folds { open, bar } => {
+            in_front_still(test, cx, "before a fold").await;
+            on_view(cx, |view, window, cx| view.set_query("f", window, cx));
+            fold_readings(test, cx, open).await;
+            on_view(cx, |view, window, cx| view.set_query("", window, cx));
+            fold_readings(test, cx, bar).await;
+        }
+    }
+}
+
+/// One level of a long run, read at rest after `round` cycles as the gate's own.
+async fn level_at_rest(
+    test: &Case,
+    cx: &mut AsyncApp,
+    kind: Long,
+    round: u32,
+) -> crate::long::Level {
+    let folds = matches!(kind, Long::Folds { .. });
+    if folds {
+        in_front_still(test, cx, "before a level").await;
+        // As the fold cycle's readings: the field lets go of the keyboard, so no caret blinks in
+        // the frame left standing.
+        on_view(cx, |_, window, cx| window.blur(cx));
+        pause(cx, 700).await;
+    }
+    let (bytes, process) = at_rest(test, cx).await;
+    let rust_bytes = crate::notes::live_not_own(bytes);
+    let level = crate::made::reading(|| {
+        crate::notes::own(|| crate::long::level(round, rust_bytes, &process))
+    });
+    if folds {
+        on_view(cx, |view, window, cx| view.take_keyboard(window, cx));
+    }
+    level
+}
+
+/// A long run of the real launcher stops climbing ([`crate::long`]): after a warm-up of
+/// [`crate::long::WARM_UP`] cycles a level of every total of the process is read at rest, then
+/// one more after each of [`crate::long::SPANS`] stretches of [`crate::long::SPAN`] cycles, and
+/// no total may be higher after nearly every stretch than before it. `folds`: the cycle is the
+/// compact launcher folded open and closed; otherwise a summon, two letters and a hide.
+///
+/// Every kernel handle is counted whoever made it (Flashrail's code, a module of Windows' on its
+/// call, a thread of Windows' own, or no hook seen), with the process heap's blocks and bytes
+/// that are not Rust's, private bytes, GDI and USER objects, threads and Rust's live bytes. A
+/// failure names each climbing total with its eleven values and who made the handles that came.
+async fn a_long_run(test: &Case, cx: &mut AsyncApp, folds: bool) {
+    use crate::long::{SPAN, SPANS, WARM_UP};
+    use flashrail_core::launcher::{fold, place};
+    test.core
+        .launcher
+        .set_release_after(Duration::from_millis(200));
+    until(cx, "the window is made", |_| launcher(test) != 0).await;
+    test.platform.keep_no_calls();
+    test.platform.set_open_windows(the_open_windows());
+    // Asked before any level: the ask runs a callback on the thread pool.
+    let _ = crate::handles::pool_worker_place();
+    let core = test.core;
+    crate::long::saturate(&|| drop(core.registry.ranking()));
+    let (open_size, _) = test.brain.appearance();
+    // Only the folds watch the foreground (their launcher is up for minutes): the watch keeps a
+    // line for every change, and every summon is two.
+    let _watch = folds.then(ForeignForeground::watch);
+    let kind = if folds {
+        test.shell.resize_launcher(compact_size(test, false));
+        pause(cx, 100).await;
+        toggle(test, cx).await;
+        summoned(test, cx, 0).await;
+        let dpi = place::window_dpi(launcher(test));
+        let open = place::physical(open_size, dpi).1;
+        Long::Folds {
+            open,
+            bar: fold::bar_at(dpi, open),
+        }
+    } else {
+        Long::Summons
+    };
+    let mut round = 0u32;
+    for _ in 0..WARM_UP {
+        round += 1;
+        one_cycle(test, cx, kind, round).await;
+    }
+    // Made whole before the first level, as the gate's own, so no level grows it.
+    let mut levels: Vec<crate::long::Level> =
+        crate::notes::own(|| Vec::with_capacity(SPANS + 1));
+    levels.push(level_at_rest(test, cx, kind, round).await);
+    let first = crate::made::reading(|| crate::notes::own(crate::made::census));
+    for _ in 0..SPANS {
+        for _ in 0..SPAN {
+            round += 1;
+            one_cycle(test, cx, kind, round).await;
+        }
+        levels.push(level_at_rest(test, cx, kind, round).await);
+    }
+    let (report, climbing) = crate::long::climbs(&levels);
+    println!("{report}");
+    if !climbing.is_empty() {
+        let last = crate::made::reading(|| crate::notes::own(crate::made::census));
+        panic!(
+            "the long run is still climbing: {}\n{report}handles made since the first level and \
+             still open, by who made them:\n  {}\nthe last losses of the keyboard:\n{}\nthe \
+             foreground's last changes:\n{}",
+            climbing.join("; "),
+            crate::long::newcomers(&first, &last).join("\n  "),
+            blurs_said(0),
+            ForeignForeground::said()
+        );
+    }
+    hooks_out();
+    if folds {
+        test.shell.resize_launcher(open_size);
+        toggle(test, cx).await;
+        put_away(test, cx, "hidden").await;
+    }
 }
 
 /// The launcher made compact: its appearance's size with the compact bar's favorites or not.
@@ -4419,6 +4585,9 @@ async fn twenty_folds_come_back_to_where_they_began(test: &Case, cx: &mut AsyncA
     test.platform.keep_no_calls();
     test.platform.set_open_windows(the_open_windows());
     let attributing = std::env::var("FLASHRAIL_CYCLE_ATTRIBUTE").as_deref() == Ok("1");
+    // arc-swap's list of per-thread nodes filled before the first fold (`long::saturate`).
+    let core = test.core;
+    crate::long::saturate(&|| drop(core.registry.ranking()));
     let phase: Arc<Mutex<&'static str>> = Arc::new(Mutex::new("start"));
     if attributing {
         watch_the_process(phase.clone(), cx);

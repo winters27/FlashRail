@@ -24,6 +24,9 @@ mod handles;
 mod made;
 #[path = "../../../flashrail-core/tests/census/notes.rs"]
 mod notes;
+/// The long run's rule, its levels and arc-swap's saturation: one file with the core's.
+#[path = "../../../flashrail-core/tests/census/long.rs"]
+mod long;
 #[path = "../../../flashrail-core/tests/census/symbols.rs"]
 mod symbols;
 mod hold;
@@ -101,6 +104,22 @@ in_child!(
     a_tap_with_the_launcher_up_puts_it_away,
     the_windows_key_down_is_handled_within_2_ms,
 );
+
+fn a_long_run_of_summons_stops_climbing() {
+    launcher::asked_for(
+        "a_long_run_of_summons_stops_climbing",
+        "FLASHRAIL_LONG_RUNS",
+        "npm run verify:native-long",
+    )
+}
+
+fn a_long_run_of_folds_stops_climbing() {
+    launcher::asked_for(
+        "a_long_run_of_folds_stops_climbing",
+        "FLASHRAIL_LONG_RUNS",
+        "npm run verify:native-long",
+    )
+}
 
 /// Every case: its name as `--list` prints it, and its body, which panics to fail.
 const CASES: &[(&str, fn())] = &[
@@ -202,6 +221,14 @@ const CASES: &[(&str, fn())] = &[
     (
         "launcher::twenty_folds_come_back_to_where_they_began",
         twenty_folds_come_back_to_where_they_began,
+    ),
+    (
+        "launcher::a_long_run_of_summons_stops_climbing",
+        a_long_run_of_summons_stops_climbing,
+    ),
+    (
+        "launcher::a_long_run_of_folds_stops_climbing",
+        a_long_run_of_folds_stops_climbing,
     ),
     (
         "launcher::a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app",
@@ -453,6 +480,7 @@ fn main() {
         ("the kernel's handle trace", trace_in_a_process_of_its_own),
         ("who made each handle, by its stack", made::rules_check),
         ("who made each handle", made_in_a_process_of_its_own),
+        ("the long run's rule and its heap reading", long::self_check),
     ]
     .into_iter()
     .filter(|(_, check)| std::panic::catch_unwind(check).is_err())
