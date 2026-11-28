@@ -1840,6 +1840,9 @@ fn kinds_moved(was: &BTreeMap<String, i64>, now: &BTreeMap<String, i64>) -> Vec<
 ///   and said, not judged: in the real cycles both move on Windows' own clocks with nothing kept,
 ///   so exact judgement of them is stopped by D246 (e)'s two strikes (PROOF, L1 slice C-d3).
 /// - **The gate's own** are said, not judged.
+///
+/// The two maker classes this rule only says are counted, with every other handle, in the
+/// totals the long run judges (`long.rs`, D249 b): no handle is left out of both.
 pub fn judged(readings: &[Kernel]) -> (String, Vec<String>) {
     judged_allowing(readings, &[])
 }
@@ -1998,7 +2001,7 @@ pub fn judged_allowing(readings: &[Kernel], allowed: &[(&str, i64)]) -> (String,
         // two strikes: PROOF, L1 slice C-d3).
         if let Some((for_came, for_went)) = by_identity(Maker::ForFlashrail) {
             report.push_str(&format!(
-                "kernel handles made by Windows for Flashrail after summon {} and summon {} (not judged): came: {for_came:?}; went: {for_went:?}\n",
+                "kernel handles made by Windows for Flashrail after summon {} and summon {} (judged over the long run): came: {for_came:?}; went: {for_went:?}\n",
                 first.round, now.round,
             ));
         }
@@ -2036,7 +2039,7 @@ pub fn judged_allowing(readings: &[Kernel], allowed: &[(&str, i64)]) -> (String,
                 out
             };
             report.push_str(&format!(
-                "kernel handles made by Windows' own threads after summon {} and summon {}, other than those of a thread begun since and still running (not judged): came: {:?}; went: {:?}\n",
+                "kernel handles made by Windows' own threads after summon {} and summon {}, other than those of a thread begun since and still running (judged over the long run): came: {:?}; went: {:?}\n",
                 first.round,
                 now.round,
                 threads(&theirs_came, &came),
@@ -2210,7 +2213,7 @@ pub fn judged_check() {
         )]);
         assert_eq!(judge(&kept, &tids, &[1]), Vec::<String>::new());
         assert!(
-            report(&kept, &tids).contains("made by Windows' own threads after summon 18 and summon 36, other than those of a thread begun since and still running (not judged): came: [\"Semaphore"),
+            report(&kept, &tids).contains("made by Windows' own threads after summon 18 and summon 36, other than those of a thread begun since and still running (judged over the long run): came: [\"Semaphore"),
             "a handle of Windows' own that came was not said"
         );
     }
@@ -2220,7 +2223,7 @@ pub fn judged_check() {
         .held
         .push(held("ALPC Port", Maker::Windows, 0x7ffb_0000, 40, 2));
     assert_eq!(judge(&swapped, &tids, &[1]), Vec::<String>::new());
-    assert!(!report(&swapped, &tids).contains("(not judged)"));
+    assert!(!report(&swapped, &tids).contains("(judged over the long run)"));
     // A handle Flashrail's own code made, kept or let go: named.
     one(
         judge(
@@ -2234,7 +2237,7 @@ pub fn judged_check() {
     let for_us = with(vec![held("Key", Maker::ForFlashrail, 0x7ff0_0100, 28, 1)]);
     assert_eq!(judge(&for_us, &tids, &[1]), Vec::<String>::new());
     assert!(
-        report(&for_us, &tids).contains("made by Windows for Flashrail after summon 18 and summon 36 (not judged): came: [\"Key"),
+        report(&for_us, &tids).contains("made by Windows for Flashrail after summon 18 and summon 36 (judged over the long run): came: [\"Key"),
         "a handle made on Flashrail's call that came was not said"
     );
     one(judge(&without(8), &tids, &[1]), "went: [\"File");

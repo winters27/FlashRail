@@ -23,6 +23,12 @@
 //!   included.
 //!
 //! Anything else that moved, a fall included, fails and is named.
+//!
+//! Handles made by Windows' modules on Flashrail's call and by Windows' own threads move on
+//! clocks of their own, so this exact rule says them and does not judge them. They are judged,
+//! with every other total of the process (the process heap's blocks that are not Rust's and
+//! private bytes among them), by the long runs ([`crate::long`]): a total that is higher after
+//! nearly every stretch of forty cycles fails.
 
 use std::collections::BTreeMap;
 
