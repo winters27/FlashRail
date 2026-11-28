@@ -1,0 +1,958 @@
+//! Building a base (design 3.3, 6.1): one depth-first walk of the live tree numbers every entry
+//! in path byte order (`prank`, no path strings), then the rank order (demoted, length, prank)
+//! and the time order (demoted, newest, prank) are integer sorts. Every sort runs in fixed runs
+//! (8 MB Calm, 1 MB under Pressure, S5a): a sort that fits one run never touches the disk; one
+//! that does not writes its runs to delete-on-close scratch and merges them, so the private
+//! peak follows the run size, never the entry count. Every base file is written straight into
+//! `base-<n>\` (design 6.1: nothing is renamed into place).
+//!
+//! The walk asks a [`Live`] source for each placed folder's content: the merge's tree at its
+//! snapshot (current_tree, design 4.2), or a test's synthetic tree.
+
+use std::collections::{BinaryHeap, HashMap, HashSet};
+
+use super::base::{self, Header, F_CASE, F_DEMOTED, F_HIDDEN, FILES, NO_ENTRY, SUB};
+use super::order;
+use super::records::{text, Entry, Kind, Outcome};
+use crate::platform::{MapId, Storage, StoreError};
+
+/// A placed folder's content as the build writes it: its outcome, its case-sensitive bit and its
+/// entries sorted by exact name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderContent {
+    pub outcome: Outcome,
+    pub case_sensitive: bool,
+    pub entries: Vec<Entry>,
+}
+
+/// Where the build reads the live tree.
+pub trait Live {
+    /// The content of the folder with `key`; `None` for a folder placed with no usable content,
+    /// written with outcome `unlisted` and no children (design 6.1).
+    fn content(&mut self, key: u64) -> Option<FolderContent>;
+}
+
+/// What a build is asked to make.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub unit: u32,
+    pub n: u64,
+    pub root: u64,
+    /// The keys of the folders that are named roots in this unit: their children at depth one
+    /// named in `SYSTEM` are demoted.
+    pub roots: HashSet<u64>,
+    pub demote_system: bool,
+    pub noise_version: u32,
+    pub defaults_version: u32,
+    /// The run size of every sort, in bytes.
+    pub run_bytes: usize,
+}
+
+/// What a build wrote, and what it took.
+#[derive(Clone, Debug, Default)]
+pub struct Built {
+    pub entries: u32,
+    pub folders: u32,
+    /// Runs written to scratch, and their bytes: none when every sort fit a run.
+    pub runs: u32,
+    pub run_bytes: u64,
+}
+
+// ------------------------------------------------------------------ CRC, incremental
+
+struct Crc(u32);
+
+impl Crc {
+    fn new() -> Self {
+        Crc(0xFFFF_FFFF)
+    }
+    fn add(&mut self, bytes: &[u8]) {
+        // The same table as `records::crc32`, run over a stream.
+        static TABLE: std::sync::OnceLock<[u32; 256]> = std::sync::OnceLock::new();
+        let table = TABLE.get_or_init(|| {
+            let mut table = [0u32; 256];
+            for (n, slot) in table.iter_mut().enumerate() {
+                let mut c = n as u32;
+                for _ in 0..8 {
+                    c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+                }
+                *slot = c;
+            }
+            table
+        });
+        for &byte in bytes {
+            self.0 = table[((self.0 ^ u32::from(byte)) & 0xFF) as usize] ^ (self.0 >> 8);
+        }
+    }
+    fn done(&self) -> u32 {
+        self.0 ^ 0xFFFF_FFFF
+    }
+}
+
+// ------------------------------------------------------------------ files written in streams
+
+/// A file written front to back through a buffer.
+struct Out {
+    name: String,
+    len: u64,
+    buf: Vec<u8>,
+    crc: Crc,
+    cap: usize,
+}
+
+impl Out {
+    fn create(io: &mut dyn Storage, name: String, cap: usize) -> Result<Self, StoreError> {
+        // Scratch goes with its handle (design 6.3); a base file stays.
+        io.create(&name, name.ends_with(".tmp"))?;
+        Ok(Out {
+            name,
+            len: 0,
+            buf: Vec::new(),
+            crc: Crc::new(),
+            cap: cap.max(4096),
+        })
+    }
+
+    fn put(&mut self, io: &mut dyn Storage, bytes: &[u8]) -> Result<(), StoreError> {
+        self.crc.add(bytes);
+        self.buf.extend_from_slice(bytes);
+        if self.buf.len() >= self.cap {
+            self.spill(io)?;
+        }
+        Ok(())
+    }
+
+    fn spill(&mut self, io: &mut dyn Storage) -> Result<(), StoreError> {
+        if !self.buf.is_empty() {
+            io.write(&self.name, self.len, &self.buf)?;
+            self.len += self.buf.len() as u64;
+            self.buf.clear();
+        }
+        Ok(())
+    }
+
+    fn finish(mut self, io: &mut dyn Storage) -> Result<(u64, u32), StoreError> {
+        self.spill(io)?;
+        Ok((self.len, self.crc.done()))
+    }
+}
+
+// ------------------------------------------------------------------ sorts in fixed runs
+
+/// Records sorted as bytes (their keys big-endian first), in runs of at most `run_bytes`.
+/// Fixed-width records when `width` is nonzero, else each carries a 4-byte length.
+struct Sorter {
+    width: usize,
+    run_bytes: usize,
+    buf: Vec<u8>,
+    /// Where each record of `buf` starts and how long it is.
+    index: Vec<(u32, u32)>,
+    runs: Vec<String>,
+    scratch: String,
+    made: u32,
+    stats: (u32, u64),
+}
+
+impl Sorter {
+    fn new(width: usize, run_bytes: usize, scratch: String) -> Self {
+        Sorter {
+            width,
+            run_bytes: run_bytes.max(4096),
+            buf: Vec::new(),
+            index: Vec::new(),
+            runs: Vec::new(),
+            scratch,
+            made: 0,
+            stats: (0, 0),
+        }
+    }
+
+    fn push(&mut self, io: &mut dyn Storage, record: &[u8]) -> Result<(), StoreError> {
+        debug_assert!(self.width == 0 || record.len() == self.width);
+        self.index.push((self.buf.len() as u32, record.len() as u32));
+        self.buf.extend_from_slice(record);
+        // The buffer and its index together stay inside the run.
+        if self.buf.len() + self.index.len() * 8 >= self.run_bytes {
+            self.spill(io)?;
+        }
+        Ok(())
+    }
+
+    fn sort(&mut self) {
+        let buf = &self.buf;
+        self.index.sort_unstable_by(|a, b| {
+            buf[a.0 as usize..(a.0 + a.1) as usize].cmp(&buf[b.0 as usize..(b.0 + b.1) as usize])
+        });
+    }
+
+    fn spill(&mut self, io: &mut dyn Storage) -> Result<(), StoreError> {
+        if self.index.is_empty() {
+            return Ok(());
+        }
+        self.sort();
+        let name = format!("{}-{}.tmp", self.scratch, self.made);
+        self.made += 1;
+        io.create(&name, true)?;
+        let mut out = Vec::with_capacity(self.buf.len() + self.index.len() * 4);
+        let mut at = 0u64;
+        for &(from, len) in &self.index {
+            if self.width == 0 {
+                out.extend(len.to_le_bytes());
+            }
+            out.extend_from_slice(&self.buf[from as usize..(from + len) as usize]);
+            if out.len() >= 1 << 20 {
+                io.write(&name, at, &out)?;
+                at += out.len() as u64;
+                out.clear();
+            }
+        }
+        if !out.is_empty() {
+            io.write(&name, at, &out)?;
+            at += out.len() as u64;
+        }
+        self.stats.0 += 1;
+        self.stats.1 += at;
+        self.runs.push(name);
+        self.buf = Vec::new();
+        self.index = Vec::new();
+        Ok(())
+    }
+
+    /// The records in order. With no run on disk, straight from memory.
+    fn finish(mut self, io: &mut dyn Storage) -> Result<Merge, StoreError> {
+        if self.runs.is_empty() {
+            self.sort();
+            return Ok(Merge::Memory {
+                buf: self.buf,
+                index: self.index,
+                at: 0,
+                stats: self.stats,
+            });
+        }
+        self.spill(io)?;
+        let chunk = (self.run_bytes / self.runs.len().max(1)).clamp(4096, 64 * 1024);
+        let mut runs = Vec::new();
+        for name in &self.runs {
+            let map = io.map(name, true)?;
+            runs.push(RunReader {
+                name: name.clone(),
+                map,
+                pos: 0,
+                buf: Vec::new(),
+                at: 0,
+                chunk,
+                done: false,
+            });
+        }
+        let mut merge = Merge::Disk {
+            width: self.width,
+            runs,
+            heap: BinaryHeap::new(),
+            stats: self.stats,
+        };
+        if let Merge::Disk {
+            width, runs, heap, ..
+        } = &mut merge
+        {
+            for (at, run) in runs.iter_mut().enumerate() {
+                if let Some(record) = run.next(io, *width)? {
+                    heap.push(std::cmp::Reverse((record, at)));
+                }
+            }
+        }
+        Ok(merge)
+    }
+}
+
+struct RunReader {
+    name: String,
+    map: MapId,
+    pos: u64,
+    buf: Vec<u8>,
+    at: usize,
+    chunk: usize,
+    done: bool,
+}
+
+impl RunReader {
+    fn fill(&mut self, io: &dyn Storage, need: usize) -> Result<bool, StoreError> {
+        while self.buf.len() - self.at < need {
+            if self.done {
+                return Ok(false);
+            }
+            let more = io.view_at(self.map, self.pos, self.chunk.max(need))?;
+            if more.is_empty() {
+                self.done = true;
+                continue;
+            }
+            self.pos += more.len() as u64;
+            self.buf.drain(..self.at);
+            self.at = 0;
+            self.buf.extend_from_slice(&more);
+        }
+        Ok(true)
+    }
+
+    fn next(&mut self, io: &dyn Storage, width: usize) -> Result<Option<Vec<u8>>, StoreError> {
+        let len = if width == 0 {
+            if !self.fill(io, 4)? {
+                return Ok(None);
+            }
+            let len =
+                u32::from_le_bytes(self.buf[self.at..self.at + 4].try_into().expect("four"));
+            self.at += 4;
+            len as usize
+        } else {
+            width
+        };
+        if !self.fill(io, len)? {
+            return Ok(None);
+        }
+        let out = self.buf[self.at..self.at + len].to_vec();
+        self.at += len;
+        Ok(Some(out))
+    }
+}
+
+enum Merge {
+    Memory {
+        buf: Vec<u8>,
+        index: Vec<(u32, u32)>,
+        at: usize,
+        stats: (u32, u64),
+    },
+    Disk {
+        width: usize,
+        runs: Vec<RunReader>,
+        heap: BinaryHeap<std::cmp::Reverse<(Vec<u8>, usize)>>,
+        stats: (u32, u64),
+    },
+}
+
+impl Merge {
+    fn next(&mut self, io: &dyn Storage) -> Result<Option<Vec<u8>>, StoreError> {
+        match self {
+            Merge::Memory { buf, index, at, .. } => {
+                let Some(&(from, len)) = index.get(*at) else {
+                    return Ok(None);
+                };
+                *at += 1;
+                Ok(Some(buf[from as usize..(from + len) as usize].to_vec()))
+            }
+            Merge::Disk {
+                width, runs, heap, ..
+            } => {
+                let Some(std::cmp::Reverse((record, run))) = heap.pop() else {
+                    return Ok(None);
+                };
+                if let Some(next) = runs[run].next(io, *width)? {
+                    heap.push(std::cmp::Reverse((next, run)));
+                }
+                Ok(Some(record))
+            }
+        }
+    }
+
+    fn stats(&self) -> (u32, u64) {
+        match self {
+            Merge::Memory { stats, .. } | Merge::Disk { stats, .. } => *stats,
+        }
+    }
+
+    /// Unmaps and closes its runs: delete-on-close, they go now.
+    fn close(self, io: &mut dyn Storage) -> Result<(), StoreError> {
+        if let Merge::Disk { runs, .. } = self {
+            for run in runs {
+                io.unmap(run.map);
+                io.close(&run.name)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn be32(value: u32) -> [u8; 4] {
+    value.to_be_bytes()
+}
+
+fn get32(bytes: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes(bytes[at..at + 4].try_into().expect("four"))
+}
+
+fn get64(bytes: &[u8], at: usize) -> u64 {
+    u64::from_be_bytes(bytes[at..at + 8].try_into().expect("eight"))
+}
+
+// ------------------------------------------------------------------ the build
+
+/// One folder of the walk.
+struct Frame {
+    ordinal: u32,
+    key: u64,
+    entries: Vec<Entry>,
+    items: Vec<(usize, bool)>,
+    at: usize,
+    /// Whether a named root is at or above it through admitted folders, whether it is one, and
+    /// whether its entries inherit demotion.
+    under: bool,
+    is_root: bool,
+    demoted: bool,
+    sub_start: u32,
+    /// Its path keys' values as the walk met them: an entry's prank (patched to its rank later)
+    /// with `PLACEHOLDER`, or `SUB | ordinal`.
+    kids: Vec<u32>,
+    /// A child folder's content, fetched at its entry for its outcome and kept for its subtree;
+    /// its entry's prank and demotion.
+    pending: HashMap<usize, (Option<FolderContent>, u32, bool)>,
+}
+
+const PLACEHOLDER: u32 = 0x4000_0000;
+
+fn frame(
+    ordinal: u32,
+    key: u64,
+    content: Option<FolderContent>,
+    under: bool,
+    is_root: bool,
+    demoted: bool,
+    sub_start: u32,
+) -> Frame {
+    let entries = content.map(|content| content.entries).unwrap_or_default();
+    let keyed: Vec<(&[u8], bool)> = entries
+        .iter()
+        // Every keyed child has a subtree key, so its folder ordinal carries its key; a link's
+        // and a placeholder's subtree is empty and numbers nothing.
+        .map(|entry| (entry.name.as_slice(), entry.kind.keyed()))
+        .collect();
+    let items = order::items_of(&keyed);
+    Frame {
+        ordinal,
+        key,
+        entries,
+        items,
+        at: 0,
+        under,
+        is_root,
+        demoted,
+        sub_start,
+        kids: Vec::new(),
+        pending: HashMap::new(),
+    }
+}
+
+/// The flags byte of an entry: hidden, demoted, and a folder's case bit and outcome.
+fn flags_of(entry: &Entry, demoted: bool, content: Option<&Option<FolderContent>>) -> u8 {
+    let mut flags = 0;
+    if entry.hidden {
+        flags |= F_HIDDEN;
+    }
+    if demoted {
+        flags |= F_DEMOTED;
+    }
+    if let Some(content) = content {
+        let (outcome, case) = match content {
+            Some(content) => (content.outcome, content.case_sensitive),
+            None => (Outcome::Unlisted, false),
+        };
+        if case {
+            flags |= F_CASE;
+        }
+        flags |= (outcome as u8) << 3;
+    }
+    flags
+}
+
+/// Builds base `plan.n` of `plan.unit` from `live`, writing every file of `base-<n>\`. Nothing is
+/// flushed: the caller flushes each of [`FILES`] and `header.bin` before naming the base.
+pub fn build(
+    io: &mut dyn Storage,
+    plan: &Plan,
+    live: &mut dyn Live,
+) -> Result<(Header, Built), StoreError> {
+    let unit = plan.unit;
+    let file = |name: &str| base::file_name(unit, plan.n, name);
+    let scratch = |name: &str| format!("{unit}\\build-{}-{name}", plan.n);
+    let run = plan.run_bytes;
+    let cap = (run / 4).clamp(4096, 1 << 20);
+
+    // The walk: rank records with their names, each folder's subtree block, where each folder's
+    // keys start, and the pranks the keys and the folders' own entries hold.
+    let mut ranks = Sorter::new(0, run, scratch("rank"));
+    let mut folders = Sorter::new(4 + 8 + 4 + 4, run, scratch("folders"));
+    let mut fkeys = Sorter::new(8 + 4, run, scratch("fkeys"));
+    let mut kidx = Sorter::new(4 + 4 + 4, run, scratch("kidx"));
+    let mut kid_pranks = Sorter::new(4 + 4, run, scratch("kidpranks"));
+    let mut fent_pranks = Sorter::new(4 + 4, run, scratch("fentpranks"));
+    let mut kids_raw = Out::create(io, scratch("kids.tmp"), cap)?;
+    let mut kids_total: u32 = 0;
+    let mut next_prank: u32 = 0;
+    let mut next_ordinal: u32 = 1;
+    let mut stack: Vec<Frame> = Vec::new();
+    let root_content = live.content(plan.root);
+    stack.push(frame(
+        0,
+        plan.root,
+        root_content,
+        plan.roots.contains(&plan.root),
+        plan.roots.contains(&plan.root),
+        false,
+        0,
+    ));
+    let mut record = Vec::with_capacity(64);
+    loop {
+        let Some(top) = stack.last_mut() else {
+            break;
+        };
+        if top.at >= top.items.len() {
+            let done = stack.pop().expect("a frame");
+            let mut rec = Vec::with_capacity(20);
+            rec.extend(be32(done.ordinal));
+            rec.extend(done.key.to_be_bytes());
+            rec.extend(be32(done.sub_start));
+            rec.extend(be32(next_prank));
+            folders.push(io, &rec)?;
+            let mut rec = Vec::with_capacity(12);
+            rec.extend(done.key.to_be_bytes());
+            rec.extend(be32(done.ordinal));
+            fkeys.push(io, &rec)?;
+            let mut rec = Vec::with_capacity(12);
+            rec.extend(be32(done.ordinal));
+            rec.extend(be32(kids_total));
+            rec.extend(be32(done.kids.len() as u32));
+            kidx.push(io, &rec)?;
+            for value in &done.kids {
+                if value & PLACEHOLDER != 0 {
+                    let mut rec = Vec::with_capacity(8);
+                    rec.extend(be32(value & !PLACEHOLDER));
+                    rec.extend(be32(kids_total));
+                    kid_pranks.push(io, &rec)?;
+                }
+                kids_raw.put(io, &value.to_le_bytes())?;
+                kids_total += 1;
+            }
+            continue;
+        }
+        let (index, sub) = top.items[top.at];
+        top.at += 1;
+        if !sub {
+            let entry = &top.entries[index];
+            let prank = next_prank;
+            next_prank += 1;
+            let name_text = text(&entry.name);
+            let system = top.is_root
+                && plan.demote_system
+                && name_text.is_some_and(|name| flashrail_match::scope::SYSTEM.contains(&name));
+            let demoted = top.demoted || system;
+            let content = if entry.kind.placed() {
+                Some(live.content(entry.key))
+            } else if entry.kind.keyed() {
+                Some(Some(FolderContent {
+                    outcome: Outcome::Listed,
+                    case_sensitive: false,
+                    entries: Vec::new(),
+                }))
+            } else {
+                None
+            };
+            let flags = flags_of(entry, demoted, content.as_ref());
+            if let Some(content) = content {
+                top.pending.insert(index, (content, prank, demoted));
+            }
+            record.clear();
+            let chars = order::chars(&entry.name);
+            record.extend(order::rank_key(demoted, chars, prank).to_be_bytes());
+            record.extend(prank.to_le_bytes());
+            record.extend(top.ordinal.to_le_bytes());
+            record.push(entry.kind as u8);
+            record.push(flags);
+            record.extend(entry.time.to_le_bytes());
+            record.extend(entry.kib.to_le_bytes());
+            record.extend((entry.name.len() as u16).to_le_bytes());
+            record.extend(&entry.name);
+            ranks.push(io, &record)?;
+            top.kids.push(prank | PLACEHOLDER);
+        } else {
+            let ordinal = next_ordinal;
+            next_ordinal += 1;
+            top.kids.push(SUB | ordinal);
+            let entry = &top.entries[index];
+            let key = entry.key;
+            let kind = entry.kind;
+            let (content, entry_prank, demoted) = top
+                .pending
+                .remove(&index)
+                .unwrap_or((None, u32::MAX, false));
+            let mut rec = Vec::with_capacity(8);
+            rec.extend(be32(entry_prank));
+            rec.extend(be32(ordinal));
+            fent_pranks.push(io, &rec)?;
+            let is_root = plan.roots.contains(&key);
+            let under = is_root || (top.under && kind == Kind::Folder);
+            let inherits = kind == Kind::Folder && top.under && !is_root;
+            let child = frame(
+                ordinal,
+                key,
+                content,
+                under,
+                is_root,
+                inherits && demoted,
+                next_prank,
+            );
+            stack.push(child);
+        }
+    }
+    let entries = next_prank;
+    let folder_count = next_ordinal;
+    let (kids_len, _) = kids_raw.finish(io)?;
+    let mut built = Built {
+        entries,
+        folders: folder_count,
+        ..Built::default()
+    };
+    let mut note = |stats: (u32, u64)| {
+        built.runs += stats.0;
+        built.run_bytes += stats.1;
+    };
+
+    // The rank order: every rank-ordered file in one pass.
+    let mut lengths = [0u64; 13];
+    let mut crcs = [0u32; 13];
+    let mut put = |at: usize, result: (u64, u32)| {
+        lengths[at] = result.0;
+        crcs[at] = result.1;
+    };
+    let mut nodes = Out::create(io, file(FILES[0]), cap)?;
+    let mut facts = Out::create(io, file(FILES[1]), cap)?;
+    let mut names = Out::create(io, file(FILES[2]), cap)?;
+    let mut sig = Out::create(io, file(FILES[3]), cap)?;
+    let mut xh = Out::create(io, file(FILES[4]), cap)?;
+    let mut pranks = Out::create(io, file(FILES[5]), cap)?;
+    let mut times = Sorter::new(16 + 4, run, scratch("time"));
+    let mut rank_of_prank = Sorter::new(4 + 4, run, scratch("rankofprank"));
+    let mut buckets = vec![0u32; 513];
+    let mut not_demoted = 0u32;
+    let mut name_off = 0u32;
+    let mut merge = ranks.finish(io)?;
+    let mut rank = 0u32;
+    while let Some(rec) = merge.next(io)? {
+        let key = get64(&rec, 0);
+        let bucket = (key >> 32) as usize;
+        let prank = u32::from_le_bytes(rec[8..12].try_into().expect("four"));
+        let parent = u32::from_le_bytes(rec[12..16].try_into().expect("four"));
+        let kind = rec[16];
+        let flags = rec[17];
+        let time = u32::from_le_bytes(rec[18..22].try_into().expect("four"));
+        let kib = u32::from_le_bytes(rec[22..26].try_into().expect("four"));
+        let len = u16::from_le_bytes(rec[26..28].try_into().expect("two"));
+        let name = &rec[28..28 + len as usize];
+        buckets[bucket + 1] += 1;
+        let demoted = flags & F_DEMOTED != 0;
+        if !demoted {
+            not_demoted += 1;
+        }
+        let mut node = [0u8; base::NODE];
+        node[0..4].copy_from_slice(&parent.to_le_bytes());
+        node[4..8].copy_from_slice(&name_off.to_le_bytes());
+        node[8..10].copy_from_slice(&len.to_le_bytes());
+        node[10] = kind;
+        node[11] = flags;
+        nodes.put(io, &node)?;
+        let mut fact = [0u8; 8];
+        fact[0..4].copy_from_slice(&time.to_le_bytes());
+        fact[4..8].copy_from_slice(&kib.to_le_bytes());
+        facts.put(io, &fact)?;
+        names.put(io, name)?;
+        name_off += u32::from(len);
+        let shown = String::from_utf8_lossy(name);
+        let (all, words, near) = base::signature(&shown);
+        let mut sig_bytes = [0u8; 24];
+        sig_bytes[0..8].copy_from_slice(&all.to_le_bytes());
+        sig_bytes[8..16].copy_from_slice(&words.to_le_bytes());
+        sig_bytes[16..24].copy_from_slice(&near.to_le_bytes());
+        sig.put(io, &sig_bytes)?;
+        xh.put(io, &base::ext_hash(&shown).to_le_bytes())?;
+        pranks.put(io, &prank.to_le_bytes())?;
+        let mut rec = Vec::with_capacity(20);
+        rec.extend(order::time_key(demoted, time, prank).to_be_bytes());
+        rec.extend(be32(rank));
+        times.push(io, &rec)?;
+        let mut rec = Vec::with_capacity(8);
+        rec.extend(be32(prank));
+        rec.extend(be32(rank));
+        rank_of_prank.push(io, &rec)?;
+        rank += 1;
+    }
+    note(merge.stats());
+    merge.close(io)?;
+    for at in 0..512 {
+        buckets[at + 1] += buckets[at];
+    }
+    put(0, nodes.finish(io)?);
+    put(1, facts.finish(io)?);
+    put(2, names.finish(io)?);
+    put(3, sig.finish(io)?);
+    put(4, xh.finish(io)?);
+    put(5, pranks.finish(io)?);
+
+    // The time order, and each rank's place in it.
+    let mut time_file = Out::create(io, file(FILES[6]), cap)?;
+    let mut tpos_sort = Sorter::new(8, run, scratch("tpos"));
+    let mut merge = times.finish(io)?;
+    let mut position = 0u32;
+    while let Some(rec) = merge.next(io)? {
+        let rank = get32(&rec, 16);
+        time_file.put(io, &rank.to_le_bytes())?;
+        let mut rec = Vec::with_capacity(8);
+        rec.extend(be32(rank));
+        rec.extend(be32(position));
+        tpos_sort.push(io, &rec)?;
+        position += 1;
+    }
+    note(merge.stats());
+    merge.close(io)?;
+    put(6, time_file.finish(io)?);
+    let mut tpos = Out::create(io, file(FILES[7]), cap)?;
+    let mut merge = tpos_sort.finish(io)?;
+    while let Some(rec) = merge.next(io)? {
+        tpos.put(io, &get32(&rec, 4).to_le_bytes())?;
+    }
+    note(merge.stats());
+    merge.close(io)?;
+    put(7, tpos.finish(io)?);
+
+    // Folders: their keys and blocks, and the key index.
+    let mut folders_file = Out::create(io, file(FILES[8]), cap)?;
+    let mut merge = folders.finish(io)?;
+    while let Some(rec) = merge.next(io)? {
+        folders_file.put(io, &get64(&rec, 4).to_le_bytes())?;
+        folders_file.put(io, &get32(&rec, 12).to_le_bytes())?;
+        folders_file.put(io, &get32(&rec, 16).to_le_bytes())?;
+    }
+    note(merge.stats());
+    merge.close(io)?;
+    put(8, folders_file.finish(io)?);
+    let mut fkeys_file = Out::create(io, file(FILES[10]), cap)?;
+    let mut merge = fkeys.finish(io)?;
+    while let Some(rec) = merge.next(io)? {
+        fkeys_file.put(io, &get64(&rec, 0).to_le_bytes())?;
+        fkeys_file.put(io, &get32(&rec, 8).to_le_bytes())?;
+    }
+    note(merge.stats());
+    merge.close(io)?;
+    put(10, fkeys_file.finish(io)?);
+
+    // Each prank's rank, joined to the keys that hold it and the folders whose own entry it is
+    // (all three in prank order), then put back in key order and folder order.
+    let mut kid_ranks = Sorter::new(8, run, scratch("kidranks"));
+    let mut fent_ranks = Sorter::new(8, run, scratch("fentranks"));
+    {
+        let mut ranks_of = rank_of_prank.finish(io)?;
+        let mut kids_of = kid_pranks.finish(io)?;
+        let mut fents_of = fent_pranks.finish(io)?;
+        let mut next_kid = kids_of.next(io)?;
+        let mut next_fent = fents_of.next(io)?;
+        while let Some(rec) = ranks_of.next(io)? {
+            let prank = get32(&rec, 0);
+            let rank = get32(&rec, 4);
+            while let Some(kid) = next_kid.as_ref().filter(|kid| get32(kid, 0) == prank) {
+                let mut rec = Vec::with_capacity(8);
+                rec.extend(be32(get32(kid, 4)));
+                rec.extend(be32(rank));
+                kid_ranks.push(io, &rec)?;
+                next_kid = kids_of.next(io)?;
+            }
+            while let Some(fent) = next_fent.as_ref().filter(|fent| get32(fent, 0) == prank) {
+                let mut rec = Vec::with_capacity(8);
+                rec.extend(be32(get32(fent, 4)));
+                rec.extend(be32(rank));
+                fent_ranks.push(io, &rec)?;
+                next_fent = fents_of.next(io)?;
+            }
+        }
+        note(ranks_of.stats());
+        note(kids_of.stats());
+        note(fents_of.stats());
+        ranks_of.close(io)?;
+        kids_of.close(io)?;
+        fents_of.close(io)?;
+    }
+    let mut fents = Out::create(io, file(FILES[9]), cap)?;
+    let mut merge = fent_ranks.finish(io)?;
+    let mut ordinal = 0u32;
+    while let Some(rec) = merge.next(io)? {
+        let at = get32(&rec, 0);
+        while ordinal < at {
+            fents.put(io, &NO_ENTRY.to_le_bytes())?;
+            ordinal += 1;
+        }
+        fents.put(io, &get32(&rec, 4).to_le_bytes())?;
+        ordinal += 1;
+    }
+    while ordinal < folder_count {
+        fents.put(io, &NO_ENTRY.to_le_bytes())?;
+        ordinal += 1;
+    }
+    note(merge.stats());
+    merge.close(io)?;
+    put(9, fents.finish(io)?);
+
+    // The keys: the walk's values in the order folders closed, each entry's prank put back as
+    // its rank, then written again in folder order.
+    let kids_name = scratch("kids.tmp");
+    let patched_name = scratch("patched.tmp");
+    let raw = io.map(&kids_name, true)?;
+    let mut kids = Out::create(io, patched_name.clone(), cap)?;
+    let mut merge = kid_ranks.finish(io)?;
+    let mut next_fix = merge.next(io)?;
+    let mut position = 0u64;
+    let chunk = 64 * 1024;
+    while position < kids_len {
+        let bytes = io.view_at(raw, position, chunk)?;
+        if bytes.is_empty() {
+            break;
+        }
+        for (at, value) in bytes.chunks_exact(4).enumerate() {
+            let value = u32::from_le_bytes(value.try_into().expect("four"));
+            let here = (position / 4) as u32 + at as u32;
+            let out = if value & PLACEHOLDER != 0 && value & SUB == 0 {
+                let fix = next_fix
+                    .take()
+                    .filter(|fix| get32(fix, 0) == here)
+                    .expect("every entry's key has its rank");
+                next_fix = merge.next(io)?;
+                get32(&fix, 4)
+            } else {
+                value
+            };
+            kids.put(io, &out.to_le_bytes())?;
+        }
+        position += bytes.len() as u64;
+    }
+    note(merge.stats());
+    merge.close(io)?;
+    io.unmap(raw);
+    io.close(&kids_name)?;
+    kids.finish(io)?;
+    let patched = io.map(&patched_name, true)?;
+    let mut kids_file = Out::create(io, file(FILES[11]), cap)?;
+    let mut kidx_file = Out::create(io, file(FILES[12]), cap)?;
+    let mut merge = kidx.finish(io)?;
+    let mut written = 0u32;
+    while let Some(rec) = merge.next(io)? {
+        let start = get32(&rec, 4);
+        let count = get32(&rec, 8);
+        kidx_file.put(io, &written.to_le_bytes())?;
+        let bytes = io.view_at(patched, u64::from(start) * 4, count as usize * 4)?;
+        kids_file.put(io, &bytes)?;
+        written += count;
+    }
+    kidx_file.put(io, &written.to_le_bytes())?;
+    note(merge.stats());
+    merge.close(io)?;
+    io.unmap(patched);
+    io.close(&patched_name)?;
+    put(11, kids_file.finish(io)?);
+    put(12, kidx_file.finish(io)?);
+
+    let header = Header {
+        unit,
+        entries,
+        folders: folder_count,
+        root: plan.root,
+        noise_version: plan.noise_version,
+        defaults_version: plan.defaults_version,
+        buckets,
+        tdemoted: not_demoted,
+        lengths,
+        crcs,
+    };
+    let encoded = header.encode();
+    let header_name = file("header.bin");
+    io.create(&header_name, false)?;
+    io.write(&header_name, 0, &encoded)?;
+    Ok((header, built))
+}
+
+/// The files of a unit's first base: its root alone, no entries.
+pub struct EmptyBase {
+    pub header: Header,
+    pub files: Vec<Vec<u8>>,
+}
+
+pub fn empty(unit: u32, root: u64) -> EmptyBase {
+    let mut files: Vec<Vec<u8>> = vec![Vec::new(); FILES.len()];
+    let mut folder = root.to_le_bytes().to_vec();
+    folder.extend(0u32.to_le_bytes());
+    folder.extend(0u32.to_le_bytes());
+    files[8] = folder;
+    files[9] = NO_ENTRY.to_le_bytes().to_vec();
+    let mut fkey = root.to_le_bytes().to_vec();
+    fkey.extend(0u32.to_le_bytes());
+    files[10] = fkey;
+    let mut kidx = 0u32.to_le_bytes().to_vec();
+    kidx.extend(0u32.to_le_bytes());
+    files[12] = kidx;
+    let mut lengths = [0u64; 13];
+    let mut crcs = [0u32; 13];
+    for (at, file) in files.iter().enumerate() {
+        lengths[at] = file.len() as u64;
+        crcs[at] = super::records::crc32(file);
+    }
+    EmptyBase {
+        header: Header {
+            unit,
+            entries: 0,
+            folders: 1,
+            root,
+            noise_version: 0,
+            defaults_version: 0,
+            buckets: vec![0; 513],
+            tdemoted: 0,
+            lengths,
+            crcs,
+        },
+        files,
+    }
+}
+
+/// Writes a unit's first base (its root alone) into `base-<n>\`, unflushed.
+pub fn write_empty(io: &mut dyn Storage, unit: u32, n: u64, root: u64) -> Result<(), StoreError> {
+    let made = empty(unit, root);
+    for (at, name) in FILES.iter().enumerate() {
+        let path = base::file_name(unit, n, name);
+        io.create(&path, false)?;
+        if !made.files[at].is_empty() {
+            io.write(&path, 0, &made.files[at])?;
+        }
+    }
+    let path = base::file_name(unit, n, "header.bin");
+    io.create(&path, false)?;
+    io.write(&path, 0, &made.header.encode())
+}
+
+/// Flushes every file of `base-<n>\`.
+pub fn flush(io: &mut dyn Storage, unit: u32, n: u64) -> Result<(), StoreError> {
+    for name in FILES.iter().chain(["header.bin"].iter()) {
+        io.flush(&base::file_name(unit, n, name))?;
+    }
+    Ok(())
+}
+
+/// Every file name of `base-<n>\`.
+pub fn files_of(unit: u32, n: u64) -> Vec<String> {
+    FILES
+        .iter()
+        .chain(["header.bin"].iter())
+        .map(|name| base::file_name(unit, n, name))
+        .collect()
+}
+
+/// Reads `base-<n>\` back, verified (design 3.3): `None` when a file is missing or corrupt.
+pub fn read(io: &dyn Storage, unit: u32, n: u64) -> Option<base::Base> {
+    let header = io.read(&base::file_name(unit, n, "header.bin")).ok()?;
+    let mut files = Vec::with_capacity(FILES.len());
+    for name in FILES {
+        files.push(io.read(&base::file_name(unit, n, name)).ok()?);
+    }
+    base::Base::from_files(n, &header, files)
+}

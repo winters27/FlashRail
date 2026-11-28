@@ -1,4 +1,25 @@
-//! The engine, written over the platform traits only. Card F1.1 holds the one memory state;
-//! the base, the change list, `current_tree`, publish and the follower arrive from F1.2 on.
+//! The engine, written over the platform traits only (design 3.1).
+//!
+//! - [`records`]: the change list's format, the difference a `REPL` holds, names as WTF-8.
+//! - [`order`]: the displayed path's byte order from the tree, and the rank and time orders.
+//! - [`base`]: a unit's base, read in place.
+//! - [`build`]: building a base from the live tree in fixed runs.
+//! - [`tables`]: the writer's tables, the known set and the content stamps.
+//! - [`tree`]: `current_tree`, what answers.
+//! - [`publish`]: what a publish hands the search side, and the search side.
+//! - [`storage`]: `LOCK`, `CURRENT`, the handle rename, deletes and their retries.
+//! - [`index`]: the writer: batches, publishes, the rebuild, the switch and the rewrite.
+//! - [`memory`]: the one memory state.
+//!
+//! The follower, the compare crawl and the rest of the jobs' rules arrive with card F1.2b.
 
+pub mod base;
+pub mod build;
+pub mod index;
 pub mod memory;
+pub mod order;
+pub mod publish;
+pub mod records;
+pub mod storage;
+pub mod tables;
+pub mod tree;

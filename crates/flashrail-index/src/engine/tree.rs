@@ -1,0 +1,431 @@
+//! `current_tree` (design 4.2, F1-D63): what answers, derived from contents and each folder's
+//! own newest listing alone, never from positions, by one function run at every publish, at
+//! open and by the merge.
+//!
+//! - A folder's **pointer** is its newest record's parent and name, else its base parent and
+//!   base name.
+//! - A folder is **placed** at `p\name` when its pointer names a placed folder at `p` whose
+//!   usable content lists it with that key, that exact name and a placed kind; a unit's root is
+//!   placed at its root.
+//! - A placed folder's content is **usable** when its newest record's path is `p\name`, or,
+//!   with no record, when it is at its **base place** (its pointer is its base parent and base
+//!   name, that parent is at its base place, and its outcome is listed).
+//! - A folder is **unlisted** when usable content lists it and it is placed nowhere, or it is
+//!   placed with no usable content.
+//! - A base entry answers when its folder is at its base place and its **dead bit** is clear:
+//!   set when its folder's content removed or changed it, or when it is a folder placed
+//!   somewhere else.
+//! - A **change entry** is every entry of a placed folder's usable content that differs from
+//!   its base entry, or every entry when the folder is not at its base place; a child folder's
+//!   entry only when that folder is placed there or nowhere.
+//!
+//! A base folder at its base place with no record costs its state byte alone: the walk reads
+//! the base's folders in ordinal order (parents first) and the names of folders with records,
+//! never a base folder's children.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use super::base::Base;
+use super::records::{join_path, Entry, Kind, Outcome};
+use super::tables::{Change, Tables};
+
+/// A base folder's state, one byte (design 4.2).
+pub const NOWHERE: u8 = 0;
+pub const AT_BASE: u8 = 1;
+pub const AT_BASE_WITH_RECORDS: u8 = 2;
+
+/// Where a placed folder is. A base folder at its base place with no record has none: its state
+/// byte and the base say it all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// Its parent's key, 0 for the root.
+    pub parent: u64,
+    pub name: Vec<u8>,
+    pub kind: Kind,
+    /// Whether its content is usable there.
+    pub usable: bool,
+    /// Whether it is at its base place.
+    pub at_base: bool,
+}
+
+/// Where a change entry's name lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// In the record at this offset of the list.
+    Record(u64),
+    /// In the base, at this rank.
+    Base(u32),
+}
+
+/// An entry that answers from the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changed {
+    pub folder: u64,
+    pub entry: Entry,
+    pub source: Source,
+}
+
+/// One unit's current tree.
+#[derive(Clone, Debug, Default)]
+pub struct Tree {
+    pub root: u64,
+    /// Every placed folder but the base's at their base place with no record.
+    pub placed: HashMap<u64, Place>,
+    /// One byte a base folder.
+    pub state: Vec<u8>,
+    /// One bit a base entry.
+    pub dead: Vec<u64>,
+    pub dead_count: u64,
+    pub unlisted: Vec<u64>,
+    pub changes: Vec<Changed>,
+}
+
+impl Tree {
+    pub fn is_dead(&self, rank: u32) -> bool {
+        self.dead
+            .get(rank as usize / 64)
+            .is_some_and(|word| word & (1 << (rank % 64)) != 0)
+    }
+
+    fn kill(&mut self, rank: u32) {
+        let word = &mut self.dead[rank as usize / 64];
+        let bit = 1u64 << (rank % 64);
+        if *word & bit == 0 {
+            *word |= bit;
+            self.dead_count += 1;
+        }
+    }
+
+    pub fn state_of(&self, ordinal: u32) -> u8 {
+        self.state.get(ordinal as usize).copied().unwrap_or(NOWHERE)
+    }
+
+    /// Whether a folder is placed, and where: its parent and name (none for the root).
+    pub fn place_of(&self, base: &Base, key: u64) -> Option<(u64, Vec<u8>)> {
+        if let Some(place) = self.placed.get(&key) {
+            return Some((place.parent, place.name.clone()));
+        }
+        let ordinal = base.ordinal(key)?;
+        if self.state_of(ordinal) == NOWHERE {
+            return None;
+        }
+        match base.folder_parent(ordinal) {
+            Some((parent, name)) => Some((base.folder_key(parent), name.to_vec())),
+            None => Some((0, Vec::new())),
+        }
+    }
+
+    pub fn is_placed(&self, base: &Base, key: u64) -> bool {
+        self.place_of(base, key).is_some()
+    }
+
+    /// Whether a placed folder's content is usable where it is.
+    pub fn usable(&self, base: &Base, key: u64) -> bool {
+        match self.placed.get(&key) {
+            Some(place) => place.usable,
+            None => base
+                .ordinal(key)
+                .is_some_and(|ordinal| self.state_of(ordinal) != NOWHERE),
+        }
+    }
+
+    /// A placed folder's path, its names from the unit's root.
+    pub fn path(&self, base: &Base, key: u64) -> Option<Vec<Vec<u8>>> {
+        let mut names = Vec::new();
+        let mut at = key;
+        let mut guard = 0;
+        while at != self.root {
+            let (parent, name) = self.place_of(base, at)?;
+            names.push(name);
+            at = parent;
+            guard += 1;
+            if guard > 4096 {
+                return None;
+            }
+        }
+        names.reverse();
+        Some(names)
+    }
+
+    /// The private bytes of the publish: the folder state, the dead bits, and the place of each
+    /// folder with records or not at its base place (design S1).
+    pub fn private_bytes(&self) -> u64 {
+        self.state.capacity() as u64
+            + self.dead.capacity() as u64 * 8
+            + self
+                .placed
+                .values()
+                .map(|place| 48 + place.name.capacity() as u64)
+                .sum::<u64>()
+    }
+}
+
+/// What it cost, for the gates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// Base folders whose state was read.
+    pub folders: u64,
+    /// Names of folders with records looked at.
+    pub names: u64,
+}
+
+/// The current tree of `tables` with `root` as the unit's root.
+pub fn current_tree(tables: &Tables, root: u64, work: &mut Work) -> Tree {
+    let base = &*tables.base;
+    let folders = base.folders() as usize;
+    let mut tree = Tree {
+        root,
+        placed: HashMap::new(),
+        state: vec![NOWHERE; folders],
+        dead: vec![0; (base.entries() as usize).div_ceil(64)],
+        ..Tree::default()
+    };
+    let mut queue: VecDeque<u64> = VecDeque::new();
+
+    // 1. Base folders at their base place, parents first (ordinals run depth first).
+    for ordinal in 0..folders as u32 {
+        work.folders += 1;
+        let key = base.folder_key(ordinal);
+        let record = tables.folders.get(&key);
+        let at_base = match base.folder_parent(ordinal) {
+            None => key == root,
+            Some((parent, name)) => {
+                let parent_key = base.folder_key(parent);
+                let kind = base
+                    .folder_entry(ordinal)
+                    .map_or(Kind::File, |rank| base.entry(rank).kind);
+                tree.state_of(parent) != NOWHERE
+                    && kind.placed()
+                    && tables
+                        .pointer(key)
+                        .is_some_and(|(at, own)| at == parent_key && own == name)
+                    // Placed with its content, whatever its listing's outcome but the merge's
+                    // `unlisted`: a refused folder or a placeholder holds no content but the
+                    // chain entries on a named root's path below it.
+                    && tables
+                        .header_outcome(key)
+                        .is_some_and(|outcome| outcome != Outcome::Unlisted)
+                    // A parent with no record lists it in its base content by construction.
+                    && (!tables.folders.contains_key(&parent_key)
+                        || tables.lists(parent_key, name, key))
+            }
+        };
+        if !at_base {
+            continue;
+        }
+        let Some(record) = record else {
+            tree.state[ordinal as usize] = AT_BASE;
+            continue;
+        };
+        tree.state[ordinal as usize] = AT_BASE_WITH_RECORDS;
+        // Its content is usable when its newest record was listed here.
+        let usable = record.header.path == tables.base_header(ordinal).path
+            && record.header.outcome != Outcome::Unlisted;
+        let (parent, name) = base
+            .folder_parent(ordinal)
+            .map_or((0, Vec::new()), |(parent, name)| {
+                (base.folder_key(parent), name.to_vec())
+            });
+        let kind = base
+            .folder_entry(ordinal)
+            .map_or(Kind::Folder, |rank| base.entry(rank).kind);
+        tree.placed.insert(
+            key,
+            Place {
+                parent,
+                name,
+                kind,
+                usable,
+                at_base: true,
+            },
+        );
+        if usable {
+            queue.push_back(key);
+        }
+    }
+
+    // 2. The rest, from every placed folder whose usable content is not the base's alone: a
+    // folder with records at its base place offers its changed names, any other placed folder
+    // with usable content the whole of its content.
+    if !tree.is_placed(base, root) {
+        // The unit's root is not at its base place: its root changed, or the base is empty.
+        let usable = tables.folders.get(&root).is_some_and(|record| {
+            record.header.path.is_empty() && record.header.outcome != Outcome::Unlisted
+        });
+        tree.placed.insert(
+            root,
+            Place {
+                parent: 0,
+                name: Vec::new(),
+                kind: Kind::Folder,
+                usable,
+                at_base: false,
+            },
+        );
+        if usable {
+            queue.push_back(root);
+        }
+    }
+    let mut listed_nowhere: HashSet<u64> = HashSet::new();
+    while let Some(folder) = queue.pop_front() {
+        let at_base = tree.placed.get(&folder).is_some_and(|place| place.at_base);
+        let children: Vec<Entry> = if at_base {
+            tables
+                .overlay(folder)
+                .filter_map(|(_, change)| change.entry.clone())
+                .collect()
+        } else {
+            tables.content(folder).unwrap_or_default()
+        };
+        let path = tree
+            .path(base, folder)
+            .map(|names| join_path(&names))
+            .unwrap_or_default();
+        for child in children {
+            work.names += 1;
+            if !child.kind.placed() || child.key == 0 || child.key == folder {
+                continue;
+            }
+            if tree.is_placed(base, child.key) {
+                continue;
+            }
+            let pointed = tables
+                .pointer(child.key)
+                .is_some_and(|(at, name)| at == folder && name == child.name);
+            if !pointed {
+                listed_nowhere.insert(child.key);
+                continue;
+            }
+            let mut child_path = path.clone();
+            if !child_path.is_empty() {
+                child_path.push(b'\\');
+            }
+            child_path.extend(&child.name);
+            let usable = tables.folders.get(&child.key).is_some_and(|record| {
+                record.header.path == child_path && record.header.outcome != Outcome::Unlisted
+            });
+            tree.placed.insert(
+                child.key,
+                Place {
+                    parent: folder,
+                    name: child.name.clone(),
+                    kind: child.kind,
+                    usable,
+                    at_base: false,
+                },
+            );
+            if usable {
+                queue.push_back(child.key);
+            }
+        }
+    }
+
+    // 3. Unlisted folders: placed with no usable content, or listed and placed nowhere.
+    for (key, place) in &tree.placed {
+        if !place.usable {
+            tree.unlisted.push(*key);
+        }
+    }
+    for key in listed_nowhere {
+        if !tree.is_placed(base, key) {
+            tree.unlisted.push(key);
+        }
+    }
+    tree.unlisted.sort_unstable();
+
+    // 4. Dead bits: what each base folder with records at its base place removed or changed,
+    // and every base folder entry whose folder is placed somewhere else.
+    let mut kills = Vec::new();
+    for folder in tables.folders.values() {
+        let Some(ordinal) = folder.ordinal else {
+            continue;
+        };
+        if tree.state_of(ordinal) != AT_BASE_WITH_RECORDS {
+            continue;
+        }
+        kills.extend(folder.overlay.values().filter_map(|change| change.base));
+    }
+    for (key, place) in &tree.placed {
+        if place.at_base {
+            continue;
+        }
+        let Some(ordinal) = base.ordinal(*key) else {
+            continue;
+        };
+        let Some((parent, _)) = base.folder_parent(ordinal) else {
+            continue;
+        };
+        if tree.state_of(parent) != NOWHERE {
+            if let Some(rank) = base.folder_entry(ordinal) {
+                kills.push(rank);
+            }
+        }
+    }
+    for rank in kills {
+        tree.kill(rank);
+    }
+
+    // 5. Change entries.
+    let usable: Vec<(u64, bool)> = tree
+        .placed
+        .iter()
+        .filter(|(_, place)| place.usable)
+        .map(|(key, place)| (*key, place.at_base))
+        .collect();
+    for (folder, at_base) in usable {
+        let mut entries: Vec<(Entry, Source)> = Vec::new();
+        if at_base {
+            for (_, change) in tables.overlay(folder) {
+                if let Some(entry) = &change.entry {
+                    entries.push((entry.clone(), Source::Record(change.at)));
+                }
+            }
+        } else {
+            let ordinal = tables
+                .folders
+                .get(&folder)
+                .and_then(|record| record.ordinal)
+                .or_else(|| base.ordinal(folder));
+            let overlay: HashMap<&[u8], &Change> = tables
+                .overlay(folder)
+                .map(|(name, change)| (name.as_slice(), change))
+                .collect();
+            if let Some(ordinal) = ordinal {
+                for (rank, entry) in tables.base_children(ordinal) {
+                    if !overlay.contains_key(entry.name.as_slice()) {
+                        entries.push((entry, Source::Base(rank)));
+                    }
+                }
+            }
+            for change in overlay.values() {
+                if let Some(entry) = &change.entry {
+                    entries.push((entry.clone(), Source::Record(change.at)));
+                }
+            }
+        }
+        for (entry, source) in entries {
+            if !entry.kind.answers() {
+                continue;
+            }
+            if entry.kind.placed() {
+                // A child folder answers here only when it is placed here or nowhere.
+                if let Some((parent, name)) = tree.place_of(base, entry.key) {
+                    if parent != folder || name != entry.name {
+                        continue;
+                    }
+                }
+            }
+            tree.changes.push(Changed {
+                folder,
+                entry,
+                source,
+            });
+        }
+    }
+    tree.changes.sort_by(|a, b| {
+        a.folder
+            .cmp(&b.folder)
+            .then_with(|| a.entry.name.cmp(&b.entry.name))
+    });
+    tree
+}
