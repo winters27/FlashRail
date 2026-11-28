@@ -1094,7 +1094,8 @@ pub fn recent_records(core: &'static Core) -> Vec<crate::registry::CommandRecord
 Takes a reading off this thread, if one is not already being taken.
 
 Returns as soon as it has handed the work over, so a caller on the search path
-pays a compare-exchange and a thread spawn and nothing else.
+pays a compare-exchange and a send to the window list's thread ([`Reader`]) and
+nothing else.
 
 Called from two places, and the second is what keeps the first from being a
 regression: the search path asks when its reading has aged out, and
@@ -1112,18 +1113,58 @@ pub fn refresh_behind(core: &'static Core) {
         return;
     };
 
-    // A refused start drops the claim with the body, so the next ask tries again.
-    let started = core.threads.spawn("flashrail-window-list", Writes::No, move |_| {
-        // Held for the whole reading, and lowered however this ends.
-        let _taking = taking;
+    // A send the thread can no longer receive hands the claim back, so the next ask tries again.
+    if core.window_reader.asks(core).send(Some(taking)).is_err() {
+        crate::say!("the open windows were not read: the window list's thread has ended");
+    }
+}
 
-        // Through the platform, so a core on a fake one never reads the real desktop: a window
-        // another program opens or closes would move a cycle gate's bytes by its row's.
-        core.fresh_records.renew(records_of(core.platform.open_windows()));
-    });
+/**
+The thread a summon's reading of the open windows runs on: started by the first
+reading, parked on its channel between readings, ended with the core's other
+threads.
 
-    if let Err(err) = started {
-        crate::say!("the open windows were not read: {err}");
+One thread kept rather than one started per reading: a thread started at every
+summon is a thread made and ended at every summon, and a graphics driver keeps a
+record for every thread a process ever starts (NVIDIA's, 184 B each, measured
+2026-11-27). Nor the runtime's blocking pool, whose threads end ten seconds after
+their last job and are made again by the next summon after a pause. Parked on a
+channel it wakes for nothing at rest.
+*/
+#[derive(Default)]
+pub struct Reader {
+    asks: std::sync::OnceLock<std::sync::mpsc::Sender<Option<crate::state::Taking>>>,
+}
+
+impl Reader {
+    /// The channel to the thread, starting it at the first ask. `None` on the channel ends it.
+    fn asks(&self, core: &'static Core) -> &std::sync::mpsc::Sender<Option<crate::state::Taking>> {
+        self.asks.get_or_init(|| {
+            let (asks, readings) = std::sync::mpsc::channel::<Option<crate::state::Taking>>();
+            let wake = asks.clone();
+            let started = core.threads.spawn("flashrail-window-list", Writes::No, move |stop| {
+                stop.on_raise(move || {
+                    let _ = wake.send(None);
+                });
+                while let Ok(Some(taking)) = readings.recv() {
+                    // Held for the whole reading, and lowered however this ends.
+                    let _taking = taking;
+                    if stop.requested() {
+                        break;
+                    }
+                    // Through the platform, so a core on a fake one never reads the real
+                    // desktop: a window another program opens or closes would move a cycle
+                    // gate's bytes by its row's.
+                    core.fresh_records.renew(records_of(core.platform.open_windows()));
+                }
+            });
+            // A refused start drops the receiver with the body: every send then fails and hands
+            // its claim back, and the search path takes its own readings.
+            if let Err(err) = started {
+                crate::say!("the window list's thread was not started: {err}");
+            }
+            asks
+        })
     }
 }
 

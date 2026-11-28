@@ -35,6 +35,7 @@
 //! | Browser history and bookmarks (`commands::search`) | a copy of a history file | `Lanes::browsers`, 1, an overtaken search skipped |
 //! | A summon's history copies made fresh before its page search reads them (`commands::search`, D250, D255) | every copy the search would read behind, made again | `Lanes::history`, 1, stopped when the summon ends |
 //! | The window list, processes, audio sessions (`commands::search`) | an enumeration, milliseconds | `Lanes::windows`, `processes`, `audio`, 1 each |
+//! | The window list a summon reads ahead (`windowing::Reader`) | an enumeration, milliseconds | off the pool: one parked thread, a reading at a time by its claim |
 //! | `Core::wait` on a worker, the selection's capture and paste, Explorer's folder (`core`, `bindings`: `block_in_place`) | `explorer::PATIENCE` | one replacement worker each, while the lanes leave 49 free |
 //! | Captures, file actions, saves (`commands::system`, `actions`, `summon`, `state`, `startup`, `sleep`, `lib`) | a millisecond to a file's length; each asked by a person's action, not per keystroke | the pool's cap |
 //! | Row icons, file previews, Tab's folder reads: per keystroke or per row, and a share's file can hold them for SMB's whole timeout | a share's timeout, or never | off the pool: [`abandonable`] threads through `reads`, two to a volume, a dropped ask never started |

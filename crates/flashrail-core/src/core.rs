@@ -63,6 +63,8 @@ pub struct Core {
     pub prefs: crate::state::PrefsState,
     /// The open windows as launcher rows, from the last reading.
     pub fresh_records: crate::windowing::Windows,
+    /// The thread a summon's reading of the open windows runs on.
+    pub window_reader: crate::windowing::Reader,
     /// The programs playing sound, each with its own volume, from the last reading.
     pub fresh_volume: crate::state::Fresh<Vec<crate::app_volume::Session>>,
     /// What is playing, from the last reading.
@@ -341,6 +343,7 @@ impl Core {
             threads,
             prefs,
             fresh_records: crate::state::Fresh::new(crate::windowing::FRESH_FOR),
+            window_reader: crate::windowing::Reader::default(),
             fresh_volume: crate::state::Fresh::new(crate::app_volume::FRESH_FOR),
             fresh_media: crate::state::Fresh::new(crate::media::FRESH_FOR),
             fresh_terminals: crate::state::Fresh::new(crate::terminals::FRESH_FOR),
