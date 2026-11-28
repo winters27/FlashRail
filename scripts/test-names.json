@@ -6905,20 +6905,57 @@
     },
     "flashrail-index/lib/flashrail_index": {
       "ignored": [],
+      "run": [
+        "engine::order::tests::a_folder_sorts_its_subtree_after_its_spaced_siblings",
+        "engine::order::tests::key_cmp_is_the_bytes_of_the_keys"
+      ]
+    },
+    "flashrail-index/test/build_memory": {
+      "ignored": [
+        "build_memory"
+      ],
+      "run": []
+    },
+    "flashrail-index/test/f12": {
+      "ignored": [],
+      "run": [
+        "commit_replace_retries",
+        "equal_relist_appends_nothing",
+        "handle_rename_passes_a_sharing_holder",
+        "in_place_edit_answers_once",
+        "move_out_of_a_busy_folder",
+        "one_change_one_repl",
+        "publish_after_the_widest_folder",
+        "recreated_folder_is_new",
+        "second_writer_waits",
+        "wide_folder_edit_appends_the_change"
+      ]
+    },
+    "flashrail-index/test/f12_scale": {
+      "ignored": [
+        "disk_by_rate",
+        "open_and_publish_at_the_cap",
+        "prank_equals_strings",
+        "private_by_rate"
+      ],
       "run": []
     },
     "flashrail-index/test/harness": {
       "ignored": [
+        "index_equals_model_real_long",
+        "index_equals_model_real_wide",
         "index_equals_model_wide"
       ],
       "run": [
         "a_real_index_is_asked_every_query",
+        "bounds_reach_the_index",
         "crash_points_reach_every_write",
         "harness_catches_each_new_rule",
         "harness_catches_each_tightened_rule",
         "harness_catches_each_window_breach",
         "in_step_points_reach_the_index",
         "index_equals_model",
+        "index_equals_model_real",
         "retries_ride_only_summons",
         "sabotage_crashes_skip_renames",
         "windows_come_from_the_model"
@@ -6936,15 +6973,20 @@
         "fake_points_count_what_the_index_reached",
         "fake_store_kill_and_power_loss",
         "fake_store_maps_and_lengths",
+        "fake_store_power_loss_leaves_scratch_unflagged",
+        "fake_store_stop_hook_reads_the_mappings",
         "fake_store_tears_holds_and_fills",
         "fake_subtree_delete_writes_every_entry",
         "generator_covers_every_op",
         "linux_mode_0_reads_calm",
         "memory_state_is_one_reading",
         "memory_state_prefers_the_os_load",
+        "points_reach_the_fake_through_the_trait",
         "sabotage_aliases_all_one",
         "sabotage_journal_never_drops",
         "sabotage_lister_never_rereads",
+        "sabotage_power_loss_keeps_flags",
+        "sabotage_store_maps_refuse_nothing",
         "sabotage_store_never_fills",
         "sabotage_store_never_holds",
         "sabotage_store_never_tears",
