@@ -122,6 +122,14 @@ fn a_long_run_of_folds_stops_climbing() {
     )
 }
 
+fn frames_with_and_without_effects_are_timed() {
+    launcher::asked_for(
+        "frames_with_and_without_effects_are_timed",
+        "FLASHRAIL_MEASURE_FRAMES",
+        "a measurement, D288",
+    )
+}
+
 /// Every case: its name as `--list` prints it, and its body, which panics to fail.
 const CASES: &[(&str, fn())] = &[
     (
@@ -230,6 +238,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "launcher::a_long_run_of_folds_stops_climbing",
         a_long_run_of_folds_stops_climbing,
+    ),
+    (
+        "launcher::frames_with_and_without_effects_are_timed",
+        frames_with_and_without_effects_are_timed,
     ),
     (
         "launcher::a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app",

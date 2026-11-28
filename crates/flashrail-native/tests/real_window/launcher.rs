@@ -82,6 +82,7 @@ pub const CHILDREN: &[(&str, u32)] = &[
     ("twenty_folds_come_back_to_where_they_began", 0),
     ("a_long_run_of_summons_stops_climbing", 0),
     ("a_long_run_of_folds_stops_climbing", 0),
+    ("frames_with_and_without_effects_are_timed", 0),
     (
         "a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app",
         flashrail_supervisor::code::QUIT,
@@ -1572,6 +1573,7 @@ const BLUR_GUARD_OFF: &[&str] = &[
     "twenty_summons_and_hides_come_back_to_where_they_began",
     "a_long_run_of_summons_stops_climbing",
     "a_long_run_of_folds_stops_climbing",
+    "frames_with_and_without_effects_are_timed",
     "summon_type_dismiss",
     "the_brains_own_search_answers",
     "typing_searches_and_enter_opens_the_selected_row",
@@ -1792,6 +1794,9 @@ pub fn child(case: &str) {
                 "a_thousand_dismissals_each_run_once" => a_thousand_dismissals(&test, cx).await,
                 "a_long_run_of_summons_stops_climbing" => a_long_run(&test, cx, false).await,
                 "a_long_run_of_folds_stops_climbing" => a_long_run(&test, cx, true).await,
+                "frames_with_and_without_effects_are_timed" => {
+                    frames_with_and_without_effects_are_timed(&test, cx).await
+                }
                 "twenty_summons_and_hides_come_back_to_where_they_began" => {
                     twenty_summons_and_hides(&test, cx).await
                 }
@@ -3897,6 +3902,129 @@ pub fn asked_for(case: &str, variable: &str, how: &str) {
     } else {
         crate::not_run(&format!("runs only when asked: set {variable}=1 ({how})"));
     }
+}
+
+/// What a frame costs with Spectral's effects drawn and with "Reduce effects", on the thirty-row
+/// list: measured and printed, never judged (D288, CHECK-DELTA-DIFF-CE m4). Three hundred frames
+/// are drawn for each look, twice in turn; the UI thread's cycles and the whole process's are
+/// read over each three hundred and said as milliseconds of one core a frame. The meter itself
+/// is checked: a pass with a 2 ms spin in every frame must read about 2 ms a frame more.
+async fn frames_with_and_without_effects_are_timed(test: &Case, cx: &mut AsyncApp) {
+    use flashrail_core::preferences::{Appearance, Effects};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn QueryThreadCycleTime(thread: *mut core::ffi::c_void, cycles: *mut u64) -> i32;
+        fn QueryProcessCycleTime(process: *mut core::ffi::c_void, cycles: *mut u64) -> i32;
+        fn GetCurrentThread() -> *mut core::ffi::c_void;
+        fn GetCurrentProcess() -> *mut core::ffi::c_void;
+    }
+    const FRAMES: u32 = 300;
+    // This thread's cycles and the whole process's.
+    let cycles = || -> (u64, u64) {
+        let (mut thread, mut process) = (0u64, 0u64);
+        // SAFETY: pseudo-handles of this thread and process, and owned out-parameters.
+        unsafe {
+            QueryThreadCycleTime(GetCurrentThread(), &mut thread);
+            QueryProcessCycleTime(GetCurrentProcess(), &mut process);
+        }
+        (thread, process)
+    };
+    // One core's cycles a millisecond, from a 200 ms spin of this thread.
+    let (spun, from) = (Instant::now(), cycles().0);
+    while spun.elapsed() < Duration::from_millis(200) {
+        std::hint::spin_loop();
+    }
+    let a_millisecond = (cycles().0 - from) as f64 / 200.0;
+    toggle(test, cx).await;
+    summoned(test, cx, 0).await;
+    on_view(cx, |view, window, cx| view.set_query("many", window, cx));
+    until(cx, "thirty rows are drawn", |cx| rows(cx).0.len() == 30).await;
+    pause(cx, 600).await;
+    let window = cx.update(|cx| cx.windows())[0];
+    let scale = window
+        .update(cx, |_, window, _| window.scale_factor())
+        .expect("the launcher's window can be updated");
+    // Each pass: the look's name, the UI thread's and the process's milliseconds a frame.
+    let mut passes: Vec<(&str, f64, f64)> = Vec::new();
+    for (name, effects, spin) in [
+        ("full", Effects::Full, 0u64),
+        ("reduced", Effects::Reduced, 0),
+        ("full", Effects::Full, 0),
+        ("reduced", Effects::Reduced, 0),
+        ("reduced with a 2 ms spin", Effects::Reduced, 2),
+    ] {
+        let look = flashrail_core::presenter::Look::of(&Appearance {
+            effects,
+            ..Default::default()
+        });
+        on_view(cx, |view, _, cx| {
+            let face = view.face().clone();
+            view.set_colours(flashrail_native::ui::theme::colours_of(&look), cx);
+            view.set_look(look, face, cx);
+        });
+        pause(cx, 800).await;
+        let drawn = std::rc::Rc::new(std::cell::Cell::new(0u32));
+        let before = cycles();
+        let mut longest = Duration::ZERO;
+        for frame in 0..FRAMES {
+            let (seen, asked) = (drawn.clone(), Instant::now());
+            window
+                .update(cx, move |_, window, _| {
+                    window.on_next_frame(move |_, _| {
+                        let until = Instant::now() + Duration::from_millis(spin);
+                        while Instant::now() < until {
+                            std::hint::spin_loop();
+                        }
+                        seen.set(seen.get() + 1);
+                    });
+                    window.refresh();
+                })
+                .expect("the launcher's window can be updated");
+            until(cx, "a frame is drawn", |_| drawn.get() > frame).await;
+            longest = longest.max(asked.elapsed());
+        }
+        let after = cycles();
+        let a_frame = |cycles: u64| cycles as f64 / a_millisecond / f64::from(FRAMES);
+        let (ui, all) = (a_frame(after.0 - before.0), a_frame(after.1 - before.1));
+        println!(
+            "frames, {name}: {FRAMES} frames of thirty rows at scale {scale}, the UI thread \
+             {ui:.3} ms a frame, the process {all:.3} ms a frame, the longest wait for one \
+             {} ms",
+            longest.as_millis()
+        );
+        passes.push((name, ui, all));
+    }
+    let least = |wanted: &str| {
+        passes
+            .iter()
+            .filter(|(name, _, _)| *name == wanted)
+            .fold((f64::MAX, f64::MAX), |least, (_, ui, all)| {
+                (least.0.min(*ui), least.1.min(*all))
+            })
+    };
+    let (full, reduced, spun) = (
+        least("full"),
+        least("reduced"),
+        least("reduced with a 2 ms spin"),
+    );
+    println!(
+        "effects cost a frame at scale {scale}: UI thread {:+.3} ms, process {:+.3} ms (each \
+         look's lower pass of two)",
+        full.0 - reduced.0,
+        full.1 - reduced.1
+    );
+    assert!(
+        spun.0 - reduced.0 >= 1.6,
+        "the frame meter read a 2 ms spin in every frame as {:.3} ms a frame",
+        spun.0 - reduced.0
+    );
+    assert!(
+        spun.1 - reduced.1 >= 1.6,
+        "the process's frame meter read a 2 ms spin in every frame as {:.3} ms a frame",
+        spun.1 - reduced.1
+    );
+    toggle(test, cx).await;
+    put_away(test, cx, "hidden").await;
 }
 
 /// Which cycle a long run repeats.
