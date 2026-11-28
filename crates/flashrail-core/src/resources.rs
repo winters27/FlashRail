@@ -294,16 +294,16 @@ impl Resource for RowIcons {
     fn bytes(&self) -> usize {
         self.0.bytes()
     }
-    /// Kept while hidden or in the tray, since the next summon's rows ask for them at once;
-    /// let go under pressure, after writing them to the file the next run reads.
-    fn trim(&self, level: Trim) -> Trimmed {
-        if level < Trim::Pressure {
-            return Trimmed::Freed(0);
-        }
-        self.0.forget().map_or(Trimmed::Busy, Trimmed::Freed)
+    /// Kept at every level, Critical too: a summon after a trim draws from them in its first
+    /// frame whatever row it meets (`Icons::peek`), where an icon let go would be extracted
+    /// again, one at a time, though the file holds it. What they hold is bounded by the cache's
+    /// own cap instead (`icons::HELD_MOST`, 3 MiB), so a trim would free little.
+    fn trim(&self, _level: Trim) -> Trimmed {
+        // Never let go by a trim: the cache bounds itself (icons::HELD_MOST).
+        Trimmed::Freed(0)
     }
-    fn acts_at(&self, level: Trim) -> bool {
-        level >= Trim::Pressure
+    fn acts_at(&self, _level: Trim) -> bool {
+        false
     }
 }
 
@@ -547,8 +547,8 @@ fn watch_memory(
 
 /// Watches Windows' memory notifications on a thread of its own. Low, which Windows signals only
 /// near exhaustion, trims at Critical; High again forgets what a busy owner missed. The earlier
-/// level, Pressure, comes from [`memory_tight`] at each hide. The thread writes (a trim saves
-/// the row icons), so a quit waits for it.
+/// level, Pressure, comes from [`memory_tight`] at each hide. The thread runs each owner's
+/// trim, so a quit waits for it.
 pub fn watch_pressure(core: &'static crate::core::Core) -> std::io::Result<()> {
     use windows::Win32::System::Memory::{
         CreateMemoryResourceNotification, HighMemoryResourceNotification,
@@ -1359,10 +1359,10 @@ mod tests {
         assert_eq!(trimming.join().expect("the trim"), vec![("held", 1)]);
     }
 
-    /// The brain's row icons keep everything at a rest's levels and let go of all they hold at
-    /// Pressure, leaving nothing; the file index keeps everything at every level.
+    /// The brain's row icons are kept at every level, Critical too, and a row's icon still
+    /// answers the next summon's peek after it; the file index keeps everything at every level.
     #[test]
-    fn the_row_icons_go_at_pressure_and_the_file_index_never() {
+    fn the_row_icons_and_the_file_index_are_kept_at_every_level() {
         let icons: &'static crate::icons::Icons =
             Box::leak(Box::new(crate::icons::Icons::new(None)));
         for n in 0..20 {
@@ -1371,15 +1371,6 @@ mod tests {
         let owner = RowIcons(icons);
         let held = owner.bytes();
         assert!(held >= 20 * 4000, "{held}");
-        for level in [Trim::Hidden, Trim::Background] {
-            assert!(!owner.acts_at(level));
-            assert_eq!(owner.trim(level), Trimmed::Freed(0));
-            assert_eq!(owner.bytes(), held, "let go at {level:?}");
-        }
-        assert!(owner.acts_at(Trim::Pressure));
-        assert_eq!(owner.trim(Trim::Pressure), Trimmed::Freed(held));
-        assert_eq!(owner.bytes(), 0, "something was kept");
-
         let index: &'static crate::state::CatalogState = Box::leak(Box::default());
         let file_index = FileIndex(index);
         for level in [
@@ -1388,9 +1379,21 @@ mod tests {
             Trim::Pressure,
             Trim::Critical,
         ] {
+            assert!(!owner.acts_at(level), "the row icons act at {level:?}");
+            let trimmed = owner.trim(level);
+            assert_eq!(
+                owner.bytes(),
+                held,
+                "the brain's row icons were let go at {level:?}"
+            );
+            assert_eq!(trimmed, Trimmed::Freed(0));
             assert!(!file_index.acts_at(level));
             assert_eq!(file_index.trim(level), Trimmed::Freed(0));
         }
+        assert!(
+            icons.peek(r"C:\apps\app-7.exe").is_some(),
+            "a row's icon kept through Critical did not answer the next summon's peek"
+        );
     }
 
     /// Low trims once and not again until High has come and gone; each High forgets once; the

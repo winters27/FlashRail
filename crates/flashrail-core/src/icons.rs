@@ -21,6 +21,13 @@ use std::sync::{Arc, Mutex};
 /// times over, and re-extracting one that fell out is a millisecond.
 const CAPACITY: usize = 512;
 
+/// What the kept icons may hold between them, as [`held_by`] counts them: the coldest go past
+/// it as they go past [`CAPACITY`]. A memory trim lets none go (the registry's `RowIcons`), so
+/// a summon after one draws whatever row it meets from here. 512 icons of the sizes a hands-on
+/// run saved (4.3 to 4.6 KB of text on average) are about 2.4 MB, so the count is met first;
+/// this holds when larger pictures crowd in (a picture file's is up to 32 KiB of text).
+const HELD_MOST: usize = 3 * 1024 * 1024;
+
 /// One cached answer, and when it was last wanted.
 ///
 /// The stamp is what makes eviction pick something cold. Evicting by
@@ -135,8 +142,8 @@ impl Icons {
     /// never across the stat or an extraction. Extractions are one at a time, behind a gate of
     /// their own: concurrent GDI work can fail transiently, which the cache would then make
     /// permanent, and an extraction is a millisecond of shell and GDI calls on a path the stat
-    /// has just shown to be there. A picture file's icon is its own picture: a `.png` already
-    /// an icon's size as it is (`small_png`), read with no gate; any other the shell's
+    /// has just shown to be there. A picture file's icon is its own picture: a `.png` of at
+    /// most 512 KiB made small here (`small_png`), read with no gate; any other the shell's
     /// thumbnail of it (`thumbnail`), made one at a time behind a second gate; one with no
     /// thumbnail draws its type's icon. The launcher asks for picture files' icons through a
     /// table of reads of their own (`Core::thumbnail_reads`), so a slow thumbnail never holds a
@@ -148,11 +155,12 @@ impl Icons {
         }
 
         let failing = self.failing.load(std::sync::atomic::Ordering::SeqCst);
-        // A picture file's own picture first. A `.png` already an icon's size (a packaged app's
-        // logo, an extension's icon) is read as it is, in a millisecond, with no gate, so it
-        // never waits behind a slow thumbnail; any other is the shell's thumbnail, behind a gate
-        // of its own (the launcher reads these in a table of their own, so only they wait at
-        // it). With none, its type's icon below, as any document's.
+        // A picture file's own picture first. A `.png` of at most 512 KiB (a packaged app's
+        // logo, an extension command's icon) is made small here, with no gate, so it never
+        // waits behind a slow thumbnail; any other, and a `.png` that does not decode, is the
+        // shell's thumbnail, behind a gate of its own (the launcher reads these in a table of
+        // their own, so only they wait at it). With none, its type's icon below, as any
+        // document's.
         let picture = thumbnailed(path);
         let small = if picture && !failing {
             small_png(path)
@@ -188,15 +196,13 @@ impl Icons {
         let mut cache = self.held();
         cache.clock += 1;
         let now = cache.clock;
-        evict_if_full(&mut cache);
-        cache.entries.insert(
-            path.to_string(),
-            Entry {
-                icon: icon.clone(),
-                used: now,
-                stamped,
-            },
-        );
+        let entry = Entry {
+            icon: icon.clone(),
+            used: now,
+            stamped,
+        };
+        evict_if_full(&mut cache, path, held_by(path, &entry));
+        cache.entries.insert(path.to_string(), entry);
         cache.dirty = true;
         cache.version += 1;
 
@@ -277,15 +283,13 @@ impl Icons {
         let mut cache = self.held();
         cache.clock += 1;
         let used = cache.clock;
-        evict_if_full(&mut cache);
-        cache.entries.insert(
-            path.to_string(),
-            Entry {
-                icon: Some(Arc::from(icon)),
-                used,
-                stamped: 1,
-            },
-        );
+        let entry = Entry {
+            icon: Some(Arc::from(icon)),
+            used,
+            stamped: 1,
+        };
+        evict_if_full(&mut cache, path, held_by(path, &entry));
+        cache.entries.insert(path.to_string(), entry);
         cache.dirty = true;
         cache.version += 1;
     }
@@ -321,7 +325,8 @@ impl Icons {
     /// Lets go of every remembered icon, after writing what changed to the file the next run
     /// reads; the file keeps the rest, and later saves add to it. A later ask extracts again (a
     /// millisecond each). `None` while a write holds its guard, or when an icon was made while
-    /// the write ran: it is not in the file yet, so nothing is let go and the registry asks again.
+    /// the write ran: it is not in the file yet, so nothing is let go. No memory trim calls it:
+    /// the row icons are kept at every level, within `HELD_MOST` (the registry's `RowIcons`).
     pub fn forget(&self) -> Option<usize> {
         self.forget_with(|| {})
     }
@@ -373,22 +378,28 @@ impl Icons {
         // The file is newest first, so the first is the most recently used: given the highest
         // stamp, it is the last to be evicted.
         let read = saved.len().min(CAPACITY);
+        let mut held = 0;
         for (at, one) in saved.into_iter().take(CAPACITY).enumerate() {
             // A picture file an earlier version kept whole: made again, small, when next asked.
             if one.icon.as_deref().is_some_and(too_large) {
                 continue;
             }
-            cache.entries.insert(
-                one.path,
-                Entry {
-                    icon: one.icon.map(Arc::from),
-                    used: (read - at) as u64,
-                    stamped: one.stamped,
-                },
-            );
+            let entry = Entry {
+                icon: one.icon.map(Arc::from),
+                used: (read - at) as u64,
+                stamped: one.stamped,
+            };
+            // Newest first, so what the byte cap leaves out is what was used longest ago.
+            held += held_by(&one.path, &entry);
+            if held > HELD_MOST {
+                break;
+            }
+            cache.entries.insert(one.path, entry);
         }
 
-        cache.clock = cache.entries.len() as u64;
+        // Past every stamp given above (the first read was given `read`), so the next icon used
+        // is the newest even when some were left out.
+        cache.clock = read as u64;
         crate::say!("icons: {} read from last run", cache.entries.len());
     }
 
@@ -558,24 +569,38 @@ fn written_at(path: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// Drops the coldest entry when there is no room for another.
-///
-/// A linear scan, which is the right trade at this size: it runs only when the
-/// cache is full *and* something new is asked for, and a few hundred
-/// comparisons is far less work than the GDI call that follows it.
-fn evict_if_full(cache: &mut Cache) {
-    if cache.entries.len() < CAPACITY {
-        return;
-    }
+/// What one kept icon counts against [`HELD_MOST`]: its path and its picture's text, as
+/// [`Icons::bytes`] counts them.
+fn held_by(path: &str, entry: &Entry) -> usize {
+    path.len() + entry.icon.as_ref().map_or(0, |icon| icon.len() + 16)
+}
 
-    let coldest = cache
+/// Makes room for `path`'s icon, about to be kept, which counts `adding` ([`held_by`]): the
+/// path's own entry goes, then the coldest while the cache holds [`CAPACITY`] icons or the new
+/// one would take what they hold past [`HELD_MOST`].
+///
+/// A linear scan for each one dropped, which is the right trade at this size: it runs only when
+/// something new is kept, and a few hundred comparisons is far less work than the GDI call
+/// that made it.
+fn evict_if_full(cache: &mut Cache, path: &str, adding: usize) {
+    cache.entries.remove(path);
+    let mut held: usize = cache
         .entries
         .iter()
-        .min_by_key(|(_, entry)| entry.used)
-        .map(|(path, _)| path.clone());
-
-    if let Some(path) = coldest {
-        cache.entries.remove(&path);
+        .map(|(path, entry)| held_by(path, entry))
+        .sum();
+    while cache.entries.len() >= CAPACITY || held + adding > HELD_MOST {
+        let Some(coldest) = cache
+            .entries
+            .iter()
+            .min_by_key(|(_, entry)| entry.used)
+            .map(|(path, _)| path.clone())
+        else {
+            break;
+        };
+        if let Some(gone) = cache.entries.remove(&coldest) {
+            held -= held_by(&coldest, &gone);
+        }
     }
 }
 
@@ -584,16 +609,14 @@ mod cache_tests {
     use super::*;
 
     fn stash(cache: &mut Cache, path: &str, at: u64) {
-        evict_if_full(cache);
-        cache.entries.insert(
-            path.to_string(),
-            Entry {
-                icon: Some(Arc::from(path)),
-                used: at,
-                // The tests here are about eviction order, not staleness.
-                stamped: 1,
-            },
-        );
+        let entry = Entry {
+            icon: Some(Arc::from(path)),
+            used: at,
+            // The tests here are about eviction order, not staleness.
+            stamped: 1,
+        };
+        evict_if_full(cache, path, held_by(path, &entry));
+        cache.entries.insert(path.to_string(), entry);
     }
 
     #[test]
@@ -623,6 +646,63 @@ mod cache_tests {
         assert!(
             !cache.entries.contains_key("cold-1.exe"),
             "the coldest survived"
+        );
+    }
+
+    /// What the kept icons hold stops at [`HELD_MOST`], the coldest let go first, whether they
+    /// were made this run or read from the last run's file (newest first, so the newest are the
+    /// ones read): a hundred pictures of 40,000 bytes of text, about 4 MB, are more than it holds.
+    #[test]
+    fn the_cache_stops_at_its_byte_cap_coldest_first() {
+        fn held(cache: &Cache) -> usize {
+            cache
+                .entries
+                .iter()
+                .map(|(path, entry)| held_by(path, entry))
+                .sum()
+        }
+        let big = "A".repeat(40_000);
+        let icons = Icons::new(None);
+        for n in 0..100 {
+            icons.remember(&format!("big-{n}.exe"), &big);
+        }
+        {
+            let cache = icons.held();
+            assert!(
+                held(&cache) <= HELD_MOST,
+                "the cache held {} bytes, past its cap of {HELD_MOST}",
+                held(&cache)
+            );
+            assert!(
+                cache.entries.contains_key("big-99.exe")
+                    && !cache.entries.contains_key("big-0.exe"),
+                "the cap let the newest icon go, or kept the coldest"
+            );
+        }
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let file = dir.path().join("icons.json");
+        let saved: Vec<Saved> = (0..100)
+            .rev()
+            .map(|n| Saved {
+                path: format!("saved-{n}.exe"),
+                icon: Some(big.clone()),
+                stamped: 1,
+                used: n,
+            })
+            .collect();
+        std::fs::write(&file, serde_json::to_string(&saved).expect("json")).expect("written");
+        let next = Icons::new(Some(file));
+        next.warm();
+        let cache = next.held();
+        assert!(
+            held(&cache) <= HELD_MOST,
+            "the last run's icons read back held {} bytes, past the cap of {HELD_MOST}",
+            held(&cache)
+        );
+        assert!(
+            cache.entries.contains_key("saved-99.exe")
+                && !cache.entries.contains_key("saved-0.exe"),
+            "the read back left out the newest icon, or read the oldest"
         );
     }
 
@@ -751,6 +831,116 @@ mod cache_tests {
             Some(small),
             "a PNG already an icon's size was made again"
         );
+    }
+
+    /// A `.png` of at most 512 KiB is made small here, with no shell call and no wait at the
+    /// thumbnail's gate: a 256 by 128 logo comes back 64 by 32, its own picture, while the case
+    /// holds the gate. One that does not decode, and one over 512 KiB, wait at the gate for the
+    /// shell's thumbnail, and have an icon once it is let go.
+    #[cfg(windows)]
+    #[test]
+    fn a_png_up_to_512_kib_is_made_small_here_and_never_waits_for_the_thumbnails_gate() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        // The top half red, the bottom half green: a picture whose own pixels can be told.
+        let (width, height) = (256u32, 128u32);
+        let halves: Vec<u8> = (0..width * height)
+            .flat_map(|at| {
+                if at / width < height / 2 {
+                    [200u8, 30, 30, 255]
+                } else {
+                    [30, 160, 60, 255]
+                }
+            })
+            .collect();
+        let encoded = encode_png(&halves, width, height).expect("a PNG");
+        let logo = dir.path().join("logo.png");
+        std::fs::write(&logo, &encoded).expect("written");
+        // The same file with its pixel data spoiled past the header: it does not decode.
+        let mut spoiled = encoded;
+        let data = spoiled
+            .windows(4)
+            .position(|name| name == b"IDAT")
+            .expect("IDAT")
+            + 4;
+        for byte in &mut spoiled[data..data + 16] {
+            *byte = 0xFF;
+        }
+        let broken = dir.path().join("broken.png");
+        std::fs::write(&broken, &spoiled).expect("written");
+        // Noise 512 pixels square: about a megabyte, past 512 KiB.
+        let mut seed = 11u32;
+        let noise: Vec<u8> = (0..512 * 512)
+            .flat_map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let n = seed.to_le_bytes();
+                [n[0], n[1], n[2], 255]
+            })
+            .collect();
+        let large = dir.path().join("large.png");
+        std::fs::write(&large, encode_png(&noise, 512, 512).expect("a PNG")).expect("written");
+        assert!(std::fs::metadata(&large).expect("written").len() > OWN_PNG_MOST);
+        // A small file past 2048 px on a side: it is not decoded here.
+        let wide = dir.path().join("wide.png");
+        std::fs::write(&wide, encode_png(&vec![90u8; 2049 * 4], 2049, 1).expect("a PNG"))
+            .expect("written");
+        let icons = std::sync::Arc::new(Icons::new(None));
+        let ask = |path: &std::path::Path| {
+            let (answered, answer) = std::sync::mpsc::channel();
+            let (icons, path) = (icons.clone(), path.to_string_lossy().to_string());
+            std::thread::spawn(move || {
+                let _ = answered.send(icons.data_uri(&path));
+            });
+            answer
+        };
+        let thumbnailing = icons.thumbnailing.lock().expect("the gate");
+        let made = ask(&logo).recv_timeout(std::time::Duration::from_secs(10));
+        let Ok(Some(uri)) = &made else {
+            panic!("logo.png waited at the thumbnail's gate, or had no icon: {made:?}");
+        };
+        let png = crate::launcher::marks::png_of(uri).expect("a PNG");
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .expect("it reads");
+        let (across, down) = (reader.info().width, reader.info().height);
+        let mut pixels = vec![0u8; reader.output_buffer_size().expect("a size")];
+        reader.next_frame(&mut pixels).expect("a frame");
+        let at = |x: u32, y: u32| {
+            let first = ((y * across + x) * 4) as usize;
+            [pixels[first], pixels[first + 1], pixels[first + 2]]
+        };
+        let (top, bottom) = (at(32, 8), at(32, 24));
+        assert!(
+            (across, down) == (64, 32)
+                && top[0] > 180
+                && top[1] < 60
+                && bottom[1] > 140
+                && bottom[0] < 60,
+            "logo.png's icon is not its own picture made 64 by 32: {across} by {down}, {top:?} \
+             above and {bottom:?} below"
+        );
+        let waiting = [ask(&broken), ask(&large), ask(&wide)];
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let early: Vec<bool> = waiting
+            .iter()
+            .map(|answer| answer.try_recv().is_ok())
+            .collect();
+        assert!(
+            !early[0],
+            "broken.png, which does not decode, was kept without the shell's thumbnail"
+        );
+        assert!(!early[1], "large.png, over 512 KiB, was made here, not by the shell");
+        assert!(!early[2], "wide.png, past 2048 px on a side, was decoded here");
+        drop(thumbnailing);
+        for (answer, name) in waiting
+            .iter()
+            .zip(["broken.png", "large.png", "wide.png"])
+        {
+            let got = answer.recv_timeout(std::time::Duration::from_secs(20));
+            assert!(
+                got.is_ok_and(|icon| icon.is_some()),
+                "{name} had no icon once the gate was let go"
+            );
+        }
     }
 
     /// Two plain folders draw their icon from one place (`imageres.dll,-3`): one picture serves
@@ -1084,9 +1274,10 @@ fn thumbnailed(_path: &str) -> bool {
 /// (`IShellItemImageFactory::GetImage`, from Explorer's thumbnail cache when that has one), at
 /// most [`THUMBNAIL_PIXELS`] on its longer side and [`THUMBNAIL_MOST`] bytes of PNG, whatever
 /// the file's size; the file is not read here at all: a 62 MB recording made a picture 64 by 41
-/// in 48 ms (SECTION-FEEL S7). A `.png` already that small never comes here: `Icons::data_uri`
-/// keeps it as it is ([`small_png`]) before this one's gate. `None` when the shell has no
-/// thumbnail of it (a broken file, a format with no codec) or it comes out larger, and the
+/// in 48 ms (SECTION-FEEL S7). A `.png` within [`small_png`]'s bounds that decodes never comes
+/// here: `Icons::data_uri` makes it small itself before this one's gate. `None` when the shell
+/// has no thumbnail of it (a broken file, a format with no codec) or it comes out larger, and
+/// the
 /// caller draws the type's icon; also `None` while extractions fail on purpose
 /// ([`Icons::fail_after_the_handle`]). On the
 /// brain's read thread (in the launcher, a read of `Core::thumbnail_reads`), in a
@@ -1137,17 +1328,34 @@ fn thumbnail(_path: &str, _failing: bool) -> Option<Arc<str>> {
     None
 }
 
-/// The bytes of a `.png` file already an icon's size, at most [`THUMBNAIL_PIXELS`] on each
-/// side (read from its header) and [`THUMBNAIL_MOST`] bytes: read as it is, with no shell call
-/// and no gate (`Icons::data_uri` asks for it before the thumbnail's), so a packaged app's logo
-/// or an extension's icon never waits behind a slow thumbnail. `None` for any other file,
-/// which is not read.
+/// The most a `.png` file is read at for its icon here ([`small_png`]): past it, the shell's
+/// thumbnail. An extension command's icon, a packaged app's logo or a Steam logo is a few KB
+/// to a few hundred.
+#[cfg(windows)]
+const OWN_PNG_MOST: u64 = 512 * 1024;
+
+/// The longest side a `.png` file is decoded at for its icon here ([`small_png`]): past it,
+/// the shell's thumbnail. What it holds while one is made is then about 30 MiB at most (an
+/// RGB PNG of 2048 px), where 512 KiB of PNG can declare a picture of gigabytes.
+#[cfg(windows)]
+const OWN_PNG_SIDE: u32 = 2048;
+
+/// A `.png` file's icon made here, with no shell call and no gate (`Icons::data_uri` asks for
+/// it before the thumbnail's), so a packaged app's logo or an extension command's icon never
+/// waits behind a slow thumbnail, and a run whose picture rows are all such files never loads
+/// the shell's thumbnail code. A file of at most [`OWN_PNG_MOST`] bytes is kept as it is when it
+/// is already at most [`THUMBNAIL_PIXELS`] on each side and [`THUMBNAIL_MOST`] bytes; any other
+/// at most [`OWN_PNG_SIDE`] on a side is decoded, made [`THUMBNAIL_PIXELS`] on its longer side
+/// with its proportions by [`shrink`] (never made larger), and encoded again, kept when that is
+/// at most [`THUMBNAIL_MOST`] bytes. On the brain's read thread (in the launcher, a read of
+/// `Core::thumbnail_reads`). `None` for any other file, which is not read, and for a PNG past
+/// a bound or one that does not decode: its icon is then the shell's thumbnail.
 #[cfg(windows)]
 fn small_png(path: &str) -> Option<Vec<u8>> {
     if !path.to_ascii_lowercase().ends_with(".png") {
         return None;
     }
-    if std::fs::metadata(path).ok()?.len() > THUMBNAIL_MOST as u64 {
+    if std::fs::metadata(path).ok()?.len() > OWN_PNG_MOST {
         return None;
     }
     let bytes = std::fs::read(path).ok()?;
@@ -1159,9 +1367,92 @@ fn small_png(path: &str) -> Option<Vec<u8>> {
     let side = |at: usize| {
         u32::from_be_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]])
     };
+    let (width, height) = (side(16), side(20));
     let most = THUMBNAIL_PIXELS as u32;
-    let small = (1..=most).contains(&side(16)) && (1..=most).contains(&side(20));
-    small.then_some(bytes)
+    if (1..=most).contains(&width)
+        && (1..=most).contains(&height)
+        && bytes.len() <= THUMBNAIL_MOST
+    {
+        return Some(bytes);
+    }
+    if width > OWN_PNG_SIDE || height > OWN_PNG_SIDE {
+        return None;
+    }
+    let (rgba, width, height) = straight_rgba(&bytes)?;
+    let (rgba, width, height) = if width.max(height) > most {
+        let (made, across, down) = shrink(&premultiplied(rgba), width, height, most)?;
+        (straight(made), across, down)
+    } else {
+        // No larger than an icon, only more bytes than one: encoded again as it is.
+        (rgba, width, height)
+    };
+    encode_png(&rgba, width, height).filter(|png| png.len() <= THUMBNAIL_MOST)
+}
+
+/// A PNG's pixels as straight RGBA, eight bits a channel, with its width and height: every
+/// color type and depth made so (`normalize_to_color8`, then gray and RGB given their other
+/// channels). `None` when it does not decode, or its chunks would take the decoder past 8 MiB
+/// (the pixels made are not counted against that).
+#[cfg(windows)]
+fn straight_rgba(png: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    let mut decoder = png::Decoder::new_with_limits(
+        std::io::Cursor::new(png),
+        png::Limits {
+            bytes: 8 * 1024 * 1024,
+        },
+    );
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().ok()?;
+    let mut pixels = vec![0u8; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut pixels).ok()?;
+    if info.bit_depth != png::BitDepth::Eight {
+        return None;
+    }
+    pixels.truncate(info.buffer_size());
+    let rgba: Vec<u8> = match info.color_type {
+        png::ColorType::Rgba => pixels,
+        png::ColorType::Rgb => pixels
+            .chunks_exact(3)
+            .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255])
+            .collect(),
+        png::ColorType::GrayscaleAlpha => pixels
+            .chunks_exact(2)
+            .flat_map(|gray| [gray[0], gray[0], gray[0], gray[1]])
+            .collect(),
+        png::ColorType::Grayscale => pixels
+            .iter()
+            .flat_map(|&gray| [gray, gray, gray, 255])
+            .collect(),
+        png::ColorType::Indexed => return None,
+    };
+    let (width, height) = (info.width, info.height);
+    (rgba.len() == width as usize * height as usize * 4).then_some((rgba, width, height))
+}
+
+/// Straight RGBA made premultiplied, as [`shrink`] takes it.
+#[cfg(windows)]
+fn premultiplied(mut rgba: Vec<u8>) -> Vec<u8> {
+    for pixel in rgba.chunks_exact_mut(4) {
+        let alpha = u32::from(pixel[3]);
+        for channel in &mut pixel[..3] {
+            *channel = ((u32::from(*channel) * alpha + 127) / 255) as u8;
+        }
+    }
+    rgba
+}
+
+/// Premultiplied RGBA made straight again, as a PNG holds it.
+#[cfg(windows)]
+fn straight(mut rgba: Vec<u8>) -> Vec<u8> {
+    for pixel in rgba.chunks_exact_mut(4) {
+        let alpha = u32::from(pixel[3]);
+        if alpha > 0 {
+            for channel in &mut pixel[..3] {
+                *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+            }
+        }
+    }
+    rgba
 }
 
 /// No file is kept as it is here: [`thumbnailed`] answers false, so this is never asked.
@@ -1723,6 +2014,95 @@ fn encode_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
         writer.write_image_data(rgba).ok()?;
     }
     Some(out)
+}
+
+/// The lobes of the Lanczos filter [`shrink`] makes pictures smaller with.
+const LOBES: f32 = 3.0;
+
+/// The Lanczos filter's weight `x` source steps from a new pixel's center.
+fn lanczos(x: f32) -> f32 {
+    let sinc = |v: f32| {
+        if v.abs() < 1e-6 {
+            1.0
+        } else {
+            let turned = std::f32::consts::PI * v;
+            turned.sin() / turned
+        }
+    };
+    if x.abs() >= LOBES {
+        0.0
+    } else {
+        sinc(x) * sinc(x / LOBES)
+    }
+}
+
+/// For each of `made` new pixels along a side of `source` old ones, the old pixels it is made
+/// from and their weights, summing to one.
+fn taps(source: u32, made: u32) -> Vec<Vec<(usize, f32)>> {
+    let step = source as f32 / made as f32;
+    (0..made)
+        .map(|at| {
+            let center = (at as f32 + 0.5) * step;
+            let first = (center - LOBES * step).floor().max(0.0) as u32;
+            let last = ((center + LOBES * step).ceil() as u32).min(source);
+            let mut weights: Vec<(usize, f32)> = (first..last)
+                .map(|old| (old as usize, lanczos((old as f32 + 0.5 - center) / step)))
+                .collect();
+            let total: f32 = weights.iter().map(|(_, w)| w).sum();
+            for (_, weight) in &mut weights {
+                *weight /= total;
+            }
+            weights
+        })
+        .collect()
+}
+
+/// Premultiplied RGBA pixels, `width` by `height`, made `pixels` across on their longer side
+/// with a Lanczos filter (three lobes, widened to the step, so every old pixel counts and edges
+/// stay sharp), still premultiplied, so a transparent pixel lends no color: the new pixels with
+/// their width and height. `None` when they are no larger, or `from` is not `width` by `height`
+/// of them. The brain makes a large `.png` file's icon with it (`small_png`), and the
+/// launcher's view the picture of each slot's size.
+pub fn shrink(from: &[u8], width: u32, height: u32, pixels: u32) -> Option<(Vec<u8>, u32, u32)> {
+    let longer = width.max(height);
+    if pixels == 0 || longer <= pixels || from.len() != width as usize * height as usize * 4 {
+        return None;
+    }
+    let ratio = longer as f32 / pixels as f32;
+    let across = ((width as f32 / ratio).round() as u32).max(1);
+    let down = ((height as f32 / ratio).round() as u32).max(1);
+    // Across first, into `across` by `height`; then down.
+    let mut wide = vec![0.0f32; (across * height * 4) as usize];
+    for (x, weights) in taps(width, across).iter().enumerate() {
+        for y in 0..height as usize {
+            for &(old, weight) in weights {
+                let at = (y * width as usize + old) * 4;
+                for channel in 0..4 {
+                    wide[(y * across as usize + x) * 4 + channel] += from[at + channel] as f32 * weight;
+                }
+            }
+        }
+    }
+    let mut into = vec![0u8; (across * down * 4) as usize];
+    for (y, weights) in taps(height, down).iter().enumerate() {
+        for x in 0..across as usize {
+            let mut sum = [0.0f32; 4];
+            for &(old, weight) in weights {
+                for (channel, total) in sum.iter_mut().enumerate() {
+                    *total += wide[(old * across as usize + x) * 4 + channel] * weight;
+                }
+            }
+            // The filter rings past the old range: alpha back into 0 to 255, each color into
+            // 0 to its alpha, as premultiplied color must be.
+            let alpha = sum[3].round().clamp(0.0, 255.0);
+            let at = (y * across as usize + x) * 4;
+            for channel in 0..3 {
+                into[at + channel] = sum[channel].round().clamp(0.0, alpha) as u8;
+            }
+            into[at + 3] = alpha as u8;
+        }
+    }
+    Some((into, across, down))
 }
 
 fn base64_encode(bytes: &[u8]) -> String {

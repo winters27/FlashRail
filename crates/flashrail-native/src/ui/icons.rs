@@ -98,94 +98,17 @@ impl Found {
     }
 }
 
-/// The lobes of the Lanczos filter [`picture`] makes pictures with.
-const LOBES: f32 = 3.0;
-
-/// The Lanczos filter's weight `x` source steps from a new pixel's centre.
-fn lanczos(x: f32) -> f32 {
-    let sinc = |v: f32| {
-        if v.abs() < 1e-6 {
-            1.0
-        } else {
-            let turned = std::f32::consts::PI * v;
-            turned.sin() / turned
-        }
-    };
-    if x.abs() >= LOBES {
-        0.0
-    } else {
-        sinc(x) * sinc(x / LOBES)
-    }
-}
-
-/// For each of `made` new pixels along a side of `source` old ones, the old pixels it is made
-/// from and their weights, summing to one.
-fn taps(source: u32, made: u32) -> Vec<Vec<(usize, f32)>> {
-    let step = source as f32 / made as f32;
-    (0..made)
-        .map(|at| {
-            let centre = (at as f32 + 0.5) * step;
-            let first = (centre - LOBES * step).floor().max(0.0) as u32;
-            let last = ((centre + LOBES * step).ceil() as u32).min(source);
-            let mut weights: Vec<(usize, f32)> = (first..last)
-                .map(|old| (old as usize, lanczos((old as f32 + 0.5 - centre) / step)))
-                .collect();
-            let total: f32 = weights.iter().map(|(_, w)| w).sum();
-            for (_, weight) in &mut weights {
-                *weight /= total;
-            }
-            weights
-        })
-        .collect()
-}
-
-/// `png` made `pixels` across on its longer side with a Lanczos filter (three lobes, widened to
-/// the step, so every old pixel counts and edges stay sharp), in premultiplied channels so a
-/// transparent pixel lends no colour; `None` when `png` is no larger, or does not decode.
+/// `png` made `pixels` across on its longer side with the brain's Lanczos filter
+/// ([`flashrail_core::icons::shrink`]: three lobes, widened to the step, so every old pixel
+/// counts and edges stay sharp), in premultiplied channels so a transparent pixel lends no
+/// color; `None` when `png` is no larger, or does not decode.
 pub fn picture(png: &[u8], pixels: u32) -> Option<Vec<u8>> {
     let source = tiny_skia::Pixmap::decode_png(png).ok()?;
-    let (width, height) = (source.width(), source.height());
-    let longer = width.max(height);
-    if pixels == 0 || longer <= pixels {
-        return None;
-    }
-    let ratio = longer as f32 / pixels as f32;
-    let across = ((width as f32 / ratio).round() as u32).max(1);
-    let down = ((height as f32 / ratio).round() as u32).max(1);
-    let from = source.data();
-    // Across first, into `across` by `height`; then down.
-    let mut wide = vec![0.0f32; (across * height * 4) as usize];
-    for (x, weights) in taps(width, across).iter().enumerate() {
-        for y in 0..height as usize {
-            for &(old, weight) in weights {
-                let at = (y * width as usize + old) * 4;
-                for channel in 0..4 {
-                    wide[(y * across as usize + x) * 4 + channel] += from[at + channel] as f32 * weight;
-                }
-            }
-        }
-    }
-    let mut made = tiny_skia::Pixmap::new(across, down)?;
-    let into = made.data_mut();
-    for (y, weights) in taps(height, down).iter().enumerate() {
-        for x in 0..across as usize {
-            let mut sum = [0.0f32; 4];
-            for &(old, weight) in weights {
-                for (channel, total) in sum.iter_mut().enumerate() {
-                    *total += wide[(old * across as usize + x) * 4 + channel] * weight;
-                }
-            }
-            // The filter rings past the old range: alpha back into 0 to 255, each colour into
-            // 0 to its alpha, as premultiplied colour must be.
-            let alpha = sum[3].round().clamp(0.0, 255.0);
-            let at = (y * across as usize + x) * 4;
-            for channel in 0..3 {
-                into[at + channel] = sum[channel].round().clamp(0.0, alpha) as u8;
-            }
-            into[at + 3] = alpha as u8;
-        }
-    }
-    made.encode_png().ok()
+    let (made, across, down) =
+        flashrail_core::icons::shrink(source.data(), source.width(), source.height(), pixels)?;
+    tiny_skia::Pixmap::from_vec(made, tiny_skia::IntSize::from_wh(across, down)?)?
+        .encode_png()
+        .ok()
 }
 
 /// The file icons answered so far, and the marks made so far.
