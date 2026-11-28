@@ -28,7 +28,7 @@ npm run verify:source    # source-shape checks, catches design-system drift
 npm run check            # svelte-check
 npm run gate:views       # loads real Raycast extensions
 npm run extensions:fetch # needed once on a fresh clone for the gate
-npm run verify:native-long # the real launcher's long runs, about 10 minutes of the keyboard
+npm run verify:native-long # the real launcher's long runs, about 10 minutes of the keyboard, then the supervisor at its real thresholds, about 4 more
 ```
 
 `verify:native-long` runs at L1.4, before every release, and in any slice that

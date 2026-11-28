@@ -76,6 +76,35 @@ if (Number(ran[1]) === 0) {
 if (!restoredAfter) {
   process.exit(1);
 }
+// `--long` also runs the supervisor at its real thresholds (60 s and 10 minutes, D136): about four
+// minutes on the fake app, which every `verify` lists as ignored.
+if (long) {
+  const values = spawnSync(
+    "cargo",
+    [
+      "test",
+      "--workspace",
+      "--locked",
+      "--all-features",
+      "--test",
+      "lifecycle",
+      "--",
+      "--ignored",
+      "--exact",
+      "at_the_real_thresholds_a_crash_inside_the_minute_stops_and_the_third_after_it_is_refused",
+    ],
+    { cwd: root, encoding: "utf8", maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "inherit"] },
+  );
+  process.stdout.write(values.stdout ?? "");
+  if (values.status !== 0) {
+    console.error(`native-real: the real thresholds' run exited ${values.status}`);
+    process.exit(values.status ?? 1);
+  }
+  if (!/test result: ok\. 1 passed/.test(values.stdout ?? "")) {
+    console.error("native-real: the real thresholds' run did not run its case");
+    process.exit(1);
+  }
+}
 // A case that needs what this machine lacks (the Japanese IME) says so and is not counted as
 // passed; its reason is repeated here, so a run that skipped it cannot read as having proved it.
 const notRun = [...(r.stdout ?? "").matchAll(/real_window: (\S+) NOT RUN: (.*)/g)];

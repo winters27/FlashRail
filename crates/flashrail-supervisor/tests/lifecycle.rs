@@ -1165,6 +1165,52 @@ fn a_development_copy_without_the_gate_never_relaunches() {
     c.finish();
 }
 
+/// The thresholds a copy runs with when nothing sets them (D136, D153): its start says them; a
+/// crash inside the first minute stops; of three crashes each after the first minute, two relaunch
+/// and the third, inside ten minutes, is refused. Load only lengthens an uptime: the supervisor
+/// times it from the spawn and the fake app times its crash from its own start. So the 65 s
+/// crashes only move away from the 60 s floor, and the third, about 200 s in, stays far inside
+/// the ten minutes; the early crash is the one load moves toward its edge, so it sits at 30 s,
+/// 30 s short of the floor, and the start's line pins the floor's exact value. About four minutes
+/// at the real values, so every `verify` lists it as ignored and `npm run verify:native-long`
+/// runs it.
+#[test]
+#[ignore = "about 4 minutes at the real thresholds: npm run verify:native-long runs it"]
+fn at_the_real_thresholds_a_crash_inside_the_minute_stops_and_the_third_after_it_is_refused() {
+    // Five times the longest wait expected (a 65 s crash), as every cap here is generous.
+    let real = Duration::from_secs(330);
+    let line = "thresholds gate=true min_uptime_ms=60000 window_ms=600000 quit_bound_ms=5000";
+    let mut c = Case::new("c59")
+        .with("FLASHRAIL_RESTART_ON_CRASH", "1")
+        .with("FLASHRAIL_FAKE_ACTION", "av")
+        .with("FLASHRAIL_FAKE_ACTION_AFTER_MS", "30000");
+    let sup = c.start(&[]);
+    c.wait_line("supervisor.log", &[line], CAP);
+    c.wait_line("supervisor.log", &["under 60000 ms: no relaunch"], real);
+    c.dismiss_notice(sup);
+    assert_eq!(c.exit_of(sup, CAP), Some(1));
+    assert_eq!(c.count("supervisor.log", &["gen=2: spawned"]), 0);
+    c.finish();
+    let mut c = Case::new("c60")
+        .with("FLASHRAIL_RESTART_ON_CRASH", "1")
+        .with("FLASHRAIL_FAKE_ACTION", "av")
+        .with("FLASHRAIL_FAKE_ACTION_AFTER_MS", "65000")
+        .with("FLASHRAIL_FAKE_UPTO_GEN", "99");
+    let sup = c.start(&[]);
+    c.wait_line("supervisor.log", &[line], CAP);
+    c.wait_line("supervisor.log", &["gen=2: spawned", "kind=AfterCrash"], real);
+    c.wait_line("supervisor.log", &["gen=3: spawned", "kind=AfterCrash"], real);
+    c.wait_line(
+        "supervisor.log",
+        &["two relaunches inside the window already"],
+        real,
+    );
+    c.dismiss_notice(sup);
+    assert_eq!(c.exit_of(sup, CAP), Some(1));
+    assert_eq!(c.count("supervisor.log", &["spawned app pid="]), 3);
+    c.finish();
+}
+
 #[test]
 fn a_leaked_pipe_end_does_not_hold_the_decision() {
     let mut c = Case::new("c26")

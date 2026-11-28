@@ -768,6 +768,12 @@ mod tests {
         assert_eq!(shipped.quit_bound, QUIT_BOUND);
         assert_eq!(shipped.panics, "");
         assert!(!shipped.no_forward_window);
+        let dev_install = Thresholds::resolve(Install::DevInstall, &env);
+        assert!(dev_install.gate);
+        assert_eq!(dev_install.min_uptime, Duration::from_secs(60));
+        assert_eq!(dev_install.window, Duration::from_secs(600));
+        assert_eq!(dev_install.panics, "");
+        assert!(!dev_install.no_forward_window);
         let plain = Thresholds::resolve(Install::Development, &|_| None);
         assert!(!plain.gate);
         assert_eq!(plain.min_uptime, Duration::from_secs(60));
