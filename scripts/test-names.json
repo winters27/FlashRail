@@ -7104,6 +7104,9 @@
         "ime::the_japanese_imes_commit_enter_opens_nothing",
         "ime::the_korean_imes_commit_enter_opens_the_row",
         "ime::the_pinyin_imes_commit_enter_opens_nothing",
+        "launch::a_restart_manager_shutdown_ends_the_pair_and_starts_nothing",
+        "launch::a_second_launch_brings_the_launcher_up_in_front_and_a_third_puts_it_away",
+        "launch::ending_the_supervisor_alone_ends_the_app_and_its_job",
         "launch::from_pwsh_in_a_pseudoconsole_the_app_starts",
         "launch::the_first_launch_reaches_the_brain_after_its_start",
         "launch::the_stop_notice_stays_until_it_is_dismissed",
@@ -7408,7 +7411,9 @@
       ]
     },
     "flashrail-supervisor/test/lifecycle": {
-      "ignored": [],
+      "ignored": [
+        "at_the_real_thresholds_a_crash_inside_the_minute_stops_and_the_third_after_it_is_refused"
+      ],
       "run": [
         "a_closing_supervisor_answers_two_then_the_peer_takes_over",
         "a_closing_supervisor_that_never_releases_ends_the_peer_after_its_bound",
