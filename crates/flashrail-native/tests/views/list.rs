@@ -162,6 +162,30 @@ fn a_move_pressed_before_a_query_set_in_code_is_answered_moves_the_new_rows(
 
 #[gpui::test]
 fn a_file_icon_is_asked_for_once_and_kept(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // A view that asks for its icon again on every frame never parks, so the steps below would
+    // wait without end: unless the case has settled within 60 s, the process says so on stderr
+    // and ends with 101.
+    struct Settled(std::sync::Arc<AtomicBool>);
+    impl Drop for Settled {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let settled = Settled(std::sync::Arc::new(AtomicBool::new(false)));
+    let done = settled.0.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        if !done.load(Ordering::SeqCst) {
+            // Written to the handle itself: the test harness captures `eprintln!` from a case's
+            // threads too, and an exit drops what it captured.
+            use std::io::Write;
+            let _ = std::io::stderr().write_all(
+                b"list::a_file_icon_is_asked_for_once_and_kept did not settle within 60 s: the view asks for its icon again on every frame\n",
+            );
+            std::process::exit(101);
+        }
+    });
     let mut file = row("app", "Notepad", "", "Application");
     file.icon = Icon::File {
         path: "C:\\notepad.exe".into(),
@@ -188,6 +212,7 @@ fn a_file_icon_is_asked_for_once_and_kept(cx: &mut TestAppContext) {
         .view
         .read_with(launcher.cx, |view, _| view.icons().len());
     assert_eq!(kept, 1);
+    drop(settled);
 }
 
 /// The oldest of more than 400 file icons is let go by GPUI too: once a 401st distinct icon is
