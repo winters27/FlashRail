@@ -16,7 +16,8 @@
     "H13",
     "H14",
     "H15",
-    "H16"
+    "H16",
+    "H17"
   ],
   "crates": [
     {
@@ -637,7 +638,8 @@
           "pristine": "83372170f6225db45033473d118fc43708942ec9687467de09e2b5215c835cf1"
         },
         "src/directx_renderer.rs": {
-          "pristine": "d38ea8338ba50d36f0f362204e25fb52c52baf15b3d8c12ce08ba37378534690"
+          "pristine": "d38ea8338ba50d36f0f362204e25fb52c52baf15b3d8c12ce08ba37378534690",
+          "patched": "1354406151519d61a100ab9389fe49c2c446f847b2c8dfc48da1b3c380f628a0"
         },
         "src/dispatcher.rs": {
           "pristine": "a24daa0105ceadc2a4d50f0d1afab5a4af441a6a1254412d9811a04095f8cdd4",
@@ -1554,6 +1556,54 @@
       "kind": "replace",
       "old": "            let (ascent, descent) = {\n                let mut first_metrics = [DWRITE_LINE_METRICS::default(); 4];\n                let mut line_count = 0u32;\n                text_layout.GetLineMetrics(Some(&mut first_metrics), &mut line_count)?;\n                (\n                    px(first_metrics[0].baseline),\n                    px(first_metrics[0].height - first_metrics[0].baseline),\n                )\n            };\n",
       "new": "            // H16: DirectWrite's default line spacing puts the font's line gap above its\n            // ascent, so the baseline it reports is the gap plus the ascent. GPUI centres\n            // ascent plus descent in the line box (text_system/line.rs), the content area a\n            // browser centres, which holds no gap. The first run's gap comes off the ascent,\n            // never below that font's own ascent, so a face with a gap (Satoshi's is 0.1 em)\n            // sits where a browser sets it instead of half a gap lower.\n            let (ascent, descent) = {\n                let mut first_metrics = [DWRITE_LINE_METRICS::default(); 4];\n                let mut line_count = 0u32;\n                text_layout.GetLineMetrics(Some(&mut first_metrics), &mut line_count)?;\n                let mut face_metrics = std::mem::zeroed::<DWRITE_FONT_METRICS1>();\n                self.fonts[font_runs[0].font_id.0]\n                    .font_face\n                    .GetMetrics(&mut face_metrics);\n                let per_unit = font_size.as_f32() / face_metrics.Base.designUnitsPerEm.max(1) as f32;\n                let gap = (face_metrics.Base.lineGap as f32 * per_unit).max(0.0);\n                let face_ascent = face_metrics.Base.ascent as f32 * per_unit;\n                let baseline = first_metrics[0].baseline;\n                (\n                    px((baseline - gap).max(face_ascent.min(baseline))),\n                    px(first_metrics[0].height - baseline),\n                )\n            };\n"
+    },
+    {
+      "id": "H17",
+      "crate": "gpui-pre-windows",
+      "file": "src/directx_renderer.rs",
+      "kind": "replace",
+      "old": "    width: u32,\n    height: u32,\n\n    /// Whether we want to skip drwaing due to device lost events.\n",
+      "new": "    width: u32,\n    height: u32,\n    /// H17: the size the swap chain's buffers and the path textures are made at, and the\n    /// viewport they are drawn through: the window's size, stepped up to [`BUFFER_STEP`] when\n    /// DirectComposition shows the swap chain (it shows a buffer at its own size, clipped to\n    /// the window, so the step past the window's edge is never seen and is cleared to clear).\n    buffer: (u32, u32),\n\n    /// Whether we want to skip drwaing due to device lost events.\n"
+    },
+    {
+      "id": "H17",
+      "crate": "gpui-pre-windows",
+      "file": "src/directx_renderer.rs",
+      "kind": "replace",
+      "old": "            font_info: Self::get_font_info(),\n            width: 1,\n            height: 1,\n            skip_draws: false,\n",
+      "new": "            font_info: Self::get_font_info(),\n            width: 1,\n            height: 1,\n            buffer: (1, 1),\n            skip_draws: false,\n"
+    },
+    {
+      "id": "H17",
+      "crate": "gpui-pre-windows",
+      "file": "src/directx_renderer.rs",
+      "kind": "replace",
+      "old": "        let resources = DirectXResources::new(\n            &devices,\n            self.width,\n            self.height,\n            self.hwnd,\n            disable_direct_composition,\n        )\n        .context(\"Creating DirectX resources\")?;\n",
+      "new": "        let resources = DirectXResources::new(\n            &devices,\n            self.buffer.0,\n            self.buffer.1,\n            self.hwnd,\n            disable_direct_composition,\n        )\n        .context(\"Creating DirectX resources\")?;\n"
+    },
+    {
+      "id": "H17",
+      "crate": "gpui-pre-windows",
+      "file": "src/directx_renderer.rs",
+      "kind": "replace",
+      "old": "        let mut desc = D3D11_TEXTURE2D_DESC::default();\n        unsafe { render_target.GetDesc(&mut desc) };\n        let width = desc.Width;\n        let height = desc.Height;\n",
+      "new": "        let mut desc = D3D11_TEXTURE2D_DESC::default();\n        unsafe { render_target.GetDesc(&mut desc) };\n        // H17: the buffer can be larger than the window; the image is the window's part.\n        let width = desc.Width.min(self.width);\n        let height = desc.Height.min(self.height);\n"
+    },
+    {
+      "id": "H17",
+      "crate": "gpui-pre-windows",
+      "file": "src/directx_renderer.rs",
+      "kind": "replace",
+      "old": "        if self.width == width && self.height == height {\n            return Ok(());\n        }\n        self.width = width;\n        self.height = height;\n",
+      "new": "        if self.width == width && self.height == height {\n            return Ok(());\n        }\n        self.width = width;\n        self.height = height;\n        // H17: a window resized inside its buffer keeps the buffer. Buffers drawn at many\n        // distinct sizes leave state on the process heap that the NVIDIA driver (nvwgf2umx.dll)\n        // keeps for the device's life, about 60 blocks for each new size; a few sizes used over\n        // and over cost nothing after their first frames. A window stepping through every\n        // height between two ends meets hundreds of sizes, a stepped buffer a handful, and the\n        // buffers are remade only when a step is crossed.\n        let (width, height) = if self.direct_composition.is_some() {\n            (\n                width.next_multiple_of(BUFFER_STEP),\n                height.next_multiple_of(BUFFER_STEP),\n            )\n        } else {\n            (width, height)\n        };\n        if self.buffer == (width, height) {\n            return Ok(());\n        }\n        self.buffer = (width, height);\n"
+    },
+    {
+      "id": "H17",
+      "crate": "gpui-pre-windows",
+      "file": "src/directx_renderer.rs",
+      "kind": "replace",
+      "old": "const BUFFER_COUNT: usize = 3;\n",
+      "new": "const BUFFER_COUNT: usize = 3;\n/// H17: the step a composition swap chain's buffers are sized in, in device pixels.\nconst BUFFER_STEP: u32 = 64;\n"
     }
   ]
 }

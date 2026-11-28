@@ -1,3 +1,4 @@
+// Modified for Flashrail: H17. Pristine and patched hashes are in vendor/gpui.json.
 use std::{
     slice,
     sync::{Arc, OnceLock},
@@ -48,6 +49,11 @@ pub(crate) struct DirectXRenderer {
 
     width: u32,
     height: u32,
+    /// H17: the size the swap chain's buffers and the path textures are made at, and the
+    /// viewport they are drawn through: the window's size, stepped up to [`BUFFER_STEP`] when
+    /// DirectComposition shows the swap chain (it shows a buffer at its own size, clipped to
+    /// the window, so the step past the window's edge is never seen and is cleared to clear).
+    buffer: (u32, u32),
 
     /// Whether we want to skip drwaing due to device lost events.
     ///
@@ -193,6 +199,7 @@ impl DirectXRenderer {
             font_info: Self::get_font_info(),
             width: 1,
             height: 1,
+            buffer: (1, 1),
             skip_draws: false,
         })
     }
@@ -290,8 +297,8 @@ impl DirectXRenderer {
             .context("Recreating DirectX devices")?;
         let resources = DirectXResources::new(
             &devices,
-            self.width,
-            self.height,
+            self.buffer.0,
+            self.buffer.1,
             self.hwnd,
             disable_direct_composition,
         )
@@ -436,8 +443,9 @@ impl DirectXRenderer {
         // A CPU-readable copy of the render target.
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { render_target.GetDesc(&mut desc) };
-        let width = desc.Width;
-        let height = desc.Height;
+        // H17: the buffer can be larger than the window; the image is the window's part.
+        let width = desc.Width.min(self.width);
+        let height = desc.Height.min(self.height);
         let staging_desc = D3D11_TEXTURE2D_DESC {
             Usage: D3D11_USAGE_STAGING,
             BindFlags: 0,
@@ -490,6 +498,24 @@ impl DirectXRenderer {
         }
         self.width = width;
         self.height = height;
+        // H17: a window resized inside its buffer keeps the buffer. Buffers drawn at many
+        // distinct sizes leave state on the process heap that the NVIDIA driver (nvwgf2umx.dll)
+        // keeps for the device's life, about 60 blocks for each new size; a few sizes used over
+        // and over cost nothing after their first frames. A window stepping through every
+        // height between two ends meets hundreds of sizes, a stepped buffer a handful, and the
+        // buffers are remade only when a step is crossed.
+        let (width, height) = if self.direct_composition.is_some() {
+            (
+                width.next_multiple_of(BUFFER_STEP),
+                height.next_multiple_of(BUFFER_STEP),
+            )
+        } else {
+            (width, height)
+        };
+        if self.buffer == (width, height) {
+            return Ok(());
+        }
+        self.buffer = (width, height);
 
         // Clear the render target before resizing
         let devices = self.devices.as_ref().context("devices missing")?;
@@ -1693,6 +1719,8 @@ fn report_live_objects(device: &ID3D11Device) -> Result<()> {
 }
 
 const BUFFER_COUNT: usize = 3;
+/// H17: the step a composition swap chain's buffers are sized in, in device pixels.
+const BUFFER_STEP: u32 = 64;
 
 pub(crate) mod shader_resources {
     use anyhow::Result;

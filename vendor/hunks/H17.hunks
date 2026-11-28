@@ -1,0 +1,105 @@
+# H17: a composition swap chain's buffers step in 64 device pixels. Applied by scripts/vendor-gpui.mjs in the order H1, H2, H3, H4, H5, H6, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17.
+
+@@@ crate=gpui-pre-windows file=src/directx_renderer.rs
+<<<<<<< old
+    width: u32,
+    height: u32,
+
+    /// Whether we want to skip drwaing due to device lost events.
+=======
+    width: u32,
+    height: u32,
+    /// H17: the size the swap chain's buffers and the path textures are made at, and the
+    /// viewport they are drawn through: the window's size, stepped up to [`BUFFER_STEP`] when
+    /// DirectComposition shows the swap chain (it shows a buffer at its own size, clipped to
+    /// the window, so the step past the window's edge is never seen and is cleared to clear).
+    buffer: (u32, u32),
+
+    /// Whether we want to skip drwaing due to device lost events.
+>>>>>>> new
+@@@ crate=gpui-pre-windows file=src/directx_renderer.rs
+<<<<<<< old
+            font_info: Self::get_font_info(),
+            width: 1,
+            height: 1,
+            skip_draws: false,
+=======
+            font_info: Self::get_font_info(),
+            width: 1,
+            height: 1,
+            buffer: (1, 1),
+            skip_draws: false,
+>>>>>>> new
+@@@ crate=gpui-pre-windows file=src/directx_renderer.rs
+<<<<<<< old
+        let resources = DirectXResources::new(
+            &devices,
+            self.width,
+            self.height,
+            self.hwnd,
+            disable_direct_composition,
+        )
+        .context("Creating DirectX resources")?;
+=======
+        let resources = DirectXResources::new(
+            &devices,
+            self.buffer.0,
+            self.buffer.1,
+            self.hwnd,
+            disable_direct_composition,
+        )
+        .context("Creating DirectX resources")?;
+>>>>>>> new
+@@@ crate=gpui-pre-windows file=src/directx_renderer.rs
+<<<<<<< old
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { render_target.GetDesc(&mut desc) };
+        let width = desc.Width;
+        let height = desc.Height;
+=======
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { render_target.GetDesc(&mut desc) };
+        // H17: the buffer can be larger than the window; the image is the window's part.
+        let width = desc.Width.min(self.width);
+        let height = desc.Height.min(self.height);
+>>>>>>> new
+@@@ crate=gpui-pre-windows file=src/directx_renderer.rs
+<<<<<<< old
+        if self.width == width && self.height == height {
+            return Ok(());
+        }
+        self.width = width;
+        self.height = height;
+=======
+        if self.width == width && self.height == height {
+            return Ok(());
+        }
+        self.width = width;
+        self.height = height;
+        // H17: a window resized inside its buffer keeps the buffer. Buffers drawn at many
+        // distinct sizes leave state on the process heap that the NVIDIA driver (nvwgf2umx.dll)
+        // keeps for the device's life, about 60 blocks for each new size; a few sizes used over
+        // and over cost nothing after their first frames. A window stepping through every
+        // height between two ends meets hundreds of sizes, a stepped buffer a handful, and the
+        // buffers are remade only when a step is crossed.
+        let (width, height) = if self.direct_composition.is_some() {
+            (
+                width.next_multiple_of(BUFFER_STEP),
+                height.next_multiple_of(BUFFER_STEP),
+            )
+        } else {
+            (width, height)
+        };
+        if self.buffer == (width, height) {
+            return Ok(());
+        }
+        self.buffer = (width, height);
+>>>>>>> new
+@@@ crate=gpui-pre-windows file=src/directx_renderer.rs
+<<<<<<< old
+const BUFFER_COUNT: usize = 3;
+=======
+const BUFFER_COUNT: usize = 3;
+/// H17: the step a composition swap chain's buffers are sized in, in device pixels.
+const BUFFER_STEP: u32 = 64;
+>>>>>>> new
