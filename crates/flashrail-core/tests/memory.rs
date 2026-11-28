@@ -910,14 +910,23 @@ fn a_long_run_of_summons_stops_climbing() {
 fn a_save_with_nothing_to_write_reads_nothing_back() {
     let _one = one_at_a_time();
     let dir = tempfile::tempdir().expect("a temp folder");
-    let icons = flashrail_core::icons::Icons::new(Some(dir.path().join("icons.json")));
-    for n in 0..300 {
-        let picture = dir.path().join(format!("icon-{n}.png"));
-        std::fs::write(&picture, vec![n as u8; 4000]).expect("a picture");
-        assert!(icons.data_uri(&picture.to_string_lossy()).is_some());
-    }
-    icons.save();
     let file = dir.path().join("icons.json");
+    // Three hundred icons of about 5 KB, as an earlier run leaves them: what a trim's save
+    // would read back. Written as kept, since no extraction makes an icon this large any more.
+    let kept: Vec<serde_json::Value> = (0..300)
+        .map(|n| {
+            serde_json::json!({
+                "path": format!("C:\\icons\\icon-{n}.exe"),
+                "icon": format!("data:image/png;base64,{}", "A".repeat(5_400)),
+                "stamped": 1,
+                "used": n,
+            })
+        })
+        .collect();
+    std::fs::write(&file, serde_json::to_string(&kept).expect("the icons")).expect("written");
+    let icons = flashrail_core::icons::Icons::new(Some(file.clone()));
+    icons.warm();
+    icons.save();
     let size = std::fs::metadata(&file).expect("the file").len() as usize;
     assert!(size > 1_000_000, "the file is {size} bytes");
     assert!(icons.forget().is_some_and(|freed| freed > 0), "the trim let nothing go");

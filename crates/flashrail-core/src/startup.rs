@@ -336,15 +336,18 @@ fn index(core: &'static Core, _prefs: &Preferences) {
 
 /// Everything else the start reads or writes, in one task on the blocking pool, in this order.
 ///
-/// The first run's settings file; the login entry, reconciled with the
-/// preference; the watch on the folders applications install into; last run's
-/// file index, the walk that replaces it and its watch; last run's icons; the
+/// Last run's icons; the first run's settings file; the login entry, reconciled
+/// with the preference; the watch on the folders applications install into;
+/// last run's file index, the walk that replaces it and its watch; the
 /// snippets, the quicklinks and the scripts; then what the browser history
 /// copies' folder holds that no copy needs (the byte budget's files the builds
 /// before D247 kept, a whole making a quit stopped).
 fn reads(core: &'static Core, prefs: &Preferences) {
     let prefs = prefs.clone();
     core.threads.handle().spawn_blocking(move || {
+        // First: a summon soon after the start draws its rows' icons from these, and the file
+        // index's read and walk below are the start's longest.
+        core.icons.warm();
         first_settings(&core.first_run, &prefs, &core.prefs);
         crate::apply_autostart(
             core,
@@ -364,7 +367,6 @@ fn reads(core: &'static Core, prefs: &Preferences) {
                 core.startup.index_files(core, scope.clone());
             }
         });
-        core.icons.warm();
         crate::reload_snippets(core);
         crate::reload_quicklinks(core);
         crate::reload_scripts(core);

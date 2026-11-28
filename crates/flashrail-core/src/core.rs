@@ -95,6 +95,12 @@ pub struct Core {
     pub file_reads: crate::reads::Reads<String, Option<crate::previews::Look>>,
     /// The icon reads the rows have in flight, one per file.
     pub icon_reads: crate::reads::Reads<String, Option<String>>,
+    /// The icon reads of picture files the rows have in flight, one per file, chosen by name
+    /// alone (`icons::thumbnailed_name`): a table of their own, since a thumbnail can take half a
+    /// second or more to make (a process's first), and a read waiting for one in `icon_reads`
+    /// would hold one of the two places its volume gives a program's icon. A share that has
+    /// stopped answering can hold two reads of each table.
+    pub thumbnail_reads: crate::reads::Reads<String, Option<String>>,
     /// The reads of a window's controls the controls search has in flight, one per window: a
     /// window that has stopped answering holds one thread for its bounded walk however many
     /// keystrokes ask.
@@ -323,6 +329,7 @@ impl Core {
         // that asks a table cannot read inline without going round it.
         let (folders, files, pictures) = (platform.clone(), platform.clone(), platform.clone());
         let extractor = icons.clone();
+        let (thumbnails, thumbnailer) = (platform.clone(), icons.clone());
         let core = Core {
             paths: config.paths,
             bus: Bus::new(),
@@ -336,6 +343,9 @@ impl Core {
             }),
             icon_reads: crate::reads::Reads::new(threads.quitting(), move |path: String| {
                 pictures.extract_icon(&extractor, &path)
+            }),
+            thumbnail_reads: crate::reads::Reads::new(threads.quitting(), move |path: String| {
+                thumbnails.extract_icon(&thumbnailer, &path)
             }),
             control_reads: crate::reads::Reads::jobs(threads.quitting()),
             open_tabs: crate::uia::OpenTabs::new(threads.quitting()),

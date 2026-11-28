@@ -256,7 +256,8 @@ pub trait Platform: Send + Sync {
     /// so it is reached only through `Core::file_reads`.
     fn look_into(&self, path: &str) -> Option<crate::previews::Look>;
     /// The icon of a file as `icons` makes it, a `data:` URI. Blocks as
-    /// [`Platform::read_folder`] does, so it is reached only through `Core::icon_reads`.
+    /// [`Platform::read_folder`] does, so it is reached only through `Core::icon_reads` and
+    /// `Core::thumbnail_reads` (picture files').
     fn extract_icon(&self, icons: &crate::icons::Icons, path: &str) -> Option<String>;
     /// The browsers Windows lists as installed, each its name and program
     /// ([`crate::browsers::installed_browsers`]): a few registry reads.

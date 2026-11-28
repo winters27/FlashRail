@@ -4118,7 +4118,8 @@ async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
                     || (!failed
                         && asking == 0
                         && retrying == 0
-                        && test.core.icon_reads.in_flight() == 0)
+                        && test.core.icon_reads.in_flight() == 0
+                        && test.core.thumbnail_reads.in_flight() == 0)
             }
             _ => false,
         };

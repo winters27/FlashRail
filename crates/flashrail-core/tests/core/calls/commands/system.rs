@@ -1353,7 +1353,7 @@ fn app_icon_png_leaves_the_blocking_pool_to_search() {
     let runtime = core.threads.handle();
     let asks: Vec<_> = (0..64)
         .map(|n| {
-            let path = format!(r"\\nas\photos\{n}.png");
+            let path = format!(r"\\nas\tools\{n}.exe");
             runtime.spawn(flashrail_core::commands::system::app_icon_png(core, path))
         })
         .collect();
@@ -1372,7 +1372,7 @@ fn app_icon_png_leaves_the_blocking_pool_to_search() {
         .into_iter()
         .enumerate()
         .filter_map(|(n, ask)| {
-            if begun.contains(&format!(r"\\nas\photos\{n}.png")) {
+            if begun.contains(&format!(r"\\nas\tools\{n}.exe")) {
                 Some(ask)
             } else {
                 ask.abort();
@@ -1421,4 +1421,50 @@ fn app_icon_png_leaves_the_blocking_pool_to_search() {
     // Time for a read that should not begin to begin: it cannot fail a build that is right.
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(gate.begun().len(), flashrail_core::reads::PER_VOLUME, "a dropped ask was read");
+}
+
+/// A program's icon is read while picture files of the same share hold every place a volume
+/// has: their thumbnails are read in a table of their own (`Core::thumbnail_reads`), so a slow
+/// one never keeps a program's icon waiting.
+#[test]
+fn app_icon_png_reads_a_program_while_pictures_hold_the_share() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let gate = flashrail_core::platform::ReadGate::shares();
+    built.platform.hold_reads(gate.clone());
+    let runtime = core.threads.handle();
+    let mut asks: Vec<_> = (0..flashrail_core::reads::PER_VOLUME)
+        .map(|n| {
+            let path = format!(r"\\nas\photos\{n}.png");
+            runtime.spawn(flashrail_core::commands::system::app_icon_png(core, path))
+        })
+        .collect();
+    // The 20 s only turns reads that never begin into a failure.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while gate.begun().len() < flashrail_core::reads::PER_VOLUME && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(gate.begun().len(), flashrail_core::reads::PER_VOLUME, "picture reads of one share");
+    // A program on the same share (one volume): `\\nas\photos`.
+    let program = r"\\nas\photos\viewer.exe".to_string();
+    asks.push(runtime.spawn(flashrail_core::commands::system::app_icon_png(core, program.clone())));
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !gate.begun().contains(&program) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        gate.begun().contains(&program),
+        "a program's icon waited behind picture files' reads of its share: {:?} begun",
+        gate.begun()
+    );
+    assert_eq!(
+        (core.thumbnail_reads.in_flight(), core.icon_reads.in_flight()),
+        (flashrail_core::reads::PER_VOLUME, 1),
+        "the picture files' reads and the program's each in their own table"
+    );
+    gate.release();
+    for ask in asks {
+        assert_eq!(runtime.block_on(ask).expect("joined"), Ok(None), "a share that is not there");
+    }
 }

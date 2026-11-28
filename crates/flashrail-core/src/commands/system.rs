@@ -66,11 +66,17 @@ pub async fn app_icon(core: &'static Core, path: String) -> Result<Option<String
 ///
 /// Asked for every row drawn, so never on the blocking pool: the read is the core's icon table's
 /// ([`Core::icon_reads`]), one per file and two to a volume on threads a quit does not wait for,
-/// because the file can be on a share that does not answer. The wait ends when this future is
-/// dropped, and a read still queued for it is never started.
+/// because the file can be on a share that does not answer. A picture file's is a table of its
+/// own ([`Core::thumbnail_reads`], chosen by the name with no stat), so a slow thumbnail never
+/// holds a place a program's icon is read in. The wait ends when this future is dropped, and a
+/// read still queued for it is never started.
 pub async fn app_icon_png(core: &'static Core, path: String) -> Result<Option<Vec<u8>>, String> {
-    let found = core
-        .icon_reads
+    let reads = if crate::icons::thumbnailed_name(&path) {
+        &core.thumbnail_reads
+    } else {
+        &core.icon_reads
+    };
+    let found = reads
         .of(&path, path.clone())
         .await
         .ok_or_else(|| "the icon could not be read: Flashrail is stopping".to_string())?;

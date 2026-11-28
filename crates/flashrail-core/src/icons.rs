@@ -75,6 +75,19 @@ pub struct Icons {
     /// Held across each extraction and nothing else: one at a time, and never with the cache's
     /// lock, so a caller asking for an icon already kept never waits behind one being made.
     extracting: Mutex<()>,
+    /// Held across each thumbnail of a picture file (`thumbnail`) and nothing else: one at a
+    /// time (thumbnails side by side were never measured, and a transient failure would be
+    /// kept), and apart from `extracting`. A gate alone does not keep a slow thumbnail (a
+    /// process's first takes half a second or more while the shell loads its decoders) from a
+    /// program's icon: a read waiting here still holds one of its volume's places in its table
+    /// of reads. So the launcher reads picture files' icons in a table of their own
+    /// (`Core::thumbnail_reads`, chosen by [`thumbnailed_name`]), and only those wait here.
+    thumbnailing: Mutex<()>,
+    /// The picture made of each place an icon is drawn from (`file,index,stamp`, the file in
+    /// lower case and when it was last written), shared by every path drawn from it while any
+    /// is kept: weak, so it keeps no picture in use. A weak handle still keeps its picture's
+    /// text allocated, so the map is emptied with the cache and pruned past `SHARED_MOST`.
+    shared: Mutex<HashMap<String, std::sync::Weak<str>>>,
     /// Whether memory was let go since the file was read: from then on a save keeps what the
     /// file holds and memory does not, so a trim never shrinks the file to what was drawn since.
     trimmed: std::sync::atomic::AtomicBool,
@@ -92,6 +105,8 @@ impl Icons {
             file,
             writing: Mutex::new(()),
             extracting: Mutex::new(()),
+            thumbnailing: Mutex::new(()),
+            shared: Mutex::new(HashMap::new()),
             trimmed: std::sync::atomic::AtomicBool::new(false),
             failing: std::sync::atomic::AtomicBool::new(false),
         }
@@ -120,23 +135,56 @@ impl Icons {
     /// never across the stat or an extraction. Extractions are one at a time, behind a gate of
     /// their own: concurrent GDI work can fail transiently, which the cache would then make
     /// permanent, and an extraction is a millisecond of shell and GDI calls on a path the stat
-    /// has just shown to be there.
+    /// has just shown to be there. A picture file's icon is its own picture: a `.png` already
+    /// an icon's size as it is (`small_png`), read with no gate; any other the shell's
+    /// thumbnail of it (`thumbnail`), made one at a time behind a second gate; one with no
+    /// thumbnail draws its type's icon. The launcher asks for picture files' icons through a
+    /// table of reads of their own (`Core::thumbnail_reads`), so a slow thumbnail never holds a
+    /// place a program's icon is read in.
     pub fn data_uri(&self, path: &str) -> Option<String> {
         let stamped = written_at(path);
         if let Some(kept) = self.kept(path, stamped) {
             return kept;
         }
 
-        let _extracting = self.extracting.lock().unwrap_or_else(|e| e.into_inner());
-        // Another caller may have extracted this very icon while this one waited its turn.
-        if let Some(kept) = self.kept(path, stamped) {
-            return kept;
-        }
-
-        let icon = extract(
-            path,
-            self.failing.load(std::sync::atomic::Ordering::SeqCst),
-        );
+        let failing = self.failing.load(std::sync::atomic::Ordering::SeqCst);
+        // A picture file's own picture first. A `.png` already an icon's size (a packaged app's
+        // logo, an extension's icon) is read as it is, in a millisecond, with no gate, so it
+        // never waits behind a slow thumbnail; any other is the shell's thumbnail, behind a gate
+        // of its own (the launcher reads these in a table of their own, so only they wait at
+        // it). With none, its type's icon below, as any document's.
+        let picture = thumbnailed(path);
+        let small = if picture && !failing {
+            small_png(path)
+        } else {
+            None
+        };
+        let thumbnail: Option<Arc<str>> = if let Some(png) = small {
+            Some(Arc::from(format!("data:image/png;base64,{}", base64_encode(&png))))
+        } else if picture {
+            let _thumbnailing = self.thumbnailing.lock().unwrap_or_else(|e| e.into_inner());
+            // Another caller may have made this very thumbnail while this one waited its turn.
+            if let Some(kept) = self.kept(path, stamped) {
+                return kept;
+            }
+            thumbnail(path, failing)
+        } else {
+            None
+        };
+        let icon = match thumbnail {
+            Some(icon) => Some(icon),
+            None => {
+                let _extracting = self.extracting.lock().unwrap_or_else(|e| e.into_inner());
+                // Another caller may have extracted this very icon while this one waited its
+                // turn.
+                if let Some(kept) = self.kept(path, stamped) {
+                    return kept;
+                }
+                extract(path, failing, &|file: &str, index: i32| {
+                    self.from_source(file, index, failing)
+                })
+            }
+        };
         let mut cache = self.held();
         cache.clock += 1;
         let now = cache.clock;
@@ -144,7 +192,7 @@ impl Icons {
         cache.entries.insert(
             path.to_string(),
             Entry {
-                icon: icon.as_deref().map(Arc::from),
+                icon: icon.clone(),
                 used: now,
                 stamped,
             },
@@ -152,7 +200,42 @@ impl Icons {
         cache.dirty = true;
         cache.version += 1;
 
-        icon
+        icon.map(|icon| icon.to_string())
+    }
+
+    /// The picture of the icon `index` of `file`, made once and shared by every path drawn from
+    /// that place while any is kept: folders, shortcuts to one program and `file,index`
+    /// references draw from one place (one hands-on run's 26 folders drew one picture). Keyed
+    /// with when `file` was last written too, so a program updated since makes its picture
+    /// again rather than handing back the old one under the new stamp. Called with the
+    /// extraction's gate held. While extractions fail on purpose, nothing is reused.
+    #[cfg(windows)]
+    fn from_source(&self, file: &str, index: i32, failing: bool) -> Option<Arc<str>> {
+        let key = format!("{},{index},{}", file.to_lowercase(), written_at(file));
+        let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        if !failing {
+            if let Some(kept) = shared.get(&key).and_then(std::sync::Weak::upgrade) {
+                return Some(kept);
+            }
+        }
+        let hicon = icon_at_size(file, index)?;
+        let png = picture_of(hicon, failing);
+        // SAFETY: extracted just above and not used again.
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyIcon(hicon);
+        }
+        let icon: Arc<str> = Arc::from(format!("data:image/png;base64,{}", base64_encode(&png?)));
+        // A weak handle keeps its picture's text allocated: the places no path keeps go here.
+        if shared.len() >= SHARED_MOST {
+            shared.retain(|_, one| one.strong_count() > 0);
+        }
+        shared.insert(key, Arc::downgrade(&icon));
+        Some(icon)
+    }
+
+    #[cfg(not(windows))]
+    fn from_source(&self, _file: &str, _index: i32, _failing: bool) -> Option<Arc<str>> {
+        None
     }
 
     /// What is remembered for `path` while the file behind it is still the one it was made from.
@@ -218,7 +301,13 @@ impl Icons {
 
     fn bytes_of(&self, cache: &Cache) -> usize {
         let per = std::mem::size_of::<(String, Entry)>();
-        cache.entries.capacity() * per
+        // The shared pictures' map, its keys and handles (the pictures are the entries' own,
+        // counted below); zero while an extraction holds it.
+        let shared = self.shared.try_lock().map_or(0, |shared| {
+            shared.capacity() * std::mem::size_of::<(String, std::sync::Weak<str>)>()
+                + shared.keys().map(String::capacity).sum::<usize>()
+        });
+        shared + cache.entries.capacity() * per
             + cache
                 .entries
                 .iter()
@@ -250,6 +339,10 @@ impl Icons {
         }
         let held = self.bytes_of(&cache);
         cache.entries = HashMap::new();
+        // Each weak handle kept its picture's text allocated; every path's picture is let go.
+        if let Ok(mut shared) = self.shared.try_lock() {
+            *shared = HashMap::new();
+        }
         self.trimmed
             .store(true, std::sync::atomic::Ordering::SeqCst);
         Some(held)
@@ -281,6 +374,10 @@ impl Icons {
         // stamp, it is the last to be evicted.
         let read = saved.len().min(CAPACITY);
         for (at, one) in saved.into_iter().take(CAPACITY).enumerate() {
+            // A picture file an earlier version kept whole: made again, small, when next asked.
+            if one.icon.as_deref().is_some_and(too_large) {
+                continue;
+            }
             cache.entries.insert(
                 one.path,
                 Entry {
@@ -376,6 +473,7 @@ impl Icons {
             .chain(
                 kept.iter()
                     .filter(|one| !made.contains(one.path.as_str()))
+                    .filter(|one| !one.icon.as_deref().is_some_and(too_large))
                     .map(|one| SavedRef {
                         path: &one.path,
                         icon: one.icon.as_deref(),
@@ -429,6 +527,21 @@ struct Saved {
     #[serde(default)]
     used: u64,
 }
+
+/// The most a saved icon's text is read back at. Every icon made now is a picture at most 64
+/// pixels across, at most about 33 KB of text; one larger is a picture file an earlier version
+/// kept whole (a 62 MB recording made about 83 MB of it), made again when next asked.
+const SAVED_MOST: usize = 64 * 1024;
+
+/// Whether a saved icon is too large to be one made now ([`SAVED_MOST`]).
+fn too_large(icon: &str) -> bool {
+    icon.len() > SAVED_MOST
+}
+
+/// How many places' pictures the shared map holds before the ones no path keeps are pruned: a
+/// weak handle keeps its picture's text allocated until it goes.
+#[cfg(windows)]
+const SHARED_MOST: usize = 64;
 
 /// When a file was last written, as whole seconds, or zero if it cannot be
 /// said.
@@ -556,6 +669,122 @@ mod cache_tests {
         );
     }
 
+    /// A picture file's icon is its own picture made small by the shell, whatever the file's
+    /// size: a 1024 by 512 PNG of about a megabyte and a GIF of 8 MB (one red pixel carried among
+    /// comment blocks) each cost the cache a thumbnail's bytes, never the file's, and draw their
+    /// own picture, not their type's icon, the photo also by its path spelled with forward
+    /// slashes (as an extension command's icon path is stored). A PNG already an icon's size is
+    /// kept byte for byte.
+    #[cfg(windows)]
+    #[test]
+    fn a_large_picture_file_costs_a_capped_number_of_bytes_and_shows_its_picture() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        // The top half one red, the bottom half noise: a large file of a known picture.
+        let (width, height) = (1024u32, 512u32);
+        let mut seed = 7u32;
+        let rgba: Vec<u8> = (0..width * height)
+            .flat_map(|at| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = seed.to_le_bytes();
+                if at / width < height / 2 {
+                    [200, 30, 30, 255]
+                } else {
+                    [noise[0], noise[1], noise[2], 255]
+                }
+            })
+            .collect();
+        let photo = dir.path().join("photo.png");
+        std::fs::write(&photo, encode_png(&rgba, width, height).expect("a PNG")).expect("written");
+        // One red pixel after 8 MB of comment blocks: a valid GIF that is nearly all comment.
+        let mut gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\x00".to_vec();
+        gif.extend_from_slice(&[0x21, 0xFE]);
+        for _ in 0..32_000 {
+            gif.push(255);
+            gif.extend(std::iter::repeat_n(b'A', 255));
+        }
+        gif.extend_from_slice(&[0x00, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0, 0x3B]);
+        let recording = dir.path().join("recording.gif");
+        std::fs::write(&recording, &gif).expect("written");
+        let icons = Icons::new(None);
+        let photo = photo.to_string_lossy().to_string();
+        // The shell's parsing names refuse forward slashes: the same photo by that spelling, a
+        // path of its own in the cache, so its thumbnail is asked for again.
+        let slashed = photo.replace('\\', "/");
+        let recording = recording.to_string_lossy().to_string();
+        for (path, side, at) in [
+            (&photo, (64, 32), (32, 8)),
+            (&slashed, (64, 32), (32, 8)),
+            (&recording, (1, 1), (0, 0)),
+        ] {
+            let size = std::fs::metadata(path).expect("written").len();
+            let Some(uri) = icons.data_uri(path) else {
+                panic!("{path}'s icon is not its own picture made {side:?}: no icon at all");
+            };
+            assert!(
+                uri.len() <= THUMBNAIL_MOST * 4 / 3 + 64,
+                "a picture file of {size} bytes put {} bytes into the cache",
+                uri.len()
+            );
+            let png = crate::launcher::marks::png_of(&uri).expect("a PNG");
+            let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+                .read_info()
+                .expect("it reads");
+            let (across, down) = (reader.info().width, reader.info().height);
+            let mut pixels = vec![0u8; reader.output_buffer_size().expect("a size")];
+            reader.next_frame(&mut pixels).expect("a frame");
+            let first = ((at.1 * across + at.0) * 4) as usize;
+            let red = &pixels[first..first + 3];
+            assert!(
+                (across, down) == side && red[0] > 180 && red[1] < 60 && red[2] < 60,
+                "{path}'s icon is not its own picture made {side:?} (its type's icon?): {across} \
+                 by {down}, {red:?} at {at:?}"
+            );
+        }
+        // Already an icon's size: the file itself, with no shell call.
+        let small: Vec<u8> = (0..48 * 40).flat_map(|_| [30u8, 160, 60, 255]).collect();
+        let small = encode_png(&small, 48, 40).expect("a PNG");
+        let logo = dir.path().join("logo.png");
+        std::fs::write(&logo, &small).expect("written");
+        let uri = icons.data_uri(&logo.to_string_lossy()).expect("an icon");
+        assert_eq!(
+            crate::launcher::marks::png_of(&uri),
+            Some(small),
+            "a PNG already an icon's size was made again"
+        );
+    }
+
+    /// Two plain folders draw their icon from one place (`imageres.dll,-3`): one picture serves
+    /// both.
+    #[cfg(windows)]
+    #[test]
+    fn folders_drawn_from_one_place_share_one_picture() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        std::fs::create_dir(&one).expect("made");
+        std::fs::create_dir(&two).expect("made");
+        let (one, two) = (
+            one.to_string_lossy().to_string(),
+            two.to_string_lossy().to_string(),
+        );
+        let icons = Icons::new(None);
+        assert!(
+            icons.data_uri(&one).is_some() && icons.data_uri(&two).is_some(),
+            "a folder had no icon"
+        );
+        let cache = icons.held();
+        let picture = |path: &str| {
+            cache
+                .entries
+                .get(path)
+                .and_then(|entry| entry.icon.clone())
+                .expect("kept")
+        };
+        assert!(
+            Arc::ptr_eq(&picture(&one), &picture(&two)),
+            "two plain folders each made a picture of one icon"
+        );
+    }
+
     /// Two writers at once (the hide's save and a trim's) leave a file that parses.
     #[test]
     fn saves_at_once_leave_a_file_that_parses() {
@@ -662,8 +891,12 @@ mod cache_tests {
 }
 
 #[cfg(not(windows))]
-fn extract(path: &str, _failing: bool) -> Option<String> {
-    image_file(path)
+fn extract(
+    path: &str,
+    _failing: bool,
+    _from_source: &dyn Fn(&str, i32) -> Option<Arc<str>>,
+) -> Option<Arc<str>> {
+    image_file(path).map(Arc::from)
 }
 
 /// An apartment for one extraction, left when the extraction is done.
@@ -825,30 +1058,226 @@ fn picture_of(
     icon_to_png(hicon)
 }
 
+/// The side a picture file's thumbnail is asked at: the size every other icon is extracted at.
 #[cfg(windows)]
-fn extract(path: &str, failing: bool) -> Option<String> {
-    // Cheapest first: if the path is already a picture, no shell call is
-    // needed at all.
-    if let Some(found) = image_file(path) {
-        return Some(found);
+const THUMBNAIL_PIXELS: i32 = ICON_PIXELS as i32;
+
+/// The most a picture file's icon holds, as PNG bytes. A thumbnail 64 pixels square is 16 KiB
+/// of pixels before compression, so a real one never comes near it; past it, the type's icon.
+#[cfg(windows)]
+const THUMBNAIL_MOST: usize = 24 * 1024;
+
+/// Whether `path` is a picture file whose icon is its own picture ([`thumbnailed_name`]) and is
+/// on this disk: a cloud placeholder is not downloaded for a 26-point tile, so it draws its
+/// type's icon, which [`composited_icon`] answers from the extension.
+#[cfg(windows)]
+fn thumbnailed(path: &str) -> bool {
+    thumbnailed_name(path) && !is_a_placeholder(path)
+}
+
+#[cfg(not(windows))]
+fn thumbnailed(_path: &str) -> bool {
+    false
+}
+
+/// A picture file's icon: its own picture, the shell's thumbnail of it
+/// (`IShellItemImageFactory::GetImage`, from Explorer's thumbnail cache when that has one), at
+/// most [`THUMBNAIL_PIXELS`] on its longer side and [`THUMBNAIL_MOST`] bytes of PNG, whatever
+/// the file's size; the file is not read here at all: a 62 MB recording made a picture 64 by 41
+/// in 48 ms (SECTION-FEEL S7). A `.png` already that small never comes here: `Icons::data_uri`
+/// keeps it as it is ([`small_png`]) before this one's gate. `None` when the shell has no
+/// thumbnail of it (a broken file, a format with no codec) or it comes out larger, and the
+/// caller draws the type's icon; also `None` while extractions fail on purpose
+/// ([`Icons::fail_after_the_handle`]). On the
+/// brain's read thread (in the launcher, a read of `Core::thumbnail_reads`), in a
+/// single-threaded apartment as [`extract`]'s shell calls are. A path spelled with forward
+/// slashes is handed to the shell with backslashes.
+#[cfg(windows)]
+fn thumbnail(path: &str, failing: bool) -> Option<Arc<str>> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::SIZE;
+    use windows::Win32::Graphics::Gdi::{DeleteObject, HGDIOBJ};
+    use windows::Win32::UI::Shell::{
+        IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_RESIZETOFIT,
+        SIIGBF_THUMBNAILONLY,
+    };
+
+    // Entered before the factory is made and left after it is released: declared first, it
+    // drops last.
+    let _apartment = ensure_com();
+    // The shell's parsing names take backslashes only: an extension command's icon path is
+    // stored with forward slashes (`extension_install.rs`'s `icon_beside`), and
+    // `SHCreateItemFromParsingName` refuses those (0x80070057, `E_INVALIDARG`).
+    let name = path.replace('/', "\\");
+    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `wide` is NUL-terminated and outlives the call; there is no bind context.
+    let factory: IShellItemImageFactory =
+        unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None) }.ok()?;
+    let size = SIZE {
+        cx: THUMBNAIL_PIXELS,
+        cy: THUMBNAIL_PIXELS,
+    };
+    // A thumbnail only: with none, the shell would hand back the type's icon, composited, which
+    // the caller's extraction makes with more care. Fitted inside the size with its proportions
+    // kept, and never scaled up.
+    // SAFETY: the factory is live; the bitmap it hands back is this call's to delete.
+    let bitmap =
+        unsafe { factory.GetImage(size, SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT) }.ok()?;
+    let png = if failing { None } else { bitmap_png(bitmap) };
+    // SAFETY: made by GetImage above and not used again.
+    unsafe {
+        let _ = DeleteObject(HGDIOBJ(bitmap.0));
     }
+    let png = png.filter(|png| png.len() <= THUMBNAIL_MOST)?;
+    Some(Arc::from(format!("data:image/png;base64,{}", base64_encode(&png))))
+}
+
+#[cfg(not(windows))]
+fn thumbnail(_path: &str, _failing: bool) -> Option<Arc<str>> {
+    None
+}
+
+/// The bytes of a `.png` file already an icon's size, at most [`THUMBNAIL_PIXELS`] on each
+/// side (read from its header) and [`THUMBNAIL_MOST`] bytes: read as it is, with no shell call
+/// and no gate (`Icons::data_uri` asks for it before the thumbnail's), so a packaged app's logo
+/// or an extension's icon never waits behind a slow thumbnail. `None` for any other file,
+/// which is not read.
+#[cfg(windows)]
+fn small_png(path: &str) -> Option<Vec<u8>> {
+    if !path.to_ascii_lowercase().ends_with(".png") {
+        return None;
+    }
+    if std::fs::metadata(path).ok()?.len() > THUMBNAIL_MOST as u64 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    // The signature, then IHDR's length and name, then its width and height, big-endian.
+    let header = bytes.get(..24)?;
+    if !header.starts_with(b"\x89PNG\r\n\x1a\n") || &header[12..16] != b"IHDR" {
+        return None;
+    }
+    let side = |at: usize| {
+        u32::from_be_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]])
+    };
+    let most = THUMBNAIL_PIXELS as u32;
+    let small = (1..=most).contains(&side(16)) && (1..=most).contains(&side(20));
+    small.then_some(bytes)
+}
+
+/// No file is kept as it is here: [`thumbnailed`] answers false, so this is never asked.
+#[cfg(not(windows))]
+fn small_png(_path: &str) -> Option<Vec<u8>> {
+    None
+}
+
+/// A bitmap the shell made, as a PNG: four bytes a pixel, top row first, one with no alpha at
+/// all made opaque, as [`icon_to_png`] does an icon's; straight alpha, as the shell gives it
+/// (SECTION-FEEL S7). `None` past [`THUMBNAIL_PIXELS`] on a side (the shell was asked for no
+/// larger) or when GDI gives back fewer rows.
+#[cfg(windows)]
+fn bitmap_png(bitmap: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<Vec<u8>> {
+    use windows::Win32::Graphics::Gdi::{
+        GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+        DIB_RGB_COLORS, HGDIOBJ,
+    };
+
+    let mut about = BITMAP::default();
+    // SAFETY: `about` is owned and the size matches the type being requested.
+    let read = unsafe {
+        GetObjectW(
+            HGDIOBJ(bitmap.0),
+            std::mem::size_of::<BITMAP>() as i32,
+            Some(&mut about as *mut _ as *mut core::ffi::c_void),
+        )
+    };
+    let (width, height) = (about.bmWidth, about.bmHeight);
+    if read == 0
+        || width <= 0
+        || height <= 0
+        || width > THUMBNAIL_PIXELS
+        || height > THUMBNAIL_PIXELS
+    {
+        return None;
+    }
+
+    let mut header = BITMAPINFO::default();
+    header.bmiHeader = BITMAPINFOHEADER {
+        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: width,
+        // Top-down rows, the order PNG wants; the shell's bitmap is bottom-up.
+        biHeight: -height,
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB.0,
+        ..Default::default()
+    };
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    // SAFETY: the screen DC is released below, and the buffer is sized from the same width and
+    // height handed to GDI in the header.
+    let copied = unsafe {
+        let dc = GetDC(None);
+        let copied = GetDIBits(
+            dc,
+            bitmap,
+            0,
+            height as u32,
+            Some(pixels.as_mut_ptr() as *mut core::ffi::c_void),
+            &mut header,
+            DIB_RGB_COLORS,
+        );
+        ReleaseDC(None, dc);
+        copied
+    };
+    if copied != height {
+        return None;
+    }
+
+    // GDI gives BGRA; PNG wants RGBA. A bitmap with no alpha at all is opaque.
+    let mut opaque = true;
+    for chunk in pixels.chunks_exact_mut(4) {
+        chunk.swap(0, 2);
+        if chunk[3] != 0 {
+            opaque = false;
+        }
+    }
+    if opaque {
+        for chunk in pixels.chunks_exact_mut(4) {
+            chunk[3] = 255;
+        }
+    }
+    encode_png(&pixels, width as u32, height as u32)
+}
+
+#[cfg(windows)]
+fn extract(
+    path: &str,
+    failing: bool,
+    from_source: &dyn Fn(&str, i32) -> Option<Arc<str>>,
+) -> Option<Arc<str>> {
+    // A picture file comes here only with no thumbnail of its own (`Icons::data_uri` asks for
+    // that first): it draws its type's icon below, as any document does, and its bytes are not
+    // read. An SVG has no thumbnail here and the launcher draws PNG only, so it answers no
+    // icon, unread: its row is lettered, as it was when the whole file was read for it.
+    if path.to_ascii_lowercase().ends_with(".svg") {
+        return None;
+    }
+
+    // A cloud placeholder of a picture file is asked about by its name only: its type's icon,
+    // straight from `composited_icon`, which answers it from the extension
+    // (`SHGFI_USEFILEATTRIBUTES`). A shortcut's target, the file's own icon resources and its
+    // icon's location would each open it, and opening one downloads it. Any other placeholder
+    // goes the usual way: an online-only shortcut draws its program's icon, and a generic one
+    // cached for it would stay, since hydrating a file leaves its write time as it was. The
+    // name is tested first, so a program's extraction costs no stat for it.
+    let placeholder = thumbnailed_name(path) && is_a_placeholder(path);
 
     // A resource reference, which is how Windows itself names an icon: the
     // file that holds it and which one. `desktop.ini`, the registry and every
     // shortcut on the machine are written this way, so reading it costs one
     // split and makes those references usable as they are.
     if let Some((file, index)) = resource_reference(path) {
-        if let Some(hicon) = icon_at_size(&file, index) {
-            let png = picture_of(hicon, failing);
-
-            // SAFETY: extracted just above and not used again.
-            unsafe {
-                let _ = windows::Win32::UI::WindowsAndMessaging::DestroyIcon(hicon);
-            }
-
-            if let Some(png) = png {
-                return Some(format!("data:image/png;base64,{}", base64_encode(&png)));
-            }
+        if let Some(icon) = from_source(&file, index) {
+            return Some(icon);
         }
     }
 
@@ -858,47 +1287,62 @@ fn extract(path: &str, failing: bool) -> Option<String> {
     let _apartment = ensure_com();
 
     /*
-     * Order matters, cheapest reliable source first.
+     * Order matters, cheapest reliable source first, each place (`file,index`)
+     * made into a picture once and shared by every path drawn from it.
      *
      * 1. A shortcut's own target. Most `.lnk` files report no icon location
      *    at all, because their icon simply comes from what they point at.
      * 2. The file's own icon resources, which covers a plain `.exe` or `.dll`.
-     * 3. An explicit icon location, for shortcuts that override it.
+     * 3. An explicit icon location, for shortcuts that override it, and every
+     *    folder (`imageres.dll,-3` for a plain one).
      * 4. The shell's composited icon, but ONLY for things that are not
      *    shortcuts. That is the one source that never fails, and the shortcut
      *    badge it burns in is only ever added for a shortcut, so it is safe
-     *    everywhere else.
+     *    everywhere else. Made per path: it names no place.
+     *
+     * A cloud placeholder of a picture file skips 1 to 3 (each would open it)
+     * for 4.
      */
     let is_shortcut = {
         let lower = path.to_ascii_lowercase();
         lower.ends_with(".lnk") || lower.ends_with(".url")
     };
 
-    let hicon = resolved_target(path)
-        .and_then(|target| icon_of_file(&target))
-        .or_else(|| (!is_shortcut).then(|| icon_of_file(path)).flatten())
-        .or_else(|| icon_without_overlay(path))
-        .or_else(|| {
-            /*
-             * Last resort, and it costs something.
-             *
-             * The shell's composited icon carries the shortcut badge, which is
-             * why it is not reached first: when every icon came from here the
-             * arrow appeared on all of them and looked wrong.
-             *
-             * It is still better than no icon. Reaching this point means the
-             * target could not be read from LinkInfo and no icon location was
-             * declared, which is true of roughly one row in thirty rather than
-             * all of them.
-             *
-             * The real fix is decoding the shell ID list, where these
-             * shortcuts record their target; `lnk::parse` reads only LinkInfo.
-             */
-            if is_shortcut && std::env::var_os("FLASHRAIL_ICON_DEBUG").is_some() {
-                eprintln!("[icons] falling back to the badged icon for {path}");
+    if !placeholder {
+        if let Some(icon) = resolved_target(path).and_then(|target| from_source(&target, 0)) {
+            return Some(icon);
+        }
+        if !is_shortcut {
+            if let Some(icon) = from_source(path, 0) {
+                return Some(icon);
             }
-            composited_icon(path)
-        })?;
+        }
+        if let Some(icon) =
+            icon_location(path).and_then(|(file, index)| from_source(&file, index))
+        {
+            return Some(icon);
+        }
+    }
+
+    /*
+     * Last resort, and it costs something.
+     *
+     * The shell's composited icon carries the shortcut badge, which is
+     * why it is not reached first: when every icon came from here the
+     * arrow appeared on all of them and looked wrong.
+     *
+     * It is still better than no icon. Reaching this point means the
+     * target could not be read from LinkInfo and no icon location was
+     * declared, which is true of roughly one row in thirty rather than
+     * all of them.
+     *
+     * The real fix is decoding the shell ID list, where these
+     * shortcuts record their target; `lnk::parse` reads only LinkInfo.
+     */
+    if is_shortcut && std::env::var_os("FLASHRAIL_ICON_DEBUG").is_some() {
+        eprintln!("[icons] falling back to the badged icon for {path}");
+    }
+    let hicon = composited_icon(path)?;
 
     let result = picture_of(hicon, failing);
 
@@ -913,7 +1357,7 @@ fn extract(path: &str, failing: bool) -> Option<String> {
     }
 
     let png = result?;
-    Some(format!("data:image/png;base64,{}", base64_encode(&png)))
+    Some(Arc::from(format!("data:image/png;base64,{}", base64_encode(&png))))
 }
 
 /// The icon as the shell composites it, badges and all.
@@ -951,12 +1395,6 @@ fn resolved_target(path: &str) -> Option<String> {
 /// ones.
 #[cfg(windows)]
 const ICON_PIXELS: u32 = 64;
-
-/// The first icon resource in a file, with no shell involvement at all.
-#[cfg(windows)]
-fn icon_of_file(path: &str) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
-    icon_at_size(path, 0)
-}
 
 /// Splits `shell32.dll,-16777` into the file and the icon it names.
 ///
@@ -1060,7 +1498,7 @@ fn composited_icon(path: &str) -> Option<windows::Win32::UI::WindowsAndMessaging
 /// the icon from there skips the shell's compositing step, and with it the
 /// shortcut arrow.
 #[cfg(windows)]
-fn icon_without_overlay(path: &str) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
+fn icon_location(path: &str) -> Option<(String, i32)> {
     use windows::core::PCWSTR;
     use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICONLOCATION};
 
@@ -1108,7 +1546,7 @@ fn icon_without_overlay(path: &str) -> Option<windows::Win32::UI::WindowsAndMess
         );
     }
 
-    icon_at_size(&located, info.iIcon)
+    Some((located, info.iIcon))
 }
 
 /// Replaces `%NAME%` spans with their environment values.
@@ -1295,6 +1733,38 @@ fn base64_encode(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod across_runs {
     use super::{Icons, Saved};
+
+    /// A picture an earlier version kept whole in the file is not read back, so the next ask
+    /// makes it small; an icon of an ordinary size is read back as before.
+    #[test]
+    fn a_saved_icon_too_large_for_an_icon_is_not_read_back() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("icons.json");
+        let saved = |path: &str, icon: String| Saved {
+            path: path.to_string(),
+            icon: Some(icon),
+            stamped: 1,
+            used: 0,
+        };
+        let whole = format!("data:image/gif;base64,{}", "A".repeat(super::SAVED_MOST + 1));
+        let small = "data:image/png;base64,AAAA".to_string();
+        let text = serde_json::to_string(&[
+            saved("C:\\recording.gif", whole),
+            saved("C:\\app.exe", small),
+        ])
+        .expect("the icons");
+        std::fs::write(&file, text).expect("written");
+        let icons = Icons::new(Some(file));
+        icons.warm();
+        assert!(
+            icons.peek("C:\\recording.gif").is_none(),
+            "a picture an earlier run kept whole was read back"
+        );
+        assert!(
+            icons.peek("C:\\app.exe").is_some(),
+            "an icon of an ordinary size was not read back"
+        );
+    }
 
     /// What one run extracted, the next run does not extract again.
     ///
