@@ -139,6 +139,9 @@ impl Out {
 
 // ------------------------------------------------------------------ sorts in fixed runs
 
+/// A sorter holding less than this at its phase's end keeps it in memory rather than park it.
+const PARK_MIN: usize = 256 * 1024;
+
 /// Records sorted as bytes (their keys big-endian first), in runs of at most `run_bytes`.
 /// Fixed-width records when `width` is nonzero, else each carries a 4-byte length.
 struct Sorter {
@@ -167,13 +170,50 @@ impl Sorter {
         }
     }
 
+    /// What one run holds at most: record bytes and index slots, together `run_bytes` allocated.
+    /// Records of no fixed width get three quarters of it.
+    fn plan(&self) -> (usize, usize) {
+        if self.width == 0 {
+            let slots = self.run_bytes / 4 / 8;
+            (self.run_bytes - slots * 8, slots)
+        } else {
+            let slots = self.run_bytes / (self.width + 8);
+            (slots * self.width, slots)
+        }
+    }
+
     fn push(&mut self, io: &mut dyn Storage, record: &[u8]) -> Result<(), StoreError> {
         debug_assert!(self.width == 0 || record.len() == self.width);
+        let (bytes, slots) = self.plan();
+        if !self.index.is_empty()
+            && (self.index.len() >= slots || self.buf.len() + record.len() > bytes)
+        {
+            self.spill(io)?;
+        }
+        // Each buffer grows by doubling up to the plan's size exactly: a run's cost is what it
+        // holds allocated, and a doubling past the plan would be up to half as much again.
+        if self.index.len() == self.index.capacity() {
+            let want = (self.index.capacity() * 2).max(64).min(slots).max(self.index.len() + 1);
+            self.index.reserve_exact(want - self.index.len());
+        }
+        let need = self.buf.len() + record.len();
+        if need > self.buf.capacity() {
+            let want = (self.buf.capacity() * 2).max(1024).min(bytes).max(need);
+            self.buf.reserve_exact(want - self.buf.len());
+        }
         self.index.push((self.buf.len() as u32, record.len() as u32));
         self.buf.extend_from_slice(record);
-        // The buffer and its index together stay inside the run.
-        if self.buf.len() + self.index.len() * 8 >= self.run_bytes {
+        Ok(())
+    }
+
+    /// At the end of the phase that fills it, a sorter read only in a later phase writes what it
+    /// holds as a run and frees its buffers, so the phases between hold none of it. Below
+    /// [`PARK_MIN`] it keeps them: a small build stays in memory.
+    fn park(&mut self, io: &mut dyn Storage) -> Result<(), StoreError> {
+        if self.buf.capacity() + self.index.capacity() * 8 > PARK_MIN {
             self.spill(io)?;
+            self.buf = Vec::new();
+            self.index = Vec::new();
         }
         Ok(())
     }
@@ -213,8 +253,9 @@ impl Sorter {
         self.stats.0 += 1;
         self.stats.1 += at;
         self.runs.push(name);
-        self.buf = Vec::new();
-        self.index = Vec::new();
+        // Kept for the next run: grown again, it would hold the old and the new at once.
+        self.buf.clear();
+        self.index.clear();
         Ok(())
     }
 
@@ -230,6 +271,8 @@ impl Sorter {
             });
         }
         self.spill(io)?;
+        self.buf = Vec::new();
+        self.index = Vec::new();
         let chunk = (self.run_bytes / self.runs.len().max(1)).clamp(4096, 64 * 1024);
         let mut runs = Vec::new();
         for name in &self.runs {
@@ -604,6 +647,15 @@ pub fn build(
     let entries = next_prank;
     let folder_count = next_ordinal;
     let (kids_len, _) = kids_raw.finish(io)?;
+    for sorter in [
+        &mut folders,
+        &mut fkeys,
+        &mut kidx,
+        &mut kid_pranks,
+        &mut fent_pranks,
+    ] {
+        sorter.park(io)?;
+    }
     let mut built = Built {
         entries,
         folders: folder_count,
@@ -684,6 +736,7 @@ pub fn build(
     }
     note(merge.stats());
     merge.close(io)?;
+    rank_of_prank.park(io)?;
     for at in 0..512 {
         buckets[at + 1] += buckets[at];
     }
@@ -776,6 +829,7 @@ pub fn build(
         kids_of.close(io)?;
         fents_of.close(io)?;
     }
+    kid_ranks.park(io)?;
     let mut fents = Out::create(io, file(FILES[9]), cap)?;
     let mut merge = fent_ranks.finish(io)?;
     let mut ordinal = 0u32;

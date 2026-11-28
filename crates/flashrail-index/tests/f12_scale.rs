@@ -731,11 +731,12 @@ fn disk_by_rate() {
 }
 
 /// B and T as F1.2's measurement fixed them (design S9, S10), on P0's frozen entries: the base's
-/// files take 97.8 bytes an entry, and a build's scratch peak with the new base 197.8. The terms
-/// of card F1.3 come on top at their reference reading (42.6), 140.4 and 239.4 against the
-/// design's 168 and 320.
+/// files take 97.8 bytes an entry, and a build's scratch peak with the new base 201.4 (sorters
+/// park their partial runs at their phase's end, which keeps the build's private peak inside
+/// S5a). The terms of card F1.3 come on top at their reference reading (42.6), 140.4 and 244.0
+/// against the design's 168 and 320.
 const B_FIXED: f64 = 100.0;
-const T_FIXED: f64 = 200.0;
+const T_FIXED: f64 = 205.0;
 
 /// An empty list and `CURRENT` naming base 1 and it.
 fn install_list(fake: &mut Fake) {
