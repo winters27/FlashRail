@@ -240,6 +240,86 @@ pub trait PowerSource {
     fn changed(&mut self) -> bool;
 }
 
+/// A named point inside the index's work (design 11.2): where the fake platform applies an
+/// operation the generator queued for it, so any operation can land between any two steps of a
+/// job. The engine names each point it passes through [`Points::reach`]; on a real platform
+/// the call does nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Point {
+    AfterRecordRead(u32),
+    InsideListing { listing: u32, entry: u32 },
+    CrawlListingThenAppend,
+    ListThenArm,
+    BeforeCommit,
+    InsideRebuild(u32),
+    InsideSwitch(u32),
+    InsideRewrite(u32),
+    PublishThenMap,
+}
+
+impl Point {
+    /// The same point whatever its numbers.
+    pub fn same_kind(self, other: Point) -> bool {
+        std::mem::discriminant(&self) == std::mem::discriminant(&other)
+    }
+
+    /// The point with its numbers set to 0: one key per kind.
+    pub fn kind(self) -> Point {
+        match self {
+            Point::AfterRecordRead(_) => Point::AfterRecordRead(0),
+            Point::InsideListing { .. } => Point::InsideListing {
+                listing: 0,
+                entry: 0,
+            },
+            Point::InsideRebuild(_) => Point::InsideRebuild(0),
+            Point::InsideSwitch(_) => Point::InsideSwitch(0),
+            Point::InsideRewrite(_) => Point::InsideRewrite(0),
+            other => other,
+        }
+    }
+
+    /// Every kind, as [`Point::kind`] keys them.
+    pub const KINDS: [Point; 9] = [
+        Point::AfterRecordRead(0),
+        Point::InsideListing {
+            listing: 0,
+            entry: 0,
+        },
+        Point::CrawlListingThenAppend,
+        Point::ListThenArm,
+        Point::BeforeCommit,
+        Point::InsideRebuild(0),
+        Point::InsideSwitch(0),
+        Point::InsideRewrite(0),
+        Point::PublishThenMap,
+    ];
+}
+
+/// The engine's word that it passed a named point, and that a batch began (record reads and
+/// listings count from 0 again inside it). A real platform answers neither; the fake applies
+/// the operations waiting at the point (card F1.1b's code check, M6).
+pub trait Points {
+    fn reach(&mut self, point: Point);
+    fn begin_batch(&mut self);
+}
+
+/// What the engine writes through and names its points to: one platform object holding both,
+/// so the follower, the publish and the jobs take one `&mut` where the Windows platform or the
+/// fake goes.
+pub trait EngineIo: Points {
+    fn storage(&mut self) -> &mut dyn Storage;
+    fn stored(&self) -> &dyn Storage;
+}
+
+/// The points of a real platform: none.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoPoints;
+
+impl Points for NoPoints {
+    fn reach(&mut self, _point: Point) {}
+    fn begin_batch(&mut self) {}
+}
+
 /// Time as the engine reads it: never the real clock, so the fake platform's moves it.
 pub trait Clock {
     /// Milliseconds since the epoch.
@@ -272,6 +352,9 @@ pub enum StoreError {
     Full,
     /// 2: no such file.
     Missing,
+    /// 1224: the file has a user-mapped section open, so it can be neither truncated nor
+    /// created over (`SetEndOfFile`, `CREATE_ALWAYS`).
+    Mapped,
     /// The process stopped here (the fake's crash point).
     Stopped,
 }
@@ -300,6 +383,14 @@ pub trait Storage {
     /// What a mapping shows now: the file it was made on, even after a rename replaced the
     /// name it was opened by.
     fn view(&self, map: MapId) -> Result<Vec<u8>, StoreError>;
+    /// `len` bytes of a mapping from `offset`, fewer past its end: what a mapped view reads in
+    /// place, without the whole file.
+    fn view_at(&self, map: MapId, offset: u64, len: usize) -> Result<Vec<u8>, StoreError> {
+        let all = self.view(map)?;
+        let from = (offset as usize).min(all.len());
+        let to = from.saturating_add(len).min(all.len());
+        Ok(all[from..to].to_vec())
+    }
     fn unmap(&mut self, map: MapId);
     /// The file's `AllocationSize`: its length rounded up to whole clusters.
     fn allocated(&self, file: &str) -> Result<u64, StoreError>;

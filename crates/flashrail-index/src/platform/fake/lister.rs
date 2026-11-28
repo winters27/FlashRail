@@ -11,7 +11,9 @@
 use super::points::Point;
 use super::volume::FakeNode;
 use super::Fake;
-use crate::platform::{Child, ChildKind, FolderKey, Lister, Listing, Outcome, Target, UnitId};
+use crate::platform::{
+    Child, ChildKind, FolderKey, Lister, Listing, Outcome, Points as _, Target, UnitId,
+};
 
 /// Where a listing's hidden order puts a name.
 fn place(salt: u64, name: &[u16]) -> (u64, Vec<u16>) {

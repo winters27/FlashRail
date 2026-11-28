@@ -14,12 +14,12 @@ use flashrail_index::platform::fake::faults::FakeFaults;
 use flashrail_index::platform::fake::journal::{Journal, Reason};
 use flashrail_index::platform::fake::memory::{windows_reading, FakeProbe, GB};
 use flashrail_index::platform::fake::points::{Point, Points};
-use flashrail_index::platform::fake::store::{FakeStore, StopKind};
+use flashrail_index::platform::fake::store::{FakeStore, StopHook, StopKind};
 use flashrail_index::platform::fake::volume::{short_name, Disk, FakeNode, FsOp};
 use flashrail_index::platform::fake::Fake;
 use flashrail_index::platform::{
-    Change, Clock, Cursor, Gap, Lister, MappingFaults, Outcome, Reading, SourceKind, Storage,
-    StoreError, Target,
+    Change, Clock, Cursor, EngineIo, Gap, Lister, MappingFaults, Outcome, Reading,
+    SourceKind, Storage, StoreError, Target,
 };
 use flashrail_match::reference::generator::{world_for, Feedback, Platform};
 use flashrail_match::reference::generator::{Generator, OpKind, PointKind, WriteKind};
@@ -77,7 +77,7 @@ fn check_mid_listing(rereads: bool) -> Result<(), String> {
             path: vec![units("F"), units("f5")],
             kib: 99,
         };
-        let pending = Box::new(move |disk: &mut Disk, _: &mut FakeFaults| {
+        let pending = Box::new(move |disk: &mut Disk, _: &mut FakeFaults, _: &FakeStore| {
             assert!(disk.apply(&rename, 10));
             assert!(disk.apply(&edit, 10));
         });
@@ -405,6 +405,89 @@ fn fake_store_maps_and_lengths() {
     assert!(!store.exists("scratch"));
     store.close("list").expect("close");
     assert!(store.exists("list"));
+    check_mapped_refusals(true).expect("a mapped file refuses truncation and a create over it");
+}
+
+/// A mapped file, sharing delete or not, refuses a truncation and a create over its name with
+/// 1224, as Windows refuses both on a user-mapped section; a growth passes, and both pass once
+/// it is unmapped (card F1.1b's code check, M9).
+fn check_mapped_refusals(refuses: bool) -> Result<(), String> {
+    for sharing in [false, true] {
+        let mut store = FakeStore::new(13);
+        store.refuses_mapped = refuses;
+        store.create("list", false).expect("create");
+        store.write("list", 0, &[7u8; 900]).expect("write");
+        let map = store.map("list", sharing).expect("map");
+        if store.set_len("list", 600) != Err(StoreError::Mapped) {
+            return Err(format!("sharing {sharing}: a mapped file was truncated"));
+        }
+        if store.create("list", false) != Err(StoreError::Mapped) {
+            return Err(format!("sharing {sharing}: a mapped file was created over"));
+        }
+        if store.set_len("list", 4096) != Ok(()) {
+            return Err(format!("sharing {sharing}: a mapped file did not grow"));
+        }
+        store.unmap(map);
+        store.set_len("list", 600).map_err(|error| format!("{error:?}"))?;
+        store
+            .create("list", false)
+            .map_err(|error| format!("{error:?}"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn sabotage_store_maps_refuse_nothing() {
+    red("refuses_mapped off", check_mapped_refusals(false));
+}
+
+/// After a power loss a delete-on-close file it left is an ordinary file: a later kill leaves
+/// it, and `scratch_left` names it until it is deleted; after a kill none is left (card F1.1b's
+/// code check, M10).
+fn check_power_loss_scratch(drops_flags: bool) -> Result<(), String> {
+    let mut store = FakeStore::new(21);
+    store.power_loss_drops_flags = drops_flags;
+    store.create("scan.tmp", true).expect("create");
+    store.write("scan.tmp", 0, b"scratch").expect("write");
+    store.flush("scan.tmp").expect("flush");
+    store.stop(StopKind::PowerLoss);
+    store.reopen();
+    if store.scratch_left() != vec!["scan.tmp".to_string()] {
+        return Err(format!(
+            "after a power loss: left {:?}",
+            store.scratch_left()
+        ));
+    }
+    store.stop(StopKind::Kill);
+    store.reopen();
+    if !store.exists("scan.tmp") {
+        return Err("a kill after a power loss deleted the scratch file: its flag survived".into());
+    }
+    store.delete("scan.tmp").map_err(|error| format!("{error:?}"))?;
+    if !store.scratch_left().is_empty() {
+        return Err("a deleted scratch file is still left".into());
+    }
+    // A kill closes delete-on-close files at once: nothing is left.
+    store.create("tables.tmp", true).expect("create");
+    store.stop(StopKind::Kill);
+    store.reopen();
+    if !store.scratch_left().is_empty() || store.exists("tables.tmp") {
+        return Err("a kill left a delete-on-close file".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn fake_store_power_loss_leaves_scratch_unflagged() {
+    check_power_loss_scratch(true).expect("power loss scratch");
+}
+
+#[test]
+fn sabotage_power_loss_keeps_flags() {
+    red(
+        "power_loss_drops_flags off",
+        check_power_loss_scratch(false),
+    );
 }
 
 // ------------------------------------------------------------------ the journal
@@ -751,7 +834,10 @@ fn fake_points_count_what_the_index_reached() {
         Point::InsideRebuild(2),
     ] {
         assert!(points
-            .push(point, Box::new(|_: &mut Disk, _: &mut FakeFaults| {}))
+            .push(
+                point,
+                Box::new(|_: &mut Disk, _: &mut FakeFaults, _: &FakeStore| {})
+            )
             .is_none());
     }
     assert_eq!(points.take(Point::AfterRecordRead(1)).len(), 0);
@@ -764,10 +850,74 @@ fn fake_points_count_what_the_index_reached() {
     assert!(points
         .push(
             Point::InsideSwitch(4),
-            Box::new(|_: &mut Disk, _: &mut FakeFaults| {}),
+            Box::new(|_: &mut Disk, _: &mut FakeFaults, _: &FakeStore| {}),
         )
         .is_some());
     assert_eq!(points.waiting(), 0);
+}
+
+/// What an engine sees of the platform: storage and the points, through the platform's own
+/// traits and never the fake's type (card F1.1b's code check, M6).
+fn engine_side(io: &mut impl EngineIo) -> Result<(), StoreError> {
+    io.begin_batch();
+    io.storage().create("list", false)?;
+    io.reach(Point::BeforeCommit);
+    io.storage().write("list", 0, b"commit")?;
+    Ok(())
+}
+
+/// An engine written over the traits alone reaches the fake's points and begins its batches:
+/// the operation queued for `BeforeCommit` applies there, and the batch's counts start over.
+#[test]
+fn points_reach_the_fake_through_the_trait() {
+    let mut fake = eight_files(3);
+    fake.listings = 5;
+    fake.records = 7;
+    let applied = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = applied.clone();
+    assert!(fake
+        .points
+        .push(
+            Point::BeforeCommit,
+            Box::new(move |_: &mut Disk, _: &mut FakeFaults, store: &FakeStore| {
+                // The store is there for a query at the point, as the search thread reads it.
+                seen.set(store.exists("list"));
+            }),
+        )
+        .is_none());
+    engine_side(&mut fake).expect("the engine's writes");
+    assert!(
+        applied.get(),
+        "the operation waiting at BeforeCommit never applied, or saw no store"
+    );
+    assert_eq!(fake.points.applied.get(&Point::BeforeCommit), Some(&1));
+    assert_eq!((fake.listings, fake.records), (0, 0), "the batch began");
+}
+
+/// A stop calls its hook first, while the index's mappings still read: what the search side
+/// showed when its process stopped is read there (card F1.1b's code check, M8).
+#[test]
+fn fake_store_stop_hook_reads_the_mappings() {
+    for how in [StopKind::Kill, StopKind::PowerLoss] {
+        let mut store = FakeStore::new(9);
+        store.create("list", false).expect("create");
+        store.write("list", 0, b"published").expect("write");
+        let map = store.map("list", true).expect("map");
+        let read = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let into = read.clone();
+        let hook: std::rc::Rc<std::cell::RefCell<dyn FnMut(&FakeStore)>> =
+            std::rc::Rc::new(std::cell::RefCell::new(move |store: &FakeStore| {
+                *into.borrow_mut() = Some(store.view(map));
+            }));
+        store.before_stop = StopHook(Some(hook));
+        store.stop(how);
+        assert_eq!(
+            read.borrow().clone(),
+            Some(Ok(b"published".to_vec())),
+            "{how:?}: the hook did not read the mapping before it went"
+        );
+        assert_eq!(store.view(map), Err(StoreError::Stopped));
+    }
 }
 
 /// The fake clock answers the engine's clock and keeps its one timer, never moving back; the

@@ -29,9 +29,10 @@ pub mod watch;
 use std::collections::HashMap;
 
 use crate::platform::{
-    Arm, Change, ChangeSource, Cursor, FolderKey, SourceKind, UnitId, UnitInfo, Volumes,
+    Arm, Change, ChangeSource, Cursor, EngineIo, FolderKey, Point, Points as PlatformPoints,
+    SourceKind, Storage, UnitId, UnitInfo, Volumes,
 };
-use points::{Point, Points};
+use points::Points;
 use volume::Disk;
 
 /// The fake platform.
@@ -172,21 +173,6 @@ impl Fake {
         }
     }
 
-    /// The index began a batch: listings and record reads count from 0 again.
-    pub fn begin_batch(&mut self) {
-        self.listings = 0;
-        self.records = 0;
-    }
-
-    /// The index reached `point`: every operation waiting there applies now, and the version
-    /// each leaves is observed, since a read already under way can return it.
-    pub fn reach(&mut self, point: Point) {
-        for pending in self.points.take(point) {
-            pending(&mut self.disk, &mut self.faults);
-            self.observe();
-        }
-    }
-
     /// Whether the unit's change source has something for the index now: a record past where
     /// its reads reached, a gap a read from there would meet, or a watch's records or overflow.
     /// This is what wakes an index on a real machine (card F1.1c, C1). An index that resumed an
@@ -225,6 +211,34 @@ impl Fake {
         if let Some(observer) = self.observer.as_mut() {
             observer(&self.disk);
         }
+    }
+}
+
+impl PlatformPoints for Fake {
+    /// The index reached `point`: every operation waiting there applies now, and the version
+    /// each leaves is observed, since a read already under way can return it.
+    fn reach(&mut self, point: Point) {
+        for pending in self.points.take(point) {
+            pending(&mut self.disk, &mut self.faults, &self.store);
+            self.observe();
+        }
+    }
+
+    /// The index began a batch: listings and record reads count from 0 again.
+    fn begin_batch(&mut self) {
+        self.listings = 0;
+        self.records = 0;
+    }
+}
+
+/// The engine takes the whole fake where the Windows platform would go: its store for storage,
+/// itself for the points.
+impl EngineIo for Fake {
+    fn storage(&mut self) -> &mut dyn Storage {
+        &mut self.store
+    }
+    fn stored(&self) -> &dyn Storage {
+        &self.store
     }
 }
 

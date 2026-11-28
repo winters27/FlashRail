@@ -1,7 +1,8 @@
 //! In-step points (design 11.2): the fake holds a queue of pending operations and applies each
 //! at the named point the generator picked. Record reads and listings reach their points inside
-//! the fake's own calls; every other point is reached by the index saying so (`Fake::reach`), so
-//! any operation can land between any two steps of a job.
+//! the fake's own calls; every other point is reached by the index saying so through the
+//! platform's [`crate::platform::Points`] trait, so any operation can land between any two steps
+//! of a job, and the engine names a point without naming the fake (card F1.1b's code check, M6).
 //!
 //! What applied where is counted, `take` (the index reached the point) apart from `drain` (its
 //! point never came and the harness applied it at rest), so a gate can hold that the index
@@ -10,63 +11,16 @@
 use std::collections::BTreeMap;
 
 use super::faults::FakeFaults;
+use super::store::FakeStore;
 use super::volume::Disk;
 
-/// A named point inside the index's work.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Point {
-    AfterRecordRead(u32),
-    InsideListing { listing: u32, entry: u32 },
-    CrawlListingThenAppend,
-    ListThenArm,
-    BeforeCommit,
-    InsideRebuild(u32),
-    InsideSwitch(u32),
-    InsideRewrite(u32),
-    PublishThenMap,
-}
-
-impl Point {
-    /// The same point whatever its numbers, for `ignoring`.
-    pub fn same_kind(self, other: Point) -> bool {
-        std::mem::discriminant(&self) == std::mem::discriminant(&other)
-    }
-
-    /// The point with its numbers set to 0: one key per kind.
-    pub fn kind(self) -> Point {
-        match self {
-            Point::AfterRecordRead(_) => Point::AfterRecordRead(0),
-            Point::InsideListing { .. } => Point::InsideListing {
-                listing: 0,
-                entry: 0,
-            },
-            Point::InsideRebuild(_) => Point::InsideRebuild(0),
-            Point::InsideSwitch(_) => Point::InsideSwitch(0),
-            Point::InsideRewrite(_) => Point::InsideRewrite(0),
-            other => other,
-        }
-    }
-
-    /// Every kind, as [`Point::kind`] keys them.
-    pub const KINDS: [Point; 9] = [
-        Point::AfterRecordRead(0),
-        Point::InsideListing {
-            listing: 0,
-            entry: 0,
-        },
-        Point::CrawlListingThenAppend,
-        Point::ListThenArm,
-        Point::BeforeCommit,
-        Point::InsideRebuild(0),
-        Point::InsideSwitch(0),
-        Point::InsideRewrite(0),
-        Point::PublishThenMap,
-    ];
-}
+pub use crate::platform::Point;
 
 /// An operation waiting for its point: it changes the disk (and, in the harness, the model), or
-/// raises an in-page error inside a range the index registered.
-pub type Pending = Box<dyn FnOnce(&mut Disk, &mut FakeFaults)>;
+/// raises an in-page error inside a range the index registered. It sees the store as well, so a
+/// query placed at the point reads the index's mappings as the search thread would (card
+/// F1.1b's code check, M8).
+pub type Pending = Box<dyn FnOnce(&mut Disk, &mut FakeFaults, &FakeStore)>;
 
 #[derive(Default)]
 pub struct Points {

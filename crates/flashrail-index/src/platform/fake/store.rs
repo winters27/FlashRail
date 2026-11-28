@@ -8,16 +8,35 @@
 //! | | Data written, not flushed | Create, rename, delete, not flushed | Delete-on-close files |
 //! | --- | --- | --- | --- |
 //! | **Kill** (the process dies) | survives: it reached the OS cache | survive | go: the OS closes the handles |
-//! | **Power loss** | lost or torn, sector by sector at absolute 512-byte boundaries | durable up to a random prefix of their order | stay, with torn content: nothing closed them |
+//! | **Power loss** | lost or torn, sector by sector at absolute 512-byte boundaries | durable up to a random prefix of their order | stay, with torn content, as ordinary files: nothing closed them, and the flag went with the handle |
 //!
 //! A flush of any file makes every name change before it durable (NTFS's ordered log), and that
 //! file's data. Files are inodes behind names, so a rename moves data that is not yet durable
 //! with the name, and a mapping keeps showing the file it was made on after a rename replaced
 //! its name.
+//!
+//! A file the index maps can be neither truncated nor created over, as Windows refuses both on
+//! a user-mapped section (1224, `StoreError::Mapped`; card F1.1b's code check, M9). After a power
+//! loss a delete-on-close file that survived is an ordinary file: the handle that set the flag
+//! died with the machine, so only the next open's sweep removes it (M10). `scratch_left` names
+//! every such file still there, so a check can hold the sweep to it.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use crate::platform::{MapId, Storage, StoreError};
+
+/// Called at the start of every stop, before the mappings go: what a reader showed when its
+/// process stopped can still be read through them (card F1.1b's code check, M8).
+#[derive(Clone, Default)]
+pub struct StopHook(pub Option<Rc<RefCell<dyn FnMut(&FakeStore)>>>);
+
+impl std::fmt::Debug for StopHook {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(if self.0.is_some() { "a hook" } else { "none" })
+    }
+}
 
 /// What the log records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -119,6 +138,17 @@ pub struct FakeStore {
     /// have hit, so a survey reads where the crash points land in the writes around them.
     pub survey: bool,
     pub would_stop: Vec<usize>,
+    /// When false a mapped file may be truncated and created over (the sabotage
+    /// `fake_store_maps_and_lengths` turns red on).
+    pub refuses_mapped: bool,
+    /// When false a power loss leaves the delete-on-close flag on the files it kept, so a later
+    /// kill deletes them (the sabotage `fake_store_kill_and_power_loss` turns red on).
+    pub power_loss_drops_flags: bool,
+    /// Every file made delete-on-close, by inode: its name and the stops before it was made.
+    scratch: BTreeMap<Inode, (String, u32)>,
+    /// How many times the store has stopped.
+    pub stops_seen: u32,
+    pub before_stop: StopHook,
     rng: u64,
 }
 
@@ -147,8 +177,39 @@ impl FakeStore {
             skips: None,
             survey: false,
             would_stop: Vec::new(),
+            refuses_mapped: true,
+            power_loss_drops_flags: true,
+            scratch: BTreeMap::new(),
+            stops_seen: 0,
+            before_stop: StopHook::default(),
             rng: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
         }
+    }
+
+    /// Whether the index maps the file at `name`, sharing delete or not.
+    fn mapped_any(&self, name: &str) -> bool {
+        self.refuses_mapped
+            && self
+                .names
+                .get(name)
+                .is_some_and(|inode| self.maps.values().any(|(one, _)| one == inode))
+    }
+
+    /// Every file made delete-on-close before the last stop that is still there: after a kill
+    /// none is (the OS closed their handles); after a power loss each stays until an open's sweep
+    /// deletes it (design 6.3).
+    pub fn scratch_left(&self) -> Vec<String> {
+        let live: std::collections::BTreeSet<Inode> = self.names.values().copied().collect();
+        self.scratch
+            .iter()
+            .filter(|(inode, (_, made))| live.contains(inode) && *made < self.stops_seen)
+            .filter_map(|(inode, _)| {
+                self.names
+                    .iter()
+                    .find(|(_, one)| *one == inode)
+                    .map(|(name, _)| name.clone())
+            })
+            .collect()
     }
 
     fn random(&mut self) -> u64 {
@@ -230,7 +291,11 @@ impl FakeStore {
     /// The process stops, as `how`. The lock is free after either; a power loss also ends every
     /// scanner's hold, since the machine restarted.
     pub fn stop(&mut self, how: StopKind) {
+        if let Some(hook) = self.before_stop.0.clone() {
+            (hook.borrow_mut())(self);
+        }
         self.stopped = true;
+        self.stops_seen += 1;
         self.last_stop = Some(how);
         self.maps.clear();
         self.lock = None;
@@ -275,6 +340,10 @@ impl FakeStore {
                     }
                     file.durable = bytes.clone();
                     file.current = bytes;
+                    // The handle that made it delete-on-close died with the machine.
+                    if self.power_loss_drops_flags {
+                        file.delete_on_close = false;
+                    }
                     self.inodes.insert(inode, file);
                 }
                 self.durable_names = names.clone();
@@ -351,6 +420,9 @@ impl Storage for FakeStore {
         if self.full && self.fills {
             return Err(StoreError::Full);
         }
+        if self.mapped_any(file) {
+            return Err(StoreError::Mapped);
+        }
         if self.mapped_exclusive(file) {
             return Err(StoreError::Sharing);
         }
@@ -364,6 +436,10 @@ impl Storage for FakeStore {
                 ..File::default()
             },
         );
+        if delete_on_close {
+            self.scratch
+                .insert(inode, (file.to_string(), self.stops_seen));
+        }
         self.bind(file, inode);
         Ok(())
     }
@@ -394,6 +470,9 @@ impl Storage for FakeStore {
         let grows = len > self.inodes[&inode].current.len() as u64;
         if grows && self.full && self.fills {
             return Err(StoreError::Full);
+        }
+        if len < self.inodes[&inode].current.len() as u64 && self.mapped_any(file) {
+            return Err(StoreError::Mapped);
         }
         self.point(WriteKind::Write, file)?;
         let tears = self.tears;
@@ -503,6 +582,17 @@ impl Storage for FakeStore {
             .get(inode)
             .map(|file| file.current.clone())
             .ok_or(StoreError::Missing)
+    }
+
+    fn view_at(&self, map: MapId, offset: u64, len: usize) -> Result<Vec<u8>, StoreError> {
+        if self.stopped {
+            return Err(StoreError::Stopped);
+        }
+        let (inode, _) = self.maps.get(&map).ok_or(StoreError::Missing)?;
+        let bytes = &self.inodes.get(inode).ok_or(StoreError::Missing)?.current;
+        let from = (offset as usize).min(bytes.len());
+        let to = from.saturating_add(len).min(bytes.len());
+        Ok(bytes[from..to].to_vec())
     }
 
     fn unmap(&mut self, map: MapId) {
