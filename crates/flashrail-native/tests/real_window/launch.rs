@@ -169,6 +169,365 @@ pub fn the_stop_notice_stays_until_it_is_dismissed() {
     assert_eq!(status.code(), Some(1), "the stop ended with {status}");
 }
 
+/// A second and a third `flashrail.exe` while the pair runs, each as a launch from the Start menu
+/// makes it: the second brings the launcher up in front of the window that held the keyboard, and
+/// the third, with the launcher in front, puts it away, as the summon key does.
+pub fn a_second_launch_brings_the_launcher_up_in_front_and_a_third_puts_it_away() {
+    let copy = Copy::new("again");
+    let front = crate::front::Front::take();
+    let _supervisor = copy.start(&front);
+    copy.wait_log(&["gen=1: ack id=1"], CAP);
+    copy.wait_app_log("the start's reads are done");
+    let (app, _) = copy.app(1);
+    // Whatever the first start did with the launcher, the keyboard is the case's again.
+    if let Err(why) = front.retake(crate::front::BOUND) {
+        panic!("the case's window did not come back in front: {why}");
+    }
+    copy.launch_again();
+    copy.wait_log(&["gen=1: ack id=2"], CAP);
+    copy.wait_app_log("launch 2 reaches the brain");
+    assert!(
+        within(CAP, || in_front_of(app)),
+        "the second launch did not bring the launcher up in front of the case's window; in front: {:?}\n{}\n--- peer.log\n{}",
+        crate::front::holder(),
+        copy.log(),
+        copy.peer_log()
+    );
+    copy.launch_again();
+    copy.wait_log(&["gen=1: ack id=3"], CAP);
+    assert!(
+        within(CAP, || visible_windows_of(app).is_empty()),
+        "the third launch left the launcher up: {} visible windows of the app",
+        visible_windows_of(app).len()
+    );
+    copy.quit();
+    drop(front);
+}
+
+/// The supervisor ended alone, as Task Manager's End task on `flashrail.exe` does: the app hears
+/// its pipe end and quits by its own quit, with 0 within 30 s, and nothing of the session job it
+/// ran in outlives it. The time from the end to the app's exit is printed.
+pub fn ending_the_supervisor_alone_ends_the_app_and_its_job() {
+    use windows::core::HSTRING;
+    use windows::Win32::System::JobObjects::OpenJobObjectW;
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    };
+    let copy = Copy::new("alone");
+    let front = crate::front::Front::take();
+    let mut supervisor = copy.start(&front);
+    copy.wait_log(&["gen=1: ack id=1"], CAP);
+    let (app, job) = copy.app(1);
+    // SAFETY: a handle to the app this case started, closed below.
+    let process = unsafe {
+        OpenProcess(
+            PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+            false,
+            app,
+        )
+    }
+    .expect("the app can be waited on");
+    // The job is there by its name while the app runs, so its absence below means it is gone.
+    let name = HSTRING::from(job.as_str());
+    // SAFETY: a handle opened only to see the job is there, closed at once so it holds nothing.
+    match unsafe { OpenJobObjectW(0x0004, false, &name) } {
+        Ok(handle) => {
+            // SAFETY: the handle just opened.
+            let _ = unsafe { CloseHandle(handle) };
+        }
+        Err(e) => panic!("the session job {job} cannot be opened by its name while the app runs: {e}"),
+    }
+    let killed = Instant::now();
+    supervisor.kill().expect("the supervisor is ended");
+    let _ = supervisor.wait();
+    let bound = flashrail_supervisor::QUIT_BOUND + Duration::from_secs(25);
+    // SAFETY: `process` is open until it is closed here.
+    let (ended, code) = unsafe {
+        let ended = WaitForSingleObject(process, bound.as_millis() as u32) == WAIT_OBJECT_0;
+        let mut code = 0u32;
+        let _ = GetExitCodeProcess(process, &mut code);
+        let _ = CloseHandle(process);
+        (ended, code)
+    };
+    let took = killed.elapsed();
+    assert!(
+        ended,
+        "the app still ran {} s after its supervisor was ended:\n{}",
+        bound.as_secs(),
+        copy.app_log()
+    );
+    println!(
+        "launch: the app ended {} ms after its supervisor was ended",
+        took.as_millis()
+    );
+    assert_eq!(
+        code,
+        0,
+        "the app ended with {code:#x}, not its quit's 0:\n{}",
+        copy.app_log()
+    );
+    assert!(
+        copy.app_log()
+            .contains("the supervisor's pipe ended, so Flashrail quits"),
+        "the app did not say why it quit:\n{}",
+        copy.app_log()
+    );
+    // A job object lasts while a handle to it is open or a process runs in it.
+    let gone = within(CAP, || {
+        // SAFETY: a handle opened only to see whether the job is there, closed at once.
+        match unsafe { OpenJobObjectW(0x0004, false, &name) } {
+            Ok(handle) => {
+                // SAFETY: the handle just opened.
+                let _ = unsafe { CloseHandle(handle) };
+                false
+            }
+            Err(_) => true,
+        }
+    });
+    assert!(
+        gone,
+        "the session job {job} outlived the app: a process still runs in it"
+    );
+    drop(front);
+}
+
+/// The Restart Manager closing the pair unforced, as Windows Update and an installer do: the app
+/// says its quit is the session's end before it ends with 0, nothing is started again, and the
+/// supervisor, which asked Windows to be told before its app (0x290) and waits for it, ends with 0.
+pub fn a_restart_manager_shutdown_ends_the_pair_and_starts_nothing() {
+    use windows::Win32::System::RestartManager::{
+        RmEndSession, RmRegisterResources, RmShutdown, RmStartSession, CCH_RM_SESSION_KEY,
+        RM_UNIQUE_PROCESS,
+    };
+    let copy = Copy::new("rm");
+    let front = crate::front::Front::take();
+    let mut supervisor = copy.start(&front);
+    copy.wait_log(&["gen=1: ack id=1"], CAP);
+    copy.wait_log(&["shutdown level=0x290"], CAP);
+    let (app, _) = copy.app(1);
+    // Held until the Restart Manager has answered, so the app's id cannot pass to another program
+    // between its check here and the shutdown.
+    let app_process = opened_from(app, &copy.dir);
+    let pair = [
+        RM_UNIQUE_PROCESS {
+            dwProcessId: supervisor.id(),
+            ProcessStartTime: started_at(HANDLE(supervisor.as_raw_handle())),
+        },
+        RM_UNIQUE_PROCESS {
+            dwProcessId: app,
+            ProcessStartTime: started_at(app_process),
+        },
+    ];
+    // On a thread of its own: a Restart Manager waiting on a window that never answers would
+    // otherwise hold the case past every cap.
+    let (answer, answered) = mpsc::channel();
+    std::thread::spawn(move || {
+        // SAFETY: the session handle and its key outlive every call on them; both processes are
+        // this case's own.
+        let result = unsafe {
+            let mut session = 0u32;
+            let mut key = vec![0u16; CCH_RM_SESSION_KEY as usize + 1];
+            let started = RmStartSession(&mut session, Some(0), PWSTR(key.as_mut_ptr())).0;
+            if started != 0 {
+                (started, u32::MAX, u32::MAX)
+            } else {
+                let registered = RmRegisterResources(session, None, Some(&pair), None).0;
+                let shut = if registered == 0 {
+                    RmShutdown(session, 0, None).0
+                } else {
+                    u32::MAX
+                };
+                let _ = RmEndSession(session);
+                (started, registered, shut)
+            }
+        };
+        let _ = answer.send(result);
+    });
+    let (started, registered, shut) = answered
+        .recv_timeout(Duration::from_secs(60))
+        .unwrap_or_else(|_| {
+            panic!(
+                "the Restart Manager had not answered after 60 s:\n{}",
+                copy.log()
+            )
+        });
+    // SAFETY: the handle `opened_from` returned, closed once.
+    let _ = unsafe { CloseHandle(app_process) };
+    assert_eq!(started, 0, "no Restart Manager session (error {started})");
+    assert_eq!(
+        registered, 0,
+        "the pair could not be registered (error {registered})"
+    );
+    assert_eq!(
+        shut,
+        0,
+        "the Restart Manager could not close the pair unforced (error {shut}):\n{}",
+        copy.log()
+    );
+    let status = ended_within(&mut supervisor, CAP)
+        .unwrap_or_else(|| panic!("the supervisor still ran:\n{}", copy.log()));
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "the supervisor ended with {status}:\n{}",
+        copy.log()
+    );
+    let log = copy.log();
+    let at = |needle: &str| log.lines().position(|line| line.contains(needle));
+    let quitting = at("gen=1: Quitting restart=false session_ending=true");
+    let exited = at("gen=1: app exited code=0x0");
+    assert!(
+        matches!((quitting, exited), (Some(q), Some(e)) if q < e),
+        "the app did not say the session is ending before it ended with 0:\n{log}"
+    );
+    assert!(
+        at("the session is ending").is_some(),
+        "the supervisor did not end for the session:\n{log}"
+    );
+    assert!(
+        at("gen=2: spawned").is_none(),
+        "an app was started again:\n{log}"
+    );
+    drop(front);
+}
+
+/// Whether `ready` holds within `cap`, asked every 50 ms with this thread's windows answered.
+fn within(cap: Duration, mut ready: impl FnMut() -> bool) -> bool {
+    let started = Instant::now();
+    loop {
+        if ready() {
+            return true;
+        }
+        if started.elapsed() >= cap {
+            return false;
+        }
+        crate::front::pump();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// `child`'s exit within `cap`, this thread's windows answered meanwhile.
+fn ended_within(
+    child: &mut std::process::Child,
+    cap: Duration,
+) -> Option<std::process::ExitStatus> {
+    let started = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().expect("the process can be waited on") {
+            return Some(status);
+        }
+        if started.elapsed() >= cap {
+            return None;
+        }
+        crate::front::pump();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Whether the window in front is a visible one of process `pid`.
+fn in_front_of(pid: u32) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
+    };
+    // SAFETY: reads of the window in front.
+    unsafe {
+        let front = GetForegroundWindow();
+        if front.is_invalid() {
+            return false;
+        }
+        let mut owner = 0u32;
+        GetWindowThreadProcessId(front, Some(&mut owner));
+        owner == pid && IsWindowVisible(front).as_bool()
+    }
+}
+
+/// The top-level windows of process `pid` that are visible and that Windows draws (not cloaked).
+fn visible_windows_of(pid: u32) -> Vec<isize> {
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
+    };
+    struct Find {
+        pid: u32,
+        found: Vec<isize>,
+    }
+    unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> windows::core::BOOL {
+        // SAFETY: `lp` is the `Find` the caller handed in; the reads are of a live window.
+        unsafe {
+            let f = &mut *(lp.0 as *mut Find);
+            let mut owner = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut owner));
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(
+                h,
+                DWMWA_CLOAKED,
+                &mut cloaked as *mut u32 as *mut c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+            if owner == f.pid && IsWindowVisible(h).as_bool() && cloaked == 0 {
+                f.found.push(h.0 as isize);
+            }
+        }
+        true.into()
+    }
+    let mut f = Find {
+        pid,
+        found: Vec::new(),
+    };
+    // SAFETY: `f` outlives the enumeration.
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut f as *mut Find as isize));
+    }
+    f.found
+}
+
+/// When the process behind `h` was created, which the Restart Manager names a process by.
+fn started_at(h: HANDLE) -> windows::Win32::Foundation::FILETIME {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::GetProcessTimes;
+    let (mut created, mut exited, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: `h` is a process handle the caller holds open; the times are written into locals.
+    unsafe { GetProcessTimes(h, &mut created, &mut exited, &mut kernel, &mut user) }
+        .expect("the process's times");
+    created
+}
+
+/// A handle to process `pid`, once its program is seen to be inside `dir`, as `end_if_from`
+/// checks before it ends one. While the handle is open the id cannot pass to another program; the
+/// caller closes it.
+fn opened_from(pid: u32, dir: &Path) -> HANDLE {
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: the buffer outlives the call; the handle is closed here on a mismatch and is
+    // otherwise the caller's to close.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+            .unwrap_or_else(|e| panic!("process {pid} cannot be opened: {e}"));
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let named =
+            QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
+        let image = PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
+        if named.is_err() || !image.starts_with(dir) {
+            let _ = CloseHandle(h);
+            panic!(
+                "pid {pid} is not the test app: its program is {} ({named:?}), not in {}",
+                image.display(),
+                dir.display()
+            );
+        }
+        h
+    }
+}
+
 /// The visible message box (class `#32770`) titled "Flashrail" of process `pid`, and every text in it.
 fn notice_of(pid: u32) -> Option<(windows::Win32::Foundation::HWND, String)> {
     use windows::Win32::Foundation::{HWND, LPARAM};
@@ -317,6 +676,81 @@ impl Copy {
             line.contains("supervisor exits 0"),
             "the quit ended with {line}"
         );
+    }
+
+    /// The supervisor started as a person starts it, under this copy's test instance, with the
+    /// right to take the foreground handed on by the case that holds it.
+    pub fn start(&self, front: &crate::front::Front) -> std::process::Child {
+        let mut spec = flashrail_core::helper::Spec::person(self.supervisor().as_os_str());
+        spec.env("FLASHRAIL_TEST_INSTANCE", self.instance());
+        let child = flashrail_core::helper::spawn_person(&spec).expect("the supervisor starts");
+        front.grant(child.id());
+        child
+    }
+
+    /// `flashrail.exe` again with no arguments while the pair runs, as a second launch from the
+    /// Start menu makes it: it forwards its launch to the running supervisor and ends with 0.
+    pub fn launch_again(&self) {
+        let mut spec = flashrail_core::helper::Spec::person(self.supervisor().as_os_str());
+        spec.env("FLASHRAIL_TEST_INSTANCE", self.instance());
+        let mut launch = flashrail_core::helper::spawn_person(&spec).expect("the launch starts");
+        let Some(status) = ended_within(&mut launch, CAP) else {
+            // Ended here, so a hung launch does not outlive the case.
+            let _ = launch.kill();
+            let _ = launch.wait();
+            panic!(
+                "the launch did not end within {} s:\n{}",
+                CAP.as_secs(),
+                self.log()
+            )
+        };
+        assert!(
+            status.success(),
+            "the launch ended with {status}:\n{}",
+            self.log()
+        );
+    }
+
+    /// The app the supervisor spawned as generation `gen`: its pid and its session job's name.
+    pub fn app(&self, gen: u32) -> (u32, String) {
+        let needle = format!("gen={gen}: spawned app pid=");
+        let line = self.wait_log(&[needle.as_str()], CAP);
+        let pid = line
+            .split("app pid=")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|digits| digits.parse().ok())
+            .unwrap_or_else(|| panic!("no pid in {line:?}"));
+        let job = line
+            .split(" job=")
+            .nth(1)
+            .map(|name| name.trim().to_string())
+            .unwrap_or_else(|| panic!("no job in {line:?}"));
+        (pid, job)
+    }
+
+    /// The app's own log, in the copy's data folder.
+    pub fn app_log(&self) -> String {
+        std::fs::read_to_string(self.dir.join("data").join("flashrail.log")).unwrap_or_default()
+    }
+
+    /// What the copy's launches wrote as peers.
+    pub fn peer_log(&self) -> String {
+        std::fs::read_to_string(self.dir.join("data").join("peer.log")).unwrap_or_default()
+    }
+
+    /// Waits up to [`CAP`] for a line of the app's log holding `needle`.
+    pub fn wait_app_log(&self, needle: &str) {
+        let started = Instant::now();
+        while !self.app_log().lines().any(|line| line.contains(needle)) {
+            assert!(
+                started.elapsed() < CAP,
+                "no line in flashrail.log holds {needle:?}:\n{}",
+                self.app_log()
+            );
+            crate::front::pump();
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// Every process id the supervisor log names: its own and each app it spawned.

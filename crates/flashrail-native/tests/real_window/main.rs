@@ -376,6 +376,18 @@ const CASES: &[(&str, fn())] = &[
         launch::the_first_launch_reaches_the_brain_after_its_start,
     ),
     (
+        "launch::a_second_launch_brings_the_launcher_up_in_front_and_a_third_puts_it_away",
+        launch::a_second_launch_brings_the_launcher_up_in_front_and_a_third_puts_it_away,
+    ),
+    (
+        "launch::ending_the_supervisor_alone_ends_the_app_and_its_job",
+        launch::ending_the_supervisor_alone_ends_the_app_and_its_job,
+    ),
+    (
+        "launch::a_restart_manager_shutdown_ends_the_pair_and_starts_nothing",
+        launch::a_restart_manager_shutdown_ends_the_pair_and_starts_nothing,
+    ),
+    (
         "ime::the_japanese_imes_commit_enter_opens_nothing",
         ime::the_japanese_imes_commit_enter_opens_nothing,
     ),
