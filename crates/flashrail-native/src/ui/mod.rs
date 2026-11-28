@@ -249,6 +249,9 @@ pub fn open_launcher(
             .detach();
     });
     flashrail_core::system_menu::decline_alt_space(hwnd);
+    // No fade or zoom of Windows' own as the launcher is shown or hidden: it is whole in the
+    // frame it is shown and gone in the frame it is hidden. A window made again comes here too.
+    flashrail_core::capture::without_fade(hwnd, "the launcher");
     if let Some(core) = core {
         flashrail_core::session::watch(core, hwnd);
     }

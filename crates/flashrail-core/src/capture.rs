@@ -687,11 +687,13 @@ pub fn window(
 
 /// Turns off the fade Windows plays when a window is shown or hidden.
 ///
-/// For the capture overlay. Hidden with the fade on, it stays on screen for
-/// most of a tenth of a second at falling strength, and anything that reads
-/// the screen in that time photographs it.
+/// For the capture overlay and the launcher; `who` names the window in what is
+/// said when it cannot be turned off. Hidden with the fade on, a window stays on
+/// screen for most of a tenth of a second at falling strength, and anything that
+/// reads the screen in that time photographs it; shown with it on, it fades and
+/// grows in over about as long.
 #[cfg(windows)]
-pub fn without_fade(handle: isize) {
+pub fn without_fade(handle: isize, who: &str) {
     use windows::core::BOOL;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
@@ -709,12 +711,12 @@ pub fn without_fade(handle: isize) {
     };
 
     if let Err(err) = result {
-        crate::say!("the capture overlay will fade when hidden: {err}");
+        crate::say!("{who} will fade as it is shown and hidden: {err}");
     }
 }
 
 #[cfg(not(windows))]
-pub fn without_fade(_handle: isize) {}
+pub fn without_fade(_handle: isize, _who: &str) {}
 
 /// Returns once a window that has just been hidden is off the screen.
 ///
