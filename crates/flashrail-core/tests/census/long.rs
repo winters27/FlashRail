@@ -5,7 +5,10 @@
 //! **The rule** ([`climbs`]). After a warm-up of [`WARM_UP`] cycles one [`Level`] is read at
 //! rest, then one more after each of [`SPANS`] stretches of [`SPAN`] cycles. A total is climbing
 //! when it is higher after 9 or 10 of the 10 stretches than before them, or higher after 8 and
-//! never lower. Only something kept at every use does that. A step that stays, a fall, and a
+//! never lower. A stretch in which a thread ended is judged for the threads total alone (the
+//! ending takes the thread's own blocks and handles with it), the rule then counting over the
+//! stretches judged; more than [`ENDED_MOST`] such stretches fail the run. Only something kept at
+//! every use does that. A step that stays, a fall, and a
 //! total that goes up and down all pass, so Windows' own workers, which make and close their
 //! state on clocks of their own, cannot fail it; and for them to hide a leak they would have to
 //! close as many of the same type as the leak made, inside most of the ten stretches.
@@ -34,6 +37,10 @@ pub const WARM_UP: u32 = 20;
 pub const SPAN: u32 = 40;
 /// Stretches judged. The rule in [`climbs`] is written for ten.
 pub const SPANS: usize = 10;
+/// The most stretches with a thread ending a run may have and still be judged: past it, too few
+/// are left for the rule to mean anything. Measured 2026-11-27: warm-up threads ended in three or
+/// four of ten in the real summons run; four judged stretches still need three rises to fail.
+pub const ENDED_MOST: usize = 6;
 /// Private bytes are read in units of 1 MB, so a still process reads the same at most levels:
 /// the real window's commit wanders between rests, by megabytes while it folds.
 pub const PRIVATE_UNIT: usize = 1024 * 1024;
@@ -150,9 +157,11 @@ pub fn level(round: u32, rust_bytes: usize, process: &flashrail_core::resources:
     Level { round, totals }
 }
 
-/// The long run's report over `levels` and every total that is climbing: higher after 9 or 10 of
-/// the ten stretches than before them, or higher after 8 and never lower. A total a level does
-/// not hold is 0 there.
+/// The long run's report over `levels` and every total that is climbing: of the `n` stretches
+/// judged, higher after `n - 1` or all of them, or after `n - 2` and never lower. A stretch in
+/// which the threads total fell is judged for the threads total only; with no thread ending, `n`
+/// is ten. More than [`ENDED_MOST`] stretches with a thread ending fails the run. A total a level
+/// does not hold is 0 there.
 pub fn climbs(levels: &[Level]) -> (String, Vec<String>) {
     if levels.len() != SPANS + 1 {
         let why = format!(
@@ -168,23 +177,48 @@ pub fn climbs(levels: &[Level]) -> (String, Vec<String>) {
     );
     let mut climbing = Vec::new();
     let mut still = Vec::new();
+    // A stretch in which a thread ended is judged for the threads total only: the ending takes
+    // that thread's blocks, handles and bytes with it, a fall that says nothing about what the
+    // cycles keep. Threads made during the warm-up end on their own clocks, minutes in.
+    let threads: Vec<i64> = levels
+        .iter()
+        .map(|one| one.totals.get("threads").copied().unwrap_or(0))
+        .collect();
+    let judged: Vec<bool> = threads.windows(2).map(|pair| pair[1] >= pair[0]).collect();
+    let ended = judged.iter().filter(|one| !**one).count();
+    if ended > ENDED_MOST {
+        let why = format!(
+            "a thread ended in {ended} of {SPANS} stretches ({threads:?}), more than \
+             {ENDED_MOST}, leaving too few to judge"
+        );
+        report.push_str(&format!("  {why}\n"));
+        climbing.push(why);
+    }
     let names: BTreeSet<&String> = levels.iter().flat_map(|one| one.totals.keys()).collect();
     for name in names {
         let series: Vec<i64> = levels
             .iter()
             .map(|one| one.totals.get(name).copied().unwrap_or(0))
             .collect();
-        let rises = series.windows(2).filter(|pair| pair[1] > pair[0]).count();
-        let falls = series.windows(2).filter(|pair| pair[1] < pair[0]).count();
-        if rises + falls == 0 {
+        if series.windows(2).all(|pair| pair[1] == pair[0]) {
             still.push(format!("{name} {}", series[0]));
             continue;
         }
+        let pairs: Vec<&[i64]> = series
+            .windows(2)
+            .zip(&judged)
+            .filter(|(_, judged)| **judged || name == "threads")
+            .map(|(pair, _)| pair)
+            .collect();
+        let n = pairs.len();
+        let rises = pairs.iter().filter(|pair| pair[1] > pair[0]).count();
+        let falls = pairs.iter().filter(|pair| pair[1] < pair[0]).count();
         let line = format!(
-            "{name}: {series:?}, higher after {rises} of {SPANS} stretches and lower after {falls}"
+            "{name}: {series:?}, higher after {rises} of the {n} stretches judged and lower \
+             after {falls}"
         );
         report.push_str(&format!("  {line}\n"));
-        if rises + 1 >= SPANS || (rises + 2 == SPANS && falls == 0) {
+        if n >= 2 && (rises + 1 >= n || (rises + 2 == n && falls == 0)) {
             climbing.push(line);
         }
     }
@@ -361,6 +395,59 @@ pub fn self_check() {
     }
     assert_eq!(climbs(&levels).1, Vec::<String>::new(), "a total first met late");
     assert_eq!(climbs(&levels[1..]).1.len(), 1, "ten levels were judged as eleven");
+    // Stretches in which a thread ended are not judged for other totals. From a real summons
+    // run (2026-11-27, `sill-cd4-cargo-win-20261127-150555-22544`): the process heap's blocks
+    // fell only where warm-up threads ended, and rose in every other stretch, one block a
+    // summon. With the thread-ended stretches left out it is climbing; under the plain rule it
+    // passed, eight rises and two falls.
+    let with_threads = |threads: &[i64], blocks: &[i64]| -> Vec<String> {
+        let levels: Vec<Level> = threads
+            .iter()
+            .zip(blocks)
+            .enumerate()
+            .map(|(at, (threads, blocks))| Level {
+                round: WARM_UP + at as u32 * SPAN,
+                totals: BTreeMap::from([
+                    ("threads".to_string(), *threads),
+                    ("blocks".to_string(), *blocks),
+                ]),
+            })
+            .collect();
+        climbs(&levels).1
+    };
+    let failed = with_threads(
+        &[38, 37, 33, 33, 33, 31, 31, 31, 31, 31, 31],
+        &[28753, 28771, 28759, 28790, 28831, 28774, 28809, 28846, 28915, 28948, 28984],
+    );
+    assert!(
+        failed.len() == 1 && failed[0].starts_with("blocks:"),
+        "the long run's rule passed blocks that rise in every stretch no thread ended in: \
+         {failed:?}"
+    );
+    assert_eq!(
+        with_threads(
+            &[30; 11],
+            &[28358, 28362, 28350, 28371, 28349, 28360, 28344, 28366, 28352, 28361, 28345],
+        ),
+        Vec::<String>::new(),
+        "the long run's rule failed blocks that wander with every thread kept"
+    );
+    let failed = with_threads(&[10, 9, 8, 7, 6, 5, 4, 3, 3, 3, 3], &[100; 11]);
+    assert!(
+        failed.len() == 1 && failed[0].starts_with("a thread ended in 7 of"),
+        "the long run judged a run with a thread ending in seven stretches: {failed:?}"
+    );
+    // The sabotage run of the window list's thread per summon (2026-11-27,
+    // `sill-cd4fix-cargo-win-20261127-200552-30768`): threads ended in four stretches, and the
+    // blocks rose in all six judged.
+    let failed = with_threads(
+        &[38, 37, 33, 33, 33, 31, 31, 31, 30, 30, 30],
+        &[28551, 28566, 28554, 28585, 28635, 28565, 28595, 28635, 28631, 28657, 28694],
+    );
+    assert!(
+        failed.len() == 1 && failed[0].starts_with("blocks:"),
+        "the long run's rule passed a run with threads ending in four stretches: {failed:?}"
+    );
     // The heap reading: three blocks asked of the process heap are three more busy blocks that
     // are not Rust's, holding at least what was asked, and gone when freed. Another thread's
     // allocation in the same moment spoils a try, so the first clean try of ten counts.
