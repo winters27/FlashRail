@@ -119,6 +119,9 @@ pub struct Shared {
     pub scan_capacity: u64,
     pub anchoring: Anchoring,
     rows: Option<(u64, Rc<Vec<Row>>)>,
+    /// Each query's answer at its widest asked limit, for the value mapped: a shorter limit's
+    /// answer is its prefix, since the order is total.
+    answers: HashMap<(String, Vec<String>, u32, bool), (usize, Rc<Vec<Row>>)>,
 }
 
 impl Shared {
@@ -182,6 +185,7 @@ impl Shared {
         self.scan_capacity = self.scan_capacity.max(self.scan.len() as u64);
         self.mapped = Some(value);
         self.rows = None;
+        self.answers.clear();
     }
 }
 
@@ -329,21 +333,70 @@ impl Search {
         now: u32,
         bucket: bool,
     ) -> Vec<Row> {
-        let Some(rows) = self.rows(store) else {
+        let value = self.shared.borrow().mapped.clone();
+        let Some(value) = value else {
             return Vec::new();
         };
-        answer(&rows, query, limit, only_in, now, bucket)
+        if !Self::readable(&value, store) {
+            return Vec::new();
+        }
+        let key = (query.to_string(), only_in.to_vec(), now, bucket);
+        if let Some((widest, all)) = self.shared.borrow().answers.get(&key) {
+            if *widest >= limit || all.len() < *widest {
+                return all.iter().take(limit).cloned().collect();
+            }
+        }
+        // Each entry judged by its name and facts before its path is built: only the rows that
+        // can answer are made, then ordered as `search_at` orders them.
+        let judge = Judge::new(query, only_in, now, bucket);
+        let mut by_root: Vec<Vec<Row>> = vec![Vec::new(); value.roots.len()];
+        visit(&value, &mut |at, seen| {
+            if judge.passes(seen) {
+                by_root[at].push(seen.row());
+            }
+        });
+        let candidates = first_roots_first(by_root);
+        let widest = limit.max(200);
+        let all = Rc::new(answer(&candidates, query, widest, only_in, now, bucket));
+        let out = all.iter().take(limit).cloned().collect();
+        self.shared.borrow_mut().answers.insert(key, (widest, all));
+        out
     }
 }
 
-/// Every row of a value: each named root's walk of the current tree. A path an earlier root's
-/// walk answered is not answered again by a later root's, as today's walk keeps the first;
-/// inside one walk nothing is folded together, so an entry answering twice shows twice.
-fn walk(value: &Published) -> Vec<Row> {
-    let mut out = Vec::new();
-    let mut seen: HashSet<(u32, String)> = HashSet::new();
-    for root in &value.roots {
-        let mut this_root: Vec<Row> = Vec::new();
+/// One entry the walk meets: its unit, its folder's path as written, its name, and the facts a
+/// row of it shows.
+struct Seen<'a> {
+    unit: u32,
+    folder: &'a str,
+    name: &'a str,
+    is_dir: bool,
+    kib: u32,
+    time: u32,
+    demoted: bool,
+}
+
+impl Seen<'_> {
+    fn path(&self) -> String {
+        format!("{}\\{}", self.folder, self.name)
+    }
+
+    fn row(&self) -> Row {
+        Row {
+            unit: self.unit,
+            path: self.path(),
+            is_dir: self.is_dir,
+            kib: self.kib,
+            time: self.time,
+            demoted: self.demoted,
+        }
+    }
+}
+
+/// Each named root's walk of the current tree, every answering entry handed to `each` with
+/// the index of its root. Only a folder's path is built on the way down.
+fn visit(value: &Published, each: &mut dyn FnMut(usize, &Seen<'_>)) {
+    for (at_root, root) in value.roots.iter().enumerate() {
         let Some(unit) = value
             .units
             .iter()
@@ -374,27 +427,46 @@ fn walk(value: &Published) -> Vec<Row> {
                     }
                     row_demoted = true;
                 }
-                let at = format!("{path}\\{name}");
-                let is_dir = matches!(met.kind, Kind::Folder | Kind::Partial);
-                if !seen.contains(&(unit.unit, at.clone())) {
-                    this_root.push(Row {
-                        unit: unit.unit,
-                        path: at.clone(),
-                        is_dir,
-                        kib: if met.kind == Kind::File { met.kib } else { 0 },
-                        time: met.time,
-                        demoted: row_demoted,
-                    });
-                }
+                let seen = Seen {
+                    unit: unit.unit,
+                    folder: &path,
+                    name,
+                    is_dir: matches!(met.kind, Kind::Folder | Kind::Partial),
+                    kib: if met.kind == Kind::File { met.kib } else { 0 },
+                    time: met.time,
+                    demoted: row_demoted,
+                };
+                each(at_root, &seen);
                 if let Some(child) = met.folder {
-                    stack.push((child, at, depth + 1, row_demoted));
+                    stack.push((child, seen.path(), depth + 1, row_demoted));
                 }
             }
         }
-        for row in &this_root {
+    }
+}
+
+/// Every row of a value. A path an earlier root's walk answered is not answered again by a
+/// later root's, as today's walk keeps the first; inside one walk nothing is folded together, so
+/// an entry answering twice shows twice.
+fn walk(value: &Published) -> Vec<Row> {
+    let mut by_root: Vec<Vec<Row>> = vec![Vec::new(); value.roots.len()];
+    visit(value, &mut |at, seen| by_root[at].push(seen.row()));
+    first_roots_first(by_root)
+}
+
+/// Rows of each root in turn, a path a root before answered left out.
+fn first_roots_first(by_root: Vec<Vec<Row>>) -> Vec<Row> {
+    let mut out = Vec::new();
+    let mut seen: HashSet<(u32, String)> = HashSet::new();
+    for rows in by_root {
+        let kept: Vec<Row> = rows
+            .into_iter()
+            .filter(|row| !seen.contains(&(row.unit, row.path.clone())))
+            .collect();
+        for row in &kept {
             seen.insert((row.unit, row.path.clone()));
         }
-        out.extend(this_root);
+        out.extend(kept);
     }
     out.sort();
     out
@@ -470,6 +542,79 @@ fn content<'a>(
         });
     }
     out
+}
+
+/// Whether an entry can answer a query at all: its bucket letter, its facts, its folder and
+/// its name, judged as [`answer`] judges them.
+struct Judge {
+    filters: flashrail_match::filters::Filters,
+    filtering: bool,
+    nothing: bool,
+    inside: Vec<String>,
+    letter: Option<char>,
+    needle: Vec<char>,
+    bucket: bool,
+}
+
+impl Judge {
+    fn new(query: &str, only_in: &[String], now: u32, bucket: bool) -> Self {
+        let (asked, filters) = operators_at(query, now);
+        let text = asked.trim().to_string();
+        let filtering = !filters.asked_for_nothing();
+        Judge {
+            nothing: text.is_empty() && !filtering,
+            inside: only_in
+                .iter()
+                .map(|folder| folder.trim())
+                .filter(|folder| !folder.is_empty())
+                .map(|folder| {
+                    let mut settled = settled(folder);
+                    settled.push('\\');
+                    settled
+                })
+                .collect(),
+            letter: if text.is_empty() {
+                None
+            } else {
+                bucket_key(&text)
+            },
+            needle: text.to_lowercase().chars().collect(),
+            filters,
+            filtering,
+            bucket,
+        }
+    }
+
+    fn passes(&self, seen: &Seen<'_>) -> bool {
+        if self.nothing {
+            return false;
+        }
+        if self.bucket {
+            if let Some(letter) = self.letter {
+                if !word_starts(seen.name).contains(&letter) {
+                    return false;
+                }
+            }
+        }
+        if self.filtering
+            && !self
+                .filters
+                .allows(seen.is_dir, seen.kib, seen.time, seen.name)
+        {
+            return false;
+        }
+        if !self.inside.is_empty() {
+            let path = settled(&seen.path());
+            if !self
+                .inside
+                .iter()
+                .any(|folder| path.starts_with(folder.as_str()))
+            {
+                return false;
+            }
+        }
+        self.needle.is_empty() || matches(&self.needle, seen.name).is_some()
+    }
 }
 
 /// Today's `catalog::settled`.

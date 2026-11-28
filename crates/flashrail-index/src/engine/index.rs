@@ -294,8 +294,9 @@ impl Index {
                     end,
                     len: bytes.len() as u64,
                     cursor: last.cursor,
-                    // The stamp counter restarts above the last durable `COMMIT`'s.
-                    counter: last.stamps + 1,
+                    // The stamp counter restarts above the last durable `COMMIT`'s, and above
+                    // the floor, so no listing after an open reads as older than its base.
+                    counter: (last.stamps + 1).max(header.floor + 1),
                     tree: Arc::new(Tree::default()),
                     maps: Vec::new(),
                 },
