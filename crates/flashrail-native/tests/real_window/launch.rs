@@ -169,20 +169,16 @@ pub fn the_stop_notice_stays_until_it_is_dismissed() {
     assert_eq!(status.code(), Some(1), "the stop ended with {status}");
 }
 
-/// A second and a third `flashrail.exe` while the pair runs, each as a launch from the Start menu
-/// makes it: the second brings the launcher up in front of the window that held the keyboard, and
+/// A second and a third `flashrail.exe` while the pair runs at rest (no window of the app shown),
+/// each as a launch from the Start menu makes it: the second brings the launcher up in front of the window that held the keyboard, and
 /// the third, with the launcher in front, puts it away, as the summon key does.
 pub fn a_second_launch_brings_the_launcher_up_in_front_and_a_third_puts_it_away() {
     let copy = Copy::new("again");
     let front = crate::front::Front::take();
     let _supervisor = copy.start(&front);
     copy.wait_log(&["gen=1: ack id=1"], CAP);
-    copy.wait_app_log("the start's reads are done");
     let (app, _) = copy.app(1);
-    // Whatever the first start did with the launcher, the keyboard is the case's again.
-    if let Err(why) = front.retake(crate::front::BOUND) {
-        panic!("the case's window did not come back in front: {why}");
-    }
+    to_rest(&copy, &front, app);
     copy.launch_again();
     copy.wait_log(&["gen=1: ack id=2"], CAP);
     copy.wait_app_log("launch 2 reaches the brain");
@@ -291,7 +287,8 @@ pub fn ending_the_supervisor_alone_ends_the_app_and_its_job() {
     drop(front);
 }
 
-/// The Restart Manager closing the pair unforced, as Windows Update and an installer do: the app
+/// The Restart Manager closing the pair unforced while it is at rest (no window of the app shown),
+/// as Windows Update and an installer do: the app
 /// says its quit is the session's end before it ends with 0, nothing is started again, and the
 /// supervisor, which asked Windows to be told before its app (0x290) and waits for it, ends with 0.
 pub fn a_restart_manager_shutdown_ends_the_pair_and_starts_nothing() {
@@ -305,6 +302,7 @@ pub fn a_restart_manager_shutdown_ends_the_pair_and_starts_nothing() {
     copy.wait_log(&["gen=1: ack id=1"], CAP);
     copy.wait_log(&["shutdown level=0x290"], CAP);
     let (app, _) = copy.app(1);
+    to_rest(&copy, &front, app);
     // Held until the Restart Manager has answered, so the app's id cannot pass to another program
     // between its check here and the shutdown.
     let app_process = opened_from(app, &copy.dir);
@@ -389,6 +387,24 @@ pub fn a_restart_manager_shutdown_ends_the_pair_and_starts_nothing() {
         "an app was started again:\n{log}"
     );
     drop(front);
+}
+
+/// Puts a fresh pair at rest: a fresh test instance's first start welcomes with the launcher in
+/// front, the start's reads end on another thread in either order with it, and the case's window
+/// then takes the keyboard back, which puts the launcher away, until no window of the app shows.
+fn to_rest(copy: &Copy, front: &crate::front::Front, app: u32) {
+    assert!(
+        within(CAP, || in_front_of(app)),
+        "the first run did not welcome"
+    );
+    copy.wait_app_log("the start's reads are done");
+    if let Err(why) = front.retake(crate::front::BOUND) {
+        panic!("the case's window did not come back in front: {why}");
+    }
+    assert!(
+        within(CAP, || visible_windows_of(app).is_empty()),
+        "the app still shows a window, so it is not at rest"
+    );
 }
 
 /// Whether `ready` holds within `cap`, asked every 50 ms with this thread's windows answered.
