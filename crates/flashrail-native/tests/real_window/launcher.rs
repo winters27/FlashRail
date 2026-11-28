@@ -114,6 +114,7 @@ pub const CHILDREN: &[(&str, u32)] = &[
         0,
     ),
     ("the_tray_menu_closes_when_the_keyboard_goes_elsewhere", 0),
+    ("the_tray_menu_then_another_program_puts_the_launcher_away", 0),
     (
         "a_file_named_what_was_typed_goes_above_the_typed_address",
         0,
@@ -952,7 +953,8 @@ impl Brain for Counting {
         dismissed
     }
     fn stamp(&self) -> u64 {
-        // Read as the launcher loses the keyboard (`WM_ACTIVATE`, by the subclass).
+        // Read as the launcher loses the keyboard (`WM_ACTIVATE` or `WM_ACTIVATEAPP`, by the
+        // subclass): a direct loss is both, so it is recorded twice with the same stamp.
         let stamp = self.inner.stamp();
         let (window, pid) = in_front_with_owner();
         blurs().met(Blur {
@@ -1840,6 +1842,9 @@ pub fn child(case: &str) {
                 }
                 "commands_met_while_the_window_is_busy_are_applied_after_in_order" => {
                     commands_met_while_the_window_is_busy(&test, cx).await
+                }
+                "the_tray_menu_then_another_program_puts_the_launcher_away" => {
+                    the_tray_menu_then_another_program_puts_the_launcher_away(&test, cx).await
                 }
                 "the_tray_menu_closes_when_the_keyboard_goes_elsewhere" => {
                     the_tray_menu_closes_when_the_keyboard_goes_elsewhere(&test, cx).await
@@ -5466,6 +5471,94 @@ async fn the_tray_menu_closes_when_the_keyboard_goes_elsewhere(test: &Case, cx: 
     .await;
     pause(cx, 200).await;
     assert!(!shown(test), "closing the menu chose Open Flashrail");
+}
+
+/// The tray menu over a shown launcher, then another program: the menu, one of Flashrail's own
+/// windows, leaves the launcher up; the keyboard then going from the menu to another program's
+/// window puts the launcher away exactly once, as if the person had left the launcher itself,
+/// and the keyboard stays where it went (D248 c).
+async fn the_tray_menu_then_another_program_puts_the_launcher_away(
+    test: &Case,
+    cx: &mut AsyncApp,
+) {
+    let foreign = Foreign::start(cx).await;
+    let _watch = ForeignForeground::watch();
+    toggle(test, cx).await;
+    summoned(test, cx, 0).await;
+    let before = test.core.launcher.went_away_count();
+    let asked = Instant::now();
+    test.shell.tray_menu((400, 400));
+    until(cx, "the menu is up", |_| tray_menu() != 0).await;
+    // The menu taking the keyboard is the launcher's own loss (`WM_ACTIVATE`): the drain judges
+    // it, with the menu in front, before the keyboard moves on.
+    until(cx, "the drain applies the blur of the menu taking the keyboard", |_| {
+        test.shell
+            .applied()
+            .iter()
+            .any(|step| step.command == "blur" && step.at >= asked)
+    })
+    .await;
+    pause(cx, 400).await;
+    assert!(
+        shown(test) && test.core.launcher.went_away_count() == before,
+        "the tray menu taking the keyboard put the launcher away\nthe last losses of the \
+         keyboard:\n{}\nthe foreground's last changes:\n{}",
+        blurs_said(0),
+        ForeignForeground::said()
+    );
+    // While a menu is up, Windows does not hand the keyboard to another program on request
+    // (`SetForegroundWindow` wants no menu active): measured 2026-11-27, `GetForegroundWindow`
+    // stayed on the menu's owner for a second after the request. So the menu is closed first,
+    // choosing nothing, and its owner keeps the keyboard: the state a click outside the menu
+    // leaves on its way to the program clicked.
+    // SAFETY: takes nothing; ends the menu this thread is tracking (this case runs on it).
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::EndMenu() };
+    within(cx, 1, "the menu closes", |_| tray_menu() == 0).await;
+    pause(cx, 200).await;
+    assert!(
+        shown(test)
+            && test.core.launcher.went_away_count() == before
+            && foreground() != launcher(test)
+            && foreground() != 0,
+        "closing the menu with nothing chosen did not leave its owner with the keyboard and \
+         the launcher up\nthe foreground's last changes:\n{}",
+        ForeignForeground::said()
+    );
+    flashrail_core::summon::force_foreground(hwnd(foreign.window));
+    let moved = Instant::now();
+    while foreground() != foreign.window {
+        assert!(
+            moved.elapsed() < Duration::from_secs(1),
+            "the case could not move the keyboard from the menu's owner to another program\nthe \
+             foreground's last changes:\n{}",
+            ForeignForeground::said()
+        );
+        pause(cx, 10).await;
+    }
+    let started = Instant::now();
+    while shown(test) {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the launcher stayed up behind another program after its tray menu's owner lost \
+             the keyboard to it\nthe last losses of the keyboard:\n{}\nthe foreground's last \
+             changes:\n{}",
+            blurs_said(0),
+            ForeignForeground::said()
+        );
+        pause(cx, 20).await;
+    }
+    pause(cx, 200).await;
+    assert_eq!(
+        test.core.launcher.went_away_count() - before,
+        1,
+        "the loss of the keyboard from the tray menu to another program was not one dismissal"
+    );
+    assert_eq!(
+        foreground(),
+        foreign.window,
+        "the keyboard was taken back from where it went"
+    );
+    drop(foreign);
 }
 
 /// A launch the link hands on in the same turn a quit is queued is neither given to the brain

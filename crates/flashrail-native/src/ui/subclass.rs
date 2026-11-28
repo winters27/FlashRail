@@ -5,6 +5,14 @@
 //!   runs the blur guard between GPUI's updates. GPUI's own activation
 //!   callback runs later, on its executor, by which time a dismissal may
 //!   already have moved the count on.
+//! - **The keyboard leaving this thread's windows for another thread's**, at
+//!   `WM_ACTIVATEAPP` with a false `wParam`: stamped and posted the same way.
+//!   When one of Flashrail's own windows (the tray menu's owner) had the
+//!   keyboard, the launcher was already inactive and gets no `WM_ACTIVATE`
+//!   as the person goes on to another program; this is how it hears of it.
+//!   A direct loss posts both: the second finds the launcher hidden, or a
+//!   stamp a dismissal has moved past; with dismissal off, a launcher
+//!   already folded.
 //! - **`WM_SYSCHAR`** is answered here and goes no further. GPUI has no arm
 //!   for it and would hand it to `DefWindowProc`, which beeps, or opens the
 //!   window menu, for an Alt chord nothing handled.
@@ -17,7 +25,9 @@ use std::sync::Arc;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
-use windows::Win32::UI::WindowsAndMessaging::{WA_INACTIVE, WM_ACTIVATE, WM_NCDESTROY, WM_SYSCHAR};
+use windows::Win32::UI::WindowsAndMessaging::{
+    WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_NCDESTROY, WM_SYSCHAR,
+};
 
 use crate::shell::{Command, Sender};
 use crate::ui::brain::Brain;
@@ -61,6 +71,12 @@ pub fn is_deactivation(wparam: usize) -> bool {
     (wparam & 0xFFFF) as u32 == WA_INACTIVE
 }
 
+/// Whether a `WM_ACTIVATEAPP`'s `wParam` says this thread's windows are losing the keyboard to
+/// another thread's.
+pub fn is_app_deactivation(wparam: usize) -> bool {
+    wparam == 0
+}
+
 unsafe extern "system" fn procedure(
     hwnd: HWND,
     message: u32,
@@ -75,6 +91,10 @@ unsafe extern "system" fn procedure(
         let held = unsafe { &*(data as *const Held) };
         match message {
             WM_ACTIVATE if is_deactivation(wparam.0) => {
+                let stamp = held.brain.stamp();
+                held.send.send(Command::Blur { stamp });
+            }
+            WM_ACTIVATEAPP if is_app_deactivation(wparam.0) => {
                 let stamp = held.brain.stamp();
                 held.send.send(Command::Blur { stamp });
             }
@@ -104,6 +124,12 @@ mod tests {
     fn inactive_is_a_deactivation_whatever_the_high_word() {
         assert!(is_deactivation(0));
         assert!(is_deactivation(0x0001_0000));
+    }
+
+    #[test]
+    fn a_false_activateapp_is_the_app_losing_the_keyboard() {
+        assert!(super::is_app_deactivation(0));
+        assert!(!super::is_app_deactivation(1));
     }
 
     #[test]

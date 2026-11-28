@@ -90,6 +90,7 @@ in_child!(
     a_resize_draws_its_first_frame_at_the_new_size,
     commands_met_while_the_window_is_busy_are_applied_after_in_order,
     the_tray_menu_closes_when_the_keyboard_goes_elsewhere,
+    the_tray_menu_then_another_program_puts_the_launcher_away,
     a_file_named_what_was_typed_goes_above_the_typed_address,
     shots,
     shots_light,
@@ -286,6 +287,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "launcher::the_tray_menu_closes_when_the_keyboard_goes_elsewhere",
         the_tray_menu_closes_when_the_keyboard_goes_elsewhere,
+    ),
+    (
+        "launcher::the_tray_menu_then_another_program_puts_the_launcher_away",
+        the_tray_menu_then_another_program_puts_the_launcher_away,
     ),
     (
         "launcher::a_file_named_what_was_typed_goes_above_the_typed_address",
