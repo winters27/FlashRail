@@ -7,9 +7,10 @@
 //! leave, new ones are anchored in the base's rank and time orders, O(changed entries)), and
 //! answers.
 //!
-//! Its answers walk the current tree from each named root, as today's walk does, and judge and
-//! order them as `Catalog::search_at` does, the path built as a string: H, the routes over the
-//! base (card F1.3), replaces the walk and keeps the order.
+//! Its answers are the base entries alive by the design's liveness (their folder at its base
+//! place, their dead bit clear) and the change entries, below each named root, judged and
+//! ordered as `Catalog::search_at` does with the path built as a string: H, the routes over the
+//! base (card F1.3), replaces the full pass and keeps the order.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -285,15 +286,6 @@ pub struct Search {
     pub shared: Rc<RefCell<Shared>>,
 }
 
-/// An entry the walk meets: its name, kind and facts, and the folder it opens when it is one.
-struct Met<'a> {
-    name: std::borrow::Cow<'a, [u8]>,
-    kind: Kind,
-    kib: u32,
-    time: u32,
-    folder: Option<u64>,
-}
-
 impl Search {
     /// Whether every mapping of the value still reads: a stopped process maps nothing.
     fn readable(value: &Published, store: &dyn Storage) -> bool {
@@ -393,8 +385,20 @@ impl Seen<'_> {
     }
 }
 
-/// Each named root's walk of the current tree, every answering entry handed to `each` with
-/// the index of its root. Only a folder's path is built on the way down.
+/// Where a root's walk enters a folder: its path as written, its depth below the root, and
+/// whether its entries inherit demotion.
+#[derive(Clone)]
+struct Context {
+    path: String,
+    depth: u32,
+    demoted: bool,
+}
+
+/// Each named root's entries, handed to `each` with the index of its root, by the design's own
+/// liveness (4.2, S24): a base entry answers when its folder is at its base place and its dead
+/// bit is clear, a change entry by being one; either answers below a root when every folder
+/// from the root down to it is a placed folder entered as a folder. Only folders' paths are
+/// built.
 fn visit(value: &Published, each: &mut dyn FnMut(usize, &Seen<'_>)) {
     for (at_root, root) in value.roots.iter().enumerate() {
         let Some(unit) = value
@@ -404,45 +408,164 @@ fn visit(value: &Published, each: &mut dyn FnMut(usize, &Seen<'_>)) {
         else {
             continue;
         };
-        let changes = changes_by_folder(&unit.tree);
-        let prefix = root.written.trim_end_matches(['\\', '/']).to_string();
-        // (folder, its path as written, its depth below the root, demoted)
-        let mut stack: Vec<(u64, String, u32, bool)> = vec![(root.key, prefix, 0, false)];
-        let mut guard: HashSet<u64> = HashSet::new();
-        while let Some((folder, path, depth, demoted)) = stack.pop() {
-            if !guard.insert(folder) {
+        let base = &*unit.base;
+        let tree = &*unit.tree;
+        let changes: HashMap<(u64, &[u8]), &Changed> = tree
+            .changes
+            .iter()
+            .map(|change| ((change.folder, change.entry.name.as_slice()), change))
+            .collect();
+        let mut contexts: HashMap<u64, Option<Context>> = HashMap::new();
+        contexts.insert(
+            root.key,
+            Some(Context {
+                path: root.written.trim_end_matches(['\\', '/']).to_string(),
+                depth: 0,
+                demoted: false,
+            }),
+        );
+        let mut context = |key: u64| -> Option<Context> {
+            // The folders up to one whose context is known, then down again.
+            let mut chain: Vec<(u64, u64, Vec<u8>)> = Vec::new();
+            let mut at = key;
+            while !contexts.contains_key(&at) {
+                let Some((parent, name)) = tree.place_of(base, at) else {
+                    contexts.insert(at, None);
+                    break;
+                };
+                if parent == 0 || chain.len() > 4096 {
+                    contexts.insert(at, None);
+                    break;
+                }
+                chain.push((at, parent, name));
+                at = parent;
+            }
+            while let Some((folder, parent, name)) = chain.pop() {
+                let above = contexts.get(&parent).cloned().flatten();
+                let entered = above.and_then(|above| {
+                    let kind = entry_kind(base, tree, &changes, parent, &name, folder)?;
+                    if kind != Kind::Folder {
+                        return None;
+                    }
+                    let name = text(&name)?;
+                    let system = above.depth == 0 && SYSTEM.contains(&name);
+                    if system && value.drop_system {
+                        return None;
+                    }
+                    Some(Context {
+                        path: format!("{}\\{name}", above.path),
+                        depth: above.depth + 1,
+                        demoted: above.demoted || system,
+                    })
+                });
+                contexts.insert(folder, entered);
+            }
+            contexts.get(&key).cloned().flatten()
+        };
+        let mut hand = |folder: u64,
+                        name: &[u8],
+                        kind: Kind,
+                        kib: u32,
+                        time: u32,
+                        context: &dyn Fn(u64) -> Option<Context>| {
+            if !kind.answers() {
+                return;
+            }
+            let Some(above) = context(folder) else {
+                return;
+            };
+            let Some(name) = text(name) else {
+                return;
+            };
+            let mut demoted = above.demoted;
+            if above.depth == 0 && SYSTEM.contains(&name) {
+                if value.drop_system {
+                    return;
+                }
+                demoted = true;
+            }
+            each(
+                at_root,
+                &Seen {
+                    unit: unit.unit,
+                    folder: &above.path,
+                    name,
+                    is_dir: matches!(kind, Kind::Folder | Kind::Partial),
+                    kib: if kind == Kind::File { kib } else { 0 },
+                    time,
+                    demoted,
+                },
+            );
+        };
+        // Every context the walk below can ask for, worked out first.
+        let mut known: HashMap<u64, Option<Context>> = HashMap::new();
+        for ordinal in 0..base.folders() {
+            if tree.state_of(ordinal) != NOWHERE {
+                let key = base.folder_key(ordinal);
+                known.insert(key, context(key));
+            }
+        }
+        for change in &tree.changes {
+            known
+                .entry(change.folder)
+                .or_insert_with(|| context(change.folder));
+        }
+        let lookup = |key: u64| known.get(&key).cloned().flatten();
+        for rank in 0..base.entries() {
+            let entry = base.entry(rank);
+            if tree.state_of(entry.folder) == NOWHERE || tree.is_dead(rank) {
                 continue;
             }
-            for met in content(unit, &changes, folder) {
-                if !met.kind.answers() {
-                    continue;
-                }
-                let Some(name) = text(&met.name) else {
-                    continue;
-                };
-                let mut row_demoted = demoted;
-                if depth == 0 && SYSTEM.contains(&name) {
-                    if value.drop_system {
-                        continue;
-                    }
-                    row_demoted = true;
-                }
-                let seen = Seen {
-                    unit: unit.unit,
-                    folder: &path,
-                    name,
-                    is_dir: matches!(met.kind, Kind::Folder | Kind::Partial),
-                    kib: if met.kind == Kind::File { met.kib } else { 0 },
-                    time: met.time,
-                    demoted: row_demoted,
-                };
-                each(at_root, &seen);
-                if let Some(child) = met.folder {
-                    stack.push((child, seen.path(), depth + 1, row_demoted));
-                }
+            hand(
+                base.folder_key(entry.folder),
+                entry.name,
+                entry.kind,
+                entry.kib,
+                entry.time,
+                &lookup,
+            );
+        }
+        for change in &tree.changes {
+            let entry = &change.entry;
+            hand(
+                change.folder,
+                &entry.name,
+                entry.kind,
+                entry.kib,
+                entry.time,
+                &lookup,
+            );
+        }
+    }
+}
+
+/// The kind of a placed folder's entry in its parent's answering content: its base entry when
+/// it is alive there, else the change entry of its name. The folder's state byte already says
+/// the content lists it with its key (design 4.2), so the key is not asked again.
+fn entry_kind(
+    base: &Base,
+    tree: &Tree,
+    changes: &HashMap<(u64, &[u8]), &Changed>,
+    parent: u64,
+    name: &[u8],
+    folder: u64,
+) -> Option<Kind> {
+    if let Some(ordinal) = base.ordinal(folder) {
+        if let (Some((base_parent, base_name)), Some(rank)) =
+            (base.folder_parent(ordinal), base.folder_entry(ordinal))
+        {
+            if base.folder_key(base_parent) == parent
+                && base_name == name
+                && tree.state_of(base_parent) != NOWHERE
+                && !tree.is_dead(rank)
+            {
+                return Some(base.entry(rank).kind);
             }
         }
     }
+    changes
+        .get(&(parent, name))
+        .map(|change| change.entry.kind)
 }
 
 /// Every row of a value. A path an earlier root's walk answered is not answered again by a
@@ -469,78 +592,6 @@ fn first_roots_first(by_root: Vec<Vec<Row>>) -> Vec<Row> {
         out.extend(kept);
     }
     out.sort();
-    out
-}
-
-fn changes_by_folder(tree: &Tree) -> HashMap<u64, Vec<&Changed>> {
-    let mut out: HashMap<u64, Vec<&Changed>> = HashMap::new();
-    for change in &tree.changes {
-        out.entry(change.folder).or_default().push(change);
-    }
-    out
-}
-
-/// What a placed folder answers: its base children alive, and its change entries; each folder
-/// among them that is placed here, to walk.
-fn content<'a>(
-    unit: &'a UnitView,
-    changes: &HashMap<u64, Vec<&'a Changed>>,
-    folder: u64,
-) -> Vec<Met<'a>> {
-    let base = &*unit.base;
-    let tree = &*unit.tree;
-    let mut out = Vec::new();
-    let placed_here = |key: u64, name: &[u8]| -> bool {
-        tree.place_of(base, key)
-            .is_some_and(|(parent, own)| parent == folder && own == name)
-            && tree.usable(base, key)
-    };
-    if let Some(ordinal) = base.ordinal(folder) {
-        if tree.state_of(ordinal) != NOWHERE && !tree.placed.get(&folder).is_some_and(|place| !place.at_base) {
-            let items = base.items(ordinal);
-            let mut subs: HashMap<&[u8], u32> = HashMap::new();
-            for at in 0..items.len() / 4 {
-                let item = Base::item(items, at);
-                if item & SUB != 0 {
-                    let child = item & !SUB;
-                    if let Some((_, name)) = base.folder_parent(child) {
-                        subs.insert(name, child);
-                    }
-                }
-            }
-            for at in 0..items.len() / 4 {
-                let item = Base::item(items, at);
-                if item & SUB != 0 || tree.is_dead(item) {
-                    continue;
-                }
-                let entry = base.entry(item);
-                let folder_key = (entry.kind == Kind::Folder)
-                    .then(|| subs.get(entry.name).map(|child| base.folder_key(*child)))
-                    .flatten()
-                    .filter(|key| placed_here(*key, entry.name));
-                out.push(Met {
-                    name: std::borrow::Cow::Borrowed(entry.name),
-                    kind: entry.kind,
-                    kib: entry.kib,
-                    time: entry.time,
-                    folder: folder_key,
-                });
-            }
-        }
-    }
-    for change in changes.get(&folder).into_iter().flatten() {
-        let entry = &change.entry;
-        let folder_key = (entry.kind == Kind::Folder)
-            .then_some(entry.key)
-            .filter(|key| placed_here(*key, &entry.name));
-        out.push(Met {
-            name: std::borrow::Cow::Borrowed(entry.name.as_slice()),
-            kind: entry.kind,
-            kib: entry.kib,
-            time: entry.time,
-            folder: folder_key,
-        });
-    }
     out
 }
 

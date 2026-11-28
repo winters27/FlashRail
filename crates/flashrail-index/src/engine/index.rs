@@ -173,6 +173,7 @@ pub struct Index {
     waiting: bool,
     /// A job step the store refused: retried at a wake that happens anyway.
     blocked: bool,
+    blocked_by: Option<StoreError>,
     generation: u64,
     /// Maps of pairs no longer published, unmapped and deleted once the search side lets go.
     retired: Vec<(Vec<MapId>, Vec<String>)>,
@@ -241,6 +242,7 @@ impl Index {
             job: None,
             waiting: false,
             blocked: false,
+            blocked_by: None,
             generation: 0,
             retired: Vec::new(),
             replace: Replace::Handle,
@@ -383,6 +385,11 @@ impl Index {
 
     pub fn waiting(&self) -> bool {
         self.waiting
+    }
+
+    /// Whether a job's next step waits for a wake that happens anyway, and why.
+    pub fn blocked(&self) -> Option<StoreError> {
+        self.blocked.then_some(self.blocked_by.unwrap_or(StoreError::Refused))
     }
 
     /// Whether no job is mid-way and no switch waits (D227's quiet, the index's half).
@@ -555,6 +562,7 @@ impl Index {
                 // waits for a wake that happens anyway, as the batch does.
                 if self.job.is_some() {
                     self.blocked = true;
+                    self.blocked_by = Some(error);
                 }
                 Err(error)
             }
@@ -750,6 +758,7 @@ impl Index {
             Err(StoreError::Stopped) => Err(StoreError::Stopped),
             Err(error) => {
                 self.blocked = true;
+                self.blocked_by = Some(error);
                 Err(error)
             }
         }
