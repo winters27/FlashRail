@@ -21,8 +21,10 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::Match;
 
 use super::names::{same_name, Name};
-use crate::filters::operators_at;
-use crate::matcher::{key, matches, word_starts, MatchClass};
+use crate::filters::{operators_at, operators_zoned};
+use crate::matcher::{
+    ext_word_preferred, key, matches, matches_file, path_tail, word_starts, MatchClass,
+};
 use crate::rules::{self, Env, Reader};
 use crate::scope::{folded, Folded, SYSTEM};
 
@@ -688,15 +690,17 @@ impl Model {
 
     // -------------------------------------------------------------- what answers
 
-    /// What `query` answers, best first, at most `limit`, judged and ordered as
-    /// `Catalog::search_at` does with `now` as the clock and `only_in` as `files.onlyIn`.
+    /// What `query` answers, best first, at most `limit`, under the D309 (b) file matcher,
+    /// operators and ranking with `now` as the clock (UTC offset 0) and `only_in` as
+    /// `files.onlyIn`.
     pub fn answers(&self, query: &str, limit: usize, only_in: &[String], now: u32) -> Vec<Row> {
-        answer(
+        answer_file(
             &self.entries(),
             query,
             limit,
             only_in,
             now,
+            0,
             self.scope.bucket,
         )
     }
@@ -1163,7 +1167,8 @@ fn lowered(name: &str) -> (u128, Vec<char>) {
     (mask, rest)
 }
 
-/// What `query` answers among `rows`, as `Catalog::search_at` does.
+/// Legacy `Catalog::search_at` parity entrypoint (used by `flashrail-core/tests/reference_today.rs`
+/// until card F1.6 retires `Catalog`).
 pub fn answer(
     rows: &[Row],
     query: &str,
@@ -1172,7 +1177,7 @@ pub fn answer(
     now: u32,
     bucket: bool,
 ) -> Vec<Row> {
-    answer_prepared(
+    answer_legacy_prepared(
         &Prepared::new(rows.to_vec()),
         query,
         limit,
@@ -1182,8 +1187,7 @@ pub fn answer(
     )
 }
 
-/// [`answer`] over prepared rows.
-pub fn answer_prepared(
+fn answer_legacy_prepared(
     prepared: &Prepared,
     query: &str,
     limit: usize,
@@ -1272,6 +1276,157 @@ pub fn answer_prepared(
     // Today's way: the `limit`-th by rank and everything tied with it, then the path string.
     let order = |a: &((Option<MatchClass>, bool, usize), &Row),
                  b: &((Option<MatchClass>, bool, usize), &Row)| {
+        a.0.cmp(&b.0).then_with(|| a.1.path.cmp(&b.1.path))
+    };
+    if scored.len() > limit {
+        scored.select_nth_unstable_by(limit - 1, order);
+        scored.truncate(limit);
+    }
+    scored.sort_by(order);
+    scored.into_iter().map(|(_, row)| row.clone()).collect()
+}
+
+/// What `query` answers among `rows` under the D309 (b) file matcher, operators and ranking.
+pub fn answer_file(
+    rows: &[Row],
+    query: &str,
+    limit: usize,
+    only_in: &[String],
+    now: u32,
+    offset_secs: i32,
+    bucket: bool,
+) -> Vec<Row> {
+    answer_prepared(
+        &Prepared::new(rows.to_vec()),
+        query,
+        limit,
+        only_in,
+        now,
+        offset_secs,
+        bucket,
+    )
+}
+
+/// D309 (b) reference model over prepared rows (the oracle for `flashrail-index`).
+pub fn answer_prepared(
+    prepared: &Prepared,
+    query: &str,
+    limit: usize,
+    only_in: &[String],
+    now: u32,
+    offset_secs: i32,
+    bucket: bool,
+) -> Vec<Row> {
+    let (asked, filters) = operators_zoned(query, now, offset_secs);
+    let query = asked.trim();
+    let filtering = !filters.asked_for_nothing();
+    if query.is_empty() && !filtering {
+        return Vec::new();
+    }
+    if limit == 0 {
+        return Vec::new();
+    }
+    let inside: Vec<String> = only_in
+        .iter()
+        .map(|folder| folder.trim())
+        .filter(|folder| !folder.is_empty())
+        .map(|folder| {
+            let mut settled = settled(folder);
+            settled.push('\\');
+            settled
+        })
+        .collect();
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let single_word = words.len() == 1;
+    let letter = if single_word { key(words[0]) } else { None };
+    let mut needle_ascii = 0u128;
+    let mut needle_other = Vec::new();
+    if single_word {
+        for c in words[0].to_lowercase().chars() {
+            if matches!(c, '-' | '.' | '\'' | '\u{2019}') {
+                continue;
+            }
+            if c.is_ascii() {
+                needle_ascii |= 1u128 << (c as u32);
+            } else {
+                needle_other.push(c);
+            }
+        }
+    }
+    // When every word has a bucket key, at least one word must match `name`, so `name` must start
+    // a word with one of those keys.
+    let multi_letters: Vec<char> = if words.len() >= 2 && bucket {
+        let keys: Vec<char> = words.iter().filter_map(|w| key(w)).collect();
+        if keys.len() == words.len() {
+            keys
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
+    // With the bucket rule, only the rows under the query's letter are judged at all.
+    let all: Vec<usize>;
+    let judged: &[usize] = match (bucket, letter) {
+        (true, Some(letter)) => prepared.by_letter.get(&letter).map_or(&[], Vec::as_slice),
+        _ => {
+            all = (0..prepared.rows.len()).collect();
+            &all
+        }
+    };
+
+    let mut scored: Vec<((Option<MatchClass>, bool, bool, usize), &Row)> = Vec::new();
+    for &at in judged {
+        let row = &prepared.rows[at];
+        let name = row.name();
+        let settled_path = &prepared.settled[at];
+        if filtering && !filters.allows_file(row.is_dir, row.kib, row.time, name, settled_path) {
+            continue;
+        }
+        if !inside.is_empty()
+            && !inside
+                .iter()
+                .any(|folder| settled_path.starts_with(folder.as_str()))
+        {
+            continue;
+        }
+        if words.is_empty() {
+            let rank = if filters.sorts_newest_first() {
+                (u32::MAX - row.time) as usize
+            } else {
+                prepared.lengths[at]
+            };
+            scored.push(((None, row.demoted, false, rank), row));
+            continue;
+        }
+        if single_word {
+            // Every class of `match_name` needs each needle character outside the joining marks
+            // among the name's lowercase characters (`match_parity` reads the same rule), so a
+            // name without one is no match and is not judged.
+            if needle_ascii & !prepared.ascii[at] != 0
+                || needle_other.iter().any(|c| !prepared.other[at].contains(c))
+            {
+                continue;
+            }
+        } else if !multi_letters.is_empty() {
+            let starts = word_starts(name);
+            if !multi_letters.iter().any(|l| starts.contains(l)) {
+                continue;
+            }
+        }
+        let tail = if single_word {
+            Vec::new()
+        } else {
+            path_tail(&row.path)
+        };
+        if let Some(class) = matches_file(query, name, &tail) {
+            let ext_miss = !ext_word_preferred(class, row.is_dir, name, &words);
+            scored.push(((Some(class), row.demoted, ext_miss, prepared.lengths[at]), row));
+        }
+    }
+    let order = |a: &((Option<MatchClass>, bool, bool, usize), &Row),
+                 b: &((Option<MatchClass>, bool, bool, usize), &Row)| {
         a.0.cmp(&b.0).then_with(|| a.1.path.cmp(&b.1.path))
     };
     if scored.len() > limit {
@@ -1574,5 +1729,189 @@ mod tests {
                 "C:\\notebook.txt"
             ]
         );
+    }
+
+    #[test]
+    fn type_only_queries_sort_newest_first() {
+        let rows = vec![
+            Row {
+                unit: 0,
+                path: r"C:\Users\old.gif".into(),
+                is_dir: false,
+                kib: 10,
+                time: 1_000,
+                demoted: false,
+            },
+            Row {
+                unit: 0,
+                path: r"C:\Users\very_long_recent_animation.gif".into(),
+                is_dir: false,
+                kib: 10,
+                time: 2_000,
+                demoted: false,
+            },
+            Row {
+                unit: 0,
+                path: r"C:\Windows\newer_system.gif".into(),
+                is_dir: false,
+                kib: 10,
+                time: 3_000,
+                demoted: true,
+            },
+        ];
+
+        let expected = vec![
+            r"C:\Users\very_long_recent_animation.gif".to_string(),
+            r"C:\Users\old.gif".to_string(),
+            r"C:\Windows\newer_system.gif".to_string(),
+        ];
+
+        for query in [".gif", "*.gif", "ext:gif", "kind:image", "kind:photos"] {
+            let got: Vec<String> = answer_file(&rows, query, 20, &[], 5_000, 0, true)
+                .into_iter()
+                .map(|row| row.path)
+                .collect();
+            assert_eq!(got, expected, "{query:?}");
+        }
+    }
+
+    #[test]
+    fn word_matching_extension_prefers_real_file_of_that_ext() {
+        let rows = vec![
+            Row {
+                unit: 0,
+                path: r"C:\Users\gif".into(),
+                is_dir: true,
+                kib: 0,
+                time: 100,
+                demoted: false,
+            },
+            Row {
+                unit: 0,
+                path: r"C:\Users\gif_notes.txt".into(),
+                is_dir: false,
+                kib: 1,
+                time: 100,
+                demoted: false,
+            },
+            Row {
+                unit: 0,
+                path: r"C:\Users\funny_cat_animation.gif".into(),
+                is_dir: false,
+                kib: 1,
+                time: 100,
+                demoted: false,
+            },
+            Row {
+                unit: 0,
+                path: r"C:\Windows\a.gif".into(),
+                is_dir: false,
+                kib: 1,
+                time: 100,
+                demoted: true,
+            },
+            // D314: one- and two-letter words also prefer matching extensions.
+            Row {
+                unit: 0,
+                path: r"C:\Users\hi.txt".into(),
+                is_dir: false,
+                kib: 1,
+                time: 100,
+                demoted: false,
+            },
+            Row {
+                unit: 0,
+                path: r"C:\Users\platform_config.h".into(),
+                is_dir: false,
+                kib: 1,
+                time: 100,
+                demoted: false,
+            },
+            Row {
+                unit: 0,
+                path: r"C:\Users\py_doc.txt".into(),
+                is_dir: false,
+                kib: 1,
+                time: 100,
+                demoted: false,
+            },
+            Row {
+                unit: 0,
+                path: r"C:\Users\automation_script.py".into(),
+                is_dir: false,
+                kib: 1,
+                time: 100,
+                demoted: false,
+            },
+        ];
+
+        let gif_order: Vec<String> = answer_file(&rows, "gif", 20, &[], 500, 0, true)
+            .into_iter()
+            .map(|row| row.path)
+            .collect();
+        assert_eq!(
+            gif_order,
+            vec![
+                r"C:\Users\gif",
+                r"C:\Users\funny_cat_animation.gif",
+                r"C:\Users\gif_notes.txt",
+                r"C:\Windows\a.gif",
+            ]
+        );
+
+        let h_order: Vec<String> = answer_file(&rows, "h", 20, &[], 500, 0, true)
+            .into_iter()
+            .map(|row| row.path)
+            .collect();
+        assert_eq!(
+            h_order,
+            vec![r"C:\Users\platform_config.h", r"C:\Users\hi.txt"]
+        );
+
+        let py_order: Vec<String> = answer_file(&rows, "py", 20, &[], 500, 0, true)
+            .into_iter()
+            .map(|row| row.path)
+            .collect();
+        assert_eq!(
+            py_order,
+            vec![r"C:\Users\automation_script.py", r"C:\Users\py_doc.txt"]
+        );
+    }
+
+    #[test]
+    fn calendar_date_answers_in_local_offset() {
+        let base_utc = 1_787_356_800u32; // 2026-08-22 00:00:00 UTC
+        let rows = vec![
+            Row {
+                unit: 0,
+                path: r"C:\Users\early.txt".into(),
+                is_dir: false,
+                kib: 1,
+                time: base_utc + 7 * 3_600, // 2026-08-22 07:00 UTC (Aug 21 23:00 UTC-8)
+                demoted: false,
+            },
+            Row {
+                unit: 0,
+                path: r"C:\Users\late.txt".into(),
+                is_dir: false,
+                kib: 1,
+                time: base_utc + 25 * 3_600, // 2026-08-23 01:00 UTC (Aug 22 17:00 UTC-8)
+                demoted: false,
+            },
+        ];
+
+        let local: Vec<String> =
+            answer_file(&rows, "date:2026-08-22", 20, &[], base_utc + 86_400, -28_800, true)
+                .into_iter()
+                .map(|row| row.path)
+                .collect();
+        assert_eq!(local, vec![r"C:\Users\late.txt"]);
+
+        let utc: Vec<String> =
+            answer_file(&rows, "date:2026-08-22", 20, &[], base_utc + 86_400, 0, true)
+                .into_iter()
+                .map(|row| row.path)
+                .collect();
+        assert_eq!(utc, vec![r"C:\Users\early.txt"]);
     }
 }

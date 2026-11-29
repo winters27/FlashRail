@@ -33,6 +33,19 @@ pub fn queries(
     moved: Option<&str>,
     now: u32,
 ) -> Vec<Query> {
+    let mut out = drawn(rng, rows, touched, moved, now);
+    fill_to_40(rng, rows, touched, &mut out);
+    out.truncate(40);
+    out
+}
+
+fn drawn(
+    rng: &mut Rng,
+    rows: &[Row],
+    touched: &[Row],
+    moved: Option<&str>,
+    now: u32,
+) -> Vec<Query> {
     let mut out: Vec<Query> = Vec::new();
     let pick_name = |rng: &mut Rng| -> Option<String> {
         let from = if !touched.is_empty() && rng.chance(70) {
@@ -149,6 +162,18 @@ pub fn queries(
             only_in: vec![settled(moved).to_uppercase()],
         });
     }
+    out
+}
+
+fn fill_to_40(rng: &mut Rng, rows: &[Row], touched: &[Row], out: &mut Vec<Query>) {
+    let pick_name = |rng: &mut Rng| -> Option<String> {
+        let from = if !touched.is_empty() && rng.chance(70) {
+            touched
+        } else {
+            rows
+        };
+        rng.pick(from).map(|row| row.name().to_string())
+    };
     while out.len() < 40 {
         match pick_name(rng) {
             Some(name) => out.push(Query::typed(
@@ -157,6 +182,160 @@ pub fn queries(
             None => out.push(Query::typed("a")),
         }
     }
-    out.truncate(40);
+}
+
+/// The rest check's queries for the D309 (b) file matcher (40 to 51 queries): keeps every query
+/// `drawn` produces (including `files.onlyIn` and both moved-folder queries), appends multi-word,
+/// `.ext`, `*.ext`, `kind:`, `path:`, `dm:` and ISO calendar `date:YYYY-MM-DD`, and fills only
+/// while under 40, with no truncation.
+pub fn file_queries(
+    rng: &mut Rng,
+    rows: &[Row],
+    touched: &[Row],
+    moved: Option<&str>,
+    now: u32,
+) -> Vec<Query> {
+    let mut out = drawn(rng, rows, touched, moved, now);
+    let pick_row = |rng: &mut Rng| -> Option<Row> {
+        let from = if !touched.is_empty() && rng.chance(70) {
+            touched
+        } else {
+            rows
+        };
+        rng.pick(from).cloned()
+    };
+
+    // Multi-word queries: two words from a name, and a parent folder word plus a filename word.
+    for _ in 0..2 {
+        if let Some(row) = pick_row(rng) {
+            let words: Vec<&str> = row
+                .name()
+                .split([' ', '-', '_', '.'])
+                .filter(|w| !w.is_empty())
+                .collect();
+            if words.len() >= 2 {
+                out.push(Query::typed(format!("{} {}", words[0], words[1])));
+            }
+            let tail = crate::matcher::path_tail(&row.path);
+            if let (Some(folder), Some(word)) = (tail.last(), words.first()) {
+                if let Some(fword) = folder
+                    .split([' ', '-', '_', '.'])
+                    .find(|w| !w.is_empty())
+                {
+                    out.push(Query::typed(format!("{fword} {word}")));
+                }
+            }
+        }
+    }
+
+    // `.ext` and `*.ext` shorthand, `kind:`, `path:`, `dm:` and ISO calendar `date:`.
+    out.push(Query::typed(".txt"));
+    out.push(Query::typed("*.rs"));
+    out.push(Query::typed("kind:document"));
+    out.push(Query::typed("kind:folder"));
+    if let Some(row) = pick_row(rng) {
+        let tail = crate::matcher::path_tail(&row.path);
+        if let Some(folder) = tail.last() {
+            if !folder.contains(char::is_whitespace) {
+                out.push(Query::typed(format!("path:{folder}")));
+            }
+        }
+        out.push(Query::typed(format!("date:{}", iso_day(row.time))));
+        let ago = now.saturating_sub(row.time) / 3_600;
+        out.push(Query::typed(format!("dm:{}h", ago + 1)));
+    }
+
+    fill_to_40(rng, rows, touched, &mut out);
     out
+}
+
+fn iso_day(secs: u32) -> String {
+    let z = i64::from(secs / 86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_queries_keeps_both_moved_folder_queries() {
+        let now = 1_787_500_000u32;
+        let moved = r"C:\Work\Moved";
+        let rows = vec![
+            Row {
+                unit: 0,
+                path: r"C:\Work".into(),
+                is_dir: true,
+                kib: 0,
+                time: now - 10_000,
+                demoted: false,
+            },
+            Row {
+                unit: 0,
+                path: moved.into(),
+                is_dir: true,
+                kib: 0,
+                time: now - 5_000,
+                demoted: false,
+            },
+            Row {
+                unit: 0,
+                path: r"C:\Work\Moved\quarterly_report.txt".into(),
+                is_dir: false,
+                kib: 12,
+                time: now - 3_600,
+                demoted: false,
+            },
+            Row {
+                unit: 0,
+                path: r"C:\Work\Moved\build_notes.md".into(),
+                is_dir: false,
+                kib: 4,
+                time: now - 7_200,
+                demoted: false,
+            },
+            Row {
+                unit: 0,
+                path: r"C:\Work\engine_search.rs".into(),
+                is_dir: false,
+                kib: 20,
+                time: now - 1_200,
+                demoted: false,
+            },
+        ];
+        let want_e = Query {
+            text: "e".into(),
+            only_in: vec![moved.to_string()],
+        };
+        let want_ext = Query {
+            text: "ext:txt".into(),
+            only_in: vec![settled(moved).to_uppercase()],
+        };
+        for seed in 0..50u64 {
+            let mut rng_q = Rng::new(seed);
+            let mut rng_f = Rng::new(seed);
+            let base = queries(&mut rng_q, &rows, &rows[1..3], Some(moved), now);
+            let extended = file_queries(&mut rng_f, &rows, &rows[1..3], Some(moved), now);
+            assert_eq!(base.len(), 40, "seed {seed}");
+            assert!(extended.len() >= 40, "seed {seed}");
+            assert!(
+                base.contains(&want_e) && base.contains(&want_ext),
+                "seed {seed}: base queries missed a moved-folder query"
+            );
+            assert!(
+                extended.contains(&want_e) && extended.contains(&want_ext),
+                "seed {seed}: file_queries dropped a moved-folder query"
+            );
+        }
+    }
 }

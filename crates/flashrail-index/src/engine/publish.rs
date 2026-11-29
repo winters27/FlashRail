@@ -17,8 +17,10 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use flashrail_match::filters::operators_at;
-use flashrail_match::matcher::{key as bucket_key, matches, word_starts, MatchClass};
+use flashrail_match::filters::operators_zoned;
+use flashrail_match::matcher::{
+    ext_word_preferred, key as bucket_key, matches_file, path_tail, word_starts, MatchClass,
+};
 use flashrail_match::scope::SYSTEM;
 
 use super::base::{Base, SUB};
@@ -122,7 +124,7 @@ pub struct Shared {
     rows: Option<(u64, Rc<Vec<Row>>)>,
     /// Each query's answer at its widest asked limit, for the value mapped: a shorter limit's
     /// answer is its prefix, since the order is total.
-    answers: HashMap<(String, Vec<String>, u32, bool), (usize, Rc<Vec<Row>>)>,
+    answers: HashMap<(String, Vec<String>, u32, i32, bool), (usize, Rc<Vec<Row>>)>,
 }
 
 impl Shared {
@@ -314,8 +316,10 @@ impl Search {
         Some(rows)
     }
 
-    /// What `query` answers, best first, at most `limit`, judged and ordered as
-    /// `Catalog::search_at` does with `now` as the clock and `only_in` as `files.onlyIn`.
+    /// What `query` answers, best first, at most `limit`, under the D309 (b) file matcher,
+    /// operators and ranking with `now` as the clock, `offset_secs` as the local UTC offset and
+    /// `only_in` as `files.onlyIn`.
+    #[allow(clippy::too_many_arguments)]
     pub fn query(
         &self,
         store: &dyn Storage,
@@ -323,6 +327,7 @@ impl Search {
         only_in: &[String],
         limit: usize,
         now: u32,
+        offset_secs: i32,
         bucket: bool,
     ) -> Vec<Row> {
         let value = self.shared.borrow().mapped.clone();
@@ -332,15 +337,15 @@ impl Search {
         if !Self::readable(&value, store) {
             return Vec::new();
         }
-        let key = (query.to_string(), only_in.to_vec(), now, bucket);
+        let key = (query.to_string(), only_in.to_vec(), now, offset_secs, bucket);
         if let Some((widest, all)) = self.shared.borrow().answers.get(&key) {
             if *widest >= limit || all.len() < *widest {
                 return all.iter().take(limit).cloned().collect();
             }
         }
         // Each entry judged by its name and facts before its path is built: only the rows that
-        // can answer are made, then ordered as `search_at` orders them.
-        let judge = Judge::new(query, only_in, now, bucket);
+        // can answer are made, then ordered under the D309 (b) ranking rules.
+        let judge = Judge::new(query, only_in, now, offset_secs, bucket);
         let mut by_root: Vec<Vec<Row>> = vec![Vec::new(); value.roots.len()];
         visit(&value, &mut |at, seen| {
             if judge.passes(seen) {
@@ -349,7 +354,15 @@ impl Search {
         });
         let candidates = first_roots_first(by_root);
         let widest = limit.max(200);
-        let all = Rc::new(answer(&candidates, query, widest, only_in, now, bucket));
+        let all = Rc::new(answer(
+            &candidates,
+            query,
+            widest,
+            only_in,
+            now,
+            offset_secs,
+            bucket,
+        ));
         let out = all.iter().take(limit).cloned().collect();
         self.shared.borrow_mut().answers.insert(key, (widest, all));
         out
@@ -706,15 +719,34 @@ struct Judge {
     nothing: bool,
     inside: Vec<String>,
     letter: Option<char>,
-    needle: Vec<char>,
+    multi_letters: Vec<char>,
+    text: String,
+    word_count: usize,
     bucket: bool,
 }
 
 impl Judge {
-    fn new(query: &str, only_in: &[String], now: u32, bucket: bool) -> Self {
-        let (asked, filters) = operators_at(query, now);
+    fn new(query: &str, only_in: &[String], now: u32, offset_secs: i32, bucket: bool) -> Self {
+        let (asked, filters) = operators_zoned(query, now, offset_secs);
         let text = asked.trim().to_string();
         let filtering = !filters.asked_for_nothing();
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let word_count = words.len();
+        let letter = if word_count == 1 {
+            bucket_key(words[0])
+        } else {
+            None
+        };
+        let multi_letters = if word_count >= 2 && bucket {
+            let keys: Vec<char> = words.iter().filter_map(|w| bucket_key(w)).collect();
+            if keys.len() == word_count {
+                keys
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
         Judge {
             nothing: text.is_empty() && !filtering,
             inside: only_in
@@ -727,12 +759,10 @@ impl Judge {
                     settled
                 })
                 .collect(),
-            letter: if text.is_empty() {
-                None
-            } else {
-                bucket_key(&text)
-            },
-            needle: text.to_lowercase().chars().collect(),
+            letter,
+            multi_letters,
+            text,
+            word_count,
             filters,
             filtering,
             bucket,
@@ -748,17 +778,30 @@ impl Judge {
                 if !word_starts(seen.name).contains(&letter) {
                     return false;
                 }
+            } else if !self.multi_letters.is_empty() {
+                let starts = word_starts(seen.name);
+                if !self.multi_letters.iter().any(|l| starts.contains(l)) {
+                    return false;
+                }
             }
         }
-        if self.filtering
-            && !self
-                .filters
-                .allows(seen.is_dir, seen.kib, seen.time, seen.name)
-        {
-            return false;
+        let need_path = !self.filters.paths().is_empty() || !self.inside.is_empty();
+        let settled_path = need_path.then(|| settled(&seen.path()));
+        if self.filtering {
+            let allowed = match settled_path.as_deref() {
+                Some(path) => self
+                    .filters
+                    .allows_file(seen.is_dir, seen.kib, seen.time, seen.name, path),
+                None => self
+                    .filters
+                    .allows(seen.is_dir, seen.kib, seen.time, seen.name),
+            };
+            if !allowed {
+                return false;
+            }
         }
         if !self.inside.is_empty() {
-            let path = settled(&seen.path());
+            let path = settled_path.as_deref().expect("settled above");
             if !self
                 .inside
                 .iter()
@@ -767,7 +810,16 @@ impl Judge {
                 return false;
             }
         }
-        self.needle.is_empty() || matches(&self.needle, seen.name).is_some()
+        if self.word_count == 0 {
+            return true;
+        }
+        if self.word_count == 1 {
+            matches_file(&self.text, seen.name, &[]).is_some()
+        } else {
+            let full = seen.path();
+            let tail = path_tail(&full);
+            matches_file(&self.text, seen.name, &tail).is_some()
+        }
     }
 }
 
@@ -779,21 +831,27 @@ pub fn settled(path: &str) -> String {
         .to_lowercase()
 }
 
-/// What `query` answers among `rows`, as `Catalog::search_at` does: judged by today's
-/// `matches` with the bucket rule, filtered, then the `limit`-th by (class, demoted, length or
-/// age) and everything tied with it, ordered by the path string.
+/// What `query` answers among `rows` under the D309 (b) file matcher, operators and ranking:
+/// judged by `matches_file` with the bucket rule, filtered by `allows_file`, then the `limit`-th
+/// by `(class, demoted, ext_miss, length or age)` and everything tied with it, ordered by the
+/// path string.
+#[allow(clippy::too_many_arguments)]
 pub fn answer(
     rows: &[Row],
     query: &str,
     limit: usize,
     only_in: &[String],
     now: u32,
+    offset_secs: i32,
     bucket: bool,
 ) -> Vec<Row> {
-    let (asked, filters) = operators_at(query, now);
+    let (asked, filters) = operators_zoned(query, now, offset_secs);
     let query = asked.trim();
     let filtering = !filters.asked_for_nothing();
     if query.is_empty() && !filtering {
+        return Vec::new();
+    }
+    if limit == 0 {
         return Vec::new();
     }
     let inside: Vec<String> = only_in
@@ -806,13 +864,24 @@ pub fn answer(
             settled
         })
         .collect();
-    let letter = if query.is_empty() {
-        None
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let single_word = words.len() == 1;
+    let letter = if single_word {
+        bucket_key(words[0])
     } else {
-        bucket_key(query)
+        None
     };
-    let needle: Vec<char> = query.to_lowercase().chars().collect();
-    let mut scored: Vec<((Option<MatchClass>, bool, usize), &Row)> = Vec::new();
+    let multi_letters: Vec<char> = if words.len() >= 2 && bucket {
+        let keys: Vec<char> = words.iter().filter_map(|w| bucket_key(w)).collect();
+        if keys.len() == words.len() {
+            keys
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+    let mut scored: Vec<((Option<MatchClass>, bool, bool, usize), &Row)> = Vec::new();
     for row in rows {
         let name = row.name();
         if bucket {
@@ -820,35 +889,57 @@ pub fn answer(
                 if !word_starts(name).contains(&letter) {
                     continue;
                 }
+            } else if !multi_letters.is_empty() {
+                let starts = word_starts(name);
+                if !multi_letters.iter().any(|l| starts.contains(l)) {
+                    continue;
+                }
             }
         }
-        if filtering && !filters.allows(row.is_dir, row.kib, row.time, name) {
+        let settled_path = if filtering || !inside.is_empty() {
+            Some(settled(&row.path))
+        } else {
+            None
+        };
+        if filtering
+            && !filters.allows_file(
+                row.is_dir,
+                row.kib,
+                row.time,
+                name,
+                settled_path.as_deref().expect("settled above"),
+            )
+        {
             continue;
         }
         if !inside.is_empty() {
-            let path = settled(&row.path);
+            let path = settled_path.as_deref().expect("settled above");
             if !inside.iter().any(|folder| path.starts_with(folder.as_str())) {
                 continue;
             }
         }
         let length = name.chars().count();
-        if needle.is_empty() {
-            let rank = match filters.content() {
-                Some(_) => (u32::MAX - row.time) as usize,
-                None => length,
+        if words.is_empty() {
+            let rank = if filters.sorts_newest_first() {
+                (u32::MAX - row.time) as usize
+            } else {
+                length
             };
-            scored.push(((None, row.demoted, rank), row));
+            scored.push(((None, row.demoted, false, rank), row));
             continue;
         }
-        if let Some(class) = matches(&needle, name) {
-            scored.push(((Some(class), row.demoted, length), row));
+        let tail = if single_word {
+            Vec::new()
+        } else {
+            path_tail(&row.path)
+        };
+        if let Some(class) = matches_file(query, name, &tail) {
+            let ext_miss = !ext_word_preferred(class, row.is_dir, name, &words);
+            scored.push(((Some(class), row.demoted, ext_miss, length), row));
         }
     }
-    if limit == 0 {
-        return Vec::new();
-    }
-    let order = |a: &((Option<MatchClass>, bool, usize), &Row),
-                 b: &((Option<MatchClass>, bool, usize), &Row)| {
+    let order = |a: &((Option<MatchClass>, bool, bool, usize), &Row),
+                 b: &((Option<MatchClass>, bool, bool, usize), &Row)| {
         a.0.cmp(&b.0).then_with(|| a.1.path.cmp(&b.1.path))
     };
     if scored.len() > limit {

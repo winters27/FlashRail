@@ -493,6 +493,161 @@ pub fn word_starts(name: &str) -> Vec<char> {
     found
 }
 
+// ------------------------------------------------------------ multi-word & path-tail file match
+
+/// How a file query matched an entry's name and path tail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileMatch {
+    pub class: MatchClass,
+    /// Character indices matched in the entry's own name (sorted, deduplicated).
+    pub matched: Vec<usize>,
+    /// Character indices matched in `tail.join("\\")` (sorted, deduplicated).
+    pub path_matched: Vec<usize>,
+}
+
+/// The last two parent folder components of `path`, excluding the entry's own name and any
+/// leading Windows drive prefix (`C:`).
+pub fn path_tail(path: &str) -> Vec<&str> {
+    let mut parts: Vec<&str> = path
+        .split(['\\', '/'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.pop().is_none() {
+        return Vec::new();
+    }
+    if parts
+        .first()
+        .is_some_and(|first| first.len() == 2 && first.as_bytes()[1] == b':')
+    {
+        parts.remove(0);
+    }
+    let start = parts.len().saturating_sub(2);
+    parts[start..].to_vec()
+}
+
+/// Whether `name` is a real file whose extension equals a query word under a `TitleWord` match
+/// (applies at any word length, including one- and two-letter words like `o`, `h`, `py`).
+pub fn ext_word_preferred(class: MatchClass, is_dir: bool, name: &str, words: &[&str]) -> bool {
+    class == MatchClass::TitleWord
+        && !is_dir
+        && words
+            .iter()
+            .any(|word| crate::filters::has_extension(name, word))
+}
+
+/// Matches a file query (one or more words) against `name` and its parent `tail` components.
+///
+/// - Single-word queries behave identically to [`match_name`] minus `TitleSubstring`.
+/// - Multi-word queries:
+///   - A whole-text `ExactTitle` match on `name` (trimmed text as typed) wins as `ExactTitle`.
+///   - Otherwise every word must match `name` (any class except `TitleSubstring`) or a `tail`
+///     component at a word start (`ExactTitle` or `TitleWord` only, recorded as `TitleWord`),
+///     with at least one word matching `name`. The class is the worst word's class, and every
+///     matched word is highlighted.
+pub fn match_file(query: &str, name: &str, tail: &[&str]) -> Option<FileMatch> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.len() == 1 {
+        let needle: Vec<char> = words[0].to_lowercase().chars().collect();
+        let (class, matched) = match_name(&needle, name)?;
+        if class == MatchClass::TitleSubstring {
+            return None;
+        }
+        return Some(FileMatch {
+            class,
+            matched,
+            path_matched: Vec::new(),
+        });
+    }
+
+    let whole_needle: Vec<char> = trimmed.to_lowercase().chars().collect();
+    if let Some((MatchClass::ExactTitle, matched)) = match_name(&whole_needle, name) {
+        return Some(FileMatch {
+            class: MatchClass::ExactTitle,
+            matched,
+            path_matched: Vec::new(),
+        });
+    }
+
+    let mut tail_offsets = Vec::with_capacity(tail.len());
+    let mut off = 0usize;
+    for (idx, part) in tail.iter().enumerate() {
+        if idx > 0 {
+            off += 1;
+        }
+        tail_offsets.push(off);
+        off += part.chars().count();
+    }
+
+    let mut worst_class: Option<MatchClass> = None;
+    let mut any_in_name = false;
+    let mut name_hits: Vec<usize> = Vec::new();
+    let mut path_hits: Vec<usize> = Vec::new();
+
+    for word in &words {
+        let needle: Vec<char> = word.to_lowercase().chars().collect();
+        let in_name = match_name(&needle, name).filter(|(c, _)| *c != MatchClass::TitleSubstring);
+        let mut best_tail: Option<(usize, Vec<usize>)> = None;
+        for (idx, part) in tail.iter().enumerate() {
+            if let Some((class, indices)) = match_name(&needle, part) {
+                if matches!(class, MatchClass::ExactTitle | MatchClass::TitleWord) {
+                    best_tail = Some((tail_offsets[idx], indices));
+                    break;
+                }
+            }
+        }
+        match (in_name, best_tail) {
+            (Some((nc, nidx)), Some(_)) if nc <= MatchClass::TitleWord => {
+                any_in_name = true;
+                name_hits.extend(nidx);
+                worst_class = Some(worst_class.map_or(nc, |w| w.max(nc)));
+            }
+            (Some((nc, nidx)), None) => {
+                any_in_name = true;
+                name_hits.extend(nidx);
+                worst_class = Some(worst_class.map_or(nc, |w| w.max(nc)));
+            }
+            (Some(_), Some((base_off, tidx))) => {
+                any_in_name = true;
+                path_hits.extend(tidx.into_iter().map(|i| base_off + i));
+                worst_class = Some(worst_class.map_or(MatchClass::TitleWord, |w| {
+                    w.max(MatchClass::TitleWord)
+                }));
+            }
+            (None, Some((base_off, tidx))) => {
+                path_hits.extend(tidx.into_iter().map(|i| base_off + i));
+                worst_class = Some(worst_class.map_or(MatchClass::TitleWord, |w| {
+                    w.max(MatchClass::TitleWord)
+                }));
+            }
+            (None, None) => return None,
+        }
+    }
+
+    if !any_in_name {
+        return None;
+    }
+
+    name_hits.sort_unstable();
+    name_hits.dedup();
+    path_hits.sort_unstable();
+    path_hits.dedup();
+
+    worst_class.map(|class| FileMatch {
+        class,
+        matched: name_hits,
+        path_matched: path_hits,
+    })
+}
+
+/// Class-only form of [`match_file`].
+pub fn matches_file(query: &str, name: &str, tail: &[&str]) -> Option<MatchClass> {
+    match_file(query, name, tail).map(|found| found.class)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -546,5 +701,47 @@ mod tests {
         // The bucket is a list of entries, not of occurrences, and filing an
         // entry twice would rank it twice.
         assert_eq!(word_starts("test-tool.tar"), vec!['t']);
+    }
+
+    #[test]
+    fn multi_word_combines_name_and_path_tail_with_highlights() {
+        // 1. M5: whole-needle subsequence without per-word match is rejected.
+        assert_eq!(match_file("ab cd", "ab xcd", &[]), None);
+
+        // 2. M5: tail scattered subsequence is rejected (tail requires word-start run).
+        let dl_tail = path_tail(r"C:\Users\B\Downloads\report.pdf");
+        assert_eq!(dl_tail, vec!["B", "Downloads"]);
+        assert_eq!(match_file("dwn report", "report.pdf", &dl_tail), None);
+
+        // 3. M5: joined word-start run in tail matches ("wifi" matches "Wi-Fi").
+        let wifi_tail = path_tail(r"C:\Users\B\Wi-Fi\notes.txt");
+        let wifi = match_file("wifi notes", "notes.txt", &wifi_tail).expect("wifi tail match");
+        assert_eq!(wifi.class, MatchClass::TitleWord);
+        assert_eq!(wifi.matched, vec![0, 1, 2, 3, 4]);
+        // `tail.join("\\")` is "B\\Wi-Fi", so "Wi-Fi" starts at index 2 (indices 2, 3, 5, 6).
+        assert_eq!(wifi.path_matched, vec![2, 3, 5, 6]);
+
+        // 4. M5: exact multi-word name gives ExactTitle.
+        let exact = match_file("report final", "report final", &[]).expect("exact multi-word");
+        assert_eq!(exact.class, MatchClass::ExactTitle);
+        assert_eq!(exact.matched, (0..12).collect::<Vec<_>>());
+
+        // 5. M5: two words of different classes take the worse class and highlight both.
+        let mixed = match_file("report fnl", "report_final.txt", &[]).expect("mixed classes");
+        assert_eq!(mixed.class, MatchClass::TitleSubsequence);
+        assert_eq!(mixed.matched, vec![0, 1, 2, 3, 4, 5, 7, 9, 11]);
+
+        // Name + tail combination highlights both, and requires at least one word in the name.
+        let memes_tail = path_tail(r"C:\Users\B\Pictures\memes\cat.gif");
+        assert_eq!(memes_tail, vec!["Pictures", "memes"]);
+        let hit = match_file("memes gif", "cat.gif", &memes_tail).expect("memes gif");
+        assert_eq!(hit.class, MatchClass::TitleWord);
+        assert_eq!(hit.matched, vec![4, 5, 6]);
+        assert_eq!(hit.path_matched, vec![9, 10, 11, 12, 13]);
+
+        // Folder `Pictures\memes` matches `pictures memes`, but unrelated child `notes.txt` does not.
+        let pic_tail = path_tail(r"C:\Users\B\Pictures\memes");
+        assert!(match_file("pictures memes", "memes", &pic_tail).is_some());
+        assert_eq!(match_file("pictures memes", "notes.txt", &memes_tail), None);
     }
 }

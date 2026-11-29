@@ -62,7 +62,7 @@ use flashrail_match::reference::model::{
     self, Action, Ident, Kind, Model, ModelReader, Node, Rel, Row, Scope, Source, Unit,
 };
 use flashrail_match::reference::names::{lowercase_same, same_name, Name};
-use flashrail_match::reference::queries::{queries, Query, LIMITS};
+use flashrail_match::reference::queries::{file_queries, Query, LIMITS};
 use flashrail_match::reference::windows::{Event, Window, Windows};
 use flashrail_match::rules;
 use flashrail_match::scope::{folded, within, Predicate};
@@ -1230,6 +1230,7 @@ struct Stats {
     /// Rests at which the world was quiet and the index had to equal the model (D227).
     quiet: u64,
     queries: u64,
+    drawn: u64,
     steps: u64,
     /// Operations applied whole, on both sides, by kind.
     applied: BTreeMap<OpKind, u32>,
@@ -1841,7 +1842,8 @@ impl World {
         let bucket = self.model.scope.bucket;
         let _queries_timer = Timer::new(6);
         let prepared = model::Prepared::new(model_rows.clone());
-        let asked = queries(rng, &model_rows, &touched, moved.as_deref(), now);
+        let asked = file_queries(rng, &model_rows, &touched, moved.as_deref(), now);
+        self.stats.drawn += asked.len() as u64;
         // Every query at a quiet rest; elsewhere an index whose answers are the model's own
         // function over its rows, checked above, needs few.
         let asked: Vec<Query> = if !quiet && index.answers_through_the_model() && rows.is_some() {
@@ -1859,6 +1861,7 @@ impl World {
                 usize::MAX,
                 &query.only_in,
                 now,
+                0,
                 bucket,
             );
             for limit in LIMITS {
@@ -2048,6 +2051,7 @@ impl Search for ToySearch {
                 200,
                 only_in,
                 now,
+                0,
                 bucket,
             )
         });
@@ -4645,7 +4649,7 @@ impl Search for RealSearch {
     ) -> Vec<Row> {
         let bucket = self.settings.borrow().bucket;
         self.inner
-            .query(store, text, only_in, limit, now, bucket)
+            .query(store, text, only_in, limit, now, 0, bucket)
             .iter()
             .map(row_of)
             .collect()
@@ -7008,6 +7012,7 @@ fn equals_model<I: IndexUnderTest>(
         stats.rests += run.stats.rests;
         stats.quiet += run.stats.quiet;
         stats.queries += run.stats.queries;
+        stats.drawn += run.stats.drawn;
         stats.steps += run.stats.steps;
         stats.pairs += run.stats.pairs;
         stats.most_busy = stats.most_busy.max(run.stats.most_busy);
@@ -7018,12 +7023,15 @@ fn equals_model<I: IndexUnderTest>(
             *points.entry(*kind).or_default() += count;
         }
         drained += run.drained;
-        // Only the toy answers through the model; any other index is asked every query.
+        // Only the toy answers through the model; any other index is asked every drawn query.
         if !run.through {
             assert_eq!(
-                run.stats.queries,
-                40 * run.stats.rests,
-                "a rest asked fewer than 40 queries"
+                run.stats.queries, run.stats.drawn,
+                "a rest asked fewer queries than it drew"
+            );
+            assert!(
+                run.stats.drawn >= 40 * run.stats.rests,
+                "a rest drew fewer than 40 queries"
             );
         }
         // A quiet step at most 10 steps after the last (D227), the first rest included.
@@ -7112,7 +7120,7 @@ fn equals_model<I: IndexUnderTest>(
     );
 }
 
-/// An index that does not answer through the model is asked all 40 queries at every rest.
+/// An index that does not answer through the model is asked every drawn query at every rest.
 #[test]
 fn a_real_index_is_asked_every_query() {
     let runs = every_seed::<Opaque<Toy>>(3, 40, &Config::of(Flaw::None));
@@ -7121,7 +7129,8 @@ fn a_real_index_is_asked_every_query() {
             panic!("{failure}");
         }
         assert!(run.stats.rests > 1);
-        assert_eq!(run.stats.queries, 40 * run.stats.rests);
+        assert_eq!(run.stats.queries, run.stats.drawn);
+        assert!(run.stats.drawn >= 40 * run.stats.rests);
     }
 }
 

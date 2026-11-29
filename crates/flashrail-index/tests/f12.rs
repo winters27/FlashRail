@@ -1483,7 +1483,7 @@ fn publish_after_the_widest_folder() {
     let began = Instant::now();
     let found = index
         .search()
-        .query(&fake.store, "report", &[], 20, 1_800_000_000, true);
+        .query(&fake.store, "report", &[], 20, 1_800_000_000, 0, true);
     let took = began.elapsed().as_secs_f64() * 1000.0;
     println!(
         "BENCH publish_after_the_widest_folder anchored {anchors}, the query {took:.1} ms (S7 at the cap: 50 ms max): {}",
