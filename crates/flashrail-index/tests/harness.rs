@@ -2194,6 +2194,8 @@ struct Toy {
     /// version change), or the units of removed exclusions and added roots.
     recrawl_all: bool,
     recrawl: BTreeSet<UnitId>,
+    /// The folders the index holds unlisted that this wake deep re-lists (design 4.2, D25).
+    relists: Vec<(UnitId, FolderKey)>,
     /// Each named root below a unit's root: its unit, its exact path and the key of every
     /// folder on the way.
     grafts: Vec<(UnitId, Vec<Vec<u16>>, Vec<FolderKey>)>,
@@ -2873,6 +2875,7 @@ impl Toy {
             rescope: false,
             recrawl_all: false,
             recrawl: BTreeSet::new(),
+            relists: Vec::new(),
             grafts: Vec::new(),
             published_log: Vec::new(),
             last_tree: None,
@@ -4038,6 +4041,37 @@ impl Toy {
                 }
             }
         }
+        // The follower stub deep re-lists each folder the index holds unlisted, as a follower
+        // does (design 4.2, D25): the folder, then what is below it. One that will not list is
+        // retried as any other. A unit listed whole below needs none.
+        for (unit, key) in std::mem::take(&mut self.relists) {
+            if !self.follower
+                || dirty.contains(&unit)
+                || !self.present.get(&unit).copied().unwrap_or(false)
+            {
+                continue;
+            }
+            work = true;
+            let (ok, below) = self.list_one(fake, unit, key);
+            let mut failed = !ok;
+            let mut queue = if self.stale.contains(&(unit, key)) {
+                Vec::new()
+            } else {
+                below
+            };
+            let mut seen = BTreeSet::from([key]);
+            while let Some(at) = queue.pop() {
+                if !seen.insert(at) {
+                    continue;
+                }
+                let (ok, folders) = self.list_one(fake, unit, at);
+                failed |= !ok;
+                queue.extend(folders);
+            }
+            if failed && !fake.root_alive(unit) {
+                self.present.insert(unit, false);
+            }
+        }
         if work && self.flaw != Flaw::ListsBeforeRecords && !dirty.is_empty() {
             let _timer = Timer::new(10);
             self.crawl(fake, &dirty);
@@ -4565,6 +4599,9 @@ struct Real {
     headers: HashMap<(UnitId, FolderKey), records::Header>,
     /// Forgotten folders' listings a refused batch still owes.
     owed: Vec<(UnitId, Listed)>,
+    /// The folders the index held unlisted at the last wake, each queued for its deep re-list
+    /// then: one still unlisted is not queued again.
+    queued: BTreeSet<(UnitId, FolderKey)>,
 }
 
 /// A listing the follower stub handed the index: where it said the folder is, and its children.
@@ -4693,6 +4730,49 @@ impl Real {
         idents
     }
 
+    /// Whether the index's scope excludes a folder with no named root below it, as `judged`
+    /// tests a listing's folder children: a follower never lists one (design 3.8, 5.1).
+    fn excluded_alone(&self) -> Box<dyn Fn(UnitId, &[Vec<u16>]) -> bool> {
+        let scope = self.engine.scope();
+        let predicate = Predicate::new(&scope.roots, &scope.excluded);
+        let named: Vec<String> = scope.roots.iter().map(|root| folded(root)).collect();
+        let mounts = self.stub.mounts.clone();
+        Box::new(move |unit: UnitId, path: &[Vec<u16>]| -> bool {
+            let mut parts = vec![mounts.get(&unit).map(|(mount, _)| mount.clone()).unwrap_or_default()];
+            parts.extend(
+                path.iter()
+                    .map(|name| String::from_utf8_lossy(&records::wtf8(name)).into_owned()),
+            );
+            if !predicate.excludes_components(parts.iter().map(String::as_str)) {
+                return false;
+            }
+            let here = folded(&parts.join("\\"));
+            !named.iter().any(|root| within(root, &here) && root != &here)
+        })
+    }
+
+    /// The folders the index's trees hold unlisted that the stub knows and may list: a unit's
+    /// root, or one the index's scope does not exclude alone.
+    fn unlisted(&self) -> BTreeSet<(UnitId, FolderKey)> {
+        let excluded_alone = self.excluded_alone();
+        let mut all = BTreeSet::new();
+        for (&unit, &root) in &self.stub.roots {
+            let Some(tree) = self.engine.tree(unit) else {
+                continue;
+            };
+            for &key in &tree.unlisted {
+                let key = FolderKey::from(key);
+                let Some(known) = self.stub.known.get(&(unit, key)) else {
+                    continue;
+                };
+                if key == root || !excluded_alone(unit, &known.path) {
+                    all.insert((unit, key));
+                }
+            }
+        }
+        all
+    }
+
     /// Every folder the stub holds listed, placed in its tree and admitted, on a named root's
     /// path, or a unit's root, as the index takes it.
     fn batches(&mut self) -> Vec<UnitBatch> {
@@ -4712,24 +4792,7 @@ impl Real {
             self.handed.clear();
         }
         self.handed_by = Some(judged_by);
-        // Whether the index's scope excludes a folder with no named root below it, as `judged`
-        // tests a listing's folder children: a follower never lists one (design 3.8, 5.1).
-        let scope = self.engine.scope();
-        let predicate = Predicate::new(&scope.roots, &scope.excluded);
-        let named: Vec<String> = scope.roots.iter().map(|root| folded(root)).collect();
-        let mounts = self.stub.mounts.clone();
-        let excluded_alone = |unit: UnitId, path: &[Vec<u16>]| -> bool {
-            let mut parts = vec![mounts.get(&unit).map(|(mount, _)| mount.clone()).unwrap_or_default()];
-            parts.extend(
-                path.iter()
-                    .map(|name| String::from_utf8_lossy(&records::wtf8(name)).into_owned()),
-            );
-            if !predicate.excludes_components(parts.iter().map(String::as_str)) {
-                return false;
-            }
-            let here = folded(&parts.join("\\"));
-            !named.iter().any(|root| within(root, &here) && root != &here)
-        };
+        let excluded_alone = self.excluded_alone();
         let mut keys: Vec<&(UnitId, FolderKey)> = self.stub.known.keys().collect();
         keys.sort();
         for &(unit, key) in keys {
@@ -5028,6 +5091,7 @@ impl IndexUnderTest for Real {
             handed_last: Vec::new(),
             headers: HashMap::new(),
             owed: Vec::new(),
+            queued: BTreeSet::new(),
         })
     }
 
@@ -5041,6 +5105,11 @@ impl IndexUnderTest for Real {
                 return Woke::Died;
             }
         }
+        // Every folder the index holds unlisted is deep re-listed, queued at the wake that finds
+        // it, as a follower queues it at the publish that finds it (design 4.2, D25).
+        let unlisted = self.unlisted();
+        self.stub.relists = unlisted.difference(&self.queued).copied().collect();
+        self.queued = unlisted;
         let stub = self.stub.wake_inner(fake);
         if fake.store.stopped {
             return Woke::Died;
@@ -6541,6 +6610,63 @@ fn a_busy_folder_back_in_its_old_place_answers_no_old_content() {
     assert!(
         answered.is_empty(),
         "the folder answers content from before it left the tree: {answered:?}"
+    );
+}
+
+/// A folder the index holds unlisted is deep re-listed even when nothing on disk changed and the
+/// stub handed its listing already, as a follower re-lists every unlisted folder (design 4.2,
+/// D25; seeds 205 and 382 of V5). Here an exclusion only the index knew of comes and goes, so
+/// its markers leave `D:\Data\Old` unlisted with no record or crawl to list it again.
+#[test]
+fn an_unlisted_folder_the_index_knows_is_listed_again() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let rest = |index: &mut Real, fake: &mut Fake| {
+        for _ in 0..100 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest");
+    };
+    let below = |index: &Real, fake: &Fake| -> Vec<Row> {
+        index
+            .search()
+            .rows(&fake.store)
+            .expect("published")
+            .into_iter()
+            .filter(|row| row.path.starts_with("D:\\Data\\Old\\"))
+            .collect()
+    };
+    rest(&mut index, &mut fake);
+    let before = below(&index, &fake);
+    assert!(!before.is_empty(), "nothing answers below D:\\Data\\Old at the start");
+    let mut excluded = engine_scope(&index.settings.borrow());
+    excluded.excluded.push("D:\\Data\\Old".to_string());
+    index
+        .engine
+        .set_scope(&mut fake, excluded)
+        .expect("the exclusion is set");
+    rest(&mut index, &mut fake);
+    let scope = engine_scope(&index.settings.borrow());
+    index
+        .engine
+        .set_scope(&mut fake, scope)
+        .expect("the exclusion is removed");
+    rest(&mut index, &mut fake);
+    let unlisted = index.engine.tree(1).expect("unit 1").unlisted.clone();
+    assert_eq!(
+        below(&index, &fake),
+        before,
+        "D:\\Data\\Old is not listed again (unlisted: {unlisted:?})"
     );
 }
 
