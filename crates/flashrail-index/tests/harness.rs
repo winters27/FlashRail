@@ -3730,11 +3730,16 @@ impl Toy {
                     let Some((path, key, _)) = reached else {
                         break;
                     };
-                    exact = path;
+                    // Each depth's own name, as its own listing spells it, beside its key: a
+                    // folder moved while the walk read it reports a path of another length.
+                    let Some(own) = path.last().cloned() else {
+                        break;
+                    };
+                    exact.push(own);
                     keys.push(key);
                     on_the_way.insert(key);
                 }
-                if keys.len() == names.len() {
+                if keys.len() == names.len() && exact.len() == keys.len() {
                     let leaf = *keys.last().expect("not empty");
                     let mut queue = vec![leaf];
                     while let Some(key) = queue.pop() {
@@ -4844,7 +4849,10 @@ impl Real {
                     if above != Some(key) {
                         continue;
                     }
-                    let name = records::wtf8(&names[depth]);
+                    let Some(name) = names.get(depth) else {
+                        break;
+                    };
+                    let name = records::wtf8(name);
                     if !entries.iter().any(|entry| entry.name == name) {
                         entries.push(Entry {
                             name,
@@ -6533,6 +6541,62 @@ fn a_busy_folder_back_in_its_old_place_answers_no_old_content() {
     assert!(
         answered.is_empty(),
         "the folder answers content from before it left the tree: {answered:?}"
+    );
+}
+
+/// A named root's walk whose folders report a path of another length than the walk (one moved
+/// while the walk read it) leaves a graft with fewer names than keys: the hand-over reads each
+/// name where it has one and stops there, and never indexes past them (V5 part 2's panic at
+/// `names[depth]`).
+#[test]
+fn a_graft_with_fewer_names_than_keys_hands_its_folder_without_a_panic() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let rest = |index: &mut Real, fake: &mut Fake, after: &str| {
+        for _ in 0..400 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    };
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    rest(&mut index, &mut fake, "the open");
+    // D:\Data fails to list, so its retry, which crawls nothing else, lists it next.
+    let until = fake.disk.step + 1;
+    let data = fake
+        .disk
+        .hold_busy(1, &[units("Data")], until, true)
+        .expect("D:\\Data is not held failing");
+    fake.disk.apply(
+        &FsOp::Write {
+            unit: 1,
+            path: vec![units("Data"), units("records.csv")],
+            kib: 77,
+        },
+        now + 10,
+    );
+    rest(&mut index, &mut fake, "the write");
+    let below = fake
+        .disk
+        .node(1, &[units("Data"), units("Old")])
+        .map(|node| node.key)
+        .expect("D:\\Data\\Old");
+    // The walk's leaf reported a shorter path: one name for two keys.
+    index.stub.grafts.push((1, vec![units("Data")], vec![data, below]));
+    fake.disk.step = until;
+    rest(&mut index, &mut fake, "the retry");
+    assert!(
+        index.handed_last.contains(&(1, data)) || index.given.contains_key(&(1, data)),
+        "the retry did not hand D:\\Data"
     );
 }
 
