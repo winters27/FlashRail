@@ -1168,6 +1168,46 @@ fn second_writer_waits() {
     assert_eq!(rows(&index, &fake), world.rows());
 }
 
+/// The unit a job runs on, whose files a scanner in the harness holds: the running job's unit,
+/// else the unit a job asked for now would take, the one with the most folders with records.
+#[test]
+fn the_job_unit_is_the_job_s_or_the_busiest() {
+    let mut fake = Fake::new(25);
+    let other = UnitMeta {
+        id: 1,
+        mount: "D:".into(),
+        root: ROOT,
+        present: true,
+    };
+    let mut index =
+        Index::open(&mut fake, 1, scope(), small_bounds(), vec![meta(), other]).expect("open");
+    let mut small = World::new();
+    small.mkdir(ROOT, "one");
+    let mut wide = World::new();
+    for at in 0..3 {
+        wide.mkdir(ROOT, &format!("w{at}"));
+    }
+    let batches = vec![
+        UnitBatch {
+            unit: 0,
+            listings: small.all(),
+            cursor: None,
+        },
+        UnitBatch {
+            unit: 1,
+            listings: wide.all(),
+            cursor: None,
+        },
+    ];
+    index.batch(&mut fake, batches).expect("a batch");
+    // Both units' first bases fall due; the job takes unit 0, though unit 1 has more records.
+    assert!(index.job().is_some(), "no first base fell due");
+    assert_eq!(index.job_unit(), Some(0), "not the running job's unit");
+    finish_job(&mut index, &mut fake);
+    assert!(index.settled(), "the rebuild did not install: {:?}", index.job());
+    assert_eq!(index.job_unit(), Some(1), "not the unit with the most folders with records");
+}
+
 /// A scanner holds `CURRENT` without delete sharing for 50 batches: the new pair is kept, the
 /// switch's two steps are retried at each batch, it installs when the scanner lets go, and no
 /// rebuild is redone (round 7 design M8).

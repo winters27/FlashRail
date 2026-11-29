@@ -419,6 +419,14 @@ impl Index {
         self.job.as_ref()
     }
 
+    /// The unit a job runs on: the running job's, else the one a job asked for now would take.
+    pub fn job_unit(&self) -> Option<u32> {
+        match &self.job {
+            Some(Job::Rebuild { unit, .. } | Job::Rewrite { unit, .. }) => Some(*unit),
+            None => self.busiest(),
+        }
+    }
+
     pub fn waiting(&self) -> bool {
         self.waiting
     }

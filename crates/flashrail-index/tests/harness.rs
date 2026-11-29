@@ -5118,11 +5118,13 @@ impl IndexUnderTest for Real {
     }
 
     fn file(&self, role: Held) -> Option<String> {
-        let (n, k, _) = self.engine.pair(0)?;
+        // The files of the unit a job runs, or would run, on.
+        let unit = self.engine.job_unit()?;
+        let (n, k, _) = self.engine.pair(unit)?;
         Some(match role {
-            Held::Current => storage::current_name(0),
-            Held::List => storage::list_name(0, n, k),
-            Held::OldBase => flashrail_index::engine::base::file_name(0, n, "nodes.bin"),
+            Held::Current => storage::current_name(unit),
+            Held::List => storage::list_name(unit, n, k),
+            Held::OldBase => flashrail_index::engine::base::file_name(unit, n, "nodes.bin"),
         })
     }
 
