@@ -1007,6 +1007,28 @@ fn the_store_check_names_an_entry_the_walk_hides() {
     assert!(problem.contains("hidden.txt"), "the check does not name it: {problem}");
 }
 
+/// A rebuild's floor is a stamp of its own. After an open forgets the content stamps, a rebuild
+/// installs with no listing between its snapshot and its switch; the next listing of a folder is
+/// still newer than the new base, so it is appended (design 4.1; seed 2 of the long run, step
+/// 661).
+#[test]
+fn a_listing_after_a_quiet_rebuild_is_newer_than_its_base() {
+    let mut fake = Fake::new(28);
+    let (index, mut world) = based(&mut fake, 2, 3);
+    drop(index);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    let mut index = open(&mut fake, 1).expect("open");
+    rebuild(&mut index, &mut fake);
+    let folder = *world.folders.keys().nth(1).expect("a folder");
+    world.put(folder, file("new.txt", 1, 9));
+    assert!(
+        batch(&mut index, &mut fake, vec![world.listing(folder)]).expect("a batch"),
+        "the listing after the rebuild was taken as no newer than its base"
+    );
+    assert_eq!(rows(&index, &fake), world.rows());
+}
+
 /// A folder that becomes a reparse point is an entry, never entered (design 3.8, 4.2): placed
 /// only for its chains, so its stored files answer neither by the walk nor by liveness, and a
 /// rewrite does not bring them back. Once the reparse point is removed and the folder lists

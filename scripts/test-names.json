@@ -6933,6 +6933,7 @@
         "a_folder_placed_nowhere_answers_once_after_a_rewrite",
         "a_folder_that_becomes_a_link_answers_none_of_its_files",
         "a_folder_the_merge_wrote_unlisted_stays_unlisted_after_the_switch",
+        "a_listing_after_a_quiet_rebuild_is_newer_than_its_base",
         "a_moved_folder_its_old_parent_lists_keeps_its_record_at_a_rewrite",
         "a_rebuild_of_an_emptied_unit_installs",
         "a_rewrite_keeps_the_newest_content_stamp",

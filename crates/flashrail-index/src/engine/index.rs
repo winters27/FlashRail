@@ -862,10 +862,13 @@ impl Index {
                 self.deletes.retry(io.storage())?;
                 self.attempts += 1;
                 let roots = self.root_keys(id);
+                // The new base's floor is a stamp of its own: every listing stamped before the
+                // snapshot is below it and every one after above it, so a listing taken next is
+                // newer than the base even when none came between this step and the switch.
+                let floor = self.take_stamp(id);
                 let unit = &self.units[&id];
                 let n = unit.n + 1;
                 let snapshot = unit.end;
-                let floor = unit.counter;
                 let plan = Plan {
                     unit: id,
                     n,
