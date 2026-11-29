@@ -65,7 +65,7 @@ use flashrail_match::reference::names::{lowercase_same, same_name, Name};
 use flashrail_match::reference::queries::{queries, Query, LIMITS};
 use flashrail_match::reference::windows::{Event, Window, Windows};
 use flashrail_match::rules;
-use flashrail_match::scope::{folded, within};
+use flashrail_match::scope::{folded, within, Predicate};
 
 // ------------------------------------------------------------------ where the time goes
 
@@ -3893,7 +3893,9 @@ impl Toy {
         let may_retry = self.flaw != Flaw::RetriesOnSummon || std::mem::take(&mut self.summoned);
         let retrying =
             (may_retry && (!self.stale.is_empty() || self.uncommitted)) || self.known.is_empty();
-        let retry_units: Vec<UnitId> = if may_retry {
+        // The toy lists a retried folder's unit whole; the follower stub retries the folder
+        // alone (below).
+        let retry_units: Vec<UnitId> = if may_retry && !self.follower {
             self.stale.iter().map(|(unit, _)| *unit).collect()
         } else {
             Vec::new()
@@ -3980,6 +3982,43 @@ impl Toy {
                 dirty.extend(units.iter().copied());
             }
             dirty.extend(std::mem::take(&mut self.recrawl));
+        }
+        // The follower stub retries each folder that would not list by itself, as a follower
+        // does, never its whole unit. Once it lists, what is below it is listed again, deep:
+        // a change made below it while it would not list may have reached no listing (design
+        // 4.2, 5.1). A unit listed whole below needs no retry.
+        if self.follower && may_retry {
+            let retries: Vec<(UnitId, FolderKey)> = self
+                .stale
+                .iter()
+                .copied()
+                .filter(|(unit, _)| !dirty.contains(unit))
+                .collect();
+            for (unit, key) in retries {
+                if !self.present.get(&unit).copied().unwrap_or(false) {
+                    continue;
+                }
+                let (ok, below) = self.list_one(fake, unit, key);
+                let mut failed = !ok;
+                let mut queue = if self.stale.contains(&(unit, key)) {
+                    Vec::new()
+                } else {
+                    below
+                };
+                let mut seen = BTreeSet::from([key]);
+                while let Some(at) = queue.pop() {
+                    if !seen.insert(at) {
+                        continue;
+                    }
+                    let (ok, folders) = self.list_one(fake, unit, at);
+                    failed |= !ok;
+                    queue.extend(folders);
+                }
+                // A failed listing checks the unit's root first (design 5.1).
+                if failed && !fake.root_alive(unit) {
+                    self.present.insert(unit, false);
+                }
+            }
         }
         if work && self.flaw != Flaw::ListsBeforeRecords && !dirty.is_empty() {
             let _timer = Timer::new(10);
@@ -4500,6 +4539,8 @@ struct Real {
     given: HashMap<(UnitId, FolderKey), Given>,
     /// What the batch being handed gives, taken into `given` once the index has taken it.
     giving: Vec<((UnitId, FolderKey), Given)>,
+    /// The folders whose listings the last batch handed, its owed `unlisted` ones aside.
+    handed_last: Vec<(UnitId, FolderKey)>,
     /// The header each folder was last handed with: a folder the stub's crawl no longer reaches
     /// is forgotten, as the toy forgets it, and handed once more as `unlisted` with nothing in
     /// it, so the index never answers it from a listing of another time.
@@ -4653,6 +4694,24 @@ impl Real {
             self.handed.clear();
         }
         self.handed_by = Some(judged_by);
+        // Whether the index's scope excludes a folder with no named root below it, as `judged`
+        // tests a listing's folder children: a follower never lists one (design 3.8, 5.1).
+        let scope = self.engine.scope();
+        let predicate = Predicate::new(&scope.roots, &scope.excluded);
+        let named: Vec<String> = scope.roots.iter().map(|root| folded(root)).collect();
+        let mounts = self.stub.mounts.clone();
+        let excluded_alone = |unit: UnitId, path: &[Vec<u16>]| -> bool {
+            let mut parts = vec![mounts.get(&unit).map(|(mount, _)| mount.clone()).unwrap_or_default()];
+            parts.extend(
+                path.iter()
+                    .map(|name| String::from_utf8_lossy(&records::wtf8(name)).into_owned()),
+            );
+            if !predicate.excludes_components(parts.iter().map(String::as_str)) {
+                return false;
+            }
+            let here = folded(&parts.join("\\"));
+            !named.iter().any(|root| within(root, &here) && root != &here)
+        };
         let mut keys: Vec<&(UnitId, FolderKey)> = self.stub.known.keys().collect();
         keys.sort();
         for &(unit, key) in keys {
@@ -4669,6 +4728,17 @@ impl Real {
                 .engine
                 .tables(unit)
                 .is_none_or(|tables| tables.known(key as u64));
+            // One the index does not know is listed again only while its tree reaches it:
+            // placed, or a usable content lists it (the unlisted rule, design 4.2). A folder
+            // placed nowhere that no content lists is never listed (5.1).
+            let index_reaches = match (self.engine.tree(unit), self.engine.tables(unit)) {
+                (Some(tree), Some(tables)) => {
+                    tree.is_placed(&tables.base, key as u64)
+                        || tree.unlisted.binary_search(&(key as u64)).is_ok()
+                }
+                _ => true,
+            };
+            let relist = !index_knows && index_reaches;
             if stale {
                 // A folder that will not list is handed its last good listing only while the
                 // index does not hold that listing, and then even where the stub's tree no
@@ -4680,17 +4750,23 @@ impl Real {
                         && given.parent == known.parent
                         && given.path == known.path
                 });
-                if held && index_knows {
+                if held && !relist {
                     continue;
                 }
             } else {
                 if !placed.contains_key(&(unit, key)) {
                     continue;
                 }
-                // Handed at this stamp already, unless the index no longer knows it.
-                if self.handed.get(&(unit, key)) == Some(&stamp) && index_knows {
+                // Handed at this stamp already, unless the index no longer knows it and its
+                // tree reaches it.
+                if self.handed.get(&(unit, key)) == Some(&stamp) && !relist {
                     continue;
                 }
+            }
+            if self.stub.roots.get(&unit) != Some(&key)
+                && excluded_alone(unit, &self.stub.known[&(unit, key)].path)
+            {
+                continue;
             }
             self.handed.insert((unit, key), stamp);
             if self.stub.present.get(&unit) != Some(&true) {
@@ -4810,6 +4886,7 @@ impl Real {
                 .or_default()
                 .push(Listed { header, entries });
         }
+        self.handed_last = self.giving.iter().map(|(folder, _)| *folder).collect();
         // Folders the stub's crawl no longer reaches, in a unit it holds present.
         let forgotten: Vec<(UnitId, FolderKey)> = self
             .headers
@@ -4927,6 +5004,7 @@ impl IndexUnderTest for Real {
             handed: HashMap::new(),
             given: HashMap::new(),
             giving: Vec::new(),
+            handed_last: Vec::new(),
             headers: HashMap::new(),
             owed: Vec::new(),
         })
@@ -6436,6 +6514,156 @@ fn a_busy_folder_back_in_its_old_place_answers_no_old_content() {
     assert!(
         answered.is_empty(),
         "the folder answers content from before it left the tree: {answered:?}"
+    );
+}
+
+/// A folder the scope excludes is in no content of the index's tree, so a rewrite leaves its
+/// records out and the index no longer knows it. A follower never lists an excluded folder, nor
+/// one placed nowhere that no content lists (design 4.2, 5.1), so the stub never hands it, a
+/// wide excluded folder is not appended at every wake and left out at every rewrite, and the
+/// index comes to rest (seed 0 of `index_equals_model_real`, step 56).
+#[test]
+fn an_excluded_folder_the_index_forgot_is_not_listed_again() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index =
+        Real::open(&mut fake, 1, settings.clone(), Bounds::TINY, &()).expect("opens");
+    let rest = |index: &mut Real, fake: &mut Fake, after: &str| {
+        for _ in 0..400 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    };
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    rest(&mut index, &mut fake, "the open");
+    settings.borrow_mut().excluded.push("D:\\Wide".to_string());
+    index.settings_changed(&mut fake);
+    rest(&mut index, &mut fake, "the exclusion");
+    // Made inside the exclusion, its listing past the rewrite floor (4 KB).
+    fake.disk.apply(
+        &FsOp::Create {
+            unit: 1,
+            parent: Vec::new(),
+            name: units("Wide"),
+            folder: true,
+            kib: 0,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now + 10,
+    );
+    for at in 0..512 {
+        fake.disk.apply(
+            &FsOp::Create {
+                unit: 1,
+                parent: vec![units("Wide")],
+                name: units(&format!("w{at:06}.dat")),
+                folder: false,
+                kib: 1,
+                hidden: false,
+                content: Vec::new(),
+            },
+            now + 10,
+        );
+    }
+    rest(&mut index, &mut fake, "the excluded folder was made");
+    let wide = fake
+        .disk
+        .node(1, &[units("Wide")])
+        .map(|node| node.key)
+        .expect("D:\\Wide was made");
+    assert!(
+        !index.headers.contains_key(&(1, wide)),
+        "the stub handed the excluded folder D:\\Wide"
+    );
+    let inside: Vec<Row> = index
+        .search()
+        .rows(&fake.store)
+        .expect("published")
+        .into_iter()
+        .filter(|row| row.path.starts_with("D:\\Wide"))
+        .collect();
+    assert!(inside.is_empty(), "the excluded folder answers: {inside:?}");
+}
+
+/// A folder that will not list is retried by itself at the wakes that follow, as a follower
+/// retries it: while it fails the stub hands nothing again, and once it lists, its own listing
+/// and what lies below it, nothing else. A whole unit listed again at every retry hands every
+/// folder at a new stamp, and a listing the index leaves out each time is appended at every
+/// wake (seeds 2 and 16 of `index_equals_model_real`).
+#[test]
+fn a_failing_folder_s_retry_lists_that_folder_alone() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let rest = |index: &mut Real, fake: &mut Fake, after: &str| {
+        for _ in 0..400 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    };
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    rest(&mut index, &mut fake, "the open");
+    let until = fake.disk.step + 1;
+    let data = fake
+        .disk
+        .hold_busy(1, &[units("Data")], until, true)
+        .expect("D:\\Data is not held failing");
+    fake.disk.apply(
+        &FsOp::Write {
+            unit: 1,
+            path: vec![units("Data"), units("records.csv")],
+            kib: 77,
+        },
+        now + 10,
+    );
+    rest(&mut index, &mut fake, "the write");
+    assert!(index.stub.stale.contains(&(1, data)), "D:\\Data did not fail to list");
+    for retry in 0..3 {
+        index.handed_last.clear();
+        index.wake(&mut fake);
+        assert!(
+            index.handed_last.is_empty(),
+            "retry {retry} while D:\\Data fails handed {:?}",
+            index.handed_last
+        );
+    }
+    fake.disk.step = until;
+    index.handed_last.clear();
+    index.wake(&mut fake);
+    assert!(
+        index.handed_last.contains(&(1, data)),
+        "the retry that listed D:\\Data did not hand it: {:?}",
+        index.handed_last
+    );
+    let placed = index.stub.placed.borrow();
+    let elsewhere: Vec<&String> = index
+        .handed_last
+        .iter()
+        .filter_map(|folder| placed.get(folder))
+        .filter(|path| *path != "D:\\Data" && !path.starts_with("D:\\Data\\"))
+        .collect();
+    assert!(
+        elsewhere.is_empty(),
+        "the retry that listed D:\\Data handed folders outside it: {elsewhere:?}"
     );
 }
 
