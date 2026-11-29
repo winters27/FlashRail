@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use super::base::{Base, SUB};
 use super::records::{difference, join_path, same_facts, Entry, Header, Kind, Outcome, Repl};
+use super::tree::Tree;
 
 /// One name of a folder's content that differs from its base content.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -373,14 +374,48 @@ impl Tables {
     }
 
     /// The bytes a list rewrite would write for this unit's folders (design 4.1, live bytes):
-    /// for each folder whose content, parent, name or path differs from its base, one `REPL`
-    /// of its difference from its base content.
-    pub fn live_bytes(&self) -> u64 {
+    /// each record [`Tables::kept`] writes.
+    pub fn live_bytes(&self, tree: &Tree) -> u64 {
         self.folders
             .keys()
-            .filter_map(|key| self.rebased(*key))
+            .filter_map(|key| self.kept(tree, *key))
             .map(|repl| repl.encoded_len() as u64)
             .sum()
+    }
+
+    /// What a list rewrite writes for a folder with records (design 4.1, 6.1). While the tree
+    /// reaches it (placed, or unlisted), its record rebased onto the base, or nothing when that
+    /// equals its base. A folder the base holds that the tree no longer reaches would fall back
+    /// to its base place, base copy and all, without a record: it keeps a header-only `unlisted`
+    /// marker there, as the merge writes one, so wherever a listing names it next it is
+    /// unlisted. A folder only the records held is left out.
+    pub fn kept(&self, tree: &Tree, key: u64) -> Option<Repl> {
+        if tree.reaches(&self.base, key) {
+            return self.rebased(key);
+        }
+        let ordinal = self.folders.get(&key)?.ordinal?;
+        let mut header = self.base_header(ordinal);
+        header.outcome = Outcome::Unlisted;
+        header.stamp = self.content_stamp(key);
+        Some(Repl {
+            header,
+            whole: false,
+            changed: Vec::new(),
+            removed: Vec::new(),
+            total: self.base.child_count(ordinal) as u32,
+        })
+    }
+
+    /// Carries `from`'s content stamps into these tables for the keys `keep` admits, each the
+    /// newer of the two: a record written again carries its own start stamp, and an equal
+    /// listing accepted after it is newer (design 4.1).
+    pub fn carry_stamps(&mut self, from: &HashMap<u64, u64>, keep: impl Fn(u64) -> bool) {
+        for (&key, &stamp) in from {
+            if keep(key) {
+                let held = self.stamps.entry(key).or_insert(stamp);
+                *held = (*held).max(stamp);
+            }
+        }
     }
 
     /// A folder's record rebased onto the base: its difference from its base content and its

@@ -676,6 +676,213 @@ fn wide_folder_edit_appends_the_change() {
     assert!(merged <= 71_173, "the merge took {merged} steps");
 }
 
+/// Makes and removes `count` folders with a file each inside `folder`, a batch for each, and
+/// answers their keys.
+fn churn(
+    index: &mut Index,
+    fake: &mut Fake,
+    world: &mut World,
+    folder: u64,
+    count: u32,
+    from: u32,
+) -> Vec<u64> {
+    let mut keys = Vec::new();
+    for at in from..from + count {
+        let made = world.mkdir(folder, &format!("T{at:04}"));
+        world.put(made, file("x.dat", 1, 1));
+        let listings = vec![world.listing(folder), world.listing(made)];
+        batch(index, fake, listings).expect("a batch");
+        world.rmdir(made);
+        batch(index, fake, vec![world.listing(folder)]).expect("a batch");
+        keys.push(made);
+    }
+    keys
+}
+
+/// Folders made and removed inside an indexed folder (an archive extracted and deleted) never
+/// count in the list's live bytes, leave the writer's tables at the next rewrite, and those made
+/// and removed while a rebuild runs leave at its switch: the live bytes, the folders with
+/// records and the content stamps come back to their figures before, and none of the removed
+/// folders is known (design 4.1, D219 (c)).
+#[test]
+fn created_and_removed_folders_leave_with_the_next_rewrite() {
+    let mut fake = Fake::new(19);
+    let (mut index, mut world) = based(&mut fake, 3, 4);
+    let folder = *world.folders.keys().nth(1).expect("a folder");
+    let before = index.parts(&fake);
+    let stamps = index.tables(0).expect("tables").stamps.len();
+    let gone = churn(&mut index, &mut fake, &mut world, folder, 1_000, 0);
+    assert!(
+        index.tables(0).expect("tables").folders.len() >= 1_000,
+        "the churn left no records to drop"
+    );
+    assert_eq!(
+        index.parts(&fake).live,
+        before.live,
+        "the live bytes count folders the tree no longer reaches"
+    );
+    index.start(false);
+    finish_job(&mut index, &mut fake);
+    assert!(index.settled(), "the rewrite did not install: {:?}", index.job());
+    let after = index.parts(&fake);
+    assert_eq!(
+        (after.live, after.folders_with_records),
+        (before.live, before.folders_with_records),
+        "the rewrite kept folders the tree no longer reaches"
+    );
+    let tables = index.tables(0).expect("tables");
+    assert_eq!(tables.stamps.len(), stamps, "the rewrite kept their stamps");
+    assert!(gone.iter().all(|key| !tables.known(*key)), "a removed folder is still known");
+    assert_eq!(rows(&index, &fake), world.rows());
+    // The same while a rebuild runs: made and removed after its snapshot.
+    index.start(true);
+    index.step(&mut fake).expect("the merge");
+    let gone = churn(&mut index, &mut fake, &mut world, folder, 100, 1_000);
+    finish_job(&mut index, &mut fake);
+    assert!(index.settled(), "the rebuild did not install: {:?}", index.job());
+    let tables = index.tables(0).expect("tables");
+    assert!(gone.iter().all(|key| !tables.known(*key)), "the switch carried a removed folder");
+    let kept: Vec<&u64> = tables.folders.keys().collect();
+    assert!(
+        kept.iter().all(|key| **key == folder),
+        "the switch carried records of {kept:?}"
+    );
+    assert_eq!(rows(&index, &fake), world.rows());
+}
+
+/// A rewrite writes each folder's newest record again with that record's start stamp; the
+/// folder's content stamp stays the newer one an equal listing after it set, so a listing that
+/// started between the two is still dropped after the rewrite (design 4.1).
+#[test]
+fn a_rewrite_keeps_the_newest_content_stamp() {
+    let mut fake = Fake::new(20);
+    let (mut index, mut world) = based(&mut fake, 2, 3);
+    let folder = *world.folders.keys().nth(1).expect("a folder");
+    let first = index.take_stamp(0);
+    let between = index.take_stamp(0);
+    let newest = index.take_stamp(0);
+    world.put(folder, file("new.txt", 2, 20));
+    let mut listed = world.listing(folder);
+    listed.header.stamp = first;
+    assert!(batch(&mut index, &mut fake, vec![listed.clone()]).expect("a batch"));
+    listed.header.stamp = newest;
+    assert!(!batch(&mut index, &mut fake, vec![listed.clone()]).expect("an equal listing"));
+    index.start(false);
+    finish_job(&mut index, &mut fake);
+    assert!(index.settled(), "the rewrite did not install: {:?}", index.job());
+    let mut stale = listed;
+    stale.header.stamp = between;
+    stale.entries.retain(|entry| entry.name != b"new.txt");
+    assert!(
+        !batch(&mut index, &mut fake, vec![stale]).expect("a stale listing"),
+        "a listing older than the folder's content was appended after the rewrite"
+    );
+    assert_eq!(rows(&index, &fake), world.rows());
+}
+
+/// A folder placed nowhere held by two listings answers once, in the newer, also after a rewrite
+/// writes the two holders again in key order with the older holder last.
+#[test]
+fn a_folder_placed_nowhere_answers_once_after_a_rewrite() {
+    let mut fake = Fake::new(21);
+    let mut world = World::new();
+    let b = world.mkdir(ROOT, "B");
+    let a = world.mkdir(ROOT, "A");
+    let mut index = open(&mut fake, 1).expect("open");
+    batch(&mut index, &mut fake, world.all()).expect("a batch");
+    rebuild(&mut index, &mut fake);
+    let x = world.mkdir(a, "X");
+    batch(&mut index, &mut fake, vec![world.listing(a)]).expect("a batch");
+    world.mv(x, b, "X");
+    batch(&mut index, &mut fake, vec![world.listing(b)]).expect("a batch");
+    index.start(false);
+    finish_job(&mut index, &mut fake);
+    assert!(index.settled(), "the rewrite did not install: {:?}", index.job());
+    let found: Vec<String> = rows(&index, &fake)
+        .into_iter()
+        .filter(|row| row.name() == "X")
+        .map(|row| row.path)
+        .collect();
+    assert_eq!(
+        found,
+        vec!["C:\\B\\X".to_string()],
+        "after the rewrite the folder answers at {found:?}"
+    );
+}
+
+/// A folder moved while its old and its new parent are both busy says where it is now, and its
+/// old parent, with no record, still lists it: it is unlisted, so a rewrite keeps its record and
+/// its old files never answer at its old place.
+#[test]
+fn a_moved_folder_its_old_parent_lists_keeps_its_record_at_a_rewrite() {
+    let mut fake = Fake::new(22);
+    let mut world = World::new();
+    let p = world.mkdir(ROOT, "P");
+    let q = world.mkdir(ROOT, "Q");
+    let f = world.mkdir(p, "F");
+    world.put(f, file("f1", 1, 1));
+    let mut index = open(&mut fake, 1).expect("open");
+    batch(&mut index, &mut fake, world.all()).expect("a batch");
+    rebuild(&mut index, &mut fake);
+    world.put(f, file("f2", 1, 2));
+    batch(&mut index, &mut fake, vec![world.listing(f)]).expect("a batch");
+    // P and Q are busy: only F lists, and says it is in Q now.
+    world.mv(f, q, "F");
+    batch(&mut index, &mut fake, vec![world.listing(f)]).expect("a batch");
+    let tree = index.tree(0).expect("a tree");
+    assert!(tree.unlisted.contains(&f), "the moved folder is not unlisted");
+    index.start(false);
+    finish_job(&mut index, &mut fake);
+    assert!(index.settled(), "the rewrite did not install: {:?}", index.job());
+    assert!(
+        index.tables(0).expect("tables").folders.contains_key(&f),
+        "the rewrite dropped the moved folder's record"
+    );
+    let under: Vec<Row> = rows(&index, &fake)
+        .into_iter()
+        .filter(|row| row.path.starts_with("C:\\P\\F\\"))
+        .collect();
+    assert!(under.is_empty(), "the moved folder's old files answer at its old place: {under:?}");
+}
+
+/// A base folder that left the tree (moved into a busy folder, its old parent listed without
+/// it) keeps an `unlisted` marker at a rewrite: when it comes back to its base place, none of
+/// its base copy answers (`b`, deleted since the base), it is unlisted, and its next listing
+/// makes it answer as the disk holds it (design 4.2, 6.1).
+#[test]
+fn a_base_folder_that_left_the_tree_answers_none_of_its_base_copy_when_it_comes_back() {
+    let mut fake = Fake::new(26);
+    let mut world = World::new();
+    let p = world.mkdir(ROOT, "P");
+    let q = world.mkdir(ROOT, "Q");
+    let x = world.mkdir(p, "X");
+    world.put(x, file("a", 1, 1));
+    world.put(x, file("b", 1, 1));
+    let mut index = open(&mut fake, 1).expect("open");
+    batch(&mut index, &mut fake, world.all()).expect("a batch");
+    rebuild(&mut index, &mut fake);
+    world.remove(x, "b");
+    batch(&mut index, &mut fake, vec![world.listing(x)]).expect("a batch");
+    // Q is busy: X says it is in Q now, and P lists without it.
+    world.mv(x, q, "X");
+    batch(&mut index, &mut fake, vec![world.listing(x), world.listing(p)]).expect("a batch");
+    index.start(false);
+    finish_job(&mut index, &mut fake);
+    assert!(index.settled(), "the rewrite did not install: {:?}", index.job());
+    // X is busy: it is back in P, and only P lists.
+    world.mv(x, p, "X");
+    batch(&mut index, &mut fake, vec![world.listing(p)]).expect("a batch");
+    let back: Vec<Row> = rows(&index, &fake)
+        .into_iter()
+        .filter(|row| row.path.starts_with("C:\\P\\X\\b"))
+        .collect();
+    assert!(back.is_empty(), "the base copy answers at C:\\P\\X\\b: {back:?}");
+    let tree = index.tree(0).expect("a tree");
+    assert!(tree.unlisted.contains(&x), "the folder that came back is not unlisted");
+    batch(&mut index, &mut fake, vec![world.listing(x)]).expect("its deep re-list");
+    assert_eq!(rows(&index, &fake), world.rows());
+}
+
 /// A folder deleted and made again under the same name is a new folder, and so is a swap of
 /// two names (round 7 design M1): none of the old files answers.
 #[test]

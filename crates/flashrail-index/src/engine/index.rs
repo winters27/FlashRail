@@ -722,7 +722,7 @@ impl Index {
                     floor: 0,
                 });
             }
-            let live = unit.tables.live_bytes();
+            let live = unit.tables.live_bytes(&unit.tree);
             let superseded = (unit.end - HEADER as u64).saturating_sub(live);
             if superseded >= self.bounds.rewrite_floor.max(live) {
                 return Some(Job::Rewrite { unit: *id, step: 0 });
@@ -927,13 +927,32 @@ impl Index {
         };
         let unit = &self.units[&id];
         let mut fresh = Tables::new(id, new_base.clone(), floor);
-        fresh.stamps = unit.tables.stamps.clone();
         let mut tail: Vec<Repl> = Vec::new();
         let mut keys: Vec<u64> = unit.tables.folders.keys().copied().collect();
         keys.sort_unstable();
+        let old_base = &*unit.tables.base;
         for key in keys {
             let folder = &unit.tables.folders[&key];
+            // Records written after L.
             if folder.at < snapshot {
+                continue;
+            }
+            if !unit.tree.reaches(old_base, key) {
+                // A folder the new base holds that the tree no longer reaches keeps an
+                // `unlisted` marker at its base place there, so wherever a listing names it
+                // next it is unlisted (4.2, 6.1); one the new base does not hold is left out.
+                if let Some(ordinal) = new_base.ordinal(key) {
+                    let mut header = fresh.base_header(ordinal);
+                    header.outcome = records::Outcome::Unlisted;
+                    header.stamp = folder.header.stamp;
+                    tail.push(Repl {
+                        header,
+                        whole: false,
+                        changed: Vec::new(),
+                        removed: Vec::new(),
+                        total: new_base.child_count(ordinal) as u32,
+                    });
+                }
                 continue;
             }
             let now = unit.tables.content(key).unwrap_or_default();
@@ -953,13 +972,12 @@ impl Index {
                 total: now.len() as u32,
             });
         }
-        // A folder the tree did not place at the snapshot is in neither the new base nor the
-        // tail: it leaves the known set too, as a reopen of the new pair would leave it, so the
-        // follower lists it again when a parent's listing places it.
+        // A folder in neither the new base nor the tail (the tree did not place it at the
+        // snapshot, or it no longer reaches it and the new base does not hold it) leaves the
+        // known set too, as a reopen of the new pair would leave it, so the follower lists it
+        // again when a parent's listing places it.
         let carried: HashSet<u64> = tail.iter().map(|repl| repl.header.key).collect();
-        fresh
-            .stamps
-            .retain(|key, _| carried.contains(key) || new_base.ordinal(*key).is_some());
+        let stamps = unit.tables.stamps.clone();
         let list = storage::list_name(id, n, 0);
         let header = ListHeader {
             unit: id,
@@ -995,6 +1013,9 @@ impl Index {
         for (at, repl) in &written.0 {
             fresh.apply(repl, *at);
         }
+        fresh.carry_stamps(&stamps, |key| {
+            carried.contains(&key) || new_base.ordinal(key).is_some()
+        });
         unit.tables = fresh;
         unit.n = n;
         unit.k = 0;
@@ -1047,12 +1068,14 @@ impl Index {
         let unit = &self.units[&id];
         let k = unit.k + 1;
         let list = storage::list_name(id, unit.n, k);
-        // Every folder with records rebased onto the same base; one equal to it left out.
+        // Every folder with records the tree still reaches, rebased onto the same base (one
+        // equal to its base left out); a base-held one it no longer reaches as an `unlisted`
+        // marker at its base place; one only the records held left out.
         let mut keys: Vec<u64> = unit.tables.folders.keys().copied().collect();
         keys.sort_unstable();
         let repls: Vec<Repl> = keys
             .iter()
-            .filter_map(|key| unit.tables.rebased(*key))
+            .filter_map(|key| unit.tables.kept(&unit.tree, *key))
             .collect();
         let header = ListHeader {
             unit: id,
@@ -1093,11 +1116,17 @@ impl Index {
                 self.counts.rewrites += 1;
                 let unit = self.units.get_mut(&id).expect("a known unit");
                 let old = unit.k;
-                let mut fresh = Tables::new(id, unit.tables.base.clone(), unit.tables.floor);
-                fresh.stamps = unit.tables.stamps.clone();
+                let base = unit.tables.base.clone();
+                let mut fresh = Tables::new(id, base.clone(), unit.tables.floor);
                 for (at, repl) in &written.0 {
                     fresh.apply(repl, *at);
                 }
+                // The stamps of the folders it wrote and of the base's: a folder left out leaves
+                // the known set with its records.
+                let kept: HashSet<u64> = fresh.folders.keys().copied().collect();
+                fresh.carry_stamps(&unit.tables.stamps, |key| {
+                    kept.contains(&key) || base.ordinal(key).is_some()
+                });
                 unit.tables = fresh;
                 unit.k = k;
                 unit.end = written.1;
@@ -1385,7 +1414,7 @@ impl Index {
             }
             parts.list += io.stored().allocated(&unit.list()).unwrap_or(0);
             parts.tables += unit.tables.bytes();
-            parts.live += unit.tables.live_bytes();
+            parts.live += unit.tables.live_bytes(&unit.tree);
             parts.changed += unit.tree.changes.len() as u64;
             parts.base_entries += u64::from(unit.tables.base.entries());
             parts.base_folders += u64::from(unit.tables.base.folders());

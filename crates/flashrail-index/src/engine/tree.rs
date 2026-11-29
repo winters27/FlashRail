@@ -119,6 +119,15 @@ impl Tree {
         self.place_of(base, key).is_some()
     }
 
+    /// Whether the tree still reaches a folder: placed, or unlisted (a usable content lists it
+    /// and it is placed nowhere). A folder with records it does not reach answers nothing and no
+    /// content lists it: a rewrite and a switch leave out a folder only the records held, with
+    /// its stamp, and write an `unlisted` marker at its base place for one the base holds, so a
+    /// later listing that names it again makes it unlisted, and it is listed again.
+    pub fn reaches(&self, base: &Base, key: u64) -> bool {
+        self.is_placed(base, key) || self.unlisted.binary_search(&key).is_ok()
+    }
+
     /// Whether a placed folder's content is usable where it is.
     pub fn usable(&self, base: &Base, key: u64) -> bool {
         match self.placed.get(&key) {
@@ -446,18 +455,23 @@ pub fn current_tree(tables: &Tables, root: u64, work: &mut Work) -> Tree {
     }
 
     // 6. A folder placed nowhere (no listing of its own placed it yet) answers once: in the
-    // newest listing that holds it, a record before the base. Its base entry dies when a record
-    // holds it, as it would once its own listing placed it.
-    let mut newest: HashMap<u64, (u64, usize)> = HashMap::new();
+    // newest listing that holds it, by its holder's content stamp (a rewrite and a switch write
+    // records again in key order, so their offsets say nothing of age), then a record before
+    // the base. Its base entry dies when a record holds it, as it would once its own listing
+    // placed it.
+    let mut newest: HashMap<u64, ((u64, u64), usize)> = HashMap::new();
     for (at, change) in tree.changes.iter().enumerate() {
         let key = change.entry.key;
         if !change.entry.kind.placed() || key == 0 || tree.place_of(base, key).is_some() {
             continue;
         }
-        let when = match change.source {
-            Source::Record(offset) => offset + 1,
-            Source::Base(_) => 0,
-        };
+        let when = (
+            tables.content_stamp(change.folder),
+            match change.source {
+                Source::Record(offset) => offset + 1,
+                Source::Base(_) => 0,
+            },
+        );
         newest
             .entry(key)
             .and_modify(|best| {
@@ -478,7 +492,7 @@ pub fn current_tree(tables: &Tables, root: u64, work: &mut Work) -> Tree {
                 || keep.contains(&here)
         });
         for (key, (when, _)) in &newest {
-            if *when > 0 {
+            if when.1 > 0 {
                 if let Some(rank) = base.ordinal(*key).and_then(|ordinal| base.folder_entry(ordinal)) {
                     tree.kill(rank);
                 }
