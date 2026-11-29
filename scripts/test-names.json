@@ -6936,6 +6936,7 @@
         "a_listing_after_a_quiet_rebuild_is_newer_than_its_base",
         "a_moved_folder_its_old_parent_lists_keeps_its_record_at_a_rewrite",
         "a_rebuild_of_an_emptied_unit_installs",
+        "a_removed_named_root_s_files_answer_nothing_from_its_chain",
         "a_rewrite_keeps_the_newest_content_stamp",
         "an_excluded_folder_keeps_only_its_way_to_a_named_root",
         "an_installed_base_opens_without_a_crc_pass",

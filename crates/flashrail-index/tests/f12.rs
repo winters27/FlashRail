@@ -983,28 +983,75 @@ fn an_excluded_folder_keeps_only_its_way_to_a_named_root() {
 }
 
 /// The store check sees an entry the design's liveness answers and the walk hides: a file stored
-/// in a chain folder, which the walk never enters.
+/// in a system folder at a unit's root, which the walk drops while the scope drops system
+/// folders. (A file stored in a chain folder no longer answers by liveness either: a chain
+/// folder holds its chains alone.)
 #[test]
 fn the_store_check_names_an_entry_the_walk_hides() {
     let mut fake = Fake::new(24);
     let mut world = World::new();
-    let chain = world.mkdir(ROOT, "Chain");
-    world
-        .folders
-        .get_mut(&ROOT)
-        .expect("the root")
-        .children
-        .get_mut("Chain")
-        .expect("its entry")
-        .kind = Kind::Chain;
-    world.put(chain, file("hidden.txt", 1, 1));
-    let mut index = open(&mut fake, 1).expect("open");
+    let system = world.mkdir(ROOT, "Windows");
+    world.put(system, file("hidden.txt", 1, 1));
+    let dropping = Scope {
+        drop_system: true,
+        ..scope()
+    };
+    let mut index =
+        Index::open(&mut fake, 1, dropping, small_bounds(), vec![meta()]).expect("open");
     batch(&mut index, &mut fake, world.all()).expect("a batch");
     let problem = index
         .search()
         .liveness()
         .expect_err("the check missed a stored entry the walk hides");
     assert!(problem.contains("hidden.txt"), "the check does not name it: {problem}");
+}
+
+/// A folder on a chain holds only its chains unless it is a named root (design 3.8, "reachable,
+/// never answering"). `C:\P\X` is a named root below the excluded `C:\P`, so its files answer.
+/// Once the root is removed, the chain to it stays in the store, but X's files answer neither by
+/// the walk nor by liveness, and a rewrite does not bring them back (V5 seed 4, step 691).
+#[test]
+fn a_removed_named_root_s_files_answer_nothing_from_its_chain() {
+    let mut fake = Fake::new(29);
+    let mut world = World::new();
+    world.put(ROOT, file("top.txt", 1, 1));
+    let p = world.mkdir(ROOT, "P");
+    world.put(p, file("p.txt", 1, 1));
+    let x = world.mkdir(p, "X");
+    world.put(x, file("x.txt", 1, 1));
+    let named = Scope {
+        roots: vec!["C:\\".into(), "C:\\P\\X".into()],
+        excluded: vec!["C:\\P".into()],
+        ..scope()
+    };
+    let mut index = Index::open(&mut fake, 1, named.clone(), small_bounds(), vec![meta()]).expect("open");
+    batch(&mut index, &mut fake, world.all()).expect("a batch");
+    let paths = |index: &Index, fake: &Fake| -> Vec<String> {
+        rows(index, fake).into_iter().map(|row| row.path).collect()
+    };
+    assert_eq!(
+        paths(&index, &fake),
+        vec!["C:\\P\\X\\x.txt".to_string(), "C:\\top.txt".to_string()],
+        "with C:\\P\\X a named root"
+    );
+    if let Err(problem) = index.search().liveness() {
+        panic!("with the named root the store answers what the walk hides: {problem}");
+    }
+    // The root removed: nothing lists P or X again, so the chain stays in the store.
+    index
+        .set_scope(&mut fake, Scope { roots: vec!["C:\\".into()], ..named })
+        .expect("the new scope");
+    assert_eq!(paths(&index, &fake), vec!["C:\\top.txt".to_string()], "after the root went");
+    if let Err(problem) = index.search().liveness() {
+        panic!("after the root went the store answers what the walk hides: {problem}");
+    }
+    index.start(false);
+    finish_job(&mut index, &mut fake);
+    assert!(index.settled(), "the rewrite did not install: {:?}", index.job());
+    assert_eq!(paths(&index, &fake), vec!["C:\\top.txt".to_string()], "after the rewrite");
+    if let Err(problem) = index.search().liveness() {
+        panic!("after the rewrite the store answers what the walk hides: {problem}");
+    }
 }
 
 /// A rebuild's floor is a stamp of its own. After an open forgets the content stamps, a rebuild

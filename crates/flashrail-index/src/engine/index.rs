@@ -12,7 +12,7 @@
 //! records a `COMMIT` follows.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -24,7 +24,7 @@ use super::publish::{Published, RootAt, Search, Shared, UnitView};
 use super::records::{self, text, Commit, Entry, Header, Kind, ListHeader, Record, Repl, HEADER};
 use super::storage::{self, Current, Deletes, Replace};
 use super::tables::Tables;
-use super::tree::{current_tree, Tree, Work};
+use super::tree::{current_tree, kept_on_the_way, Tree, Work};
 use crate::platform::{Cursor, EngineIo, MapId, Point, StoreError};
 
 /// What makes a job due (design 4.1, D219: none of them holds anything).
@@ -207,13 +207,14 @@ impl Live for LiveTree<'_> {
             return None;
         }
         let header = self.tables.header(key)?;
-        // Behind a link or a placeholder, its chains alone (design 3.8).
+        // On the way (behind a link, a placeholder or a chain, and no named root), its chains
+        // and rule files alone (design 3.8).
         let chains_only = self.tree.chains_only(key);
         let entries = self
             .tables
             .content(key)?
             .into_iter()
-            .filter(|entry| !chains_only || entry.kind == Kind::Chain)
+            .filter(|entry| !chains_only || kept_on_the_way(entry.kind))
             .filter(|entry| {
                 !entry.kind.placed()
                     || self
@@ -310,7 +311,7 @@ impl Index {
                     }
                 }
                 let mut work = Work::default();
-                let _ = current_tree(&tables, root, &mut work);
+                let _ = current_tree(&tables, root, &[], &mut work);
                 (tables, end, last)
             }));
             let Ok((tables, end, last)) = decoded else {
@@ -1222,6 +1223,41 @@ impl Index {
     /// looked up in the placed folder's content as that folder compares names (exactly in a
     /// case-sensitive one). A root that is not a placed folder with usable content, or whose
     /// listing was refused, answers nothing.
+    /// Each unit's named roots, as their names below the unit's root: a root's unit is the one
+    /// whose mount is the deepest that starts its path, as `locate_roots` finds it.
+    fn named_paths(&self) -> HashMap<u32, Vec<Vec<String>>> {
+        let mut out: HashMap<u32, Vec<Vec<String>>> = HashMap::new();
+        for written in written_roots(&self.scope) {
+            let text_path = written.replace('/', "\\");
+            let parts: Vec<&str> = text_path.split('\\').filter(|part| !part.is_empty()).collect();
+            let mut best: Option<(u32, usize)> = None;
+            for unit in self.units.values() {
+                let mount: Vec<&str> = unit
+                    .meta
+                    .mount
+                    .split(['\\', '/'])
+                    .filter(|part| !part.is_empty())
+                    .collect();
+                if mount.len() <= parts.len()
+                    && mount
+                        .iter()
+                        .zip(&parts)
+                        .all(|(one, two)| folded(one) == folded(two))
+                    && best.is_none_or(|(_, deepest)| mount.len() > deepest)
+                    && !mount.is_empty()
+                {
+                    best = Some((unit.meta.id, mount.len()));
+                }
+            }
+            if let Some((unit, skip)) = best {
+                out.entry(unit)
+                    .or_default()
+                    .push(parts[skip..].iter().map(|part| part.to_string()).collect());
+            }
+        }
+        out
+    }
+
     fn locate_roots(&self) -> Vec<RootAt> {
         let mut out = Vec::new();
         for written in written_roots(&self.scope) {
@@ -1309,9 +1345,11 @@ impl Index {
     /// mapped first (design 4.2).
     fn publish(&mut self, io: &mut dyn EngineIo) -> Result<(), StoreError> {
         let mut units = Vec::new();
+        let named = self.named_paths();
         for unit in self.units.values_mut() {
             let mut work = Work::default();
-            unit.tree = Arc::new(current_tree(&unit.tables, unit.meta.root, &mut work));
+            let paths = named.get(&unit.meta.id).map_or(&[][..], Vec::as_slice);
+            unit.tree = Arc::new(current_tree(&unit.tables, unit.meta.root, paths, &mut work));
             self.counts.tree.folders += work.folders;
             self.counts.tree.names += work.names;
         }

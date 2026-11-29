@@ -785,7 +785,7 @@ fn private_by_rate() {
         // The private part, its change entries taken out; then its places alone.
         let before = held();
         let mut work = Work::default();
-        let mut tree = current_tree(tables, 1, &mut work);
+        let mut tree = current_tree(tables, 1, &[], &mut work);
         let unlisted = tree.unlisted.len() as u64;
         let changes = std::mem::take(&mut tree.changes);
         let with_changes = held() - before;

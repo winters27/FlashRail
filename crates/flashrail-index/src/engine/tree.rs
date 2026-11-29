@@ -26,7 +26,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::base::Base;
-use super::records::{join_path, Entry, Kind, Outcome};
+use flashrail_match::scope::folded;
+
+use super::records::{join_path, text, Entry, Kind, Outcome};
 use super::tables::{Change, Tables};
 
 /// A base folder's state, one byte (design 4.2).
@@ -41,6 +43,8 @@ pub struct Place {
     /// Its parent's key, 0 for the root.
     pub parent: u64,
     pub name: Vec<u8>,
+    /// The kind its parent's content gives it; a named root reached through a chain entry is
+    /// placed as a folder.
     pub kind: Kind,
     /// Whether its content is usable there.
     pub usable: bool,
@@ -128,13 +132,11 @@ impl Tree {
         self.is_placed(base, key) || self.unlisted.binary_search(&key).is_ok()
     }
 
-    /// Whether a placed folder is behind a link or a placeholder entry: placed only for its chain
-    /// entries, on the way to a named root below it, and nothing else of it answers (design 3.8,
-    /// 4.2).
+    /// Whether a placed folder is behind a link, a placeholder or a chain entry and is no named
+    /// root: placed only for its chains, on the way to a named root below it, and nothing else of
+    /// it answers (design 3.8, "reachable, never answering"; 4.2).
     pub fn chains_only(&self, key: u64) -> bool {
-        self.placed
-            .get(&key)
-            .is_some_and(|place| matches!(place.kind, Kind::Link | Kind::Partial))
+        self.placed.get(&key).is_some_and(|place| on_the_way(place.kind))
     }
 
     /// Whether a placed folder's content is usable where it is.
@@ -187,8 +189,63 @@ pub struct Work {
     pub names: u64,
 }
 
-/// The current tree of `tables` with `root` as the unit's root.
-pub fn current_tree(tables: &Tables, root: u64, work: &mut Work) -> Tree {
+/// Whether a folder placed through an entry of this kind holds its chains alone.
+fn on_the_way(kind: Kind) -> bool {
+    matches!(kind, Kind::Link | Kind::Partial | Kind::Chain)
+}
+
+/// What a folder on the way keeps of its content: its chains, and its rule files, which answer
+/// nothing.
+pub fn kept_on_the_way(kind: Kind) -> bool {
+    matches!(kind, Kind::Chain | Kind::Rule)
+}
+
+/// Whether the folder `name` in `parent` is one of the unit's named roots, its names below the
+/// unit's root matched as `locate_roots` matches them: exactly in a case-sensitive folder,
+/// folded elsewhere.
+fn is_named(
+    tree: &Tree,
+    tables: &Tables,
+    base: &Base,
+    parent: u64,
+    name: &[u8],
+    named: &[Vec<String>],
+) -> bool {
+    if named.is_empty() {
+        return false;
+    }
+    // Each name from the unit's root down, with the folder it is in.
+    let mut steps: Vec<(u64, Vec<u8>)> = vec![(parent, name.to_vec())];
+    let mut at = parent;
+    while at != tree.root {
+        let Some((up, own)) = tree.place_of(base, at) else {
+            return false;
+        };
+        steps.push((up, own));
+        at = up;
+        if steps.len() > 4096 {
+            return false;
+        }
+    }
+    steps.reverse();
+    named.iter().any(|parts| {
+        parts.len() == steps.len()
+            && parts.iter().zip(&steps).all(|(part, (above, own))| {
+                let Some(own) = text(own) else {
+                    return false;
+                };
+                if tables.header(*above).is_some_and(|header| header.case_sensitive) {
+                    own == part.as_str()
+                } else {
+                    folded(own) == folded(part)
+                }
+            })
+    })
+}
+
+/// The current tree of `tables` with `root` as the unit's root and `named` as its named roots'
+/// names below it.
+pub fn current_tree(tables: &Tables, root: u64, named: &[Vec<String>], work: &mut Work) -> Tree {
     let base = &*tables.base;
     let folders = base.folders() as usize;
     let mut tree = Tree {
@@ -228,6 +285,13 @@ pub fn current_tree(tables: &Tables, root: u64, work: &mut Work) -> Tree {
                     && (!tree.chains_only(parent_key) || through == Kind::Chain)
                     && (!tables.folders.contains_key(&parent_key)
                         || tables.lists(parent_key, name, key));
+                // A named root on a chain holds its content: it is placed as a folder.
+                if listed
+                    && through == Kind::Chain
+                    && is_named(&tree, tables, base, parent_key, name, named)
+                {
+                    through = Kind::Folder;
+                }
                 let pointed = tables
                     .pointer(key)
                     .is_some_and(|(at, own)| at == parent_key && own == name);
@@ -270,7 +334,7 @@ pub fn current_tree(tables: &Tables, root: u64, work: &mut Work) -> Tree {
             });
         let Some(record) = record else {
             tree.state[ordinal as usize] = AT_BASE;
-            if matches!(through, Kind::Link | Kind::Partial) {
+            if on_the_way(through) {
                 // Its place keeps the kind, so its chains alone are on the way (step 4 kills the
                 // rest of its base content).
                 tree.placed.insert(
@@ -368,12 +432,20 @@ pub fn current_tree(tables: &Tables, root: u64, work: &mut Work) -> Tree {
             let usable = tables.folders.get(&child.key).is_some_and(|record| {
                 record.header.path == child_path && record.header.outcome != Outcome::Unlisted
             });
+            // A named root on a chain holds its content: it is placed as a folder.
+            let kind = if child.kind == Kind::Chain
+                && is_named(&tree, tables, base, folder, &child.name, named)
+            {
+                Kind::Folder
+            } else {
+                child.kind
+            };
             tree.placed.insert(
                 child.key,
                 Place {
                     parent: folder,
                     name: child.name.clone(),
-                    kind: child.kind,
+                    kind,
                     usable,
                     at_base: false,
                 },
@@ -425,10 +497,11 @@ pub fn current_tree(tables: &Tables, root: u64, work: &mut Work) -> Tree {
             }
         }
     }
-    // A folder behind a link or a placeholder at its base place: nothing of its base content
-    // answers but its chains, which answer nothing.
+    // A folder on the way (behind a link, a placeholder or a chain, and no named root) at its
+    // base place: nothing of its base content answers but its chains and rule files, which
+    // answer nothing.
     for (key, place) in &tree.placed {
-        if !place.at_base || !matches!(place.kind, Kind::Link | Kind::Partial) {
+        if !place.at_base || !on_the_way(place.kind) {
             continue;
         }
         let Some(ordinal) = base.ordinal(*key) else {
@@ -438,7 +511,7 @@ pub fn current_tree(tables: &Tables, root: u64, work: &mut Work) -> Tree {
             continue;
         }
         for (rank, entry) in tables.base_children(ordinal) {
-            if entry.kind != Kind::Chain {
+            if !kept_on_the_way(entry.kind) {
                 kills.push(rank);
             }
         }
@@ -447,11 +520,11 @@ pub fn current_tree(tables: &Tables, root: u64, work: &mut Work) -> Tree {
         tree.kill(rank);
     }
 
-    // 5. Change entries, none from a folder behind a link or a placeholder.
+    // 5. Change entries, none from a folder on the way.
     let usable: Vec<(u64, bool)> = tree
         .placed
         .iter()
-        .filter(|(_, place)| place.usable && !matches!(place.kind, Kind::Link | Kind::Partial))
+        .filter(|(_, place)| place.usable && !on_the_way(place.kind))
         .map(|(key, place)| (*key, place.at_base))
         .collect();
     for (folder, at_base) in usable {
