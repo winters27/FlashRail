@@ -2,6 +2,8 @@
 //! folder holding `entries-c.tsv`) and synthetic bases of hundreds of thousands of entries.
 //! Release, through build-slot: each is `#[ignore]`.
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
 
@@ -10,8 +12,45 @@ use flashrail_index::engine::index::{Bounds, Index, Listed, Scope, UnitBatch, Un
 use flashrail_index::engine::order;
 use flashrail_index::engine::publish::SCAN_ENTRY;
 use flashrail_index::engine::records::{self, Entry, Header, Kind, Outcome};
+use flashrail_index::engine::tree::{current_tree, Work};
 use flashrail_index::platform::fake::Fake;
 use flashrail_index::platform::{MapId, Storage, StoreError};
+
+/// Every heap byte each thread holds, counted by the allocator. Each test of this binary runs
+/// on a thread of its own, so what one counts is its own.
+struct Counting;
+
+thread_local! {
+    static HELD: Cell<isize> = const { Cell::new(0) };
+}
+
+fn count(bytes: isize) {
+    let _ = HELD.try_with(|held| held.set(held.get() + bytes));
+}
+
+/// The heap bytes this thread holds now, counted from its start.
+fn held() -> isize {
+    HELD.with(Cell::get)
+}
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the system allocator's own contract, passed through.
+        let at = unsafe { System.alloc(layout) };
+        if !at.is_null() {
+            count(layout.size() as isize);
+        }
+        at
+    }
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+        // SAFETY: as above.
+        unsafe { System.dealloc(at, layout) };
+        count(-(layout.size() as isize));
+    }
+}
+
+#[global_allocator]
+static COUNTING: Counting = Counting;
 
 // ------------------------------------------------------------------ P0
 
@@ -544,48 +583,286 @@ fn open_and_publish_at_the_cap() {
     }
 }
 
-/// Private bytes hidden (S1, S2): at most 0.4 MB plus 2 a base folder, 0.25 a base entry, and 48
-/// and the path a folder with records, and nothing more from 0 to 262,144 changed entries.
+/// Like [`change`], with folders in place of the new files: each of the first `touched` folders
+/// gets `per` new folders, listed whole, which no listing of their own places, so each is
+/// unlisted.
+pub fn change_folders(index: &mut Index, fake: &mut Fake, touched: u32, files: u32, per: u32) {
+    let mut listings = Vec::new();
+    for at in 0..touched {
+        let mut entries: Vec<Entry> = (0..files)
+            .map(|one| Entry {
+                name: format!("f{one:06}.dat").into_bytes(),
+                kind: Kind::File,
+                hidden: false,
+                kib: 1 + one % 97,
+                time: 1_000 + one,
+                key: 0,
+            })
+            .collect();
+        for one in 0..per {
+            entries.push(Entry {
+                name: format!("n{one:06}.dir").into_bytes(),
+                kind: Kind::Folder,
+                hidden: false,
+                kib: 0,
+                time: 5_000 + one,
+                key: 1_000_000 + u64::from(at) * u64::from(per) + u64::from(one),
+            });
+        }
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        let name = format!("D{at:05}").into_bytes();
+        listings.push(Listed {
+            header: Header {
+                key: u64::from(at) + 2,
+                parent: 1,
+                name: name.clone(),
+                path: name,
+                time: 7,
+                hidden: false,
+                outcome: Outcome::Listed,
+                case_sensitive: false,
+                stamp: 0,
+            },
+            entries,
+        });
+    }
+    for chunk in listings.chunks(64) {
+        index
+            .batch(
+                fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: chunk.to_vec(),
+                    cursor: None,
+                }],
+            )
+            .expect("a batch");
+    }
+}
+
+/// A count S1's rate is taken over (design S1), one per rate term.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Term {
+    BaseEntries,
+    BaseFolders,
+    Records,
+    Changed,
+    Unlisted,
+}
+
+impl Term {
+    const ALL: [Term; 5] = [
+        Term::BaseEntries,
+        Term::BaseFolders,
+        Term::Records,
+        Term::Changed,
+        Term::Unlisted,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Term::BaseEntries => "base entries",
+            Term::BaseFolders => "base folders",
+            Term::Records => "folders with records",
+            Term::Changed => "changed entries",
+            Term::Unlisted => "unlisted folders",
+        }
+    }
+}
+
+/// One reading of `private_by_rate`: the counts it was built with and what the allocator
+/// counted.
+struct Reading {
+    base_entries: u64,
+    base_folders: u64,
+    records: u64,
+    paths: u64,
+    changed: u64,
+    unlisted: u64,
+    /// The private part of a publish, as one derivation holds it, its change entries out.
+    private: isize,
+    /// Of it, the places of the folders with records.
+    placed: isize,
+    /// Of it, the rest: the folder state, the dead bits, the unlisted folders.
+    rest: isize,
+}
+
+impl Reading {
+    fn count(&self, term: Term) -> u64 {
+        match term {
+            Term::BaseEntries => self.base_entries,
+            Term::BaseFolders => self.base_folders,
+            Term::Records => self.records,
+            Term::Changed => self.changed,
+            Term::Unlisted => self.unlisted,
+        }
+    }
+}
+
+/// One rate term of S1, measured alone: readings `from` and `to` differ in `term`'s count and in
+/// no other, and the part `of` measures grows by at most `rate` bytes a unit of it (and by the
+/// paths' bytes, for the folders with records).
+fn assert_rate(
+    readings: &[Reading],
+    (from, to): (usize, usize),
+    term: Term,
+    rate: f64,
+    (part, of): (&str, fn(&Reading) -> isize),
+    note: &str,
+) {
+    let (a, b) = (&readings[from], &readings[to]);
+    for other in Term::ALL {
+        if other != term {
+            assert_eq!(
+                a.count(other),
+                b.count(other),
+                "readings {from} and {to} are no pair for {}: they differ in {} too",
+                term.name(),
+                other.name()
+            );
+        }
+    }
+    let more = b.count(term) - a.count(term);
+    let mut allowed = rate * more as f64;
+    if term == Term::Records {
+        allowed += (b.paths - a.paths) as f64;
+    }
+    let grew = of(b) - of(a);
+    assert!(
+        grew as f64 <= allowed,
+        "{note}{part} grew {grew} for {more} more {}, allowed {allowed:.0}",
+        term.name()
+    );
+}
+
+/// Private bytes hidden (S1, S2), counted by the allocator on this thread: the part of a publish
+/// the design keeps private, as one derivation holds it (the folder state, the dead bits, the
+/// places of folders with records, the unlisted folders). Each rate term is measured alone, on a
+/// pair of readings that differ only in its count: 0.25 a base entry, 2 a base folder, 48 and
+/// the path a folder with records, 0 a changed entry, and 16 an unlisted folder (a term S1 does
+/// not name: the code holds 8 bytes each, its vector's growth up to twice that). The fixed 0.4 MB
+/// is asserted on the smallest reading only. The places' ceiling, three times their rate, comes
+/// before the per-record term, which is checked last: a `HashMap` place costs about twice it.
+/// The rest of what the index holds now (the base read whole, the writer's tables, the change
+/// entries the publish hands, the scan array) the design maps: it is printed, and S1 and S2 are
+/// not measured until card F1.2b maps them.
 #[test]
 #[ignore = "release, through build-slot"]
 fn private_by_rate() {
-    let folders = 1_024u32;
-    let files = 256u32;
+    // (folders, files a folder, folders listed with changes, changes a folder, the changes are
+    // new folders). Appended only, so each index keeps its meaning.
+    let cases = [
+        (1_024u32, 256u32, 0u32, 0u32, false),
+        (1_024, 256, 1_024, 64, false),
+        (1_024, 256, 1_024, 128, false),
+        (1_024, 256, 1_024, 256, false),
+        (16_384, 16, 16_384, 4, false),
+        (1_024, 1_024, 0, 0, false),
+        (1_024, 255, 0, 0, false),
+        (16_384, 15, 0, 0, false),
+        (1_024, 256, 256, 256, false),
+        (1_024, 256, 256, 16, true),
+        (1_024, 256, 256, 16, false),
+    ];
     let mut readings = Vec::new();
-    for changed in [0u32, 65_536, 131_072, 262_144] {
+    for (at, (folders, files, touched, per, new_folders)) in cases.into_iter().enumerate() {
         let mut fake = Fake::new(12);
         synthetic(&mut fake, folders, files);
         let mut index = Index::open(&mut fake, 1, scope(), Bounds::FULL, vec![meta()]).expect("open");
-        if changed > 0 {
-            change(&mut index, &mut fake, folders, files, changed / folders);
+        if new_folders {
+            change_folders(&mut index, &mut fake, touched, files, per);
+        } else if per > 0 {
+            change(&mut index, &mut fake, touched, files, per);
         }
         let parts = index.parts(&fake);
-        let paths: u64 = index
-            .tables(0)
-            .expect("tables")
+        let tables = index.tables(0).expect("tables");
+        let paths: u64 = tables
             .folders
             .values()
             .map(|folder| folder.header.path.len() as u64)
             .sum();
-        let allowed = 400_000.0
-            + 2.0 * parts.base_folders as f64
-            + 0.25 * parts.base_entries as f64
-            + (48 * parts.folders_with_records + paths) as f64;
+        let base_bytes = tables.base.bytes();
+        // The private part, its change entries taken out; then its places alone.
+        let before = held();
+        let mut work = Work::default();
+        let mut tree = current_tree(tables, 1, &mut work);
+        let unlisted = tree.unlisted.len() as u64;
+        let changes = std::mem::take(&mut tree.changes);
+        let with_changes = held() - before;
+        drop(changes);
+        let private = held() - before;
+        let placed = std::mem::take(&mut tree.placed);
+        let mark = held();
+        drop(placed);
+        let placed_bytes = mark - held();
+        drop(tree);
+        // Everything the index holds, by what dropping it frees.
+        let with_index = held();
+        drop(index);
+        let index_heap = with_index - held();
         println!(
-            "PRIVATE changed={changed} private {} bytes, allowed {allowed:.0} (base folders {}, base entries {}, folders with records {}); the scan array {} bytes and the tables {} bytes mapped",
-            parts.private, parts.base_folders, parts.base_entries, parts.folders_with_records, parts.scan, parts.tables
+            "PRIVATE {at}: folders={folders} files={files} the private part {private} bytes by the allocator, its places {placed_bytes} for {} folders with records, the rest {}; base folders {}, base entries {}, changed entries {}, unlisted folders {unlisted}; the index holds {index_heap} bytes, of them the base read whole {base_bytes} and the change entries {}, which the design maps with the writer's tables ({} bytes at their format) and the scan array ({} bytes): S1 and S2 NOT MEASURED (card F1.2b)",
+            parts.folders_with_records,
+            private - placed_bytes,
+            parts.base_folders,
+            parts.base_entries,
+            parts.changed,
+            with_changes - private,
+            parts.tables,
+            parts.scan
         );
-        assert!(
-            parts.private as f64 <= allowed,
-            "private {} over {allowed:.0} at {changed} changed entries",
-            parts.private
-        );
-        readings.push(parts.private);
+        readings.push(Reading {
+            base_entries: parts.base_entries,
+            base_folders: parts.base_folders,
+            records: parts.folders_with_records,
+            paths,
+            changed: parts.changed,
+            unlisted,
+            private,
+            placed: placed_bytes,
+            rest: private - placed_bytes,
+        });
     }
-    let grew = readings[3].saturating_sub(readings[1]);
+    // The fixed term, on the smallest reading alone: 0.4 MB with its own counts' rates.
+    let small = &readings[6];
+    let allowed = 400_000.0
+        + 0.25 * small.base_entries as f64
+        + 2.0 * small.base_folders as f64
+        + (48 * small.records + small.paths) as f64;
     assert!(
-        grew <= 48 * u64::from(folders),
-        "private bytes grew {grew} from 65,536 to 262,144 changed entries"
+        small.private as f64 <= allowed,
+        "the fixed term: the private part {} at the smallest reading, allowed {allowed:.0}",
+        small.private
+    );
+    let rest: (&str, fn(&Reading) -> isize) = ("the rest", |reading| reading.rest);
+    let whole: (&str, fn(&Reading) -> isize) = ("the private part", |reading| reading.private);
+    let places: (&str, fn(&Reading) -> isize) = ("the places", |reading| reading.placed);
+    assert_rate(&readings, (0, 5), Term::BaseEntries, 0.25, rest, "");
+    assert_rate(&readings, (6, 7), Term::BaseFolders, 2.0, rest, "");
+    let grew = readings[4].rest - readings[1].rest;
+    assert!(
+        grew <= 30_720,
+        "the rest grew {grew} for 15,360 more base folders, allowed 30,720"
+    );
+    assert_rate(&readings, (1, 3), Term::Changed, 0.0, whole, "");
+    assert_rate(&readings, (10, 9), Term::Unlisted, 16.0, whole, "");
+    // The places' ceiling: three times S1's rate, above a `HashMap` place's known overhead.
+    for (at, reading) in readings.iter().enumerate() {
+        let ceiling = 3 * (48 * reading.records + reading.paths);
+        assert!(
+            reading.placed <= ceiling as isize,
+            "reading {at}: the places cost more than a HashMap place's known overhead: {} for {} folders with records, three times S1's rate is {ceiling}",
+            reading.placed,
+            reading.records
+        );
+    }
+    assert_rate(
+        &readings,
+        (8, 1),
+        Term::Records,
+        48.0,
+        places,
+        "S1's per-record rate NOT MET: ",
     );
 }
 
@@ -623,7 +900,7 @@ fn disk_by_rate() {
     let b = base_bytes as f64 / n as f64 + terms;
     let t = (scratch_peak + base_bytes) as f64 / n as f64 + terms;
     println!(
-        "DISK base {base_bytes} bytes for {n} entries: {:.1} bytes an entry built, B {b:.1} with the terms; build {build_secs:.1} s, {} runs of {} bytes; scratch peak {scratch_peak} bytes, T {t:.1}; files {by_file:?}",
+        "DISK base {base_bytes} bytes for {n} entries: {:.1} bytes an entry built, B {b:.1} with the terms; build {build_secs:.1} s, {} runs of {} bytes; scratch peak {scratch_peak} bytes, T {t:.1} with the terms file but not its runs (card F1.3's: S10 not yet shown); files {by_file:?}",
         base_bytes as f64 / n as f64,
         built.runs,
         built.run_bytes
