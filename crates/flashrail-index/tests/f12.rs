@@ -1054,6 +1054,48 @@ fn a_removed_named_root_s_files_answer_nothing_from_its_chain() {
     }
 }
 
+/// A link on a named root's path inside an excluded folder is a chain to the root, as a folder
+/// there is: `C:\P` is excluded, `C:\P\L` is a reparse point, and `C:\P\L\R` is a named root
+/// reached through it by its path, so `R`'s files answer (design 3.8; V5 seed 39, step 448). A
+/// link is an entry, not a folder, so an exclusion of its own path (`C:\K`) leaves its row.
+#[test]
+fn a_named_root_below_a_link_in_an_excluded_folder_answers() {
+    let mut fake = Fake::new(30);
+    let mut world = World::new();
+    world.put(ROOT, file("top.txt", 1, 1));
+    world.mkdir(ROOT, "K");
+    world.folders.get_mut(&ROOT).expect("the root").children.get_mut("K").expect("K").kind =
+        Kind::Link;
+    let p = world.mkdir(ROOT, "P");
+    world.put(p, file("p.txt", 1, 1));
+    let l = world.mkdir(p, "L");
+    let r = world.mkdir(l, "R");
+    world.put(r, file("r.txt", 1, 1));
+    // L is a link; its listing by path names only the chain to the root below it.
+    world.folders.get_mut(&p).expect("P").children.get_mut("L").expect("L").kind = Kind::Link;
+    world.folders.get_mut(&l).expect("L").children.get_mut("R").expect("R").kind = Kind::Chain;
+    let scope = Scope {
+        roots: vec!["C:\\".into(), "C:\\P\\L\\R".into()],
+        excluded: vec!["C:\\P".into(), "C:\\K".into()],
+        ..scope()
+    };
+    let mut index = Index::open(&mut fake, 1, scope, small_bounds(), vec![meta()]).expect("open");
+    batch(&mut index, &mut fake, world.all()).expect("a batch");
+    let paths: Vec<String> = rows(&index, &fake).into_iter().map(|row| row.path).collect();
+    assert_eq!(
+        paths,
+        vec![
+            "C:\\K".to_string(),
+            "C:\\P\\L\\R\\r.txt".to_string(),
+            "C:\\top.txt".to_string()
+        ],
+        "the named root below the link, or the excluded link's own row, does not answer"
+    );
+    if let Err(problem) = index.search().liveness() {
+        panic!("the store answers what the walk hides: {problem}");
+    }
+}
+
 /// A rebuild's floor is a stamp of its own. After an open forgets the content stamps, a rebuild
 /// installs with no listing between its snapshot and its switch; the next listing of a folder is
 /// still newer than the new base, so it is appended (design 4.1; seed 2 of the long run, step

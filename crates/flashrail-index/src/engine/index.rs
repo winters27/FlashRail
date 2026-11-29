@@ -525,7 +525,23 @@ impl Index {
                 continue;
             }
             let mut entry = entry.clone();
-            if matches!(entry.kind, Kind::Folder | Kind::Partial | Kind::Chain) {
+            if entry.kind == Kind::Link {
+                // A link is an entry, not a folder: an exclusion of its own path leaves it, and
+                // in an excluded folder it is left out, unless a named root lies below it, when
+                // it is the chain to that root.
+                if excluded_here {
+                    let name = String::from_utf8_lossy(&entry.name).into_owned();
+                    let mut whole = path.join("\\");
+                    whole.push('\\');
+                    whole.push_str(&name);
+                    let here = folded(&whole);
+                    if roots.iter().any(|root| within(root, &here) && root != &here) {
+                        entry.kind = Kind::Chain;
+                    } else {
+                        continue;
+                    }
+                }
+            } else if matches!(entry.kind, Kind::Folder | Kind::Partial | Kind::Chain) {
                 let name = String::from_utf8_lossy(&entry.name).into_owned();
                 let excluded = self.predicate.excludes_components(
                     path.iter()

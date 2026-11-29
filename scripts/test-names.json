@@ -6935,6 +6935,7 @@
         "a_folder_the_merge_wrote_unlisted_stays_unlisted_after_the_switch",
         "a_listing_after_a_quiet_rebuild_is_newer_than_its_base",
         "a_moved_folder_its_old_parent_lists_keeps_its_record_at_a_rewrite",
+        "a_named_root_below_a_link_in_an_excluded_folder_answers",
         "a_rebuild_of_an_emptied_unit_installs",
         "a_removed_named_root_s_files_answer_nothing_from_its_chain",
         "a_rewrite_keeps_the_newest_content_stamp",
