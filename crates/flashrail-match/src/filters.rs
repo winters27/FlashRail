@@ -1,41 +1,141 @@
-//! What a query asks for beyond a name: `ext:`, `size:`, `date:` and `content:`.
+//! What a query asks for beyond a name: `ext:`, `.ext`, `*.ext`, `kind:`, `path:`, `size:`,
+//! `date:`, `dm:` and `content:`.
 //!
-//! Moved without change from `flashrail-core`'s `catalog.rs`. [`Filters::allows`] takes the
-//! entry's facts as numbers instead of the catalog's slot, so every holder of an entry judges
-//! it with the same code.
+//! [`Filters::allows`] takes the entry's facts as numbers instead of the catalog's slot, so
+//! every holder of an entry judges it with the same code; callers that have the settled full
+//! path call [`Filters::allows_file`] so `path:` is honored, while [`Filters::allows`] refuses
+//! any query carrying `path:` rather than ignoring it.
 
 // --------------------------------------------------- asking for more than a name
 
 /// A range of numbers a slot has to fall inside, both ends included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Between {
-    low: u32,
-    high: u32,
+    pub low: u32,
+    pub high: u32,
 }
 
 impl Between {
-    fn holds(&self, value: u32) -> bool {
+    pub fn holds(&self, value: u32) -> bool {
         value >= self.low && value <= self.high
+    }
+}
+
+/// Fixed file categories for `kind:`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FileKind {
+    Image,
+    Video,
+    Audio,
+    Document,
+    Archive,
+    Folder,
+}
+
+impl FileKind {
+    const ALL: [Self; 6] = [
+        Self::Image,
+        Self::Video,
+        Self::Audio,
+        Self::Document,
+        Self::Archive,
+        Self::Folder,
+    ];
+
+    fn aliases(self) -> &'static [&'static str] {
+        match self {
+            Self::Image => &[
+                "image", "images", "photo", "photos", "pic", "pics", "picture", "pictures",
+            ],
+            Self::Video => &["video", "videos", "movie", "movies"],
+            Self::Audio => &["audio", "music", "song", "songs"],
+            Self::Document => &["document", "documents", "doc", "docs"],
+            Self::Archive => &["archive", "archives"],
+            Self::Folder => &["folder", "folders", "dir", "directory"],
+        }
+    }
+
+    /// Parses a `kind:` word (case-insensitive): exact match on any alias, or a prefix of three
+    /// or more letters that uniquely extends to one kind's aliases (`docu`, `direc`). One- and
+    /// two-letter prefixes (`im`, `vi`, `fo`) stay plain text.
+    pub fn parse(value: &str) -> Option<Self> {
+        let lower = value.trim().to_ascii_lowercase();
+        if let Some(exact) = Self::ALL
+            .into_iter()
+            .find(|kind| kind.aliases().contains(&lower.as_str()))
+        {
+            return Some(exact);
+        }
+        if lower.len() < 3 {
+            return None;
+        }
+        let mut matched: Option<Self> = None;
+        for kind in Self::ALL {
+            if kind.aliases().iter().any(|alias| alias.starts_with(&lower)) {
+                if matched.is_some() {
+                    return None;
+                }
+                matched = Some(kind);
+            }
+        }
+        matched
+    }
+
+    /// Lowercase extensions belonging to this kind; empty for [`Self::Folder`].
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Image => &[
+                "png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "svg", "ico", "tif", "tiff",
+                "avif", "heic", "heif", "psd", "raw", "cr2", "nef", "arw", "dng",
+            ],
+            Self::Video => &[
+                "mp4", "mkv", "mov", "avi", "webm", "wmv", "flv", "m4v", "mpeg", "mpg", "m2ts",
+                "3gp",
+            ],
+            Self::Audio => &[
+                "mp3", "flac", "wav", "ogg", "opus", "m4a", "aac", "wma", "aiff", "alac", "mid",
+                "midi",
+            ],
+            Self::Document => &[
+                "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "rtf", "csv",
+                "odt", "ods", "odp", "epub", "pages", "numbers",
+            ],
+            Self::Archive => &[
+                "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst", "cab", "iso",
+            ],
+            Self::Folder => &[],
+        }
+    }
+
+    pub fn matches(self, is_dir: bool, name: &str) -> bool {
+        match self {
+            Self::Folder => is_dir,
+            other => !is_dir && other.extensions().iter().any(|ext| has_extension(name, ext)),
+        }
     }
 }
 
 /// What a query asked for beyond a name.
 ///
-/// `ext:rs`, `size:>1mb` and `date:week`, which narrow a search rather than
-/// being one. Everything here is compared against numbers and bytes already in
-/// the index, so a filter is a handful of integer comparisons per candidate and
+/// `ext:rs`, `.gif`, `kind:image`, `path:memes`, `size:>1mb`, `date:week` and `dm:2026-08-22`,
+/// which narrow a search rather than being one. Everything here is compared against numbers and
+/// bytes already in the index, so a filter is a handful of integer comparisons per candidate and
 /// never a question put to the disk.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filters {
     /// Extensions, lower case and without the dot. Any one of them will do.
     ext: Vec<String>,
+    /// File categories (`kind:`). Any one of them will do.
+    kind: Vec<FileKind>,
+    /// Normalized path fragments (`path:`), lowercased with `\` separators. Every one must match.
+    path: Vec<String>,
     /// Size in kibibytes.
     size: Option<Between>,
     /// Last written, in seconds since the epoch.
     modified: Option<Between>,
     /// Words to look for inside the file itself.
     ///
-    /// Unlike the three above, this cannot be answered from the index: the
+    /// Unlike the operators above, this cannot be answered from the index: the
     /// index holds names. It is carried here so one parser reads every
     /// operator, and applied by `flashrail_core::content` after the name search has
     /// narrowed the field to something worth opening.
@@ -49,9 +149,36 @@ impl Filters {
     /// for operators beyond one bool.
     pub fn asked_for_nothing(&self) -> bool {
         self.ext.is_empty()
+            && self.kind.is_empty()
+            && self.path.is_empty()
             && self.size.is_none()
             && self.modified.is_none()
             && self.content.is_none()
+    }
+
+    /// Whether a no-name query with these filters ranks newest first (`content:`, `ext:`, `kind:`).
+    pub fn sorts_newest_first(&self) -> bool {
+        self.content.is_some() || !self.ext.is_empty() || !self.kind.is_empty()
+    }
+
+    pub fn ext(&self) -> &[String] {
+        &self.ext
+    }
+
+    pub fn kinds(&self) -> &[FileKind] {
+        &self.kind
+    }
+
+    pub fn paths(&self) -> &[String] {
+        &self.path
+    }
+
+    pub fn size(&self) -> Option<Between> {
+        self.size
+    }
+
+    pub fn modified(&self) -> Option<Between> {
+        self.modified
     }
 
     /// What to look for inside a file, when the query asked for that.
@@ -64,9 +191,8 @@ impl Filters {
         self.content.as_deref()
     }
 
-    /// Whether one indexed file answers what was asked: `is_dir`, its size in kibibytes
-    /// rounded up and its write time in seconds since the epoch, and its name.
-    pub fn allows(&self, is_dir: bool, kib: u32, modified: u32, name: &str) -> bool {
+    /// Non-path operators shared by [`Self::allows`] and [`Self::allows_file`].
+    fn allows_facts(&self, is_dir: bool, kib: u32, modified: u32, name: &str) -> bool {
         if let Some(size) = self.size {
             // A directory has no size worth comparing, so asking about size is
             // asking about files.
@@ -81,11 +207,42 @@ impl Filters {
             }
         }
 
-        if !self.ext.is_empty() && !self.ext.iter().any(|want| has_extension(name, want)) {
+        if !self.ext.is_empty()
+            && (is_dir || !self.ext.iter().any(|want| has_extension(name, want)))
+        {
+            return false;
+        }
+
+        if !self.kind.is_empty() && !self.kind.iter().any(|kind| kind.matches(is_dir, name)) {
             return false;
         }
 
         true
+    }
+
+    /// Whether one indexed entry answers what was asked without a path.
+    ///
+    /// A query carrying `path:` never passes here: a caller that cannot check the path must
+    /// answer nothing rather than returning every file in the index.
+    pub fn allows(&self, is_dir: bool, kib: u32, modified: u32, name: &str) -> bool {
+        self.path.is_empty() && self.allows_facts(is_dir, kib, modified, name)
+    }
+
+    /// Whether one indexed entry answers every operator, checking `path:` against `settled_path`
+    /// (lowercased, `\`-separated full path).
+    pub fn allows_file(
+        &self,
+        is_dir: bool,
+        kib: u32,
+        modified: u32,
+        name: &str,
+        settled_path: &str,
+    ) -> bool {
+        self.allows_facts(is_dir, kib, modified, name)
+            && self
+                .path
+                .iter()
+                .all(|fragment| settled_path.contains(fragment.as_str()))
     }
 }
 
@@ -95,7 +252,7 @@ impl Filters {
 /// candidate and `Path::extension` on a borrowed name would allocate nothing
 /// but would still walk the name twice. A dot at the start does not count:
 /// `.gitignore` has no extension, it has a name beginning with a dot.
-fn has_extension(name: &str, want: &str) -> bool {
+pub fn has_extension(name: &str, want: &str) -> bool {
     let Some(dot) = name.rfind('.') else {
         return false;
     };
@@ -107,30 +264,50 @@ fn has_extension(name: &str, want: &str) -> bool {
 ///
 /// # What this costs a query with no operator in it
 ///
-/// One scan for a colon, and then nothing. A query without one is handed back
-/// **borrowed**, so the ordinary keystroke allocates nothing here and the
-/// search that follows is the search that was there before. A query that has a
-/// colon but no operator, which is what `C:\work` is, costs a walk over its
-/// words and still allocates nothing.
+/// One scan for a colon or a dot (for `.ext` / `*.ext` shorthand), and then
+/// nothing. A query without either is handed back **borrowed**, so the ordinary
+/// keystroke allocates nothing here and the search that follows is the search
+/// that was there before. A query that has a colon or dot but no operator, such
+/// as `C:\work` or `file.json`, costs a walk over its words and still allocates
+/// nothing.
 ///
 /// The allocation only happens once a term is actually taken out, because that
 /// is the only case where the remaining text is not a piece of the input.
 pub fn operators(query: &str) -> (std::borrow::Cow<'_, str>, Filters) {
-    operators_at(query, now())
+    if !query.contains(':') && !query.contains('.') {
+        return (std::borrow::Cow::Borrowed(query), Filters::default());
+    }
+    operators_zoned(query, now(), local_offset_secs())
 }
 
-/// The same, with the clock passed in.
+/// The same, with the clock passed in and the machine's current local UTC offset (from
+/// [`local_offset_secs`]) applied to calendar dates. Tests or callers that need a fixed
+/// offset (such as UTC `0`) call [`operators_zoned`].
 ///
 /// Split out because `date:week` means "the last seven days" and a test that
 /// asks what today is cannot say what the answer should be. This is the same
 /// shape as `verdict` in `files`: the rule is worth pinning down, and the fact
 /// about this particular moment is not part of it.
 pub fn operators_at(query: &str, now: u32) -> (std::borrow::Cow<'_, str>, Filters) {
+    if !query.contains(':') && !query.contains('.') {
+        return (std::borrow::Cow::Borrowed(query), Filters::default());
+    }
+    operators_zoned(query, now, local_offset_secs())
+}
+
+/// The same, with both the clock and the local UTC offset in seconds (e.g. `-28800` for UTC-8,
+/// or `0` for UTC) passed in so calendar dates (`date:2026-08-22`, `dm:2026-08-22`) cover the
+/// person's local day.
+pub fn operators_zoned(
+    query: &str,
+    now: u32,
+    offset_secs: i32,
+) -> (std::borrow::Cow<'_, str>, Filters) {
     let mut filters = Filters::default();
 
-    // Every operator has one, so a query without one cannot contain any, and
-    // this is the whole of what ordinary typing pays.
-    if !query.contains(':') {
+    // Every operator has a colon or a leading dot (`.ext` / `*.ext`), so a query without either
+    // cannot contain any, and this is the whole of what ordinary typing pays.
+    if !query.contains(':') && !query.contains('.') {
         return (std::borrow::Cow::Borrowed(query), filters);
     }
 
@@ -139,7 +316,7 @@ pub fn operators_at(query: &str, now: u32) -> (std::borrow::Cow<'_, str>, Filter
     let mut kept: Option<String> = None;
 
     for term in query.split_whitespace() {
-        if read_operator(term, now, &mut filters) {
+        if read_operator(term, now, offset_secs, &mut filters) {
             if kept.is_none() {
                 // What came before the first operator, which is a piece of the
                 // input and so is copied once rather than word by word.
@@ -164,13 +341,64 @@ pub fn operators_at(query: &str, now: u32) -> (std::borrow::Cow<'_, str>, Filter
     }
 }
 
+/// Current local UTC offset in seconds (e.g. `-28800` for UTC-8), read on each call so a
+/// daylight-saving switch or time-zone change takes effect without restarting the launcher.
+///
+/// Uses the machine's current offset, so a calendar date in the opposite half of the
+/// daylight-saving year is one hour off at midnight.
+#[cfg(windows)]
+pub fn local_offset_secs() -> i32 {
+    #[repr(C)]
+    struct TimeZoneInformation {
+        bias: i32,
+        _standard_name: [u16; 32],
+        _standard_date: [u16; 8],
+        standard_bias: i32,
+        _daylight_name: [u16; 32],
+        _daylight_date: [u16; 8],
+        daylight_bias: i32,
+    }
+    const TIME_ZONE_ID_STANDARD: u32 = 1;
+    const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
+    const TIME_ZONE_ID_INVALID: u32 = u32::MAX;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetTimeZoneInformation(lp_time_zone_information: *mut TimeZoneInformation) -> u32;
+    }
+    let mut info = std::mem::MaybeUninit::<TimeZoneInformation>::zeroed();
+    // SAFETY: `info` is a valid writable `TimeZoneInformation` buffer.
+    let state = unsafe { GetTimeZoneInformation(info.as_mut_ptr()) };
+    if state == TIME_ZONE_ID_INVALID {
+        return 0;
+    }
+    // SAFETY: `GetTimeZoneInformation` initializes `info` whenever it does not return INVALID.
+    let info = unsafe { info.assume_init() };
+    // Windows defines UTC = local + bias (in minutes), so local = UTC - bias.
+    let minutes = match state {
+        TIME_ZONE_ID_DAYLIGHT => info.bias.saturating_add(info.daylight_bias),
+        TIME_ZONE_ID_STANDARD => info.bias.saturating_add(info.standard_bias),
+        _ => info.bias,
+    };
+    minutes.saturating_neg().saturating_mul(60)
+}
+
+#[cfg(not(windows))]
+pub fn local_offset_secs() -> i32 {
+    0
+}
+
 /// Reads one word as an operator, saying whether it was one.
 ///
 /// A word with a name this understands but a value it does not is **not** an
 /// operator, so it stays in the query as text. That is what makes typing one
 /// letter at a time behave: `size:` and `size:>` on the way to `size:>1mb`
 /// match nothing rather than suddenly listing every file on the machine.
-fn read_operator(term: &str, now: u32, into: &mut Filters) -> bool {
+fn read_operator(term: &str, now: u32, offset_secs: i32, into: &mut Filters) -> bool {
+    if let Some(ext) = read_ext_shorthand(term) {
+        into.ext.push(ext);
+        return true;
+    }
+
     let Some((name, value)) = term.split_once(':') else {
         return false;
     };
@@ -187,6 +415,22 @@ fn read_operator(term: &str, now: u32, into: &mut Filters) -> bool {
             }
             None => false,
         },
+        "kind" => match read_kinds(value) {
+            Some(mut found) => {
+                into.kind.append(&mut found);
+                true
+            }
+            None => false,
+        },
+        "path" => {
+            let normalized = value.replace('/', "\\").to_lowercase();
+            if normalized.is_empty() {
+                false
+            } else {
+                into.path.push(normalized);
+                true
+            }
+        }
         "size" => match read_size(value) {
             Some(range) => {
                 into.size = Some(both_of(into.size, range));
@@ -194,7 +438,7 @@ fn read_operator(term: &str, now: u32, into: &mut Filters) -> bool {
             }
             None => false,
         },
-        "date" => match read_date(value, now) {
+        "date" | "dm" => match read_date(value, now, offset_secs) {
             Some(range) => {
                 into.modified = Some(both_of(into.modified, range));
                 true
@@ -215,6 +459,22 @@ fn read_operator(term: &str, now: u32, into: &mut Filters) -> bool {
     }
 }
 
+/// `.gif` or `*.gif` shorthand for `ext:gif`.
+fn read_ext_shorthand(term: &str) -> Option<String> {
+    let rest = term
+        .strip_prefix("*.")
+        .or_else(|| term.strip_prefix('.'))?;
+    if !(1..=10).contains(&rest.len()) {
+        return None;
+    }
+    if !rest.bytes().all(|b| b.is_ascii_alphanumeric())
+        || !rest.bytes().any(|b| b.is_ascii_alphabetic())
+    {
+        return None;
+    }
+    Some(rest.to_ascii_lowercase())
+}
+
 /// Two of the same operator mean both, not the last one.
 ///
 /// `size:>1mb size:<4mb` is the only way to write a band, since one term
@@ -230,15 +490,27 @@ fn both_of(had: Option<Between>, now: Between) -> Between {
     }
 }
 
-/// `ext:rs` or `ext:.rs` or `ext:rs,md`.
+/// `ext:rs`, `ext:.rs`, `ext:rs,md` or Everything's `ext:jpg;png`.
 fn read_extensions(value: &str) -> Option<Vec<String>> {
     let found: Vec<String> = value
-        .split(',')
+        .split([',', ';'])
         .map(|one| one.trim().trim_start_matches('.'))
         .filter(|one| !one.is_empty())
         .map(|one| one.to_ascii_lowercase())
         .collect();
 
+    (!found.is_empty()).then_some(found)
+}
+
+/// `kind:image` or `kind:image,video` (every part must be a known kind).
+fn read_kinds(value: &str) -> Option<Vec<FileKind>> {
+    let mut found = Vec::new();
+    for part in value.split([',', ';']) {
+        if part.is_empty() {
+            return None;
+        }
+        found.push(FileKind::parse(part)?);
+    }
     (!found.is_empty()).then_some(found)
 }
 
@@ -329,20 +601,55 @@ fn read_bytes(value: &str) -> Option<u64> {
     number.checked_mul(scale)
 }
 
-/// `date:today`, `date:week`, `date:7d`, `date:6h`.
+/// `date:today`, `date:week`, `date:7d`, `date:6h`, `date:2026-08-22`, `dm:>=2026-08-20`, or
+/// `date:2026-08-20..2026-08-22`.
 ///
-/// Always "written within the last so long", and never a comparison. A `>` on a
-/// duration reads two ways round: greater than seven days could be the date or
-/// the age, and the two mean opposite sets of files. One meaning is better than
-/// a coin toss.
+/// Rolling durations (`today`, `week`, `month`, `year`, `Nh`/`Nd`/`Nw`/`Nm`/`Ny`) always mean
+/// "written within the last so long" and never take a comparator, because `>7d` reads two ways
+/// round (date vs age).
 ///
-/// The windows roll from now rather than falling on calendar boundaries, so
-/// `date:today` is the last twenty-four hours rather than since midnight.
-/// Midnight needs the machine's timezone, which needs a date library this does
-/// not have, and the difference is never the difference between finding a file
-/// and not.
-fn read_date(value: &str, now: u32) -> Option<Between> {
+/// ISO calendar dates (`YYYY-MM-DD`, with optional comparators or `..` range) cover the local
+/// day shifted by `offset_secs` (using the machine's current offset in [`operators`] and
+/// [`operators_at`], so a date in the opposite half of the daylight-saving year is one hour off
+/// at midnight).
+fn read_date(value: &str, now: u32, offset_secs: i32) -> Option<Between> {
     let value = value.trim().to_ascii_lowercase();
+
+    if let Some((start, end)) = value.split_once("..") {
+        let low = parse_iso_day_zoned(start, offset_secs)?.0;
+        let high = parse_iso_day_zoned(end, offset_secs)?.1;
+        return Some(Between { low, high });
+    }
+
+    if let Some((compare, rest)) = date_comparator(&value) {
+        let (day_start, day_end) = parse_iso_day_zoned(rest, offset_secs)?;
+        return Some(match compare {
+            Compare::More => Between {
+                low: day_end.saturating_add(1),
+                high: u32::MAX,
+            },
+            Compare::AtLeast => Between {
+                low: day_start,
+                high: u32::MAX,
+            },
+            Compare::Less => Between {
+                low: 0,
+                high: day_start.saturating_sub(1),
+            },
+            Compare::AtMost => Between {
+                low: 0,
+                high: day_end,
+            },
+            Compare::Exactly => Between {
+                low: day_start,
+                high: day_end,
+            },
+        });
+    }
+
+    if let Some((low, high)) = parse_iso_day_zoned(&value, offset_secs) {
+        return Some(Between { low, high });
+    }
 
     let seconds: u64 = match value.as_str() {
         "today" => 24 * 60 * 60,
@@ -380,6 +687,68 @@ fn read_date(value: &str, now: u32) -> Option<Between> {
     })
 }
 
+fn date_comparator(value: &str) -> Option<(Compare, &str)> {
+    for (mark, compare) in [
+        (">=", Compare::AtLeast),
+        ("<=", Compare::AtMost),
+        (">", Compare::More),
+        ("<", Compare::Less),
+        ("=", Compare::Exactly),
+    ] {
+        if let Some(rest) = value.strip_prefix(mark) {
+            return Some((compare, rest));
+        }
+    }
+    None
+}
+
+/// Parses `YYYY-MM-DD` into UTC `[day_start, day_end]` seconds covering that local calendar day
+/// at `offset_secs` (`local = UTC + offset_secs`, so `UTC = local - offset_secs`).
+fn parse_iso_day_zoned(value: &str, offset_secs: i32) -> Option<(u32, u32)> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let y: i64 = value[0..4].parse().ok()?;
+    let m: u32 = value[5..7].parse().ok()?;
+    let d: u32 = value[8..10].parse().ok()?;
+    if !(1..=12).contains(&m) || d == 0 {
+        return None;
+    }
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let max_day = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        _ => return None,
+    };
+    if d > max_day {
+        return None;
+    }
+    // Howard Hinnant's days_from_civil algorithm.
+    let y_adj = y - i64::from(m <= 2);
+    let era = y_adj.div_euclid(400);
+    let yoe = y_adj - era * 400;
+    let m_adj = i64::from(m) + if m > 2 { -3 } else { 9 };
+    let doy = (153 * m_adj + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let utc_midnight = days.checked_mul(86_400)?.checked_sub(i64::from(offset_secs))?;
+    let utc_end = utc_midnight.checked_add(86_399)?;
+    if utc_end < 0 {
+        return None;
+    }
+    let start = u32::try_from(utc_midnight.max(0)).ok()?;
+    let end = u32::try_from(utc_end).ok()?;
+    Some((start, end))
+}
+
 /// Now, in seconds since the epoch.
 pub fn now() -> u32 {
     std::time::SystemTime::now()
@@ -410,7 +779,7 @@ mod tests {
             "quarterly budget report",
             "",
             "   spaced out   ",
-            "*.json",
+            "file.json",
         ] {
             let (asked, filters) = operators_at(typed, 1_700_000_000);
 
@@ -579,11 +948,11 @@ mod tests {
             })
         );
 
-        assert_eq!(read_date("today", now), read_date("1d", now));
-        assert_eq!(read_date("month", now), read_date("30d", now));
-        assert_eq!(read_date("year", now), read_date("365d", now));
+        assert_eq!(read_date("today", now, 0), read_date("1d", now, 0));
+        assert_eq!(read_date("month", now, 0), read_date("30d", now, 0));
+        assert_eq!(read_date("year", now, 0), read_date("365d", now, 0));
         assert_eq!(
-            read_date("6h", now),
+            read_date("6h", now, 0),
             Some(Between {
                 low: now - 6 * 60 * 60,
                 high: u32::MAX
@@ -593,7 +962,7 @@ mod tests {
         // Not "up to now". A file copied off a machine an hour ahead has a
         // write time in the future, and it is the newest thing there is.
         assert_eq!(
-            read_date("today", now).map(|window| window.high),
+            read_date("today", now, 0).map(|window| window.high),
             Some(u32::MAX)
         );
     }
@@ -624,5 +993,209 @@ mod tests {
         assert!(has_extension("archive.tar.gz", "gz"));
         assert!(!has_extension("archive.tar.gz", "tar"));
         assert!(!has_extension("Makefile", "makefile"));
+    }
+
+    #[test]
+    fn dot_and_star_dot_ext_parse_as_ext_filter() {
+        for (typed, want_text, want_ext) in [
+            (".gif", "", "gif"),
+            ("*.gif", "", "gif"),
+            ("cat .GIF", "cat", "gif"),
+            ("backup *.7z", "backup", "7z"),
+            ("*.mp4 clip", "clip", "mp4"),
+        ] {
+            let (asked, filters) = operators_at(typed, 1_700_000_000);
+            assert_eq!(asked, want_text, "{typed:?}");
+            assert_eq!(filters.ext(), &[want_ext.to_string()], "{typed:?}");
+            assert!(filters.sorts_newest_first(), "{typed:?}");
+        }
+
+        for plain in [".", "*.", "..", "./foo", ".5", "file.json", ".a.b"] {
+            let (asked, filters) = operators_at(plain, 1_700_000_000);
+            assert!(
+                std::ptr::eq(asked.as_ptr(), plain.as_ptr()),
+                "{plain:?} was rewritten"
+            );
+            assert!(filters.asked_for_nothing(), "{plain:?} narrowed something");
+        }
+    }
+
+    #[test]
+    fn ext_operator_skips_folders_and_accepts_semicolons() {
+        let (asked, filters) = operators_at("photo ext:png;jpg", 0);
+        assert_eq!(asked, "photo");
+        assert_eq!(filters.ext(), &["png".to_string(), "jpg".to_string()]);
+        assert!(filters.allows(false, 1, 100, "pic.png"));
+        assert!(filters.allows(false, 1, 100, "pic.JPG"));
+        assert!(!filters.allows(true, 0, 100, "pics.png"));
+    }
+
+    #[test]
+    fn kind_operator_matches_fixed_sets_and_rejects_half_typed() {
+        for (typed, expected) in [
+            ("kind:image", FileKind::Image),
+            ("kind:photos", FileKind::Image),
+            ("kind:pic", FileKind::Image),
+            ("kind:picture", FileKind::Image),
+            ("kind:pictures", FileKind::Image),
+            ("kind:video", FileKind::Video),
+            ("kind:movies", FileKind::Video),
+            ("kind:audio", FileKind::Audio),
+            ("kind:music", FileKind::Audio),
+            ("kind:document", FileKind::Document),
+            ("kind:docs", FileKind::Document),
+            ("kind:docu", FileKind::Document),
+            ("kind:archive", FileKind::Archive),
+            ("kind:archives", FileKind::Archive),
+            ("kind:folder", FileKind::Folder),
+            ("kind:folders", FileKind::Folder),
+            ("kind:direc", FileKind::Folder),
+        ] {
+            let (asked, filters) = operators_at(typed, 0);
+            assert_eq!(asked, "", "{typed:?}");
+            assert_eq!(filters.kinds(), &[expected], "{typed:?}");
+            assert!(filters.sorts_newest_first(), "{typed:?}");
+        }
+
+        let (_, img) = operators_at("kind:image", 0);
+        assert!(img.allows(false, 1, 100, "cat.gif"));
+        assert!(img.allows(false, 1, 100, "web.jfif"));
+        assert!(!img.allows(true, 0, 100, "photo.png"));
+
+        let (_, vid) = operators_at("kind:video", 0);
+        assert!(vid.allows(false, 1, 100, "clip.mp4"));
+        assert!(vid.allows(false, 1, 100, "clip.m2ts"));
+        assert!(vid.allows(false, 1, 100, "phone.3gp"));
+        assert!(!vid.allows(false, 1, 100, "main.ts"));
+        assert!(!vid.allows(false, 1, 100, "paint_codecs.d.mts"));
+
+        let (_, doc) = operators_at("kind:document", 0);
+        assert!(doc.allows(false, 1, 100, "notes.pdf"));
+        assert!(!doc.allows(false, 1, 100, "id_ed25519.key"));
+
+        let (_, folder) = operators_at("kind:folder", 0);
+        assert!(folder.allows(true, 0, 100, "photo.png"));
+        assert!(!folder.allows(false, 1, 100, "photo.png"));
+
+        let (_, both) = operators_at("kind:image,video", 0);
+        assert_eq!(both.kinds(), &[FileKind::Image, FileKind::Video]);
+
+        for half in ["kind:", "kind:im", "kind:vi", "kind:fo", "kind:image,bogus"] {
+            let (asked, filters) = operators_at(half, 0);
+            assert_eq!(asked, half, "{half:?}");
+            assert!(filters.asked_for_nothing(), "{half:?}");
+        }
+    }
+
+    #[test]
+    fn path_operator_filters_normalized_full_path() {
+        let (asked, filters) = operators_at("cat path:pictures/memes path:users", 0);
+        assert_eq!(asked, "cat");
+        assert_eq!(
+            filters.paths(),
+            &["pictures\\memes".to_string(), "users".to_string()]
+        );
+        assert!(filters.allows_file(
+            false,
+            1,
+            100,
+            "cat.gif",
+            "c:\\users\\b\\pictures\\memes\\cat.gif",
+        ));
+        assert!(!filters.allows_file(
+            false,
+            1,
+            100,
+            "cat.gif",
+            "c:\\users\\b\\docs\\cat.gif",
+        ));
+    }
+
+    #[test]
+    fn a_path_filter_never_passes_without_a_path() {
+        let (asked, filters) = operators_at("path:downloads", 0);
+        assert_eq!(asked, "");
+        assert!(!filters.asked_for_nothing());
+        assert!(!filters.allows(false, 1, 100, "report.pdf"));
+        assert!(filters.allows_file(
+            false,
+            1,
+            100,
+            "report.pdf",
+            "c:\\users\\b\\downloads\\report.pdf",
+        ));
+        assert!(!filters.allows_file(
+            false,
+            1,
+            100,
+            "report.pdf",
+            "c:\\users\\b\\documents\\report.pdf",
+        ));
+    }
+
+    #[test]
+    fn dm_and_iso_calendar_dates_parse_and_filter_in_local_time() {
+        let now = 1_787_500_000u32;
+        let (asked, dm_week) = operators_zoned("notes dm:week", now, 0);
+        let (_, date_week) = operators_zoned("notes date:week", now, 0);
+        assert_eq!(asked, "notes");
+        assert_eq!(dm_week, date_week);
+
+        // 2026-08-22 00:00:00 UTC is 1_787_356_800.
+        // At UTC-8 (-28_800), local 2026-08-22 runs from 2026-08-22 08:00:00 UTC
+        // (1_787_385_600) through 2026-08-23 07:59:59 UTC (1_787_471_999).
+        let (_, local_day) = operators_zoned("date:2026-08-22", now, -28_800);
+        let utc_2026_08_23_01 = 1_787_356_800 + 25 * 3_600;
+        let utc_2026_08_22_07 = 1_787_356_800 + 7 * 3_600;
+        assert!(local_day.allows(false, 1, utc_2026_08_23_01, "late.txt"));
+        assert!(!local_day.allows(false, 1, utc_2026_08_22_07, "early.txt"));
+
+        let (_, ge) = operators_zoned("dm:>=2026-08-22", now, 0);
+        assert!(ge.allows(false, 1, 1_787_356_800, "on.txt"));
+        assert!(!ge.allows(false, 1, 1_787_356_799, "before.txt"));
+
+        let (_, band) = operators_zoned("date:2026-08-20..2026-08-22", now, 0);
+        assert!(band.allows(false, 1, 1_787_356_800 + 86_399, "end.txt"));
+        assert!(!band.allows(false, 1, 1_787_356_800 + 86_400, "after.txt"));
+
+        // Invalid calendar date stays plain text.
+        let (asked, bad) = operators_zoned("date:2026-02-30", now, 0);
+        assert_eq!(asked, "date:2026-02-30");
+        assert!(bad.asked_for_nothing());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_local_offset_is_the_one_windows_applies() {
+        #[repr(C)]
+        struct FileTime {
+            low: u32,
+            high: u32,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn FileTimeToLocalFileTime(
+                lp_file_time: *const FileTime,
+                lp_local_file_time: *mut FileTime,
+            ) -> i32;
+        }
+        const WINDOWS_TO_UNIX_SECS: u64 = 11_644_473_600;
+        const TICKS_PER_SEC: u64 = 10_000_000;
+        let utc_ticks = (u64::from(now()) + WINDOWS_TO_UNIX_SECS) * TICKS_PER_SEC;
+        let utc = FileTime {
+            low: utc_ticks as u32,
+            high: (utc_ticks >> 32) as u32,
+        };
+        let mut local = FileTime { low: 0, high: 0 };
+        // SAFETY: both pointers refer to valid `FileTime` values.
+        let ok = unsafe { FileTimeToLocalFileTime(&utc, &mut local) };
+        assert_ne!(ok, 0, "FileTimeToLocalFileTime failed");
+        let local_ticks = u64::from(local.low) | (u64::from(local.high) << 32);
+        let shift_secs = ((local_ticks as i128 - utc_ticks as i128) / TICKS_PER_SEC as i128) as i32;
+        assert_eq!(local_offset_secs(), shift_secs);
+        assert_eq!(
+            operators_at("date:2026-08-22", 1_787_500_000).1,
+            operators_zoned("date:2026-08-22", 1_787_500_000, shift_secs).1
+        );
     }
 }
