@@ -312,7 +312,7 @@ fn prank_equals_strings() {
     let walk = began.elapsed().as_secs_f64();
     let mut fake = Fake::new(1);
     let (header, _) = build::build(&mut fake.store, &plan(1, 1), &mut live).expect("a build");
-    let base = build::read(&fake.store, 0, 1).expect("the base reads");
+    let base = build::read(&fake.store, 0, 1, true).expect("the base reads");
     let all = paths(&entries);
     let by_name: HashMap<(usize, &str), usize> = entries
         .iter()
@@ -505,15 +505,16 @@ pub fn change(index: &mut Index, fake: &mut Fake, folders: u32, files: u32, per:
     }
 }
 
-/// Opening at the cap (S11): the replay, the publish and the search side's upkeep take one tree
-/// descent a folder with records and two binary searches a changed entry, within 0.5 s, 1 s and
-/// 2 s at 65,536, 131,072 and 262,144 changed entries (bench lines).
+/// Opening at the cap (S11) on a base of P0's size (4,096 folders of 264 files, 1,085,440
+/// entries): the replay, the publish and the search side's upkeep take one tree descent a folder
+/// with records and two binary searches a changed entry, check no base file's CRC, and take at
+/// most 0.5 s, 1 s and 2 s at 65,536, 131,072 and 262,144 changed entries (bench lines).
 #[test]
 #[ignore = "release, through build-slot"]
 fn open_and_publish_at_the_cap() {
     for (changed, limit) in [(65_536u32, 0.5f64), (131_072, 1.0), (262_144, 2.0)] {
-        let folders = 1_024u32;
-        let files = 256u32;
+        let folders = 4_096u32;
+        let files = 264u32;
         let per = changed / folders;
         let mut fake = Fake::new(11);
         synthetic(&mut fake, folders, files);
@@ -537,6 +538,7 @@ fn open_and_publish_at_the_cap() {
             work.key_searches
         );
         assert_eq!(listed, u64::from(changed));
+        assert_eq!(index.counts.crc_bytes, 0, "the open checked the base's CRCs");
         assert_eq!(work.descents, with_records, "not one descent a folder with records");
         assert_eq!(work.order_searches, 2 * listed, "not two searches a changed entry");
     }

@@ -233,6 +233,9 @@ pub struct Base {
     pub n: u64,
     pub header: Header,
     files: Vec<Arc<Vec<u8>>>,
+    /// The bytes whose CRCs were checked when it was read: all its files' at a new base's first
+    /// open, none at the open of a base `CURRENT` names.
+    pub checked: u64,
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> u32 {
@@ -243,18 +246,20 @@ impl Base {
     /// The base of a unit that has none yet: its root alone, no entries.
     pub fn empty(unit: u32, root: u64) -> Self {
         let built = super::build::empty(unit, root);
-        Base::from_files(0, &built.header.encode(), built.files).expect("an empty base reads")
+        Base::from_files(0, &built.header.encode(), built.files, true).expect("an empty base reads")
     }
 
-    /// A base from its header's bytes and its files, verified: the header's CRC, every file's
-    /// length and CRC (design 3.3, verify at open).
-    pub fn from_files(n: u64, header: &[u8], files: Vec<Vec<u8>>) -> Option<Self> {
+    /// A base from its header's bytes and its files: the header's CRC and every file's length
+    /// checked, and with `crcs` every file's CRC too, which a new base gets once, at its first
+    /// open after its build (design 3.3). A base `CURRENT` names was checked so before it was
+    /// named.
+    pub fn from_files(n: u64, header: &[u8], files: Vec<Vec<u8>>, crcs: bool) -> Option<Self> {
         let header = Header::decode(header)?;
         if files.len() != FILES.len() {
             return None;
         }
         for (at, file) in files.iter().enumerate() {
-            if file.len() as u64 != header.lengths[at] || crc32(file) != header.crcs[at] {
+            if file.len() as u64 != header.lengths[at] || (crcs && crc32(file) != header.crcs[at]) {
                 return None;
             }
         }
@@ -284,10 +289,16 @@ impl Base {
         {
             return None;
         }
+        let checked = if crcs {
+            files.iter().map(|file| file.len() as u64).sum()
+        } else {
+            0
+        };
         Some(Base {
             n,
             header,
             files: files.into_iter().map(Arc::new).collect(),
+            checked,
         })
     }
 

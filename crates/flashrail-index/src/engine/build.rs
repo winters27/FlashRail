@@ -1131,12 +1131,13 @@ pub fn files_of(unit: u32, n: u64) -> Vec<String> {
         .collect()
 }
 
-/// Reads `base-<n>\` back, verified (design 3.3): `None` when a file is missing or corrupt.
-pub fn read(io: &dyn Storage, unit: u32, n: u64) -> Option<base::Base> {
+/// Reads `base-<n>\` back (design 3.3): `None` when a file is missing, its header is torn, a
+/// length does not match, or, with `crcs`, a CRC does not.
+pub fn read(io: &dyn Storage, unit: u32, n: u64, crcs: bool) -> Option<base::Base> {
     let header = io.read(&base::file_name(unit, n, "header.bin")).ok()?;
     let mut files = Vec::with_capacity(FILES.len());
     for name in FILES {
         files.push(io.read(&base::file_name(unit, n, name)).ok()?);
     }
-    base::Base::from_files(n, &header, files)
+    base::Base::from_files(n, &header, files, crcs)
 }

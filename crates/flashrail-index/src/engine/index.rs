@@ -125,6 +125,9 @@ pub struct Counts {
     pub switch_tries: u64,
     pub installs: u64,
     pub rewrites: u64,
+    /// Bytes of base files whose CRCs were checked: a new base's, once, at its read-back after
+    /// its build; never an installed base's at open.
+    pub crc_bytes: u64,
 }
 
 struct Unit {
@@ -179,6 +182,8 @@ pub struct Index {
     /// A job step the store refused: retried at a wake that happens anyway.
     blocked: bool,
     blocked_by: Option<StoreError>,
+    /// The new base a rebuild read back and checked, kept for its switch and every retry of it.
+    built: Option<Arc<Base>>,
     generation: u64,
     /// Maps of pairs no longer published, unmapped and deleted once the search side lets go.
     retired: Vec<(Vec<MapId>, Vec<String>)>,
@@ -250,6 +255,7 @@ impl Index {
             waiting: false,
             blocked: false,
             blocked_by: None,
+            built: None,
             generation: 0,
             retired: Vec::new(),
             attempts: 0,
@@ -263,9 +269,12 @@ impl Index {
             let Some(current) = storage::read_current(io.stored(), id) else {
                 continue;
             };
-            let Some(base) = build::read(io.stored(), id, current.base) else {
+            // Lengths and the header's CRC only: the files' CRCs were checked at the base's
+            // first open, before `CURRENT` named it (design 3.3).
+            let Some(base) = build::read(io.stored(), id, current.base, false) else {
                 continue;
             };
+            index.counts.crc_bytes += base.checked;
             let list = storage::list_name(id, current.base, current.list);
             let Ok(bytes) = io.stored().read(&list) else {
                 continue;
@@ -273,7 +282,6 @@ impl Index {
             let Some(header) = ListHeader::decode(&bytes) else {
                 continue;
             };
-            currents.push(current);
             let meta = metas
                 .iter()
                 .find(|meta| meta.id == id)
@@ -284,15 +292,28 @@ impl Index {
                     root: base.header.root,
                     present: false,
                 });
-            let mut tables = Tables::new(id, Arc::new(base), header.floor);
-            let (records, end) = records::replay(&bytes);
-            let mut last = header.last;
-            for (at, record) in &records {
-                match record {
-                    Record::Repl(repl) => tables.apply(repl, *at),
-                    Record::Commit(commit) => last = *commit,
+            // The replay and one derivation decode every structure the tree walks: a pair that
+            // makes them panic is withdrawn as a corrupt one is (its files deleted below), and
+            // the unit starts again empty.
+            let root = meta.root;
+            let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut tables = Tables::new(id, Arc::new(base), header.floor);
+                let (records, end) = records::replay(&bytes);
+                let mut last = header.last;
+                for (at, record) in &records {
+                    match record {
+                        Record::Repl(repl) => tables.apply(repl, *at),
+                        Record::Commit(commit) => last = *commit,
+                    }
                 }
-            }
+                let mut work = Work::default();
+                let _ = current_tree(&tables, root, &mut work);
+                (tables, end, last)
+            }));
+            let Ok((tables, end, last)) = decoded else {
+                continue;
+            };
+            currents.push(current);
             index.units.insert(
                 id,
                 Unit {
@@ -752,6 +773,7 @@ impl Index {
                 self.deletes.add(storage::list_name(unit, n, 0));
                 self.job = None;
                 self.blocked = false;
+                self.built = None;
                 self.deletes.retry(io.storage())?;
             }
         }
@@ -861,14 +883,18 @@ impl Index {
             }
             2 => {
                 let n = self.units[&id].n + 1;
-                if build::read(io.stored(), id, n).is_none() {
+                // The new base's first open: every file's CRC checked, once; the switch and each
+                // of its retries take this base as read here.
+                let Some(base) = build::read(io.stored(), id, n, true) else {
                     // A base that does not read back is withdrawn; the rebuild stays due.
                     for file in build::files_of(id, n) {
                         self.deletes.add(file);
                     }
                     self.job = None;
                     return Ok(());
-                }
+                };
+                self.counts.crc_bytes += base.checked;
+                self.built = Some(Arc::new(base));
                 self.job = Some(Job::Rebuild {
                     unit: id,
                     step: 3,
@@ -895,11 +921,10 @@ impl Index {
     ) -> Result<(), StoreError> {
         self.counts.switch_tries += 1;
         let n = self.units[&id].n + 1;
-        let Some(new_base) = build::read(io.stored(), id, n) else {
+        let Some(new_base) = self.built.clone() else {
             self.job = None;
             return Ok(());
         };
-        let new_base = Arc::new(new_base);
         let unit = &self.units[&id];
         let mut fresh = Tables::new(id, new_base.clone(), floor);
         fresh.stamps = unit.tables.stamps.clone();
@@ -979,6 +1004,7 @@ impl Index {
         gone.push(storage::list_name(id, old.0, old.1));
         self.job = None;
         self.waiting = false;
+        self.built = None;
         self.publish_retiring(io, id, gone)?;
         io.reach(Point::InsideSwitch(2));
         self.shared.borrow_mut().shrink();

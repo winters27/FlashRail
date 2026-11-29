@@ -5,13 +5,14 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+use flashrail_index::engine::build;
 use flashrail_index::engine::index::{Bounds, Index, Listed, Scope, UnitBatch, UnitMeta};
 use flashrail_index::engine::publish::Row;
 use flashrail_index::engine::records::{
     self, Commit, Entry, Header, Kind, Outcome, Repl, REPL_FIXED,
 };
 use flashrail_index::engine::storage;
-use flashrail_index::platform::fake::store::WriteKind;
+use flashrail_index::platform::fake::store::{StopKind, WriteKind};
 use flashrail_index::platform::fake::Fake;
 use flashrail_index::platform::{Storage, StoreError};
 
@@ -548,6 +549,42 @@ fn equal_relist_appends_nothing() {
     }
 }
 
+/// An installed base opens on its lengths and its header's CRC alone: its files' CRCs were
+/// checked once, when its rebuild read it back, and no open checks them again (design 3.3).
+#[test]
+fn an_installed_base_opens_without_a_crc_pass() {
+    let mut fake = Fake::new(16);
+    let (index, world) = based(&mut fake, 3, 4);
+    assert!(index.counts.crc_bytes > 0, "the rebuild checked nothing");
+    drop(index);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    let index = open(&mut fake, 1).expect("open");
+    assert_eq!(index.counts.crc_bytes, 0, "the open checked the base's CRCs");
+    assert_eq!(rows(&index, &fake), world.rows());
+}
+
+/// A base `CURRENT` names whose decode panics at open (every folder's own entry points past the
+/// entries) is withdrawn as a corrupt one is: the open answers, the pair is deleted, and the
+/// unit starts again empty.
+#[test]
+fn a_corrupt_installed_base_is_withdrawn_at_open() {
+    let mut fake = Fake::new(17);
+    let (index, _) = based(&mut fake, 3, 4);
+    let n = index.pair(0).expect("a pair").0;
+    drop(index);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    let fents = flashrail_index::engine::base::file_name(0, n, "fents.bin");
+    let length = fake.store.bytes(&fents).map_or(0, <[u8]>::len);
+    fake.store.write(&fents, 0, &vec![0xEEu8; length]).expect("the corruption");
+    let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| open(&mut fake, 1)));
+    assert!(opened.is_ok(), "the open panicked on a corrupt base");
+    let index = opened.expect("no panic").expect("open");
+    assert!(!fake.store.exists(&storage::current_name(0)), "the corrupt pair is still named");
+    assert!(rows(&index, &fake).is_empty(), "a corrupt base answers");
+}
+
 /// One changed file in a base folder appends one `REPL` of exactly 56 bytes plus the folder's
 /// name, its path and the changed child's entry, one `COMMIT` and one flush (S20, round 7
 /// design m10).
@@ -764,6 +801,7 @@ fn commit_replace_retries() {
     batch(&mut index, &mut fake, world.all()).expect("a batch");
     let rebuilds = index.counts.rebuilds;
     let tries = index.counts.switch_tries;
+    let checked = index.counts.crc_bytes;
     fake.store.hold(&storage::current_name(0), false);
     index.start(true);
     finish_job(&mut index, &mut fake);
@@ -785,6 +823,14 @@ fn commit_replace_retries() {
     assert_eq!(installed, base + 1, "the new pair never installed");
     assert_eq!(index.counts.rebuilds - rebuilds, 1, "a rebuild was redone");
     assert_eq!(index.counts.switch_tries - tries, 52, "the switch was not retried each batch");
+    let base = build::read(&fake.store, 0, installed, false).expect("the new base reads");
+    let checked = index.counts.crc_bytes - checked;
+    assert_eq!(
+        checked,
+        base.bytes(),
+        "the new base's CRCs were checked {:.1} times over its 52 switch tries",
+        checked as f64 / base.bytes() as f64
+    );
     assert_eq!(rows(&index, &fake), world.rows());
 }
 
