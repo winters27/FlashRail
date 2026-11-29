@@ -13,7 +13,7 @@ use flashrail_index::engine::records::{
 use flashrail_index::engine::storage;
 use flashrail_index::platform::fake::store::WriteKind;
 use flashrail_index::platform::fake::Fake;
-use flashrail_index::platform::StoreError;
+use flashrail_index::platform::{Storage, StoreError};
 
 pub const ROOT: u64 = 1;
 
@@ -349,6 +349,93 @@ fn unplaced_folder_leaves_the_known_set_at_a_rebuild() {
     }
     batch(&mut index, &mut fake, listings).expect("a batch");
     assert_eq!(rows(&index, &fake), world.rows(), "the folder's files are lost");
+}
+
+/// The build's scratch files still named in the store.
+fn scratch_of(fake: &Fake) -> Vec<String> {
+    fake.store
+        .files()
+        .into_iter()
+        .filter(|file| file.contains("\\build-"))
+        .collect()
+}
+
+/// The mappings the last publish names: every mapping the index holds between jobs.
+fn published_maps(index: &Index) -> usize {
+    index
+        .shared()
+        .borrow()
+        .mapped
+        .as_ref()
+        .map_or(0, |value| value.units.iter().map(|unit| unit.maps.len()).sum())
+}
+
+/// A rebuild whose k-th write fails, for every k (runs of 4,096 bytes, so its sorts spill to
+/// scratch): the failed step leaves no scratch file of the build and holds none of its
+/// mappings, and the retry at a wake that happens anyway installs the base.
+#[test]
+fn a_failed_build_leaves_no_scratch_and_a_retry_installs() {
+    let mut world = World::new();
+    for at in 0..8u32 {
+        let key = world.mkdir(ROOT, &format!("D{at:03}"));
+        for one in 0..40u32 {
+            let name = format!("a name long enough {one:05}.txt");
+            world.put(key, file(&name, 1 + one % 7, 1000 + one));
+        }
+    }
+    let bounds = Bounds {
+        growth: 4096,
+        run_bytes: 4096,
+        ..Bounds::FULL
+    };
+    let mut with_mapped_runs = 0u32;
+    for k in 0u32.. {
+        let mut fake = Fake::new(14);
+        let mut index = Index::open(&mut fake, 1, scope(), bounds, vec![meta()]).expect("open");
+        batch(&mut index, &mut fake, world.all()).expect("the first batch");
+        index.start(true);
+        let from = fake.store.log.len();
+        fake.store.fail_write = Some(k);
+        for _ in 0..32 {
+            if !index.wants_a_step() {
+                break;
+            }
+            let Err(error) = index.step(&mut fake) else {
+                continue;
+            };
+            assert_eq!(error, StoreError::Full, "write {k}: the step failed with {error:?}");
+            // A rank run was made and the rank merge had begun writing `nodes.bin`: the
+            // failure came while runs were mapped.
+            let log = &fake.store.log[from..];
+            let ran = log
+                .iter()
+                .any(|logged| logged.file.contains("-rank-") && logged.file.ends_with(".tmp"));
+            let merging = log.iter().any(|logged| logged.file.ends_with("\\nodes.bin"));
+            if ran && merging {
+                with_mapped_runs += 1;
+            }
+            let left = scratch_of(&fake);
+            assert!(left.is_empty(), "write {k}: the failed build left {left:?}");
+            assert_eq!(
+                fake.store.maps_held(),
+                published_maps(&index),
+                "write {k}: the failed build holds its mappings"
+            );
+            index.retry(&mut fake).expect("a retry");
+        }
+        if fake.store.fail_write.is_some() {
+            // The job made fewer than k + 1 writes: every one of them has failed once.
+            break;
+        }
+        assert!(index.settled(), "write {k}: the rebuild did not install: {:?}", index.job());
+        assert_eq!(index.pair(0).expect("a pair").0, 1, "write {k}: base 1 is not installed");
+        assert!(scratch_of(&fake).is_empty(), "write {k}: scratch left after the install");
+        assert_eq!(rows(&index, &fake), world.rows(), "write {k}");
+    }
+    assert!(
+        with_mapped_runs >= 10,
+        "only {with_mapped_runs} failures came while the build's runs were mapped"
+    );
 }
 
 /// An equal re-list appends nothing (S15, S20): 0 bytes, 0 writes, 0 flushes, with the list

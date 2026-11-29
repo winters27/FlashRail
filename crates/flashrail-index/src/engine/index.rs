@@ -177,6 +177,8 @@ pub struct Index {
     generation: u64,
     /// Maps of pairs no longer published, unmapped and deleted once the search side lets go.
     retired: Vec<(Vec<MapId>, Vec<String>)>,
+    /// Rebuild tries made in this process: each try's scratch names carry its number.
+    attempts: u32,
     pub replace: Replace,
     pub counts: Counts,
 }
@@ -245,6 +247,7 @@ impl Index {
             blocked_by: None,
             generation: 0,
             retired: Vec::new(),
+            attempts: 0,
             replace: Replace::Handle,
             counts: Counts::default(),
         };
@@ -803,6 +806,7 @@ impl Index {
             0 => {
                 // The merge: the tree at L, written as the new base.
                 self.deletes.retry(io.storage())?;
+                self.attempts += 1;
                 let roots = self.root_keys(id);
                 let unit = &self.units[&id];
                 let n = unit.n + 1;
@@ -817,6 +821,7 @@ impl Index {
                     noise_version: self.scope.noise_version,
                     defaults_version: self.scope.defaults_version,
                     run_bytes: self.bounds.run_bytes,
+                    attempt: self.attempts,
                 };
                 let mut live = LiveTree {
                     tables: &unit.tables,

@@ -255,6 +255,7 @@ fn plan(n: u64, root: u64) -> Plan {
         noise_version: 1,
         defaults_version: 1,
         run_bytes: 8 << 20,
+        attempt: 0,
     }
 }
 

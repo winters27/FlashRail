@@ -9,7 +9,7 @@
 //! The walk asks a [`Live`] source for each placed folder's content: the merge's tree at its
 //! snapshot (current_tree, design 4.2), or a test's synthetic tree.
 
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
 
 use super::base::{self, Header, F_CASE, F_DEMOTED, F_HIDDEN, FILES, NO_ENTRY, SUB};
 use super::order;
@@ -46,6 +46,9 @@ pub struct Plan {
     pub defaults_version: u32,
     /// The run size of every sort, in bytes.
     pub run_bytes: usize,
+    /// Which try at this base it is: scratch names carry it, so a try never meets a file an
+    /// earlier one left.
+    pub attempt: u32,
 }
 
 /// What a build wrote, and what it took.
@@ -505,16 +508,127 @@ fn flags_of(entry: &Entry, demoted: bool, content: Option<&Option<FolderContent>
     flags
 }
 
+/// The build's storage: every call passes through, and the scratch files it creates and the
+/// mappings it makes are noted until they are closed and unmapped.
+struct Owned<'a> {
+    inner: &'a mut dyn Storage,
+    scratch: BTreeSet<String>,
+    maps: BTreeSet<MapId>,
+}
+
+impl Owned<'_> {
+    /// Unmaps every mapping and closes every scratch file still noted; delete-on-close, they go.
+    /// A stopped store answers nothing here: its handles went with the process.
+    fn release(&mut self) {
+        for map in std::mem::take(&mut self.maps) {
+            self.inner.unmap(map);
+        }
+        for file in std::mem::take(&mut self.scratch) {
+            let _ = self.inner.close(&file);
+        }
+    }
+}
+
+/// The build returned, failed or panicked: nothing it made stays open or mapped.
+impl Drop for Owned<'_> {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+impl Storage for Owned<'_> {
+    fn create(&mut self, file: &str, delete_on_close: bool) -> Result<(), StoreError> {
+        self.inner.create(file, delete_on_close)?;
+        if delete_on_close {
+            self.scratch.insert(file.to_string());
+        }
+        Ok(())
+    }
+    fn write(&mut self, file: &str, offset: u64, bytes: &[u8]) -> Result<(), StoreError> {
+        self.inner.write(file, offset, bytes)
+    }
+    fn set_len(&mut self, file: &str, len: u64) -> Result<(), StoreError> {
+        self.inner.set_len(file, len)
+    }
+    fn flush(&mut self, file: &str) -> Result<(), StoreError> {
+        self.inner.flush(file)
+    }
+    fn close(&mut self, file: &str) -> Result<(), StoreError> {
+        self.inner.close(file)?;
+        self.scratch.remove(file);
+        Ok(())
+    }
+    fn map(&mut self, file: &str, delete_sharing: bool) -> Result<MapId, StoreError> {
+        let map = self.inner.map(file, delete_sharing)?;
+        self.maps.insert(map);
+        Ok(map)
+    }
+    fn view(&self, map: MapId) -> Result<Vec<u8>, StoreError> {
+        self.inner.view(map)
+    }
+    fn view_at(&self, map: MapId, offset: u64, len: usize) -> Result<Vec<u8>, StoreError> {
+        self.inner.view_at(map, offset, len)
+    }
+    fn unmap(&mut self, map: MapId) {
+        self.inner.unmap(map);
+        self.maps.remove(&map);
+    }
+    fn allocated(&self, file: &str) -> Result<u64, StoreError> {
+        self.inner.allocated(file)
+    }
+    fn replace(&mut self, from: &str, to: &str) -> Result<(), StoreError> {
+        self.inner.replace(from, to)
+    }
+    fn replace_by_move(&mut self, from: &str, to: &str) -> Result<(), StoreError> {
+        self.inner.replace_by_move(from, to)
+    }
+    fn delete(&mut self, file: &str) -> Result<(), StoreError> {
+        self.inner.delete(file)
+    }
+    fn read(&self, file: &str) -> Result<Vec<u8>, StoreError> {
+        self.inner.read(file)
+    }
+    fn exists(&self, file: &str) -> bool {
+        self.inner.exists(file)
+    }
+    fn files(&self) -> Vec<String> {
+        self.inner.files()
+    }
+    fn lock(&mut self, owner: u32) -> Result<(), StoreError> {
+        self.inner.lock(owner)
+    }
+    fn free_space(&self) -> u64 {
+        self.inner.free_space()
+    }
+}
+
 /// Builds base `plan.n` of `plan.unit` from `live`, writing every file of `base-<n>\`. Nothing is
 /// flushed: the caller flushes each of [`FILES`] and `header.bin` before naming the base.
+///
+/// Every scratch file the build creates and every mapping it makes is noted as it goes, and all
+/// of them are unmapped and closed when the build returns, an error, a success or a panic, so a
+/// failed build holds no disk and no mapping (design 6.3).
 pub fn build(
+    io: &mut dyn Storage,
+    plan: &Plan,
+    live: &mut dyn Live,
+) -> Result<(Header, Built), StoreError> {
+    let mut owned = Owned {
+        inner: io,
+        scratch: BTreeSet::new(),
+        maps: BTreeSet::new(),
+    };
+    build_in(&mut owned, plan, live)
+}
+
+fn build_in(
     io: &mut dyn Storage,
     plan: &Plan,
     live: &mut dyn Live,
 ) -> Result<(Header, Built), StoreError> {
     let unit = plan.unit;
     let file = |name: &str| base::file_name(unit, plan.n, name);
-    let scratch = |name: &str| format!("{unit}\\build-{}-{name}", plan.n);
+    let scratch = |name: &str| format!("{unit}\\build-{}-{}-{name}", plan.n, plan.attempt);
     let run = plan.run_bytes;
     let cap = (run / 4).clamp(4096, 1 << 20);
 

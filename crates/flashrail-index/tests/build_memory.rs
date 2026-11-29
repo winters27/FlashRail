@@ -258,6 +258,7 @@ fn peak_of(entries: u64, run_bytes: usize) -> (f64, u32, f64) {
         noise_version: 1,
         defaults_version: 1,
         run_bytes,
+        attempt: 0,
     };
     let before = LIVE.load(Ordering::Relaxed);
     PEAK.store(before, Ordering::Relaxed);

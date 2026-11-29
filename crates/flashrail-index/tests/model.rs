@@ -436,6 +436,21 @@ fn check_mapped_refusals(refuses: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// `fail_write` fails one coming write with `Full` and no other, where `full` fails every write:
+/// a write failing inside a step that makes many.
+#[test]
+fn fake_store_fails_one_write() {
+    let mut store = FakeStore::new(19);
+    store.fail_write = Some(2);
+    store.create("a", false).expect("write 0, a create");
+    store.write("a", 0, b"one").expect("write 1");
+    assert_eq!(store.set_len("a", 4096), Err(StoreError::Full), "write 2 did not fail");
+    assert_eq!(store.fail_write, None, "the failure is not spent");
+    store.set_len("a", 4096).expect("the next write passes");
+    store.write("a", 0, b"two").expect("and the one after");
+    assert_eq!(store.read("a").map(|bytes| bytes.len()), Ok(4096));
+}
+
 #[test]
 fn sabotage_store_maps_refuse_nothing() {
     red("refuses_mapped off", check_mapped_refusals(false));

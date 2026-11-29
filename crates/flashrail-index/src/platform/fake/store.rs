@@ -115,6 +115,10 @@ pub struct FakeStore {
     pub log: Vec<Logged>,
     pub holders: Vec<Holder>,
     pub full: bool,
+    /// Fail the `nth` (from 0) coming write (a create, a write or a growth) with `Full`, once:
+    /// a write failing inside a step that makes many, where `full` fails every write for whole
+    /// steps.
+    pub fail_write: Option<u32>,
     /// Stop at the `nth` (from 0) coming write of this kind, as this kind of stop.
     pub stop_at: Option<(WriteKind, u32, StopKind)>,
     pub stopped: bool,
@@ -165,6 +169,7 @@ impl FakeStore {
             log: Vec::new(),
             holders: Vec::new(),
             full: false,
+            fail_write: None,
             stop_at: None,
             stopped: false,
             last_stop: None,
@@ -223,6 +228,16 @@ impl FakeStore {
     fn point(&mut self, kind: WriteKind, file: &str) -> Result<(), StoreError> {
         if self.stopped {
             return Err(StoreError::Stopped);
+        }
+        if kind == WriteKind::Write {
+            match self.fail_write {
+                Some(0) => {
+                    self.fail_write = None;
+                    return Err(StoreError::Full);
+                }
+                Some(nth) => self.fail_write = Some(nth - 1),
+                None => {}
+            }
         }
         self.log.push(Logged {
             kind,
@@ -404,6 +419,11 @@ impl FakeStore {
 
     pub fn release(&mut self) {
         self.holders.clear();
+    }
+
+    /// How many mappings the index holds.
+    pub fn maps_held(&self) -> usize {
+        self.maps.len()
     }
 }
 
