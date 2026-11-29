@@ -612,6 +612,36 @@ fn one_change_one_repl() {
     assert_eq!(rows(&index, &fake), world.rows());
 }
 
+/// A folder placed with no usable content at a rebuild's snapshot (its record was listed at the
+/// path it had before its parent was renamed) is written by the merge as `unlisted`, and after
+/// the switch the tree still says it is unlisted, so its deep re-list goes on; that re-list makes
+/// its files answer at its new path (design 6.1).
+#[test]
+fn a_folder_the_merge_wrote_unlisted_stays_unlisted_after_the_switch() {
+    let mut fake = Fake::new(18);
+    let mut world = World::new();
+    let d = world.mkdir(ROOT, "D");
+    let f = world.mkdir(d, "F");
+    world.put(f, file("f1", 1, 1));
+    let mut index = open(&mut fake, 1).expect("open");
+    batch(&mut index, &mut fake, world.all()).expect("a batch");
+    rebuild(&mut index, &mut fake);
+    world.put(f, file("f2", 1, 2));
+    batch(&mut index, &mut fake, vec![world.listing(f)]).expect("a batch");
+    world.mv(d, ROOT, "E");
+    batch(&mut index, &mut fake, vec![world.listing(ROOT), world.listing(d)]).expect("a batch");
+    let tree = index.tree(0).expect("a tree");
+    assert!(tree.unlisted.contains(&f), "the folder is not unlisted before the switch");
+    rebuild(&mut index, &mut fake);
+    let tree = index.tree(0).expect("a tree");
+    assert!(
+        tree.unlisted.contains(&f),
+        "the folder the merge wrote unlisted is not unlisted after the switch"
+    );
+    batch(&mut index, &mut fake, vec![world.listing(f)]).expect("its deep re-list");
+    assert_eq!(rows(&index, &fake), world.rows());
+}
+
 /// One file into a 71,172-entry folder (P0's widest; round 7 design M10): the record's body is
 /// under 1 KB and holds 1 changed entry, the publish anchors 1 entry, and the merge of the
 /// listing with the content takes at most 71,173 steps.

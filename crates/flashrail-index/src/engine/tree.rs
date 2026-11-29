@@ -181,6 +181,7 @@ pub fn current_tree(tables: &Tables, root: u64, work: &mut Work) -> Tree {
         ..Tree::default()
     };
     let mut queue: VecDeque<u64> = VecDeque::new();
+    let mut listed_nowhere: HashSet<u64> = HashSet::new();
 
     // 1. Base folders at their base place, parents first (ordinals run depth first).
     for ordinal in 0..folders as u32 {
@@ -194,20 +195,42 @@ pub fn current_tree(tables: &Tables, root: u64, work: &mut Work) -> Tree {
                 let kind = base
                     .folder_entry(ordinal)
                     .map_or(Kind::File, |rank| base.entry(rank).kind);
-                tree.state_of(parent) != NOWHERE
+                // Its base parent is at its base place and lists it there: a parent with no
+                // record lists it in its base content by construction.
+                let listed = tree.state_of(parent) != NOWHERE
                     && kind.placed()
-                    && tables
-                        .pointer(key)
-                        .is_some_and(|(at, own)| at == parent_key && own == name)
-                    // Placed with its content, whatever its listing's outcome but the merge's
-                    // `unlisted`: a refused folder or a placeholder holds no content but the
-                    // chain entries on a named root's path below it.
-                    && tables
-                        .header_outcome(key)
-                        .is_some_and(|outcome| outcome != Outcome::Unlisted)
-                    // A parent with no record lists it in its base content by construction.
                     && (!tables.folders.contains_key(&parent_key)
-                        || tables.lists(parent_key, name, key))
+                        || tables.lists(parent_key, name, key));
+                let pointed = tables
+                    .pointer(key)
+                    .is_some_and(|(at, own)| at == parent_key && own == name);
+                // Placed with its content, whatever its listing's outcome but `unlisted`: a
+                // refused folder or a placeholder holds no content but the chain entries on a
+                // named root's path below it.
+                let unlisted = tables.header_outcome(key) == Some(Outcome::Unlisted);
+                if listed && pointed && unlisted {
+                    // Written `unlisted` (the merge's, design 6.1): placed at its base place with
+                    // no usable content, so it stays unlisted after the switch and its deep
+                    // re-list goes on. Its own entry answers in its parent; its state byte stays
+                    // NOWHERE, so none of its base entries does.
+                    tree.placed.insert(
+                        key,
+                        Place {
+                            parent: parent_key,
+                            name: name.to_vec(),
+                            kind,
+                            usable: false,
+                            at_base: true,
+                        },
+                    );
+                    continue;
+                }
+                if listed && !pointed {
+                    // Its base parent's content lists it while it says it is somewhere else: it
+                    // is unlisted unless step 2 places it there.
+                    listed_nowhere.insert(key);
+                }
+                listed && pointed
             }
         };
         if !at_base {
@@ -266,7 +289,6 @@ pub fn current_tree(tables: &Tables, root: u64, work: &mut Work) -> Tree {
             queue.push_back(root);
         }
     }
-    let mut listed_nowhere: HashSet<u64> = HashSet::new();
     while let Some(folder) = queue.pop_front() {
         let at_base = tree.placed.get(&folder).is_some_and(|place| place.at_base);
         let children: Vec<Entry> = if at_base {
