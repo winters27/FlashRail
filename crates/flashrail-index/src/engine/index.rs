@@ -184,6 +184,9 @@ pub struct Index {
     blocked_by: Option<StoreError>,
     /// The new base a rebuild read back and checked, kept for its switch and every retry of it.
     built: Option<Arc<Base>>,
+    /// The removed exclusions (folded) each unit still owes its `unlisted` markers for: written
+    /// at the scope change, else before the next batch appends anything.
+    owed: BTreeMap<u32, Vec<String>>,
     generation: u64,
     /// Maps of pairs no longer published, unmapped and deleted once the search side lets go.
     retired: Vec<(Vec<MapId>, Vec<String>)>,
@@ -260,6 +263,7 @@ impl Index {
             blocked: false,
             blocked_by: None,
             built: None,
+            owed: BTreeMap::new(),
             generation: 0,
             retired: Vec::new(),
             attempts: 0,
@@ -496,9 +500,112 @@ impl Index {
         if scope == self.scope {
             return Ok(());
         }
+        let opened: Vec<String> = self
+            .scope
+            .excluded
+            .iter()
+            .filter(|old| !scope.excluded.contains(old))
+            .map(|old| folded(old))
+            .collect();
         self.predicate = Predicate::new(&scope.roots, &scope.excluded);
         self.scope = scope;
+        if !opened.is_empty() {
+            for (id, unit) in &self.units {
+                if unit.made {
+                    self.owed.entry(*id).or_default().extend(opened.iter().cloned());
+                }
+            }
+            // A refused write leaves them owed: they go first in the unit's next append.
+            if let Err(StoreError::Stopped) = self.mark_owed(io) {
+                return Err(StoreError::Stopped);
+            }
+        }
         self.publish(io)
+    }
+
+    /// A removed (or narrowed) exclusion marks owed every folder the store holds at or below it
+    /// (revision 6 3.8): a header-only `unlisted` marker at its base place, or, for a folder only
+    /// records hold, an `unlisted` record with no content. When a listing names it again it is
+    /// unlisted, with no usable content, until its own listing comes, so nothing it held from
+    /// before the exclusion answers (design 4.2). A unit's markers leave `owed` once appended;
+    /// one the store refuses here goes with the unit's next append (`unit_batch`).
+    fn mark_owed(&mut self, io: &mut dyn EngineIo) -> Result<(), StoreError> {
+        let ids: Vec<u32> = self.owed.keys().copied().collect();
+        for id in ids {
+            let repls = self.owed_markers(id);
+            if !repls.is_empty() {
+                self.append(io, id, &repls, None)?;
+            }
+            self.owed.remove(&id);
+        }
+        Ok(())
+    }
+
+    /// The markers a unit owes for its removed exclusions, each stamped now.
+    fn owed_markers(&mut self, id: u32) -> Vec<Repl> {
+        let Some(opened) = self.owed.get(&id).cloned() else {
+            return Vec::new();
+        };
+        {
+            let Some(unit) = self.units.get(&id) else {
+                return Vec::new();
+            };
+            let tables = &unit.tables;
+            let base = &*tables.base;
+            let mut keys: Vec<u64> = (0..base.folders()).map(|ordinal| base.folder_key(ordinal)).collect();
+            keys.extend(tables.folders.keys().copied());
+            keys.sort_unstable();
+            keys.dedup();
+            let mut owed: Vec<(u64, Header, Option<u32>)> = Vec::new();
+            for key in keys {
+                if key == unit.meta.root {
+                    continue;
+                }
+                let Some(header) = tables.header(key) else {
+                    continue;
+                };
+                let here = folded(&format!(
+                    "{}\\{}",
+                    unit.meta.mount,
+                    String::from_utf8_lossy(&header.path)
+                ));
+                if !opened.iter().any(|open| within(&here, open)) {
+                    continue;
+                }
+                let ordinal = base.ordinal(key);
+                let header = match ordinal {
+                    Some(ordinal) => tables.base_header(ordinal),
+                    None => header,
+                };
+                owed.push((key, header, ordinal.map(|ordinal| base.child_count(ordinal) as u32)));
+            }
+            if owed.is_empty() {
+                return Vec::new();
+            }
+            let stamp = self.take_stamp(id);
+            owed.into_iter()
+                .map(|(_, mut header, total)| {
+                    header.outcome = records::Outcome::Unlisted;
+                    header.stamp = stamp;
+                    Repl {
+                        header,
+                        // A folder only records hold keeps no content.
+                        whole: total.is_none(),
+                        changed: Vec::new(),
+                        removed: Vec::new(),
+                        total: total.unwrap_or(0),
+                    }
+                })
+                .collect()
+        }
+    }
+
+    /// Whether a folder's path lies at or below an exclusion the unit still owes markers for.
+    fn owes(&self, unit: &UnitMeta, header: &Header) -> bool {
+        self.owed.get(&unit.id).is_some_and(|opened| {
+            let here = folded(&format!("{}\\{}", unit.mount, String::from_utf8_lossy(&header.path)));
+            opened.iter().any(|open| within(&here, open))
+        })
     }
 
     pub fn scope(&self) -> &Scope {
@@ -649,6 +756,9 @@ impl Index {
             return Ok(false);
         }
         let meta = self.units[&id].meta.clone();
+        // Markers a removed exclusion still owes go first in this unit's next append, stamped
+        // before its listings.
+        let markers = self.owed_markers(id);
         let mut repls: Vec<Repl> = Vec::new();
         let mut stamped: Vec<(u64, u64)> = Vec::new();
         for mut listed in batch.listings {
@@ -656,9 +766,25 @@ impl Index {
                 listed.header.stamp = self.take_stamp(id);
             }
             let entries = self.judged(&meta, &listed.header, &listed.entries);
+            let owes = self.owes(&meta, &listed.header);
             let unit = &self.units[&id];
             let mut steps = 0;
-            let repl = unit.tables.prepare(&listed.header, &entries, &mut steps);
+            let fresh = listed.header.stamp > unit.tables.content_stamp(listed.header.key)
+                || !unit.tables.known(listed.header.key);
+            let repl = if owes && fresh {
+                // A folder its marker will make unlisted is written whole, equal or not, so the
+                // marker never outlives its own listing.
+                steps += entries.len() as u64;
+                Some(Repl {
+                    total: entries.len() as u32,
+                    header: listed.header.clone(),
+                    whole: true,
+                    changed: entries,
+                    removed: Vec::new(),
+                })
+            } else {
+                unit.tables.prepare(&listed.header, &entries, &mut steps)
+            };
             self.counts.merge_steps += steps;
             match repl {
                 Some(repl) => repls.push(repl),
@@ -681,17 +807,32 @@ impl Index {
             }
             return Ok(false);
         }
+        let all: Vec<Repl> = markers.into_iter().chain(repls).collect();
+        self.append(io, id, &all, batch.cursor)?;
+        self.owed.remove(&id);
+        Ok(true)
+    }
+
+    /// Appends `repls` to a unit's list, then one `COMMIT` carrying `cursor` (else the unit's
+    /// last) and one flush, and applies them to its tables (design 4.1).
+    fn append(
+        &mut self,
+        io: &mut dyn EngineIo,
+        id: u32,
+        repls: &[Repl],
+        cursor: Option<Cursor>,
+    ) -> Result<(), StoreError> {
         self.make(io, id)?;
         let unit = self.units.get_mut(&id).expect("a known unit");
         let list = unit.list();
         let mut bytes: Vec<(u64, Vec<u8>)> = Vec::new();
         let mut at = unit.end;
-        for repl in &repls {
+        for repl in repls {
             let encoded = repl.encode();
             bytes.push((at, encoded.clone()));
             at += encoded.len() as u64;
         }
-        let cursor = batch.cursor.or(unit.cursor);
+        let cursor = cursor.or(unit.cursor);
         let commit = Commit {
             cursor,
             stamps: unit.counter,
@@ -715,7 +856,7 @@ impl Index {
         io.storage().flush(&list)?;
         // Durable: the tables follow.
         let unit = self.units.get_mut(&id).expect("a known unit");
-        for ((offset, _), repl) in bytes.iter().zip(&repls) {
+        for ((offset, _), repl) in bytes.iter().zip(repls) {
             unit.tables.apply(repl, *offset);
         }
         unit.end = end;
@@ -724,7 +865,7 @@ impl Index {
         self.counts.commits += 1;
         self.counts.flushes += 1;
         self.counts.bytes += end - bytes[0].0;
-        Ok(true)
+        Ok(())
     }
 
     /// After every batch: the deletes and a waiting switch are retried, and a job falls due at

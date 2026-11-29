@@ -1096,6 +1096,59 @@ fn a_named_root_below_a_link_in_an_excluded_folder_answers() {
     }
 }
 
+/// A removed exclusion marks the folders below it owed (revision 6 3.8). `C:\X` is excluded
+/// while it changes, so no listing of it comes; once the exclusion is removed, its parent names
+/// it again while it is busy. It is unlisted, none of what it held before the exclusion answers,
+/// and its own listing makes it answer as the disk holds it (V5 seed 84, step 685).
+#[test]
+fn a_folder_back_from_an_exclusion_answers_nothing_stale() {
+    back_from_an_exclusion(false);
+}
+
+/// The same with the disk full when the exclusion goes: the markers stay owed and go first in
+/// the unit's next append, with the parent's listing that names the folder again.
+#[test]
+fn a_folder_back_from_an_exclusion_answers_nothing_stale_after_a_full_disk() {
+    back_from_an_exclusion(true);
+}
+
+fn back_from_an_exclusion(full: bool) {
+    let mut fake = Fake::new(31);
+    let mut world = World::new();
+    world.put(ROOT, file("top.txt", 1, 1));
+    let x = world.mkdir(ROOT, "X");
+    world.put(x, file("a.txt", 1, 1));
+    let mut index = open(&mut fake, 1).expect("open");
+    batch(&mut index, &mut fake, world.all()).expect("a batch");
+    rebuild(&mut index, &mut fake);
+    let excluding = Scope {
+        excluded: vec!["C:\\X".into()],
+        ..scope()
+    };
+    index.set_scope(&mut fake, excluding).expect("the exclusion");
+    batch(&mut index, &mut fake, vec![world.listing(ROOT)]).expect("the root's listing");
+    // It changes while excluded: no listing of it comes.
+    world.remove(x, "a.txt");
+    world.put(x, file("b.txt", 1, 2));
+    fake.store.full = full;
+    index.set_scope(&mut fake, scope()).expect("the exclusion removed");
+    fake.store.full = false;
+    // Its parent names it again; it is busy, so its own listing waits.
+    batch(&mut index, &mut fake, vec![world.listing(ROOT)]).expect("the root's listing");
+    let inside: Vec<Row> = rows(&index, &fake)
+        .into_iter()
+        .filter(|row| row.path.starts_with("C:\\X\\"))
+        .collect();
+    assert!(inside.is_empty(), "what X held before the exclusion answers: {inside:?}");
+    let tree = index.tree(0).expect("a tree");
+    assert!(tree.unlisted.contains(&x), "X is not unlisted once the exclusion went");
+    if let Err(problem) = index.search().liveness() {
+        panic!("the store answers what the walk hides: {problem}");
+    }
+    batch(&mut index, &mut fake, vec![world.listing(x)]).expect("its own listing");
+    assert_eq!(rows(&index, &fake), world.rows(), "after its own listing");
+}
+
 /// A rebuild's floor is a stamp of its own. After an open forgets the content stamps, a rebuild
 /// installs with no listing between its snapshot and its switch; the next listing of a folder is
 /// still newer than the new base, so it is appended (design 4.1; seed 2 of the long run, step
