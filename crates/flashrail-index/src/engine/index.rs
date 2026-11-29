@@ -12,7 +12,7 @@
 //! records a `COMMIT` follows.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -184,9 +184,10 @@ pub struct Index {
     blocked_by: Option<StoreError>,
     /// The new base a rebuild read back and checked, kept for its switch and every retry of it.
     built: Option<Arc<Base>>,
-    /// The removed exclusions (folded) each unit still owes its `unlisted` markers for: written
-    /// at the scope change, else before the next batch appends anything.
-    owed: BTreeMap<u32, Vec<String>>,
+    /// The folders each unit still owes an `unlisted` marker for, by key: those at or below a
+    /// removed exclusion when it went. Written at the scope change, else first in the unit's next
+    /// append.
+    owed: BTreeMap<u32, BTreeSet<u64>>,
     generation: u64,
     /// Maps of pairs no longer published, unmapped and deleted once the search side lets go.
     retired: Vec<(Vec<MapId>, Vec<String>)>,
@@ -510,9 +511,13 @@ impl Index {
         self.predicate = Predicate::new(&scope.roots, &scope.excluded);
         self.scope = scope;
         if !opened.is_empty() {
-            for (id, unit) in &self.units {
-                if unit.made {
-                    self.owed.entry(*id).or_default().extend(opened.iter().cloned());
+            // The folders owed are those at or below a removed exclusion now, by key: one
+            // renamed out of it later is still owed, and its listing is written whole.
+            let ids: Vec<u32> = self.units.keys().copied().collect();
+            for id in ids {
+                let keys = self.held_below(id, &opened);
+                if !keys.is_empty() {
+                    self.owed.entry(id).or_default().extend(keys);
                 }
             }
             // A refused write leaves them owed: they go first in the unit's next append.
@@ -541,71 +546,82 @@ impl Index {
         Ok(())
     }
 
-    /// The markers a unit owes for its removed exclusions, each stamped now.
-    fn owed_markers(&mut self, id: u32) -> Vec<Repl> {
-        let Some(opened) = self.owed.get(&id).cloned() else {
+    /// The folders a unit's store holds at or below any of `opened` (folded paths), by the paths
+    /// it holds for them now, the unit's root aside.
+    fn held_below(&self, id: u32, opened: &[String]) -> Vec<u64> {
+        let Some(unit) = self.units.get(&id) else {
             return Vec::new();
         };
-        {
+        if !unit.made {
+            return Vec::new();
+        }
+        let tables = &unit.tables;
+        let base = &*tables.base;
+        let mut keys: Vec<u64> = (0..base.folders()).map(|ordinal| base.folder_key(ordinal)).collect();
+        keys.extend(tables.folders.keys().copied());
+        keys.sort_unstable();
+        keys.dedup();
+        keys.into_iter()
+            .filter(|key| *key != unit.meta.root)
+            .filter(|key| {
+                tables.header(*key).is_some_and(|header| {
+                    let here = folded(&format!(
+                        "{}\\{}",
+                        unit.meta.mount,
+                        String::from_utf8_lossy(&header.path)
+                    ));
+                    opened.iter().any(|open| within(&here, open))
+                })
+            })
+            .collect()
+    }
+
+    /// The markers a unit owes for its removed exclusions, each stamped now: a header-only
+    /// `unlisted` marker at its base place for a base folder, an `unlisted` record with no
+    /// content for a folder only records hold.
+    fn owed_markers(&mut self, id: u32) -> Vec<Repl> {
+        let Some(keys) = self.owed.get(&id).cloned() else {
+            return Vec::new();
+        };
+        let owed: Vec<(Header, Option<u32>)> = {
             let Some(unit) = self.units.get(&id) else {
                 return Vec::new();
             };
             let tables = &unit.tables;
             let base = &*tables.base;
-            let mut keys: Vec<u64> = (0..base.folders()).map(|ordinal| base.folder_key(ordinal)).collect();
-            keys.extend(tables.folders.keys().copied());
-            keys.sort_unstable();
-            keys.dedup();
-            let mut owed: Vec<(u64, Header, Option<u32>)> = Vec::new();
-            for key in keys {
-                if key == unit.meta.root {
-                    continue;
-                }
-                let Some(header) = tables.header(key) else {
-                    continue;
-                };
-                let here = folded(&format!(
-                    "{}\\{}",
-                    unit.meta.mount,
-                    String::from_utf8_lossy(&header.path)
-                ));
-                if !opened.iter().any(|open| within(&here, open)) {
-                    continue;
-                }
-                let ordinal = base.ordinal(key);
-                let header = match ordinal {
-                    Some(ordinal) => tables.base_header(ordinal),
-                    None => header,
-                };
-                owed.push((key, header, ordinal.map(|ordinal| base.child_count(ordinal) as u32)));
-            }
-            if owed.is_empty() {
-                return Vec::new();
-            }
-            let stamp = self.take_stamp(id);
-            owed.into_iter()
-                .map(|(_, mut header, total)| {
-                    header.outcome = records::Outcome::Unlisted;
-                    header.stamp = stamp;
-                    Repl {
-                        header,
-                        // A folder only records hold keeps no content.
-                        whole: total.is_none(),
-                        changed: Vec::new(),
-                        removed: Vec::new(),
-                        total: total.unwrap_or(0),
-                    }
+            keys.iter()
+                .filter_map(|key| match base.ordinal(*key) {
+                    Some(ordinal) => Some((
+                        tables.base_header(ordinal),
+                        Some(base.child_count(ordinal) as u32),
+                    )),
+                    None => tables.folders.get(key).map(|folder| (folder.header.clone(), None)),
                 })
                 .collect()
+        };
+        if owed.is_empty() {
+            return Vec::new();
         }
+        let stamp = self.take_stamp(id);
+        owed.into_iter()
+            .map(|(mut header, total)| {
+                header.outcome = records::Outcome::Unlisted;
+                header.stamp = stamp;
+                Repl {
+                    header,
+                    // A folder only records hold keeps no content.
+                    whole: total.is_none(),
+                    changed: Vec::new(),
+                    removed: Vec::new(),
+                    total: total.unwrap_or(0),
+                }
+            })
+            .collect()
     }
 
-    /// Whether a folder's path lies at or below an exclusion the unit still owes markers for.
-    fn owes(&self, unit: &UnitMeta, header: &Header) -> bool {
-        self.owed.get(&unit.id).is_some_and(|opened| {
-            let here = folded(&format!("{}\\{}", unit.mount, String::from_utf8_lossy(&header.path)));
-            opened.iter().any(|open| within(&here, open))
-        })
+    /// Whether a unit still owes a marker for this folder.
+    fn owes(&self, id: u32, key: u64) -> bool {
+        self.owed.get(&id).is_some_and(|keys| keys.contains(&key))
     }
 
     pub fn scope(&self) -> &Scope {
@@ -766,7 +782,7 @@ impl Index {
                 listed.header.stamp = self.take_stamp(id);
             }
             let entries = self.judged(&meta, &listed.header, &listed.entries);
-            let owes = self.owes(&meta, &listed.header);
+            let owes = self.owes(id, listed.header.key);
             let unit = &self.units[&id];
             let mut steps = 0;
             let fresh = listed.header.stamp > unit.tables.content_stamp(listed.header.key)

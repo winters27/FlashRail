@@ -1112,6 +1112,35 @@ fn a_folder_back_from_an_exclusion_answers_nothing_stale_after_a_full_disk() {
     back_from_an_exclusion(true);
 }
 
+/// The markers a removed exclusion owes wait on a full disk, and the folder is renamed out of it
+/// before they land: it is still owed, by its key, so its listing under the new name is written
+/// whole after its marker, and none of the content it kept is lost (V5 seeds 175, 229, 299 and
+/// 323).
+#[test]
+fn a_folder_renamed_out_of_an_exclusion_keeps_its_content_when_markers_wait() {
+    let mut fake = Fake::new(32);
+    let mut world = World::new();
+    let x = world.mkdir(ROOT, "X");
+    world.put(x, file("a.txt", 1, 1));
+    world.put(x, file("b.txt", 1, 1));
+    let mut index = open(&mut fake, 1).expect("open");
+    batch(&mut index, &mut fake, world.all()).expect("a batch");
+    let excluding = Scope {
+        excluded: vec!["C:\\X".into()],
+        ..scope()
+    };
+    index.set_scope(&mut fake, excluding).expect("the exclusion");
+    batch(&mut index, &mut fake, vec![world.listing(ROOT)]).expect("the root's listing");
+    fake.store.full = true;
+    index.set_scope(&mut fake, scope()).expect("the exclusion removed");
+    fake.store.full = false;
+    // Renamed out of the removed exclusion, one file changed.
+    world.mv(x, ROOT, "Y");
+    world.put(x, file("b.txt", 1, 5));
+    batch(&mut index, &mut fake, vec![world.listing(ROOT), world.listing(x)]).expect("a batch");
+    assert_eq!(rows(&index, &fake), world.rows(), "after the rename out of the exclusion");
+}
+
 fn back_from_an_exclusion(full: bool) {
     let mut fake = Fake::new(31);
     let mut world = World::new();
