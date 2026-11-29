@@ -297,6 +297,29 @@ fn writes_since(fake: &Fake, from: usize) -> (usize, usize) {
 
 // ------------------------------------------------------------------ the tests
 
+/// A folder no listing of its own has placed yet, held both by an old listing of one parent (that
+/// parent busy, its listing not redone) and by a newer listing of another, answers once, in the
+/// newer one (seed 194 of `index_equals_model_real_long`).
+#[test]
+fn a_folder_placed_nowhere_answers_once() {
+    let mut fake = Fake::new(13);
+    let mut world = World::new();
+    let a = world.mkdir(ROOT, "A");
+    let b = world.mkdir(ROOT, "B");
+    let x = world.mkdir(a, "X");
+    let mut index = open(&mut fake, 1).expect("open");
+    let listings = vec![world.listing(ROOT), world.listing(a), world.listing(b)];
+    batch(&mut index, &mut fake, listings).expect("a batch");
+    world.mv(x, b, "X");
+    batch(&mut index, &mut fake, vec![world.listing(b)]).expect("a batch");
+    let found: Vec<String> = rows(&index, &fake)
+        .into_iter()
+        .filter(|row| row.name() == "X")
+        .map(|row| row.path)
+        .collect();
+    assert_eq!(found, vec!["C:\\B\\X".to_string()], "the folder answers at {found:?}");
+}
+
 /// A folder listed before a rebuild's snapshot that the tree does not place at the snapshot (its
 /// parent's listing left it out for a while) is in neither the new base nor the tail, and it
 /// leaves the known set with them, so a follower lists it again when a parent's listing places it

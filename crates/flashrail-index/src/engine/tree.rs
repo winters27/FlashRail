@@ -422,6 +422,47 @@ pub fn current_tree(tables: &Tables, root: u64, work: &mut Work) -> Tree {
             });
         }
     }
+
+    // 6. A folder placed nowhere (no listing of its own placed it yet) answers once: in the
+    // newest listing that holds it, a record before the base. Its base entry dies when a record
+    // holds it, as it would once its own listing placed it.
+    let mut newest: HashMap<u64, (u64, usize)> = HashMap::new();
+    for (at, change) in tree.changes.iter().enumerate() {
+        let key = change.entry.key;
+        if !change.entry.kind.placed() || key == 0 || tree.place_of(base, key).is_some() {
+            continue;
+        }
+        let when = match change.source {
+            Source::Record(offset) => offset + 1,
+            Source::Base(_) => 0,
+        };
+        newest
+            .entry(key)
+            .and_modify(|best| {
+                if when > best.0 {
+                    *best = (when, at);
+                }
+            })
+            .or_insert((when, at));
+    }
+    if !newest.is_empty() {
+        let keep: HashSet<usize> = newest.values().map(|(_, at)| *at).collect();
+        let mut at = 0;
+        tree.changes.retain(|change| {
+            let here = at;
+            at += 1;
+            !change.entry.kind.placed()
+                || !newest.contains_key(&change.entry.key)
+                || keep.contains(&here)
+        });
+        for (key, (when, _)) in &newest {
+            if *when > 0 {
+                if let Some(rank) = base.ordinal(*key).and_then(|ordinal| base.folder_entry(ordinal)) {
+                    tree.kill(rank);
+                }
+            }
+        }
+    }
     tree.changes.sort_by(|a, b| {
         a.folder
             .cmp(&b.folder)
