@@ -4495,12 +4495,24 @@ struct Real {
     handed_by: Option<(HashSet<Ident>, HashSet<(UnitId, FolderKey)>)>,
     /// Each folder's listing stamp when it was last handed.
     handed: HashMap<(UnitId, FolderKey), u64>,
+    /// The listing each folder was last handed from, in a batch the index took: what the index
+    /// holds of it. A change of what is admitted leaves it, as it leaves the index.
+    given: HashMap<(UnitId, FolderKey), Given>,
+    /// What the batch being handed gives, taken into `given` once the index has taken it.
+    giving: Vec<((UnitId, FolderKey), Given)>,
     /// The header each folder was last handed with: a folder the stub's crawl no longer reaches
     /// is forgotten, as the toy forgets it, and handed once more as `unlisted` with nothing in
     /// it, so the index never answers it from a listing of another time.
     headers: HashMap<(UnitId, FolderKey), records::Header>,
     /// Forgotten folders' listings a refused batch still owes.
     owed: Vec<(UnitId, Listed)>,
+}
+
+/// A listing the follower stub handed the index: where it said the folder is, and its children.
+struct Given {
+    parent: Option<(FolderKey, Vec<u16>)>,
+    path: Vec<Vec<u16>>,
+    children: Vec<flashrail_index::platform::Child>,
 }
 
 /// The real index's search side, answering in the model's row type.
@@ -4634,6 +4646,7 @@ impl Real {
             .flat_map(|(unit, _, keys)| keys.iter().map(move |key| (*unit, *key)))
             .collect();
         let mut by_unit: BTreeMap<UnitId, Vec<Listed>> = BTreeMap::new();
+        self.giving.clear();
         let judged_by = (idents.clone(), chains.clone());
         let all = self.handed_by.as_ref() != Some(&judged_by) || self.uncommitted;
         if all {
@@ -4643,23 +4656,41 @@ impl Real {
         let mut keys: Vec<&(UnitId, FolderKey)> = self.stub.known.keys().collect();
         keys.sort();
         for &(unit, key) in keys {
-            // A folder that will not list now is handed its last good listing; one never listed
-            // in this process (its stamp 0: only its rule files were read) is not.
+            // One never listed in this process (its stamp 0: only its rule files were read) is
+            // not handed.
             let stamp = self.stub.known[&(unit, key)].stamp;
-            if (self.stub.stale.contains(&(unit, key)) && stamp == 0)
-                || !placed.contains_key(&(unit, key))
-            {
+            let stale = self.stub.stale.contains(&(unit, key));
+            if stale && stamp == 0 {
                 continue;
             }
-            // Handed at this stamp already, unless the index no longer knows it (a rebuild drops
-            // a folder its tree did not place): a follower lists a folder the index does not
-            // know.
-            let known = self
+            // Whether the index knows it: a rebuild drops a folder its tree did not place, and a
+            // follower lists a folder the index does not know.
+            let index_knows = self
                 .engine
                 .tables(unit)
                 .is_none_or(|tables| tables.known(key as u64));
-            if self.handed.get(&(unit, key)) == Some(&stamp) && known {
-                continue;
+            if stale {
+                // A folder that will not list is handed its last good listing only while the
+                // index does not hold that listing, and then even where the stub's tree no
+                // longer fills the folder: the index places it by the listing's own word on
+                // where it was (design 4.2), as if a follower had handed it on reading it.
+                let held = self.given.get(&(unit, key)).is_some_and(|given| {
+                    let known = &self.stub.known[&(unit, key)];
+                    given.children == known.children
+                        && given.parent == known.parent
+                        && given.path == known.path
+                });
+                if held && index_knows {
+                    continue;
+                }
+            } else {
+                if !placed.contains_key(&(unit, key)) {
+                    continue;
+                }
+                // Handed at this stamp already, unless the index no longer knows it.
+                if self.handed.get(&(unit, key)) == Some(&stamp) && index_knows {
+                    continue;
+                }
             }
             self.handed.insert((unit, key), stamp);
             if self.stub.present.get(&unit) != Some(&true) {
@@ -4766,6 +4797,14 @@ impl Real {
                 stamp: 0,
             };
             self.headers.insert((unit, key), header.clone());
+            self.giving.push((
+                (unit, key),
+                Given {
+                    parent: known.parent.clone(),
+                    path: known.path.clone(),
+                    children: known.children.clone(),
+                },
+            ));
             by_unit
                 .entry(unit)
                 .or_default()
@@ -4785,6 +4824,7 @@ impl Real {
             let mut header = self.headers.remove(&(unit, key)).expect("handed");
             header.outcome = EngineOutcome::Unlisted;
             self.handed.remove(&(unit, key));
+            self.given.remove(&(unit, key));
             self.owed.push((
                 unit,
                 Listed {
@@ -4885,6 +4925,8 @@ impl IndexUnderTest for Real {
             bounds,
             handed_by: None,
             handed: HashMap::new(),
+            given: HashMap::new(),
+            giving: Vec::new(),
             headers: HashMap::new(),
             owed: Vec::new(),
         })
@@ -4918,10 +4960,15 @@ impl IndexUnderTest for Real {
                 self.uncommitted = false;
                 self.stub.uncommitted = false;
                 self.owed.clear();
+                for (folder, given) in std::mem::take(&mut self.giving) {
+                    self.given.insert(folder, given);
+                }
                 appended
             }
             Err(StoreError::Stopped) => return Woke::Died,
             Err(_) => {
+                // A refused batch may have left any of its units' listings out.
+                self.giving.clear();
                 if fake.store.stopped {
                     return Woke::Died;
                 }
@@ -6305,6 +6352,91 @@ fn index_equals_model_real() {
 fn index_equals_model_real_long() {
     let seeds = seed_range(0..10_000);
     equals_model::<Real>(seeds, 1_000, &Config::of(()), "index_equals_model_real_long");
+}
+
+/// A folder that left the tree, changed there and came back to its old place while busy
+/// answers none of the content it had before it left: the follower stub hands a busy folder's
+/// last good listing whenever the index does not hold it, even where the stub's own tree no
+/// longer fills the folder, and the index places it by that listing's word on where it was
+/// (seed 302 of `index_equals_model_real_long`, step 93).
+#[test]
+fn a_busy_folder_back_in_its_old_place_answers_no_old_content() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let rest = |index: &mut Real, fake: &mut Fake| {
+        for _ in 0..100 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest");
+    };
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let old = |index: &Real, fake: &Fake| -> Vec<Row> {
+        index
+            .search()
+            .rows(&fake.store)
+            .expect("published")
+            .into_iter()
+            .filter(|row| row.path.starts_with("D:\\Data\\") && row.kib == 64)
+            .collect()
+    };
+    rest(&mut index, &mut fake);
+    assert!(
+        !old(&index, &fake).is_empty(),
+        "D:\\Data\\records.csv does not answer at the start"
+    );
+    // Out of the tree: a name with an unpaired surrogate has no row and is never walked.
+    let away: Vec<u16> = units("Data").into_iter().chain([0xD800]).collect();
+    fake.disk.apply(
+        &FsOp::Rename {
+            unit: 1,
+            from: vec![units("Data")],
+            parent: Vec::new(),
+            name: away.clone(),
+        },
+        now + 10,
+    );
+    rest(&mut index, &mut fake);
+    fake.disk.apply(
+        &FsOp::Write {
+            unit: 1,
+            path: vec![away.clone(), units("records.csv")],
+            kib: 99,
+        },
+        now + 20,
+    );
+    rest(&mut index, &mut fake);
+    // Back where it was, and busy before any listing of it.
+    fake.disk.apply(
+        &FsOp::Rename {
+            unit: 1,
+            from: vec![away],
+            parent: Vec::new(),
+            name: units("Data"),
+        },
+        now + 30,
+    );
+    assert!(
+        fake.disk
+            .hold_busy(1, &[units("Data")], u64::MAX, false)
+            .is_some(),
+        "D:\\Data is not held busy"
+    );
+    rest(&mut index, &mut fake);
+    let answered = old(&index, &fake);
+    assert!(
+        answered.is_empty(),
+        "the folder answers content from before it left the tree: {answered:?}"
+    );
 }
 
 /// The wide seed class (D223 (b)) against the real index: folders of 65,536, 131,072 and 71,172
