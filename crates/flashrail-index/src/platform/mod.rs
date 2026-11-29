@@ -357,6 +357,8 @@ pub enum StoreError {
     Mapped,
     /// The process stopped here (the fake's crash point).
     Stopped,
+    /// 1006 (`ERROR_FILE_INVALID`): a file of length 0 cannot be mapped.
+    Empty,
 }
 
 /// One mapping of a file the index holds open (design 4.1, 6.3).

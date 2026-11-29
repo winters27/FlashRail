@@ -320,6 +320,92 @@ fn a_folder_placed_nowhere_answers_once() {
     assert_eq!(found, vec!["C:\\B\\X".to_string()], "the folder answers at {found:?}");
 }
 
+/// The publish's list mapping shows the list its pair names up to the last `COMMIT`, and no
+/// mapping the publish no longer names is held.
+fn assert_the_list_is_mapped(index: &Index, fake: &Fake, what: &str) {
+    let (n, k, end) = index.pair(0).expect("a pair");
+    let end = end as usize;
+    let shared = index.shared();
+    let shared = shared.borrow();
+    let maps = &shared.mapped.as_ref().expect("a publish").units[0].maps;
+    let mapped = *maps.last().expect("the list's mapping");
+    let shown = fake.store.view(mapped).expect("the list's mapping reads");
+    let list = fake.store.bytes(&storage::list_name(0, n, k)).expect("the list");
+    assert!(
+        shown.len() >= end,
+        "{what}: the list's mapping shows {} bytes, its last COMMIT ends at {end}",
+        shown.len()
+    );
+    assert!(shown[..end] == list[..end], "{what}: the publish names another list's mapping");
+    assert_eq!(
+        fake.store.maps_held(),
+        maps.len(),
+        "{what}: a mapping the publish no longer names is held"
+    );
+}
+
+/// The list grows in steps while the search side maps it, and a mapping covers only the length
+/// it was made at: after every batch, after the switch to a new pair and after a rewrite, the
+/// publish names a mapping of the list its pair names that reaches the last `COMMIT`, and no
+/// mapping the publish no longer names is held.
+#[test]
+fn the_list_is_mapped_again_past_each_growth() {
+    let mut fake = Fake::new(15);
+    let mut world = World::new();
+    let folder = world.mkdir(ROOT, "D");
+    let mut index = open(&mut fake, 1).expect("open");
+    let list = storage::list_name(0, 0, 0);
+    let mut grown = 0u32;
+    let mut length = 0usize;
+    for at in 0..300u32 {
+        let name = format!("a file with a name of some length {at:05}.txt");
+        world.put(folder, file(&name, 1, at));
+        let listings = vec![world.listing(ROOT), world.listing(folder)];
+        batch(&mut index, &mut fake, listings).expect("a batch");
+        assert_the_list_is_mapped(&index, &fake, &format!("batch {at}"));
+        let now = fake.store.bytes(&list).map_or(0, <[u8]>::len);
+        if now > length {
+            grown += 1;
+            length = now;
+        }
+    }
+    assert!(grown >= 3, "the list grew {grown} times");
+    // The first base, due since the first batch: a switch to a new pair, with a shorter list.
+    finish_job(&mut index, &mut fake);
+    assert!(index.settled(), "the rebuild did not install: {:?}", index.job());
+    assert_the_list_is_mapped(&index, &fake, "after the switch");
+    for at in 300..310u32 {
+        world.put(folder, file(&format!("after the switch {at:05}.txt"), 1, at));
+        batch(&mut index, &mut fake, vec![world.listing(folder)]).expect("a batch");
+        assert_the_list_is_mapped(&index, &fake, &format!("batch {at} after the switch"));
+    }
+    index.start(false);
+    finish_job(&mut index, &mut fake);
+    assert!(index.settled(), "the rewrite did not install: {:?}", index.job());
+    assert_the_list_is_mapped(&index, &fake, "after the rewrite");
+}
+
+/// A unit whose files were all deleted rebuilds into a base of its root alone: its key scratch
+/// is empty and is never mapped, as Windows maps no file of length 0.
+#[test]
+fn a_rebuild_of_an_emptied_unit_installs() {
+    let mut fake = Fake::new(27);
+    let (mut index, mut world) = based(&mut fake, 1, 2);
+    let folder = *world.folders.keys().nth(1).expect("a folder");
+    world.rmdir(folder);
+    batch(&mut index, &mut fake, vec![world.listing(ROOT)]).expect("a batch");
+    index.start(true);
+    for _ in 0..16 {
+        if !index.wants_a_step() {
+            break;
+        }
+        assert_eq!(index.step(&mut fake), Ok(()), "the rebuild of an emptied unit failed");
+    }
+    assert!(index.settled(), "the rebuild did not install: {:?}", index.job());
+    assert_eq!(index.pair(0).expect("a pair").0, 2, "the new base is not installed");
+    assert!(rows(&index, &fake).is_empty(), "rows answer from an emptied unit");
+}
+
 /// A folder listed before a rebuild's snapshot that the tree does not place at the snapshot (its
 /// parent's listing left it out for a while) is in neither the new base nor the tail, and it
 /// leaves the known set with them, so a follower lists it again when a parent's listing places it

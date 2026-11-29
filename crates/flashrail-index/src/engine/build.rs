@@ -968,14 +968,19 @@ fn build_in(
     // its rank, then written again in folder order.
     let kids_name = scratch("kids.tmp");
     let patched_name = scratch("patched.tmp");
-    let raw = io.map(&kids_name, true)?;
+    // A file of length 0 cannot be mapped: a tree with no entries left has no keys to read.
+    let raw = if kids_len > 0 {
+        Some(io.map(&kids_name, true)?)
+    } else {
+        None
+    };
     let mut kids = Out::create(io, patched_name.clone(), cap)?;
     let mut merge = kid_ranks.finish(io)?;
     let mut next_fix = merge.next(io)?;
     let mut position = 0u64;
     let chunk = 64 * 1024;
     while position < kids_len {
-        let bytes = io.view_at(raw, position, chunk)?;
+        let bytes = io.view_at(raw.expect("keys are mapped"), position, chunk)?;
         if bytes.is_empty() {
             break;
         }
@@ -998,10 +1003,16 @@ fn build_in(
     }
     note(merge.stats());
     merge.close(io)?;
-    io.unmap(raw);
+    if let Some(raw) = raw {
+        io.unmap(raw);
+    }
     io.close(&kids_name)?;
-    kids.finish(io)?;
-    let patched = io.map(&patched_name, true)?;
+    let (patched_len, _) = kids.finish(io)?;
+    let patched = if patched_len > 0 {
+        Some(io.map(&patched_name, true)?)
+    } else {
+        None
+    };
     let mut kids_file = Out::create(io, file(FILES[11]), cap)?;
     let mut kidx_file = Out::create(io, file(FILES[12]), cap)?;
     let mut merge = kidx.finish(io)?;
@@ -1010,14 +1021,19 @@ fn build_in(
         let start = get32(&rec, 4);
         let count = get32(&rec, 8);
         kidx_file.put(io, &written.to_le_bytes())?;
-        let bytes = io.view_at(patched, u64::from(start) * 4, count as usize * 4)?;
+        let bytes = match patched {
+            Some(patched) => io.view_at(patched, u64::from(start) * 4, count as usize * 4)?,
+            None => Vec::new(),
+        };
         kids_file.put(io, &bytes)?;
         written += count;
     }
     kidx_file.put(io, &written.to_le_bytes())?;
     note(merge.stats());
     merge.close(io)?;
-    io.unmap(patched);
+    if let Some(patched) = patched {
+        io.unmap(patched);
+    }
     io.close(&patched_name)?;
     put(11, kids_file.finish(io)?);
     put(12, kidx_file.finish(io)?);

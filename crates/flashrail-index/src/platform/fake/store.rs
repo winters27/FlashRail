@@ -109,8 +109,10 @@ pub struct FakeStore {
     /// Name changes since the last flush, in order.
     meta: Vec<Meta>,
     next_inode: Inode,
-    /// The index's mappings: the inode, and whether each shares delete.
-    maps: BTreeMap<MapId, (Inode, bool)>,
+    /// The index's mappings: the inode, whether each shares delete, and the file's length when
+    /// it was made. A mapping covers that length and never more, as on Windows: what the file
+    /// gains later shows only through a new mapping.
+    maps: BTreeMap<MapId, (Inode, bool, usize)>,
     next_map: MapId,
     pub log: Vec<Logged>,
     pub holders: Vec<Holder>,
@@ -197,7 +199,7 @@ impl FakeStore {
             && self
                 .names
                 .get(name)
-                .is_some_and(|inode| self.maps.values().any(|(one, _)| one == inode))
+                .is_some_and(|inode| self.maps.values().any(|(one, _, _)| one == inode))
     }
 
     /// Every file made delete-on-close before the last stop that is still there: after a kill
@@ -273,7 +275,7 @@ impl FakeStore {
         self.names.get(name).is_some_and(|inode| {
             self.maps
                 .values()
-                .any(|(one, share)| one == inode && !share)
+                .any(|(one, share, _)| one == inode && !share)
         })
     }
 
@@ -524,7 +526,7 @@ impl Storage for FakeStore {
             .values()
             .chain(self.durable_names.values())
             .copied()
-            .chain(self.maps.values().map(|(inode, _)| *inode))
+            .chain(self.maps.values().map(|(inode, _, _)| *inode))
             .collect();
         self.inodes.retain(|inode, _| live.contains(inode));
         Ok(())
@@ -560,7 +562,7 @@ impl Storage for FakeStore {
         let mapped = self
             .names
             .get(to)
-            .is_some_and(|inode| self.maps.values().any(|(one, _)| one == inode));
+            .is_some_and(|inode| self.maps.values().any(|(one, _, _)| one == inode));
         if self.held(to).is_some() || mapped {
             return Err(StoreError::Refused);
         }
@@ -588,8 +590,14 @@ impl Storage for FakeStore {
         let Some(&inode) = self.names.get(file) else {
             return Err(StoreError::Missing);
         };
+        // Windows refuses to map a file of length 0 (1006, `ERROR_FILE_INVALID`).
+        let len = self.inodes[&inode].current.len();
+        if len == 0 {
+            return Err(StoreError::Empty);
+        }
         self.next_map += 1;
-        self.maps.insert(self.next_map, (inode, delete_sharing));
+        self.maps
+            .insert(self.next_map, (inode, delete_sharing, len));
         Ok(self.next_map)
     }
 
@@ -597,10 +605,10 @@ impl Storage for FakeStore {
         if self.stopped {
             return Err(StoreError::Stopped);
         }
-        let (inode, _) = self.maps.get(&map).ok_or(StoreError::Missing)?;
+        let (inode, _, mapped) = self.maps.get(&map).ok_or(StoreError::Missing)?;
         self.inodes
             .get(inode)
-            .map(|file| file.current.clone())
+            .map(|file| file.current[..(*mapped).min(file.current.len())].to_vec())
             .ok_or(StoreError::Missing)
     }
 
@@ -608,8 +616,10 @@ impl Storage for FakeStore {
         if self.stopped {
             return Err(StoreError::Stopped);
         }
-        let (inode, _) = self.maps.get(&map).ok_or(StoreError::Missing)?;
-        let bytes = &self.inodes.get(inode).ok_or(StoreError::Missing)?.current;
+        // Past the mapping's own length nothing shows: `len` is how much the caller asks for.
+        let (inode, _, mapped) = self.maps.get(&map).ok_or(StoreError::Missing)?;
+        let file = &self.inodes.get(inode).ok_or(StoreError::Missing)?.current;
+        let bytes = &file[..(*mapped).min(file.len())];
         let from = (offset as usize).min(bytes.len());
         let to = from.saturating_add(len).min(bytes.len());
         Ok(bytes[from..to].to_vec())

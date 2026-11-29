@@ -408,6 +408,34 @@ fn fake_store_maps_and_lengths() {
     check_mapped_refusals(true).expect("a mapped file refuses truncation and a create over it");
 }
 
+/// A mapping covers the file's length when it was made and never more, as on Windows (a file
+/// mapped at 64 KB and grown to 128 KB keeps a 64 KB view, and a new view past it is refused):
+/// what the file gains later is read only through a new mapping; a write inside the old length
+/// shows through the old one; and a file of length 0 is not mapped at all.
+#[test]
+fn fake_store_maps_hold_their_length() {
+    let mut store = FakeStore::new(17);
+    store.create("list", false).expect("create");
+    store.write("list", 0, &[1u8; 100]).expect("write");
+    let old = store.map("list", true).expect("map");
+    store.set_len("list", 4096).expect("grow");
+    store.write("list", 100, &[2u8; 50]).expect("a write past the old length");
+    assert_eq!(
+        store.view(old).map(|bytes| bytes.len()),
+        Ok(100),
+        "the old mapping shows past its length"
+    );
+    assert_eq!(store.view_at(old, 100, 50), Ok(Vec::new()), "the old mapping reads past its length");
+    store.write("list", 10, &[3u8; 5]).expect("a write inside the old length");
+    assert_eq!(store.view_at(old, 10, 5), Ok(vec![3u8; 5]), "a write inside it does not show");
+    let new = store.map("list", true).expect("map again");
+    assert_eq!(store.view_at(new, 100, 50), Ok(vec![2u8; 50]));
+    assert_eq!(store.view(new).map(|bytes| bytes.len()), Ok(4096));
+    // Windows maps no file of length 0 (1006).
+    store.create("empty", false).expect("create");
+    assert_eq!(store.map("empty", true), Err(StoreError::Empty), "a zero-length file was mapped");
+}
+
 /// A mapped file, sharing delete or not, refuses a truncation and a create over its name with
 /// 1224, as Windows refuses both on a user-mapped section; a growth passes, and both pass once
 /// it is unmapped (card F1.1b's code check, M9).

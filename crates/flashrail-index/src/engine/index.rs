@@ -142,7 +142,12 @@ struct Unit {
     /// The next stamp.
     counter: u64,
     tree: Arc<Tree>,
+    /// The mappings of its base's files.
     maps: Vec<MapId>,
+    /// The mapping of its list, and the list's length when it was made: a mapping covers that
+    /// length and never more, so a growth past it maps the list again.
+    list_map: Option<MapId>,
+    list_mapped: u64,
 }
 
 impl Unit {
@@ -304,6 +309,8 @@ impl Index {
                     counter: (last.stamps + 1).max(header.floor + 1),
                     tree: Arc::new(Tree::default()),
                     maps: Vec::new(),
+                    list_map: None,
+                    list_mapped: 0,
                 },
             );
             // What follows the last `COMMIT` is zeroed and flushed before the first append.
@@ -334,6 +341,8 @@ impl Index {
                         counter: 1,
                         tree: Arc::new(Tree::default()),
                         maps: Vec::new(),
+                        list_map: None,
+                        list_mapped: 0,
                     },
                 );
             }
@@ -433,6 +442,8 @@ impl Index {
                             counter: 1,
                             tree: Arc::new(Tree::default()),
                             maps: Vec::new(),
+                            list_map: None,
+                            list_mapped: 0,
                         },
                     );
                     changed = true;
@@ -1086,7 +1097,10 @@ impl Index {
         id: u32,
         gone: Vec<String>,
     ) -> Result<(), StoreError> {
-        let old_maps = std::mem::take(&mut self.units.get_mut(&id).expect("a known unit").maps);
+        let unit = self.units.get_mut(&id).expect("a known unit");
+        let mut old_maps = std::mem::take(&mut unit.maps);
+        old_maps.extend(unit.list_map.take());
+        unit.list_mapped = 0;
         self.retired.push((old_maps, gone));
         self.publish(io)
     }
@@ -1225,9 +1239,7 @@ impl Index {
         let roots = self.locate_roots();
         for unit in self.units.values_mut() {
             if unit.made && unit.maps.is_empty() {
-                let mut files = build::files_of(unit.meta.id, unit.n);
-                files.push(unit.list());
-                for file in files {
+                for file in build::files_of(unit.meta.id, unit.n) {
                     match io.storage().map(&file, true) {
                         Ok(map) => unit.maps.push(map),
                         Err(StoreError::Stopped) => return Err(StoreError::Stopped),
@@ -1235,6 +1247,22 @@ impl Index {
                     }
                 }
             }
+            // A mapping covers the list's length when it was made: past a growth step the list
+            // is mapped again, and the old mapping goes once the search side has let go of it.
+            if unit.made && (unit.list_map.is_none() || unit.len > unit.list_mapped) {
+                match io.storage().map(&unit.list(), true) {
+                    Ok(map) => {
+                        if let Some(old) = unit.list_map.replace(map) {
+                            self.retired.push((vec![old], Vec::new()));
+                        }
+                        unit.list_mapped = unit.len;
+                    }
+                    Err(StoreError::Stopped) => return Err(StoreError::Stopped),
+                    Err(_) => {}
+                }
+            }
+            let mut maps = unit.maps.clone();
+            maps.extend(unit.list_map);
             units.push(UnitView {
                 unit: unit.meta.id,
                 n: unit.n,
@@ -1242,7 +1270,7 @@ impl Index {
                 present: unit.meta.present,
                 base: unit.tables.base.clone(),
                 tree: unit.tree.clone(),
-                maps: unit.maps.clone(),
+                maps,
             });
         }
         self.generation += 1;
