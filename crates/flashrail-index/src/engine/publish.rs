@@ -354,12 +354,114 @@ impl Search {
         self.shared.borrow_mut().answers.insert(key, (widest, all));
         out
     }
+
+    /// Whether the store answers, by the design's liveness alone (design 7, S24), exactly what
+    /// the walk hands: every base entry whose folder is not placed nowhere and whose dead bit is
+    /// clear, and every change entry, of a kind that answers, in a present unit. The walk keeps
+    /// rules of its own on top (it enters only folders, by names it can spell, below a named
+    /// root, without the dropped system folders) and card F1.3's search keeps none of them, so
+    /// an entry the liveness answers and the walk hides is one that search would answer.
+    pub fn liveness(&self) -> Result<(), String> {
+        let value = self.shared.borrow().mapped.clone();
+        match value {
+            Some(value) => liveness_of(&value),
+            None => Ok(()),
+        }
+    }
+}
+
+/// An entry by its unit, its folder's key and its exact name.
+type Answered = (u32, u64, Vec<u8>);
+
+/// See [`Search::liveness`].
+fn liveness_of(value: &Published) -> Result<(), String> {
+    let mut walked: HashSet<Answered> = HashSet::new();
+    visit(value, &mut |_, seen| {
+        walked.insert((seen.unit, seen.key, seen.name.as_bytes().to_vec()));
+    });
+    let mut live: HashSet<Answered> = HashSet::new();
+    for unit in value.units.iter().filter(|unit| unit.present) {
+        let base = &*unit.base;
+        let tree = &*unit.tree;
+        for rank in 0..base.entries() {
+            let entry = base.entry(rank);
+            if entry.kind.answers()
+                && tree.state_of(entry.folder) != NOWHERE
+                && !tree.is_dead(rank)
+            {
+                live.insert((unit.unit, base.folder_key(entry.folder), entry.name.to_vec()));
+            }
+        }
+        for change in &tree.changes {
+            if change.entry.kind.answers() {
+                live.insert((unit.unit, change.folder, change.entry.name.clone()));
+            }
+        }
+    }
+    let mut hidden: Vec<&Answered> = live.difference(&walked).collect();
+    let mut extra: Vec<&Answered> = walked.difference(&live).collect();
+    if hidden.is_empty() && extra.is_empty() {
+        return Ok(());
+    }
+    hidden.sort();
+    extra.sort();
+    let named = |items: &[&Answered]| -> String {
+        items
+            .iter()
+            .take(5)
+            .map(|(unit, folder, name)| {
+                format!(
+                    "{} in folder {folder} of unit {unit} at {}",
+                    String::from_utf8_lossy(name),
+                    chain_of(value, *unit, *folder)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    Err(format!(
+        "{} entries answer by liveness and the walk hides them ({}); the walk hands {} entries liveness does not ({})",
+        hidden.len(),
+        named(&hidden),
+        extra.len(),
+        named(&extra)
+    ))
+}
+
+/// Where a folder is, for a report: each folder from the unit's root down to it, by its name
+/// and the kind its parent's answering content gives it.
+fn chain_of(value: &Published, unit: u32, folder: u64) -> String {
+    let Some(view) = value.units.iter().find(|view| view.unit == unit) else {
+        return "no such unit".into();
+    };
+    let base = &*view.base;
+    let tree = &*view.tree;
+    let changes: HashMap<(u64, &[u8]), &Changed> = tree
+        .changes
+        .iter()
+        .map(|change| ((change.folder, change.entry.name.as_slice()), change))
+        .collect();
+    let mut parts = Vec::new();
+    let mut at = folder;
+    while at != tree.root && parts.len() < 64 {
+        let Some((parent, name)) = tree.place_of(base, at) else {
+            parts.push(format!("{at} (placed nowhere)"));
+            break;
+        };
+        let kind = entry_kind(base, tree, &changes, parent, &name, at);
+        parts.push(format!("{} ({kind:?})", String::from_utf8_lossy(&name)));
+        at = parent;
+    }
+    parts.reverse();
+    parts.join("\\")
 }
 
 /// One entry the walk meets: its unit, its folder's path as written, its name, and the facts a
 /// row of it shows.
 struct Seen<'a> {
     unit: u32,
+    /// Its folder's key.
+    key: u64,
     folder: &'a str,
     name: &'a str,
     is_dir: bool,
@@ -488,6 +590,7 @@ fn visit(value: &Published, each: &mut dyn FnMut(usize, &Seen<'_>)) {
                 at_root,
                 &Seen {
                     unit: unit.unit,
+                    key: folder,
                     folder: &above.path,
                     name,
                     is_dir: matches!(kind, Kind::Folder | Kind::Partial),

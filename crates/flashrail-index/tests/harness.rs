@@ -195,6 +195,11 @@ trait IndexUnderTest: Sized {
     fn explain(&self, _row: &Row) -> String {
         String::new()
     }
+    /// At a quiet rest: whether the index's store holds an entry the design's liveness would
+    /// answer that its walk hides, or the other way round. Only an index with a store says.
+    fn store_check(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// An index that claims nothing about how it answers: every rest asks it every query.
@@ -253,6 +258,9 @@ impl<I: IndexUnderTest> IndexUnderTest for Opaque<I> {
     }
     fn explain(&self, row: &Row) -> String {
         self.0.explain(row)
+    }
+    fn store_check(&self) -> Result<(), String> {
+        self.0.store_check()
     }
 }
 
@@ -1765,6 +1773,11 @@ impl World {
                 self.fail(format!(
                     "at a quiet rest, delete-on-close files made before the last stop are still there: {left:?}"
                 ));
+                return keyed;
+            }
+            // The store holds nothing the design's liveness would answer that the walk hides.
+            if let Err(problem) = index.store_check() {
+                self.fail(format!("at a quiet rest, the store and the walk differ: {problem}"));
                 return keyed;
             }
         }
@@ -5129,6 +5142,10 @@ impl IndexUnderTest for Real {
         self.engine.settled() && !self.uncommitted && !self.stub.uncommitted
     }
 
+    fn store_check(&self) -> Result<(), String> {
+        self.engine.search().liveness()
+    }
+
     fn explain(&self, row: &Row) -> String {
         let _ = self.bounds;
         let mount = self
@@ -7003,6 +7020,9 @@ impl<I: IndexUnderTest> IndexUnderTest for Bounded<I> {
     }
     fn explain(&self, row: &Row) -> String {
         self.0.explain(row)
+    }
+    fn store_check(&self) -> Result<(), String> {
+        self.0.store_check()
     }
 }
 

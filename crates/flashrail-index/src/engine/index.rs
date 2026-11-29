@@ -207,10 +207,13 @@ impl Live for LiveTree<'_> {
             return None;
         }
         let header = self.tables.header(key)?;
+        // Behind a link or a placeholder, its chains alone (design 3.8).
+        let chains_only = self.tree.chains_only(key);
         let entries = self
             .tables
             .content(key)?
             .into_iter()
+            .filter(|entry| !chains_only || entry.kind == Kind::Chain)
             .filter(|entry| {
                 !entry.kind.placed()
                     || self
@@ -494,7 +497,10 @@ impl Index {
     }
 
     /// A listing's children as its content keeps them: a folder child the scope excludes is
-    /// left out, or kept as a chain when a named root lies below it (design 3.8, 8).
+    /// left out, or kept as a chain when a named root lies below it (design 3.8, 8). A folder
+    /// whose own path the scope excludes (a chain on a named root's path) keeps only its folder
+    /// children on the way to a named root, a named root itself included, as chains, and its
+    /// rule files: nothing else of it answers.
     fn judged(&self, unit: &UnitMeta, header: &Header, entries: &[Entry]) -> Vec<Entry> {
         let mut out: Vec<Entry> = Vec::with_capacity(entries.len());
         let mut path = vec![unit.mount.clone()];
@@ -502,6 +508,9 @@ impl Index {
             path.push(String::from_utf8_lossy(&name).into_owned());
         }
         let roots: Vec<String> = self.scope.roots.iter().map(|root| folded(root)).collect();
+        let excluded_here = self
+            .predicate
+            .excludes_components(path.iter().map(String::as_str));
         for entry in entries {
             if out.last().is_some_and(|last: &Entry| last.name == entry.name) {
                 continue;
@@ -509,23 +518,27 @@ impl Index {
             let mut entry = entry.clone();
             if matches!(entry.kind, Kind::Folder | Kind::Partial | Kind::Chain) {
                 let name = String::from_utf8_lossy(&entry.name).into_owned();
-                let excluded = self
-                    .predicate
-                    .excludes_components(path.iter().map(String::as_str).chain(std::iter::once(name.as_str())));
-                if excluded {
+                let excluded = self.predicate.excludes_components(
+                    path.iter()
+                        .map(String::as_str)
+                        .chain(std::iter::once(name.as_str())),
+                );
+                if excluded || excluded_here {
                     let mut whole = path.join("\\");
                     whole.push('\\');
                     whole.push_str(&name);
                     let here = folded(&whole);
-                    let below = roots
+                    let on_the_way = roots
                         .iter()
-                        .any(|root| within(root, &here) && root != &here);
-                    if below {
+                        .any(|root| within(root, &here) && (excluded_here || root != &here));
+                    if on_the_way {
                         entry.kind = Kind::Chain;
                     } else {
                         continue;
                     }
                 }
+            } else if excluded_here && entry.kind != Kind::Rule {
+                continue;
             }
             out.push(entry);
         }

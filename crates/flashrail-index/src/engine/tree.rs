@@ -128,6 +128,15 @@ impl Tree {
         self.is_placed(base, key) || self.unlisted.binary_search(&key).is_ok()
     }
 
+    /// Whether a placed folder is behind a link or a placeholder entry: placed only for its chain
+    /// entries, on the way to a named root below it, and nothing else of it answers (design 3.8,
+    /// 4.2).
+    pub fn chains_only(&self, key: u64) -> bool {
+        self.placed
+            .get(&key)
+            .is_some_and(|place| matches!(place.kind, Kind::Link | Kind::Partial))
+    }
+
     /// Whether a placed folder's content is usable where it is.
     pub fn usable(&self, base: &Base, key: u64) -> bool {
         match self.placed.get(&key) {
@@ -197,6 +206,8 @@ pub fn current_tree(tables: &Tables, root: u64, work: &mut Work) -> Tree {
         work.folders += 1;
         let key = base.folder_key(ordinal);
         let record = tables.folders.get(&key);
+        // The kind its parent's content gives it now: its parent's record's, else the base's.
+        let mut through = Kind::Folder;
         let at_base = match base.folder_parent(ordinal) {
             None => key == root,
             Some((parent, name)) => {
@@ -204,10 +215,17 @@ pub fn current_tree(tables: &Tables, root: u64, work: &mut Work) -> Tree {
                 let kind = base
                     .folder_entry(ordinal)
                     .map_or(Kind::File, |rank| base.entry(rank).kind);
+                through = if tables.folders.contains_key(&parent_key) {
+                    tables.child(parent_key, name).map_or(kind, |entry| entry.kind)
+                } else {
+                    kind
+                };
                 // Its base parent is at its base place and lists it there: a parent with no
-                // record lists it in its base content by construction.
+                // record lists it in its base content by construction. Behind a link or a
+                // placeholder only a chain entry is on the way.
                 let listed = tree.state_of(parent) != NOWHERE
                     && kind.placed()
+                    && (!tree.chains_only(parent_key) || through == Kind::Chain)
                     && (!tables.folders.contains_key(&parent_key)
                         || tables.lists(parent_key, name, key));
                 let pointed = tables
@@ -227,7 +245,7 @@ pub fn current_tree(tables: &Tables, root: u64, work: &mut Work) -> Tree {
                         Place {
                             parent: parent_key,
                             name: name.to_vec(),
-                            kind,
+                            kind: through,
                             usable: false,
                             at_base: true,
                         },
@@ -245,28 +263,39 @@ pub fn current_tree(tables: &Tables, root: u64, work: &mut Work) -> Tree {
         if !at_base {
             continue;
         }
+        let (parent, name) = base
+            .folder_parent(ordinal)
+            .map_or((0, Vec::new()), |(parent, name)| {
+                (base.folder_key(parent), name.to_vec())
+            });
         let Some(record) = record else {
             tree.state[ordinal as usize] = AT_BASE;
+            if matches!(through, Kind::Link | Kind::Partial) {
+                // Its place keeps the kind, so its chains alone are on the way (step 4 kills the
+                // rest of its base content).
+                tree.placed.insert(
+                    key,
+                    Place {
+                        parent,
+                        name,
+                        kind: through,
+                        usable: true,
+                        at_base: true,
+                    },
+                );
+            }
             continue;
         };
         tree.state[ordinal as usize] = AT_BASE_WITH_RECORDS;
         // Its content is usable when its newest record was listed here.
         let usable = record.header.path == tables.base_header(ordinal).path
             && record.header.outcome != Outcome::Unlisted;
-        let (parent, name) = base
-            .folder_parent(ordinal)
-            .map_or((0, Vec::new()), |(parent, name)| {
-                (base.folder_key(parent), name.to_vec())
-            });
-        let kind = base
-            .folder_entry(ordinal)
-            .map_or(Kind::Folder, |rank| base.entry(rank).kind);
         tree.placed.insert(
             key,
             Place {
                 parent,
                 name,
-                kind,
+                kind: through,
                 usable,
                 at_base: true,
             },
@@ -312,9 +341,13 @@ pub fn current_tree(tables: &Tables, root: u64, work: &mut Work) -> Tree {
             .path(base, folder)
             .map(|names| join_path(&names))
             .unwrap_or_default();
+        let chains_only = tree.chains_only(folder);
         for child in children {
             work.names += 1;
             if !child.kind.placed() || child.key == 0 || child.key == folder {
+                continue;
+            }
+            if chains_only && child.kind != Kind::Chain {
                 continue;
             }
             if tree.is_placed(base, child.key) {
@@ -392,15 +425,33 @@ pub fn current_tree(tables: &Tables, root: u64, work: &mut Work) -> Tree {
             }
         }
     }
+    // A folder behind a link or a placeholder at its base place: nothing of its base content
+    // answers but its chains, which answer nothing.
+    for (key, place) in &tree.placed {
+        if !place.at_base || !matches!(place.kind, Kind::Link | Kind::Partial) {
+            continue;
+        }
+        let Some(ordinal) = base.ordinal(*key) else {
+            continue;
+        };
+        if tree.state_of(ordinal) == NOWHERE {
+            continue;
+        }
+        for (rank, entry) in tables.base_children(ordinal) {
+            if entry.kind != Kind::Chain {
+                kills.push(rank);
+            }
+        }
+    }
     for rank in kills {
         tree.kill(rank);
     }
 
-    // 5. Change entries.
+    // 5. Change entries, none from a folder behind a link or a placeholder.
     let usable: Vec<(u64, bool)> = tree
         .placed
         .iter()
-        .filter(|(_, place)| place.usable)
+        .filter(|(_, place)| place.usable && !matches!(place.kind, Kind::Link | Kind::Partial))
         .map(|(key, place)| (*key, place.at_base))
         .collect();
     for (folder, at_base) in usable {

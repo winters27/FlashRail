@@ -928,6 +928,149 @@ fn recreated_folder_is_new() {
     assert_eq!(rows(&index, &fake), world.rows(), "after the swap");
 }
 
+/// A named root below an excluded folder (`C:\AppData\Roaming\Code\User` below `C:\AppData`):
+/// the excluded folders on the way keep only the chains to it and their rule files, so nothing
+/// of theirs is stored to answer, and the design's liveness and the walk agree (design 3.8, 7).
+#[test]
+fn an_excluded_folder_keeps_only_its_way_to_a_named_root() {
+    let mut fake = Fake::new(23);
+    let mut world = World::new();
+    world.put(ROOT, file("top.txt", 1, 1));
+    let appdata = world.mkdir(ROOT, "AppData");
+    world.put(appdata, file("a.txt", 1, 1));
+    world.put(
+        appdata,
+        Entry {
+            kind: Kind::Rule,
+            ..file(".gitignore", 1, 1)
+        },
+    );
+    let roaming = world.mkdir(appdata, "Roaming");
+    world.put(roaming, file("r.txt", 1, 1));
+    let code = world.mkdir(roaming, "Code");
+    world.put(code, file("c.txt", 1, 1));
+    let user = world.mkdir(code, "User");
+    world.put(user, file("u.txt", 1, 1));
+    let scope = Scope {
+        roots: vec!["C:\\".into(), "C:\\AppData\\Roaming\\Code\\User".into()],
+        excluded: vec!["C:\\AppData".into()],
+        ..scope()
+    };
+    let mut index = Index::open(&mut fake, 1, scope, small_bounds(), vec![meta()]).expect("open");
+    batch(&mut index, &mut fake, world.all()).expect("a batch");
+    for folder in [appdata, roaming, code] {
+        let kept = index
+            .tables(0)
+            .expect("tables")
+            .content(folder)
+            .unwrap_or_default();
+        assert!(
+            kept.iter().all(|entry| matches!(entry.kind, Kind::Chain | Kind::Rule)),
+            "an excluded folder keeps {kept:?}"
+        );
+    }
+    if let Err(problem) = index.search().liveness() {
+        panic!("the store holds what the walk hides: {problem}");
+    }
+    let paths: Vec<String> = rows(&index, &fake).into_iter().map(|row| row.path).collect();
+    assert_eq!(
+        paths,
+        vec![
+            "C:\\AppData\\Roaming\\Code\\User\\u.txt".to_string(),
+            "C:\\top.txt".to_string()
+        ]
+    );
+}
+
+/// The store check sees an entry the design's liveness answers and the walk hides: a file stored
+/// in a chain folder, which the walk never enters.
+#[test]
+fn the_store_check_names_an_entry_the_walk_hides() {
+    let mut fake = Fake::new(24);
+    let mut world = World::new();
+    let chain = world.mkdir(ROOT, "Chain");
+    world
+        .folders
+        .get_mut(&ROOT)
+        .expect("the root")
+        .children
+        .get_mut("Chain")
+        .expect("its entry")
+        .kind = Kind::Chain;
+    world.put(chain, file("hidden.txt", 1, 1));
+    let mut index = open(&mut fake, 1).expect("open");
+    batch(&mut index, &mut fake, world.all()).expect("a batch");
+    let problem = index
+        .search()
+        .liveness()
+        .expect_err("the check missed a stored entry the walk hides");
+    assert!(problem.contains("hidden.txt"), "the check does not name it: {problem}");
+}
+
+/// A folder that becomes a reparse point is an entry, never entered (design 3.8, 4.2): placed
+/// only for its chains, so its stored files answer neither by the walk nor by liveness, and a
+/// rewrite does not bring them back. Once the reparse point is removed and the folder lists
+/// again, it answers the files it holds now.
+#[test]
+fn a_folder_that_becomes_a_link_answers_none_of_its_files() {
+    let mut fake = Fake::new(27);
+    let mut world = World::new();
+    let p = world.mkdir(ROOT, "P");
+    let x = world.mkdir(p, "X");
+    world.put(x, file("a.txt", 1, 1));
+    let mut index = open(&mut fake, 1).expect("open");
+    batch(&mut index, &mut fake, world.all()).expect("a batch");
+    rebuild(&mut index, &mut fake);
+    world.put(x, file("b.txt", 1, 2));
+    batch(&mut index, &mut fake, vec![world.listing(x)]).expect("a batch");
+    let kind_of_x = |world: &mut World, kind: Kind| {
+        world
+            .folders
+            .get_mut(&p)
+            .expect("P")
+            .children
+            .get_mut("X")
+            .expect("its entry")
+            .kind = kind;
+    };
+    let inside = |index: &Index, fake: &Fake| -> Vec<Row> {
+        rows(index, fake)
+            .into_iter()
+            .filter(|row| row.path.starts_with("C:\\P\\X\\"))
+            .collect()
+    };
+    // A reparse point now: P lists X as a link, which is never listed.
+    kind_of_x(&mut world, Kind::Link);
+    batch(&mut index, &mut fake, vec![world.listing(p)]).expect("a batch");
+    let answered = inside(&index, &fake);
+    assert!(answered.is_empty(), "the link's stored files answer: {answered:?}");
+    if let Err(problem) = index.search().liveness() {
+        panic!("the store answers what the walk hides below the link: {problem}");
+    }
+    assert_eq!(rows(&index, &fake), world.rows(), "with X a link");
+    index.start(false);
+    finish_job(&mut index, &mut fake);
+    assert!(index.settled(), "the rewrite did not install: {:?}", index.job());
+    let answered = inside(&index, &fake);
+    assert!(answered.is_empty(), "after the rewrite the link's files answer: {answered:?}");
+    if let Err(problem) = index.search().liveness() {
+        panic!("after the rewrite the store answers what the walk hides: {problem}");
+    }
+    assert_eq!(rows(&index, &fake), world.rows(), "with X a link, after the rewrite");
+    // A folder again, holding c.txt alone. Between P's listing and X's own, X's old content is
+    // usable again: making X unlisted there is card F1.2b's stamp-based unlisted rule ("one
+    // whose reparse point was removed", design 4.2), so only X's own listing is asserted here.
+    world.remove(x, "a.txt");
+    world.remove(x, "b.txt");
+    world.put(x, file("c.txt", 1, 3));
+    kind_of_x(&mut world, Kind::Folder);
+    batch(&mut index, &mut fake, vec![world.listing(p), world.listing(x)]).expect("a batch");
+    assert_eq!(rows(&index, &fake), world.rows(), "after X lists again");
+    if let Err(problem) = index.search().liveness() {
+        panic!("after X lists again the store answers what the walk hides: {problem}");
+    }
+}
+
 /// F moved out of a busy folder P, its deep re-list stopped after every one of its listings:
 /// nothing answers under `P\F` at any of them, and at rest the rows are the tree's (round 7
 /// design M5).
