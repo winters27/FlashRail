@@ -6536,6 +6536,79 @@ fn a_busy_folder_back_in_its_old_place_answers_no_old_content() {
     );
 }
 
+/// A volume restored under the same journal id, as many records written as were rolled back,
+/// then a truncation, all between two reads: the follower takes it as a gap and crawls the unit,
+/// so a folder renamed in between answers at its new name only (design 5.1; V5 seeds 88 and
+/// 480).
+#[test]
+fn a_roll_back_and_a_truncation_between_reads_are_crawled() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let rest = |index: &mut Real, fake: &mut Fake, after: &str| {
+        for _ in 0..400 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    };
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    rest(&mut index, &mut fake, "the open");
+    let rename = |fake: &mut Fake, from: &str, to: &str| {
+        fake.disk.apply(
+            &FsOp::Rename {
+                unit: 1,
+                from: vec![units(from)],
+                parent: Vec::new(),
+                name: units(to),
+            },
+            now + 10,
+        );
+    };
+    // Four records the follower reads, so there is something to roll back.
+    rename(&mut fake, "Data", "DataA");
+    rename(&mut fake, "DataA", "Data");
+    rest(&mut index, &mut fake, "the first renames");
+    // Two folder renames write two records each: the roll back frees exactly their USNs, and the
+    // truncation then leaves the follower's cursor at the first record kept.
+    let caught = fake.disk.unit(1).map(|unit| unit.journal.next).expect("unit 1");
+    if let Some(unit) = fake.disk.unit_mut(1) {
+        unit.journal.roll_back(4);
+    }
+    rename(&mut fake, "Data", "Data2");
+    rename(&mut fake, "Data2", "Data3");
+    if let Some(unit) = fake.disk.unit_mut(1) {
+        unit.journal.truncate();
+        assert_eq!(
+            (unit.journal.first, unit.journal.next),
+            (caught, caught),
+            "the renames did not refill exactly the USNs the roll back freed"
+        );
+    }
+    rest(&mut index, &mut fake, "the renames");
+    let paths: Vec<String> = index
+        .search()
+        .rows(&fake.store)
+        .expect("published")
+        .into_iter()
+        .map(|row| row.path)
+        .collect();
+    let old: Vec<&String> = paths.iter().filter(|path| path.starts_with("D:\\Data\\")).collect();
+    assert!(old.is_empty(), "the old name still answers: {old:?}");
+    assert!(
+        paths.iter().any(|path| path.starts_with("D:\\Data3\\")),
+        "the new name does not answer"
+    );
+}
+
 /// A folder the scope excludes is in no content of the index's tree, so a rewrite leaves its
 /// records out and the index no longer knows it. A follower never lists an excluded folder, nor
 /// one placed nowhere that no content lists (design 4.2, 5.1), so the stub never hands it, a

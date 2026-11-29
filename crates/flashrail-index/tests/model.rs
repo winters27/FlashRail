@@ -605,6 +605,40 @@ fn fake_journal_gaps() {
     check_journal_gaps(true).unwrap();
 }
 
+/// A volume restored under the same journal id, as many new records written as were rolled
+/// back, then a truncation, all before the cursor reads: the cursor stands at the first record
+/// kept with its own record gone, which no other test sees, and it reads as a gap (design 5.1).
+#[test]
+fn fake_journal_gap_after_a_roll_back_and_a_truncation() {
+    let mut journal = Journal::new(9, 100);
+    for at in 0..12u128 {
+        journal.push(at, 0, false, Reason::Data, Vec::new(), at, 100);
+    }
+    let mut cursor = Cursor {
+        journal: 9,
+        usn: journal.first,
+        fingerprint: None,
+    };
+    assert!(
+        matches!(journal.step(&mut cursor, 100), Change::Folders { .. }),
+        "the records did not read"
+    );
+    assert!(
+        matches!(journal.step(&mut cursor, 100), Change::Caught(_)),
+        "a caught-up cursor read more"
+    );
+    journal.roll_back(4);
+    for at in 0..4u128 {
+        journal.push(100 + at, 0, false, Reason::Create, Vec::new(), 900 + at, 300);
+    }
+    journal.truncate();
+    assert_eq!(
+        journal.step(&mut cursor, 100),
+        Change::Gap(Gap::Reused),
+        "a roll back and a truncation between reads read no gap"
+    );
+}
+
 #[test]
 fn sabotage_journal_never_drops() {
     red(

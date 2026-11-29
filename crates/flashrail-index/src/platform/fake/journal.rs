@@ -158,6 +158,12 @@ impl Journal {
         if cursor.usn > self.next {
             return Change::Gap(Gap::Reused);
         }
+        // The record the cursor stands after is gone while the cursor stands at the first record
+        // kept: a restore that reused the cursor's USNs and a truncation after it look like no
+        // change at all, so it is a gap (design 5.1).
+        if cursor.usn == self.first && cursor.fingerprint.is_some_and(|seen| seen.usn < self.first) {
+            return Change::Gap(Gap::Reused);
+        }
         // The record the cursor stands after, when the journal still holds it, must be the
         // one the cursor saw.
         if let Some(seen) = cursor.fingerprint {
