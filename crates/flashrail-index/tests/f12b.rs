@@ -232,6 +232,8 @@ fn a_list_without_its_scope_is_withdrawn() {
             !fake.store.exists(&storage::current_name(0)),
             "{what}: the pair is still named"
         );
+        assert_eq!(fake.store.maps_held(), 0, "{what}: the base is still mapped");
+        assert!(fake.faults.ranges.is_empty(), "{what}: its ranges are still there");
     }
 }
 
@@ -889,6 +891,162 @@ fn a_tail_is_laid_over_the_new_base() {
     settle(&mut index, &mut fake);
     assert_eq!(index.pair(0).expect("a pair").0, 1, "the rebuild did not install");
     assert_eq!(paths(&index, &fake), ["C:\\D\\b.txt", "C:\\top.txt"]);
+}
+
+// ------------------------------------------------------------------ the base mapped
+
+/// Every reader of a base answers from its mapped files what it answers from their bytes.
+#[test]
+fn a_mapped_base_reads_as_its_files() {
+    let mut store = FakeStore::new(1);
+    build::build(&mut store, &plan(8 << 20), &mut Kids::new()).expect("a build");
+    let held = build::read(&store, 0, 1, true).expect("the base reads");
+    let mapped = base::Base::open_mapped(&mut store, None, 0, 1, true)
+        .expect("the store reads")
+        .expect("the base reads");
+    assert_eq!((mapped.checked, held.checked), (held.bytes(), held.bytes()));
+    let files = base_files(&store)
+        .iter()
+        .filter(|(name, bytes)| !name.ends_with("header.bin") && !bytes.is_empty())
+        .count();
+    assert_eq!((mapped.maps().len(), store.maps_held()), (files, files));
+    assert!(held.maps().is_empty());
+    let (one, two) = (
+        mapped.view(&store).expect("a view"),
+        held.view(&store).expect("a view"),
+    );
+    assert_eq!((one.entries(), one.folders()), (492, 13));
+    for rank in 0..492 {
+        let (a, b) = (one.entry(rank), two.entry(rank));
+        assert_eq!(
+            (a.folder, a.name, a.kind, a.flags, a.time, a.kib),
+            (b.folder, b.name, b.kind, b.flags, b.time, b.kib)
+        );
+        assert_eq!(one.sig(rank), two.sig(rank));
+        assert_eq!((one.xh(rank), one.prank(rank)), (two.xh(rank), two.prank(rank)));
+        assert_eq!((one.time_rank(rank), one.tpos(rank)), (two.time_rank(rank), two.tpos(rank)));
+    }
+    for ordinal in 0..13 {
+        let key = one.folder_key(ordinal);
+        assert_eq!(key, two.folder_key(ordinal));
+        assert_eq!((one.ordinal(key), two.ordinal(key)), (Some(ordinal), Some(ordinal)));
+        assert_eq!(one.sub(ordinal), two.sub(ordinal));
+        assert_eq!(one.folder_parent(ordinal), two.folder_parent(ordinal));
+        assert_eq!(one.folder_facts(ordinal), two.folder_facts(ordinal));
+        assert_eq!(one.items(ordinal), two.items(ordinal));
+        assert_eq!(one.base_children(ordinal), two.base_children(ordinal));
+        for (rank, entry) in one.base_children(ordinal) {
+            assert_eq!(one.child(ordinal, &entry.name), Some(rank));
+        }
+    }
+}
+
+/// Where each mapped file of the published base is, and each fault range, both sorted.
+fn places(index: &Index, fake: &Fake) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
+    let shared = index.shared();
+    let shared = shared.borrow();
+    let maps = &shared.mapped.as_ref().expect("a publish").units[0].maps;
+    let mut files: Vec<(usize, usize)> = maps[..maps.len() - 1]
+        .iter()
+        .map(|map| {
+            let file = fake.store.mapped(*map).expect("a mapping");
+            (file.as_ptr() as usize, file.len())
+        })
+        .collect();
+    files.sort_unstable();
+    let mut ranges: Vec<(usize, usize)> = fake
+        .faults
+        .ranges
+        .iter()
+        .map(|(_, start, len)| (*start, *len))
+        .collect();
+    ranges.sort_unstable();
+    (files, ranges)
+}
+
+/// After any number of rebuilds and rewrites the index maps its installed base's files, each with
+/// its range, and its list, and nothing else. A process's end leaves no range.
+#[test]
+fn a_base_s_mappings_and_ranges_are_its_own() {
+    let mut fake = Fake::new(1);
+    let mut index = first(&mut fake, scope());
+    assert!(fake.faults.ranges.is_empty(), "a base in memory has a range");
+    let check = |index: &mut Index, fake: &mut Fake, rebuild: bool, round: usize| {
+        index.start(rebuild);
+        settle(index, fake);
+        let (files, ranges) = places(index, fake);
+        assert!(!files.is_empty(), "round {round}: no base is mapped");
+        assert_eq!(files, ranges, "round {round}: the ranges are not the files'");
+        assert_eq!(fake.store.maps_held(), files.len() + 1, "round {round}");
+        let name = format!("n{round:02}.txt");
+        assert!(batch(index, fake, vec![d(&["a.txt", &name])]));
+        assert_eq!(paths(index, fake).len(), 3, "round {round}");
+    };
+    for round in 0..20 {
+        check(&mut index, &mut fake, true, round);
+    }
+    assert_eq!(index.pair(0).expect("a pair").0, 20, "a rebuild did not install");
+    for round in 20..40 {
+        check(&mut index, &mut fake, false, round);
+    }
+    let (n, k, _) = index.pair(0).expect("a pair");
+    assert_eq!((n, k), (20, 20), "a rewrite did not install");
+    fake.process_ended();
+    assert!(fake.faults.ranges.is_empty(), "a range outlived its process");
+}
+
+/// A new base that does not read back is withdrawn with nothing of it left mapped or registered,
+/// and the next rebuild writes it again.
+#[test]
+fn a_base_that_does_not_read_back_is_let_go() {
+    let mut fake = Fake::new(1);
+    let mut index = first(&mut fake, scope());
+    let shown = paths(&index, &fake);
+    index.step(&mut fake).expect("the merge");
+    index.step(&mut fake).expect("the flush");
+    let nodes = base::file_name(0, 1, "nodes.bin");
+    fake.store.write(&nodes, 0, &[0xEE]).expect("the corruption");
+    let held = fake.store.maps_held();
+    index.step(&mut fake).expect("the read-back");
+    assert!(index.job().is_none(), "a corrupt base is kept: {:?}", index.job());
+    assert_eq!(fake.store.maps_held(), held, "its files are still mapped");
+    assert!(fake.faults.ranges.is_empty(), "its ranges are still there");
+    assert_eq!(paths(&index, &fake), shown);
+    index.start(true);
+    settle(&mut index, &mut fake);
+    assert_eq!(index.pair(0).expect("a pair").0, 1, "the next rebuild did not install");
+    assert_eq!(paths(&index, &fake), shown);
+}
+
+/// Once its store stopped, nothing the index reads panics: every reader answers the stop, and the
+/// search side answers nothing.
+#[test]
+fn a_stop_ends_every_read() {
+    let mut fake = Fake::new(1);
+    let mut index = first(&mut fake, scope());
+    settle(&mut index, &mut fake);
+    index
+        .set_scope(&mut fake, excluding(&["C:\\D"]))
+        .expect("an exclusion");
+    fake.store.stop(StopKind::Kill);
+    let tables = index.tables(0).expect("tables");
+    assert_eq!(tables.read(&fake.store).map(|_| ()), Err(StoreError::Stopped));
+    assert_eq!(tables.base.view(&fake.store).map(|_| ()), Err(StoreError::Stopped));
+    assert_eq!(index.parts(&fake).map(|_| ()), Err(StoreError::Stopped));
+    assert!(index.describe(&fake.store, 0, &[]).contains("Stopped"));
+    let search = index.search();
+    assert!(search.rows(&fake.store).is_none());
+    assert!(search.query(&fake.store, "top", &[], 10, 0, 0, true).is_empty());
+    assert!(search.liveness(&fake.store).is_err());
+    let unit = UnitBatch {
+        unit: 0,
+        listings: vec![d(&["b.txt"])],
+        cursor: None,
+    };
+    assert_eq!(index.batch(&mut fake, vec![unit]), Err(StoreError::Stopped));
+    assert_eq!(index.set_scope(&mut fake, scope()), Err(StoreError::Stopped));
+    index.start(true);
+    assert_eq!(index.step(&mut fake), Err(StoreError::Stopped));
 }
 
 // ------------------------------------------------------------------ the pending set, retries

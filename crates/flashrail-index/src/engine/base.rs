@@ -20,11 +20,9 @@
 //! ordinal 0 is the unit's root. The term postings H routes on (`terms`, `post.bin`) and the
 //! pre-order and size files of revision 6 3.3 belong to card F1.3, which adds them.
 
-use std::sync::Arc;
-
 use super::order;
 use super::records::{crc32, Kind, Outcome, Reader};
-use crate::platform::{Storage, StoreError};
+use crate::platform::{MapId, MappingFaults, RangeId, Storage, StoreError};
 
 /// The base's files, in the order the header lists them.
 pub const FILES: [&str; 13] = [
@@ -158,6 +156,43 @@ impl Header {
     }
 }
 
+impl Header {
+    /// Whether `files` are the files this header tells of: each one's length, its size for so
+    /// many entries and folders, and with `crcs` its CRC. The bytes whose CRCs were checked.
+    fn fits(&self, files: &[&[u8]; 13], crcs: bool) -> Option<u64> {
+        for (at, file) in files.iter().enumerate() {
+            if file.len() as u64 != self.lengths[at] || (crcs && crc32(file) != self.crcs[at]) {
+                return None;
+            }
+        }
+        let entries = self.entries as usize;
+        let folders = self.folders as usize;
+        let sizes = [
+            entries * NODE,
+            entries * 8,
+            files[2].len(),
+            entries * 24,
+            entries * 4,
+            entries * 4,
+            entries * 4,
+            entries * 4,
+            folders * 16,
+            folders * 4,
+            folders * 12,
+            files[11].len(),
+            (folders + 1) * 4,
+        ];
+        let right = files
+            .iter()
+            .zip(sizes)
+            .all(|(file, size)| file.len() == size);
+        if !right || self.buckets.len() != 513 || folders == 0 {
+            return None;
+        }
+        Some(if crcs { self.lengths.iter().sum() } else { 0 })
+    }
+}
+
 /// The pre-check columns of a name: 64-bit masks of its lowercase characters anywhere (each
 /// character of the lowercase string and each character's own first lowercase, as the judge can
 /// meet them), at the start of a word, and of adjacent pairs. A query's characters outside the
@@ -237,13 +272,40 @@ impl EntryRef<'_> {
     }
 }
 
-/// A base read in place: each file's bytes as mapped. Immutable once built, so the writer and
-/// the search side share one copy.
+/// A mapped file: its mapping, and the range its in-page errors are told by (design 9), when the
+/// platform keeps one.
+pub type Mapping = (MapId, Option<RangeId>);
+
+/// Clears each mapping's range and unmaps it.
+pub fn unmap(
+    maps: &[Mapping],
+    io: &mut dyn Storage,
+    mut faults: Option<&mut dyn MappingFaults>,
+) {
+    for (map, range) in maps {
+        if let (Some(range), Some(faults)) = (range, faults.as_deref_mut()) {
+            faults.clear(*range);
+        }
+        io.unmap(*map);
+    }
+}
+
+/// Where a base's files are.
+#[derive(Debug)]
+enum Files {
+    /// In memory: a unit's base of its root alone, and one read whole.
+    Held(Vec<Vec<u8>>),
+    /// Mapped, but the empty ones: a file of length 0 is not mapped.
+    Mapped([Option<Mapping>; 13]),
+}
+
+/// A base: its header, and its files, read through a [`BaseView`]. Immutable once built, so the
+/// writer and the search side share one.
 #[derive(Debug)]
 pub struct Base {
     pub n: u64,
     pub header: Header,
-    files: Vec<Arc<Vec<u8>>>,
+    files: Files,
     /// The bytes whose CRCs were checked when it was read: all its files' at a new base's first
     /// open, none at the open of a base `CURRENT` names.
     pub checked: u64,
@@ -277,48 +339,94 @@ impl Base {
         if files.len() != FILES.len() {
             return None;
         }
-        for (at, file) in files.iter().enumerate() {
-            if file.len() as u64 != header.lengths[at] || (crcs && crc32(file) != header.crcs[at]) {
-                return None;
-            }
-        }
-        let entries = header.entries as usize;
-        let folders = header.folders as usize;
-        let sizes = [
-            entries * NODE,
-            entries * 8,
-            files[2].len(),
-            entries * 24,
-            entries * 4,
-            entries * 4,
-            entries * 4,
-            entries * 4,
-            folders * 16,
-            folders * 4,
-            folders * 12,
-            files[11].len(),
-            (folders + 1) * 4,
-        ];
-        if files
-            .iter()
-            .zip(sizes)
-            .any(|(file, size)| file.len() != size)
-            || header.buckets.len() != 513
-            || folders == 0
-        {
-            return None;
-        }
-        let checked = if crcs {
-            files.iter().map(|file| file.len() as u64).sum()
-        } else {
-            0
-        };
+        let held: [&[u8]; 13] = std::array::from_fn(|at| files[at].as_slice());
+        let checked = header.fits(&held, crcs)?;
         Some(Base {
             n,
             header,
-            files: files.into_iter().map(Arc::new).collect(),
+            files: Files::Held(files),
             checked,
         })
+    }
+
+    /// Opens `base-<n>\` of `unit` where it is mapped, the same checks made as
+    /// [`Base::from_files`] makes; `None` when it is not sound, with nothing of it left mapped.
+    pub fn open_mapped(
+        io: &mut dyn Storage,
+        faults: Option<&mut dyn MappingFaults>,
+        unit: u32,
+        n: u64,
+        crcs: bool,
+    ) -> Result<Option<Self>, StoreError> {
+        let header = match io.read(&file_name(unit, n, "header.bin")) {
+            Ok(bytes) => Header::decode(&bytes),
+            Err(StoreError::Stopped) => return Err(StoreError::Stopped),
+            Err(_) => None,
+        };
+        let Some(header) = header else {
+            return Ok(None);
+        };
+        let mut maps: [Option<Mapping>; 13] = [None; 13];
+        let mut mapped = Ok(true);
+        for (at, name) in FILES.iter().enumerate() {
+            let file = file_name(unit, n, name);
+            if header.lengths[at] == 0 {
+                match io.read(&file) {
+                    Ok(bytes) if bytes.is_empty() => continue,
+                    Err(StoreError::Stopped) => mapped = Err(StoreError::Stopped),
+                    _ => mapped = Ok(false),
+                }
+                break;
+            }
+            match io.map(&file, true) {
+                Ok(map) => maps[at] = Some((map, None)),
+                Err(StoreError::Stopped) => {
+                    mapped = Err(StoreError::Stopped);
+                    break;
+                }
+                Err(_) => {
+                    mapped = Ok(false);
+                    break;
+                }
+            }
+        }
+        let mut base = Base {
+            n,
+            header,
+            files: Files::Mapped(maps),
+            checked: 0,
+        };
+        // Each file's place, for its range.
+        let sound = match mapped {
+            Ok(true) => base.view(&*io).map(|view| {
+                let checked = base.header.fits(&view.files, crcs)?;
+                let places = view.files.map(|file| (file.as_ptr() as usize, file.len()));
+                Some((checked, places))
+            }),
+            Ok(false) => Ok(None),
+            Err(error) => Err(error),
+        };
+        match sound {
+            Ok(Some((checked, places))) => {
+                base.checked = checked;
+                if let (Files::Mapped(maps), Some(faults)) = (&mut base.files, faults) {
+                    for (map, (start, len)) in maps.iter_mut().zip(places) {
+                        if let Some((_, range)) = map {
+                            *range = faults.register(start, len);
+                        }
+                    }
+                }
+                Ok(Some(base))
+            }
+            Ok(None) => {
+                unmap(&base.maps(), io, None);
+                Ok(None)
+            }
+            Err(error) => {
+                unmap(&base.maps(), io, None);
+                Err(error)
+            }
+        }
     }
 
     pub fn entries(&self) -> u32 {
@@ -331,19 +439,38 @@ impl Base {
 
     /// Every byte the base's files hold.
     pub fn bytes(&self) -> u64 {
-        self.files.iter().map(|file| file.len() as u64).sum()
+        self.header.lengths.iter().sum()
     }
 
-    /// Its files, read where they are.
-    pub fn view<'a>(&'a self, _io: &'a dyn Storage) -> Result<BaseView<'a>, StoreError> {
+    /// Its files, read where they are. A stopped store and a mapping that is gone answer no view.
+    pub fn view<'a>(&'a self, io: &'a dyn Storage) -> Result<BaseView<'a>, StoreError> {
         let mut files: [&'a [u8]; 13] = [&[]; 13];
-        for (slot, file) in files.iter_mut().zip(&self.files) {
-            *slot = file;
+        match &self.files {
+            Files::Held(held) => {
+                for (slot, file) in files.iter_mut().zip(held) {
+                    *slot = file;
+                }
+            }
+            Files::Mapped(maps) => {
+                for (slot, map) in files.iter_mut().zip(maps) {
+                    if let Some((map, _)) = map {
+                        *slot = io.mapped(*map)?;
+                    }
+                }
+            }
         }
         Ok(BaseView {
             header: &self.header,
             files,
         })
+    }
+
+    /// Its mappings, none for one in memory.
+    pub fn maps(&self) -> Vec<Mapping> {
+        match &self.files {
+            Files::Held(_) => Vec::new(),
+            Files::Mapped(maps) => maps.iter().flatten().copied().collect(),
+        }
     }
 }
 

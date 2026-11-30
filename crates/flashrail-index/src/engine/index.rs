@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use flashrail_match::scope::{folded, within, Predicate};
 
-use super::base::Base;
+use super::base::{self, Base, Mapping};
 use super::build::{self, FolderContent, Live, Plan};
 use super::publish::{Published, RootAt, Search, Shared, UnitView};
 use super::records::{self, text, Commit, Entry, Header, Kind, ListHeader, Record, Repl, HEADER};
@@ -160,8 +160,6 @@ struct Unit {
     /// The next stamp.
     counter: u64,
     tree: Arc<Tree>,
-    /// The mappings of its base's files.
-    maps: Vec<MapId>,
     /// The mapping of its list, and the list's length when it was made: a mapping covers that
     /// length and never more, so a growth past it maps the list again.
     list_map: Option<MapId>,
@@ -212,7 +210,7 @@ pub struct Index {
     owed: BTreeMap<u32, BTreeSet<u64>>,
     generation: u64,
     /// Maps of pairs no longer published, unmapped and deleted once the search side lets go.
-    retired: Vec<(Vec<MapId>, Vec<String>)>,
+    retired: Vec<(Vec<Mapping>, Vec<String>)>,
     /// Rebuild tries made in this process: each try's scratch names carry its number.
     attempts: u32,
     pub replace: Replace,
@@ -266,6 +264,12 @@ impl LiveTree<'_> {
     }
 }
 
+/// Unmaps a base nobody reads, its ranges cleared.
+fn let_go(io: &mut dyn EngineIo, gone: &Base) {
+    let (store, faults) = io.storage_and_faults();
+    base::unmap(&gone.maps(), store, faults);
+}
+
 fn written_roots(scope: &Scope) -> Vec<String> {
     scope.roots.clone()
 }
@@ -311,15 +315,23 @@ impl Index {
             };
             // Lengths and the header's CRC only: the files' CRCs were checked at the base's
             // first open, before `CURRENT` named it (design 3.3).
-            let Some(base) = build::read(io.stored(), id, current.base, false) else {
+            let opened = {
+                let (store, faults) = io.storage_and_faults();
+                Base::open_mapped(store, faults, id, current.base, false)?
+            };
+            let Some(base) = opened else {
                 continue;
             };
             index.counts.crc_bytes += base.checked;
             let list = storage::list_name(id, current.base, current.list);
-            let Ok(bytes) = io.stored().read(&list) else {
-                continue;
+            let bytes = match io.stored().read(&list) {
+                Ok(bytes) => Some(bytes),
+                Err(StoreError::Stopped) => return Err(StoreError::Stopped),
+                Err(_) => None,
             };
-            let Some(header) = ListHeader::decode(&bytes) else {
+            let listed = bytes.and_then(|bytes| Some((ListHeader::decode(&bytes)?, bytes)));
+            let Some((header, bytes)) = listed else {
+                let_go(io, &base);
                 continue;
             };
             let meta = metas
@@ -365,7 +377,10 @@ impl Index {
             let (tables, end, last, stored) = match decoded {
                 Ok(Ok(Some(whole))) => whole,
                 Ok(Err(error)) => return Err(error),
-                Ok(Ok(None)) | Err(_) => continue,
+                Ok(Ok(None)) | Err(_) => {
+                    let_go(io, &base);
+                    continue;
+                }
             };
             currents.push(current);
             index.units.insert(
@@ -386,7 +401,6 @@ impl Index {
                         .max(header.floor + 1)
                         .max(stored.newest_stamp() + 1),
                     tree: Arc::new(Tree::default()),
-                    maps: Vec::new(),
                     list_map: None,
                     list_mapped: 0,
                     scope_len: stored.encode().len() as u64,
@@ -421,7 +435,6 @@ impl Index {
                         cursor: None,
                         counter: 1,
                         tree: Arc::new(Tree::default()),
-                        maps: Vec::new(),
                         list_map: None,
                         list_mapped: 0,
                         stored: None,
@@ -533,7 +546,6 @@ impl Index {
                             cursor: None,
                             counter: 1,
                             tree: Arc::new(Tree::default()),
-                            maps: Vec::new(),
                             list_map: None,
                             list_mapped: 0,
                             stored: None,
@@ -1073,7 +1085,9 @@ impl Index {
                 self.deletes.add(storage::list_name(unit, n, 0));
                 self.job = None;
                 self.blocked = false;
-                self.built = None;
+                if let Some(built) = self.built.take() {
+                    let_go(io, &built);
+                }
                 self.deletes.retry(io.storage())?;
             }
         }
@@ -1190,8 +1204,12 @@ impl Index {
             2 => {
                 let n = self.units[&id].n + 1;
                 // The new base's first open: every file's CRC checked, once; the switch and each
-                // of its retries take this base as read here.
-                let Some(base) = build::read(io.stored(), id, n, true) else {
+                // of its retries take this base as opened here.
+                let opened = {
+                    let (store, faults) = io.storage_and_faults();
+                    Base::open_mapped(store, faults, id, n, true)?
+                };
+                let Some(base) = opened else {
                     // A base that does not read back is withdrawn; the rebuild stays due.
                     for file in build::files_of(id, n) {
                         self.deletes.add(file);
@@ -1328,6 +1346,7 @@ impl Index {
         fresh.carry_stamps(&stamps, |key| {
             carried.contains(&key) || view.ordinal(key).is_some()
         });
+        let old_maps = unit.tables.base.maps();
         unit.tables = fresh;
         unit.n = n;
         unit.k = 0;
@@ -1341,7 +1360,7 @@ impl Index {
         self.job = None;
         self.waiting = false;
         self.built = None;
-        self.publish_retiring(io, id, gone)?;
+        self.publish_retiring(io, id, old_maps, gone)?;
         io.reach(Point::InsideSwitch(2));
         self.shared.borrow_mut().shrink();
         self.retire(io)?;
@@ -1458,7 +1477,8 @@ impl Index {
                 let n = unit.n;
                 self.job = None;
                 self.waiting = false;
-                self.publish_retiring(io, id, vec![storage::list_name(id, n, old)])?;
+                let gone = vec![storage::list_name(id, n, old)];
+                self.publish_retiring(io, id, Vec::new(), gone)?;
                 io.reach(Point::InsideRewrite(2));
                 self.shared.borrow_mut().shrink();
                 self.retire(io)?;
@@ -1468,17 +1488,17 @@ impl Index {
         Ok(())
     }
 
-    /// Publishes, and queues `gone` (the pair the unit no longer names) for its delete once the
-    /// search side has let go of it.
+    /// Publishes, and queues `old_maps` (the base's the unit no longer names) with its list's
+    /// mapping and `gone` (the files) for their end once the search side has let go of them.
     fn publish_retiring(
         &mut self,
         io: &mut dyn EngineIo,
         id: u32,
+        mut old_maps: Vec<Mapping>,
         gone: Vec<String>,
     ) -> Result<(), StoreError> {
         let unit = self.units.get_mut(&id).expect("a known unit");
-        let mut old_maps = std::mem::take(&mut unit.maps);
-        old_maps.extend(unit.list_map.take());
+        old_maps.extend(unit.list_map.take().map(|map| (map, None)));
         unit.list_mapped = 0;
         self.retired.push((old_maps, gone));
         self.publish(io)
@@ -1497,11 +1517,12 @@ impl Index {
             .flat_map(|value| value.units.iter().flat_map(|unit| unit.maps.clone()))
             .collect();
         for (maps, files) in std::mem::take(&mut self.retired) {
-            for map in maps {
-                if !used.contains(&map) {
-                    io.storage().unmap(map);
-                }
-            }
+            let gone: Vec<Mapping> = maps
+                .into_iter()
+                .filter(|(map, _)| !used.contains(map))
+                .collect();
+            let (store, faults) = io.storage_and_faults();
+            base::unmap(&gone, store, faults);
             for file in files {
                 self.deletes.add(file);
             }
@@ -1659,22 +1680,13 @@ impl Index {
         }
         let roots = self.locate_roots(io.stored())?;
         for unit in self.units.values_mut() {
-            if unit.made && unit.maps.is_empty() {
-                for file in build::files_of(unit.meta.id, unit.n) {
-                    match io.storage().map(&file, true) {
-                        Ok(map) => unit.maps.push(map),
-                        Err(StoreError::Stopped) => return Err(StoreError::Stopped),
-                        Err(_) => {}
-                    }
-                }
-            }
             // A mapping covers the list's length when it was made: past a growth step the list
             // is mapped again, and the old mapping goes once the search side has let go of it.
             if unit.made && (unit.list_map.is_none() || unit.len > unit.list_mapped) {
                 match io.storage().map(&unit.list(), true) {
                     Ok(map) => {
                         if let Some(old) = unit.list_map.replace(map) {
-                            self.retired.push((vec![old], Vec::new()));
+                            self.retired.push((vec![(old, None)], Vec::new()));
                         }
                         unit.list_mapped = unit.len;
                     }
@@ -1682,7 +1694,13 @@ impl Index {
                     Err(_) => {}
                 }
             }
-            let mut maps = unit.maps.clone();
+            let mut maps: Vec<MapId> = unit
+                .tables
+                .base
+                .maps()
+                .into_iter()
+                .map(|(map, _)| map)
+                .collect();
             maps.extend(unit.list_map);
             units.push(UnitView {
                 unit: unit.meta.id,

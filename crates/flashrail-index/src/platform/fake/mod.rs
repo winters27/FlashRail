@@ -165,12 +165,14 @@ impl Fake {
     }
 
     /// The index's process ended: its watches end with it (a watch is a handle the process
-    /// held), so nothing is recorded until the next process arms them again.
+    /// held), so nothing is recorded until the next process arms them again, and so do the ranges
+    /// its fault handler knew.
     pub fn process_ended(&mut self) {
         for fake in &mut self.disk.units {
             fake.watch.disarm();
         }
         self.reached.clear();
+        self.faults.process_ended();
     }
 
     /// A read reached `cursor`: the furthest of the process's reads of the unit, or the start of

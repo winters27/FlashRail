@@ -708,6 +708,14 @@ fn publish_at_p0_s_folders() {
     let bytes = copy.bytes();
     drop(copy);
     let began = Instant::now();
+    let mapped = flashrail_index::engine::base::Base::open_mapped(&mut fake.store, None, 0, 1, true)
+        .expect("the store reads")
+        .expect("the base reads");
+    let in_place = began.elapsed().as_secs_f64();
+    assert_eq!(mapped.checked, bytes, "not every file's CRC was checked");
+    flashrail_index::engine::base::unmap(&mapped.maps(), &mut fake.store, None);
+    println!("BENCH publish_at_p0_s_folders read back by copy {copied:.3} s, in place {in_place:.3} s");
+    let began = Instant::now();
     let mut index = Index::open(&mut fake, 1, scope(), Bounds::FULL, vec![meta()]).expect("open");
     let opened = began.elapsed().as_secs_f64();
     assert_eq!(index.pair(0).map(|pair| pair.0), Some(1), "the base was withdrawn");
@@ -926,9 +934,9 @@ fn assert_rate(
 /// not name: the code holds 8 bytes each, its vector's growth up to twice that). The fixed 0.4 MB
 /// is asserted on the smallest reading only. The places' ceiling, three times their rate, comes
 /// before the per-record term, which is checked last: a `HashMap` place costs about twice it.
-/// The rest of what the index holds now (the base read whole, the writer's tables, the change
-/// entries the publish hands, the scan array) the design maps: it is printed, and S1 and S2 are
-/// not measured until card F1.2b maps them.
+/// The rest of what the index holds now (the writer's tables, the change entries the publish
+/// hands, the scan array) the design maps: it is printed, and S1 and S2 are not measured until
+/// card F1.2b maps them. The base is mapped.
 #[test]
 #[ignore = "release, through build-slot"]
 fn private_by_rate() {
@@ -988,7 +996,7 @@ fn private_by_rate() {
         drop(index);
         let index_heap = with_index - held();
         println!(
-            "PRIVATE {at}: folders={folders} files={files} the private part {private} bytes by the allocator, its places {placed_bytes} for {} folders with records, the rest {}; base folders {}, base entries {}, changed entries {}, unlisted folders {unlisted}; the index holds {index_heap} bytes, of them the base read whole {base_bytes} and the change entries {}, which the design maps with the writer's tables ({} bytes at their format) and the scan array ({} bytes): S1 and S2 NOT MEASURED (card F1.2b)",
+            "PRIVATE {at}: folders={folders} files={files} the private part {private} bytes by the allocator, its places {placed_bytes} for {} folders with records, the rest {}; base folders {}, base entries {}, changed entries {}, unlisted folders {unlisted}; the base's {base_bytes} bytes are mapped; the index holds {index_heap} bytes, of them the change entries {}, which the design maps with the writer's tables ({} bytes at their format) and the scan array ({} bytes): S1 and S2 NOT MEASURED (card F1.2b)",
             parts.folders_with_records,
             private - placed_bytes,
             parts.base_folders,

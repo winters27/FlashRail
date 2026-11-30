@@ -514,9 +514,19 @@ fn a_failed_build_leaves_no_scratch_and_a_retry_installs() {
             }
             let left = scratch_of(&fake);
             assert!(left.is_empty(), "write {k}: the failed build left {left:?}");
+            // Past its read-back the new base is mapped for its switch: its files but the empty.
+            let switching = matches!(
+                index.job(),
+                Some(flashrail_index::engine::index::Job::Rebuild { step: 3, .. })
+            );
+            let new = build::files_of(0, 1)
+                .into_iter()
+                .filter(|name| switching && !name.ends_with("header.bin"))
+                .filter(|name| fake.store.bytes(name).is_some_and(|bytes| !bytes.is_empty()))
+                .count();
             assert_eq!(
                 fake.store.maps_held(),
-                published_maps(&index),
+                published_maps(&index) + new,
                 "write {k}: the failed build holds its mappings"
             );
             index.retry(&mut fake).expect("a retry");

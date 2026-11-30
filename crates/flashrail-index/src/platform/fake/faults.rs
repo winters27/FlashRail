@@ -41,6 +41,12 @@ impl FakeFaults {
     pub fn registered(&self) -> RangeId {
         self.next
     }
+
+    /// The process ended: its handler went with it, and every range it knew.
+    pub fn process_ended(&mut self) {
+        self.ranges.clear();
+        self.last = None;
+    }
 }
 
 impl MappingFaults for FakeFaults {
