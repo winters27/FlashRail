@@ -3,13 +3,16 @@
 //!
 //! Two scopes are equal when their roots (as written, in order), their exclusions (a set) and
 //! their system bit are, however the settings spelled or ordered the exclusions.
+//!
+//! [`start`] and [`step`] are the one rule of what a scope does with an entry, a name at a time
+//! from the unit's root down; [`dates_after`] is what a change of scope dates.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use flashrail_match::scope::folded;
+use flashrail_match::scope::{folded, SYSTEM};
 
 use super::index::Scope;
-use super::records::{frame, Reader, KIND_SCOPE};
+use super::records::{self, frame, Kind, Reader, KIND_SCOPE};
 
 /// A named root in a unit.
 #[derive(Clone, Debug, Default, Eq)]
@@ -74,6 +77,23 @@ impl Trie {
     /// Whether the unit's root itself is excluded.
     pub fn root(&self) -> bool {
         self.nodes[0].excluded
+    }
+
+    /// The node of `name` (folded) below `node`; the unit's root is node 0.
+    fn child(&self, node: u32, name: &str) -> Option<u32> {
+        self.nodes[node as usize].children.get(name).copied()
+    }
+
+    /// Whether the set holds the path at `node`.
+    fn holds(&self, node: u32) -> bool {
+        self.nodes[node as usize].excluded
+    }
+
+    /// Whether the set holds `path`.
+    fn has(&self, path: &[String]) -> bool {
+        path.iter()
+            .try_fold(0, |node, name| self.child(node, name))
+            .is_some_and(|node| self.holds(node))
     }
 
     /// The set, sorted; the unit's root is the empty path.
@@ -407,4 +427,372 @@ pub fn in_force(
             ..StoredScope::default()
         },
     }
+}
+
+// ------------------------------------------------------------------ the one rule
+
+/// What a scope makes of a placed folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// Its content answers.
+    Full,
+    /// It leads to a named root, and answers nothing itself.
+    Way,
+    /// Nothing at or below it is in the scope.
+    Shut,
+}
+
+/// A set of indexes. An empty one holds no memory, and its last word is never 0.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PathSet(Vec<u64>);
+
+impl PathSet {
+    fn insert(&mut self, at: usize) {
+        let word = at / 64;
+        if self.0.len() <= word {
+            self.0.resize(word + 1, 0);
+        }
+        self.0[word] |= 1 << (at % 64);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.iter().enumerate().flat_map(|(word, bits)| {
+            (0..64)
+                .filter(move |bit| (*bits >> *bit) & 1 != 0)
+                .map(move |bit| word * 64 + bit)
+        })
+    }
+}
+
+/// Where a walk from a unit's root stands: what [`step`] needs of the folders above a child.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Context {
+    pub role: Role,
+    /// Full only by being a named root: no other root's walk enters it. True for the unit's root.
+    pub top: bool,
+    /// Its node in the exclusions, while any lies at or below it.
+    node: Option<u32>,
+    /// The roots with names left here, as the folders above compared them.
+    roots: PathSet,
+    /// The clearing roots with names left here, folded, as exclusions are.
+    near: PathSet,
+    /// The carried paths with names left here.
+    carried: PathSet,
+    depth: u16,
+}
+
+/// What [`step`] says of an entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Judged {
+    /// The context below it, when it is a folder.
+    pub context: Context,
+    /// It answers as a row of its parent, when its parent's content answers.
+    pub shows: bool,
+    /// It is ordinary content of its parent.
+    pub ordinary: bool,
+    /// The roots it is.
+    pub named: PathSet,
+    /// It is entered from any placed parent: a named root, a way to one, or a carried path at or
+    /// below it.
+    pub passes: bool,
+}
+
+impl Judged {
+    /// An entry no walk shows or enters.
+    fn shut(depth: u16) -> Self {
+        Judged {
+            context: Context {
+                role: Role::Shut,
+                top: false,
+                node: None,
+                roots: PathSet::default(),
+                near: PathSet::default(),
+                carried: PathSet::default(),
+                depth,
+            },
+            shows: false,
+            ordinary: false,
+            named: PathSet::default(),
+            passes: false,
+        }
+    }
+}
+
+fn folded_names(root: &RootPath) -> Vec<String> {
+    root.names
+        .iter()
+        .map(|name| folded(&String::from_utf8_lossy(name)))
+        .collect()
+}
+
+/// The context of a unit's root. A typed root there is Full whatever excludes it, an implicit one
+/// when nothing does; a unit whose roots are all below its root is a way to them, and one that no
+/// root reaches is Shut.
+pub fn start(scope: &UnitScope, dates: &Dates) -> Context {
+    let shut = scope.excluded.root();
+    let here = |clears: bool| {
+        scope
+            .roots
+            .iter()
+            .any(|root| root.names.is_empty() && (root.clears || !clears))
+    };
+    let mut roots = PathSet::default();
+    let mut near = PathSet::default();
+    for (at, root) in scope.roots.iter().enumerate() {
+        if root.names.is_empty() {
+            continue;
+        }
+        roots.insert(at);
+        if root.clears {
+            near.insert(at);
+        }
+    }
+    // A carried path: not a named root now, and followed as one until its newest scope change.
+    let named: BTreeSet<Vec<String>> = scope.roots.iter().map(folded_names).collect();
+    let mut carried = PathSet::default();
+    for (at, dated) in dates.entries.iter().enumerate() {
+        if dated.since < dated.marked && !dated.path.is_empty() && !named.contains(&dated.path) {
+            carried.insert(at);
+        }
+    }
+    let role = if here(true) || (here(false) && !shut) {
+        Role::Full
+    } else if !roots.is_empty() {
+        Role::Way
+    } else {
+        Role::Shut
+    };
+    Context {
+        role,
+        top: role == Role::Full,
+        node: Some(0),
+        roots,
+        near,
+        carried,
+        depth: 0,
+    }
+}
+
+/// What the scope makes of the entry `name` of a folder whose context is `parent`, which compares
+/// names exactly when `parent_case`. `dates` is the table [`start`] read.
+pub fn step(
+    scope: &UnitScope,
+    dates: &Dates,
+    parent: &Context,
+    parent_case: bool,
+    name: &[u8],
+    kind: Kind,
+) -> Judged {
+    let depth = parent.depth + 1;
+    // The walk shows no row for a name that is not Unicode, and enters none.
+    let Some(spelled) = records::text(name) else {
+        return Judged::shut(depth);
+    };
+    let at_depth = usize::from(parent.depth);
+    let upper = folded(spelled);
+    let folds = |other: &[u8]| records::text(other).is_some_and(|other| folded(other) == upper);
+    let same = |other: &[u8]| {
+        if parent_case {
+            other == name
+        } else {
+            folds(other)
+        }
+    };
+
+    let mut named = PathSet::default();
+    let mut leads = PathSet::default();
+    for at in parent.roots.iter() {
+        let names = &scope.roots[at].names;
+        if same(&names[at_depth]) {
+            if names.len() == at_depth + 1 {
+                named.insert(at);
+            } else {
+                leads.insert(at);
+            }
+        }
+    }
+    let mut near = PathSet::default();
+    let mut cleared = false;
+    for at in parent.near.iter() {
+        let names = &scope.roots[at].names;
+        if folds(&names[at_depth]) {
+            if names.len() == at_depth + 1 {
+                cleared = true;
+            } else {
+                near.insert(at);
+            }
+        }
+    }
+    let mut carried = PathSet::default();
+    let mut is_carried = false;
+    for at in parent.carried.iter() {
+        let path = &dates.entries[at].path;
+        if path[at_depth] == upper {
+            is_carried = true;
+            if path.len() > at_depth + 1 {
+                carried.insert(at);
+            }
+        }
+    }
+    let node = parent
+        .node
+        .and_then(|node| scope.excluded.child(node, &upper));
+    let excluded = node.is_some_and(|node| scope.excluded.holds(node)) && !cleared;
+
+    let full = parent.role == Role::Full;
+    let dropped = scope.drop_system && parent.top && SYSTEM.contains(&spelled);
+    let ordinary = full
+        && kind != Kind::Chain
+        && !dropped
+        && !(excluded && matches!(kind, Kind::Folder | Kind::Partial));
+    let opens = named.iter().any(|at| scope.roots[at].clears) || (!named.is_empty() && !excluded);
+    let role = if (kind == Kind::Folder && ordinary)
+        || (matches!(kind, Kind::Folder | Kind::Chain) && opens)
+    {
+        Role::Full
+    } else if !leads.is_empty() && kind.placed() {
+        Role::Way
+    } else {
+        Role::Shut
+    };
+    let passes = role != Role::Shut && (!named.is_empty() || !leads.is_empty() || is_carried);
+    Judged {
+        shows: ordinary && kind.answers(),
+        ordinary,
+        named,
+        passes,
+        context: Context {
+            role,
+            top: role == Role::Full && !ordinary,
+            node,
+            roots: leads,
+            near,
+            carried,
+            depth,
+        },
+    }
+}
+
+// ------------------------------------------------------------------ a change of scope
+
+/// A scope's marks by folded path.
+struct Marks<'a> {
+    scope: &'a UnitScope,
+    /// Each named root, and whether one there clears.
+    roots: BTreeMap<Vec<String>, bool>,
+}
+
+impl<'a> Marks<'a> {
+    fn of(scope: &'a UnitScope) -> Self {
+        let mut roots = BTreeMap::new();
+        for root in &scope.roots {
+            *roots.entry(folded_names(root)).or_insert(false) |= root.clears;
+        }
+        Marks { scope, roots }
+    }
+
+    /// The marks at exactly `path`: a root and whether it clears, and an exclusion.
+    fn at(&self, path: &[String]) -> (Option<bool>, bool) {
+        (
+            self.roots.get(path).copied(),
+            self.scope.excluded.has(path),
+        )
+    }
+
+    /// The roots below `path`.
+    fn below(&self, path: &[String]) -> Vec<&Vec<String>> {
+        self.roots
+            .keys()
+            .filter(|root| root.len() > path.len() && root.starts_with(path))
+            .collect()
+    }
+
+    /// What the scope does with `path` by its names alone: Full when the last mark at or above it
+    /// is a root (at one path an exclusion wins over a root that does not clear), Way when it is
+    /// not and a root lies below, else nothing.
+    fn used(&self, path: &[String]) -> Option<Role> {
+        for len in (0..=path.len()).rev() {
+            match self.at(&path[..len]) {
+                (Some(true), _) | (Some(false), false) => return Some(Role::Full),
+                (_, true) => break,
+                (None, false) => {}
+            }
+        }
+        (!self.below(path).is_empty()).then_some(Role::Way)
+    }
+
+    /// Whether `path` is a system child of a root while those are dropped.
+    fn dropped(&self, path: &[String]) -> bool {
+        self.scope.drop_system
+            && path.split_last().is_some_and(|(name, above)| {
+                self.roots.contains_key(above) && SYSTEM.iter().any(|one| folded(one) == *name)
+            })
+    }
+}
+
+/// The dates after the unit's scope went from `old` to `new` at `stamp`. `placed` answers, for a
+/// folded path, the role and the date the tree under `old` gives the folder there, and `None` for
+/// one it does not place. A path keeps its date where its folder was followed as what it is now;
+/// any other that the change touched is dated `stamp`.
+pub fn dates_after(
+    old: &UnitScope,
+    new: &UnitScope,
+    dates: &Dates,
+    placed: &dyn Fn(&[String]) -> Option<(Role, u64)>,
+    stamp: u64,
+) -> Dates {
+    let (before, after) = (Marks::of(old), Marks::of(new));
+    let touched = |path: &[String]| {
+        (0..=path.len()).any(|len| before.at(&path[..len]) != after.at(&path[..len]))
+            || before.below(path) != after.below(path)
+            || before.dropped(path) != after.dropped(path)
+    };
+    let mut paths: BTreeSet<Vec<String>> = dates
+        .entries
+        .iter()
+        .map(|dated| dated.path.clone())
+        .collect();
+    for marks in [&before, &after] {
+        for root in marks.roots.keys() {
+            for len in 0..=root.len() {
+                paths.insert(root[..len].to_vec());
+            }
+            let system = old.drop_system != new.drop_system
+                || ((old.drop_system || new.drop_system) && touched(root));
+            if system {
+                for name in SYSTEM {
+                    let mut path = root.clone();
+                    path.push(folded(name));
+                    paths.insert(path);
+                }
+            }
+        }
+        paths.extend(marks.scope.excluded.paths());
+    }
+    let mut out = Dates::default();
+    for path in paths {
+        let Some(used) = after.used(&path) else {
+            continue;
+        };
+        if !touched(&path) {
+            let held = dates.entries.iter().find(|dated| dated.path == path);
+            out.entries.extend(held.cloned());
+            continue;
+        }
+        let since = match placed(&path) {
+            Some((Role::Full, since)) => since,
+            Some((Role::Way, since)) if used == Role::Way => since,
+            _ => stamp,
+        };
+        out.entries.push(Dated {
+            path,
+            since,
+            marked: stamp,
+        });
+    }
+    out
 }

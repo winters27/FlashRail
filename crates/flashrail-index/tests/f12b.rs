@@ -14,12 +14,19 @@ use flashrail_index::engine::retry::{
     Notice, RetryState, PRECHECK_HEADROOM, REBUILD_BACKOFF_MS, REBUILD_BYTES_PER_ENTRY,
 };
 use flashrail_index::engine::scope::{
-    in_force, resolve, Dated, Dates, Purge, RootPath, StoredScope, Trie, UnitScope,
+    dates_after, in_force, resolve, start, step, Context, Dated, Dates, Purge, Role, RootPath,
+    StoredScope, Trie, UnitScope,
 };
 use flashrail_index::engine::storage::{self, Current};
 use flashrail_index::platform::fake::store::{FakeStore, StopKind};
 use flashrail_index::platform::fake::Fake;
 use flashrail_index::platform::{Storage, StoreError};
+use flashrail_match::reference::model::{
+    Ident, Kind as ModelKind, Model, Node, Rel, Scope as ModelScope, Source, SystemRule, Unit,
+};
+use flashrail_match::reference::names::Name;
+use flashrail_match::rules::Env;
+use flashrail_match::scope::{NOISE, SYSTEM};
 
 // ------------------------------------------------------------------ a small index
 
@@ -961,4 +968,606 @@ fn a_rebuild_waits_longer_after_each_failure() {
     retry.installed();
     assert_eq!(retry, RetryState::default());
     assert!(!RetryState::default().precheck(u64::MAX, u64::MAX - 1, 0), "an overflow");
+}
+
+// ------------------------------------------------------------------ the one rule
+
+/// A path's names, `\` between them, none for the empty path.
+fn parts(path: &str) -> Vec<&str> {
+    path.split('\\').filter(|part| !part.is_empty()).collect()
+}
+
+fn upper(path: &str) -> Vec<String> {
+    parts(path)
+        .into_iter()
+        .map(|part| part.to_uppercase())
+        .collect()
+}
+
+/// A unit's scope: its typed roots, its implicit ones, its exclusions, all from its root.
+fn unit_scope(
+    typed: &[&str],
+    implicit: &[&str],
+    excluded: &[&str],
+    drop_system: bool,
+) -> UnitScope {
+    let root = |path: &&str, clears: bool| RootPath {
+        names: parts(path)
+            .into_iter()
+            .map(|part| part.as_bytes().to_vec())
+            .collect(),
+        clears,
+        written: 0,
+    };
+    UnitScope {
+        roots: typed
+            .iter()
+            .map(|path| root(path, true))
+            .chain(implicit.iter().map(|path| root(path, false)))
+            .collect(),
+        excluded: Trie::of(excluded.iter().map(|path| upper(path)).collect()),
+        drop_system,
+    }
+}
+
+/// The context of `path`, every step of it a plain folder.
+fn at(scope: &UnitScope, dates: &Dates, path: &str) -> Context {
+    let mut context = start(scope, dates);
+    for part in parts(path) {
+        context = step(scope, dates, &context, false, part.as_bytes(), Kind::Folder).context;
+    }
+    context
+}
+
+/// A seeded xorshift.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+
+    fn one_in(&mut self, n: usize) -> bool {
+        self.below(n) == 0
+    }
+}
+
+/// Names that fold alike, a noise name, a dot name, system names in two cases, and an unpaired
+/// surrogate.
+fn pool() -> Vec<Name> {
+    let mut out: Vec<Name> = [
+        "a", "A", "b", "Foo", "foo", "Windows", "windows", "x.txt", ".hid", "target", "Users", "k",
+        "\u{212A}",
+    ]
+    .into_iter()
+    .map(Name::new)
+    .collect();
+    out.push(Name::from_units(vec![0xD800]));
+    out
+}
+
+fn a_tree(rng: &mut Rng, pool: &[Name], depth: u32, name: Name, next: &mut u64) -> Node {
+    *next += 1;
+    let mut node = Node::folder(name, *next, 1);
+    if depth > 0 {
+        node.hidden = rng.one_in(6);
+        node.reparse = rng.one_in(8);
+        node.recall = rng.one_in(10);
+        node.refused = rng.one_in(12);
+    }
+    node.case_sensitive = rng.one_in(4);
+    for _ in 0..rng.below(5) {
+        let name = pool[rng.below(pool.len())].clone();
+        if node.child(&name).is_some() {
+            continue;
+        }
+        let child = if depth < 4 && rng.below(3) > 0 {
+            a_tree(rng, pool, depth + 1, name, next)
+        } else {
+            let mut file = Node::file(name, 1, 1);
+            file.hidden = rng.one_in(6);
+            file
+        };
+        node.push_child(child);
+    }
+    node
+}
+
+/// Every folder a path can name, as its names.
+fn folders_of(node: &Node, rel: &mut Rel, out: &mut Vec<Rel>) {
+    for child in &node.children {
+        if child.kind == ModelKind::Folder && child.name.to_str().is_some() {
+            rel.push(child.name.clone());
+            out.push(rel.clone());
+            folders_of(child, rel, out);
+            rel.pop();
+        }
+    }
+}
+
+/// A random folder's path as somebody might type it.
+fn a_path(rng: &mut Rng, folders: &[Rel]) -> String {
+    let names: Vec<String> = folders[rng.below(folders.len())]
+        .iter()
+        .map(|name| name.lossy())
+        .collect();
+    let path = format!("C:\\{}", names.join("\\"));
+    match rng.below(4) {
+        0 => path.to_uppercase(),
+        1 => path.to_lowercase(),
+        _ => path,
+    }
+}
+
+/// The rows of a walk by [`step`] over what a store would hold of the tree: the children the
+/// filters keep, the dropped ones a named root is at or below as `Chain`, and below a folder that
+/// lists nothing the next names alone.
+struct Walked<'a> {
+    scope: &'a UnitScope,
+    dates: Dates,
+    /// Every folder on a named root's path, and whether a root lies below it.
+    ways: std::collections::BTreeMap<Rel, bool>,
+    rows: std::collections::BTreeSet<Ident>,
+    entered: u32,
+}
+
+impl Walked<'_> {
+    fn kind_of(&self, parent: &Node, child: &Node, rel: &Rel) -> Option<Kind> {
+        let lists = !(parent.reparse || parent.recall || parent.refused);
+        let folder = child.kind == ModelKind::Folder;
+        let way = if folder { self.ways.get(rel) } else { None };
+        if !lists {
+            return way.map(|_| Kind::Chain);
+        }
+        let name = child.name.lossy();
+        let filtered = child.hidden || name.starts_with('.') || NOISE.contains(&name.as_str());
+        match (filtered, folder) {
+            (false, false) => Some(Kind::File),
+            (false, true) if child.reparse => Some(Kind::Link),
+            (false, true) if child.recall => Some(Kind::Partial),
+            (false, true) => Some(Kind::Folder),
+            (true, _) => way
+                .filter(|leads| **leads || !(child.reparse || child.recall))
+                .map(|_| Kind::Chain),
+        }
+    }
+
+    fn below(&mut self, folder: &Node, rel: &mut Rel, context: &Context) {
+        let full = context.role == Role::Full;
+        self.entered += u32::from(!full);
+        for child in &folder.children {
+            rel.push(child.name.clone());
+            if let Some(kind) = self.kind_of(folder, child, rel) {
+                let judged = step(
+                    self.scope,
+                    &self.dates,
+                    context,
+                    folder.case_sensitive,
+                    &child.name.wtf8(),
+                    kind,
+                );
+                let is_folder = child.kind == ModelKind::Folder;
+                if full && judged.shows {
+                    self.rows.insert(if is_folder {
+                        (child.key, Vec::new())
+                    } else {
+                        (folder.key, child.name.units().to_vec())
+                    });
+                }
+                let enters = if full {
+                    judged.context.role != Role::Shut
+                } else {
+                    judged.passes
+                };
+                if enters && is_folder {
+                    self.below(child, rel, &judged.context);
+                }
+            }
+            rel.pop();
+        }
+    }
+}
+
+/// A walk by `step` from `start` shows exactly the entries the model's own walk admits, over
+/// random trees (hidden, linked, placeholder, refused and case-sensitive folders, names that fold
+/// alike, a name that is not Unicode), roots anywhere in them, exclusions above, at and below
+/// roots, and system folders dropped or not.
+#[test]
+fn step_equals_the_model_s_walk() {
+    let pool = pool();
+    let (mut entered, mut rows, mut nested) = (0, 0, 0);
+    for seed in 1..=2_000u64 {
+        let mut rng = Rng::new(seed);
+        let root = a_tree(&mut rng, &pool, 0, Name::new(""), &mut 0);
+        let mut folders = Vec::new();
+        folders_of(&root, &mut Vec::new(), &mut folders);
+        let mut roots = Vec::new();
+        if rng.below(4) > 0 {
+            roots.push("C:\\".to_string());
+        }
+        let mut excluded = Vec::new();
+        for _ in 0..rng.below(4) {
+            if !folders.is_empty() {
+                roots.push(a_path(&mut rng, &folders));
+            }
+        }
+        for _ in 0..rng.below(4) {
+            if !folders.is_empty() {
+                excluded.push(a_path(&mut rng, &folders));
+            }
+        }
+        if rng.one_in(10) {
+            excluded.push("C:\\".to_string());
+        }
+        let drop_system = rng.one_in(2);
+        let settings = Scope {
+            roots: roots.clone(),
+            excluded: excluded.clone(),
+            drop_system,
+            ..scope()
+        };
+        let mut model_scope = ModelScope::today(
+            roots.clone(),
+            excluded.clone(),
+            Env::default(),
+            std::path::PathBuf::from("C:\\"),
+        );
+        if !drop_system {
+            model_scope.system = SystemRule::Demote;
+        }
+        let unit = Unit {
+            id: 0,
+            mount: "C:".into(),
+            source: Source::Journal,
+            present: true,
+            root,
+        };
+        let model = Model::new(vec![unit], model_scope);
+        let want: std::collections::BTreeSet<Ident> = model
+            .entries_keyed()
+            .into_iter()
+            .map(|(_, ident)| ident)
+            .collect();
+
+        let mut ways = std::collections::BTreeMap::new();
+        for path in &roots {
+            let Some((_, rel)) = model.locate(std::path::Path::new(path)) else {
+                continue;
+            };
+            nested += u32::from(!rel.is_empty());
+            for len in 1..=rel.len() {
+                *ways.entry(rel[..len].to_vec()).or_insert(false) |= len < rel.len();
+            }
+        }
+        let resolved = resolve(&settings, &[(0, "C:")], 0).expect("C:");
+        let mut walked = Walked {
+            scope: &resolved,
+            dates: Dates::default(),
+            ways,
+            rows: Default::default(),
+            entered: 0,
+        };
+        let context = start(&resolved, &walked.dates);
+        if context.role != Role::Shut {
+            walked.below(&model.units[0].root, &mut Vec::new(), &context);
+        }
+        assert_eq!(
+            walked.rows, want,
+            "seed {seed}: roots {roots:?}, excluded {excluded:?}, system dropped {drop_system}"
+        );
+        entered += walked.entered;
+        rows += want.len();
+    }
+    println!("STEP rows {rows}, ways entered {entered}, roots below the unit's {nested}");
+    assert!(entered >= 300, "only {entered} ways were entered");
+    assert!(rows >= 2_000, "only {rows} rows");
+    assert!(nested >= 300, "only {nested} nested roots");
+
+    // Named: a folder whose name is not Unicode shows nothing and leads nowhere, and `Foo` beside
+    // `foo` is the one the root names.
+    let dates = Dates::default();
+    let plain = unit_scope(&[""], &[], &[], false);
+    let top = start(&plain, &dates);
+    let odd = step(&plain, &dates, &top, false, &[0xED, 0xA0, 0x80], Kind::Folder);
+    assert!(!odd.shows && odd.context.role == Role::Shut);
+    let foo = unit_scope(&["Foo"], &[], &[], false);
+    let top = start(&foo, &dates);
+    let role = |case: bool, name: &str| {
+        step(&foo, &dates, &top, case, name.as_bytes(), Kind::Folder)
+            .context
+            .role
+    };
+    assert_eq!((role(true, "Foo"), role(true, "foo")), (Role::Full, Role::Shut));
+    assert_eq!((role(false, "Foo"), role(false, "foo")), (Role::Full, Role::Full));
+    // The exclusion of `foo` is folded, and so is the root that clears it: both answer, and only
+    // `Foo` is the root.
+    let cleared = unit_scope(&["", "Foo"], &[], &["foo"], false);
+    let top = start(&cleared, &dates);
+    for (name, root) in [("Foo", true), ("foo", false)] {
+        let judged = step(&cleared, &dates, &top, true, name.as_bytes(), Kind::Folder);
+        assert_eq!((judged.context.role, judged.shows), (Role::Full, true), "{name}");
+        assert_eq!(!judged.named.is_empty(), root, "{name}");
+    }
+}
+
+/// A unit's root is Full by a typed root whatever excludes it, by an implicit one when nothing
+/// does, a way when every root is below it, and Shut when there is none.
+#[test]
+fn a_unit_starts_by_its_roots() {
+    let dates = Dates::default();
+    let begins = |typed: &[&str], implicit: &[&str], excluded: &[&str]| {
+        let scope = unit_scope(typed, implicit, excluded, false);
+        let context = start(&scope, &dates);
+        (context.role, context.top)
+    };
+    assert_eq!(begins(&[""], &[], &[]), (Role::Full, true));
+    assert_eq!(begins(&[""], &[], &[""]), (Role::Full, true));
+    assert_eq!(begins(&[], &[""], &[]), (Role::Full, true));
+    assert_eq!(begins(&[], &[""], &[""]), (Role::Shut, false));
+    assert_eq!(begins(&["A"], &[""], &[""]), (Role::Way, false));
+    assert_eq!(begins(&["A\\B"], &[], &[]), (Role::Way, false));
+    assert_eq!(begins(&[], &[], &["A"]), (Role::Shut, false));
+    // An excluded unit's root that is a way enters its root and nothing beside it.
+    let scope = unit_scope(&["A\\B"], &[], &[""], false);
+    assert_eq!(at(&scope, &dates, "A").role, Role::Way);
+    assert_eq!(at(&scope, &dates, "A\\B").role, Role::Full);
+    assert!(at(&scope, &dates, "A\\B").top);
+    assert_eq!(at(&scope, &dates, "A\\C").role, Role::Shut);
+}
+
+/// A system folder is dropped where a root's own walk begins and nowhere else: in the unit's root,
+/// in a root nothing else's walk enters, and not in a root inside another's walk. By its exact
+/// name, files too.
+#[test]
+fn a_system_folder_is_dropped_by_the_rule() {
+    let dates = Dates::default();
+    let judge = |scope: &UnitScope, above: &str, name: &str, kind: Kind| {
+        let context = at(scope, &dates, above);
+        let judged = step(scope, &dates, &context, false, name.as_bytes(), kind);
+        (judged.shows, judged.context.role)
+    };
+    let on = unit_scope(&["", "D"], &[], &[], true);
+    assert_eq!(judge(&on, "", "Windows", Kind::Folder), (false, Role::Shut));
+    assert_eq!(judge(&on, "", "Recovery", Kind::File), (false, Role::Shut));
+    assert_eq!(judge(&on, "", "windows", Kind::Folder), (true, Role::Full));
+    assert_eq!(judge(&on, "D", "Windows", Kind::Folder), (true, Role::Full));
+    let shut = unit_scope(&["", "D"], &[], &["D"], true);
+    // A typed root at the exclusion clears it, so the outer walk enters D still.
+    assert_eq!(judge(&shut, "D", "Windows", Kind::Folder), (true, Role::Full));
+    let shut = unit_scope(&["", "E\\D"], &[], &["E"], true);
+    assert_eq!(judge(&shut, "E\\D", "Windows", Kind::Folder), (false, Role::Shut));
+    assert_eq!(judge(&shut, "E\\D", "Users", Kind::Folder), (true, Role::Full));
+    // A system folder that is a root itself answers inside, and its own row stays dropped.
+    let named = unit_scope(&["", "Windows"], &[], &[], true);
+    assert_eq!(judge(&named, "", "Windows", Kind::Folder), (false, Role::Full));
+    assert!(at(&named, &dates, "Windows").top);
+    let off = unit_scope(&["", "D"], &[], &[], false);
+    assert_eq!(judge(&off, "", "Windows", Kind::Folder), (true, Role::Full));
+}
+
+/// An implicit root opens its folder and clears no exclusion: not one above it at the unit's
+/// root, and not one at its own path.
+#[test]
+fn an_implicit_root_clears_no_exclusion() {
+    let dates = Dates::default();
+    let role = |typed: &[&str], implicit: &[&str], excluded: &[&str], path: &str| {
+        at(&unit_scope(typed, implicit, excluded, false), &dates, path).role
+    };
+    assert_eq!(role(&[], &[""], &["A"], "A"), Role::Shut);
+    assert_eq!(role(&[""], &[], &["A"], "A"), Role::Shut);
+    assert_eq!(role(&[], &["A"], &[], "A"), Role::Full);
+    assert_eq!(role(&[], &["A"], &["A"], "A"), Role::Shut);
+    assert_eq!(role(&["A"], &[], &["A"], "A"), Role::Full);
+    assert_eq!(role(&["A"], &["A"], &["A"], "A"), Role::Full);
+    assert_eq!(role(&[], &[""], &[""], "A"), Role::Shut);
+}
+
+/// An exclusion inside a folder mount holds for that mount's unit, from its root down.
+#[test]
+fn an_exclusion_inside_a_folder_mount_holds() {
+    let dates = Dates::default();
+    let mounts = [(0, "C:"), (1, "C:\\Mnt\\Data")];
+    let settings = Scope {
+        excluded: vec!["C:\\Mnt\\Data\\Deep\\In".into()],
+        roots: vec!["C:\\".into(), "c:\\mnt\\data".into()],
+        ..scope()
+    };
+    let mounted = resolve(&settings, &mounts, 1).expect("the folder mount");
+    assert_eq!(start(&mounted, &dates).role, Role::Full);
+    assert_eq!(at(&mounted, &dates, "Deep").role, Role::Full);
+    assert_eq!(at(&mounted, &dates, "Deep\\In").role, Role::Shut);
+    let c = resolve(&settings, &mounts, 0).expect("C:");
+    assert_eq!(at(&c, &dates, "Deep\\In").role, Role::Full);
+    let above = Scope {
+        excluded: vec!["C:\\Mnt".into()],
+        roots: vec!["C:\\".into()],
+        implicit: vec!["C:\\Mnt\\Data".into()],
+        ..scope()
+    };
+    let mounted = resolve(&above, &mounts, 1).expect("the folder mount");
+    assert_eq!(start(&mounted, &dates).role, Role::Shut);
+}
+
+/// A path that was a root until a scope change is entered from any placed folder above it, until
+/// a change it was not followed through; a root now is not carried.
+#[test]
+fn a_carried_path_is_entered_from_any_placed_parent() {
+    let dated = |path: &str, since: u64, marked: u64| Dates {
+        entries: vec![Dated {
+            path: upper(path),
+            since,
+            marked,
+        }],
+    };
+    let scope = unit_scope(&[""], &[], &[], false);
+    let passes = |dates: &Dates, above: &str, name: &str| {
+        let context = at(&scope, dates, above);
+        step(&scope, dates, &context, false, name.as_bytes(), Kind::Folder).passes
+    };
+    let carried = dated("E\\D\\R", 5, 9);
+    assert!(passes(&carried, "", "E"));
+    assert!(passes(&carried, "E", "d"));
+    assert!(passes(&carried, "E\\D", "R"));
+    assert!(!passes(&carried, "E\\D\\R", "S"), "below the carried path");
+    assert!(!passes(&carried, "E", "K"), "beside its way");
+    assert!(!passes(&dated("E\\D\\R", 9, 9), "", "E"), "not followed until the change");
+    assert!(!passes(&dated("", 5, 9), "", "E"), "the unit's root");
+    let root = unit_scope(&["E\\D\\R"], &[], &[], false);
+    assert!(start(&root, &carried) == start(&root, &Dates::default()), "a root now");
+}
+
+/// What each kind of scope change dates, over `C:\E\D\R`: the paths it touches, each with its own
+/// date where its folder was followed as what it is now, and the change's stamp where not.
+#[test]
+fn a_scope_change_dates_what_it_touches() {
+    type Placed<'a> = &'a [(&'a str, Role, u64)];
+    let change = |old: &UnitScope, new: &UnitScope, dates: &Dates, tree: Placed, stamp: u64| {
+        let placed = |path: &[String]| {
+            tree.iter()
+                .find(|(at, _, _)| upper(at) == path)
+                .map(|(_, role, since)| (*role, *since))
+        };
+        dates_after(old, new, dates, &placed, stamp)
+    };
+    let table = |entries: &[(&str, u64, u64)]| Dates {
+        entries: entries
+            .iter()
+            .map(|(path, since, marked)| Dated {
+                path: upper(path),
+                since: *since,
+                marked: *marked,
+            })
+            .collect(),
+    };
+    let none = Dates::default();
+    let plain = unit_scope(&[""], &[], &[], false);
+    let x1 = unit_scope(&[""], &[], &["E"], false);
+    let x1r1 = unit_scope(&["", "E\\D\\R"], &[], &["E"], false);
+    let r1 = unit_scope(&["", "E\\D\\R"], &[], &[], false);
+    let all_full = [
+        ("", Role::Full, 0),
+        ("E", Role::Full, 0),
+        ("E\\D", Role::Full, 0),
+        ("E\\D\\R", Role::Full, 0),
+    ];
+
+    // Nothing changed: nothing is dated, and what was stays.
+    let held = table(&[("E", 3, 4)]);
+    assert_eq!(change(&plain, &plain, &held, &all_full, 10), held);
+    // x1 on: E has no use, so no date.
+    assert_eq!(change(&plain, &x1, &held, &all_full, 10), none);
+    // x1 off: E was not followed. The tree places it Shut, which is not placed.
+    let shut = [("", Role::Full, 0)];
+    let opened = change(&x1, &plain, &none, &shut, 10);
+    assert_eq!(opened, table(&[("E", 10, 10)]));
+    // r1 on below x1: the way was shut until now, filtered or not; the unit's root keeps its date.
+    let nested = change(&x1, &x1r1, &none, &shut, 10);
+    assert_eq!(
+        nested,
+        table(&[
+            ("", 0, 10),
+            ("E", 10, 10),
+            ("E\\D", 10, 10),
+            ("E\\D\\R", 10, 10),
+        ])
+    );
+    // x1 off with r1 on: E and D were a way and are Full now, R was followed, the root untouched.
+    let way = [
+        ("", Role::Full, 0),
+        ("E", Role::Way, 10),
+        ("E\\D", Role::Way, 10),
+        ("E\\D\\R", Role::Full, 10),
+    ];
+    let wide = change(&x1r1, &r1, &nested, &way, 20);
+    assert_eq!(
+        wide,
+        table(&[
+            ("", 0, 10),
+            ("E", 20, 20),
+            ("E\\D", 20, 20),
+            ("E\\D\\R", 10, 20),
+        ])
+    );
+    // r1 off: the un-named root is carried (its date older than its mark), and so is its way.
+    let full = [
+        ("", Role::Full, 0),
+        ("E", Role::Full, 20),
+        ("E\\D", Role::Full, 20),
+        ("E\\D\\R", Role::Full, 20),
+    ];
+    let carried = change(&r1, &plain, &wide, &full, 30);
+    assert_eq!(
+        carried,
+        table(&[
+            ("", 0, 30),
+            ("E", 20, 30),
+            ("E\\D", 20, 30),
+            ("E\\D\\R", 20, 30),
+        ])
+    );
+    // The same from a scope that has no table yet: the root it had is dated, and its way.
+    assert_eq!(
+        change(&r1, &plain, &none, &all_full, 30),
+        table(&[
+            ("", 0, 30),
+            ("E", 0, 30),
+            ("E\\D", 0, 30),
+            ("E\\D\\R", 0, 30),
+        ])
+    );
+    // r1 and x1 together: R is shut, and every date below the exclusion goes.
+    assert_eq!(change(&r1, &x1, &wide, &full, 30), table(&[("", 0, 30)]));
+    // A way that stays a way keeps its date when another root is named below it.
+    let r2 = unit_scope(&["", "E\\D\\R", "E\\D\\S"], &[], &["E"], false);
+    let more = change(&x1r1, &r2, &nested, &way, 40);
+    assert_eq!(
+        more,
+        table(&[
+            ("", 0, 40),
+            ("E", 10, 40),
+            ("E\\D", 10, 40),
+            ("E\\D\\R", 10, 10),
+            ("E\\D\\S", 40, 40),
+        ])
+    );
+    // A path the tree does not place keeps the date it has while nothing touches it.
+    let other = unit_scope(&[""], &[], &["F"], false);
+    assert_eq!(change(&plain, &other, &opened, &shut, 50), opened);
+    // A root that begins to clear opens what an exclusion at its path shut.
+    let soft = unit_scope(&[], &["", "E"], &["E"], false);
+    let hard = unit_scope(&["E"], &[""], &["E"], false);
+    assert_eq!(
+        change(&soft, &hard, &none, &shut, 60),
+        table(&[("E", 60, 60)])
+    );
+    // System folders no longer dropped: each system child of the root is dated, whatever the tree
+    // says of it, and nothing else is.
+    let dropping = unit_scope(&[""], &[], &[], true);
+    let undropped = change(&dropping, &plain, &none, &shut, 70);
+    assert_eq!(undropped.entries.len(), SYSTEM.len());
+    assert!(undropped.entries.contains(&Dated {
+        path: vec!["WINDOWS".into()],
+        since: 70,
+        marked: 70,
+    }));
+    // Nor is one that answered before: it was followed, and is dropped now.
+    let dropped = change(&plain, &dropping, &none, &[("WINDOWS", Role::Full, 5)], 80);
+    assert_eq!(dropped.entries.len(), SYSTEM.len());
+    assert!(dropped.entries.iter().all(|dated| dated.marked == 80));
+    // A root whose outer root goes begins a walk of its own: its system children are touched.
+    let outer = unit_scope(&["", "D"], &[], &[], true);
+    let inner = unit_scope(&["D"], &[], &[], true);
+    let alone = change(&outer, &inner, &none, &[("D\\Windows", Role::Full, 5)], 90);
+    assert!(alone.entries.contains(&Dated {
+        path: upper("D\\Windows"),
+        since: 5,
+        marked: 90,
+    }));
 }
