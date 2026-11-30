@@ -47,6 +47,7 @@ use flashrail_index::engine::records::{
     self, Entry, Kind as EntryKind, Outcome as EngineOutcome,
 };
 use flashrail_index::engine::storage;
+use flashrail_index::engine::tables::Read as EngineRead;
 use flashrail_index::platform::fake::faults::FakeFaults;
 use flashrail_index::platform::fake::points::Point as FakePoint;
 use flashrail_index::platform::fake::store::{FakeStore, StopHook, StopKind, WriteKind as StoreKind};
@@ -4638,6 +4639,16 @@ impl Real {
         let excluded_alone = self.excluded_alone();
         let mut keys: Vec<&(UnitId, FolderKey)> = self.stub.known.keys().collect();
         keys.sort();
+        // Each unit's tables, read once.
+        let mut reads: BTreeMap<UnitId, EngineRead<'_>> = BTreeMap::new();
+        for (unit, _) in keys.iter().copied() {
+            if reads.contains_key(unit) {
+                continue;
+            }
+            if let Some(tables) = self.engine.tables(*unit) {
+                reads.insert(*unit, tables.read(store)?);
+            }
+        }
         for &(unit, key) in keys {
             // One never listed in this process (its stamp 0: only its rule files were read) is
             // not handed.
@@ -4648,17 +4659,13 @@ impl Real {
             }
             // Whether the index knows it: a rebuild drops a folder its tree did not place, and a
             // follower lists a folder the index does not know.
-            let tables = match self.engine.tables(unit) {
-                Some(tables) => Some(tables.read(store)?),
-                None => None,
-            };
+            let tables = reads.get(&unit);
             let index_knows = tables
-                .as_ref()
                 .is_none_or(|tables| tables.known(key as u64));
             // One the index does not know is listed again only while its tree reaches it:
             // placed, or a usable content lists it (the unlisted rule, design 4.2). A folder
             // placed nowhere that no content lists is never listed (5.1).
-            let index_reaches = match (self.engine.tree(unit), &tables) {
+            let index_reaches = match (self.engine.tree(unit), tables) {
                 (Some(tree), Some(tables)) => {
                     tree.is_placed(&tables.base, key as u64)
                         || tree.unlisted.binary_search(&(key as u64)).is_ok()
@@ -6020,6 +6027,10 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
             out.bound_rewrites += rewrites;
         }
         for logged in &fake.store.log[before.min(fake.store.log.len())..] {
+            // A table's file is no stop point once made: it goes with the process.
+            if logged.file.contains("\\t-") {
+                continue;
+            }
             let at = match logged.kind {
                 StoreKind::Write => 0,
                 StoreKind::Flush => 1,

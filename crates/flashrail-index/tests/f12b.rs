@@ -8,7 +8,6 @@ use std::sync::Arc;
 use flashrail_index::engine::base;
 use flashrail_index::engine::build::{self, BuildJob, FolderContent, Live, Plan, Progress};
 use flashrail_index::engine::index::{self, Bounds, Index, Listed, Scope, UnitBatch, UnitMeta};
-use flashrail_index::engine::mapped::Tables;
 use flashrail_index::engine::memory::State;
 use flashrail_index::engine::pending::{PendingSet, BACKOFF_MS};
 use flashrail_index::engine::records::{
@@ -22,6 +21,7 @@ use flashrail_index::engine::scope::{
     StoredScope, Trie, UnitScope,
 };
 use flashrail_index::engine::storage::{self, Current};
+use flashrail_index::engine::tables::Tables;
 use flashrail_index::platform::fake::store::{FakeStore, StopKind};
 use flashrail_index::platform::fake::Fake;
 use flashrail_index::platform::{Storage, StoreError};
@@ -945,12 +945,27 @@ fn a_mapped_base_reads_as_its_files() {
     }
 }
 
-/// Where each mapped file of the published base is, and each fault range, both sorted.
+/// Every mapping the index should hold between jobs: what its publish names, and its tables'.
+fn maps(index: &Index) -> usize {
+    let shared = index.shared();
+    let shared = shared.borrow();
+    let units = &shared.mapped.as_ref().expect("a publish").units;
+    let held = |unit: u32| index.tables(unit).expect("tables").maps_held();
+    units.iter().map(|view| view.maps.len() + held(view.unit)).sum()
+}
+
+/// The tables' files the store names.
+fn table_files(fake: &Fake) -> usize {
+    let files = fake.store.files();
+    files.iter().filter(|file| file.contains("\\t-")).count()
+}
+
+/// Where each mapped file of the published pair is, and each fault range, both sorted.
 fn places(index: &Index, fake: &Fake) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
     let shared = index.shared();
     let shared = shared.borrow();
     let maps = &shared.mapped.as_ref().expect("a publish").units[0].maps;
-    let mut files: Vec<(usize, usize)> = maps[..maps.len() - 1]
+    let mut files: Vec<(usize, usize)> = maps
         .iter()
         .map(|map| {
             let file = fake.store.mapped(*map).expect("a mapping");
@@ -968,20 +983,20 @@ fn places(index: &Index, fake: &Fake) -> (Vec<(usize, usize)>, Vec<(usize, usize
     (files, ranges)
 }
 
-/// After any number of rebuilds and rewrites the index maps its installed base's files, each with
-/// its range, and its list, and nothing else. A process's end leaves no range.
+/// After any number of rebuilds and rewrites the index maps its installed base's files and its
+/// list, each with its range, its tables, and nothing else. A process's end leaves no range.
 #[test]
 fn a_base_s_mappings_and_ranges_are_its_own() {
     let mut fake = Fake::new(1);
     let mut index = first(&mut fake, scope());
-    assert!(fake.faults.ranges.is_empty(), "a base in memory has a range");
+    assert_eq!(fake.faults.ranges.len(), 1, "a base in memory has a range");
     let check = |index: &mut Index, fake: &mut Fake, rebuild: bool, round: usize| {
         index.start(rebuild);
         settle(index, fake);
         let (files, ranges) = places(index, fake);
-        assert!(!files.is_empty(), "round {round}: no base is mapped");
+        assert!(files.len() > 1, "round {round}: no base is mapped");
         assert_eq!(files, ranges, "round {round}: the ranges are not the files'");
-        assert_eq!(fake.store.maps_held(), files.len() + 1, "round {round}");
+        assert_eq!(fake.store.maps_held(), maps(index), "round {round}");
         let name = format!("n{round:02}.txt");
         assert!(batch(index, fake, vec![d(&["a.txt", &name])]));
         assert_eq!(paths(index, fake).len(), 3, "round {round}");
@@ -1010,11 +1025,11 @@ fn a_base_that_does_not_read_back_is_let_go() {
     index.step(&mut fake).expect("the flush");
     let nodes = base::file_name(0, 1, "nodes.bin");
     fake.store.write(&nodes, 0, &[0xEE]).expect("the corruption");
-    let held = fake.store.maps_held();
+    let held = (fake.store.maps_held(), fake.faults.ranges.len());
     index.step(&mut fake).expect("the read-back");
     assert!(index.job().is_none(), "a corrupt base is kept: {:?}", index.job());
-    assert_eq!(fake.store.maps_held(), held, "its files are still mapped");
-    assert!(fake.faults.ranges.is_empty(), "its ranges are still there");
+    let now = (fake.store.maps_held(), fake.faults.ranges.len());
+    assert_eq!(now, held, "its files are still mapped, or its ranges still there");
     assert_eq!(paths(&index, &fake), shown);
     index.start(true);
     settle(&mut index, &mut fake);
@@ -1192,6 +1207,181 @@ fn a_table_without_its_file_answers_from_memory() {
     tables.close(&mut store).expect("the end");
     assert!(holds_nothing(&store));
     assert!(!store.files().iter().any(|file| file.contains("\\t-")), "a table's file is left");
+}
+
+/// A table's write that fails past the `COMMIT`, whichever it is: the batch stands, the tables
+/// are built again from the list, nothing is leaked, and a reopen answers the same.
+#[test]
+fn a_table_write_failing_after_the_commit_keeps_the_index_whole() {
+    let mut failed = 0;
+    for nth in 0..16 {
+        let mut fake = Fake::new(1);
+        let mut index = first(&mut fake, scope());
+        settle(&mut index, &mut fake);
+        assert!(batch(&mut index, &mut fake, vec![d(&["a.txt", "b.txt"])]));
+        // An equal listing: its stamp is in no list.
+        assert!(!batch(&mut index, &mut fake, vec![root()]));
+        let end = index.pair(0).expect("a pair").2;
+        let stamped = index.tables(0).expect("tables").stamped();
+        fake.store.fail_table_write = Some(nth);
+        assert!(batch(&mut index, &mut fake, vec![d(&["b.txt", "c.txt"])]));
+        if fake.store.fail_table_write.take().is_some() {
+            assert_eq!(index.counts.reloads, 0);
+            break;
+        }
+        failed += 1;
+        assert_eq!(index.counts.reloads, 1, "write {nth}: the tables were not built again");
+        assert!(index.pair(0).expect("a pair").2 > end, "write {nth}: the batch is gone");
+        assert_eq!(index.tables(0).expect("tables").stamped(), stamped, "write {nth}");
+        let shown = ["C:\\D\\b.txt", "C:\\D\\c.txt", "C:\\top.txt"];
+        assert_eq!(paths(&index, &fake), shown, "write {nth}");
+        assert_eq!((fake.store.maps_held(), table_files(&fake)), (maps(&index), 3));
+        assert!(batch(&mut index, &mut fake, vec![d(&["c.txt", "e.txt"])]));
+        let shown = ["C:\\D\\c.txt", "C:\\D\\e.txt", "C:\\top.txt"];
+        assert_eq!(paths(&index, &fake), shown, "write {nth}: the next batch");
+        fake.store = ended(index, &mut fake);
+        fake.process_ended();
+        let index = open(&mut fake);
+        assert_eq!(paths(&index, &fake), shown, "write {nth}: a reopen");
+    }
+    assert!(failed >= 3, "only {failed} table writes followed the COMMIT");
+}
+
+/// A full disk opens an index, its tables in memory; they move to their files once there is room.
+#[test]
+fn the_tables_stay_in_memory_on_a_full_disk() {
+    let mut fake = Fake::new(1);
+    let mut index = first(&mut fake, scope());
+    settle(&mut index, &mut fake);
+    assert!(batch(&mut index, &mut fake, vec![d(&["b.txt"])]));
+    fake.store = ended(index, &mut fake);
+    fake.process_ended();
+    fake.store.full = true;
+    let mut index = open(&mut fake);
+    assert_eq!(paths(&index, &fake), ["C:\\D\\b.txt", "C:\\top.txt"]);
+    assert_eq!(index.tables(0).expect("tables").maps_held(), 0);
+    assert_eq!(table_files(&fake), 0);
+    fake.store.full = false;
+    assert!(batch(&mut index, &mut fake, vec![d(&["c.txt"])]));
+    assert_eq!(paths(&index, &fake), ["C:\\D\\c.txt", "C:\\top.txt"]);
+    assert_eq!((index.tables(0).expect("tables").maps_held(), table_files(&fake)), (3, 3));
+    assert_eq!(index.counts.reloads, 0);
+}
+
+/// What a batch writes to the tables follows the names that changed, not the folder's width or
+/// what the tables hold: a slot, a stamp and three nodes at most here, and 16 bytes for a listing
+/// that changes nothing. No batch builds them again.
+#[test]
+fn table_writes_follow_the_changed_names() {
+    let mut fake = Fake::new(1);
+    let mut index = first(&mut fake, scope());
+    let names: Vec<String> = (0..2_000).map(|at| format!("f{at:05}.txt")).collect();
+    let with = |last: &str| {
+        let mut all: Vec<&str> = names.iter().map(String::as_str).collect();
+        all.push(last);
+        d(&all)
+    };
+    assert!(batch(&mut index, &mut fake, vec![with("z.txt")]));
+    settle(&mut index, &mut fake);
+    index.start(true);
+    settle(&mut index, &mut fake);
+    assert!(batch(&mut index, &mut fake, vec![with("z.one")]));
+    for round in 0..300 {
+        let was = index.tables(0).expect("tables").written();
+        let name = format!("z{round:04}.txt");
+        assert!(batch(&mut index, &mut fake, vec![with(&name)]));
+        let after = index.tables(0).expect("tables").written();
+        assert!(after - was <= 24 + 16 + 4 * 40, "round {round}: {} bytes", after - was);
+        assert!(!batch(&mut index, &mut fake, vec![with(&name)]));
+        let equal = index.tables(0).expect("tables").written() - after;
+        assert_eq!(equal, 16, "round {round}: an equal listing");
+    }
+    assert_eq!(index.counts.reloads, 0, "a batch had no room");
+}
+
+/// A table is scratch of its process: over two units, after each of 20 rebuilds and 20 rewrites
+/// three files a unit are there, and after each of 20 opens that follow a stop, with no mapping or range over.
+#[test]
+fn no_table_file_mapping_or_range_is_left_over() {
+    let mut fake = Fake::new(1);
+    let open = |fake: &mut Fake| {
+        let scope = Scope {
+            roots: vec!["C:\\".into(), "D:\\".into()],
+            ..scope()
+        };
+        let bounds = Bounds {
+            growth: 4096,
+            ..Bounds::FULL
+        };
+        let meta = |id: u32, mount: &str| UnitMeta {
+            id,
+            mount: mount.into(),
+            root: 1,
+            present: true,
+        };
+        Index::open(fake, 1, scope, bounds, vec![meta(0, "C:"), meta(1, "D:")]).expect("open")
+    };
+    let both = |listings: Vec<Listed>| -> Vec<UnitBatch> {
+        let of = |unit: u32| UnitBatch {
+            unit,
+            listings: listings.clone(),
+            cursor: None,
+        };
+        vec![of(0), of(1)]
+    };
+    let mut index = open(&mut fake);
+    index
+        .batch(&mut fake, both(vec![root(), d(&["a.txt"])]))
+        .expect("the first batch");
+    for round in 0..40 {
+        index.start(round < 20);
+        settle(&mut index, &mut fake);
+        let name = format!("n{round:02}.txt");
+        let listings = both(vec![d(&["a.txt", &name])]);
+        assert_eq!(index.batch(&mut fake, listings), Ok(true));
+        assert_eq!(table_files(&fake), 6, "round {round}");
+        assert_eq!(fake.store.maps_held(), maps(&index), "round {round}");
+    }
+    let shown = paths(&index, &fake);
+    let ranges = fake.faults.ranges.len();
+    for round in 0..20 {
+        drop(index);
+        let how = if round % 2 == 0 { StopKind::Kill } else { StopKind::PowerLoss };
+        fake.store.stop(how);
+        fake.store.reopen();
+        fake.process_ended();
+        index = open(&mut fake);
+        assert_eq!(paths(&index, &fake), shown, "open {round}");
+        assert_eq!(table_files(&fake), 6, "open {round}");
+        assert_eq!(fake.store.maps_held(), maps(&index), "open {round}");
+        assert_eq!(fake.faults.ranges.len(), ranges, "open {round}");
+        assert!(fake.store.scratch_left().is_empty(), "open {round}");
+    }
+}
+
+/// An append that grew its list and failed keeps the mapping the search side still names, and
+/// lets it go once the next publish names the new one.
+#[test]
+fn a_failed_append_past_a_growth_leaks_no_mapping() {
+    let mut fake = Fake::new(1);
+    let mut index = first(&mut fake, scope());
+    settle(&mut index, &mut fake);
+    assert!(batch(&mut index, &mut fake, vec![d(&["b.txt"])]));
+    let long: Vec<String> = (0..300).map(|at| format!("a name long enough {at:03}.txt")).collect();
+    let long: Vec<&str> = long.iter().map(String::as_str).collect();
+    let unit = || UnitBatch {
+        unit: 0,
+        listings: vec![d(&long)],
+        cursor: None,
+    };
+    fake.store.fail_flush = true;
+    assert_eq!(index.batch(&mut fake, vec![unit()]), Err(StoreError::Full));
+    assert_eq!(paths(&index, &fake), ["C:\\D\\b.txt", "C:\\top.txt"]);
+    assert_eq!(index.batch(&mut fake, vec![unit()]), Ok(true));
+    assert_eq!(paths(&index, &fake).len(), 301);
+    assert_eq!(fake.store.maps_held(), maps(&index), "the list's old mapping is held");
+    assert!(batch(&mut index, &mut fake, vec![d(&["b.txt"])]));
+    assert_eq!(fake.store.maps_held(), maps(&index));
 }
 
 // ------------------------------------------------------------------ the pending set, retries

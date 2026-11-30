@@ -1,19 +1,195 @@
-//! The writer's tables (design 4.1): for each folder with records, its newest header and its
-//! content as a difference from its base content (each name added, changed or removed, with
-//! where its bytes live); every folder's content stamp, and so the known set. Built at open by
-//! replaying the list over the base, updated at every append.
+//! The writer's tables (design 4.1): for each folder with records, where its newest record is
+//! and its content as a difference from its base content (each name added, changed or removed,
+//! with where its bytes live); every folder's content stamp, and so the known set. Built at open
+//! by replaying the list over the base, updated at every append.
 //!
 //! A folder's content is its base children with its records' differences applied in list order
 //! (design 4.2). A base folder with no record answers from the base alone and costs nothing
 //! here, so a wide folder with one changed file holds one name, never its width (M10).
+//!
+//! Three delete-on-close files a unit, mapped, none of them read after the process:
+//!
+//! | File | Holds |
+//! | --- | --- |
+//! | `t-folders-<n>.tmp` | 24 bytes a folder with records, hashed by key |
+//! | `t-overlay-<n>.tmp` | 40 bytes a name that differs, a trie a folder by the name's hash |
+//! | `t-stamps-<n>.tmp` | 16 bytes a stamped key, hashed |
+//!
+//! A table is in memory while it is built and while its file cannot be made.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use super::base::{Base, BaseView, SUB};
-use super::records::{difference, join_path, same_facts, Entry, Header, Kind, Outcome, Repl};
+use super::base::{Base, BaseView, Mapping, SUB};
+use super::records::{
+    difference, join_path, repl_entry_at, repl_entry_name_at, repl_head_at, repl_item_offsets,
+    repl_removed_name_at, same_facts, Entry, HeadRef, Header, Kind, Outcome, Repl,
+};
 use super::tree::Tree;
-use crate::platform::{Storage, StoreError};
+use crate::platform::{MapId, Storage, StoreError};
+
+/// A folder's slot: its key inverted, its newest record's offset, its base ordinal, the root of
+/// its trie (a node's index and one, 0 for none).
+const FOLDER: usize = 24;
+/// A stamp's slot: its key inverted, the stamp.
+const STAMP: usize = 16;
+/// A node: four children, the name's hash, its item's offset in its record, the record's offset,
+/// a base rank, what it is.
+const NODE: usize = 40;
+const NONE: u32 = u32::MAX;
+
+/// A node's name is an entry's, a removed name's, or a base entry's.
+const ENTRY: u32 = 0;
+const REMOVED: u32 = 1;
+const BASE: u32 = 2;
+const SOURCE: u32 = 3;
+/// The name differs from its base content. A node without it says nothing.
+const LIVE: u32 = 4;
+
+fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
+    Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
+}
+
+fn some(value: u32) -> Option<u32> {
+    (value != NONE).then_some(value)
+}
+
+fn mixed(word: u64) -> u64 {
+    let word = word.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    word ^ (word >> 32)
+}
+
+fn hash_of(name: &[u8]) -> u64 {
+    let hash = name.iter().fold(0xCBF2_9CE4_8422_2325u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01B3)
+    });
+    mixed(hash)
+}
+
+/// The slot of `key` among `count` (a power of two, or none), and whether it holds it; `word`
+/// answers a slot's first word. `None` when there is no slot to give.
+fn probe(count: usize, key: u64, word: impl Fn(usize) -> u64) -> Option<(usize, bool)> {
+    let mark = !key;
+    let mut at = mixed(key) as usize;
+    for _ in 0..count {
+        at &= count - 1;
+        match word(at) {
+            0 => return Some((at, false)),
+            held if held == mark => return Some((at, true)),
+            _ => at += 1,
+        }
+    }
+    None
+}
+
+// ------------------------------------------------------------------ what a reader sees
+
+/// Hashed slots.
+#[derive(Clone, Copy, Debug)]
+struct Slots<'a> {
+    bytes: &'a [u8],
+    stride: usize,
+}
+
+impl<'a> Slots<'a> {
+    fn count(&self) -> usize {
+        self.bytes.len() / self.stride
+    }
+
+    fn slot(&self, at: usize) -> &'a [u8] {
+        self.bytes
+            .get(at * self.stride..(at + 1) * self.stride)
+            .unwrap_or(&[])
+    }
+
+    fn word(&self, at: usize) -> u64 {
+        u64_at(self.slot(at), 0).unwrap_or(0)
+    }
+
+    fn get(&self, key: u64) -> Option<&'a [u8]> {
+        match probe(self.count(), key, |at| self.word(at)) {
+            Some((at, true)) => Some(self.slot(at)),
+            _ => None,
+        }
+    }
+
+    fn held(self) -> impl Iterator<Item = &'a [u8]> + 'a {
+        (0..self.count())
+            .map(move |at| self.slot(at))
+            .filter(|slot| u64_at(slot, 0).unwrap_or(0) != 0)
+    }
+}
+
+/// Each folder's content stamp: the newest listing of it accepted since the start, equal or not
+/// (design 4.1). Every key here, in the base or in a record, is known.
+#[derive(Clone, Copy, Debug)]
+pub struct Stamps<'a>(Slots<'a>);
+
+impl<'a> Stamps<'a> {
+    pub fn get(&self, key: u64) -> Option<u64> {
+        u64_at(self.0.get(key)?, 8)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (u64, u64)> + 'a {
+        self.0
+            .held()
+            .filter_map(|slot| Some((!u64_at(slot, 0)?, u64_at(slot, 8)?)))
+    }
+}
+
+/// A folder with records.
+#[derive(Clone, Copy, Debug)]
+pub struct Folder<'a> {
+    /// Its newest record's, where it lies.
+    pub header: HeadRef<'a>,
+    /// Where its newest record starts.
+    pub at: u64,
+    /// Its base ordinal, when the base holds it.
+    pub ordinal: Option<u32>,
+    root: u32,
+}
+
+/// The folders with records.
+#[derive(Clone, Copy, Debug)]
+pub struct Folders<'a> {
+    slots: Slots<'a>,
+    list: &'a [u8],
+}
+
+impl<'a> Folders<'a> {
+    fn folder(&self, slot: &[u8]) -> Option<Folder<'a>> {
+        let at = u64_at(slot, 8)?;
+        Some(Folder {
+            header: repl_head_at(self.list, at)?,
+            at,
+            ordinal: some(u32_at(slot, 16)?),
+            root: u32_at(slot, 20)?,
+        })
+    }
+
+    pub fn get(&self, key: &u64) -> Option<Folder<'a>> {
+        self.folder(self.slots.get(*key)?)
+    }
+
+    pub fn contains_key(&self, key: &u64) -> bool {
+        self.slots.get(*key).is_some()
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = u64> + 'a {
+        self.slots.held().filter_map(|slot| Some(!u64_at(slot, 0)?))
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = Folder<'a>> + 'a {
+        let folders = *self;
+        self.slots
+            .held()
+            .filter_map(move |slot| folders.folder(slot))
+    }
+}
 
 /// One name of a folder's content that differs from its base content.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,48 +202,119 @@ pub struct Change {
     pub at: u64,
 }
 
-/// A folder with records.
-#[derive(Clone, Debug)]
-pub struct Folder {
-    pub header: Header,
-    /// Where its newest record starts.
-    pub at: u64,
-    /// Its base ordinal, when the base holds it.
-    pub ordinal: Option<u32>,
-    pub overlay: BTreeMap<Vec<u8>, Change>,
+#[derive(Clone, Copy, Debug)]
+struct Node {
+    child: [u32; 4],
+    hash: u32,
+    item: u32,
+    at: u64,
+    base: u32,
+    what: u32,
 }
 
-/// One unit's tables.
-#[derive(Clone, Debug)]
-pub struct Tables {
-    pub unit: u32,
-    pub base: Arc<Base>,
-    pub folders: HashMap<u64, Folder>,
-    /// Each folder's content stamp: the newest listing of it accepted since the start, equal or
-    /// not (design 4.1). Every key here, in the base or in a record, is known.
-    pub stamps: HashMap<u64, u64>,
-    /// The stamp counter at the snapshot the base was made at.
-    pub floor: u64,
-}
+impl Node {
+    fn encode(&self) -> [u8; NODE] {
+        let mut out = [0u8; NODE];
+        for (at, child) in self.child.iter().enumerate() {
+            out[at * 4..at * 4 + 4].copy_from_slice(&child.to_le_bytes());
+        }
+        out[16..20].copy_from_slice(&self.hash.to_le_bytes());
+        out[20..24].copy_from_slice(&self.item.to_le_bytes());
+        out[24..32].copy_from_slice(&self.at.to_le_bytes());
+        out[32..36].copy_from_slice(&self.base.to_le_bytes());
+        out[36..40].copy_from_slice(&self.what.to_le_bytes());
+        out
+    }
 
-impl Tables {
-    pub fn new(unit: u32, base: Arc<Base>, floor: u64) -> Self {
-        Tables {
-            unit,
-            base,
-            folders: HashMap::new(),
-            stamps: HashMap::new(),
-            floor,
+    fn read(nodes: &[u8], index: u32) -> Option<Node> {
+        let at = index as usize * NODE;
+        let bytes = nodes.get(at..at + NODE)?;
+        Some(Node {
+            child: [
+                u32_at(bytes, 0)?,
+                u32_at(bytes, 4)?,
+                u32_at(bytes, 8)?,
+                u32_at(bytes, 12)?,
+            ],
+            hash: u32_at(bytes, 16)?,
+            item: u32_at(bytes, 20)?,
+            at: u64_at(bytes, 24)?,
+            base: u32_at(bytes, 32)?,
+            what: u32_at(bytes, 36)?,
+        })
+    }
+
+    fn live(&self) -> bool {
+        self.what & LIVE != 0
+    }
+
+    fn name<'a>(&self, list: &'a [u8], base: &BaseView<'a>) -> Option<&'a [u8]> {
+        match self.what & SOURCE {
+            ENTRY => repl_entry_name_at(list, self.at, self.item),
+            REMOVED => repl_removed_name_at(list, self.at, self.item),
+            _ => (self.base < base.entries()).then(|| base.entry(self.base).name),
         }
     }
 
-    /// The tables with their base's files where `io` maps them.
-    pub fn read<'a>(&'a self, io: &'a dyn Storage) -> Result<Read<'a>, StoreError> {
-        Ok(Read {
-            tables: self,
-            base: self.base.view(io)?,
+    fn change(&self, list: &[u8]) -> Option<Change> {
+        let entry = match self.what & SOURCE {
+            ENTRY => Some(repl_entry_at(list, self.at, self.item)?.0),
+            _ => None,
+        };
+        Some(Change {
+            entry,
+            base: some(self.base),
+            at: self.at,
         })
     }
+}
+
+/// Where a name is in a folder's trie: its node, or the place a new one hangs from (a node and
+/// its child's place, none for the root).
+enum Seek {
+    Found(u32, Node),
+    Absent(Option<(u32, usize)>),
+}
+
+fn seek<'a>(
+    root: u32,
+    name: &[u8],
+    limit: usize,
+    node: impl Fn(u32) -> Option<Node>,
+    named: impl Fn(&Node) -> Option<&'a [u8]>,
+) -> Option<Seek> {
+    let hash = hash_of(name);
+    let mut path = hash;
+    let mut at = root;
+    let mut from = None;
+    for _ in 0..=limit {
+        if at == 0 {
+            return Some(Seek::Absent(from));
+        }
+        let index = at - 1;
+        let here = node(index)?;
+        if here.hash == hash as u32 && named(&here).is_some_and(|held| held == name) {
+            return Some(Seek::Found(index, here));
+        }
+        let turn = (path >> 62) as usize;
+        path <<= 2;
+        from = Some((index, turn));
+        at = here.child[turn];
+    }
+    None
+}
+
+/// A unit's tables over its base's and its list's bytes. It borrows the store, so nothing is
+/// written while it lives, and its reads do not fail: what does not decode is absent.
+#[derive(Clone, Copy, Debug)]
+pub struct Read<'a> {
+    pub base: BaseView<'a>,
+    pub list: &'a [u8],
+    /// The stamp counter at the snapshot the base was made at.
+    pub floor: u64,
+    pub folders: Folders<'a>,
+    pub stamps: Stamps<'a>,
+    nodes: &'a [u8],
 }
 
 impl BaseView<'_> {
@@ -157,22 +404,7 @@ impl BaseView<'_> {
     }
 }
 
-/// A unit's tables over its base's files. It borrows the store, so nothing is written while it
-/// lives, and its reads do not fail.
-pub struct Read<'a> {
-    pub tables: &'a Tables,
-    pub base: BaseView<'a>,
-}
-
-impl std::ops::Deref for Read<'_> {
-    type Target = Tables;
-
-    fn deref(&self) -> &Tables {
-        self.tables
-    }
-}
-
-impl Read<'_> {
+impl<'a> Read<'a> {
     /// The base's own header of a base folder: its base parent and name, its path, its facts.
     pub fn base_header(&self, ordinal: u32) -> Header {
         let base = &self.base;
@@ -212,7 +444,7 @@ impl Read<'_> {
     /// A folder's newest header: its newest record's, or the base's.
     pub fn header(&self, key: u64) -> Option<Header> {
         if let Some(folder) = self.folders.get(&key) {
-            return Some(folder.header.clone());
+            return Some(folder.header.owned());
         }
         self.base.ordinal(key).map(|ordinal| self.base_header(ordinal))
     }
@@ -221,18 +453,77 @@ impl Read<'_> {
     /// record, else its base parent and base name.
     pub fn pointer(&self, key: u64) -> Option<(u64, Vec<u8>)> {
         if let Some(folder) = self.folders.get(&key) {
-            return Some((folder.header.parent, folder.header.name.clone()));
+            return Some((folder.header.parent, folder.header.name.to_vec()));
         }
         let ordinal = self.base.ordinal(key)?;
         let (parent, name) = self.base.folder_parent(ordinal)?;
         Some((self.base.folder_key(parent), name.to_vec()))
     }
 
+    /// Each node of a folder's trie.
+    fn each(&self, root: u32, each: &mut dyn FnMut(&Node)) {
+        let mut stack = vec![root];
+        let mut left = self.nodes.len() / NODE;
+        while let Some(at) = stack.pop() {
+            if at == 0 || left == 0 {
+                continue;
+            }
+            left -= 1;
+            if let Some(node) = Node::read(self.nodes, at - 1) {
+                each(&node);
+                stack.extend(node.child);
+            }
+        }
+    }
+
+    /// A folder's content without the names the base holds unchanged: each name that differs, in
+    /// exact-name order, with where its bytes live.
+    pub fn overlay(&self, key: u64) -> Vec<(&'a [u8], Change)> {
+        let mut out = Vec::new();
+        if let Some(folder) = self.folders.get(&key) {
+            self.each(folder.root, &mut |node| {
+                let name = node.name(self.list, &self.base);
+                if let (true, Some(name), Some(change)) =
+                    (node.live(), name, node.change(self.list))
+                {
+                    out.push((name, change));
+                }
+            });
+        }
+        out.sort_by(|a, b| a.0.cmp(b.0));
+        out
+    }
+
+    /// The base ranks a folder's records replace or remove.
+    pub fn ranks(&self, folder: &Folder<'_>) -> Vec<u32> {
+        let mut out = Vec::new();
+        self.each(folder.root, &mut |node| {
+            if node.live() {
+                out.extend(some(node.base));
+            }
+        });
+        out
+    }
+
+    /// A name of a folder that differs from its base content.
+    fn changed(&self, folder: &Folder<'_>, name: &[u8]) -> Option<Change> {
+        let found = seek(
+            folder.root,
+            name,
+            self.nodes.len() / NODE,
+            |at| Node::read(self.nodes, at),
+            |node| node.name(self.list, &self.base),
+        )?;
+        match found {
+            Seek::Found(_, node) if node.live() => node.change(self.list),
+            _ => None,
+        }
+    }
+
     /// A folder's content now, in exact-name order: `None` when it has none (never listed).
     pub fn content(&self, key: u64) -> Option<Vec<Entry>> {
         let folder = self.folders.get(&key);
-        let ordinal = folder
-            .map_or_else(|| self.base.ordinal(key), |folder| folder.ordinal);
+        let ordinal = folder.map_or_else(|| self.base.ordinal(key), |folder| folder.ordinal);
         if folder.is_none() && ordinal.is_none() {
             return None;
         }
@@ -242,15 +533,13 @@ impl Read<'_> {
                 out.insert(entry.name.clone(), entry);
             }
         }
-        if let Some(folder) = folder {
-            for (name, change) in &folder.overlay {
-                match &change.entry {
-                    Some(entry) => {
-                        out.insert(name.clone(), entry.clone());
-                    }
-                    None => {
-                        out.remove(name);
-                    }
+        for (name, change) in self.overlay(key) {
+            match change.entry {
+                Some(entry) => {
+                    out.insert(name.to_vec(), entry);
+                }
+                None => {
+                    out.remove(name);
                 }
             }
         }
@@ -260,27 +549,22 @@ impl Read<'_> {
     /// The entry of a folder's content with exactly `name`.
     pub fn child(&self, key: u64, name: &[u8]) -> Option<Entry> {
         let folder = self.folders.get(&key);
-        if let Some(change) = folder.and_then(|folder| folder.overlay.get(name)) {
-            return change.entry.clone();
+        if let Some(change) = folder.and_then(|folder| self.changed(&folder, name)) {
+            return change.entry;
         }
         let ordinal = folder.map_or_else(|| self.base.ordinal(key), |folder| folder.ordinal)?;
         self.base.base_child(ordinal, name).map(|(_, entry)| entry)
     }
-}
 
-impl Tables {
     /// The content stamp of a folder: its newest accepted listing's, else its newest record's,
     /// else the floor (design 4.1).
     pub fn content_stamp(&self, key: u64) -> u64 {
         self.stamps
-            .get(&key)
-            .copied()
+            .get(key)
             .or_else(|| self.folders.get(&key).map(|folder| folder.header.stamp))
             .unwrap_or(self.floor)
     }
-}
 
-impl Read<'_> {
     /// What appending a listing of a folder would write: `None` when the listing is older than
     /// the folder's content, or equal to it in every name and fact and in where it says the
     /// folder is (an equal re-list appends nothing, S15). Each step of the merge of the listing
@@ -316,106 +600,16 @@ impl Read<'_> {
     /// Whether the key is known: in the base, in a record, or stamped by a listing.
     pub fn known(&self, key: u64) -> bool {
         self.folders.contains_key(&key)
-            || self.stamps.contains_key(&key)
+            || self.stamps.get(key).is_some()
             || self.base.ordinal(key).is_some()
     }
-}
 
-impl Tables {
-    /// Applies a record appended (or replayed) at `at`, over the view of their base.
-    pub fn apply(&mut self, base: &BaseView<'_>, repl: &Repl, at: u64) {
-        let key = repl.header.key;
-        let ordinal = self
-            .folders
-            .get(&key)
-            .map_or_else(|| base.ordinal(key), |folder| folder.ordinal);
-        let mut overlay = self
-            .folders
-            .remove(&key)
-            .map(|folder| folder.overlay)
-            .unwrap_or_default();
-        if repl.whole {
-            // No content before: every base child is gone unless the record holds it.
-            overlay.clear();
-            if let Some(ordinal) = ordinal {
-                for (rank, entry) in base.base_children(ordinal) {
-                    overlay.insert(
-                        entry.name.clone(),
-                        Change {
-                            entry: None,
-                            base: Some(rank),
-                            at,
-                        },
-                    );
-                }
-            }
-        }
-        for entry in &repl.changed {
-            let base = ordinal.and_then(|ordinal| base.base_child(ordinal, &entry.name));
-            match base {
-                Some((_, was)) if same_facts(&was, entry) => {
-                    overlay.remove(&entry.name);
-                }
-                Some((rank, _)) => {
-                    overlay.insert(
-                        entry.name.clone(),
-                        Change {
-                            entry: Some(entry.clone()),
-                            base: Some(rank),
-                            at,
-                        },
-                    );
-                }
-                None => {
-                    overlay.insert(
-                        entry.name.clone(),
-                        Change {
-                            entry: Some(entry.clone()),
-                            base: None,
-                            at,
-                        },
-                    );
-                }
-            }
-        }
-        for name in &repl.removed {
-            let base = ordinal.and_then(|ordinal| base.child(ordinal, name));
-            match base {
-                Some(rank) => {
-                    overlay.insert(
-                        name.clone(),
-                        Change {
-                            entry: None,
-                            base: Some(rank),
-                            at,
-                        },
-                    );
-                }
-                None => {
-                    overlay.remove(name);
-                }
-            }
-        }
-        self.stamps.insert(key, repl.header.stamp);
-        self.folders.insert(
-            key,
-            Folder {
-                header: repl.header.clone(),
-                at,
-                ordinal,
-                overlay,
-            },
-        );
-    }
-}
-
-impl Read<'_> {
     /// The bytes a list rewrite would write for this unit's folders (design 4.1, live bytes):
     /// each record [`Read::kept`] writes.
     pub fn live_bytes(&self, tree: &Tree) -> u64 {
         self.folders
             .keys()
-            .filter_map(|key| self.kept(tree, *key))
+            .filter_map(|key| self.kept(tree, key))
             .map(|repl| repl.encoded_len() as u64)
             .sum()
     }
@@ -443,45 +637,30 @@ impl Read<'_> {
             dates: Vec::new(),
         })
     }
-}
 
-impl Tables {
-    /// Carries `from`'s content stamps into these tables for the keys `keep` admits, each the
-    /// newer of the two: a record written again carries its own start stamp, and an equal
-    /// listing accepted after it is newer (design 4.1).
-    pub fn carry_stamps(&mut self, from: &HashMap<u64, u64>, keep: impl Fn(u64) -> bool) {
-        for (&key, &stamp) in from {
-            if keep(key) {
-                let held = self.stamps.entry(key).or_insert(stamp);
-                *held = (*held).max(stamp);
-            }
-        }
-    }
-}
-
-impl Read<'_> {
     /// A folder's record rebased onto the base: its difference from its base content and its
     /// newest header, or `None` when it equals its base (design 6.1, the rewrite).
     pub fn rebased(&self, key: u64) -> Option<Repl> {
         let folder = self.folders.get(&key)?;
-        let base_header = folder.ordinal.map(|ordinal| self.base_header(ordinal));
-        let equal_header = base_header
-            .as_ref()
-            .is_some_and(|base| base.same_place(&folder.header));
-        if folder.ordinal.is_some() && folder.overlay.is_empty() && equal_header {
+        let header = folder.header.owned();
+        let equal_header = folder
+            .ordinal
+            .is_some_and(|ordinal| self.base_header(ordinal).same_place(&header));
+        let overlay = self.overlay(key);
+        if overlay.is_empty() && equal_header {
             return None;
         }
         let mut changed = Vec::new();
         let mut removed = Vec::new();
-        for (name, change) in &folder.overlay {
-            match &change.entry {
-                Some(entry) => changed.push(entry.clone()),
-                None => removed.push(name.clone()),
+        for (name, change) in overlay {
+            match change.entry {
+                Some(entry) => changed.push(entry),
+                None => removed.push(name.to_vec()),
             }
         }
         let total = self.content(key).map_or(0, |content| content.len()) as u32;
         Some(Repl {
-            header: folder.header.clone(),
+            header,
             whole: folder.ordinal.is_none(),
             changed,
             removed,
@@ -489,20 +668,7 @@ impl Read<'_> {
             dates: Vec::new(),
         })
     }
-}
 
-impl Tables {
-    /// A folder's content without the names the base holds unchanged: its overlay's entries,
-    /// each with where its bytes live.
-    pub fn overlay(&self, key: u64) -> impl Iterator<Item = (&Vec<u8>, &Change)> {
-        self.folders
-            .get(&key)
-            .into_iter()
-            .flat_map(|folder| folder.overlay.iter())
-    }
-}
-
-impl Read<'_> {
     /// How a folder's newest listing ended.
     pub fn header_outcome(&self, key: u64) -> Option<Outcome> {
         match self.folders.get(&key) {
@@ -516,13 +682,7 @@ impl Read<'_> {
 
     /// Whether a folder's newest listing ended listed.
     pub fn listed(&self, key: u64) -> bool {
-        match self.folders.get(&key) {
-            Some(folder) => folder.header.outcome == Outcome::Listed,
-            None => self
-                .base
-                .ordinal(key)
-                .is_some_and(|ordinal| self.base.folder_facts(ordinal).0 == Outcome::Listed),
-        }
+        self.header_outcome(key) == Some(Outcome::Listed)
     }
 
     /// Whether an entry of a folder's content names `child` as a placed folder.
@@ -532,23 +692,710 @@ impl Read<'_> {
     }
 }
 
+// ------------------------------------------------------------------ what a record changes
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Which {
+    Folders,
+    Overlay,
+    Stamps,
+}
+
+/// Bytes to put in a table.
+#[derive(Debug)]
+struct Put {
+    table: Which,
+    at: usize,
+    bytes: Vec<u8>,
+}
+
+/// What records changed: the bytes to put, and how many slots and nodes they are more.
+#[derive(Debug, Default)]
+struct Done {
+    puts: Vec<Put>,
+    folders: usize,
+    stamps: usize,
+    nodes: usize,
+}
+
+/// Slots as puts, neighbors in one.
+fn runs<const N: usize>(table: Which, slots: &BTreeMap<usize, [u8; N]>, out: &mut Vec<Put>) {
+    let first = out.len();
+    for (at, bytes) in slots {
+        match out[first..].last_mut() {
+            Some(put) if put.at + put.bytes.len() == at * N => put.bytes.extend(bytes),
+            _ => out.push(Put {
+                table,
+                at: at * N,
+                bytes: bytes.to_vec(),
+            }),
+        }
+    }
+}
+
+/// Records worked out over the tables' bytes, each over the ones before it, with nothing written.
+struct Draft<'a> {
+    read: Read<'a>,
+    folders: BTreeMap<usize, [u8; FOLDER]>,
+    stamps: BTreeMap<usize, [u8; STAMP]>,
+    nodes: BTreeMap<usize, Node>,
+    /// The nodes there are, and were.
+    next: usize,
+    used: usize,
+    more: Done,
+}
+
+impl<'a> Draft<'a> {
+    fn new(read: Read<'a>, used: usize) -> Self {
+        Draft {
+            read,
+            folders: BTreeMap::new(),
+            stamps: BTreeMap::new(),
+            nodes: BTreeMap::new(),
+            next: used,
+            used,
+            more: Done::default(),
+        }
+    }
+
+    fn node(&self, index: u32) -> Option<Node> {
+        self.nodes
+            .get(&(index as usize))
+            .copied()
+            .or_else(|| Node::read(self.read.nodes, index))
+    }
+
+    fn seek(&self, root: u32, name: &[u8]) -> Option<Seek> {
+        let read = &self.read;
+        seek(
+            root,
+            name,
+            read.nodes.len() / NODE,
+            |at| self.node(at),
+            |node| node.name(read.list, &read.base),
+        )
+    }
+
+    /// The name differs, as `node` says (its children aside).
+    fn set(&mut self, root: &mut u32, name: &[u8], node: Node) -> Option<()> {
+        match self.seek(*root, name)? {
+            Seek::Found(index, was) => {
+                let node = Node {
+                    child: was.child,
+                    ..node
+                };
+                self.nodes.insert(index as usize, node);
+            }
+            Seek::Absent(from) => {
+                let index = self.next;
+                if (index + 1) * NODE > self.read.nodes.len() {
+                    return None;
+                }
+                self.next += 1;
+                self.nodes.insert(index, node);
+                let held = index as u32 + 1;
+                match from {
+                    None => *root = held,
+                    Some((parent, turn)) => {
+                        let mut above = self.node(parent)?;
+                        above.child[turn] = held;
+                        self.nodes.insert(parent as usize, above);
+                    }
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// The name is as its base content has it.
+    fn gone(&mut self, root: u32, name: &[u8]) -> Option<()> {
+        if let Seek::Found(index, mut node) = self.seek(root, name)? {
+            node.what &= !LIVE;
+            self.nodes.insert(index as usize, node);
+        }
+        Some(())
+    }
+
+    fn stamp(&mut self, key: u64, stamp: u64) -> Option<()> {
+        let slots = self.read.stamps.0;
+        let (at, held) = probe(slots.count(), key, |at| match self.stamps.get(&at) {
+            Some(slot) => u64_at(slot, 0).unwrap_or(0),
+            None => slots.word(at),
+        })?;
+        let mut slot = [0u8; STAMP];
+        slot[..8].copy_from_slice(&(!key).to_le_bytes());
+        slot[8..].copy_from_slice(&stamp.to_le_bytes());
+        self.stamps.insert(at, slot);
+        self.more.stamps += usize::from(!held);
+        Some(())
+    }
+
+    /// A record appended (or replayed) at `at`. `None` when its bytes or a table's room are not
+    /// there.
+    fn repl(&mut self, repl: &Repl, at: u64) -> Option<()> {
+        let key = repl.header.key;
+        let base = self.read.base;
+        let slots = self.read.folders.slots;
+        let (place, held) = probe(slots.count(), key, |at| match self.folders.get(&at) {
+            Some(slot) => u64_at(slot, 0).unwrap_or(0),
+            None => slots.word(at),
+        })?;
+        let (ordinal, mut root) = if held {
+            let slot = match self.folders.get(&place) {
+                Some(slot) => &slot[..],
+                None => slots.slot(place),
+            };
+            (some(u32_at(slot, 16)?), u32_at(slot, 20)?)
+        } else {
+            (base.ordinal(key), 0)
+        };
+        let (entries, names, _) = repl_item_offsets(self.read.list, at)?;
+        if (entries.len(), names.len()) != (repl.changed.len(), repl.removed.len()) {
+            return None;
+        }
+        let node = |name: &[u8], what: u32, base: Option<u32>, item: u32| Node {
+            child: [0; 4],
+            hash: hash_of(name) as u32,
+            item,
+            at,
+            base: base.unwrap_or(NONE),
+            what: what | LIVE,
+        };
+        if repl.whole {
+            // No content before: every base child is gone unless the record holds it.
+            root = 0;
+            if let Some(ordinal) = ordinal {
+                for rank in base.children(ordinal) {
+                    let name = base.entry(rank).name;
+                    self.set(&mut root, name, node(name, BASE, Some(rank), 0))?;
+                }
+            }
+        }
+        for (entry, item) in repl.changed.iter().zip(entries) {
+            let was = ordinal.and_then(|ordinal| base.base_child(ordinal, &entry.name));
+            match was {
+                Some((_, was)) if same_facts(&was, entry) => self.gone(root, &entry.name)?,
+                was => {
+                    let rank = was.map(|(rank, _)| rank);
+                    let made = node(&entry.name, ENTRY, rank, item);
+                    self.set(&mut root, &entry.name, made)?;
+                }
+            }
+        }
+        for (name, item) in repl.removed.iter().zip(names) {
+            match ordinal.and_then(|ordinal| base.child(ordinal, name)) {
+                Some(rank) => {
+                    let made = node(name, REMOVED, Some(rank), item);
+                    self.set(&mut root, name, made)?;
+                }
+                None => self.gone(root, name)?,
+            }
+        }
+        let mut slot = [0u8; FOLDER];
+        slot[..8].copy_from_slice(&(!key).to_le_bytes());
+        slot[8..16].copy_from_slice(&at.to_le_bytes());
+        slot[16..20].copy_from_slice(&ordinal.unwrap_or(NONE).to_le_bytes());
+        slot[20..].copy_from_slice(&root.to_le_bytes());
+        self.folders.insert(place, slot);
+        self.more.folders += usize::from(!held);
+        self.stamp(key, repl.header.stamp)
+    }
+
+    fn finish(self) -> Done {
+        let mut done = self.more;
+        done.nodes = self.next - self.used;
+        let nodes: BTreeMap<usize, [u8; NODE]> = self
+            .nodes
+            .iter()
+            .map(|(at, node)| (*at, node.encode()))
+            .collect();
+        runs(Which::Overlay, &nodes, &mut done.puts);
+        runs(Which::Stamps, &self.stamps, &mut done.puts);
+        runs(Which::Folders, &self.folders, &mut done.puts);
+        done
+    }
+}
+
+// ------------------------------------------------------------------ where a table is
+
+#[derive(Debug)]
+enum Bytes {
+    Held(Vec<u8>),
+    /// A delete-on-close file, all of it mapped.
+    Mapped { file: String, map: MapId },
+}
+
+#[derive(Debug)]
+struct Table {
+    name: &'static str,
+    stride: usize,
+    hashed: bool,
+    used: usize,
+    /// The slots or nodes there is room for.
+    cap: usize,
+    /// Those its file reached, mapped or not: it is never made shorter.
+    reached: usize,
+    bytes: Bytes,
+    /// Bytes written to its files.
+    written: u64,
+}
+
+/// Closes a table's file, which deletes it.
+fn closed(io: &mut dyn Storage, bytes: Bytes) -> Result<(), StoreError> {
+    let Bytes::Mapped { file, map } = bytes else {
+        return Ok(());
+    };
+    io.unmap(map);
+    match io.close(&file) {
+        Ok(()) | Err(StoreError::Missing) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// A new table file holding `bytes`, mapped.
+fn made(
+    io: &mut dyn Storage,
+    unit: u32,
+    name: &str,
+    bytes: &[u8],
+) -> Result<(String, MapId), StoreError> {
+    let mut number = 0u32;
+    let file = loop {
+        let file = format!("{unit}\\t-{name}-{number}.tmp");
+        if !io.exists(&file) {
+            break file;
+        }
+        number += 1;
+    };
+    io.create(&file, true)?;
+    let mapped = match io.write(&file, 0, bytes) {
+        Ok(()) => io.map(&file, true),
+        Err(error) => Err(error),
+    };
+    match mapped {
+        Ok(map) => Ok((file, map)),
+        Err(error) => {
+            match io.close(&file) {
+                Err(StoreError::Stopped) => Err(StoreError::Stopped),
+                _ => Err(error),
+            }
+        }
+    }
+}
+
+impl Table {
+    fn new(name: &'static str, stride: usize, hashed: bool) -> Self {
+        Table {
+            name,
+            stride,
+            hashed,
+            used: 0,
+            cap: 0,
+            reached: 0,
+            bytes: Bytes::Held(Vec::new()),
+            written: 0,
+        }
+    }
+
+    fn view<'a>(&'a self, io: &'a dyn Storage) -> Result<&'a [u8], StoreError> {
+        match &self.bytes {
+            Bytes::Held(held) => Ok(held),
+            Bytes::Mapped { map, .. } => io.mapped(*map),
+        }
+    }
+
+    /// The room it needs for `more`, when it has not got it.
+    fn wanted(&self, more: usize) -> Option<usize> {
+        let need = self.used + more;
+        if self.hashed {
+            (need * 4 > self.cap * 3).then(|| (need * 4 / 3 + 1).next_power_of_two().max(64))
+        } else {
+            (need > self.cap).then(|| need.max(self.cap + self.cap / 2).max(512))
+        }
+    }
+
+    /// Its bytes `was` in room for `slots`.
+    fn grown(&self, was: &[u8], slots: usize) -> Vec<u8> {
+        let mut out = vec![0u8; slots * self.stride];
+        if !self.hashed {
+            out[..was.len()].copy_from_slice(was);
+            return out;
+        }
+        for slot in was.chunks_exact(self.stride) {
+            let word = u64_at(slot, 0).unwrap_or(0);
+            if word == 0 {
+                continue;
+            }
+            let free = probe(slots, !word, |at| {
+                u64_at(&out, at * self.stride).unwrap_or(0)
+            });
+            if let Some((at, _)) = free {
+                out[at * self.stride..(at + 1) * self.stride].copy_from_slice(slot);
+            }
+        }
+        out
+    }
+
+    /// Room for `more`, and its file when it can be made.
+    fn reserve(&mut self, io: &mut dyn Storage, unit: u32, more: usize) -> Result<(), StoreError> {
+        if let Some(slots) = self.wanted(more) {
+            let pool = match &self.bytes {
+                Bytes::Mapped { file, map } if !self.hashed => Some((file.clone(), *map)),
+                _ => None,
+            };
+            if let Some((file, old)) = pool {
+                let slots = slots.max(self.reached);
+                io.set_len(&file, (slots * self.stride) as u64)?;
+                self.reached = slots;
+                let map = io.map(&file, true)?;
+                io.unmap(old);
+                self.bytes = Bytes::Mapped { file, map };
+                self.cap = slots;
+            } else {
+                let grown = self.grown(self.view(&*io)?, slots);
+                if matches!(self.bytes, Bytes::Held(_)) {
+                    self.bytes = Bytes::Held(grown);
+                    self.cap = slots;
+                } else {
+                    // A file it cannot have leaves it in memory, grown.
+                    let bytes = match made(io, unit, self.name, &grown) {
+                        Ok((file, map)) => {
+                            self.written += grown.len() as u64;
+                            Bytes::Mapped { file, map }
+                        }
+                        Err(StoreError::Stopped) => return Err(StoreError::Stopped),
+                        Err(_) => Bytes::Held(grown),
+                    };
+                    let old = std::mem::replace(&mut self.bytes, bytes);
+                    self.cap = slots;
+                    closed(io, old)?;
+                }
+            }
+        }
+        self.settle(io, unit)
+    }
+
+    /// Moves it to its file. One that cannot be made leaves it in memory.
+    fn settle(&mut self, io: &mut dyn Storage, unit: u32) -> Result<(), StoreError> {
+        let Bytes::Held(held) = &self.bytes else {
+            return Ok(());
+        };
+        if held.is_empty() {
+            return Ok(());
+        }
+        match made(io, unit, self.name, held) {
+            Ok((file, map)) => {
+                self.written += held.len() as u64;
+                self.reached = self.cap;
+                self.bytes = Bytes::Mapped { file, map };
+                Ok(())
+            }
+            Err(StoreError::Stopped) => Err(StoreError::Stopped),
+            Err(_) => Ok(()),
+        }
+    }
+
+    /// Room for `more` in memory.
+    fn room(&mut self, more: usize) {
+        if let (Some(slots), Bytes::Held(held)) = (self.wanted(more), &self.bytes) {
+            let grown = self.grown(held, slots);
+            self.bytes = Bytes::Held(grown);
+            self.cap = slots;
+        }
+    }
+
+    fn hold(&mut self, at: usize, bytes: &[u8]) {
+        if let Bytes::Held(held) = &mut self.bytes {
+            held[at..at + bytes.len()].copy_from_slice(bytes);
+        }
+    }
+
+    fn put(&mut self, io: &mut dyn Storage, at: usize, bytes: &[u8]) -> Result<(), StoreError> {
+        if let Bytes::Mapped { file, .. } = &self.bytes {
+            io.write(file, at as u64, bytes)?;
+            self.written += bytes.len() as u64;
+        } else {
+            self.hold(at, bytes);
+        }
+        Ok(())
+    }
+
+    fn mapped(&self) -> bool {
+        matches!(self.bytes, Bytes::Mapped { .. })
+    }
+}
+
+/// One unit's tables.
+#[derive(Debug)]
+pub struct Tables {
+    pub unit: u32,
+    pub base: Arc<Base>,
+    /// The stamp counter at the snapshot the base was made at.
+    pub floor: u64,
+    /// The mapping of the list its records are in: the caller's, never closed here.
+    pub list: Option<Mapping>,
+    folders: Table,
+    overlay: Table,
+    stamps: Table,
+}
+
 impl Tables {
-    /// The bytes these tables hold, as a mapped temporary file would allocate them: 16 bytes a
-    /// known key, 32 a changed name plus its name (design 6.2), the headers' paths.
-    pub fn bytes(&self) -> u64 {
-        let changed: u64 = self
-            .folders
-            .values()
-            .map(|folder| {
-                48 + folder.header.path.len() as u64
-                    + folder
-                        .overlay
-                        .keys()
-                        .map(|name| 32 + name.len() as u64)
-                        .sum::<u64>()
+    pub fn new(unit: u32, base: Arc<Base>, floor: u64) -> Self {
+        Tables {
+            unit,
+            base,
+            floor,
+            list: None,
+            folders: Table::new("folders", FOLDER, true),
+            overlay: Table::new("overlay", NODE, false),
+            stamps: Table::new("stamps", STAMP, true),
+        }
+    }
+
+    fn reading<'a>(
+        &self,
+        base: BaseView<'a>,
+        list: &'a [u8],
+        folders: &'a [u8],
+        stamps: &'a [u8],
+        nodes: &'a [u8],
+    ) -> Read<'a> {
+        Read {
+            base,
+            list,
+            floor: self.floor,
+            folders: Folders {
+                slots: Slots {
+                    bytes: folders,
+                    stride: FOLDER,
+                },
+                list,
+            },
+            stamps: Stamps(Slots {
+                bytes: stamps,
+                stride: STAMP,
+            }),
+            nodes,
+        }
+    }
+
+    /// The tables with their base's, their list's and their own files where `io` maps them.
+    pub fn read<'a>(&'a self, io: &'a dyn Storage) -> Result<Read<'a>, StoreError> {
+        let list: &'a [u8] = match self.list {
+            Some((map, _)) => io.mapped(map)?,
+            None => &[],
+        };
+        Ok(self.reading(
+            self.base.view(io)?,
+            list,
+            self.folders.view(io)?,
+            self.stamps.view(io)?,
+            self.overlay.view(io)?,
+        ))
+    }
+
+    /// The tables over these bytes of their base and their list, while they are all in memory.
+    pub fn over<'a>(&'a self, base: BaseView<'a>, list: &'a [u8]) -> Option<Read<'a>> {
+        let (Bytes::Held(folders), Bytes::Held(stamps), Bytes::Held(nodes)) =
+            (&self.folders.bytes, &self.stamps.bytes, &self.overlay.bytes)
+        else {
+            return None;
+        };
+        Some(self.reading(base, list, folders, stamps, nodes))
+    }
+
+    fn tables(&mut self) -> [&mut Table; 3] {
+        [&mut self.folders, &mut self.overlay, &mut self.stamps]
+    }
+
+    fn table(&mut self, which: Which) -> &mut Table {
+        match which {
+            Which::Folders => &mut self.folders,
+            Which::Overlay => &mut self.overlay,
+            Which::Stamps => &mut self.stamps,
+        }
+    }
+
+    /// The nodes records can need at most: one a name, and for a whole one its base children's.
+    fn nodes_of(base: &BaseView<'_>, repl: &Repl) -> usize {
+        let whole = match (repl.whole, base.ordinal(repl.header.key)) {
+            (true, Some(ordinal)) => base.child_count(ordinal),
+            _ => 0,
+        };
+        repl.changed.len() + repl.removed.len() + whole
+    }
+
+    /// Room for records about to be appended, taken before the list is written: what follows
+    /// their `COMMIT` overwrites bytes the files have (design 4.1, a failed append).
+    pub fn reserve_for(&mut self, io: &mut dyn Storage, repls: &[Repl]) -> Result<(), StoreError> {
+        let nodes = {
+            let base = self.base.view(&*io)?;
+            repls.iter().map(|repl| Self::nodes_of(&base, repl)).sum()
+        };
+        let unit = self.unit;
+        self.folders.reserve(io, unit, repls.len())?;
+        self.stamps.reserve(io, unit, repls.len())?;
+        self.overlay.reserve(io, unit, nodes)
+    }
+
+    fn put(&mut self, io: &mut dyn Storage, done: Done) -> Result<(), StoreError> {
+        for put in &done.puts {
+            self.table(put.table).put(io, put.at, &put.bytes)?;
+        }
+        self.folders.used += done.folders;
+        self.stamps.used += done.stamps;
+        self.overlay.used += done.nodes;
+        Ok(())
+    }
+
+    /// Applies records appended to the list, each at its offset. An error leaves them half
+    /// applied: the caller builds the tables again from the list.
+    pub fn apply(
+        &mut self,
+        io: &mut dyn Storage,
+        repls: &[(u64, &Repl)],
+    ) -> Result<(), StoreError> {
+        let done = {
+            let mut draft = Draft::new(self.read(&*io)?, self.overlay.used);
+            for (at, repl) in repls {
+                draft.repl(repl, *at).ok_or(StoreError::Missing)?;
+            }
+            draft.finish()
+        };
+        self.put(io, done)
+    }
+
+    /// Takes the stamps of listings accepted equal.
+    pub fn stamp(
+        &mut self,
+        io: &mut dyn Storage,
+        stamps: &[(u64, u64)],
+    ) -> Result<(), StoreError> {
+        if stamps.is_empty() {
+            return Ok(());
+        }
+        let unit = self.unit;
+        self.stamps.reserve(io, unit, stamps.len())?;
+        let done = {
+            let mut draft = Draft::new(self.read(&*io)?, self.overlay.used);
+            for (key, stamp) in stamps {
+                draft.stamp(*key, *stamp).ok_or(StoreError::Missing)?;
+            }
+            draft.finish()
+        };
+        self.put(io, done)
+    }
+
+    /// Applies a record of a list being replayed, in memory. `false` when it is not where `list`
+    /// says it is, or a table is not in memory.
+    pub fn replay(&mut self, base: &BaseView<'_>, list: &[u8], repl: &Repl, at: u64) -> bool {
+        self.folders.room(1);
+        self.stamps.room(1);
+        self.overlay.room(Self::nodes_of(base, repl));
+        let done = {
+            let Some(read) = self.over(*base, list) else {
+                return false;
+            };
+            let mut draft = Draft::new(read, self.overlay.used);
+            if draft.repl(repl, at).is_none() {
+                return false;
+            }
+            draft.finish()
+        };
+        for put in &done.puts {
+            self.table(put.table).hold(put.at, &put.bytes);
+        }
+        self.folders.used += done.folders;
+        self.stamps.used += done.stamps;
+        self.overlay.used += done.nodes;
+        true
+    }
+
+    /// Carries `from`'s content stamps into these tables, in memory, for the keys `keep` admits,
+    /// each the newer of the two: a record written again carries its own start stamp, and an
+    /// equal listing accepted after it is newer (design 4.1).
+    pub fn carry_stamps(
+        &mut self,
+        from: impl Iterator<Item = (u64, u64)>,
+        keep: impl Fn(u64) -> bool,
+    ) {
+        for (key, stamp) in from {
+            if !keep(key) {
+                continue;
+            }
+            self.stamps.room(1);
+            let Bytes::Held(held) = &mut self.stamps.bytes else {
+                return;
+            };
+            let slots = held.len() / STAMP;
+            let found = probe(slots, key, |at| u64_at(held, at * STAMP).unwrap_or(0));
+            let Some((at, known)) = found else {
+                return;
+            };
+            let at = at * STAMP;
+            let was = if known { u64_at(held, at + 8).unwrap_or(0) } else { 0 };
+            held[at..at + 8].copy_from_slice(&(!key).to_le_bytes());
+            held[at + 8..at + STAMP].copy_from_slice(&stamp.max(was).to_le_bytes());
+            self.stamps.used += usize::from(!known);
+        }
+    }
+
+    /// Moves the tables to their files. One whose file cannot be made stays in memory.
+    pub fn settle(&mut self, io: &mut dyn Storage) -> Result<(), StoreError> {
+        let unit = self.unit;
+        for table in self.tables() {
+            table.settle(io, unit)?;
+        }
+        Ok(())
+    }
+
+    /// Closes their files, which deletes them, and leaves the tables empty.
+    pub fn close(&mut self, io: &mut dyn Storage) -> Result<(), StoreError> {
+        let mut out = Ok(());
+        for table in self.tables() {
+            let bytes = std::mem::replace(&mut table.bytes, Bytes::Held(Vec::new()));
+            table.used = 0;
+            table.cap = 0;
+            let ended = closed(io, bytes);
+            if out.is_ok() {
+                out = ended;
+            }
+        }
+        out
+    }
+
+    /// How many folders have records.
+    pub fn records(&self) -> usize {
+        self.folders.used
+    }
+
+    /// How many keys have a stamp.
+    pub fn stamped(&self) -> usize {
+        self.stamps.used
+    }
+
+    /// How many of their files are mapped.
+    pub fn maps_held(&self) -> usize {
+        [&self.folders, &self.overlay, &self.stamps]
+            .iter()
+            .filter(|table| table.mapped())
+            .count()
+    }
+
+    /// The bytes ever written to these tables' files.
+    pub fn written(&self) -> u64 {
+        self.folders.written + self.overlay.written + self.stamps.written
+    }
+
+    /// The bytes these tables hold: each file's by its allocated size.
+    pub fn bytes(&self, io: &dyn Storage) -> u64 {
+        [&self.folders, &self.overlay, &self.stamps]
+            .iter()
+            .map(|table| match &table.bytes {
+                Bytes::Held(held) => held.len() as u64,
+                Bytes::Mapped { file, .. } => io.allocated(file).unwrap_or(0),
             })
-            .sum();
-        16 * self.stamps.len() as u64 + changed
+            .sum()
     }
 }
 

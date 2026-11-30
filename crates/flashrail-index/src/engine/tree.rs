@@ -396,7 +396,8 @@ pub fn current_tree(tables: &Read<'_>, root: u64, named: &[Vec<String>], work: &
         let children: Vec<Entry> = if at_base {
             tables
                 .overlay(folder)
-                .filter_map(|(_, change)| change.entry.clone())
+                .into_iter()
+                .filter_map(|(_, change)| change.entry)
                 .collect()
         } else {
             tables.content(folder).unwrap_or_default()
@@ -479,7 +480,7 @@ pub fn current_tree(tables: &Read<'_>, root: u64, named: &[Vec<String>], work: &
         if tree.state_of(ordinal) != AT_BASE_WITH_RECORDS {
             continue;
         }
-        kills.extend(folder.overlay.values().filter_map(|change| change.base));
+        kills.extend(tables.ranks(&folder));
     }
     for (key, place) in &tree.placed {
         if place.at_base {
@@ -541,10 +542,7 @@ pub fn current_tree(tables: &Read<'_>, root: u64, named: &[Vec<String>], work: &
                 .get(&folder)
                 .and_then(|record| record.ordinal)
                 .or_else(|| base.ordinal(folder));
-            let overlay: HashMap<&[u8], &Change> = tables
-                .overlay(folder)
-                .map(|(name, change)| (name.as_slice(), change))
-                .collect();
+            let overlay: HashMap<&[u8], Change> = tables.overlay(folder).into_iter().collect();
             if let Some(ordinal) = ordinal {
                 for (rank, entry) in base.base_children(ordinal) {
                     if !overlay.contains_key(entry.name.as_slice()) {

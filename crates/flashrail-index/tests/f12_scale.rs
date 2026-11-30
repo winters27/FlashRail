@@ -589,7 +589,7 @@ fn open_and_publish_at_the_cap() {
         let took = began.elapsed().as_secs_f64();
         let shared = index.shared();
         let work = shared.borrow().anchoring;
-        let with_records = index.tables(0).expect("tables").folders.len() as u64;
+        let with_records = index.tables(0).expect("tables").records() as u64;
         let listed = index.tree(0).expect("a tree").changes.len() as u64;
         println!(
             "BENCH open_and_publish_at_the_cap changed={changed} open {took:.3} s (gate {limit} s): {}; descents {} folders with records {with_records}; order searches {} for {listed} changed entries; key searches {}",
@@ -934,9 +934,9 @@ fn assert_rate(
 /// not name: the code holds 8 bytes each, its vector's growth up to twice that). The fixed 0.4 MB
 /// is asserted on the smallest reading only. The places' ceiling, three times their rate, comes
 /// before the per-record term, which is checked last: a `HashMap` place costs about twice it.
-/// The rest of what the index holds now (the writer's tables, the change entries the publish
-/// hands, the scan array) the design maps: it is printed, and S1 and S2 are not measured until
-/// card F1.2b maps them. The base is mapped.
+/// The rest of what the index holds now (the change entries the publish hands, the scan array)
+/// the design maps: it is printed, and S1 and S2 are not measured until card F1.2b maps them.
+/// The base, the list and the writer's tables are mapped.
 #[test]
 #[ignore = "release, through build-slot"]
 fn private_by_rate() {
@@ -969,6 +969,8 @@ fn private_by_rate() {
         let parts = index.parts(&fake).expect("the parts");
         let tables = index.tables(0).expect("tables");
         let paths: u64 = tables
+            .read(&fake.store)
+            .expect("a read")
             .folders
             .values()
             .map(|folder| folder.header.path.len() as u64)
@@ -996,15 +998,15 @@ fn private_by_rate() {
         drop(index);
         let index_heap = with_index - held();
         println!(
-            "PRIVATE {at}: folders={folders} files={files} the private part {private} bytes by the allocator, its places {placed_bytes} for {} folders with records, the rest {}; base folders {}, base entries {}, changed entries {}, unlisted folders {unlisted}; the base's {base_bytes} bytes are mapped; the index holds {index_heap} bytes, of them the change entries {}, which the design maps with the writer's tables ({} bytes at their format) and the scan array ({} bytes): S1 and S2 NOT MEASURED (card F1.2b)",
+            "PRIVATE {at}: folders={folders} files={files} the private part {private} bytes by the allocator, its places {placed_bytes} for {} folders with records, the rest {}; base folders {}, base entries {}, changed entries {}, unlisted folders {unlisted}; the base's {base_bytes} bytes are mapped; the index holds {index_heap} bytes, of them the change entries {}, which the design maps with the scan array ({} bytes); the writer's tables' {} bytes are mapped: S1 and S2 NOT MEASURED (card F1.2b)",
             parts.folders_with_records,
             private - placed_bytes,
             parts.base_folders,
             parts.base_entries,
             parts.changed,
             with_changes - private,
-            parts.tables,
-            parts.scan
+            parts.scan,
+            parts.tables
         );
         readings.push(Reading {
             base_entries: parts.base_entries,

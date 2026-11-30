@@ -299,12 +299,20 @@ pub fn based(fake: &mut Fake, folders: u32, files: u32) -> (Index, World) {
     (index, world)
 }
 
+/// The list's writes and flushes (S15, S20): a table's file is scratch.
 fn writes_since(fake: &Fake, from: usize) -> (usize, usize) {
-    let log = &fake.store.log[from..];
-    (
-        log.iter().filter(|logged| logged.kind == WriteKind::Write).count(),
-        log.iter().filter(|logged| logged.kind == WriteKind::Flush).count(),
-    )
+    let count = |kind: WriteKind| {
+        fake.store.log[from..]
+            .iter()
+            .filter(|logged| logged.kind == kind && logged.file.contains("\\changes-"))
+            .count()
+    };
+    (count(WriteKind::Write), count(WriteKind::Flush))
+}
+
+/// The writer's tables' mappings.
+fn table_maps(index: &Index) -> usize {
+    index.tables(0).map_or(0, |tables| tables.maps_held())
 }
 
 // ------------------------------------------------------------------ the tests
@@ -351,7 +359,7 @@ fn assert_the_list_is_mapped(index: &Index, fake: &Fake, what: &str) {
     assert!(shown[..end] == list[..end], "{what}: the publish names another list's mapping");
     assert_eq!(
         fake.store.maps_held(),
-        maps.len(),
+        maps.len() + table_maps(index),
         "{what}: a mapping the publish no longer names is held"
     );
 }
@@ -526,7 +534,7 @@ fn a_failed_build_leaves_no_scratch_and_a_retry_installs() {
                 .count();
             assert_eq!(
                 fake.store.maps_held(),
-                published_maps(&index) + new,
+                published_maps(&index) + table_maps(&index) + new,
                 "write {k}: the failed build holds its mappings"
             );
             index.retry(&mut fake).expect("a retry");
@@ -731,10 +739,10 @@ fn created_and_removed_folders_leave_with_the_next_rewrite() {
     let (mut index, mut world) = based(&mut fake, 3, 4);
     let folder = *world.folders.keys().nth(1).expect("a folder");
     let before = index.parts(&fake).expect("the parts");
-    let stamps = index.tables(0).expect("tables").stamps.len();
+    let stamps = index.tables(0).expect("tables").stamped();
     let gone = churn(&mut index, &mut fake, &mut world, folder, 1_000, 0);
     assert!(
-        index.tables(0).expect("tables").folders.len() >= 1_000,
+        index.tables(0).expect("tables").records() >= 1_000,
         "the churn left no records to drop"
     );
     assert_eq!(
@@ -752,7 +760,7 @@ fn created_and_removed_folders_leave_with_the_next_rewrite() {
         "the rewrite kept folders the tree no longer reaches"
     );
     let tables = index.tables(0).expect("tables");
-    assert_eq!(tables.stamps.len(), stamps, "the rewrite kept their stamps");
+    assert_eq!(tables.stamped(), stamps, "the rewrite kept their stamps");
     assert!(gone.iter().all(|key| !tables.read(&fake.store).expect("a read").known(*key)), "a removed folder is still known");
     assert_eq!(rows(&index, &fake), world.rows());
     // The same while a rebuild runs: made and removed after its snapshot.
@@ -763,9 +771,9 @@ fn created_and_removed_folders_leave_with_the_next_rewrite() {
     assert!(index.settled(), "the rebuild did not install: {:?}", index.job());
     let tables = index.tables(0).expect("tables");
     assert!(gone.iter().all(|key| !tables.read(&fake.store).expect("a read").known(*key)), "the switch carried a removed folder");
-    let kept: Vec<&u64> = tables.folders.keys().collect();
+    let kept: Vec<u64> = tables.read(&fake.store).expect("a read").folders.keys().collect();
     assert!(
-        kept.iter().all(|key| **key == folder),
+        kept.iter().all(|key| *key == folder),
         "the switch carried records of {kept:?}"
     );
     assert_eq!(rows(&index, &fake), world.rows());
@@ -856,7 +864,7 @@ fn a_moved_folder_its_old_parent_lists_keeps_its_record_at_a_rewrite() {
     finish_job(&mut index, &mut fake);
     assert!(index.settled(), "the rewrite did not install: {:?}", index.job());
     assert!(
-        index.tables(0).expect("tables").folders.contains_key(&f),
+        index.tables(0).expect("tables").read(&fake.store).expect("a read").folders.contains_key(&f),
         "the rewrite dropped the moved folder's record"
     );
     let under: Vec<Row> = rows(&index, &fake)

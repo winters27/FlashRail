@@ -17,7 +17,6 @@
 pub mod base;
 pub mod build;
 pub mod index;
-pub mod mapped;
 pub mod memory;
 pub mod order;
 pub mod pending;
