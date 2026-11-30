@@ -6998,6 +6998,7 @@
         "a_scope_goes_before_the_records_made_under_it",
         "a_stop_ends_every_read",
         "a_system_folder_is_dropped_by_the_rule",
+        "a_table_without_its_file_answers_from_memory",
         "a_tail_is_laid_over_the_new_base",
         "a_unit_starts_by_its_roots",
         "an_exclusion_inside_a_folder_mount_holds",
@@ -7006,7 +7007,8 @@
         "exclusions_in_two_orders_are_equal_and_append_nothing",
         "resolve_gives_each_path_to_its_deepest_mount",
         "step_equals_the_model_s_walk",
-        "the_decoder_refuses"
+        "the_decoder_refuses",
+        "the_tables_hold_what_their_records_say"
       ]
     },
     "flashrail-index/test/harness": {

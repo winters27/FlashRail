@@ -827,6 +827,63 @@ fn repl_body(list: &[u8], offset: u64) -> Option<&[u8]> {
     (*body.first()? == KIND_REPL).then(|| &body[1..])
 }
 
+/// A folder's header where its record lies.
+#[derive(Clone, Copy, Debug)]
+pub struct HeadRef<'a> {
+    pub key: u64,
+    pub parent: u64,
+    pub name: &'a [u8],
+    pub path: &'a [u8],
+    pub time: u32,
+    pub hidden: bool,
+    pub outcome: Outcome,
+    pub case_sensitive: bool,
+    pub stamp: u64,
+}
+
+impl HeadRef<'_> {
+    pub fn owned(&self) -> Header {
+        Header {
+            key: self.key,
+            parent: self.parent,
+            name: self.name.to_vec(),
+            path: self.path.to_vec(),
+            time: self.time,
+            hidden: self.hidden,
+            outcome: self.outcome,
+            case_sensitive: self.case_sensitive,
+            stamp: self.stamp,
+        }
+    }
+}
+
+/// The header of the `REPL` framed at `offset`, in place.
+pub fn repl_head_at(list: &[u8], offset: u64) -> Option<HeadRef<'_>> {
+    let mut at = Reader {
+        bytes: repl_body(list, offset)?,
+        at: 0,
+    };
+    let key = at.u64()?;
+    let parent = at.u64()?;
+    let stamp = at.u64()?;
+    let time = at.u32()?;
+    let flags = at.u8()?;
+    let name_len = at.u16()? as usize;
+    let path_len = at.u16()? as usize;
+    at.bytes(4 + 4 + 4 + 2)?;
+    Some(HeadRef {
+        key,
+        parent,
+        name: at.bytes(name_len)?,
+        path: at.bytes(path_len)?,
+        time,
+        hidden: flags & 0x10 != 0,
+        outcome: Outcome::from_byte(flags),
+        case_sensitive: flags & 0x08 != 0,
+        stamp,
+    })
+}
+
 /// The folder's own part of the `REPL` framed at `offset`, whether it is whole, and how many
 /// children the folder holds after it; its children are not decoded.
 pub fn repl_header_at(list: &[u8], offset: u64) -> Option<(Header, bool, u32)> {

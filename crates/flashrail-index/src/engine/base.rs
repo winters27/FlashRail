@@ -487,7 +487,7 @@ impl<'a> BaseView<'a> {
         self.files[at]
     }
 
-    pub fn entry(&self, rank: u32) -> EntryRef<'_> {
+    pub fn entry(&self, rank: u32) -> EntryRef<'a> {
         let nodes = self.file(0);
         let at = rank as usize * NODE;
         let node = &nodes[at..at + NODE];

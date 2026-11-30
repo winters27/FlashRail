@@ -2,9 +2,13 @@
 //! `CURRENT`, and what a decoder refuses. Then the build in steps, the pending set and the retry
 //! ladder.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use flashrail_index::engine::base;
 use flashrail_index::engine::build::{self, BuildJob, FolderContent, Live, Plan, Progress};
 use flashrail_index::engine::index::{self, Bounds, Index, Listed, Scope, UnitBatch, UnitMeta};
+use flashrail_index::engine::mapped::Tables;
 use flashrail_index::engine::memory::State;
 use flashrail_index::engine::pending::{PendingSet, BACKOFF_MS};
 use flashrail_index::engine::records::{
@@ -1047,6 +1051,147 @@ fn a_stop_ends_every_read() {
     assert_eq!(index.set_scope(&mut fake, scope()), Err(StoreError::Stopped));
     index.start(true);
     assert_eq!(index.step(&mut fake), Err(StoreError::Stopped));
+}
+
+// ------------------------------------------------------------------ the tables mapped
+
+/// Random listings, whole ones among them, over a base: the tables' files answer each folder's
+/// content, stamp and children as the listings said, and tables replayed from the list answer
+/// the same.
+#[test]
+fn the_tables_hold_what_their_records_say() {
+    let mut store = FakeStore::new(3);
+    build::build(&mut store, &plan(8 << 20), &mut Kids::of(6)).expect("a build");
+    let base = Arc::new(build::read(&store, 0, 1, false).expect("the base reads"));
+    let list = storage::list_name(0, 1, 0);
+    store.create(&list, false).expect("a list");
+    store.set_len(&list, 4 << 20).expect("its length");
+    let map = store.map(&list, true).expect("its mapping");
+    let mut tables = Tables::new(0, base.clone(), 1);
+    tables.list = Some((map, None));
+    let mut said: BTreeMap<u64, Vec<Entry>> = BTreeMap::new();
+    for key in 1..=13u64 {
+        let content = tables.read(&store).expect("a read").content(key);
+        said.insert(key, content.expect("a base folder"));
+    }
+    let mut rng = Rng::new(7);
+    let mut written: Vec<(u64, Repl)> = Vec::new();
+    let mut at = HEADER as u64;
+    for step in 0..2_000u64 {
+        let key = if rng.one_in(4) {
+            100 + rng.below(70) as u64
+        } else {
+            1 + rng.below(13) as u64
+        };
+        let mut now = said.get(&key).cloned().unwrap_or_default();
+        now.retain(|_| !rng.one_in(6));
+        for entry in &mut now {
+            if rng.one_in(5) {
+                entry.time += 1;
+            }
+        }
+        for _ in 0..rng.below(4) {
+            let name = format!("n{:02}", rng.below(60));
+            if !now.iter().any(|entry| entry.name == name.as_bytes()) {
+                now.push(file(&name, 5));
+            }
+        }
+        now.sort_by(|a, b| a.name.cmp(&b.name));
+        let stamp = step + 2;
+        let prepared = {
+            let read = tables.read(&store).expect("a read");
+            let name = format!("N{key}").into_bytes();
+            let header = read.header(key).unwrap_or_else(|| {
+                index::header(key, 1, &name, &[name.clone()], Outcome::Listed, false)
+            });
+            let header = Header { stamp, ..header };
+            read.prepare(&header, &now, &mut 0)
+        };
+        match prepared {
+            Some(mut repl) => {
+                if rng.one_in(10) {
+                    repl.whole = true;
+                    repl.changed = now.clone();
+                    repl.removed.clear();
+                }
+                tables
+                    .reserve_for(&mut store, std::slice::from_ref(&repl))
+                    .expect("room");
+                store.write(&list, at, &repl.encode()).expect("a record");
+                tables.apply(&mut store, &[(at, &repl)]).expect("applied");
+                let len = repl.encoded_len() as u64;
+                written.push((at, repl));
+                at += len;
+            }
+            None => tables.stamp(&mut store, &[(key, stamp)]).expect("a stamp"),
+        }
+        said.insert(key, now);
+        let read = tables.read(&store).expect("a read");
+        assert_eq!(read.content(key).as_ref(), said.get(&key), "step {step}: folder {key}");
+        assert_eq!(read.content_stamp(key), stamp, "step {step}: folder {key}");
+        assert!(read.known(key));
+    }
+    assert_eq!(tables.maps_held(), 3, "the tables are not in their files");
+    assert!(tables.records() > 64, "no table grew: {}", tables.records());
+    let bytes = store.read(&list).expect("the list");
+    let mut held = Tables::new(0, base.clone(), 1);
+    {
+        let view = base.view(&store).expect("a view");
+        for (at, repl) in &written {
+            assert!(held.replay(&view, &bytes, repl, *at), "a record at {at}");
+        }
+        let held = held.over(view, &bytes).expect("in memory");
+        let read = tables.read(&store).expect("a read");
+        assert_eq!(read.folders.keys().count(), tables.records());
+        for (key, content) in &said {
+            assert_eq!(read.content(*key).as_ref(), Some(content), "folder {key}");
+            assert_eq!(read.overlay(*key), held.overlay(*key), "folder {key}");
+            for entry in content {
+                assert_eq!(read.child(*key, &entry.name).as_ref(), Some(entry));
+            }
+            assert_eq!(read.child(*key, b"no such name"), None);
+        }
+    }
+    tables.close(&mut store).expect("the end");
+    store.unmap(map);
+    assert!(holds_nothing(&store));
+    assert!(!store.files().iter().any(|file| file.contains("\\t-")), "a table's file is left");
+}
+
+/// A table whose file cannot be made stays in memory and answers the same; with room it moves
+/// to its file. Equal stamps grow their table alone.
+#[test]
+fn a_table_without_its_file_answers_from_memory() {
+    let mut store = FakeStore::new(4);
+    build::build(&mut store, &plan(8 << 20), &mut Kids::of(6)).expect("a build");
+    let base = Arc::new(build::read(&store, 0, 1, false).expect("the base reads"));
+    let mut tables = Tables::new(0, base, 1);
+    store.full = true;
+    let stamps: Vec<(u64, u64)> = (1..=200).map(|key| (key, key + 7)).collect();
+    tables.stamp(&mut store, &stamps).expect("the stamps");
+    assert_eq!((tables.maps_held(), tables.stamped(), tables.written()), (0, 200, 0));
+    let read = tables.read(&store).expect("a read");
+    assert!(stamps.iter().all(|(key, stamp)| read.content_stamp(*key) == *stamp));
+    store.full = false;
+    tables.settle(&mut store).expect("a file");
+    assert_eq!((tables.maps_held(), tables.records()), (1, 0));
+    assert_eq!(tables.bytes(&store), 512 * 16, "not 200 stamps at three quarters of their slots");
+    let read = tables.read(&store).expect("a read");
+    assert!(stamps.iter().all(|(key, stamp)| read.content_stamp(*key) == *stamp));
+    assert_eq!(read.stamps.iter().count(), 200);
+    // A growth that does not fit takes the table to memory: an equal listing is never refused.
+    store.full = true;
+    let more: Vec<(u64, u64)> = (201..=500).map(|key| (key, 9)).collect();
+    tables.stamp(&mut store, &more).expect("the stamps");
+    assert_eq!((tables.maps_held(), tables.stamped()), (0, 500));
+    store.full = false;
+    tables.stamp(&mut store, &more[..1]).expect("a stamp");
+    assert_eq!((tables.maps_held(), tables.stamped()), (1, 500));
+    let read = tables.read(&store).expect("a read");
+    assert!(stamps.iter().all(|(key, stamp)| read.content_stamp(*key) == *stamp));
+    tables.close(&mut store).expect("the end");
+    assert!(holds_nothing(&store));
+    assert!(!store.files().iter().any(|file| file.contains("\\t-")), "a table's file is left");
 }
 
 // ------------------------------------------------------------------ the pending set, retries
