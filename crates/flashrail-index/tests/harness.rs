@@ -4518,6 +4518,10 @@ fn engine_bounds(bounds: Bounds) -> EngineBounds {
         rewrite_floor: u64::from(bounds.rewrite_floor),
         growth: 4096,
         run_bytes: 8 << 20,
+        mem_check_bytes: 64 << 20,
+        pending: bounds.pending as usize,
+        chunk_folders: bounds.chunk,
+        chunk_ms: 1_000,
     }
 }
 

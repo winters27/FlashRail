@@ -1,11 +1,17 @@
 //! Card F1.2b's tests. The formats (K14): the list's `SCOPE` and its stamps, the base's header,
-//! `CURRENT`, and what a decoder refuses.
+//! `CURRENT`, and what a decoder refuses. Then the build in steps, the pending set and the retry
+//! ladder.
 
 use flashrail_index::engine::base;
-use flashrail_index::engine::build;
+use flashrail_index::engine::build::{self, BuildJob, FolderContent, Live, Plan, Progress};
 use flashrail_index::engine::index::{self, Bounds, Index, Listed, Scope, UnitBatch, UnitMeta};
+use flashrail_index::engine::memory::State;
+use flashrail_index::engine::pending::{PendingSet, BACKOFF_MS};
 use flashrail_index::engine::records::{
     self, Commit, Entry, Header, Kind, ListHeader, Outcome, Record, Repl, HEADER,
+};
+use flashrail_index::engine::retry::{
+    Notice, RetryState, PRECHECK_HEADROOM, REBUILD_BACKOFF_MS, REBUILD_BYTES_PER_ENTRY,
 };
 use flashrail_index::engine::scope::{
     in_force, resolve, Dated, Dates, Purge, RootPath, StoredScope, Trie, UnitScope,
@@ -13,7 +19,7 @@ use flashrail_index::engine::scope::{
 use flashrail_index::engine::storage::{self, Current};
 use flashrail_index::platform::fake::store::{FakeStore, StopKind};
 use flashrail_index::platform::fake::Fake;
-use flashrail_index::platform::Storage;
+use flashrail_index::platform::{Storage, StoreError};
 
 // ------------------------------------------------------------------ a small index
 
@@ -663,4 +669,296 @@ fn current_carries_when_its_unit_went() {
     assert_eq!(Current::decode(&bytes), Some(current));
     let short = records::frame(&bytes[8..28]);
     assert_eq!(Current::decode(&short), None);
+}
+
+// ------------------------------------------------------------------ the build in steps
+
+/// 12 folders of 40 files each (or as many as asked), every third inside the one before it.
+struct Kids(Vec<Vec<Entry>>);
+
+impl Kids {
+    fn new() -> Self {
+        Kids::of(40)
+    }
+
+    fn of(files: u32) -> Self {
+        let mut kids: Vec<Vec<Entry>> = vec![Vec::new(); 13];
+        for at in 1..=12usize {
+            let above = if at % 3 == 0 { at - 1 } else { 0 };
+            kids[above].push(folder(&format!("D{at:02}"), at as u64 + 1));
+            for one in 0..files {
+                let name = format!("a name long enough {one:03} in {at}.txt");
+                kids[at].push(file(&name, 1 + (one * 7) % 31));
+            }
+        }
+        for one in &mut kids {
+            one.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        Kids(kids)
+    }
+}
+
+impl Live for Kids {
+    fn content(
+        &mut self,
+        _io: &dyn Storage,
+        key: u64,
+    ) -> Result<Option<FolderContent>, StoreError> {
+        Ok(Some(FolderContent {
+            outcome: Outcome::Listed,
+            case_sensitive: false,
+            entries: self.0[key as usize - 1].clone(),
+        }))
+    }
+}
+
+/// A plan whose sorts spill at `run_bytes`.
+fn plan(run_bytes: usize) -> Plan {
+    Plan {
+        unit: 0,
+        n: 1,
+        root: 1,
+        roots: [1].into_iter().collect(),
+        demote_system: true,
+        noise_version: 1,
+        defaults_version: 1,
+        digest: 77,
+        run_bytes,
+        attempt: 0,
+        mem_check_bytes: 4096,
+    }
+}
+
+fn base_files(store: &FakeStore) -> Vec<(String, Vec<u8>)> {
+    build::files_of(0, 1)
+        .into_iter()
+        .map(|name| {
+            let bytes = store.read(&name).expect("a base file");
+            (name, bytes)
+        })
+        .collect()
+}
+
+/// Nothing of the build is left: no scratch file and no mapping.
+fn holds_nothing(store: &FakeStore) -> bool {
+    store.maps_held() == 0 && !store.files().iter().any(|file| file.contains("\\build-"))
+}
+
+/// A base built one folder a step equals one built at once, byte for byte, spilling or not; a
+/// step closes at most its folders, and a job that ended takes no step.
+#[test]
+fn a_build_in_steps_equals_one_at_once() {
+    for run_bytes in [4096, 8 << 20] {
+        let mut whole = FakeStore::new(1);
+        let (header, built) =
+            build::build(&mut whole, &plan(run_bytes), &mut Kids::new()).expect("a build");
+        assert_eq!((header.folders, header.entries, header.digest), (13, 492, 77));
+        assert_eq!(built.runs > 0, run_bytes == 4096, "{} runs", built.runs);
+        assert!(holds_nothing(&whole));
+        for folders in [1, 5] {
+            let mut store = FakeStore::new(1);
+            let mut job = BuildJob::new(plan(run_bytes));
+            let mut live = Kids::new();
+            let mut steps = 0;
+            let (stepped, _) = loop {
+                steps += 1;
+                match job
+                    .step(&mut store, &mut live, &mut || State::Calm, folders)
+                    .expect("a step")
+                {
+                    Progress::Working => {}
+                    Progress::Done(header, built) => break (header, built),
+                    Progress::Abandoned => panic!("abandoned in Calm"),
+                }
+            };
+            assert_eq!(stepped, header);
+            assert_eq!(base_files(&store), base_files(&whole), "{folders} folders a step");
+            assert!(holds_nothing(&store));
+            // The start, the walk of 13 folders (its last step sees it is done), and five more.
+            let walk = 13usize.div_ceil(folders) + usize::from(13 % folders == 0);
+            assert_eq!(steps, 1 + walk + 5, "{folders} folders a step");
+            assert_eq!(
+                job.step(&mut store, &mut live, &mut || State::Calm, 1)
+                    .map(|_| ()),
+                Err(StoreError::Missing)
+            );
+        }
+    }
+}
+
+/// Memory Critical at any reading, between two steps or inside one, abandons the build, which
+/// holds nothing then.
+#[test]
+fn a_build_abandons_at_critical_and_holds_nothing() {
+    let mut abandoned = 0;
+    let mut inside = 0;
+    let mut ranks_inside = 0;
+    for at in 0u32.. {
+        let mut store = FakeStore::new(1);
+        let mut job = BuildJob::new(plan(4096));
+        let mut live = Kids::new();
+        let mut asked = 0;
+        let ended = loop {
+            let mut in_step = 0;
+            let mut memory = || {
+                asked += 1;
+                in_step += 1;
+                if asked > at {
+                    State::Critical
+                } else {
+                    State::Calm
+                }
+            };
+            match job
+                .step(&mut store, &mut live, &mut memory, 5)
+                .expect("a step")
+            {
+                Progress::Working => {}
+                Progress::Abandoned => {
+                    inside += u32::from(in_step > 1);
+                    // The rank pass has begun: its first file is there.
+                    let ranks = store.exists(&build::files_of(0, 1)[0]);
+                    ranks_inside += u32::from(in_step > 1 && ranks);
+                    break true;
+                }
+                Progress::Done(..) => break false,
+            }
+        };
+        assert!(holds_nothing(&store), "reading {at}: it holds something");
+        if !ended {
+            break;
+        }
+        abandoned += 1;
+        assert_eq!(
+            job.step(&mut store, &mut live, &mut || State::Calm, 5)
+                .map(|_| ()),
+            Err(StoreError::Missing)
+        );
+    }
+    assert!(abandoned >= 12, "only {abandoned} readings");
+    assert!(inside >= 3, "only {inside} of them inside a step");
+    assert!(ranks_inside >= 3, "only {ranks_inside} of them inside the rank pass");
+}
+
+/// Under Pressure the sorts a build has not begun take runs of 1 MB, and its base is the same.
+#[test]
+fn a_build_under_pressure_takes_smaller_runs() {
+    let mut calm = FakeStore::new(1);
+    let (_, whole) =
+        build::build(&mut calm, &plan(8 << 20), &mut Kids::of(1_700)).expect("a build");
+    let mut store = FakeStore::new(1);
+    let mut job = BuildJob::new(plan(8 << 20));
+    let mut live = Kids::of(1_700);
+    assert_eq!(job.run_bytes(), 8 << 20);
+    let pressed = loop {
+        match job
+            .step(&mut store, &mut live, &mut || State::Pressure, 100)
+            .expect("a step")
+        {
+            Progress::Working => assert_eq!(job.run_bytes(), build::PRESSURE_RUN),
+            Progress::Done(_, built) => break built,
+            Progress::Abandoned => panic!("abandoned in Pressure"),
+        }
+    };
+    assert!(
+        pressed.runs > whole.runs,
+        "{} runs under Pressure, {} in Calm",
+        pressed.runs,
+        whole.runs
+    );
+    assert_eq!(base_files(&store), base_files(&calm));
+}
+
+// ------------------------------------------------------------------ the pending set, retries
+
+/// A pending folder is due 1, 4 and 16 s after its failures, then at a summon; a record on it
+/// starts again; its subtree's debt stays until it resolves; a `COMMIT` keeps both.
+#[test]
+fn a_pending_folder_waits_longer_and_keeps_its_debt() {
+    let mut set = PendingSet::new(8);
+    let mut now = 10_000;
+    for delay in BACKOFF_MS {
+        set.mark_busy(5, false, now);
+        assert_eq!(set.next_ms(), Some(now + delay));
+        assert!(set.due(now + delay - 1).is_empty());
+        now += delay;
+        assert_eq!(set.due(now), [(5, false)]);
+    }
+    set.mark_busy(5, true, now);
+    assert_eq!(set.next_ms(), None, "a fourth try on its own");
+    assert!(set.has_deep());
+    set.summoned(now);
+    assert_eq!(set.due(now), [(5, true)]);
+    set.mark_busy(5, false, now);
+    assert_eq!(set.next_ms(), None, "a summon is one try");
+    assert_eq!(set.get(5).expect("pending").deep, true, "the debt was dropped");
+    set.changed(5, false, now);
+    assert_eq!(set.due(now), [(5, true)]);
+    set.mark_busy(5, false, now);
+    assert_eq!(set.next_ms(), Some(now + BACKOFF_MS[0]), "a record starts again");
+
+    set.mark_busy(u64::MAX, false, now);
+    assert_eq!(set.encode_keys(), [(5, true), (u64::MAX, false)]);
+    let mut again = PendingSet::new(8);
+    again.restore_keys(&set.encode_keys(), now);
+    assert_eq!(again.due(now), [(5, true), (u64::MAX, false)]);
+    assert!(!again.dirty(), "what a COMMIT holds is no change");
+
+    set.committed();
+    set.mark_busy(5, false, now);
+    assert!(!set.dirty(), "a later try is no change of what a COMMIT keeps");
+    set.mark_refused(5);
+    assert!(set.dirty() && set.get(5).is_none());
+    assert_eq!(set.refused(), [5]);
+    set.resolve(5);
+    assert!(set.refused().is_empty());
+    set.prune(|key| key != u64::MAX);
+    assert!(set.is_empty());
+}
+
+/// More than its limit overflows, told once until the set is empty again.
+#[test]
+fn a_pending_set_overflows_once() {
+    let mut set = PendingSet::new(8);
+    for key in 0..8 {
+        assert!(!set.mark_busy(key, false, 0), "{key}: at its limit");
+    }
+    assert!(set.mark_busy(8, false, 0), "past its limit");
+    assert!(!set.mark_busy(9, false, 0), "told twice");
+    assert_eq!(set.len(), 10);
+    set.resolve(9);
+    set.resolve(8);
+    assert!(!set.mark_busy(8, false, 0), "told again before it emptied");
+    set.prune(|_| false);
+    for key in 0..8 {
+        assert!(!set.mark_busy(key, false, 0));
+    }
+    assert!(set.mark_busy(8, false, 0), "never told again");
+}
+
+/// A rebuild needs its entries' bytes and the headroom; refusals and failures wait 15, 30 and 60
+/// minutes, the third refusal is worth a notice, and an install forgets it all.
+#[test]
+fn a_rebuild_waits_longer_after_each_failure() {
+    assert_eq!(PRECHECK_HEADROOM, 256 * 1_048_576, "R7 6.1's headroom");
+    let need = 1_000 * REBUILD_BYTES_PER_ENTRY + PRECHECK_HEADROOM;
+    let mut retry = RetryState::default();
+    assert!(retry.may_rebuild(0));
+    assert!(retry.precheck(1_000, need, 0));
+    for (at, delay) in [0, 1, 2, 2].into_iter().enumerate() {
+        assert!(!retry.precheck(1_000, need - 1, 50));
+        let until = 50 + REBUILD_BACKOFF_MS[delay];
+        assert_eq!(retry.next_rebuild_ms, Some(until));
+        assert!(!retry.may_rebuild(until - 1) && retry.may_rebuild(until));
+        assert_eq!(retry.notice, (at >= 2).then_some(Notice::DiskLow), "refusal {at}");
+    }
+    assert!(retry.precheck(1_000, need, 0));
+    assert_eq!((retry.notice, retry.consecutive_refusals), (None, 0));
+    for delay in [0, 1, 2, 2] {
+        retry.failed(70);
+        assert_eq!(retry.next_rebuild_ms, Some(70 + REBUILD_BACKOFF_MS[delay]));
+    }
+    retry.installed();
+    assert_eq!(retry, RetryState::default());
+    assert!(!RetryState::default().precheck(u64::MAX, u64::MAX - 1, 0), "an overflow");
 }

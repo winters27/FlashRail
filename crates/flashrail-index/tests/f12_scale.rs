@@ -188,12 +188,16 @@ impl TreeLive {
 }
 
 impl Live for TreeLive {
-    fn content(&mut self, key: u64) -> Option<FolderContent> {
-        Some(FolderContent {
+    fn content(
+        &mut self,
+        _io: &dyn Storage,
+        key: u64,
+    ) -> Result<Option<FolderContent>, StoreError> {
+        Ok(Some(FolderContent {
             outcome: Outcome::Listed,
             case_sensitive: false,
             entries: self.children[key as usize - 1].clone(),
-        })
+        }))
     }
 }
 
@@ -299,6 +303,7 @@ fn plan(n: u64, root: u64) -> Plan {
         digest: 0,
         run_bytes: 8 << 20,
         attempt: 0,
+        mem_check_bytes: 64 << 20,
     }
 }
 

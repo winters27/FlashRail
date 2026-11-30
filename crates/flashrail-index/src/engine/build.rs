@@ -8,10 +8,15 @@
 //!
 //! The walk asks a [`Live`] source for each placed folder's content: the merge's tree at its
 //! snapshot (current_tree, design 4.2), or a test's synthetic tree.
+//!
+//! A build is a [`BuildJob`], run a step at a time: the walk by so many folders a step, then the
+//! rank pass, the time and folder pass, the rank joins, the keys and the header, one step each.
+//! [`build`] runs one to its end.
 
 use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
 
 use super::base::{self, Header, F_CASE, F_DEMOTED, F_HIDDEN, FILES, NO_ENTRY, SUB};
+use super::memory::State;
 use super::order;
 use super::records::{text, Entry, Kind, Outcome};
 use crate::platform::{MapId, Storage, StoreError};
@@ -28,8 +33,13 @@ pub struct FolderContent {
 /// Where the build reads the live tree.
 pub trait Live {
     /// The content of the folder with `key`; `None` for a folder placed with no usable content,
-    /// written with outcome `unlisted` and no children (design 6.1).
-    fn content(&mut self, key: u64) -> Option<FolderContent>;
+    /// written with outcome `unlisted` and no children (design 6.1). `io` is the build's storage,
+    /// for a source that reads through it.
+    fn content(
+        &mut self,
+        io: &dyn Storage,
+        key: u64,
+    ) -> Result<Option<FolderContent>, StoreError>;
 }
 
 /// What a build is asked to make.
@@ -51,7 +61,12 @@ pub struct Plan {
     /// Which try at this base it is: scratch names carry it, so a try never meets a file an
     /// earlier one left.
     pub attempt: u32,
+    /// The bytes written between two readings of the memory state inside a step.
+    pub mem_check_bytes: u64,
 }
+
+/// The run size a build takes for its later sorts once memory is under Pressure.
+pub const PRESSURE_RUN: usize = 1 << 20;
 
 /// What a build wrote, and what it took.
 #[derive(Clone, Debug, Default)]
@@ -510,44 +525,50 @@ fn flags_of(entry: &Entry, demoted: bool, content: Option<&Option<FolderContent>
     flags
 }
 
-/// The build's storage: every call passes through, and the scratch files it creates and the
-/// mappings it makes are noted until they are closed and unmapped.
-struct Owned<'a> {
-    inner: &'a mut dyn Storage,
+/// What a build holds until it ends: the scratch files it created and the mappings it made, each
+/// until it is closed or unmapped; and the bytes it wrote since its last memory reading.
+#[derive(Debug, Default)]
+struct Ledger {
     scratch: BTreeSet<String>,
     maps: BTreeSet<MapId>,
+    written: u64,
 }
 
-impl Owned<'_> {
+impl Ledger {
     /// Unmaps every mapping and closes every scratch file still noted; delete-on-close, they go.
-    /// A stopped store answers nothing here: its handles went with the process.
-    fn release(&mut self) {
+    /// A stopped store answers nothing here, its handles went with the process, and is told on.
+    fn release(&mut self, io: &mut dyn Storage) -> Result<(), StoreError> {
         for map in std::mem::take(&mut self.maps) {
-            self.inner.unmap(map);
+            io.unmap(map);
         }
+        let mut answer = Ok(());
         for file in std::mem::take(&mut self.scratch) {
-            let _ = self.inner.close(&file);
+            if io.close(&file) == Err(StoreError::Stopped) {
+                answer = Err(StoreError::Stopped);
+            }
         }
+        answer
     }
 }
 
-/// The build returned, failed or panicked: nothing it made stays open or mapped.
-impl Drop for Owned<'_> {
-    fn drop(&mut self) {
-        self.release();
-    }
+/// The build's storage: every call passes through, noted in its ledger.
+struct Tracked<'a> {
+    inner: &'a mut dyn Storage,
+    ledger: &'a mut Ledger,
 }
 
-impl Storage for Owned<'_> {
+impl Storage for Tracked<'_> {
     fn create(&mut self, file: &str, delete_on_close: bool) -> Result<(), StoreError> {
         self.inner.create(file, delete_on_close)?;
         if delete_on_close {
-            self.scratch.insert(file.to_string());
+            self.ledger.scratch.insert(file.to_string());
         }
         Ok(())
     }
     fn write(&mut self, file: &str, offset: u64, bytes: &[u8]) -> Result<(), StoreError> {
-        self.inner.write(file, offset, bytes)
+        self.inner.write(file, offset, bytes)?;
+        self.ledger.written += bytes.len() as u64;
+        Ok(())
     }
     fn set_len(&mut self, file: &str, len: u64) -> Result<(), StoreError> {
         self.inner.set_len(file, len)
@@ -557,12 +578,12 @@ impl Storage for Owned<'_> {
     }
     fn close(&mut self, file: &str) -> Result<(), StoreError> {
         self.inner.close(file)?;
-        self.scratch.remove(file);
+        self.ledger.scratch.remove(file);
         Ok(())
     }
     fn map(&mut self, file: &str, delete_sharing: bool) -> Result<MapId, StoreError> {
         let map = self.inner.map(file, delete_sharing)?;
-        self.maps.insert(map);
+        self.ledger.maps.insert(map);
         Ok(map)
     }
     fn view(&self, map: MapId) -> Result<Vec<u8>, StoreError> {
@@ -576,7 +597,7 @@ impl Storage for Owned<'_> {
     }
     fn unmap(&mut self, map: MapId) {
         self.inner.unmap(map);
-        self.maps.remove(&map);
+        self.ledger.maps.remove(&map);
     }
     fn allocated(&self, file: &str) -> Result<u64, StoreError> {
         self.inner.allocated(file)
@@ -607,51 +628,293 @@ impl Storage for Owned<'_> {
     }
 }
 
+/// How far a step of a build came.
+#[derive(Debug)]
+pub enum Progress {
+    /// More steps are left.
+    Working,
+    /// Memory went Critical: the build ended and holds nothing. Its base files stay, named by
+    /// nothing.
+    Abandoned,
+    /// Every file of `base-<n>\` is written, none flushed.
+    Done(Header, Built),
+}
+
+/// One build, a step at a time. Every scratch file it creates and every mapping it makes is noted
+/// as it goes; the step that ends it, by an error, by memory or done, unmaps and closes them all,
+/// so a build that ended holds no disk and no mapping (design 6.3). One given up between two
+/// steps, or after a panic inside one, is let go by [`BuildJob::release`].
+pub struct BuildJob {
+    plan: Plan,
+    ledger: Ledger,
+    phase: Phase,
+    carry: Carry,
+    made: Made,
+}
+
+enum Phase {
+    Start,
+    Walk(Walk),
+    Ranks,
+    Times,
+    Joins,
+    Keys,
+    Header,
+    Ended,
+}
+
+/// What the walk holds between two steps.
+struct Walk {
+    ranks: Sorter,
+    folders: Sorter,
+    fkeys: Sorter,
+    kidx: Sorter,
+    kid_pranks: Sorter,
+    fent_pranks: Sorter,
+    kids_raw: Out,
+    kids_total: u32,
+    next_prank: u32,
+    next_ordinal: u32,
+    stack: Vec<Frame>,
+}
+
+enum Walking {
+    More(Walk),
+    Done,
+    Abandoned,
+}
+
+/// What one phase leaves for a later one.
+#[derive(Default)]
+struct Carry {
+    entries: u32,
+    folder_count: u32,
+    kids_len: u64,
+    not_demoted: u32,
+    buckets: Vec<u32>,
+    ranks: Option<Sorter>,
+    folders: Option<Sorter>,
+    fkeys: Option<Sorter>,
+    kidx: Option<Sorter>,
+    kid_pranks: Option<Sorter>,
+    fent_pranks: Option<Sorter>,
+    times: Option<Sorter>,
+    rank_of_prank: Option<Sorter>,
+    kid_ranks: Option<Sorter>,
+}
+
+fn held(slot: &mut Option<Sorter>) -> Sorter {
+    slot.take().expect("an earlier phase left it")
+}
+
+/// What the build made so far.
+#[derive(Default)]
+struct Made {
+    built: Built,
+    lengths: [u64; 13],
+    crcs: [u32; 13],
+}
+
+/// The memory state as a step reads it.
+struct Watch<'a> {
+    memory: &'a mut dyn FnMut() -> State,
+    every: u64,
+    pressed: bool,
+}
+
+impl Watch<'_> {
+    /// Reads it.
+    fn now(&mut self, io: &mut Tracked<'_>) -> bool {
+        io.ledger.written = 0;
+        match (self.memory)() {
+            State::Critical => true,
+            State::Pressure => {
+                self.pressed = true;
+                false
+            }
+            State::Calm => false,
+        }
+    }
+
+    /// Whether it is Critical, read once `every` bytes were written since the last reading.
+    fn critical(&mut self, io: &mut Tracked<'_>) -> bool {
+        io.ledger.written >= self.every && self.now(io)
+    }
+}
+
+impl BuildJob {
+    pub fn new(plan: Plan) -> Self {
+        BuildJob {
+            plan,
+            ledger: Ledger::default(),
+            phase: Phase::Start,
+            carry: Carry::default(),
+            made: Made::default(),
+        }
+    }
+
+    /// The run size of the sorts it has not begun.
+    pub fn run_bytes(&self) -> usize {
+        self.plan.run_bytes
+    }
+
+    /// Takes one step: at most `folders` folders of the walk, or one later phase. A job that
+    /// ended answers `Missing`.
+    pub fn step(
+        &mut self,
+        io: &mut dyn Storage,
+        live: &mut dyn Live,
+        memory: &mut dyn FnMut() -> State,
+        folders: usize,
+    ) -> Result<Progress, StoreError> {
+        let went = self.advance(io, live, memory, folders);
+        if !matches!(went, Ok(Progress::Working)) {
+            self.release(io)?;
+        }
+        went
+    }
+
+    /// Ends it: unmaps and closes whatever it still holds.
+    pub fn release(&mut self, io: &mut dyn Storage) -> Result<(), StoreError> {
+        self.phase = Phase::Ended;
+        self.carry = Carry::default();
+        self.ledger.release(io)
+    }
+
+    fn advance(
+        &mut self,
+        io: &mut dyn Storage,
+        live: &mut dyn Live,
+        memory: &mut dyn FnMut() -> State,
+        folders: usize,
+    ) -> Result<Progress, StoreError> {
+        let mut tracked = Tracked {
+            inner: io,
+            ledger: &mut self.ledger,
+        };
+        let io = &mut tracked;
+        let mut watch = Watch {
+            memory,
+            every: self.plan.mem_check_bytes.max(1),
+            pressed: false,
+        };
+        let phase = std::mem::replace(&mut self.phase, Phase::Ended);
+        if matches!(phase, Phase::Ended) {
+            return Err(StoreError::Missing);
+        }
+        if watch.now(io) {
+            return Ok(Progress::Abandoned);
+        }
+        if watch.pressed {
+            self.plan.run_bytes = self.plan.run_bytes.min(PRESSURE_RUN);
+        }
+        let (plan, carry, made) = (&self.plan, &mut self.carry, &mut self.made);
+        let (next, went) = match phase {
+            Phase::Start => (Phase::Walk(start(io, plan, live)?), true),
+            Phase::Walk(walk) => {
+                match walk_step(io, plan, live, &mut watch, carry, made, walk, folders)? {
+                    Walking::More(walk) => (Phase::Walk(walk), true),
+                    Walking::Done => (Phase::Ranks, true),
+                    Walking::Abandoned => (Phase::Ended, false),
+                }
+            }
+            Phase::Ranks => (
+                Phase::Times,
+                rank_pass(io, plan, &mut watch, carry, made)?,
+            ),
+            Phase::Times => {
+                time_pass(io, plan, carry, made)?;
+                (Phase::Joins, true)
+            }
+            Phase::Joins => {
+                join_pass(io, plan, carry, made)?;
+                (Phase::Keys, true)
+            }
+            Phase::Keys => (
+                Phase::Header,
+                keys_pass(io, plan, &mut watch, carry, made)?,
+            ),
+            Phase::Header | Phase::Ended => {
+                let header = write_header(io, plan, carry, made)?;
+                return Ok(Progress::Done(header, made.built.clone()));
+            }
+        };
+        self.phase = next;
+        if watch.pressed {
+            self.plan.run_bytes = self.plan.run_bytes.min(PRESSURE_RUN);
+        }
+        Ok(if went {
+            Progress::Working
+        } else {
+            Progress::Abandoned
+        })
+    }
+}
+
 /// Builds base `plan.n` of `plan.unit` from `live`, writing every file of `base-<n>\`. Nothing is
-/// flushed: the caller flushes each of [`FILES`] and `header.bin` before naming the base.
-///
-/// Every scratch file the build creates and every mapping it makes is noted as it goes, and all
-/// of them are unmapped and closed when the build returns, an error, a success or a panic, so a
-/// failed build holds no disk and no mapping (design 6.3).
+/// flushed: the caller flushes each of [`FILES`] and `header.bin` before naming the base. A build
+/// that returned, failed or panicked holds no disk and no mapping (design 6.3).
 pub fn build(
     io: &mut dyn Storage,
     plan: &Plan,
     live: &mut dyn Live,
 ) -> Result<(Header, Built), StoreError> {
-    let mut owned = Owned {
-        inner: io,
-        scratch: BTreeSet::new(),
-        maps: BTreeSet::new(),
+    struct Whole<'a> {
+        io: &'a mut dyn Storage,
+        job: BuildJob,
+    }
+    impl Drop for Whole<'_> {
+        fn drop(&mut self) {
+            // After a panic alone is anything still held; nobody is left to answer.
+            let _ = self.job.release(&mut *self.io);
+        }
+    }
+    let mut whole = Whole {
+        io,
+        job: BuildJob::new(plan.clone()),
     };
-    build_in(&mut owned, plan, live)
+    loop {
+        let Whole { io, job } = &mut whole;
+        match job.step(&mut **io, live, &mut || State::Calm, usize::MAX)? {
+            Progress::Working => {}
+            Progress::Done(header, built) => return Ok((header, built)),
+            Progress::Abandoned => unreachable!("memory is Calm throughout"),
+        }
+    }
 }
 
-fn build_in(
-    io: &mut dyn Storage,
+fn scratch_name(plan: &Plan, name: &str) -> String {
+    format!(
+        "{}\\build-{}-{}-{name}",
+        plan.unit, plan.n, plan.attempt
+    )
+}
+
+/// What a stream holds before it writes.
+fn buffer(plan: &Plan) -> usize {
+    (plan.run_bytes / 4).clamp(4096, 1 << 20)
+}
+
+fn start(
+    io: &mut Tracked<'_>,
     plan: &Plan,
     live: &mut dyn Live,
-) -> Result<(Header, Built), StoreError> {
-    let unit = plan.unit;
-    let file = |name: &str| base::file_name(unit, plan.n, name);
-    let scratch = |name: &str| format!("{unit}\\build-{}-{}-{name}", plan.n, plan.attempt);
+) -> Result<Walk, StoreError> {
+    let scratch = |name: &str| scratch_name(plan, name);
     let run = plan.run_bytes;
-    let cap = (run / 4).clamp(4096, 1 << 20);
+    let cap = buffer(plan);
 
     // The walk: rank records with their names, each folder's subtree block, where each folder's
     // keys start, and the pranks the keys and the folders' own entries hold.
-    let mut ranks = Sorter::new(0, run, scratch("rank"));
-    let mut folders = Sorter::new(4 + 8 + 4 + 4, run, scratch("folders"));
-    let mut fkeys = Sorter::new(8 + 4, run, scratch("fkeys"));
-    let mut kidx = Sorter::new(4 + 4 + 4, run, scratch("kidx"));
-    let mut kid_pranks = Sorter::new(4 + 4, run, scratch("kidpranks"));
-    let mut fent_pranks = Sorter::new(4 + 4, run, scratch("fentpranks"));
-    let mut kids_raw = Out::create(io, scratch("kids.tmp"), cap)?;
-    let mut kids_total: u32 = 0;
-    let mut next_prank: u32 = 0;
-    let mut next_ordinal: u32 = 1;
-    let mut stack: Vec<Frame> = Vec::new();
-    let root_content = live.content(plan.root);
-    stack.push(frame(
+    let ranks = Sorter::new(0, run, scratch("rank"));
+    let folders = Sorter::new(4 + 8 + 4 + 4, run, scratch("folders"));
+    let fkeys = Sorter::new(8 + 4, run, scratch("fkeys"));
+    let kidx = Sorter::new(4 + 4 + 4, run, scratch("kidx"));
+    let kid_pranks = Sorter::new(4 + 4, run, scratch("kidpranks"));
+    let fent_pranks = Sorter::new(4 + 4, run, scratch("fentpranks"));
+    let kids_raw = Out::create(io, scratch("kids.tmp"), cap)?;
+    let root_content = live.content(io, plan.root)?;
+    let stack = vec![frame(
         0,
         plan.root,
         root_content,
@@ -659,9 +922,67 @@ fn build_in(
         plan.roots.contains(&plan.root),
         false,
         0,
-    ));
+    )];
+    Ok(Walk {
+        ranks,
+        folders,
+        fkeys,
+        kidx,
+        kid_pranks,
+        fent_pranks,
+        kids_raw,
+        kids_total: 0,
+        next_prank: 0,
+        next_ordinal: 1,
+        stack,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_step(
+    io: &mut Tracked<'_>,
+    plan: &Plan,
+    live: &mut dyn Live,
+    watch: &mut Watch<'_>,
+    carry: &mut Carry,
+    made: &mut Made,
+    walk: Walk,
+    budget: usize,
+) -> Result<Walking, StoreError> {
+    let Walk {
+        mut ranks,
+        mut folders,
+        mut fkeys,
+        mut kidx,
+        mut kid_pranks,
+        mut fent_pranks,
+        mut kids_raw,
+        mut kids_total,
+        mut next_prank,
+        mut next_ordinal,
+        mut stack,
+    } = walk;
+    let mut closed = 0;
     let mut record = Vec::with_capacity(64);
     loop {
+        if watch.critical(io) {
+            return Ok(Walking::Abandoned);
+        }
+        if closed >= budget.max(1) {
+            return Ok(Walking::More(Walk {
+                ranks,
+                folders,
+                fkeys,
+                kidx,
+                kid_pranks,
+                fent_pranks,
+                kids_raw,
+                kids_total,
+                next_prank,
+                next_ordinal,
+                stack,
+            }));
+        }
         let Some(top) = stack.last_mut() else {
             break;
         };
@@ -692,6 +1013,7 @@ fn build_in(
                 kids_raw.put(io, &value.to_le_bytes())?;
                 kids_total += 1;
             }
+            closed += 1;
             continue;
         }
         let (index, sub) = top.items[top.at];
@@ -706,7 +1028,7 @@ fn build_in(
                 && name_text.is_some_and(|name| flashrail_match::scope::SYSTEM.contains(&name));
             let demoted = top.demoted || system;
             let content = if entry.kind.placed() {
-                Some(live.content(entry.key))
+                Some(live.content(io, entry.key)?)
             } else if entry.kind.keyed() {
                 Some(Some(FolderContent {
                     outcome: Outcome::Listed,
@@ -763,9 +1085,9 @@ fn build_in(
             stack.push(child);
         }
     }
-    let entries = next_prank;
-    let folder_count = next_ordinal;
-    let (kids_len, _) = kids_raw.finish(io)?;
+    carry.entries = next_prank;
+    carry.folder_count = next_ordinal;
+    carry.kids_len = kids_raw.finish(io)?.0;
     for sorter in [
         &mut folders,
         &mut fkeys,
@@ -775,23 +1097,43 @@ fn build_in(
     ] {
         sorter.park(io)?;
     }
-    let mut built = Built {
-        entries,
-        folders: folder_count,
-        ..Built::default()
-    };
+    made.built.entries = carry.entries;
+    made.built.folders = carry.folder_count;
+    carry.ranks = Some(ranks);
+    carry.folders = Some(folders);
+    carry.fkeys = Some(fkeys);
+    carry.kidx = Some(kidx);
+    carry.kid_pranks = Some(kid_pranks);
+    carry.fent_pranks = Some(fent_pranks);
+    Ok(Walking::Done)
+}
+
+/// The rank order: every rank-ordered file in one pass. `false` when memory went Critical.
+fn rank_pass(
+    io: &mut Tracked<'_>,
+    plan: &Plan,
+    watch: &mut Watch<'_>,
+    carry: &mut Carry,
+    made: &mut Made,
+) -> Result<bool, StoreError> {
+    let file = |name: &str| base::file_name(plan.unit, plan.n, name);
+    let scratch = |name: &str| scratch_name(plan, name);
+    let run = plan.run_bytes;
+    let cap = buffer(plan);
+    let Made {
+        built,
+        lengths,
+        crcs,
+    } = made;
     let mut note = |stats: (u32, u64)| {
         built.runs += stats.0;
         built.run_bytes += stats.1;
     };
-
-    // The rank order: every rank-ordered file in one pass.
-    let mut lengths = [0u64; 13];
-    let mut crcs = [0u32; 13];
     let mut put = |at: usize, result: (u64, u32)| {
         lengths[at] = result.0;
         crcs[at] = result.1;
     };
+    let ranks = held(&mut carry.ranks);
     let mut nodes = Out::create(io, file(FILES[0]), cap)?;
     let mut facts = Out::create(io, file(FILES[1]), cap)?;
     let mut names = Out::create(io, file(FILES[2]), cap)?;
@@ -806,6 +1148,9 @@ fn build_in(
     let mut merge = ranks.finish(io)?;
     let mut rank = 0u32;
     while let Some(rec) = merge.next(io)? {
+        if watch.critical(io) {
+            return Ok(false);
+        }
         let key = get64(&rec, 0);
         let bucket = (key >> 32) as usize;
         let prank = u32::from_le_bytes(rec[8..12].try_into().expect("four"));
@@ -865,8 +1210,40 @@ fn build_in(
     put(3, sig.finish(io)?);
     put(4, xh.finish(io)?);
     put(5, pranks.finish(io)?);
+    carry.times = Some(times);
+    carry.rank_of_prank = Some(rank_of_prank);
+    carry.buckets = buckets;
+    carry.not_demoted = not_demoted;
+    Ok(true)
+}
 
-    // The time order, and each rank's place in it.
+/// The time order, and each rank's place in it; then the folders.
+fn time_pass(
+    io: &mut Tracked<'_>,
+    plan: &Plan,
+    carry: &mut Carry,
+    made: &mut Made,
+) -> Result<(), StoreError> {
+    let file = |name: &str| base::file_name(plan.unit, plan.n, name);
+    let scratch = |name: &str| scratch_name(plan, name);
+    let run = plan.run_bytes;
+    let cap = buffer(plan);
+    let Made {
+        built,
+        lengths,
+        crcs,
+    } = made;
+    let mut note = |stats: (u32, u64)| {
+        built.runs += stats.0;
+        built.run_bytes += stats.1;
+    };
+    let mut put = |at: usize, result: (u64, u32)| {
+        lengths[at] = result.0;
+        crcs[at] = result.1;
+    };
+    let times = held(&mut carry.times);
+    let folders = held(&mut carry.folders);
+    let fkeys = held(&mut carry.fkeys);
     let mut time_file = Out::create(io, file(FILES[6]), cap)?;
     let mut tpos_sort = Sorter::new(8, run, scratch("tpos"));
     let mut merge = times.finish(io)?;
@@ -912,9 +1289,38 @@ fn build_in(
     note(merge.stats());
     merge.close(io)?;
     put(10, fkeys_file.finish(io)?);
+    Ok(())
+}
 
-    // Each prank's rank, joined to the keys that hold it and the folders whose own entry it is
-    // (all three in prank order), then put back in key order and folder order.
+/// Each prank's rank, joined to the keys that hold it and the folders whose own entry it is (all
+/// three in prank order), then put back in key order and folder order.
+fn join_pass(
+    io: &mut Tracked<'_>,
+    plan: &Plan,
+    carry: &mut Carry,
+    made: &mut Made,
+) -> Result<(), StoreError> {
+    let file = |name: &str| base::file_name(plan.unit, plan.n, name);
+    let scratch = |name: &str| scratch_name(plan, name);
+    let run = plan.run_bytes;
+    let cap = buffer(plan);
+    let Made {
+        built,
+        lengths,
+        crcs,
+    } = made;
+    let mut note = |stats: (u32, u64)| {
+        built.runs += stats.0;
+        built.run_bytes += stats.1;
+    };
+    let mut put = |at: usize, result: (u64, u32)| {
+        lengths[at] = result.0;
+        crcs[at] = result.1;
+    };
+    let folder_count = carry.folder_count;
+    let rank_of_prank = held(&mut carry.rank_of_prank);
+    let kid_pranks = held(&mut carry.kid_pranks);
+    let fent_pranks = held(&mut carry.fent_pranks);
     let mut kid_ranks = Sorter::new(8, run, scratch("kidranks"));
     let mut fent_ranks = Sorter::new(8, run, scratch("fentranks"));
     {
@@ -968,9 +1374,38 @@ fn build_in(
     note(merge.stats());
     merge.close(io)?;
     put(9, fents.finish(io)?);
+    carry.kid_ranks = Some(kid_ranks);
+    Ok(())
+}
 
-    // The keys: the walk's values in the order folders closed, each entry's prank put back as
-    // its rank, then written again in folder order.
+/// The keys: the walk's values in the order folders closed, each entry's prank put back as its
+/// rank, then written again in folder order. `false` when memory went Critical.
+fn keys_pass(
+    io: &mut Tracked<'_>,
+    plan: &Plan,
+    watch: &mut Watch<'_>,
+    carry: &mut Carry,
+    made: &mut Made,
+) -> Result<bool, StoreError> {
+    let file = |name: &str| base::file_name(plan.unit, plan.n, name);
+    let scratch = |name: &str| scratch_name(plan, name);
+    let cap = buffer(plan);
+    let Made {
+        built,
+        lengths,
+        crcs,
+    } = made;
+    let mut note = |stats: (u32, u64)| {
+        built.runs += stats.0;
+        built.run_bytes += stats.1;
+    };
+    let mut put = |at: usize, result: (u64, u32)| {
+        lengths[at] = result.0;
+        crcs[at] = result.1;
+    };
+    let kids_len = carry.kids_len;
+    let kid_ranks = held(&mut carry.kid_ranks);
+    let kidx = held(&mut carry.kidx);
     let kids_name = scratch("kids.tmp");
     let patched_name = scratch("patched.tmp");
     // A file of length 0 cannot be mapped: a tree with no entries left has no keys to read.
@@ -985,6 +1420,9 @@ fn build_in(
     let mut position = 0u64;
     let chunk = 64 * 1024;
     while position < kids_len {
+        if watch.critical(io) {
+            return Ok(false);
+        }
         let bytes = io.view_at(raw.expect("keys are mapped"), position, chunk)?;
         if bytes.is_empty() {
             break;
@@ -1042,25 +1480,33 @@ fn build_in(
     io.close(&patched_name)?;
     put(11, kids_file.finish(io)?);
     put(12, kidx_file.finish(io)?);
+    Ok(true)
+}
 
+fn write_header(
+    io: &mut Tracked<'_>,
+    plan: &Plan,
+    carry: &mut Carry,
+    made: &Made,
+) -> Result<Header, StoreError> {
     let header = Header {
-        unit,
-        entries,
-        folders: folder_count,
+        unit: plan.unit,
+        entries: carry.entries,
+        folders: carry.folder_count,
         root: plan.root,
         noise_version: plan.noise_version,
         defaults_version: plan.defaults_version,
         digest: plan.digest,
-        buckets,
-        tdemoted: not_demoted,
-        lengths,
-        crcs,
+        buckets: std::mem::take(&mut carry.buckets),
+        tdemoted: carry.not_demoted,
+        lengths: made.lengths,
+        crcs: made.crcs,
     };
     let encoded = header.encode();
-    let header_name = file("header.bin");
+    let header_name = base::file_name(plan.unit, plan.n, "header.bin");
     io.create(&header_name, false)?;
     io.write(&header_name, 0, &encoded)?;
-    Ok((header, built))
+    Ok(header)
 }
 
 /// The files of a unit's first base: its root alone, no entries.

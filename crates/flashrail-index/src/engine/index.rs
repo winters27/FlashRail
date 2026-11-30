@@ -26,7 +26,7 @@ use super::scope::{in_force, StoredScope};
 use super::storage::{self, Current, Deletes, Replace};
 use super::tables::Tables;
 use super::tree::{current_tree, kept_on_the_way, Tree, Work};
-use crate::platform::{Cursor, EngineIo, MapId, Point, StoreError};
+use crate::platform::{Cursor, EngineIo, MapId, Point, Storage, StoreError};
 
 /// What makes a job due (design 4.1, D219: none of them holds anything).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +43,14 @@ pub struct Bounds {
     pub growth: u64,
     /// The run size of the build's sorts (8 MB Calm, 1 MB Pressure).
     pub run_bytes: usize,
+    /// The bytes a build writes between two readings of the memory state inside a step.
+    pub mem_check_bytes: u64,
+    /// Pending folders past which the unit is crawled now.
+    pub pending: usize,
+    /// A crawl's chunk ends at this many folders or this long after its first listing, whichever
+    /// comes first.
+    pub chunk_folders: u32,
+    pub chunk_ms: u64,
 }
 
 impl Bounds {
@@ -53,6 +61,10 @@ impl Bounds {
         rewrite_floor: 4 << 20,
         growth: 1 << 20,
         run_bytes: 8 << 20,
+        mem_check_bytes: 64 << 20,
+        pending: 1_024,
+        chunk_folders: 4_096,
+        chunk_ms: 1_000,
     };
 }
 
@@ -215,7 +227,17 @@ struct LiveTree<'a> {
 }
 
 impl Live for LiveTree<'_> {
-    fn content(&mut self, key: u64) -> Option<FolderContent> {
+    fn content(
+        &mut self,
+        _io: &dyn Storage,
+        key: u64,
+    ) -> Result<Option<FolderContent>, StoreError> {
+        Ok(self.usable(key))
+    }
+}
+
+impl LiveTree<'_> {
+    fn usable(&self, key: u64) -> Option<FolderContent> {
         let base = &*self.tables.base;
         if !self.tree.usable(base, key) {
             return None;
@@ -1120,6 +1142,7 @@ impl Index {
                     digest,
                     run_bytes: self.bounds.run_bytes,
                     attempt: self.attempts,
+                    mem_check_bytes: self.bounds.mem_check_bytes,
                 };
                 let mut live = LiveTree {
                     tables: &unit.tables,

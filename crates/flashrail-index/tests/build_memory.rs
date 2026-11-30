@@ -205,7 +205,11 @@ impl Synthetic {
 }
 
 impl Live for Synthetic {
-    fn content(&mut self, key: u64) -> Option<FolderContent> {
+    fn content(
+        &mut self,
+        _io: &dyn Storage,
+        key: u64,
+    ) -> Result<Option<FolderContent>, StoreError> {
         let folder = key - 1;
         let mut entries = Vec::with_capacity((FILES + FOLDERS) as usize);
         for one in 0..FILES {
@@ -237,11 +241,11 @@ impl Live for Synthetic {
             });
         }
         entries.sort_by(|a, b| a.name.cmp(&b.name));
-        Some(FolderContent {
+        Ok(Some(FolderContent {
             outcome: Outcome::Listed,
             case_sensitive: false,
             entries,
-        })
+        }))
     }
 }
 
@@ -266,6 +270,7 @@ fn peak_of(entries: u64, run_bytes: usize) -> (f64, u32, f64) {
         digest: 0,
         run_bytes,
         attempt: 0,
+        mem_check_bytes: 64 << 20,
     };
     let before = LIVE.load(Ordering::Relaxed);
     PEAK.store(before, Ordering::Relaxed);
