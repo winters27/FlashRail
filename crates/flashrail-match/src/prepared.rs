@@ -7,6 +7,7 @@
 //! Every other pair goes to `match_name` itself. `tests/prepared.rs` holds every answer here equal
 //! to `match_name`'s and `matches_file`'s.
 
+use crate::derive::WordSig;
 use crate::matcher::{join_words, match_name, MatchClass, MAX_GAP};
 
 /// The longest name, in bytes, the byte path takes; a longer one goes to `match_name`.
@@ -21,6 +22,8 @@ pub struct Word {
     ascii: bool,
     bytes: Vec<u8>,
     jbytes: Vec<u8>,
+    /// Its test on a name's signature columns ([`crate::derive::signature`]).
+    pub sig: WordSig,
 }
 
 /// A mark `join_words` drops, in an ASCII name.
@@ -53,6 +56,7 @@ impl Word {
             ascii,
             bytes: to_bytes(&lower),
             jbytes: to_bytes(&joined),
+            sig: WordSig::new(&lower),
             lower,
             joined,
         }

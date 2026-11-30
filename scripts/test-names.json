@@ -7129,6 +7129,18 @@
         "scope::tests::scope_predicate_matches_folded"
       ]
     },
+    "flashrail-match/test/derive": {
+      "ignored": [
+        "what_is_derived_keeps_p0_matches"
+      ],
+      "run": [
+        "what_is_derived_keeps_every_match_with_tails",
+        "what_is_derived_keeps_every_one_word_match",
+        "what_is_derived_keeps_every_two_word_match",
+        "what_is_derived_keeps_random_matches",
+        "what_is_derived_keeps_the_rows_by_hand"
+      ]
+    },
     "flashrail-match/test/match_parity": {
       "ignored": [
         "match_parity"
