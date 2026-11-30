@@ -10,9 +10,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use super::base::{Base, SUB};
+use super::base::{Base, BaseView, SUB};
 use super::records::{difference, join_path, same_facts, Entry, Header, Kind, Outcome, Repl};
 use super::tree::Tree;
+use crate::platform::{Storage, StoreError};
 
 /// One name of a folder's content that differs from its base content.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,15 +61,25 @@ impl Tables {
         }
     }
 
+    /// The tables with their base's files where `io` maps them.
+    pub fn read<'a>(&'a self, io: &'a dyn Storage) -> Result<Read<'a>, StoreError> {
+        Ok(Read {
+            tables: self,
+            base: self.base.view(io)?,
+        })
+    }
+}
+
+impl BaseView<'_> {
     /// A base folder's children as entries, each with its rank, in exact-name order.
     pub fn base_children(&self, ordinal: u32) -> Vec<(u32, Entry)> {
-        let base = &*self.base;
+        let base = self;
         let items = base.items(ordinal);
         let count = items.len() / 4;
         // A keyed child's key is its subtree's folder key.
         let mut keys: HashMap<&[u8], u64> = HashMap::new();
         for at in 0..count {
-            let item = Base::item(items, at);
+            let item = BaseView::item(items, at);
             if item & SUB != 0 {
                 let child = item & !SUB;
                 if let Some((_, name)) = base.folder_parent(child) {
@@ -78,7 +89,7 @@ impl Tables {
         }
         let mut out = Vec::with_capacity(count);
         for at in 0..count {
-            let item = Base::item(items, at);
+            let item = BaseView::item(items, at);
             if item & SUB != 0 {
                 continue;
             }
@@ -104,7 +115,7 @@ impl Tables {
 
     /// The base entry of a folder with exactly `name`: its rank and the entry.
     pub fn base_child(&self, ordinal: u32, name: &[u8]) -> Option<(u32, Entry)> {
-        let base = &*self.base;
+        let base = self;
         let rank = base.child(ordinal, name)?;
         let entry = base.entry(rank);
         let key = if entry.kind.keyed() {
@@ -128,26 +139,43 @@ impl Tables {
     /// The key of a base folder's keyed child `name`: its subtree's folder, by one binary search
     /// of the folder's path keys.
     pub fn base_child_key(&self, ordinal: u32, name: &[u8]) -> Option<u64> {
-        let base = &*self.base;
+        let base = self;
         let items = base.items(ordinal);
         let count = items.len() / 4;
         let (mut lo, mut hi) = (0, count);
         while lo < hi {
             let mid = (lo + hi) / 2;
-            let (key, sub) = base.item_key(Base::item(items, mid));
+            let (key, sub) = base.item_key(BaseView::item(items, mid));
             if super::order::key_cmp(key, sub, name, true) == std::cmp::Ordering::Less {
                 lo = mid + 1;
             } else {
                 hi = mid;
             }
         }
-        let item = (lo < count).then(|| Base::item(items, lo))?;
+        let item = (lo < count).then(|| BaseView::item(items, lo))?;
         (item & SUB != 0 && base.item_key(item).0 == name).then(|| base.folder_key(item & !SUB))
     }
+}
 
+/// A unit's tables over its base's files. It borrows the store, so nothing is written while it
+/// lives, and its reads do not fail.
+pub struct Read<'a> {
+    pub tables: &'a Tables,
+    pub base: BaseView<'a>,
+}
+
+impl std::ops::Deref for Read<'_> {
+    type Target = Tables;
+
+    fn deref(&self) -> &Tables {
+        self.tables
+    }
+}
+
+impl Read<'_> {
     /// The base's own header of a base folder: its base parent and name, its path, its facts.
     pub fn base_header(&self, ordinal: u32) -> Header {
-        let base = &*self.base;
+        let base = &self.base;
         let mut names = Vec::new();
         let mut at = ordinal;
         while let Some((parent, name)) = base.folder_parent(at) {
@@ -210,7 +238,7 @@ impl Tables {
         }
         let mut out: BTreeMap<Vec<u8>, Entry> = BTreeMap::new();
         if let Some(ordinal) = ordinal {
-            for (_, entry) in self.base_children(ordinal) {
+            for (_, entry) in self.base.base_children(ordinal) {
                 out.insert(entry.name.clone(), entry);
             }
         }
@@ -236,9 +264,11 @@ impl Tables {
             return change.entry.clone();
         }
         let ordinal = folder.map_or_else(|| self.base.ordinal(key), |folder| folder.ordinal)?;
-        self.base_child(ordinal, name).map(|(_, entry)| entry)
+        self.base.base_child(ordinal, name).map(|(_, entry)| entry)
     }
+}
 
+impl Tables {
     /// The content stamp of a folder: its newest accepted listing's, else its newest record's,
     /// else the floor (design 4.1).
     pub fn content_stamp(&self, key: u64) -> u64 {
@@ -248,7 +278,9 @@ impl Tables {
             .or_else(|| self.folders.get(&key).map(|folder| folder.header.stamp))
             .unwrap_or(self.floor)
     }
+}
 
+impl Read<'_> {
     /// What appending a listing of a folder would write: `None` when the listing is older than
     /// the folder's content, or equal to it in every name and fact and in where it says the
     /// folder is (an equal re-list appends nothing, S15). Each step of the merge of the listing
@@ -287,14 +319,16 @@ impl Tables {
             || self.stamps.contains_key(&key)
             || self.base.ordinal(key).is_some()
     }
+}
 
-    /// Applies a record appended (or replayed) at `at`.
-    pub fn apply(&mut self, repl: &Repl, at: u64) {
+impl Tables {
+    /// Applies a record appended (or replayed) at `at`, over the view of their base.
+    pub fn apply(&mut self, base: &BaseView<'_>, repl: &Repl, at: u64) {
         let key = repl.header.key;
         let ordinal = self
             .folders
             .get(&key)
-            .map_or_else(|| self.base.ordinal(key), |folder| folder.ordinal);
+            .map_or_else(|| base.ordinal(key), |folder| folder.ordinal);
         let mut overlay = self
             .folders
             .remove(&key)
@@ -304,7 +338,7 @@ impl Tables {
             // No content before: every base child is gone unless the record holds it.
             overlay.clear();
             if let Some(ordinal) = ordinal {
-                for (rank, entry) in self.base_children(ordinal) {
+                for (rank, entry) in base.base_children(ordinal) {
                     overlay.insert(
                         entry.name.clone(),
                         Change {
@@ -317,7 +351,7 @@ impl Tables {
             }
         }
         for entry in &repl.changed {
-            let base = ordinal.and_then(|ordinal| self.base_child(ordinal, &entry.name));
+            let base = ordinal.and_then(|ordinal| base.base_child(ordinal, &entry.name));
             match base {
                 Some((_, was)) if same_facts(&was, entry) => {
                     overlay.remove(&entry.name);
@@ -345,7 +379,7 @@ impl Tables {
             }
         }
         for name in &repl.removed {
-            let base = ordinal.and_then(|ordinal| self.base.child(ordinal, name));
+            let base = ordinal.and_then(|ordinal| base.child(ordinal, name));
             match base {
                 Some(rank) => {
                     overlay.insert(
@@ -373,9 +407,11 @@ impl Tables {
             },
         );
     }
+}
 
+impl Read<'_> {
     /// The bytes a list rewrite would write for this unit's folders (design 4.1, live bytes):
-    /// each record [`Tables::kept`] writes.
+    /// each record [`Read::kept`] writes.
     pub fn live_bytes(&self, tree: &Tree) -> u64 {
         self.folders
             .keys()
@@ -407,7 +443,9 @@ impl Tables {
             dates: Vec::new(),
         })
     }
+}
 
+impl Tables {
     /// Carries `from`'s content stamps into these tables for the keys `keep` admits, each the
     /// newer of the two: a record written again carries its own start stamp, and an equal
     /// listing accepted after it is newer (design 4.1).
@@ -419,7 +457,9 @@ impl Tables {
             }
         }
     }
+}
 
+impl Read<'_> {
     /// A folder's record rebased onto the base: its difference from its base content and its
     /// newest header, or `None` when it equals its base (design 6.1, the rewrite).
     pub fn rebased(&self, key: u64) -> Option<Repl> {
@@ -449,7 +489,9 @@ impl Tables {
             dates: Vec::new(),
         })
     }
+}
 
+impl Tables {
     /// A folder's content without the names the base holds unchanged: its overlay's entries,
     /// each with where its bytes live.
     pub fn overlay(&self, key: u64) -> impl Iterator<Item = (&Vec<u8>, &Change)> {
@@ -458,7 +500,9 @@ impl Tables {
             .into_iter()
             .flat_map(|folder| folder.overlay.iter())
     }
+}
 
+impl Read<'_> {
     /// How a folder's newest listing ended.
     pub fn header_outcome(&self, key: u64) -> Option<Outcome> {
         match self.folders.get(&key) {
@@ -486,7 +530,9 @@ impl Tables {
         self.child(folder, name)
             .is_some_and(|entry| entry.kind.placed() && entry.key == child)
     }
+}
 
+impl Tables {
     /// The bytes these tables hold, as a mapped temporary file would allocate them: 16 bytes a
     /// known key, 32 a changed name plus its name (design 6.2), the headers' paths.
     pub fn bytes(&self) -> u64 {

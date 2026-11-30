@@ -24,7 +24,7 @@ use super::publish::{Published, RootAt, Search, Shared, UnitView};
 use super::records::{self, text, Commit, Entry, Header, Kind, ListHeader, Record, Repl, HEADER};
 use super::scope::{in_force, StoredScope};
 use super::storage::{self, Current, Deletes, Replace};
-use super::tables::Tables;
+use super::tables::{Read, Tables};
 use super::tree::{current_tree, kept_on_the_way, Tree, Work};
 use crate::platform::{Cursor, EngineIo, MapId, Point, Storage, StoreError};
 
@@ -229,25 +229,24 @@ struct LiveTree<'a> {
 impl Live for LiveTree<'_> {
     fn content(
         &mut self,
-        _io: &dyn Storage,
+        io: &dyn Storage,
         key: u64,
     ) -> Result<Option<FolderContent>, StoreError> {
-        Ok(self.usable(key))
+        Ok(self.usable(&self.tables.read(io)?, key))
     }
 }
 
 impl LiveTree<'_> {
-    fn usable(&self, key: u64) -> Option<FolderContent> {
-        let base = &*self.tables.base;
+    fn usable(&self, tables: &Read<'_>, key: u64) -> Option<FolderContent> {
+        let base = &tables.base;
         if !self.tree.usable(base, key) {
             return None;
         }
-        let header = self.tables.header(key)?;
+        let header = tables.header(key)?;
         // On the way (behind a link, a placeholder or a chain, and no named root), its chains
         // and rule files alone (design 3.8).
         let chains_only = self.tree.chains_only(key);
-        let entries = self
-            .tables
+        let entries = tables
             .content(key)?
             .into_iter()
             .filter(|entry| !chains_only || kept_on_the_way(entry.kind))
@@ -337,27 +336,36 @@ impl Index {
             // makes them panic is withdrawn as a corrupt one is (its files deleted below), and
             // the unit starts again empty.
             let root = meta.root;
-            let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut tables = Tables::new(id, Arc::new(base), header.floor);
+            type Whole = (Tables, u64, Commit, StoredScope);
+            let base = Arc::new(base);
+            let store = io.stored();
+            let decode = || -> Result<Option<Whole>, StoreError> {
+                let view = base.view(store)?;
+                let mut tables = Tables::new(id, base.clone(), header.floor);
                 let (records, end) = records::replay(&bytes);
                 let mut last = header.last.clone();
-                let mut stored = None;
+                let mut stored: Option<StoredScope> = None;
                 for (at, record) in &records {
                     match record {
-                        Record::Repl(repl) => tables.apply(repl, *at),
+                        Record::Repl(repl) => tables.apply(&view, repl, *at),
                         Record::Scope(scope) => stored = Some(scope.clone()),
                         Record::Commit(commit) => last = commit.clone(),
                     }
                 }
                 // A list whose scope is not known, with no `SCOPE` before its last `COMMIT`, is
                 // withdrawn as a corrupt one is.
-                let stored: StoredScope = stored?;
+                let Some(stored) = stored else {
+                    return Ok(None);
+                };
                 let mut work = Work::default();
-                let _ = current_tree(&tables, root, &[], &mut work);
-                Some((tables, end, last, stored))
-            }));
-            let Ok(Some((tables, end, last, stored))) = decoded else {
-                continue;
+                let _ = current_tree(&tables.read(store)?, root, &[], &mut work);
+                Ok(Some((tables, end, last, stored)))
+            };
+            let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode));
+            let (tables, end, last, stored) = match decoded {
+                Ok(Ok(Some(whole))) => whole,
+                Ok(Err(error)) => return Err(error),
+                Ok(Ok(None)) | Err(_) => continue,
             };
             currents.push(current);
             index.units.insert(
@@ -564,7 +572,7 @@ impl Index {
             // renamed out of it later is still owed, and its listing is written whole.
             let ids: Vec<u32> = self.units.keys().copied().collect();
             for id in ids {
-                let keys = self.held_below(id, &opened);
+                let keys = self.held_below(io.stored(), id, &opened)?;
                 if !keys.is_empty() {
                     self.owed.entry(id).or_default().extend(keys);
                 }
@@ -586,7 +594,7 @@ impl Index {
     fn mark_owed(&mut self, io: &mut dyn EngineIo) -> Result<(), StoreError> {
         let ids: Vec<u32> = self.owed.keys().copied().collect();
         for id in ids {
-            let repls = self.owed_markers(id);
+            let repls = self.owed_markers(io.stored(), id)?;
             if !repls.is_empty() {
                 self.append(io, id, &repls, None)?;
             }
@@ -597,20 +605,26 @@ impl Index {
 
     /// The folders a unit's store holds at or below any of `opened` (folded paths), by the paths
     /// it holds for them now, the unit's root aside.
-    fn held_below(&self, id: u32, opened: &[String]) -> Vec<u64> {
+    fn held_below(
+        &self,
+        io: &dyn Storage,
+        id: u32,
+        opened: &[String],
+    ) -> Result<Vec<u64>, StoreError> {
         let Some(unit) = self.units.get(&id) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         if !unit.made {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let tables = &unit.tables;
-        let base = &*tables.base;
+        let tables = unit.tables.read(io)?;
+        let base = &tables.base;
         let mut keys: Vec<u64> = (0..base.folders()).map(|ordinal| base.folder_key(ordinal)).collect();
         keys.extend(tables.folders.keys().copied());
         keys.sort_unstable();
         keys.dedup();
-        keys.into_iter()
+        Ok(keys
+            .into_iter()
             .filter(|key| *key != unit.meta.root)
             .filter(|key| {
                 tables.header(*key).is_some_and(|header| {
@@ -622,22 +636,22 @@ impl Index {
                     opened.iter().any(|open| within(&here, open))
                 })
             })
-            .collect()
+            .collect())
     }
 
     /// The markers a unit owes for its removed exclusions, each stamped now: a header-only
     /// `unlisted` marker at its base place for a base folder, an `unlisted` record with no
     /// content for a folder only records hold.
-    fn owed_markers(&mut self, id: u32) -> Vec<Repl> {
+    fn owed_markers(&mut self, io: &dyn Storage, id: u32) -> Result<Vec<Repl>, StoreError> {
         let Some(keys) = self.owed.get(&id).cloned() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let owed: Vec<(Header, Option<u32>)> = {
             let Some(unit) = self.units.get(&id) else {
-                return Vec::new();
+                return Ok(Vec::new());
             };
-            let tables = &unit.tables;
-            let base = &*tables.base;
+            let tables = unit.tables.read(io)?;
+            let base = &tables.base;
             keys.iter()
                 .filter_map(|key| match base.ordinal(*key) {
                     Some(ordinal) => Some((
@@ -649,10 +663,11 @@ impl Index {
                 .collect()
         };
         if owed.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let stamp = self.take_stamp(id);
-        owed.into_iter()
+        Ok(owed
+            .into_iter()
             .map(|(mut header, total)| {
                 header.outcome = records::Outcome::Unlisted;
                 header.stamp = stamp;
@@ -666,7 +681,7 @@ impl Index {
                     dates: Vec::new(),
                 }
             })
-            .collect()
+            .collect())
     }
 
     /// Whether a unit still owes a marker for this folder.
@@ -839,7 +854,7 @@ impl Index {
         let meta = self.units[&id].meta.clone();
         // Markers a removed exclusion still owes go first in this unit's next append, stamped
         // before its listings.
-        let markers = self.owed_markers(id);
+        let markers = self.owed_markers(io.stored(), id)?;
         let mut repls: Vec<Repl> = Vec::new();
         let mut stamped: Vec<(u64, u64)> = Vec::new();
         for mut listed in batch.listings {
@@ -849,9 +864,10 @@ impl Index {
             let entries = self.judged(&meta, &listed.header, &listed.entries);
             let owes = self.owes(id, listed.header.key);
             let unit = &self.units[&id];
+            let tables = unit.tables.read(io.stored())?;
             let mut steps = 0;
-            let fresh = listed.header.stamp > unit.tables.content_stamp(listed.header.key)
-                || !unit.tables.known(listed.header.key);
+            let fresh = listed.header.stamp > tables.content_stamp(listed.header.key)
+                || !tables.known(listed.header.key);
             let repl = if owes && fresh {
                 // A folder its marker will make unlisted is written whole, equal or not, so the
                 // marker never outlives its own listing.
@@ -865,7 +881,7 @@ impl Index {
                     dates: Vec::new(),
                 })
             } else {
-                unit.tables.prepare(&listed.header, &entries, &mut steps)
+                tables.prepare(&listed.header, &entries, &mut steps)
             };
             self.counts.merge_steps += steps;
             match repl {
@@ -955,8 +971,10 @@ impl Index {
         io.storage().flush(&list)?;
         // Durable: the tables follow.
         let unit = self.units.get_mut(&id).expect("a known unit");
+        let base = unit.tables.base.clone();
+        let view = base.view(io.stored())?;
         for ((offset, _), repl) in bytes.iter().zip(repls) {
-            unit.tables.apply(repl, *offset);
+            unit.tables.apply(&view, repl, *offset);
         }
         unit.end = end;
         unit.cursor = cursor;
@@ -981,13 +999,13 @@ impl Index {
             self.step_job(io)?;
         }
         if self.job.is_none() {
-            self.job = self.due();
+            self.job = self.due(io.stored())?;
         }
         Ok(())
     }
 
     /// The job the bounds make due, if any (design 4.1).
-    fn due(&self) -> Option<Job> {
+    fn due(&self, io: &dyn Storage) -> Result<Option<Job>, StoreError> {
         for (id, unit) in &self.units {
             if !unit.made {
                 continue;
@@ -997,20 +1015,20 @@ impl Index {
             // A unit's first base: its list holds entries and its base none (S6b).
             let first = unit.tables.base.entries() == 0 && changed > 0;
             if first || changed >= self.bounds.cap || dead >= self.bounds.dead {
-                return Some(Job::Rebuild {
+                return Ok(Some(Job::Rebuild {
                     unit: *id,
                     step: 0,
                     snapshot: 0,
                     floor: 0,
-                });
+                }));
             }
-            let live = unit.tables.live_bytes(&unit.tree);
+            let live = unit.tables.read(io)?.live_bytes(&unit.tree);
             let superseded = (unit.end - HEADER as u64 - unit.scope_len).saturating_sub(live);
             if superseded >= self.bounds.rewrite_floor.max(live) {
-                return Some(Job::Rewrite { unit: *id, step: 0 });
+                return Ok(Some(Job::Rewrite { unit: *id, step: 0 }));
             }
         }
-        None
+        Ok(None)
     }
 
     /// The unit with the most folders with records, for a job asked for by the caller.
@@ -1122,7 +1140,7 @@ impl Index {
                 // The merge: the tree at L, written as the new base.
                 self.deletes.retry(io.storage())?;
                 self.attempts += 1;
-                let roots = self.root_keys(id);
+                let roots = self.root_keys(io.stored(), id)?;
                 // The new base's floor is a stamp of its own: every listing stamped before the
                 // snapshot is below it and every one after above it, so a listing taken next is
                 // newer than the base even when none came between this step and the switch.
@@ -1218,19 +1236,20 @@ impl Index {
         let mut tail: Vec<Repl> = Vec::new();
         let mut keys: Vec<u64> = unit.tables.folders.keys().copied().collect();
         keys.sort_unstable();
-        let old_base = &*unit.tables.base;
+        let was = unit.tables.read(io.stored())?;
+        let new = fresh.read(io.stored())?;
         for key in keys {
             let folder = &unit.tables.folders[&key];
             // Records written after L.
             if folder.at < snapshot {
                 continue;
             }
-            if !unit.tree.reaches(old_base, key) {
+            if !unit.tree.reaches(&was.base, key) {
                 // A folder the new base holds that the tree no longer reaches keeps an
                 // `unlisted` marker at its base place there, so wherever a listing names it
                 // next it is unlisted (4.2, 6.1); one the new base does not hold is left out.
-                if let Some(ordinal) = new_base.ordinal(key) {
-                    let mut header = fresh.base_header(ordinal);
+                if let Some(ordinal) = new.base.ordinal(key) {
+                    let mut header = new.base_header(ordinal);
                     header.outcome = records::Outcome::Unlisted;
                     header.stamp = folder.header.stamp;
                     tail.push(Repl {
@@ -1238,15 +1257,15 @@ impl Index {
                         whole: false,
                         changed: Vec::new(),
                         removed: Vec::new(),
-                        total: new_base.child_count(ordinal) as u32,
+                        total: new.base.child_count(ordinal) as u32,
                         dates: Vec::new(),
                     });
                 }
                 continue;
             }
-            let now = unit.tables.content(key).unwrap_or_default();
+            let now = was.content(key).unwrap_or_default();
             let mut steps = 0;
-            let (whole, changed, removed) = match fresh.content(key) {
+            let (whole, changed, removed) = match new.content(key) {
                 Some(old) => {
                     let (changed, removed) = records::difference(old.iter(), &now, &mut steps);
                     (false, changed, removed)
@@ -1302,11 +1321,12 @@ impl Index {
         // The new pair: its tables replayed from the list just written.
         let unit = self.units.get_mut(&id).expect("a known unit");
         let old = (unit.n, unit.k);
+        let view = new_base.view(io.stored())?;
         for (at, repl) in &written.0 {
-            fresh.apply(repl, *at);
+            fresh.apply(&view, repl, *at);
         }
         fresh.carry_stamps(&stamps, |key| {
-            carried.contains(&key) || new_base.ordinal(key).is_some()
+            carried.contains(&key) || view.ordinal(key).is_some()
         });
         unit.tables = fresh;
         unit.n = n;
@@ -1371,9 +1391,10 @@ impl Index {
         // marker at its base place; one only the records held left out.
         let mut keys: Vec<u64> = unit.tables.folders.keys().copied().collect();
         keys.sort_unstable();
+        let tables = unit.tables.read(io.stored())?;
         let repls: Vec<Repl> = keys
             .iter()
-            .filter_map(|key| unit.tables.kept(&unit.tree, *key))
+            .filter_map(|key| tables.kept(&unit.tree, *key))
             .collect();
         let header = ListHeader {
             unit: id,
@@ -1417,14 +1438,15 @@ impl Index {
                 let old = unit.k;
                 let base = unit.tables.base.clone();
                 let mut fresh = Tables::new(id, base.clone(), unit.tables.floor);
+                let view = base.view(io.stored())?;
                 for (at, repl) in &written.0 {
-                    fresh.apply(repl, *at);
+                    fresh.apply(&view, repl, *at);
                 }
                 // The stamps of the folders it wrote and of the base's: a folder left out leaves
                 // the known set with its records.
                 let kept: HashSet<u64> = fresh.folders.keys().copied().collect();
                 fresh.carry_stamps(&unit.tables.stamps, |key| {
-                    kept.contains(&key) || base.ordinal(key).is_some()
+                    kept.contains(&key) || view.ordinal(key).is_some()
                 });
                 unit.tables = fresh;
                 unit.k = k;
@@ -1488,12 +1510,13 @@ impl Index {
     }
 
     /// The keys of the folders that are named roots in a unit.
-    fn root_keys(&self, id: u32) -> HashSet<u64> {
-        self.locate_roots()
+    fn root_keys(&self, io: &dyn Storage, id: u32) -> Result<HashSet<u64>, StoreError> {
+        let roots = self.locate_roots(io)?;
+        Ok(roots
             .into_iter()
             .filter(|root| root.unit == id)
             .map(|root| root.key)
-            .collect()
+            .collect())
     }
 
     /// Each named root's folder (design 3.8): its unit by the longest mount path, then each name
@@ -1535,7 +1558,7 @@ impl Index {
         out
     }
 
-    fn locate_roots(&self) -> Vec<RootAt> {
+    fn locate_roots(&self, io: &dyn Storage) -> Result<Vec<RootAt>, StoreError> {
         let mut out = Vec::new();
         for written in written_roots(&self.scope) {
             let text_path = written.replace('/', "\\");
@@ -1562,9 +1585,9 @@ impl Index {
             let Some((unit, skip)) = best else {
                 continue;
             };
-            let tables = &unit.tables;
+            let tables = unit.tables.read(io)?;
             let tree = &unit.tree;
-            let base = &*tables.base;
+            let base = &tables.base;
             let mut at = unit.meta.root;
             let mut ok = true;
             let mut last_kind = Kind::Folder;
@@ -1615,7 +1638,7 @@ impl Index {
                 written,
             });
         }
-        out
+        Ok(out)
     }
 
     /// Derives every unit's current tree and hands the search side a value naming each pair,
@@ -1626,11 +1649,15 @@ impl Index {
         for unit in self.units.values_mut() {
             let mut work = Work::default();
             let paths = named.get(&unit.meta.id).map_or(&[][..], Vec::as_slice);
-            unit.tree = Arc::new(current_tree(&unit.tables, unit.meta.root, paths, &mut work));
+            let tree = {
+                let tables = unit.tables.read(io.stored())?;
+                current_tree(&tables, unit.meta.root, paths, &mut work)
+            };
+            unit.tree = Arc::new(tree);
             self.counts.tree.folders += work.folders;
             self.counts.tree.names += work.names;
         }
-        let roots = self.locate_roots();
+        let roots = self.locate_roots(io.stored())?;
         for unit in self.units.values_mut() {
             if unit.made && unit.maps.is_empty() {
                 for file in build::files_of(unit.meta.id, unit.n) {
@@ -1676,18 +1703,20 @@ impl Index {
         });
         self.shared.borrow_mut().pending = Some(value);
         io.reach(Point::PublishThenMap);
-        self.shared.borrow_mut().adopt();
-        Ok(())
+        self.shared.borrow_mut().adopt(io.stored())
     }
 
     /// What the index holds along a unit-relative path, for a failure's report: each folder's
     /// key, where the tree places it, its newest header and its content's differences.
-    pub fn describe(&self, unit: u32, names: &[Vec<u8>]) -> String {
+    pub fn describe(&self, io: &dyn Storage, unit: u32, names: &[Vec<u8>]) -> String {
         let Some(unit) = self.units.get(&unit) else {
             return "no such unit".into();
         };
-        let tables = &unit.tables;
-        let base = &*tables.base;
+        let tables = match unit.tables.read(io) {
+            Ok(tables) => tables,
+            Err(error) => return format!("the store does not read: {error:?}"),
+        };
+        let base = &tables.base;
         let mut out = format!("pair ({}, {}) end {}", unit.n, unit.k, unit.end);
         let mut at = unit.meta.root;
         for depth in 0..=names.len() {
@@ -1742,7 +1771,7 @@ impl Index {
     /// Bytes of each part, as the gates count them (design 6.2): the base files and the list by
     /// their allocated sizes, the writer's tables and the scan array by what their mapped files
     /// would allocate.
-    pub fn parts(&self, io: &dyn EngineIo) -> Parts {
+    pub fn parts(&self, io: &dyn EngineIo) -> Result<Parts, StoreError> {
         let mut parts = Parts::default();
         for unit in self.units.values() {
             if !unit.made {
@@ -1753,7 +1782,7 @@ impl Index {
             }
             parts.list += io.stored().allocated(&unit.list()).unwrap_or(0);
             parts.tables += unit.tables.bytes();
-            parts.live += unit.tables.live_bytes(&unit.tree);
+            parts.live += unit.tables.read(io.stored())?.live_bytes(&unit.tree);
             parts.changed += unit.tree.changes.len() as u64;
             parts.base_entries += u64::from(unit.tables.base.entries());
             parts.base_folders += u64::from(unit.tables.base.folders());
@@ -1761,7 +1790,7 @@ impl Index {
             parts.folders_with_records += unit.tables.folders.len() as u64;
         }
         parts.scan = self.shared.borrow().scan_bytes();
-        parts
+        Ok(parts)
     }
 }
 

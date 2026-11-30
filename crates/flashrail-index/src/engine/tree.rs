@@ -25,11 +25,11 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use super::base::Base;
+use super::base::BaseView;
 use flashrail_match::scope::folded;
 
 use super::records::{join_path, text, Entry, Kind, Outcome};
-use super::tables::{Change, Tables};
+use super::tables::{Change, Read};
 
 /// A base folder's state, one byte (design 4.2).
 pub const NOWHERE: u8 = 0;
@@ -105,7 +105,7 @@ impl Tree {
     }
 
     /// Whether a folder is placed, and where: its parent and name (none for the root).
-    pub fn place_of(&self, base: &Base, key: u64) -> Option<(u64, Vec<u8>)> {
+    pub fn place_of(&self, base: &BaseView<'_>, key: u64) -> Option<(u64, Vec<u8>)> {
         if let Some(place) = self.placed.get(&key) {
             return Some((place.parent, place.name.clone()));
         }
@@ -119,7 +119,7 @@ impl Tree {
         }
     }
 
-    pub fn is_placed(&self, base: &Base, key: u64) -> bool {
+    pub fn is_placed(&self, base: &BaseView<'_>, key: u64) -> bool {
         self.place_of(base, key).is_some()
     }
 
@@ -128,7 +128,7 @@ impl Tree {
     /// content lists it: a rewrite and a switch leave out a folder only the records held, with
     /// its stamp, and write an `unlisted` marker at its base place for one the base holds, so a
     /// later listing that names it again makes it unlisted, and it is listed again.
-    pub fn reaches(&self, base: &Base, key: u64) -> bool {
+    pub fn reaches(&self, base: &BaseView<'_>, key: u64) -> bool {
         self.is_placed(base, key) || self.unlisted.binary_search(&key).is_ok()
     }
 
@@ -140,7 +140,7 @@ impl Tree {
     }
 
     /// Whether a placed folder's content is usable where it is.
-    pub fn usable(&self, base: &Base, key: u64) -> bool {
+    pub fn usable(&self, base: &BaseView<'_>, key: u64) -> bool {
         match self.placed.get(&key) {
             Some(place) => place.usable,
             None => base
@@ -150,7 +150,7 @@ impl Tree {
     }
 
     /// A placed folder's path, its names from the unit's root.
-    pub fn path(&self, base: &Base, key: u64) -> Option<Vec<Vec<u8>>> {
+    pub fn path(&self, base: &BaseView<'_>, key: u64) -> Option<Vec<Vec<u8>>> {
         let mut names = Vec::new();
         let mut at = key;
         let mut guard = 0;
@@ -205,8 +205,8 @@ pub fn kept_on_the_way(kind: Kind) -> bool {
 /// folded elsewhere.
 fn is_named(
     tree: &Tree,
-    tables: &Tables,
-    base: &Base,
+    tables: &Read<'_>,
+    base: &BaseView<'_>,
     parent: u64,
     name: &[u8],
     named: &[Vec<String>],
@@ -245,8 +245,8 @@ fn is_named(
 
 /// The current tree of `tables` with `root` as the unit's root and `named` as its named roots'
 /// names below it.
-pub fn current_tree(tables: &Tables, root: u64, named: &[Vec<String>], work: &mut Work) -> Tree {
-    let base = &*tables.base;
+pub fn current_tree(tables: &Read<'_>, root: u64, named: &[Vec<String>], work: &mut Work) -> Tree {
+    let base = &tables.base;
     let folders = base.folders() as usize;
     let mut tree = Tree {
         root,
@@ -510,7 +510,7 @@ pub fn current_tree(tables: &Tables, root: u64, named: &[Vec<String>], work: &mu
         if tree.state_of(ordinal) == NOWHERE {
             continue;
         }
-        for (rank, entry) in tables.base_children(ordinal) {
+        for (rank, entry) in base.base_children(ordinal) {
             if !kept_on_the_way(entry.kind) {
                 kills.push(rank);
             }
@@ -546,7 +546,7 @@ pub fn current_tree(tables: &Tables, root: u64, named: &[Vec<String>], work: &mu
                 .map(|(name, change)| (name.as_slice(), change))
                 .collect();
             if let Some(ordinal) = ordinal {
-                for (rank, entry) in tables.base_children(ordinal) {
+                for (rank, entry) in base.base_children(ordinal) {
                     if !overlay.contains_key(entry.name.as_slice()) {
                         entries.push((entry, Source::Base(rank)));
                     }

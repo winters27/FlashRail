@@ -876,6 +876,21 @@ fn a_build_under_pressure_takes_smaller_runs() {
     assert_eq!(base_files(&store), base_files(&calm));
 }
 
+// ------------------------------------------------------------------ the tail of a rebuild
+
+/// A listing that came during a rebuild is laid over the base the rebuild made: the name it took
+/// away, which only the new base holds, answers no more.
+#[test]
+fn a_tail_is_laid_over_the_new_base() {
+    let mut fake = Fake::new(1);
+    let mut index = first(&mut fake, scope());
+    index.step(&mut fake).expect("the merge");
+    assert!(batch(&mut index, &mut fake, vec![d(&["b.txt"])]));
+    settle(&mut index, &mut fake);
+    assert_eq!(index.pair(0).expect("a pair").0, 1, "the rebuild did not install");
+    assert_eq!(paths(&index, &fake), ["C:\\D\\b.txt", "C:\\top.txt"]);
+}
+
 // ------------------------------------------------------------------ the pending set, retries
 
 /// A pending folder is due 1, 4 and 16 s after its failures, then at a summon; a record on it

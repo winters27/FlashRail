@@ -23,11 +23,11 @@ use flashrail_match::matcher::{
 };
 use flashrail_match::scope::SYSTEM;
 
-use super::base::{Base, SUB};
+use super::base::{Base, BaseView, SUB};
 use super::order;
 use super::records::{text, Kind};
 use super::tree::{Changed, Tree, NOWHERE};
-use crate::platform::{MapId, Storage};
+use crate::platform::{MapId, Storage, StoreError};
 
 /// A named root as the search walks it: its unit, its folder's key, and its spelling as
 /// written, which every row below it shows.
@@ -143,13 +143,19 @@ impl Shared {
     }
 
     /// The search side takes the pending value: its pair is mapped (the writer mapped it before
-    /// handing it over), so it brings its scan array up to date and answers from it.
-    pub fn adopt(&mut self) {
-        let Some(value) = self.pending.take() else {
-            return;
+    /// handing it over), so it brings its scan array up to date and answers from it. A store that
+    /// does not read leaves it pending.
+    pub fn adopt(&mut self, store: &dyn Storage) -> Result<(), StoreError> {
+        let Some(value) = self.pending.clone() else {
+            return Ok(());
         };
-        let mut wanted: HashSet<(u32, u64, Vec<u8>)> = HashSet::new();
+        let mut bases = Vec::with_capacity(value.units.len());
         for unit in &value.units {
+            bases.push(unit.base.view(store)?);
+        }
+        self.pending = None;
+        let mut wanted: HashSet<(u32, u64, Vec<u8>)> = HashSet::new();
+        for (unit, base) in value.units.iter().zip(&bases) {
             let mut descended: HashMap<u64, Option<(u32, usize)>> = HashMap::new();
             for change in &unit.tree.changes {
                 let id = (unit.unit, change.folder, change.entry.name.clone());
@@ -163,7 +169,7 @@ impl Shared {
                     continue;
                 }
                 let anchors = anchor(
-                    &unit.base,
+                    base,
                     &unit.tree,
                     change,
                     &mut descended,
@@ -189,6 +195,7 @@ impl Shared {
         self.mapped = Some(value);
         self.rows = None;
         self.answers.clear();
+        Ok(())
     }
 }
 
@@ -196,7 +203,7 @@ impl Shared {
 /// binary search of byte-ordered keys per folder level, no path built (design 4.2, anchors).
 /// The descent to `folder` is done once a folder and kept in `descended`.
 fn anchor(
-    base: &Base,
+    base: &BaseView<'_>,
     tree: &Tree,
     change: &Changed,
     descended: &mut HashMap<u64, Option<(u32, usize)>>,
@@ -221,7 +228,7 @@ fn anchor(
             work.key_searches += 1;
             let (at, _) = find_key(base, ordinal, &change.entry.name, false);
             let items = base.items(ordinal);
-            match (at < items.len() / 4).then(|| Base::item(items, at)) {
+            match (at < items.len() / 4).then(|| BaseView::item(items, at)) {
                 Some(item) if item & SUB != 0 => base.sub(item & !SUB).0,
                 Some(item) => base.prank(item),
                 None => base.sub(ordinal).1,
@@ -263,13 +270,13 @@ fn anchor(
 
 /// The first of a folder's path keys at or past `(name, sub)`, and the child folder when that
 /// key is exactly `name\`.
-fn find_key(base: &Base, ordinal: u32, name: &[u8], sub: bool) -> (usize, Option<u32>) {
+fn find_key(base: &BaseView<'_>, ordinal: u32, name: &[u8], sub: bool) -> (usize, Option<u32>) {
     let items = base.items(ordinal);
     let count = items.len() / 4;
     let (mut lo, mut hi) = (0, count);
     while lo < hi {
         let mid = (lo + hi) / 2;
-        let (key, key_sub) = base.item_key(Base::item(items, mid));
+        let (key, key_sub) = base.item_key(BaseView::item(items, mid));
         if order::key_cmp(key, key_sub, name, sub) == std::cmp::Ordering::Less {
             lo = mid + 1;
         } else {
@@ -277,7 +284,7 @@ fn find_key(base: &Base, ordinal: u32, name: &[u8], sub: bool) -> (usize, Option
         }
     }
     let child = (lo < count)
-        .then(|| Base::item(items, lo))
+        .then(|| BaseView::item(items, lo))
         .filter(|item| item & SUB != 0 && sub && base.item_key(*item).0 == name)
         .map(|item| item & !SUB);
     (lo, child)
@@ -311,7 +318,7 @@ impl Search {
                 return Some(rows.clone());
             }
         }
-        let rows = Rc::new(walk(&value));
+        let rows = Rc::new(walk(&value, store).ok()?);
         shared.rows = Some((value.generation, rows.clone()));
         Some(rows)
     }
@@ -347,11 +354,14 @@ impl Search {
         // can answer are made, then ordered under the D309 (b) ranking rules.
         let judge = Judge::new(query, only_in, now, offset_secs, bucket);
         let mut by_root: Vec<Vec<Row>> = vec![Vec::new(); value.roots.len()];
-        visit(&value, &mut |at, seen| {
+        let read = visit(&value, store, &mut |at, seen| {
             if judge.passes(seen) {
                 by_root[at].push(seen.row());
             }
         });
+        if read.is_err() {
+            return Vec::new();
+        }
         let candidates = first_roots_first(by_root);
         let widest = limit.max(200);
         let all = Rc::new(answer(
@@ -374,10 +384,11 @@ impl Search {
     /// rules of its own on top (it enters only folders, by names it can spell, below a named
     /// root, without the dropped system folders) and card F1.3's search keeps none of them, so
     /// an entry the liveness answers and the walk hides is one that search would answer.
-    pub fn liveness(&self) -> Result<(), String> {
+    pub fn liveness(&self, store: &dyn Storage) -> Result<(), String> {
         let value = self.shared.borrow().mapped.clone();
         match value {
-            Some(value) => liveness_of(&value),
+            Some(value) => liveness_of(&value, store)
+                .unwrap_or_else(|error| Err(format!("the store does not read: {error:?}"))),
             None => Ok(()),
         }
     }
@@ -387,14 +398,14 @@ impl Search {
 type Answered = (u32, u64, Vec<u8>);
 
 /// See [`Search::liveness`].
-fn liveness_of(value: &Published) -> Result<(), String> {
+fn liveness_of(value: &Published, store: &dyn Storage) -> Result<Result<(), String>, StoreError> {
     let mut walked: HashSet<Answered> = HashSet::new();
-    visit(value, &mut |_, seen| {
+    visit(value, store, &mut |_, seen| {
         walked.insert((seen.unit, seen.key, seen.name.as_bytes().to_vec()));
-    });
+    })?;
     let mut live: HashSet<Answered> = HashSet::new();
     for unit in value.units.iter().filter(|unit| unit.present) {
-        let base = &*unit.base;
+        let base = unit.base.view(store)?;
         let tree = &*unit.tree;
         for rank in 0..base.entries() {
             let entry = base.entry(rank);
@@ -414,7 +425,7 @@ fn liveness_of(value: &Published) -> Result<(), String> {
     let mut hidden: Vec<&Answered> = live.difference(&walked).collect();
     let mut extra: Vec<&Answered> = walked.difference(&live).collect();
     if hidden.is_empty() && extra.is_empty() {
-        return Ok(());
+        return Ok(Ok(()));
     }
     hidden.sort();
     extra.sort();
@@ -426,28 +437,32 @@ fn liveness_of(value: &Published) -> Result<(), String> {
                 format!(
                     "{} in folder {folder} of unit {unit} at {}",
                     String::from_utf8_lossy(name),
-                    chain_of(value, *unit, *folder)
+                    chain_of(value, store, *unit, *folder)
                 )
             })
             .collect::<Vec<_>>()
             .join("; ")
     };
-    Err(format!(
+    Ok(Err(format!(
         "{} entries answer by liveness and the walk hides them ({}); the walk hands {} entries liveness does not ({})",
         hidden.len(),
         named(&hidden),
         extra.len(),
         named(&extra)
-    ))
+    )))
 }
 
 /// Where a folder is, for a report: each folder from the unit's root down to it, by its name
 /// and the kind its parent's answering content gives it.
-fn chain_of(value: &Published, unit: u32, folder: u64) -> String {
+fn chain_of(value: &Published, store: &dyn Storage, unit: u32, folder: u64) -> String {
     let Some(view) = value.units.iter().find(|view| view.unit == unit) else {
         return "no such unit".into();
     };
-    let base = &*view.base;
+    let base = match view.base.view(store) {
+        Ok(base) => base,
+        Err(error) => return format!("the store does not read: {error:?}"),
+    };
+    let base = &base;
     let tree = &*view.tree;
     let changes: HashMap<(u64, &[u8]), &Changed> = tree
         .changes
@@ -514,7 +529,11 @@ struct Context {
 /// bit is clear, a change entry by being one; either answers below a root when every folder
 /// from the root down to it is a placed folder entered as a folder. Only folders' paths are
 /// built.
-fn visit(value: &Published, each: &mut dyn FnMut(usize, &Seen<'_>)) {
+fn visit(
+    value: &Published,
+    store: &dyn Storage,
+    each: &mut dyn FnMut(usize, &Seen<'_>),
+) -> Result<(), StoreError> {
     for (at_root, root) in value.roots.iter().enumerate() {
         let Some(unit) = value
             .units
@@ -523,7 +542,8 @@ fn visit(value: &Published, each: &mut dyn FnMut(usize, &Seen<'_>)) {
         else {
             continue;
         };
-        let base = &*unit.base;
+        let base = unit.base.view(store)?;
+        let base = &base;
         let tree = &*unit.tree;
         let changes: HashMap<(u64, &[u8]), &Changed> = tree
             .changes
@@ -653,13 +673,14 @@ fn visit(value: &Published, each: &mut dyn FnMut(usize, &Seen<'_>)) {
             );
         }
     }
+    Ok(())
 }
 
 /// The kind of a placed folder's entry in its parent's answering content: its base entry when
 /// it is alive there, else the change entry of its name. The folder's state byte already says
 /// the content lists it with its key (design 4.2), so the key is not asked again.
 fn entry_kind(
-    base: &Base,
+    base: &BaseView<'_>,
     tree: &Tree,
     changes: &HashMap<(u64, &[u8]), &Changed>,
     parent: u64,
@@ -687,10 +708,10 @@ fn entry_kind(
 /// Every row of a value. A path an earlier root's walk answered is not answered again by a
 /// later root's, as today's walk keeps the first; inside one walk nothing is folded together, so
 /// an entry answering twice shows twice.
-fn walk(value: &Published) -> Vec<Row> {
+fn walk(value: &Published, store: &dyn Storage) -> Result<Vec<Row>, StoreError> {
     let mut by_root: Vec<Vec<Row>> = vec![Vec::new(); value.roots.len()];
-    visit(value, &mut |at, seen| by_root[at].push(seen.row()));
-    first_roots_first(by_root)
+    visit(value, store, &mut |at, seen| by_root[at].push(seen.row()))?;
+    Ok(first_roots_first(by_root))
 }
 
 /// Rows of each root in turn, a path a root before answered left out.

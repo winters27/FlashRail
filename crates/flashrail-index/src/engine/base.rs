@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use super::order;
 use super::records::{crc32, Kind, Outcome, Reader};
+use crate::platform::{Storage, StoreError};
 
 /// The base's files, in the order the header lists them.
 pub const FILES: [&str; 13] = [
@@ -248,6 +249,14 @@ pub struct Base {
     pub checked: u64,
 }
 
+/// A base's files, read where they are. It borrows the store, so nothing is written while it
+/// lives, and its reads do not fail.
+#[derive(Clone, Copy, Debug)]
+pub struct BaseView<'a> {
+    pub header: &'a Header,
+    files: [&'a [u8]; 13],
+}
+
 fn u32_at(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at * 4..at * 4 + 4].try_into().expect("four"))
 }
@@ -325,8 +334,30 @@ impl Base {
         self.files.iter().map(|file| file.len() as u64).sum()
     }
 
-    fn file(&self, at: usize) -> &[u8] {
-        &self.files[at]
+    /// Its files, read where they are.
+    pub fn view<'a>(&'a self, _io: &'a dyn Storage) -> Result<BaseView<'a>, StoreError> {
+        let mut files: [&'a [u8]; 13] = [&[]; 13];
+        for (slot, file) in files.iter_mut().zip(&self.files) {
+            *slot = file;
+        }
+        Ok(BaseView {
+            header: &self.header,
+            files,
+        })
+    }
+}
+
+impl<'a> BaseView<'a> {
+    pub fn entries(&self) -> u32 {
+        self.header.entries
+    }
+
+    pub fn folders(&self) -> u32 {
+        self.header.folders
+    }
+
+    fn file(&self, at: usize) -> &'a [u8] {
+        self.files[at]
     }
 
     pub fn entry(&self, rank: u32) -> EntryRef<'_> {

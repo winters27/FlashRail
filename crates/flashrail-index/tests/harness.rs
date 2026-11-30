@@ -195,12 +195,12 @@ trait IndexUnderTest: Sized {
         false
     }
     /// What the index knows of a row's place, for a failure's report.
-    fn explain(&self, _row: &Row) -> String {
+    fn explain(&self, _store: &dyn Storage, _row: &Row) -> String {
         String::new()
     }
     /// At a quiet rest: whether the index's store holds an entry the design's liveness would
     /// answer that its walk hides, or the other way round. Only an index with a store says.
-    fn store_check(&self) -> Result<(), String> {
+    fn store_check(&self, _store: &dyn Storage) -> Result<(), String> {
         Ok(())
     }
 }
@@ -259,11 +259,11 @@ impl<I: IndexUnderTest> IndexUnderTest for Opaque<I> {
     fn settled(&self) -> bool {
         self.0.settled()
     }
-    fn explain(&self, row: &Row) -> String {
-        self.0.explain(row)
+    fn explain(&self, store: &dyn Storage, row: &Row) -> String {
+        self.0.explain(store, row)
     }
-    fn store_check(&self) -> Result<(), String> {
-        self.0.store_check()
+    fn store_check(&self, store: &dyn Storage) -> Result<(), String> {
+        self.0.store_check(store)
     }
 }
 
@@ -1611,7 +1611,7 @@ impl World {
                 return keyed;
             }
             // The store holds nothing the design's liveness would answer that the walk hides.
-            if let Err(problem) = index.store_check() {
+            if let Err(problem) = index.store_check(store) {
                 self.fail(format!("at a quiet rest, the store and the walk differ: {problem}"));
                 return keyed;
             }
@@ -1639,21 +1639,21 @@ impl World {
                         self.fail(format!(
                             "at a quiet rest, a row answers that the model does not admit: {row:?}\n  {}\n  the index: {}",
                             self.why(row),
-                            index.explain(row)
+                            index.explain(store, row)
                         ));
                     } else if let Some(row) = model_rows.iter().find(|row| !index_set.contains(row))
                     {
                         self.fail(format!(
                             "at a quiet rest, a row the model admits is missing: {row:?}\n  {}\n  the index: {}",
                             self.why(row),
-                            index.explain(row)
+                            index.explain(store, row)
                         ));
                     }
                     return keyed;
                 }
             } else if !self.check_rows(&rows, "at rest") {
                 if let Some(row) = self.failed_row.take() {
-                    let explained = index.explain(&row);
+                    let explained = index.explain(store, &row);
                     if let Some(failure) = self.failure.as_mut() {
                         failure.push_str(&format!("\n  the index: {explained}"));
                     }
@@ -2594,7 +2594,7 @@ impl IndexUnderTest for Toy {
         self.job.is_none() && !self.switch_waiting && !self.uncommitted
     }
 
-    fn explain(&self, row: &Row) -> String {
+    fn explain(&self, _store: &dyn Storage, row: &Row) -> String {
         let folder = std::path::Path::new(&row.path)
             .parent()
             .map(|parent| parent.to_path_buf())
@@ -4617,8 +4617,8 @@ impl Real {
     }
 
     /// Every folder the stub holds listed, placed in its tree and admitted, on a named root's
-    /// path, or a unit's root, as the index takes it.
-    fn batches(&mut self) -> Vec<UnitBatch> {
+    /// path, or a unit's root, as the index takes it. A store that does not read stopped.
+    fn batches(&mut self, store: &dyn Storage) -> Result<Vec<UnitBatch>, StoreError> {
         let idents = self.admitted();
         let placed = self.stub.placed.borrow().clone();
         let chains: HashSet<(UnitId, FolderKey)> = self
@@ -4648,14 +4648,17 @@ impl Real {
             }
             // Whether the index knows it: a rebuild drops a folder its tree did not place, and a
             // follower lists a folder the index does not know.
-            let index_knows = self
-                .engine
-                .tables(unit)
+            let tables = match self.engine.tables(unit) {
+                Some(tables) => Some(tables.read(store)?),
+                None => None,
+            };
+            let index_knows = tables
+                .as_ref()
                 .is_none_or(|tables| tables.known(key as u64));
             // One the index does not know is listed again only while its tree reaches it:
             // placed, or a usable content lists it (the unlisted rule, design 4.2). A folder
             // placed nowhere that no content lists is never listed (5.1).
-            let index_reaches = match (self.engine.tree(unit), self.engine.tables(unit)) {
+            let index_reaches = match (self.engine.tree(unit), &tables) {
                 (Some(tree), Some(tables)) => {
                     tree.is_placed(&tables.base, key as u64)
                         || tree.unlisted.binary_search(&(key as u64)).is_ok()
@@ -4844,14 +4847,14 @@ impl Real {
         for (unit, listed) in &self.owed {
             by_unit.entry(*unit).or_default().push(listed.clone());
         }
-        by_unit
+        Ok(by_unit
             .into_iter()
             .map(|(unit, listings)| UnitBatch {
                 unit,
                 listings,
                 cursor: self.stub.cursors.get(&unit).copied(),
             })
-            .collect()
+            .collect())
     }
 
     /// The batch the index failed to append: its follower goes back to the durable cursors and
@@ -4965,7 +4968,9 @@ impl IndexUnderTest for Real {
                 Woke::Idle
             };
         }
-        let batches = self.batches();
+        let Ok(batches) = self.batches(&fake.store) else {
+            return Woke::Died;
+        };
         let appended = match self.engine.batch(fake, batches) {
             Ok(appended) => {
                 self.uncommitted = false;
@@ -5064,11 +5069,11 @@ impl IndexUnderTest for Real {
         self.engine.settled() && !self.uncommitted && !self.stub.uncommitted
     }
 
-    fn store_check(&self) -> Result<(), String> {
-        self.engine.search().liveness()
+    fn store_check(&self, store: &dyn Storage) -> Result<(), String> {
+        self.engine.search().liveness(store)
     }
 
-    fn explain(&self, row: &Row) -> String {
+    fn explain(&self, store: &dyn Storage, row: &Row) -> String {
         let _ = self.bounds;
         let mount = self
             .stub
@@ -5090,8 +5095,8 @@ impl IndexUnderTest for Real {
             self.engine.waiting(),
             self.engine.blocked(),
             self.uncommitted,
-            self.engine.describe(row.unit, &names),
-            self.stub.explain(row)
+            self.engine.describe(store, row.unit, &names),
+            self.stub.explain(store, row)
         )
     }
 }
@@ -5309,7 +5314,7 @@ fn first_publish<I: IndexUnderTest>(index: &I, fake: &Fake, world: &Rc<RefCell<W
     world.borrow_mut().shown(&rows);
     let mut w = world.borrow_mut();
     if let (Some(row), Some(failure)) = (w.failed_row.take(), w.failure.as_mut()) {
-        failure.push_str(&format!("\n  the index: {}", index.explain(&row)));
+        failure.push_str(&format!("\n  the index: {}", index.explain(&fake.store, &row)));
     }
     drop(w);
     if let Some(failure) = world.borrow_mut().failure.as_mut() {
@@ -5453,7 +5458,7 @@ fn rest<I: IndexUnderTest>(
         if world.borrow().failure.is_some() {
             let mut w = world.borrow_mut();
             if let (Some(row), Some(failure)) = (w.failed_row.take(), w.failure.as_mut()) {
-                failure.push_str(&format!("\n  the index: {}", index.explain(&row)));
+                failure.push_str(&format!("\n  the index: {}", index.explain(&fake.store, &row)));
             }
             return None;
         }
@@ -5487,7 +5492,7 @@ fn rest<I: IndexUnderTest>(
             }
             let mut w = world.borrow_mut();
             if let (Some(row), Some(failure)) = (w.failed_row.take(), w.failure.as_mut()) {
-                failure.push_str(&format!("\n  the index: {}", index.explain(&row)));
+                failure.push_str(&format!("\n  the index: {}", index.explain(&fake.store, &row)));
             }
         }
     }
@@ -5522,7 +5527,7 @@ fn settle<I: IndexUnderTest>(
             };
             return Some(format!(
                 "at a quiet rest, the index waits on nothing while a job or a commit is owed\n  the index: {}\n  the store: full {} holders {:?} stopped {}",
-                index.explain(&row),
+                index.explain(&fake.store, &row),
                 fake.store.full,
                 fake.store.holders,
                 fake.store.stopped
@@ -7131,11 +7136,11 @@ impl<I: IndexUnderTest> IndexUnderTest for Bounded<I> {
     fn answers_through_the_model(&self) -> bool {
         self.0.answers_through_the_model()
     }
-    fn explain(&self, row: &Row) -> String {
-        self.0.explain(row)
+    fn explain(&self, store: &dyn Storage, row: &Row) -> String {
+        self.0.explain(store, row)
     }
-    fn store_check(&self) -> Result<(), String> {
-        self.0.store_check()
+    fn store_check(&self, store: &dyn Storage) -> Result<(), String> {
+        self.0.store_check(store)
     }
 }
 

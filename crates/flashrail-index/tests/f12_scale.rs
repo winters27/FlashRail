@@ -360,7 +360,8 @@ fn prank_equals_strings() {
     let walk = began.elapsed().as_secs_f64();
     let mut fake = Fake::new(1);
     let (header, _) = build::build(&mut fake.store, &plan(1, 1), &mut live).expect("a build");
-    let base = build::read(&fake.store, 0, 1, true).expect("the base reads");
+    let read = build::read(&fake.store, 0, 1, true).expect("the base reads");
+    let base = read.view(&fake.store).expect("a view");
     let all = paths(&entries);
     let by_name: HashMap<(usize, &str), usize> = entries
         .iter()
@@ -604,6 +605,167 @@ fn open_and_publish_at_the_cap() {
     }
 }
 
+/// A tree of three levels of `wide` folders, each leaf holding one file: its content worked out
+/// when asked, its keys in breadth-first order from the root's 1.
+struct Deep {
+    wide: u64,
+}
+
+impl Deep {
+    /// The folders above level `level`'s first.
+    fn before(&self, level: u32) -> u64 {
+        (0..level).map(|one| self.wide.pow(one)).sum()
+    }
+
+    /// A folder's level and its place in it.
+    fn place(&self, key: u64) -> (u32, u64) {
+        let mut level = 0;
+        while level < 3 && key > self.before(level + 1) {
+            level += 1;
+        }
+        (level, key - 1 - self.before(level))
+    }
+
+    fn folders(&self) -> u64 {
+        self.before(4)
+    }
+
+    /// A folder's names from the root.
+    fn names(&self, key: u64) -> Vec<Vec<u8>> {
+        let (level, mut at) = self.place(key);
+        let mut names = Vec::new();
+        for _ in 0..level {
+            names.push(format!("D{:02}", at % self.wide).into_bytes());
+            at /= self.wide;
+        }
+        names.reverse();
+        names
+    }
+
+    fn parent(&self, key: u64) -> u64 {
+        let (level, at) = self.place(key);
+        match level {
+            0 => 0,
+            _ => 1 + self.before(level - 1) + at / self.wide,
+        }
+    }
+}
+
+impl Live for Deep {
+    fn content(
+        &mut self,
+        _io: &dyn Storage,
+        key: u64,
+    ) -> Result<Option<FolderContent>, StoreError> {
+        let (level, at) = self.place(key);
+        let entries = if level == 3 {
+            vec![Entry {
+                name: b"f.dat".to_vec(),
+                kind: Kind::File,
+                hidden: false,
+                kib: 1,
+                time: 1_000,
+                key: 0,
+            }]
+        } else {
+            (0..self.wide)
+                .map(|one| Entry {
+                    name: format!("D{one:02}").into_bytes(),
+                    kind: Kind::Folder,
+                    hidden: false,
+                    kib: 0,
+                    time: 7,
+                    key: 1 + self.before(level + 1) + at * self.wide + one,
+                })
+                .collect()
+        };
+        Ok(Some(FolderContent {
+            outcome: Outcome::Listed,
+            case_sensitive: false,
+            entries,
+        }))
+    }
+}
+
+/// A publish of one change over as many base folders as P0 has (679,481), the base three folders
+/// deep: each publish reads every base folder's state once. The open, the publishes' median and
+/// the base's read-back with its CRCs are bench lines.
+#[test]
+#[ignore = "release, through build-slot"]
+fn publish_at_p0_s_folders() {
+    let mut fake = Fake::new(14);
+    let mut deep = Deep { wide: 88 };
+    assert!(deep.folders() >= 679_481, "{} folders", deep.folders());
+    let began = Instant::now();
+    build::build(&mut fake.store, &plan(1, 1), &mut deep).expect("a build");
+    build::flush(&mut fake.store, 0, 1).expect("a flush");
+    let built = began.elapsed().as_secs_f64();
+    install_list(&mut fake);
+    // A read-back's checks: every file's CRC, over a copy of it.
+    let began = Instant::now();
+    let copy = build::read(&fake.store, 0, 1, true).expect("the base reads");
+    let copied = began.elapsed().as_secs_f64();
+    let bytes = copy.bytes();
+    drop(copy);
+    let began = Instant::now();
+    let mut index = Index::open(&mut fake, 1, scope(), Bounds::FULL, vec![meta()]).expect("open");
+    let opened = began.elapsed().as_secs_f64();
+    assert_eq!(index.pair(0).map(|pair| pair.0), Some(1), "the base was withdrawn");
+    let first_leaf = 1 + deep.before(3);
+    let mut took = Vec::new();
+    for at in 0..24u64 {
+        let key = first_leaf + at * 28_000;
+        let names = deep.names(key);
+        let mut entries = deep
+            .content(&fake.store, key)
+            .expect("a content")
+            .expect("a leaf")
+            .entries;
+        entries.push(Entry {
+            name: b"g.new".to_vec(),
+            time: 5_000,
+            ..entries[0].clone()
+        });
+        let listed = Listed {
+            header: Header {
+                key,
+                parent: deep.parent(key),
+                name: names.last().expect("a name").clone(),
+                path: records::join_path(&names),
+                time: 7,
+                hidden: false,
+                outcome: Outcome::Listed,
+                case_sensitive: false,
+                stamp: 0,
+            },
+            entries,
+        };
+        let folders = index.counts.tree.folders;
+        let began = Instant::now();
+        let batch = UnitBatch {
+            unit: 0,
+            listings: vec![listed],
+            cursor: None,
+        };
+        assert!(index.batch(&mut fake, vec![batch]).expect("a batch"));
+        took.push(began.elapsed().as_secs_f64());
+        assert_eq!(
+            index.counts.tree.folders - folders,
+            deep.folders(),
+            "a publish did not read each base folder once"
+        );
+    }
+    took.sort_by(f64::total_cmp);
+    println!(
+        "BENCH publish_at_p0_s_folders folders={} bytes={bytes} build {built:.2} s, read back by copy {copied:.3} s, open {opened:.3} s, publish median {:.3} s, worst {:.3} s",
+        deep.folders(),
+        took[12],
+        took[23]
+    );
+    let listed = index.tree(0).expect("a tree").changes.len();
+    assert_eq!(listed, 24, "the changes do not answer");
+}
+
 /// Like [`change`], with folders in place of the new files: each of the first `touched` folders
 /// gets `per` new folders, listed whole, which no listing of their own places, so each is
 /// unlisted.
@@ -796,7 +958,7 @@ fn private_by_rate() {
         } else if per > 0 {
             change(&mut index, &mut fake, touched, files, per);
         }
-        let parts = index.parts(&fake);
+        let parts = index.parts(&fake).expect("the parts");
         let tables = index.tables(0).expect("tables");
         let paths: u64 = tables
             .folders
@@ -807,7 +969,10 @@ fn private_by_rate() {
         // The private part, its change entries taken out; then its places alone.
         let before = held();
         let mut work = Work::default();
-        let mut tree = current_tree(tables, 1, &[], &mut work);
+        let mut tree = {
+            let read = tables.read(&fake.store).expect("a read");
+            current_tree(&read, 1, &[], &mut work)
+        };
         let unlisted = tree.unlisted.len() as u64;
         let changes = std::mem::take(&mut tree.changes);
         let with_changes = held() - before;
@@ -949,7 +1114,7 @@ fn disk_by_rate() {
         .take(512)
         .collect();
     let s9 = |index: &Index, fake: &Fake, label: &str| {
-        let parts = index.parts(fake);
+        let parts = index.parts(fake).expect("the parts");
         let held = parts.base + parts.list + parts.tables + parts.scan;
         let allowed = B_FIXED * parts.base_entries as f64
             + 2.0 * parts.live as f64
@@ -1026,7 +1191,7 @@ fn disk_by_rate() {
     }
     assert!(index.settled(), "the rebuild did not install");
     s9(&index, &fake, "the list empty after the rebuild");
-    let scan = index.parts(&fake).scan;
+    let scan = index.parts(&fake).expect("the parts").scan;
     assert!(
         scan <= SCAN_ENTRY * 1024,
         "the scan array kept {scan} bytes past the switch"

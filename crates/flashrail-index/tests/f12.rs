@@ -436,13 +436,13 @@ fn unplaced_folder_leaves_the_known_set_at_a_rebuild() {
     batch(&mut index, &mut fake, vec![world.listing(ROOT)]).expect("a batch");
     rebuild(&mut index, &mut fake);
     assert!(
-        !index.tables(0).expect("tables").known(wide),
+        !index.tables(0).expect("tables").read(&fake.store).expect("a read").known(wide),
         "the rebuild dropped the folder's content and kept it known"
     );
     world.put(ROOT, entry);
     // As a follower does: the parent's listing, and each folder in it the index does not know.
     let mut listings = vec![world.listing(ROOT)];
-    if !index.tables(0).expect("tables").known(wide) {
+    if !index.tables(0).expect("tables").read(&fake.store).expect("a read").known(wide) {
         listings.push(world.listing(wide));
     }
     batch(&mut index, &mut fake, listings).expect("a batch");
@@ -720,7 +720,7 @@ fn created_and_removed_folders_leave_with_the_next_rewrite() {
     let mut fake = Fake::new(19);
     let (mut index, mut world) = based(&mut fake, 3, 4);
     let folder = *world.folders.keys().nth(1).expect("a folder");
-    let before = index.parts(&fake);
+    let before = index.parts(&fake).expect("the parts");
     let stamps = index.tables(0).expect("tables").stamps.len();
     let gone = churn(&mut index, &mut fake, &mut world, folder, 1_000, 0);
     assert!(
@@ -728,14 +728,14 @@ fn created_and_removed_folders_leave_with_the_next_rewrite() {
         "the churn left no records to drop"
     );
     assert_eq!(
-        index.parts(&fake).live,
+        index.parts(&fake).expect("the parts").live,
         before.live,
         "the live bytes count folders the tree no longer reaches"
     );
     index.start(false);
     finish_job(&mut index, &mut fake);
     assert!(index.settled(), "the rewrite did not install: {:?}", index.job());
-    let after = index.parts(&fake);
+    let after = index.parts(&fake).expect("the parts");
     assert_eq!(
         (after.live, after.folders_with_records),
         (before.live, before.folders_with_records),
@@ -743,7 +743,7 @@ fn created_and_removed_folders_leave_with_the_next_rewrite() {
     );
     let tables = index.tables(0).expect("tables");
     assert_eq!(tables.stamps.len(), stamps, "the rewrite kept their stamps");
-    assert!(gone.iter().all(|key| !tables.known(*key)), "a removed folder is still known");
+    assert!(gone.iter().all(|key| !tables.read(&fake.store).expect("a read").known(*key)), "a removed folder is still known");
     assert_eq!(rows(&index, &fake), world.rows());
     // The same while a rebuild runs: made and removed after its snapshot.
     index.start(true);
@@ -752,7 +752,7 @@ fn created_and_removed_folders_leave_with_the_next_rewrite() {
     finish_job(&mut index, &mut fake);
     assert!(index.settled(), "the rebuild did not install: {:?}", index.job());
     let tables = index.tables(0).expect("tables");
-    assert!(gone.iter().all(|key| !tables.known(*key)), "the switch carried a removed folder");
+    assert!(gone.iter().all(|key| !tables.read(&fake.store).expect("a read").known(*key)), "the switch carried a removed folder");
     let kept: Vec<&u64> = tables.folders.keys().collect();
     assert!(
         kept.iter().all(|key| **key == folder),
@@ -973,6 +973,8 @@ fn an_excluded_folder_keeps_only_its_way_to_a_named_root() {
         let kept = index
             .tables(0)
             .expect("tables")
+            .read(&fake.store)
+            .expect("a read")
             .content(folder)
             .unwrap_or_default();
         assert!(
@@ -980,7 +982,7 @@ fn an_excluded_folder_keeps_only_its_way_to_a_named_root() {
             "an excluded folder keeps {kept:?}"
         );
     }
-    if let Err(problem) = index.search().liveness() {
+    if let Err(problem) = index.search().liveness(&fake.store) {
         panic!("the store holds what the walk hides: {problem}");
     }
     let paths: Vec<String> = rows(&index, &fake).into_iter().map(|row| row.path).collect();
@@ -1012,7 +1014,7 @@ fn the_store_check_names_an_entry_the_walk_hides() {
     batch(&mut index, &mut fake, world.all()).expect("a batch");
     let problem = index
         .search()
-        .liveness()
+        .liveness(&fake.store)
         .expect_err("the check missed a stored entry the walk hides");
     assert!(problem.contains("hidden.txt"), "the check does not name it: {problem}");
 }
@@ -1045,7 +1047,7 @@ fn a_removed_named_root_s_files_answer_nothing_from_its_chain() {
         vec!["C:\\P\\X\\x.txt".to_string(), "C:\\top.txt".to_string()],
         "with C:\\P\\X a named root"
     );
-    if let Err(problem) = index.search().liveness() {
+    if let Err(problem) = index.search().liveness(&fake.store) {
         panic!("with the named root the store answers what the walk hides: {problem}");
     }
     // The root removed: nothing lists P or X again, so the chain stays in the store.
@@ -1053,14 +1055,14 @@ fn a_removed_named_root_s_files_answer_nothing_from_its_chain() {
         .set_scope(&mut fake, Scope { roots: vec!["C:\\".into()], ..named })
         .expect("the new scope");
     assert_eq!(paths(&index, &fake), vec!["C:\\top.txt".to_string()], "after the root went");
-    if let Err(problem) = index.search().liveness() {
+    if let Err(problem) = index.search().liveness(&fake.store) {
         panic!("after the root went the store answers what the walk hides: {problem}");
     }
     index.start(false);
     finish_job(&mut index, &mut fake);
     assert!(index.settled(), "the rewrite did not install: {:?}", index.job());
     assert_eq!(paths(&index, &fake), vec!["C:\\top.txt".to_string()], "after the rewrite");
-    if let Err(problem) = index.search().liveness() {
+    if let Err(problem) = index.search().liveness(&fake.store) {
         panic!("after the rewrite the store answers what the walk hides: {problem}");
     }
 }
@@ -1102,7 +1104,7 @@ fn a_named_root_below_a_link_in_an_excluded_folder_answers() {
         ],
         "the named root below the link, or the excluded link's own row, does not answer"
     );
-    if let Err(problem) = index.search().liveness() {
+    if let Err(problem) = index.search().liveness(&fake.store) {
         panic!("the store answers what the walk hides: {problem}");
     }
 }
@@ -1191,7 +1193,7 @@ fn back_from_an_exclusion(full: bool) {
     assert!(inside.is_empty(), "what X held before the exclusion answers: {inside:?}");
     let tree = index.tree(0).expect("a tree");
     assert!(tree.unlisted.contains(&x), "X is not unlisted once the exclusion went");
-    if let Err(problem) = index.search().liveness() {
+    if let Err(problem) = index.search().liveness(&fake.store) {
         panic!("the store answers what the walk hides: {problem}");
     }
     batch(&mut index, &mut fake, vec![world.listing(x)]).expect("its own listing");
@@ -1291,7 +1293,7 @@ fn a_folder_that_becomes_a_link_answers_none_of_its_files() {
     batch(&mut index, &mut fake, vec![world.listing(p)]).expect("a batch");
     let answered = inside(&index, &fake);
     assert!(answered.is_empty(), "the link's stored files answer: {answered:?}");
-    if let Err(problem) = index.search().liveness() {
+    if let Err(problem) = index.search().liveness(&fake.store) {
         panic!("the store answers what the walk hides below the link: {problem}");
     }
     assert_eq!(rows(&index, &fake), world.rows(), "with X a link");
@@ -1300,7 +1302,7 @@ fn a_folder_that_becomes_a_link_answers_none_of_its_files() {
     assert!(index.settled(), "the rewrite did not install: {:?}", index.job());
     let answered = inside(&index, &fake);
     assert!(answered.is_empty(), "after the rewrite the link's files answer: {answered:?}");
-    if let Err(problem) = index.search().liveness() {
+    if let Err(problem) = index.search().liveness(&fake.store) {
         panic!("after the rewrite the store answers what the walk hides: {problem}");
     }
     assert_eq!(rows(&index, &fake), world.rows(), "with X a link, after the rewrite");
@@ -1313,7 +1315,7 @@ fn a_folder_that_becomes_a_link_answers_none_of_its_files() {
     kind_of_x(&mut world, Kind::Folder);
     batch(&mut index, &mut fake, vec![world.listing(p), world.listing(x)]).expect("a batch");
     assert_eq!(rows(&index, &fake), world.rows(), "after X lists again");
-    if let Err(problem) = index.search().liveness() {
+    if let Err(problem) = index.search().liveness(&fake.store) {
         panic!("after X lists again the store answers what the walk hides: {problem}");
     }
 }

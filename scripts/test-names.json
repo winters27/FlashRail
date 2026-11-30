@@ -6970,7 +6970,8 @@
         "disk_by_rate",
         "open_and_publish_at_the_cap",
         "prank_equals_strings",
-        "private_by_rate"
+        "private_by_rate",
+        "publish_at_p0_s_folders"
       ],
       "run": []
     },
@@ -6993,6 +6994,7 @@
         "a_scope_damaged_in_mid_list_leaves_the_state_before_it",
         "a_scope_goes_before_the_records_made_under_it",
         "a_system_folder_is_dropped_by_the_rule",
+        "a_tail_is_laid_over_the_new_base",
         "a_unit_starts_by_its_roots",
         "an_exclusion_inside_a_folder_mount_holds",
         "an_implicit_root_clears_no_exclusion",
