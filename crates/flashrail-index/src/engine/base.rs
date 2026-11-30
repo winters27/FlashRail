@@ -3,7 +3,7 @@
 //!
 //! | File | Content | Bytes |
 //! | --- | --- | --- |
-//! | `header.bin` | magic, the unit, entries and folders, the root's key, the scope versions it was built under, the rank order's 512 bucket starts, the time order's demoted boundary, each file's length and CRC32, its own CRC | 2.2 KB |
+//! | `header.bin` | magic, version, the unit, entries and folders, the root's key, the scope versions and the scope's digest it was built under, the rank order's 512 bucket starts, the time order's demoted boundary, each file's length and CRC32, its own CRC | 2.2 KB |
 //! | `nodes.bin` | per entry in rank order: its folder's ordinal, its name's offset and length, its kind, its flags (hidden, demoted, and for a folder entry its case-sensitive bit and outcome) | 12 an entry |
 //! | `facts.bin` | per entry: write time and size in KiB | 8 |
 //! | `names.bin` | the names, WTF-8, in rank order | the names |
@@ -51,6 +51,8 @@ pub const F_DEMOTED: u8 = 2;
 pub const F_CASE: u8 = 4;
 
 const MAGIC: &[u8; 4] = b"FRBS";
+/// The header's version: the only one read.
+const VERSION: u32 = 2;
 
 /// The base folder of `unit`'s base `n`.
 pub fn folder_name(unit: u32, n: u64) -> String {
@@ -70,6 +72,8 @@ pub struct Header {
     pub root: u64,
     pub noise_version: u32,
     pub defaults_version: u32,
+    /// The digest of the unit's scope at the snapshot it was built from.
+    pub digest: u64,
     /// The first rank of each of the 512 buckets, and the end.
     pub buckets: Vec<u32>,
     /// The first time-order position of a demoted entry.
@@ -82,13 +86,14 @@ impl Header {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(2304);
         out.extend(MAGIC);
-        out.extend(1u32.to_le_bytes());
+        out.extend(VERSION.to_le_bytes());
         out.extend(self.unit.to_le_bytes());
         out.extend(self.entries.to_le_bytes());
         out.extend(self.folders.to_le_bytes());
         out.extend(self.root.to_le_bytes());
         out.extend(self.noise_version.to_le_bytes());
         out.extend(self.defaults_version.to_le_bytes());
+        out.extend(self.digest.to_le_bytes());
         out.extend(self.tdemoted.to_le_bytes());
         for start in &self.buckets {
             out.extend(start.to_le_bytes());
@@ -112,13 +117,17 @@ impl Header {
         if crc32(body) != u32::from_le_bytes(crc.try_into().ok()?) {
             return None;
         }
-        let mut at = Reader { bytes: body, at: 8 };
+        let mut at = Reader { bytes: body, at: 4 };
+        if at.u32()? != VERSION {
+            return None;
+        }
         let unit = at.u32()?;
         let entries = at.u32()?;
         let folders = at.u32()?;
         let root = at.u64()?;
         let noise_version = at.u32()?;
         let defaults_version = at.u32()?;
+        let digest = at.u64()?;
         let tdemoted = at.u32()?;
         let mut buckets = Vec::with_capacity(513);
         for _ in 0..513 {
@@ -139,6 +148,7 @@ impl Header {
             root,
             noise_version,
             defaults_version,
+            digest,
             buckets,
             tdemoted,
             lengths,
@@ -245,7 +255,7 @@ fn u32_at(bytes: &[u8], at: usize) -> u32 {
 impl Base {
     /// The base of a unit that has none yet: its root alone, no entries.
     pub fn empty(unit: u32, root: u64) -> Self {
-        let built = super::build::empty(unit, root);
+        let built = super::build::empty(unit, root, 0);
         Base::from_files(0, &built.header.encode(), built.files, true).expect("an empty base reads")
     }
 

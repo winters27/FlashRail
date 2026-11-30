@@ -296,6 +296,7 @@ fn plan(n: u64, root: u64) -> Plan {
         demote_system: true,
         noise_version: 1,
         defaults_version: 1,
+        digest: 0,
         run_bytes: 8 << 20,
         attempt: 0,
     }
@@ -417,6 +418,15 @@ fn prank_equals_strings() {
 
 // ------------------------------------------------------------------ synthetic bases
 
+/// A list of no records as the index writes one: its header, the unit's `SCOPE`, one `COMMIT`.
+fn opening(header: &records::ListHeader) -> Vec<u8> {
+    let stored = flashrail_index::engine::scope::in_force(&scope(), &[(0, "C:")], 0, None);
+    let mut out = header.encode();
+    out.extend(stored.encode());
+    out.extend(header.last.encode());
+    out
+}
+
 /// A base of `folders` folders of `files` files under the root of unit 0, built straight into
 /// the fake's store as base 1, its pair named by `CURRENT`.
 pub fn synthetic(fake: &mut Fake, folders: u32, files: u32) {
@@ -458,7 +468,7 @@ pub fn synthetic(fake: &mut Fake, folders: u32, files: u32) {
         },
     };
     fake.store.create(&list, false).expect("a list");
-    fake.store.write(&list, 0, &header.encode()).expect("its header");
+    fake.store.write(&list, 0, &opening(&header)).expect("its opening");
     fake.store.flush(&list).expect("a flush");
     flashrail_index::engine::storage::install(
         &mut fake.store,
@@ -466,6 +476,7 @@ pub fn synthetic(fake: &mut Fake, folders: u32, files: u32) {
             unit: 0,
             base: 1,
             list: 0,
+            absent_since: 0,
         },
         flashrail_index::engine::storage::Replace::Handle,
     )
@@ -475,6 +486,7 @@ pub fn synthetic(fake: &mut Fake, folders: u32, files: u32) {
 pub fn scope() -> Scope {
     Scope {
         roots: vec!["C:\\".into()],
+        implicit: Vec::new(),
         excluded: Vec::new(),
         drop_system: false,
         noise_version: 1,
@@ -561,6 +573,7 @@ fn open_and_publish_at_the_cap() {
         let mut fake = Fake::new(11);
         synthetic(&mut fake, folders, files);
         let mut index = Index::open(&mut fake, 1, scope(), Bounds::FULL, vec![meta()]).expect("open");
+        assert_eq!(index.pair(0).map(|pair| pair.0), Some(1), "the base was withdrawn");
         change(&mut index, &mut fake, folders, files, per);
         drop(index);
         fake.store.stop(flashrail_index::platform::fake::store::StopKind::Kill);
@@ -772,6 +785,7 @@ fn private_by_rate() {
         let mut fake = Fake::new(12);
         synthetic(&mut fake, folders, files);
         let mut index = Index::open(&mut fake, 1, scope(), Bounds::FULL, vec![meta()]).expect("open");
+        assert_eq!(index.pair(0).map(|pair| pair.0), Some(1), "the base was withdrawn");
         if new_folders {
             change_folders(&mut index, &mut fake, touched, files, per);
         } else if per > 0 {
@@ -924,6 +938,7 @@ fn disk_by_rate() {
     // S9 at the list empty, at the cap, at the priority point, and empty again after a rebuild.
     install_list(&mut fake);
     let mut index = Index::open(&mut fake, 1, scope(), Bounds::FULL, vec![meta()]).expect("open");
+    assert_eq!(index.pair(0).map(|pair| pair.0), Some(1), "the base was withdrawn");
     let folders: Vec<usize> = (0..entries.len())
         .filter(|at| entries[*at].dir && *at > 0)
         .take(512)
@@ -1032,7 +1047,7 @@ fn install_list(fake: &mut Fake) {
         last: records::Commit::default(),
     };
     fake.store.create(&list, false).expect("a list");
-    fake.store.write(&list, 0, &header.encode()).expect("its header");
+    fake.store.write(&list, 0, &opening(&header)).expect("its opening");
     fake.store.flush(&list).expect("a flush");
     flashrail_index::engine::storage::install(
         &mut fake.store,
@@ -1040,6 +1055,7 @@ fn install_list(fake: &mut Fake) {
             unit: 0,
             base: 1,
             list: 0,
+            absent_since: 0,
         },
         flashrail_index::engine::storage::Replace::Handle,
     )

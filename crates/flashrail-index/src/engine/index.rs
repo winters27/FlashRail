@@ -22,6 +22,7 @@ use super::base::Base;
 use super::build::{self, FolderContent, Live, Plan};
 use super::publish::{Published, RootAt, Search, Shared, UnitView};
 use super::records::{self, text, Commit, Entry, Header, Kind, ListHeader, Record, Repl, HEADER};
+use super::scope::{in_force, StoredScope};
 use super::storage::{self, Current, Deletes, Replace};
 use super::tables::Tables;
 use super::tree::{current_tree, kept_on_the_way, Tree, Work};
@@ -61,6 +62,8 @@ impl Bounds {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scope {
     pub roots: Vec<String>,
+    /// Roots nobody typed, walked after `roots`: they clear no exclusion.
+    pub implicit: Vec<String>,
     pub excluded: Vec<String>,
     pub drop_system: bool,
     pub noise_version: u32,
@@ -151,6 +154,12 @@ struct Unit {
     /// length and never more, so a growth past it maps the list again.
     list_map: Option<MapId>,
     list_mapped: u64,
+    /// What the list's last `SCOPE` says, and its bytes; `None` for a unit with no list yet.
+    stored: Option<StoredScope>,
+    scope_len: u64,
+    /// The furthest byte an append has written in this process: what lies between `end` and it
+    /// may be whole records of a failed one.
+    ragged: u64,
 }
 
 impl Unit {
@@ -164,6 +173,7 @@ impl Unit {
             stamps: self.counter,
             flags: 0,
             since: 0,
+            pending: Vec::new(),
         }
     }
 }
@@ -308,18 +318,23 @@ impl Index {
             let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut tables = Tables::new(id, Arc::new(base), header.floor);
                 let (records, end) = records::replay(&bytes);
-                let mut last = header.last;
+                let mut last = header.last.clone();
+                let mut stored = None;
                 for (at, record) in &records {
                     match record {
                         Record::Repl(repl) => tables.apply(repl, *at),
-                        Record::Commit(commit) => last = *commit,
+                        Record::Scope(scope) => stored = Some(scope.clone()),
+                        Record::Commit(commit) => last = commit.clone(),
                     }
                 }
+                // A list whose scope is not known, with no `SCOPE` before its last `COMMIT`, is
+                // withdrawn as a corrupt one is.
+                let stored: StoredScope = stored?;
                 let mut work = Work::default();
                 let _ = current_tree(&tables, root, &[], &mut work);
-                (tables, end, last)
+                Some((tables, end, last, stored))
             }));
-            let Ok((tables, end, last)) = decoded else {
+            let Ok(Some((tables, end, last, stored))) = decoded else {
                 continue;
             };
             currents.push(current);
@@ -334,13 +349,19 @@ impl Index {
                     end,
                     len: bytes.len() as u64,
                     cursor: last.cursor,
-                    // The stamp counter restarts above the last durable `COMMIT`'s, and above
-                    // the floor, so no listing after an open reads as older than its base.
-                    counter: (last.stamps + 1).max(header.floor + 1),
+                    // The stamp counter restarts above the last durable `COMMIT`'s, above the
+                    // floor, so no listing after an open reads as older than its base, and above
+                    // every stamp its scope names.
+                    counter: (last.stamps + 1)
+                        .max(header.floor + 1)
+                        .max(stored.newest_stamp() + 1),
                     tree: Arc::new(Tree::default()),
                     maps: Vec::new(),
                     list_map: None,
                     list_mapped: 0,
+                    scope_len: stored.encode().len() as u64,
+                    stored: Some(stored),
+                    ragged: 0,
                 },
             );
             // What follows the last `COMMIT` is zeroed and flushed before the first append.
@@ -373,6 +394,9 @@ impl Index {
                         maps: Vec::new(),
                         list_map: None,
                         list_mapped: 0,
+                        stored: None,
+                        scope_len: 0,
+                        ragged: 0,
                     },
                 );
             }
@@ -482,6 +506,9 @@ impl Index {
                             maps: Vec::new(),
                             list_map: None,
                             list_mapped: 0,
+                            stored: None,
+                            scope_len: 0,
+                            ragged: 0,
                         },
                     );
                     changed = true;
@@ -614,6 +641,7 @@ impl Index {
                     changed: Vec::new(),
                     removed: Vec::new(),
                     total: total.unwrap_or(0),
+                    dates: Vec::new(),
                 }
             })
             .collect()
@@ -693,13 +721,26 @@ impl Index {
         out
     }
 
-    /// Makes a unit's folder: its first base (its root alone), an empty list, and `CURRENT`.
+    /// The scope a unit's next record is appended under, as its `SCOPE` says it.
+    fn scope_of(&self, id: u32) -> StoredScope {
+        let mounts: Vec<(u32, &str)> = self
+            .units
+            .values()
+            .map(|unit| (unit.meta.id, unit.meta.mount.as_str()))
+            .collect();
+        in_force(&self.scope, &mounts, id, self.units[&id].stored.as_ref())
+    }
+
+    /// Makes a unit's folder: its first base (its root alone), a list of its `SCOPE` alone, and
+    /// `CURRENT`.
     fn make(&mut self, io: &mut dyn EngineIo, id: u32) -> Result<(), StoreError> {
-        let unit = self.units.get_mut(&id).expect("a known unit");
-        if unit.made {
+        if self.units[&id].made {
             return Ok(());
         }
-        build::write_empty(io.storage(), id, 0, unit.meta.root)?;
+        let scope = self.scope_of(id);
+        let unit = &self.units[&id];
+        let (root, commit) = (unit.meta.root, unit.commit());
+        build::write_empty(io.storage(), id, 0, root, scope.scope.digest())?;
         build::flush(io.storage(), id, 0)?;
         let list = storage::list_name(id, 0, 0);
         let header = ListHeader {
@@ -707,23 +748,25 @@ impl Index {
             base: 0,
             list: 0,
             floor: 0,
-            last: unit.commit(),
+            last: commit.clone(),
         };
-        io.storage().create(&list, false)?;
-        io.storage().write(&list, 0, &header.encode())?;
-        io.storage().flush(&list)?;
+        let (_, end, len) = self.write_list(io, &list, &header, &scope, &[], commit)?;
         storage::install(
             io.storage(),
             Current {
                 unit: id,
                 base: 0,
                 list: 0,
+                absent_since: 0,
             },
             Replace::Handle,
         )?;
+        let unit = self.units.get_mut(&id).expect("a known unit");
         unit.made = true;
-        unit.end = HEADER as u64;
-        unit.len = HEADER as u64;
+        unit.end = end;
+        unit.len = len;
+        unit.scope_len = scope.encode().len() as u64;
+        unit.stored = Some(scope);
         Ok(())
     }
 
@@ -797,6 +840,7 @@ impl Index {
                     whole: true,
                     changed: entries,
                     removed: Vec::new(),
+                    dates: Vec::new(),
                 })
             } else {
                 unit.tables.prepare(&listed.header, &entries, &mut steps)
@@ -829,8 +873,9 @@ impl Index {
         Ok(true)
     }
 
-    /// Appends `repls` to a unit's list, then one `COMMIT` carrying `cursor` (else the unit's
-    /// last) and one flush, and applies them to its tables (design 4.1).
+    /// Appends `repls` to a unit's list, an owed `SCOPE` first, then one `COMMIT` carrying
+    /// `cursor` (else the unit's last) and one flush, and applies them to its tables (design
+    /// 4.1).
     fn append(
         &mut self,
         io: &mut dyn EngineIo,
@@ -839,21 +884,27 @@ impl Index {
         cursor: Option<Cursor>,
     ) -> Result<(), StoreError> {
         self.make(io, id)?;
+        let scope = self.scope_of(id);
         let unit = self.units.get_mut(&id).expect("a known unit");
         let list = unit.list();
+        // A `SCOPE` is owed whenever the last one is not the scope these are appended under.
+        let owed = unit.stored.as_ref() != Some(&scope);
+        let opening = if owed { scope.encode() } else { Vec::new() };
+        let start = unit.end;
         let mut bytes: Vec<(u64, Vec<u8>)> = Vec::new();
-        let mut at = unit.end;
+        let mut at = start + opening.len() as u64;
         for repl in repls {
             let encoded = repl.encode();
             bytes.push((at, encoded.clone()));
             at += encoded.len() as u64;
         }
         let cursor = cursor.or(unit.cursor);
-        let commit = Commit {
+        let mut commit = Commit {
             cursor,
             stamps: unit.counter,
             flags: 0,
             since: 0,
+            pending: Vec::new(),
         }
         .encode();
         let end = at + commit.len() as u64;
@@ -863,6 +914,16 @@ impl Index {
             let len = end.div_ceil(step) * step;
             io.storage().set_len(&list, len)?;
             unit.len = len;
+        }
+        // What a failed append left past the end is never read as records that follow: the length
+        // word there is 0. Fewer than four bytes to the file's end hold no frame.
+        if end < unit.ragged {
+            let room = (unit.len - end).min(4) as usize;
+            commit.extend(&[0u8; 4][..room]);
+        }
+        unit.ragged = unit.ragged.max(end);
+        if owed {
+            io.storage().write(&list, start, &opening)?;
         }
         for (offset, record) in &bytes {
             io.storage().write(&list, *offset, record)?;
@@ -877,10 +938,14 @@ impl Index {
         }
         unit.end = end;
         unit.cursor = cursor;
+        if owed {
+            unit.scope_len = opening.len() as u64;
+            unit.stored = Some(scope);
+        }
         self.counts.repls += repls.len() as u64;
         self.counts.commits += 1;
         self.counts.flushes += 1;
-        self.counts.bytes += end - bytes[0].0;
+        self.counts.bytes += end - start;
         Ok(())
     }
 
@@ -918,7 +983,7 @@ impl Index {
                 });
             }
             let live = unit.tables.live_bytes(&unit.tree);
-            let superseded = (unit.end - HEADER as u64).saturating_sub(live);
+            let superseded = (unit.end - HEADER as u64 - unit.scope_len).saturating_sub(live);
             if superseded >= self.bounds.rewrite_floor.max(live) {
                 return Some(Job::Rewrite { unit: *id, step: 0 });
             }
@@ -1040,6 +1105,7 @@ impl Index {
                 // snapshot is below it and every one after above it, so a listing taken next is
                 // newer than the base even when none came between this step and the switch.
                 let floor = self.take_stamp(id);
+                let digest = self.scope_of(id).scope.digest();
                 let unit = &self.units[&id];
                 let n = unit.n + 1;
                 let snapshot = unit.end;
@@ -1051,6 +1117,7 @@ impl Index {
                     demote_system: !self.scope.drop_system,
                     noise_version: self.scope.noise_version,
                     defaults_version: self.scope.defaults_version,
+                    digest,
                     run_bytes: self.bounds.run_bytes,
                     attempt: self.attempts,
                 };
@@ -1149,6 +1216,7 @@ impl Index {
                         changed: Vec::new(),
                         removed: Vec::new(),
                         total: new_base.child_count(ordinal) as u32,
+                        dates: Vec::new(),
                     });
                 }
                 continue;
@@ -1168,6 +1236,7 @@ impl Index {
                 changed,
                 removed,
                 total: now.len() as u32,
+                dates: Vec::new(),
             });
         }
         // A folder in neither the new base nor the tail (the tree did not place it at the
@@ -1185,7 +1254,8 @@ impl Index {
             last: unit.commit(),
         };
         let commit = unit.commit();
-        let written = self.write_list(io, &list, &header, &tail, commit)?;
+        let scope = self.scope_of(id);
+        let written = self.write_list(io, &list, &header, &scope, &tail, commit)?;
         io.reach(Point::InsideSwitch(0));
         match storage::install(
             io.storage(),
@@ -1193,6 +1263,7 @@ impl Index {
                 unit: id,
                 base: n,
                 list: 0,
+                absent_since: 0,
             },
             self.replace,
         ) {
@@ -1219,6 +1290,9 @@ impl Index {
         unit.k = 0;
         unit.end = written.1;
         unit.len = written.2;
+        unit.scope_len = scope.encode().len() as u64;
+        unit.stored = Some(scope);
+        unit.ragged = 0;
         let mut gone = build::files_of(id, old.0);
         gone.push(storage::list_name(id, old.0, old.1));
         self.job = None;
@@ -1232,18 +1306,20 @@ impl Index {
         Ok(())
     }
 
-    /// Writes a list: its header, its records, one `COMMIT`, flushed. Answers each record's
-    /// offset, where the `COMMIT` ends and the file's length.
+    /// Writes a list: its header, its unit's `SCOPE`, its records, one `COMMIT`, in one write,
+    /// flushed. Answers each record's offset, where the `COMMIT` ends and the file's length.
     #[allow(clippy::type_complexity)]
     fn write_list(
         &mut self,
         io: &mut dyn EngineIo,
         list: &str,
         header: &ListHeader,
+        scope: &StoredScope,
         repls: &[Repl],
         commit: Commit,
     ) -> Result<(Vec<(u64, Repl)>, u64, u64), StoreError> {
         let mut bytes = header.encode();
+        bytes.extend(scope.encode());
         let mut placed = Vec::with_capacity(repls.len());
         for repl in repls {
             placed.push((bytes.len() as u64, repl.clone()));
@@ -1263,6 +1339,7 @@ impl Index {
     }
 
     fn step_rewrite(&mut self, io: &mut dyn EngineIo, id: u32, step: u32) -> Result<(), StoreError> {
+        let scope = self.scope_of(id);
         let unit = &self.units[&id];
         let k = unit.k + 1;
         let list = storage::list_name(id, unit.n, k);
@@ -1285,13 +1362,13 @@ impl Index {
         let commit = unit.commit();
         match step {
             0 => {
-                self.write_list(io, &list, &header, &repls, commit)?;
+                self.write_list(io, &list, &header, &scope, &repls, commit)?;
                 self.job = Some(Job::Rewrite { unit: id, step: 1 });
                 io.reach(Point::InsideRewrite(0));
             }
             _ => {
                 // Batches may have appended since step 0: the file is written again whole.
-                let written = self.write_list(io, &list, &header, &repls, commit)?;
+                let written = self.write_list(io, &list, &header, &scope, &repls, commit)?;
                 io.reach(Point::InsideRewrite(1));
                 let n = self.units[&id].n;
                 match storage::install(
@@ -1300,6 +1377,7 @@ impl Index {
                         unit: id,
                         base: n,
                         list: k,
+                        absent_since: 0,
                     },
                     self.replace,
                 ) {
@@ -1329,6 +1407,9 @@ impl Index {
                 unit.k = k;
                 unit.end = written.1;
                 unit.len = written.2;
+                unit.scope_len = scope.encode().len() as u64;
+                unit.stored = Some(scope);
+                unit.ragged = 0;
                 let n = unit.n;
                 self.job = None;
                 self.waiting = false;

@@ -209,6 +209,7 @@ impl World {
 pub fn scope() -> Scope {
     Scope {
         roots: vec!["C:\\".into()],
+        implicit: Vec::new(),
         excluded: Vec::new(),
         drop_system: false,
         noise_version: 1,
@@ -1195,6 +1196,40 @@ fn back_from_an_exclusion(full: bool) {
     }
     batch(&mut index, &mut fake, vec![world.listing(x)]).expect("its own listing");
     assert_eq!(rows(&index, &fake), world.rows(), "after its own listing");
+}
+
+/// An append whose flush failed leaves its records and its `COMMIT` past the list's end. The next
+/// append ends exactly where one of those records starts, and an open reads none of them: what
+/// follows the new `COMMIT` is a length of 0.
+#[test]
+fn a_refused_append_s_bytes_are_never_replayed() {
+    let mut fake = Fake::new(33);
+    let mut world = World::new();
+    let p = world.mkdir(ROOT, "P");
+    let q = world.mkdir(ROOT, "Q");
+    let mut index = open(&mut fake, 1).expect("open");
+    batch(&mut index, &mut fake, world.all()).expect("a batch");
+    // P's record is longer than its next one by exactly a COMMIT.
+    let commit = Commit::default().encode().len();
+    let long = format!("{}p.txt", "x".repeat(commit));
+    world.put(p, file(&long, 1, 1));
+    world.put(q, file("q.txt", 1, 1));
+    let end = index.pair(0).expect("a pair").2;
+    let listings = vec![world.listing(p), world.listing(q)];
+    fake.store.fail_flush = true;
+    assert_eq!(batch(&mut index, &mut fake, listings), Err(StoreError::Full));
+    assert_eq!(index.pair(0).expect("a pair").2, end, "a refused append moved the end");
+    world.remove(p, &long).expect("P's file");
+    world.remove(q, "q.txt").expect("Q's file");
+    world.put(p, file("p.txt", 1, 1));
+    let listings = vec![world.listing(p), world.listing(q)];
+    assert!(batch(&mut index, &mut fake, listings).expect("the batch again"));
+    assert_eq!(rows(&index, &fake), world.rows());
+    drop(index);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    let index = open(&mut fake, 1).expect("open");
+    assert_eq!(rows(&index, &fake), world.rows(), "what the refused append left was replayed");
 }
 
 /// A rebuild's floor is a stamp of its own. After an open forgets the content stamps, a rebuild

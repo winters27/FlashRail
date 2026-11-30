@@ -1,6 +1,7 @@
 //! The engine, written over the platform traits only (design 3.1).
 //!
 //! - [`records`]: the change list's format, the difference a `REPL` holds, names as WTF-8.
+//! - [`scope`]: a unit's scope as its list holds it, and the settings resolved to a unit.
 //! - [`order`]: the displayed path's byte order from the tree, and the rank and time orders.
 //! - [`base`]: a unit's base, read in place.
 //! - [`build`]: building a base from the live tree in fixed runs.
@@ -20,6 +21,7 @@ pub mod memory;
 pub mod order;
 pub mod publish;
 pub mod records;
+pub mod scope;
 pub mod storage;
 pub mod tables;
 pub mod tree;

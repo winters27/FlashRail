@@ -4493,6 +4493,7 @@ impl Search for RealSearch {
 fn engine_scope(scope: &Scope) -> EngineScope {
     EngineScope {
         roots: scope.roots.clone(),
+        implicit: Vec::new(),
         excluded: scope.excluded.clone(),
         drop_system: scope.system == model::SystemRule::Drop,
         noise_version: scope.noise_version,

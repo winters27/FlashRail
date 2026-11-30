@@ -127,6 +127,8 @@ pub struct FakeStore {
     /// Fail the `nth` (from 0) coming write to a `delete_on_close` table temp file (`\t-*.tmp`)
     /// with `Full`, once, to test post-`COMMIT` reload fallback.
     pub fail_table_write: Option<u32>,
+    /// Fail the next flush with `Full`, once: what was written stays, not durable.
+    pub fail_flush: bool,
     /// Stop at the `nth` (from 0) coming write of this kind, as this kind of stop.
     pub stop_at: Option<(WriteKind, u32, StopKind)>,
     pub stopped: bool,
@@ -180,6 +182,7 @@ impl FakeStore {
             free_bytes: None,
             fail_write: None,
             fail_table_write: None,
+            fail_flush: false,
             stop_at: None,
             stopped: false,
             last_stop: None,
@@ -586,6 +589,9 @@ impl Storage for FakeStore {
         let Some(&inode) = self.names.get(file) else {
             return Err(StoreError::Missing);
         };
+        if std::mem::take(&mut self.fail_flush) {
+            return Err(StoreError::Full);
+        }
         self.point(WriteKind::Flush, file)?;
         let entry = self.inodes.get_mut(&inode).expect("named");
         entry.durable = entry.current.clone();

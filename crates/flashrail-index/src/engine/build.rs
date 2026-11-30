@@ -44,6 +44,8 @@ pub struct Plan {
     pub demote_system: bool,
     pub noise_version: u32,
     pub defaults_version: u32,
+    /// The digest of the unit's scope at the snapshot.
+    pub digest: u64,
     /// The run size of every sort, in bytes.
     pub run_bytes: usize,
     /// Which try at this base it is: scratch names carry it, so a try never meets a file an
@@ -1048,6 +1050,7 @@ fn build_in(
         root: plan.root,
         noise_version: plan.noise_version,
         defaults_version: plan.defaults_version,
+        digest: plan.digest,
         buckets,
         tdemoted: not_demoted,
         lengths,
@@ -1066,7 +1069,7 @@ pub struct EmptyBase {
     pub files: Vec<Vec<u8>>,
 }
 
-pub fn empty(unit: u32, root: u64) -> EmptyBase {
+pub fn empty(unit: u32, root: u64, digest: u64) -> EmptyBase {
     let mut files: Vec<Vec<u8>> = vec![Vec::new(); FILES.len()];
     let mut folder = root.to_le_bytes().to_vec();
     folder.extend(0u32.to_le_bytes());
@@ -1093,6 +1096,7 @@ pub fn empty(unit: u32, root: u64) -> EmptyBase {
             root,
             noise_version: 0,
             defaults_version: 0,
+            digest,
             buckets: vec![0; 513],
             tdemoted: 0,
             lengths,
@@ -1103,8 +1107,14 @@ pub fn empty(unit: u32, root: u64) -> EmptyBase {
 }
 
 /// Writes a unit's first base (its root alone) into `base-<n>\`, unflushed.
-pub fn write_empty(io: &mut dyn Storage, unit: u32, n: u64, root: u64) -> Result<(), StoreError> {
-    let made = empty(unit, root);
+pub fn write_empty(
+    io: &mut dyn Storage,
+    unit: u32,
+    n: u64,
+    root: u64,
+    digest: u64,
+) -> Result<(), StoreError> {
+    let made = empty(unit, root, digest);
     for (at, name) in FILES.iter().enumerate() {
         let path = base::file_name(unit, n, name);
         io.create(&path, false)?;

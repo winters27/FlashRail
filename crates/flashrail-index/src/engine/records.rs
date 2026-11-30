@@ -1,5 +1,5 @@
-//! The change list's format (design 4.1): its one-sector header, the framed records `REPL` and
-//! `COMMIT`, the difference a `REPL` holds, and names as WTF-8.
+//! The change list's format (design 4.1): its one-sector header, the framed records `REPL`,
+//! `COMMIT` and `SCOPE`, the difference a `REPL` holds, and names as WTF-8.
 //!
 //! - **Frame**: `[length u32][CRC32 u32][kind u8][body]`, the length counting the kind and the
 //!   body and the CRC covering both. A length of 0, a frame running past the file or a bad CRC
@@ -10,15 +10,26 @@
 //!   the lengths of its name and path, how many children it changes and removes, how many it
 //!   holds after, then the name, the path (names joined by `\`), each child added or changed
 //!   and each exact name removed. A folder with no content before writes every child (`whole`).
+//!   A keyed child may carry two stamps of 8 bytes, `placed` and `entered`, after its key; a
+//!   stamp of 0 is not written.
 //! - **`COMMIT`**: the journal id, the applied cursor and its fingerprint, the stamp counter,
-//!   the flags and the pending set (empty until card F1.2b).
-//! - **Header**: one 512-byte sector with its own CRC in its last four bytes: magic, unit, the
-//!   base `n` and list `k`, the floor stamp and the last `COMMIT` when it was written.
+//!   the flags and the pending set: 9 bytes a folder, its key and a flags byte.
+//! - **`SCOPE`** ([`super::scope`]): the unit's scope. Every record follows the one it was
+//!   appended under, and a list starts with one; a list with none before its last `COMMIT` is
+//!   withdrawn.
+//! - **Header**: one 512-byte sector with its own CRC in its last four bytes: magic, version,
+//!   unit, the base `n` and list `k`, the floor stamp and the last `COMMIT` when it was written,
+//!   without its pending set. Another version is withdrawn.
+//!
+//! A decoder refuses an entry's reserved bit, a stamp on a kind with no key, a stamp of 0 under
+//! its bit, an unknown `SCOPE`, root or pending flag and a byte left over: each ends the replay
+//! as a bad CRC does.
 //!
 //! Keys are 64-bit NTFS file references with their sequence numbers; ReFS's 128 bits widen the
 //! format at card F1.5b. Names are WTF-8: UTF-16 with an unpaired surrogate kept, compared as
 //! bytes, which orders them by code point.
 
+use super::scope::StoredScope;
 use crate::platform::{Cursor, Fingerprint};
 
 // ------------------------------------------------------------------ CRC32
@@ -150,6 +161,9 @@ pub enum Kind {
     Rule = 4,
     /// A folder on a named root's path that the filters would drop: placed, never answering.
     Chain = 5,
+    /// The next name of a named root's way below a folder that lists nothing, when the open of
+    /// it was busy or refused (`kib` 1): no key, never answering.
+    Probe = 6,
 }
 
 impl Kind {
@@ -161,6 +175,7 @@ impl Kind {
             3 => Kind::Partial,
             4 => Kind::Rule,
             5 => Kind::Chain,
+            6 => Kind::Probe,
             _ => return None,
         })
     }
@@ -228,35 +243,70 @@ impl Entry {
         1 + 4 + 4 + if self.kind.keyed() { 8 } else { 0 } + 2 + self.name.len()
     }
 
-    fn encode(&self, out: &mut Vec<u8>) {
-        out.push(self.kind as u8 | if self.hidden { 0x80 } else { 0 });
+    /// The entry with its record's two stamps for it, each written when it is not 0.
+    fn encode(&self, placed: u64, entered: u64, out: &mut Vec<u8>) {
+        debug_assert!(self.kind.keyed() || (placed, entered) == (0, 0));
+        out.push(
+            self.kind as u8
+                | if placed != 0 { PLACED } else { 0 }
+                | if entered != 0 { ENTERED } else { 0 }
+                | if self.hidden { HIDDEN } else { 0 },
+        );
         out.extend(self.kib.to_le_bytes());
         out.extend(self.time.to_le_bytes());
         if self.kind.keyed() {
             out.extend(self.key.to_le_bytes());
         }
+        for stamp in [placed, entered] {
+            if stamp != 0 {
+                out.extend(stamp.to_le_bytes());
+            }
+        }
         out.extend((self.name.len() as u16).to_le_bytes());
         out.extend(&self.name);
     }
 
-    fn decode(at: &mut Reader<'_>) -> Option<Self> {
+    /// The entry, and its record's two stamps for it, 0 for one not written.
+    fn decode(at: &mut Reader<'_>) -> Option<(Self, u64, u64)> {
         let byte = at.u8()?;
-        let kind = Kind::from_byte(byte & 0x7F)?;
+        if byte & RESERVED != 0 {
+            return None;
+        }
+        let kind = Kind::from_byte(byte & KIND)?;
+        if byte & (PLACED | ENTERED) != 0 && !kind.keyed() {
+            return None;
+        }
         let kib = at.u32()?;
         let time = at.u32()?;
         let key = if kind.keyed() { at.u64()? } else { 0 };
+        let mut stamp = |bit: u8| -> Option<u64> {
+            if byte & bit == 0 {
+                return Some(0);
+            }
+            at.u64().filter(|stamp| *stamp != 0)
+        };
+        let placed = stamp(PLACED)?;
+        let entered = stamp(ENTERED)?;
         let len = at.u16()? as usize;
         let name = at.bytes(len)?.to_vec();
-        Some(Entry {
+        let entry = Entry {
             name,
             kind,
-            hidden: byte & 0x80 != 0,
+            hidden: byte & HIDDEN != 0,
             kib,
             time,
             key,
-        })
+        };
+        Some((entry, placed, entered))
     }
 }
+
+/// The bits of an entry's first byte in a `REPL`.
+const KIND: u8 = 0x0F;
+const PLACED: u8 = 0x10;
+const ENTERED: u8 = 0x20;
+const RESERVED: u8 = 0x40;
+const HIDDEN: u8 = 0x80;
 
 /// Whether two entries are the same entry with the same facts: the exact name, the kind, the
 /// hidden bit, the size, the write time and the key (design 3.2: compared exactly, never
@@ -387,6 +437,7 @@ pub fn join_path(names: &[Vec<u8>]) -> Vec<u8> {
 
 pub const KIND_REPL: u8 = 1;
 pub const KIND_COMMIT: u8 = 2;
+pub const KIND_SCOPE: u8 = 3;
 
 /// The fixed part of a `REPL`, frame included (S20).
 pub const REPL_FIXED: usize = 56;
@@ -405,16 +456,27 @@ pub struct Repl {
     pub removed: Vec<Vec<u8>>,
     /// How many children the folder holds after it.
     pub total: u32,
+    /// The stamps of keyed children in `changed`: the index there, `placed` and `entered`, 0 for
+    /// none, sorted by index.
+    pub dates: Vec<(u32, u64, u64)>,
 }
 
 impl Repl {
-    /// The record's length with its frame: 56 bytes plus the name, the path and the entries.
+    /// The record's length with its frame: 56 bytes plus the name, the path, the entries and
+    /// their stamps.
     pub fn encoded_len(&self) -> usize {
         REPL_FIXED
             + self.header.name.len()
             + self.header.path.len()
             + self.changed.iter().map(Entry::encoded_len).sum::<usize>()
             + self.removed.iter().map(|name| 2 + name.len()).sum::<usize>()
+            + self
+                .dates
+                .iter()
+                .map(|(_, placed, entered)| {
+                    8 * (usize::from(*placed != 0) + usize::from(*entered != 0))
+                })
+                .sum::<usize>()
     }
 
     /// The framed record.
@@ -441,8 +503,13 @@ impl Repl {
         body.extend(0u16.to_le_bytes());
         body.extend(&header.name);
         body.extend(&header.path);
-        for entry in &self.changed {
-            entry.encode(&mut body);
+        let mut dates = self.dates.iter().peekable();
+        for (at, entry) in self.changed.iter().enumerate() {
+            let (placed, entered) = match dates.next_if(|(index, _, _)| *index as usize == at) {
+                Some(&(_, placed, entered)) => (placed, entered),
+                None => (0, 0),
+            };
+            entry.encode(placed, entered, &mut body);
         }
         for name in &self.removed {
             body.extend((name.len() as u16).to_le_bytes());
@@ -467,13 +534,21 @@ impl Repl {
         let name = at.bytes(name_len)?.to_vec();
         let path = at.bytes(path_len)?.to_vec();
         let mut entries = Vec::with_capacity(changed.min(1 << 20));
-        for _ in 0..changed {
-            entries.push(Entry::decode(&mut at)?);
+        let mut dates = Vec::new();
+        for index in 0..changed {
+            let (entry, placed, entered) = Entry::decode(&mut at)?;
+            entries.push(entry);
+            if (placed, entered) != (0, 0) {
+                dates.push((index as u32, placed, entered));
+            }
         }
         let mut names = Vec::with_capacity(removed.min(1 << 20));
         for _ in 0..removed {
             let len = at.u16()? as usize;
             names.push(at.bytes(len)?.to_vec());
+        }
+        if at.at != body.len() {
+            return None;
         }
         Some(Repl {
             header: Header {
@@ -491,20 +566,28 @@ impl Repl {
             changed: entries,
             removed: names,
             total,
+            dates,
         })
     }
 }
 
+/// `Commit::flags`: a compare crawl has been running since USN `since`.
+pub const COMMIT_CRAWL: u8 = 1;
+
+/// A pending folder's flags byte: it owes a re-list of its subtree.
+const PENDING_DEEP: u8 = 1;
+
 /// What a `COMMIT` holds, and a header carries of the last one (design 4.1).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Commit {
     /// The applied cursor, when the unit has one worth keeping.
     pub cursor: Option<Cursor>,
     /// The stamp counter: every listing took a stamp below it.
     pub stamps: u64,
-    /// The flags (a compare crawl running since USN `since`, card F1.2b).
     pub flags: u8,
     pub since: u64,
+    /// The folders that were busy or failing, each with whether its subtree is owed too.
+    pub pending: Vec<(u64, bool)>,
 }
 
 const COMMIT_BODY: usize = 1 + 8 + 8 + 1 + 8 + 16 + 4 + 4 + 8 + 1 + 8 + 4;
@@ -524,8 +607,11 @@ impl Commit {
         out.extend(self.stamps.to_le_bytes());
         out.push(self.flags);
         out.extend(self.since.to_le_bytes());
-        // The pending set: empty until card F1.2b.
-        out.extend(0u32.to_le_bytes());
+        out.extend((self.pending.len() as u32).to_le_bytes());
+        for (key, deep) in &self.pending {
+            out.extend(key.to_le_bytes());
+            out.push(if *deep { PENDING_DEEP } else { 0 });
+        }
     }
 
     fn decode_body(at: &mut Reader<'_>) -> Option<Self> {
@@ -542,9 +628,15 @@ impl Commit {
         let stamps = at.u64()?;
         let flags = at.u8()?;
         let since = at.u64()?;
-        let pending = at.u32()? as usize;
-        for _ in 0..pending {
-            at.u64()?;
+        let count = at.u32()? as usize;
+        let mut pending = Vec::with_capacity(count.min(1 << 12));
+        for _ in 0..count {
+            let key = at.u64()?;
+            let flags = at.u8()?;
+            if flags & !PENDING_DEEP != 0 {
+                return None;
+            }
+            pending.push((key, flags & PENDING_DEEP != 0));
         }
         Some(Commit {
             cursor: has.then_some(Cursor {
@@ -555,12 +647,20 @@ impl Commit {
             stamps,
             flags,
             since,
+            pending,
         })
+    }
+
+    /// A framed `COMMIT`'s body after its kind, nothing left over.
+    fn decode(body: &[u8]) -> Option<Self> {
+        let mut at = Reader { bytes: body, at: 0 };
+        let commit = Commit::decode_body(&mut at)?;
+        (at.at == body.len()).then_some(commit)
     }
 
     /// The framed record.
     pub fn encode(&self) -> Vec<u8> {
-        let mut body = Vec::with_capacity(1 + COMMIT_BODY);
+        let mut body = Vec::with_capacity(1 + COMMIT_BODY + 9 * self.pending.len());
         body.push(KIND_COMMIT);
         self.encode_body(&mut body);
         frame(&body)
@@ -568,7 +668,7 @@ impl Commit {
 }
 
 /// A list's header (design 4.1): its own CRC, so a torn one is seen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListHeader {
     pub unit: u32,
     pub base: u64,
@@ -580,17 +680,24 @@ pub struct ListHeader {
 }
 
 const MAGIC: &[u8; 4] = b"FRCL";
+/// The list's version: the only one read.
+const VERSION: u32 = 2;
 
 impl ListHeader {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(HEADER);
         out.extend(MAGIC);
-        out.extend(1u32.to_le_bytes());
+        out.extend(VERSION.to_le_bytes());
         out.extend(self.unit.to_le_bytes());
         out.extend(self.base.to_le_bytes());
         out.extend(self.list.to_le_bytes());
         out.extend(self.floor.to_le_bytes());
-        self.last.encode_body(&mut out);
+        // One sector, whatever is pending: the framed `COMMIT` holds the set.
+        let last = Commit {
+            pending: Vec::new(),
+            ..self.last.clone()
+        };
+        last.encode_body(&mut out);
         out.resize(HEADER - 4, 0);
         let crc = crc32(&out);
         out.extend(crc.to_le_bytes());
@@ -607,8 +714,11 @@ impl ListHeader {
         }
         let mut at = Reader {
             bytes: &bytes[..HEADER - 4],
-            at: 8,
+            at: 4,
         };
+        if at.u32()? != VERSION {
+            return None;
+        }
         Some(ListHeader {
             unit: at.u32()?,
             base: at.u64()?,
@@ -633,6 +743,7 @@ pub fn frame(body: &[u8]) -> Vec<u8> {
 pub enum Record {
     Repl(Repl),
     Commit(Commit),
+    Scope(StoredScope),
 }
 
 /// Every record of a list up to its last `COMMIT`, each with its offset, and where that
@@ -654,11 +765,8 @@ pub fn replay(bytes: &[u8]) -> (Vec<(u64, Record)>, u64) {
         }
         let record = match body[0] {
             KIND_REPL => Repl::decode(&body[1..]).map(Record::Repl),
-            KIND_COMMIT => Commit::decode_body(&mut Reader {
-                bytes: &body[1..],
-                at: 0,
-            })
-            .map(Record::Commit),
+            KIND_COMMIT => Commit::decode(&body[1..]).map(Record::Commit),
+            KIND_SCOPE => StoredScope::decode(&body[1..]).map(Record::Scope),
             _ => None,
         };
         let Some(record) = record else {
@@ -707,4 +815,99 @@ impl<'a> Reader<'a> {
         self.bytes(16)
             .map(|bytes| u128::from_le_bytes(bytes.try_into().expect("sixteen")))
     }
+}
+
+// ------------------------------------------------------------------ a `REPL` read in place
+
+/// The body of the `REPL` framed at `offset`, after its kind.
+fn repl_body(list: &[u8], offset: u64) -> Option<&[u8]> {
+    let at = offset as usize;
+    let len = u32::from_le_bytes(list.get(at..at + 4)?.try_into().ok()?) as usize;
+    let body = list.get(at + 8..at.checked_add(8 + len)?)?;
+    (*body.first()? == KIND_REPL).then(|| &body[1..])
+}
+
+/// The folder's own part of the `REPL` framed at `offset`, whether it is whole, and how many
+/// children the folder holds after it; its children are not decoded.
+pub fn repl_header_at(list: &[u8], offset: u64) -> Option<(Header, bool, u32)> {
+    let mut at = Reader {
+        bytes: repl_body(list, offset)?,
+        at: 0,
+    };
+    let key = at.u64()?;
+    let parent = at.u64()?;
+    let stamp = at.u64()?;
+    let time = at.u32()?;
+    let flags = at.u8()?;
+    let name_len = at.u16()? as usize;
+    let path_len = at.u16()? as usize;
+    at.bytes(8)?;
+    let total = at.u32()?;
+    at.bytes(2)?;
+    let header = Header {
+        key,
+        parent,
+        name: at.bytes(name_len)?.to_vec(),
+        path: at.bytes(path_len)?.to_vec(),
+        time,
+        hidden: flags & 0x10 != 0,
+        outcome: Outcome::from_byte(flags),
+        case_sensitive: flags & 0x08 != 0,
+        stamp,
+    };
+    Some((header, flags & 0x20 != 0, total))
+}
+
+/// The entry at `entry` bytes into the `REPL` framed at `offset`, and its two stamps.
+pub fn repl_entry_at(list: &[u8], offset: u64, entry: u32) -> Option<(Entry, u64, u64)> {
+    let mut at = Reader {
+        bytes: list.get(offset as usize + entry as usize..)?,
+        at: 0,
+    };
+    Entry::decode(&mut at)
+}
+
+/// That entry's exact name, in place.
+pub fn repl_entry_name_at(list: &[u8], offset: u64, entry: u32) -> Option<&[u8]> {
+    let bytes = list.get(offset as usize + entry as usize..)?;
+    let byte = *bytes.first()?;
+    let kind = Kind::from_byte(byte & KIND)?;
+    let stamps = (byte & (PLACED | ENTERED)).count_ones() as usize;
+    let at = 1 + 4 + 4 + if kind.keyed() { 8 } else { 0 } + 8 * stamps;
+    let len = u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?) as usize;
+    bytes.get(at + 2..at + 2 + len)
+}
+
+/// The removed name at `entry` bytes into the `REPL` framed at `offset`, in place.
+pub fn repl_removed_name_at(list: &[u8], offset: u64, entry: u32) -> Option<&[u8]> {
+    let bytes = list.get(offset as usize + entry as usize..)?;
+    let len = u16::from_le_bytes(bytes.get(0..2)?.try_into().ok()?) as usize;
+    bytes.get(2..2 + len)
+}
+
+/// Where each changed entry and each removed name of the `REPL` framed at `offset` starts, in
+/// bytes into its frame, and the frame's length.
+pub fn repl_item_offsets(list: &[u8], offset: u64) -> Option<(Vec<u32>, Vec<u32>, u32)> {
+    let body = repl_body(list, offset)?;
+    let mut at = Reader { bytes: body, at: 0 };
+    at.bytes(8 + 8 + 8 + 4 + 1)?;
+    let name_len = at.u16()? as usize;
+    let path_len = at.u16()? as usize;
+    let changed = at.u32()?;
+    let removed = at.u32()?;
+    at.bytes(4 + 2)?;
+    at.bytes(name_len)?;
+    at.bytes(path_len)?;
+    let mut entries = Vec::new();
+    for _ in 0..changed {
+        entries.push((FRAME + at.at) as u32);
+        Entry::decode(&mut at)?;
+    }
+    let mut names = Vec::new();
+    for _ in 0..removed {
+        names.push((FRAME + at.at) as u32);
+        let len = at.u16()? as usize;
+        at.bytes(len)?;
+    }
+    Some((entries, names, (FRAME + body.len()) as u32))
 }

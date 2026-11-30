@@ -263,6 +263,7 @@ fn peak_of(entries: u64, run_bytes: usize) -> (f64, u32, f64) {
         demote_system: true,
         noise_version: 1,
         defaults_version: 1,
+        digest: 0,
         run_bytes,
         attempt: 0,
     };

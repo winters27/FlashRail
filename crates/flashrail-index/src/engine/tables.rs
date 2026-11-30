@@ -277,6 +277,7 @@ impl Tables {
             changed,
             removed,
             total: entries.len() as u32,
+            dates: Vec::new(),
         })
     }
 
@@ -403,6 +404,7 @@ impl Tables {
             changed: Vec::new(),
             removed: Vec::new(),
             total: self.base.child_count(ordinal) as u32,
+            dates: Vec::new(),
         })
     }
 
@@ -444,6 +446,7 @@ impl Tables {
             changed,
             removed,
             total,
+            dates: Vec::new(),
         })
     }
 

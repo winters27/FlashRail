@@ -43,20 +43,23 @@ pub fn unit_of(file: &str) -> Option<u32> {
     file.split_once('\\')?.0.parse().ok()
 }
 
-/// What `CURRENT` names.
+/// What `CURRENT` names, and when the unit was first seen absent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Current {
     pub unit: u32,
     pub base: u64,
     pub list: u64,
+    /// Milliseconds since the epoch, 0 while it is present.
+    pub absent_since: u64,
 }
 
 impl Current {
     pub fn encode(&self) -> Vec<u8> {
-        let mut body = Vec::with_capacity(20);
+        let mut body = Vec::with_capacity(28);
         body.extend(self.unit.to_le_bytes());
         body.extend(self.base.to_le_bytes());
         body.extend(self.list.to_le_bytes());
+        body.extend(self.absent_since.to_le_bytes());
         frame(&body)
     }
 
@@ -73,6 +76,7 @@ impl Current {
             unit: body.u32()?,
             base: body.u64()?,
             list: body.u64()?,
+            absent_since: body.u64()?,
         })
     }
 

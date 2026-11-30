@@ -6943,6 +6943,7 @@
         "a_moved_folder_its_old_parent_lists_keeps_its_record_at_a_rewrite",
         "a_named_root_below_a_link_in_an_excluded_folder_answers",
         "a_rebuild_of_an_emptied_unit_installs",
+        "a_refused_append_s_bytes_are_never_replayed",
         "a_removed_named_root_s_files_answer_nothing_from_its_chain",
         "a_rewrite_keeps_the_newest_content_stamp",
         "an_excluded_folder_keeps_only_its_way_to_a_named_root",
@@ -6972,6 +6973,22 @@
         "private_by_rate"
       ],
       "run": []
+    },
+    "flashrail-index/test/f12b": {
+      "ignored": [],
+      "run": [
+        "a_base_holds_its_scope_s_digest",
+        "a_commit_carries_its_pending_set",
+        "a_list_without_its_scope_is_withdrawn",
+        "a_record_s_stamps_come_back_and_read_in_place",
+        "a_scope_comes_back_whole_and_the_counter_passes_its_stamps",
+        "a_scope_damaged_in_mid_list_leaves_the_state_before_it",
+        "a_scope_goes_before_the_records_made_under_it",
+        "current_carries_when_its_unit_went",
+        "exclusions_in_two_orders_are_equal_and_append_nothing",
+        "resolve_gives_each_path_to_its_deepest_mount",
+        "the_decoder_refuses"
+      ]
     },
     "flashrail-index/test/harness": {
       "ignored": [
