@@ -856,21 +856,107 @@ mod platform {
             }
         }
 
-        let (left, top, right, bottom) = shadow(hwnd);
+        /*
+         * Twice when the first move changes the window's scale.
+         *
+         * A window arriving on a display at another scale is resized by its own
+         * program (or by Windows, for a program that does not know) while
+         * `SetWindowPos` is still running, so it ends a third too wide going
+         * from 150% to 200%, and its invisible border is another width there.
+         * The second move starts and ends on one display and is exact.
+         */
+        let before = scale(hwnd);
+        put(hwnd, rect)?;
+        if scale(hwnd) != before {
+            put(hwnd, rect)?;
+        }
+        Ok(())
+    }
 
-        // SAFETY: the handle is checked live above and the flags are valid.
+    /// The window's own DPI and its display's, which differ for a program
+    /// Windows stretches.
+    fn scale(hwnd: HWND) -> (u32, u32) {
+        use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+        use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+
+        let (mut x, mut y) = (0, 0);
+        // SAFETY: a handle that has closed answers 0, and the two numbers the
+        // display's DPI is written to are locals.
         unsafe {
-            SetWindowPos(
+            let display = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let _ = GetDpiForMonitor(display, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+            (GetDpiForWindow(hwnd), x)
+        }
+    }
+
+    /// One move of a window that is neither maximized nor minimized, in visible
+    /// coordinates.
+    ///
+    /// The move is made in the window's own DPI awareness, its edges converted
+    /// by the one display `rect` is on. Left to Windows, each corner is
+    /// converted by the display under it, and a snapped window's invisible
+    /// border lies past its display's edge: beside a display at another scale,
+    /// a program Windows stretches is thrown hundreds of pixels across the seam.
+    fn put(hwnd: HWND, rect: Rect) -> Result<(), String> {
+        use windows::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONEAREST};
+        use windows::Win32::UI::HiDpi::{
+            GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext,
+        };
+
+        let (left, top, right, bottom) = shadow(hwnd);
+        let wanted = Rect::new(
+            rect.x - left,
+            rect.y - top,
+            rect.width + left + right,
+            rect.height + top + bottom,
+        );
+        let visible = RECT {
+            left: rect.x,
+            top: rect.y,
+            right: rect.right(),
+            bottom: rect.bottom(),
+        };
+
+        // SAFETY: the handle was checked live by `place`, the flags are valid,
+        // and this thread's awareness is put back before returning.
+        unsafe {
+            let display = MonitorFromRect(&visible, MONITOR_DEFAULTTONEAREST);
+            let seen = bounds(display);
+            let ours = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(hwnd));
+            let theirs = bounds(display);
+
+            let to = match (seen, theirs) {
+                (Some(seen), Some(theirs)) => super::converted(wanted, seen, theirs),
+                _ => wanted,
+            };
+            let moved = SetWindowPos(
                 hwnd,
                 Some(HWND_TOP),
-                rect.x - left,
-                rect.y - top,
-                rect.width + left + right,
-                rect.height + top + bottom,
+                to.x,
+                to.y,
+                to.width,
+                to.height,
                 SWP_NOACTIVATE | SWP_NOZORDER,
-            )
-            .map_err(|err| format!("that window would not move: {err}"))
+            );
+
+            // Null when the window closed under this and nothing was set.
+            if !ours.is_invalid() {
+                SetThreadDpiAwarenessContext(ours);
+            }
+            moved.map_err(|err| format!("that window would not move: {err}"))
         }
+    }
+
+    /// A display's bounds, in the coordinates of this thread's DPI awareness.
+    fn bounds(display: HMONITOR) -> Option<Rect> {
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: cbSize is set as the API requires.
+        unsafe { GetMonitorInfoW(display, &mut info) }
+            .as_bool()
+            .then(|| rect_of(info.rcMonitor))
     }
 
     /// Where the pointer is, for choosing a monitor with no window in hand.
@@ -1276,6 +1362,31 @@ pub fn send_to_monitor(id: isize, target: usize) -> Result<Rect, String> {
     Ok(was)
 }
 
+/// A rectangle in one reading of a display's coordinates, in another reading of
+/// the same display's.
+///
+/// Each edge is converted rather than the size, so two rectangles that meet
+/// still meet, and an edge past the display's own keeps the display's scale.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn converted(rect: Rect, from: Rect, to: Rect) -> Rect {
+    if from == to || from.width <= 0 || from.height <= 0 {
+        return rect;
+    }
+
+    let x = |at: i32| {
+        to.x + ((at - from.x) as f64 * to.width as f64 / from.width as f64).round() as i32
+    };
+    let y = |at: i32| {
+        to.y + ((at - from.y) as f64 * to.height as f64 / from.height as f64).round() as i32
+    };
+    Rect::new(
+        x(rect.x),
+        y(rect.y),
+        x(rect.right()) - x(rect.x),
+        y(rect.bottom()) - y(rect.y),
+    )
+}
+
 /// The same window, in the same place proportionally, on a different display.
 pub fn rescale(rect: Rect, from: Rect, to: Rect) -> Rect {
     if from.width <= 0 || from.height <= 0 {
@@ -1478,6 +1589,32 @@ mod tests {
         assert_eq!(moved.x, big.x, "still against the left edge");
         assert_eq!(moved.width, 1920, "still half the width");
         assert_eq!(moved.height, 2120, "still full height");
+    }
+
+    #[test]
+    fn an_edge_past_its_display_is_converted_by_that_display() {
+        // A 4K display at 150% as a program that declares no DPI awareness is
+        // told it, and a left half whose invisible border is 11 pixels past the
+        // edge, which is over the next display.
+        let seen = Rect::new(0, 0, 3840, 2160);
+        let told = Rect::new(0, 0, 2560, 1440);
+        assert_eq!(
+            converted(Rect::new(-11, 0, 1942, 2099), seen, told),
+            Rect::new(-7, 0, 1294, 1399)
+        );
+
+        // A display to the left, whose corner a system-aware program is told
+        // unscaled and whose size it is told at three quarters.
+        let seen = Rect::new(-1800, -525, 1800, 2880);
+        let told = Rect::new(-1800, -525, 1350, 2160);
+        assert_eq!(
+            converted(Rect::new(-900, -525, 900, 2784), seen, told),
+            Rect::new(-1125, -525, 675, 2088)
+        );
+
+        // A program that sees what Flashrail sees is told nothing new.
+        let rect = Rect::new(-1511, -61, 1222, 1867);
+        assert_eq!(converted(rect, seen, seen), rect);
     }
 
     #[test]

@@ -25,8 +25,23 @@ fn main() {
     // `LNK1123: failure during conversion to COFF`. That also constrains
     // where tests can live, which is why the action registry's tests are an
     // integration test rather than a unit test.
+    //
+    // `/MANIFESTINPUT` adds the app's DPI awareness. A process that declares none
+    // is told scaled coordinates by `GetWindowRect` and `GetMonitorInfo` and
+    // physical ones by `DwmGetWindowAttribute`, so on a display above 100% it
+    // places windows wrongly where the app does not.
     #[cfg(windows)]
     {
+        let dpi = std::path::Path::new(
+            &std::env::var("CARGO_MANIFEST_DIR").expect("cargo names the crate's folder"),
+        )
+        .join("tests")
+        .join("dpi.manifest");
+        println!("cargo:rerun-if-changed={}", dpi.display());
+        println!(
+            "cargo:rustc-link-arg-tests=/MANIFESTINPUT:{}",
+            dpi.display()
+        );
         println!("cargo:rustc-link-arg-tests=/MANIFEST:EMBED");
         println!(
             "cargo:rustc-link-arg-tests=/MANIFESTDEPENDENCY:type='win32' \

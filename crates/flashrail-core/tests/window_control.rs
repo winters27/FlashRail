@@ -17,11 +17,16 @@ use std::time::{Duration, Instant};
 use flashrail_core::windowing::{self, Rect, Slot};
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::UI::HiDpi::{
+    AreDpiAwarenessContextsEqual, GetThreadDpiAwarenessContext, SetThreadDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    DPI_AWARENESS_CONTEXT_SYSTEM_AWARE, DPI_AWARENESS_CONTEXT_UNAWARE,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW, RegisterClassW,
-    ShowWindow, TranslateMessage, CW_USEDEFAULT, MSG, PM_REMOVE, SW_SHOW, WINDOW_EX_STYLE,
-    WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    SetWindowPos, ShowWindow, TranslateMessage, CW_USEDEFAULT, MSG, PM_REMOVE, SWP_NOACTIVATE,
+    SWP_NOZORDER, SW_SHOW, WINDOW_EX_STYLE, WM_DPICHANGED, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 
 /// A window the test owns, destroyed however the test ends.
@@ -77,16 +82,21 @@ impl TestWindow {
     fn settle(&self) {
         let until = Instant::now() + Duration::from_millis(250);
         while Instant::now() < until {
-            // SAFETY: MSG is zeroed here and only read after PeekMessage
-            // reports it was filled.
-            unsafe {
-                let mut message = MSG::default();
-                while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
-                    let _ = TranslateMessage(&message);
-                    DispatchMessageW(&message);
-                }
-            }
+            pump();
             std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// Answers every message waiting for this thread's windows.
+fn pump() {
+    // SAFETY: MSG is zeroed here and only read after PeekMessage reports it
+    // was filled.
+    unsafe {
+        let mut message = MSG::default();
+        while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
         }
     }
 }
@@ -105,6 +115,73 @@ fn work_area(id: isize) -> Rect {
     windowing::monitor_of(id)
         .expect("the window is on a display")
         .work
+}
+
+/// A window on a thread of its own, which is how every window somebody snaps is
+/// met: the messages a move sends are answered by another thread.
+struct OtherThread {
+    id: isize,
+    stop: std::sync::mpsc::Sender<()>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl OtherThread {
+    /// Opens it with the DPI awareness of somebody's program, which is the
+    /// thread's when the window is made.
+    fn open(aware: DPI_AWARENESS_CONTEXT) -> Self {
+        let (ready, opened) = std::sync::mpsc::channel();
+        let (stop, stopped) = std::sync::mpsc::channel();
+        let aware = aware.0 as isize;
+
+        let thread = std::thread::spawn(move || {
+            let aware = DPI_AWARENESS_CONTEXT(aware as *mut core::ffi::c_void);
+            // SAFETY: takes a context and answers the one before it.
+            unsafe { SetThreadDpiAwarenessContext(aware) };
+            let window = TestWindow::open(w!("Flashrail test: another thread"));
+            ready.send(window.id()).expect("the test is waiting");
+            while stopped.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty) {
+                pump();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+
+        Self {
+            id: opened.recv().expect("the window opens"),
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    /// Places it and answers where it is seen to be.
+    fn placed(&self, rect: Rect) -> Rect {
+        windowing::place(self.id, rect).expect("the window moves");
+        std::thread::sleep(Duration::from_millis(250));
+        windowing::find(self.id).expect("still open").rect
+    }
+}
+
+impl Drop for OtherThread {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Asserts a rectangle is the one asked for, give or take `slack` on each edge.
+fn assert_near(what: &str, wanted: Rect, got: Rect, slack: i32) {
+    for (name, wanted_at, got_at) in [
+        ("left", wanted.x, got.x),
+        ("top", wanted.y, got.y),
+        ("right", wanted.right(), got.right()),
+        ("bottom", wanted.bottom(), got.bottom()),
+    ] {
+        assert!(
+            (wanted_at - got_at).abs() <= slack,
+            "{what}: the {name} edge is at {got_at} rather than {wanted_at} ({got:?} vs {wanted:?})"
+        );
+    }
 }
 
 #[test]
@@ -350,7 +427,53 @@ fn a_closed_window_is_gone_and_stays_refused() {
     assert!(windowing::place(id, Rect::new(0, 0, 100, 100)).is_err());
 }
 
-/// The test window's procedure: hand everything to the system.
+/// The app's manifest declares it, and every case here reads in its coordinates.
+#[test]
+fn the_tests_see_the_desktop_at_the_awareness_the_app_declares() {
+    // SAFETY: reads this thread's context, which is the process's until set.
+    let same = unsafe {
+        AreDpiAwarenessContextsEqual(
+            GetThreadDpiAwarenessContext(),
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        )
+    };
+    assert!(same.as_bool(), "this process is not per-monitor aware, v2");
+}
+
+#[test]
+fn a_window_lands_on_its_slot_from_any_display_to_any_other() {
+    // Displays at different scales are the case: the window changes scale as it
+    // arrives, and its program resizes it. One display, or all at one scale,
+    // leaves only the moves within each.
+    let displays = windowing::monitors();
+
+    for (name, aware, slack) in [
+        ("per-monitor", DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, 1),
+        // Windows stretches these two, and they sit on their own coarser grid.
+        ("system-aware", DPI_AWARENESS_CONTEXT_SYSTEM_AWARE, 3),
+        ("unaware", DPI_AWARENESS_CONTEXT_UNAWARE, 3),
+    ] {
+        let window = OtherThread::open(aware);
+        for from in &displays {
+            for to in &displays {
+                let what = format!("{name}, display {} to {}", from.index, to.index);
+                let start = windowing::slot_rect(Slot::Center, from.work);
+                let before = window.placed(start);
+                assert_near(&format!("{what}, before"), start, before, slack);
+
+                let slot = windowing::slot_rect(Slot::Left, to.work);
+                let moved = window.placed(slot);
+                assert_near(&format!("{what}, moved"), slot, moved, slack);
+
+                let back = window.placed(before);
+                assert_near(&format!("{what}, taken back"), before, back, slack);
+            }
+        }
+    }
+}
+
+/// The test window's procedure: take the size a new scale suggests, as every
+/// per-monitor program does, and hand everything else to the system.
 ///
 /// `DefWindowProcW` cannot be passed directly. The `windows` crate declares it
 /// as a Rust-ABI safe function, and a window class needs a `system`-ABI one,
@@ -361,6 +484,23 @@ unsafe extern "system" fn passthrough(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if message == WM_DPICHANGED {
+        // SAFETY: Windows passes a RECT that lives for the message.
+        unsafe {
+            let to = *(lparam.0 as *const RECT);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                to.left,
+                to.top,
+                to.right - to.left,
+                to.bottom - to.top,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+        }
+        return LRESULT(0);
+    }
+
     // SAFETY: forwards every message to the system handler.
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
 }

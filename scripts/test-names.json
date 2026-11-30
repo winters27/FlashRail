@@ -5929,6 +5929,7 @@
         "windowing::tests::a_window_on_an_unnumbered_desktop_still_says_it_is_elsewhere",
         "windowing::tests::a_window_on_another_desktop_says_which_one",
         "windowing::tests::an_action_id_is_its_slot_id_and_stays_that_way",
+        "windowing::tests::an_edge_past_its_display_is_converted_by_that_display",
         "windowing::tests::an_ordinary_window_says_only_what_program_it_is",
         "windowing::tests::being_on_another_desktop_is_said_before_being_minimized",
         "windowing::tests::centre_shrinks_a_maximized_window_rather_than_doing_nothing",
@@ -6903,10 +6904,12 @@
         "a_closed_window_is_gone_and_stays_refused",
         "a_maximized_window_can_still_be_snapped",
         "a_move_can_be_taken_back_exactly",
+        "a_window_lands_on_its_slot_from_any_display_to_any_other",
         "minimize_and_restore_are_reported_as_they_happen",
         "snapping_puts_the_visible_edges_exactly_where_the_slot_says",
         "the_launcher_never_lists_its_own_windows",
         "the_list_is_frontmost_first",
+        "the_tests_see_the_desktop_at_the_awareness_the_app_declares",
         "tiled_halves_leave_no_gap_between_them_on_screen"
       ]
     },

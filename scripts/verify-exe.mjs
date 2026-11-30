@@ -4,8 +4,8 @@
  * Resources: every executable of `flashrail-native` (the app and each of its test executables) carries exactly
  * one application manifest, byte for byte `crates/flashrail-native/res/flashrail.manifest`, because the
  * vendored GPUI embeds none and a GPUI exe without one fails at start. Every `tests/`
- * executable of `flashrail-core` carries one manifest declaring Common-Controls 6 (its
- * build.rs); the library's own test binary has none, because `rustc-link-arg-tests` reaches only
+ * executable of `flashrail-core` carries one manifest declaring Common-Controls 6 and the app's
+ * DPI awareness (its build.rs); the library's own test binary has none, because `rustc-link-arg-tests` reaches only
  * `tests/` targets. The app and the supervisor carry the icon at 32512 and VERSIONINFO with tauri-build's
  * values for this version (the supervisor's FileDescription "Flashrail (background)", the app's
  * "Flashrail"), and the supervisor, the program people start, carries the same
@@ -496,8 +496,10 @@ for (const e of exes) {
     const text = manifests[0]?.data.toString("utf8") ?? "";
     if (manifests.length !== 1 || !/Microsoft\.Windows\.Common-Controls/.test(text) || !/version=['"]6\.0\.0\.0['"]/.test(text)) {
       fail(e.exe, "does not carry exactly one manifest declaring Common-Controls 6 (crates/flashrail-core/build.rs)");
+    } else if (!/<dpiAwareness[^>]*>PerMonitorV2</.test(text)) {
+      fail(e.exe, "does not declare the app's DPI awareness, PerMonitorV2 (crates/flashrail-core/tests/dpi.manifest)");
     } else {
-      ok(`${e.exe}: Common-Controls 6`);
+      ok(`${e.exe}: Common-Controls 6, PerMonitorV2`);
     }
   }
 }
