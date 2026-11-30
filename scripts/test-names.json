@@ -7138,6 +7138,18 @@
         "moved_matcher_is_todays_text"
       ]
     },
+    "flashrail-match/test/prepared": {
+      "ignored": [
+        "prepared_judges_p0_as_match_file"
+      ],
+      "run": [
+        "a_prepared_query_judges_as_match_file_by_hand",
+        "a_word_judges_as_match_name_on_every_short_name",
+        "prepared_judges_random_names_as_match_file",
+        "two_words_judge_as_match_file_on_every_short_name",
+        "words_and_tails_judge_as_match_file"
+      ]
+    },
     "flashrail-native/lib/flashrail_native": {
       "ignored": [
         "ui::icons::tests::the_pictures_of_a_first_draw_are_timed"

@@ -5,6 +5,8 @@
 //! - [`filters`]: `Filters` and the operator parser, moved without change.
 //! - [`scope`]: `NOISE`, `SYSTEM`, today's `Folded` exclusion rule, and the root-down
 //!   predicate the file index judges entries by.
+//! - [`prepared`]: a file query parsed once, and `match_file`'s class over bytes for an ASCII
+//!   name, for the file index, which judges many names a query.
 //! - [`rules`]: the git rule inputs, every file today's walk reads to decide what it leaves
 //!   out.
 //! - [`reference`] (feature `reference`, tests only): the reference model, its history and
@@ -13,6 +15,7 @@
 
 pub mod filters;
 pub mod matcher;
+pub mod prepared;
 pub mod rules;
 pub mod scope;
 
