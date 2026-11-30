@@ -566,6 +566,9 @@ impl Storage for Owned<'_> {
     fn view(&self, map: MapId) -> Result<Vec<u8>, StoreError> {
         self.inner.view(map)
     }
+    fn mapped(&self, map: MapId) -> Result<&[u8], StoreError> {
+        self.inner.mapped(map)
+    }
     fn view_at(&self, map: MapId, offset: u64, len: usize) -> Result<Vec<u8>, StoreError> {
         self.inner.view_at(map, offset, len)
     }

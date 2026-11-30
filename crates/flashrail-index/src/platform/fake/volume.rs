@@ -7,9 +7,9 @@
 //! goes fails its root handle from that moment, even after it returns, and its listings fail
 //! with a code drawn from 2, 3, 21 and 1167.
 
-use super::journal::{Journal, Reason};
+use super::journal::Journal;
 use super::watch::{Watch, WatchAction};
-use crate::platform::{FolderKey, SourceKind, UnitId, UnitInfo, Volumes};
+use crate::platform::{FolderKey, Reasons, SourceKind, UnitId, UnitInfo, Volumes};
 
 /// One entry of the fake disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -405,6 +405,9 @@ pub struct Disk {
     /// When false every alias is `~1` whatever the folder holds (the sabotage
     /// `fake_aliases_are_per_folder` turns red on).
     pub per_folder_aliases: bool,
+    /// When true an absent unit is derived with no mount and no display name, as a volume whose
+    /// mount is not known until it returns.
+    pub hides_absent: bool,
 }
 
 impl Disk {
@@ -419,6 +422,7 @@ impl Disk {
             holds_busy: true,
             per_entry: true,
             per_folder_aliases: true,
+            hides_absent: false,
         }
     }
 
@@ -560,7 +564,7 @@ impl Disk {
         unit: UnitId,
         parent: &[Vec<u16>],
         own: Option<&[Vec<u16>]>,
-        reason: Reason,
+        reason: Reasons,
         at: u32,
     ) {
         let parent_key = self.node(unit, parent).map(|node| node.key).unwrap_or(0);
@@ -610,10 +614,10 @@ impl Disk {
             ),
             SourceKind::Watch => {
                 let action = match reason {
-                    Reason::Create => WatchAction::Added,
-                    Reason::Delete => WatchAction::Removed,
-                    Reason::RenameOld => WatchAction::RenamedOld,
-                    Reason::RenameNew => WatchAction::RenamedNew,
+                    Reasons::CREATE => WatchAction::Added,
+                    Reasons::DELETE => WatchAction::Removed,
+                    Reasons::RENAME_OLD => WatchAction::RenamedOld,
+                    Reasons::RENAME_NEW => WatchAction::RenamedNew,
                     _ => WatchAction::Modified,
                 };
                 fake.watch.push(watch_path, action, folder);
@@ -670,7 +674,7 @@ impl Disk {
                 dir.push_child(node);
                 dir.time = at;
                 let own: Vec<Vec<u16>> = [parent.as_slice(), &[name.clone()]].concat();
-                self.record(*unit, parent, Some(&own), Reason::Create, at);
+                self.record(*unit, parent, Some(&own), Reasons::CREATE, at);
             }
             FsOp::Link {
                 unit,
@@ -704,7 +708,7 @@ impl Disk {
                 dir.push_child(node);
                 dir.time = at;
                 let own: Vec<Vec<u16>> = [parent.as_slice(), &[name.clone()]].concat();
-                self.record(*unit, parent, Some(&own), Reason::Create, at);
+                self.record(*unit, parent, Some(&own), Reasons::CREATE, at);
             }
             FsOp::Write { unit, path, kib } => {
                 let Some(node) = self.node(*unit, path).filter(|node| !node.folder) else {
@@ -757,7 +761,7 @@ impl Disk {
                 match fake.source {
                     SourceKind::Journal => {
                         fake.journal
-                            .push(parent_key, 0, false, Reason::Data, others, file_ref, at)
+                            .push(parent_key, 0, false, Reasons::DATA, others, file_ref, at)
                     }
                     SourceKind::Watch => {
                         fake.watch.push(path.clone(), WatchAction::Modified, false);
@@ -780,7 +784,7 @@ impl Disk {
                     node.kib = (content.len() as u32).div_ceil(1024);
                 }
                 let (_, above) = path.split_last().expect("a file has a parent");
-                self.record(*unit, above, Some(path), Reason::Data, at);
+                self.record(*unit, above, Some(path), Reasons::DATA, at);
             }
             FsOp::Rename {
                 unit,
@@ -809,7 +813,7 @@ impl Disk {
                         return false;
                     }
                 }
-                self.record(*unit, above, Some(from), Reason::RenameOld, at);
+                self.record(*unit, above, Some(from), Reasons::RENAME_OLD, at);
                 let source = self.node_mut(*unit, above).expect("found");
                 let index = source.exact(last).expect("found");
                 let mut node = source.remove_child(index);
@@ -828,7 +832,7 @@ impl Disk {
                 target.push_child(node);
                 target.time = at;
                 let own: Vec<Vec<u16>> = [parent.as_slice(), &[name.clone()]].concat();
-                self.record(*unit, parent, Some(&own), Reason::RenameNew, at);
+                self.record(*unit, parent, Some(&own), Reasons::RENAME_NEW, at);
             }
             FsOp::Delete { unit, path } => {
                 let Some((last, above)) = path.split_last() else {
@@ -842,10 +846,10 @@ impl Disk {
                 if self.per_entry {
                     for entry in self.below_deepest_first(*unit, path) {
                         let (_, folder) = entry.split_last().expect("below the folder");
-                        self.record(*unit, folder, Some(&entry), Reason::Delete, at);
+                        self.record(*unit, folder, Some(&entry), Reasons::DELETE, at);
                     }
                 }
-                self.record(*unit, above, Some(path), Reason::Delete, at);
+                self.record(*unit, above, Some(path), Reasons::DELETE, at);
                 let dir = self.node_mut(*unit, above).expect("found");
                 let index = dir.exact(last).expect("found");
                 dir.remove_child(index);
@@ -864,7 +868,7 @@ impl Disk {
                     _ => return false,
                 }
                 if let Some((_, above)) = path.split_last() {
-                    self.record(*unit, above, Some(path), Reason::Basic, at);
+                    self.record(*unit, above, Some(path), Reasons::BASIC, at);
                 }
             }
             FsOp::Refused {
@@ -879,7 +883,7 @@ impl Disk {
                 node.refused = *on;
                 if *record {
                     if let Some((_, above)) = path.split_last() {
-                        self.record(*unit, above, Some(path), Reason::Security, at);
+                        self.record(*unit, above, Some(path), Reasons::SECURITY, at);
                     }
                 }
             }
@@ -925,10 +929,19 @@ impl Volumes for Disk {
     fn derive(&mut self) -> Vec<UnitInfo> {
         let mut out = Vec::new();
         for unit in &self.units {
+            let hidden = self.hides_absent && !unit.present;
             out.push(UnitInfo {
                 id: unit.id,
-                mounts: vec![unit.mount.clone()],
-                display: unit.mount.clone(),
+                mounts: if hidden {
+                    Vec::new()
+                } else {
+                    vec![unit.mount.clone()]
+                },
+                display: if hidden {
+                    String::new()
+                } else {
+                    unit.mount.clone()
+                },
                 fs: if unit.source == SourceKind::Journal {
                     "NTFS".into()
                 } else {

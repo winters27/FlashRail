@@ -4,7 +4,7 @@
 //! while armed: a change before the arm is in no record. It never expands an alias: the index
 //! does that through the parent's listing.
 
-use crate::platform::{Change, Cursor, Gap, Target};
+use crate::platform::{Change, Changed, Cursor, Gap, Reasons, Target};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WatchAction {
@@ -74,8 +74,8 @@ impl Watch {
         self.records.clear();
     }
 
-    /// The next answer: an overflow, the folders of up to `budget` records (each record's
-    /// folder, and the entry itself, deep, when a record names a folder entry), or caught up.
+    /// The next answer: an overflow, up to `budget` records, or caught up. A watch names paths
+    /// and no file references, and its `Modified` does not say what changed: `DATA`.
     pub fn step(&mut self, budget: usize) -> Change {
         if self.overflowed {
             self.overflowed = false;
@@ -86,17 +86,25 @@ impl Watch {
             return Change::Caught(Cursor::default());
         }
         let take = budget.min(self.records.len());
-        let mut folders = Vec::new();
+        let mut records = Vec::new();
         for record in self.records.drain(..take) {
             let mut parent = record.path.clone();
             parent.pop();
-            folders.push((Target::Path(parent), false));
-            if record.folder && record.action != WatchAction::Modified {
-                folders.push((Target::Path(record.path), true));
-            }
+            records.push(Changed {
+                parent: Target::Path(parent),
+                own: record.folder.then_some(Target::Path(record.path)),
+                file: None,
+                reasons: match record.action {
+                    WatchAction::Added => Reasons::CREATE,
+                    WatchAction::Removed => Reasons::DELETE,
+                    WatchAction::Modified => Reasons::DATA,
+                    WatchAction::RenamedOld => Reasons::RENAME_OLD,
+                    WatchAction::RenamedNew => Reasons::RENAME_NEW,
+                },
+            });
         }
-        Change::Folders {
-            folders,
+        Change::Records {
+            records,
             through: Cursor::default(),
         }
     }

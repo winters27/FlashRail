@@ -27,10 +27,12 @@ pub mod volume;
 pub mod watch;
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use crate::platform::{
-    Arm, Change, ChangeSource, Cursor, EngineIo, FolderKey, Point, Points as PlatformPoints,
-    SourceKind, Storage, UnitId, UnitInfo, Volumes,
+    Arm, Change, ChangeSource, Clock, Cursor, EngineIo, FolderKey, MappingFaults, MemoryProbe,
+    Point, Points as PlatformPoints, PowerSource, Reading, SourceKind, Storage, UnitId, UnitInfo,
+    Volumes,
 };
 use points::Points;
 use volume::Disk;
@@ -43,6 +45,7 @@ pub struct Fake {
     pub clock: clock::FakeClock,
     pub probe: memory::FakeProbe,
     pub power: power::FakePower,
+    pub person: power::FakePerson,
     pub faults: faults::FakeFaults,
     cursors: HashMap<UnitId, Cursor>,
     /// Where each journal unit's reads have reached in this process, and the unit's generation
@@ -52,6 +55,12 @@ pub struct Fake {
     /// Listings and record reads since the index began its batch.
     pub listings: u32,
     pub records: u32,
+    /// Every `list`, `read`, `probe` and `links` since a test set this to an empty log, oldest
+    /// first; nothing is logged while it is `None`, and no batch clears it.
+    pub calls: Option<Vec<lister::Called>>,
+    /// The path an opened probe of a folder reports in place of its own, by unit and key: what a
+    /// link's target reports.
+    pub elsewhere: HashMap<(UnitId, FolderKey), Vec<Vec<u16>>>,
     /// The most entries one listing returned since the harness last set it to 0.
     pub widest: u32,
     /// Called before every read of the disk, and after every operation a point applied, so
@@ -77,11 +86,14 @@ impl Fake {
             clock: clock::FakeClock::default(),
             probe: memory::FakeProbe::new(vec![memory::windows_reading(50, 50)]),
             power: power::FakePower::default(),
+            person: power::FakePerson::default(),
             faults: faults::FakeFaults::default(),
             cursors: HashMap::new(),
             reached: HashMap::new(),
             listings: 0,
             records: 0,
+            calls: None,
+            elsewhere: HashMap::new(),
             widest: 0,
             observer: None,
             rereads: true,
@@ -232,13 +244,34 @@ impl PlatformPoints for Fake {
 }
 
 /// The engine takes the whole fake where the Windows platform would go: its store for storage,
-/// itself for the points.
+/// itself for the points, faults, clock, memory probe, power source and the person.
 impl EngineIo for Fake {
     fn storage(&mut self) -> &mut dyn Storage {
         &mut self.store
     }
     fn stored(&self) -> &dyn Storage {
         &self.store
+    }
+    fn storage_and_faults(&mut self) -> (&mut dyn Storage, Option<&mut dyn MappingFaults>) {
+        (&mut self.store, Some(&mut self.faults))
+    }
+    fn clock_now_ms(&self) -> u64 {
+        self.clock.now_ms()
+    }
+    fn set_retry_timer(&mut self, at_ms: Option<u64>) {
+        self.clock.set_timer(at_ms);
+    }
+    fn memory_reading(&self) -> Reading {
+        self.probe.read()
+    }
+    fn power_saver(&self) -> bool {
+        self.power.saver()
+    }
+    fn idle_for(&mut self) -> Duration {
+        self.person.idle_for(self.clock.millis)
+    }
+    fn full_screen(&mut self) -> bool {
+        self.person.full_screen()
     }
 }
 
@@ -299,7 +332,7 @@ impl ChangeSource for Fake {
                 });
                 let before = cursor.usn;
                 let change = fake.journal.step(cursor, budget);
-                let read = if matches!(change, Change::Folders { .. }) {
+                let read = if matches!(change, Change::Records { .. }) {
                     (cursor.usn - before) as u32
                 } else {
                     0
@@ -311,7 +344,7 @@ impl ChangeSource for Fake {
                 let before = fake.watch.records.len();
                 let change = fake.watch.step(budget);
                 let read = match &change {
-                    Change::Folders { .. } => (before - fake.watch.records.len()) as u32,
+                    Change::Records { .. } => (before - fake.watch.records.len()) as u32,
                     _ => 0,
                 };
                 (change, read)

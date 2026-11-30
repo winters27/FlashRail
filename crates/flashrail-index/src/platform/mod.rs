@@ -7,6 +7,8 @@
 //! The fakes are built for tests and for builds that ask for the `fake` feature only, so no
 //! shipped library carries them.
 
+use std::time::Duration;
+
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 
@@ -125,6 +127,25 @@ pub trait Lister {
     fn list(&mut self, unit: UnitId, target: &Target) -> Listing;
     /// The bytes of a rule file (design 3.2) in a listed folder.
     fn read(&mut self, unit: UnitId, folder: &Target, name: &[u16]) -> Option<Vec<u8>>;
+    /// The folders that hold a link to this file (one open). Asked only for a kept `DATA` record.
+    fn links(&mut self, unit: UnitId, file: u128) -> Vec<FolderKey>;
+    /// Opens the folder `name` in a folder by path and reads its key and path alone.
+    fn probe(&mut self, unit: UnitId, folder: &Target, name: &[u16]) -> Probed;
+}
+
+/// What a probe found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Probed {
+    /// The folder's key, and the path it reports for itself.
+    Opened {
+        key: FolderKey,
+        path: Vec<Vec<u16>>,
+    },
+    /// 2, 3, or a vanishing unit's code; a name that is a file now.
+    Gone(u32),
+    Refused,
+    Busy,
+    Failed(u32),
 }
 
 /// Why history was lost (design revision 6 3.9.1).
@@ -161,14 +182,57 @@ pub struct Cursor {
     pub fingerprint: Option<Fingerprint>,
 }
 
+/// Why a record was written, as a set: Windows' reason mask gathers from a file's open to its
+/// close. `REPARSE_POINT_CHANGE` reads as `BASIC`, `HARD_LINK_CHANGE` as `CREATE`, `CLOSE` alone
+/// as nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Reasons(u16);
+
+impl Reasons {
+    pub const CREATE: Reasons = Reasons(1);
+    pub const DELETE: Reasons = Reasons(1 << 1);
+    pub const RENAME_OLD: Reasons = Reasons(1 << 2);
+    pub const RENAME_NEW: Reasons = Reasons(1 << 3);
+    pub const DATA: Reasons = Reasons(1 << 4);
+    pub const BASIC: Reasons = Reasons(1 << 5);
+    pub const SECURITY: Reasons = Reasons(1 << 6);
+
+    /// The reasons of both sets.
+    pub const fn with(self, other: Reasons) -> Reasons {
+        Reasons(self.0 | other.0)
+    }
+
+    /// Whether the sets share a reason.
+    pub const fn any(self, other: Reasons) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    /// Whether a folder's record asks for a deep re-list of it: made, or renamed in.
+    pub const fn deep(self) -> bool {
+        self.any(Reasons::CREATE.with(Reasons::RENAME_NEW))
+    }
+}
+
+/// One record of a change source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changed {
+    /// The folder the record is in: a key on a journal unit, a path on a watch unit.
+    pub parent: Target,
+    /// The entry's own folder, when it is one.
+    pub own: Option<Target>,
+    /// A file's own reference (journal units), for its other links. None for a folder.
+    pub file: Option<u128>,
+    pub reasons: Reasons,
+}
+
 /// What a change source answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
-    /// Folders to re-list (`true` asks for a deep re-list), and the cursor just past the last
-    /// record they came from: what a `COMMIT` may carry once they are all re-listed, so a batch
-    /// cut by its budget commits the position its folders cover (design 4.1's cursor rule).
-    Folders {
-        folders: Vec<(Target, bool)>,
+    /// Records, oldest first, and the cursor just past the last one: what a `COMMIT` may carry
+    /// once the folders they name are all re-listed, so a batch cut by its budget commits the
+    /// position its folders cover (design 4.1's cursor rule).
+    Records {
+        records: Vec<Changed>,
         through: Cursor,
     },
     /// Nothing more: caught up to this cursor.
@@ -189,7 +253,7 @@ pub trait ChangeSource {
     /// Starts reading at a saved cursor, or at the source's end when there is none (before a
     /// crawl, so the crawl sees everything the records after it describe).
     fn resume(&mut self, unit: UnitId, cursor: Option<Cursor>);
-    /// Up to `budget` records' worth of folders, or why there are none.
+    /// Up to `budget` records, or why there are none.
     fn step(&mut self, unit: UnitId, budget: usize) -> Change;
     /// Arms the source: a journal-less root's watch call is pending when this returns.
     fn arm(&mut self, unit: UnitId, mode: Arm);
@@ -309,6 +373,18 @@ pub trait Points {
 pub trait EngineIo: Points {
     fn storage(&mut self) -> &mut dyn Storage;
     fn stored(&self) -> &dyn Storage;
+    /// Storage and mapping fault registrar together so every map/unmap registers and clears its
+    /// range atomically (design 9).
+    fn storage_and_faults(&mut self) -> (&mut dyn Storage, Option<&mut dyn MappingFaults>);
+    fn clock_now_ms(&self) -> u64;
+    fn set_retry_timer(&mut self, at_ms: Option<u64>);
+    fn memory_reading(&self) -> Reading;
+    fn power_saver(&self) -> bool;
+    /// How long the person has touched nothing. Asked only when a marked rebuild waits for it
+    /// alone.
+    fn idle_for(&mut self) -> Duration;
+    /// Whether a full-screen application or presentation mode is on. Asked as `idle_for` is.
+    fn full_screen(&mut self) -> bool;
 }
 
 /// The points of a real platform: none.
@@ -385,6 +461,9 @@ pub trait Storage {
     /// What a mapping shows now: the file it was made on, even after a rename replaced the
     /// name it was opened by.
     fn view(&self, map: MapId) -> Result<Vec<u8>, StoreError>;
+    /// Borrowed view of a mapped file in place (zero heap copy): used only by the base, the
+    /// change list, the writer's tables, and the search scan array (never `build.rs` sort runs).
+    fn mapped(&self, map: MapId) -> Result<&[u8], StoreError>;
     /// `len` bytes of a mapping from `offset`, fewer past its end: what a mapped view reads in
     /// place, without the whole file.
     fn view_at(&self, map: MapId, offset: u64, len: usize) -> Result<Vec<u8>, StoreError> {

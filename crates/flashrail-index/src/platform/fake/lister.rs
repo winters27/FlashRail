@@ -12,8 +12,41 @@ use super::points::Point;
 use super::volume::FakeNode;
 use super::Fake;
 use crate::platform::{
-    Child, ChildKind, FolderKey, Lister, Listing, Outcome, Points as _, Target, UnitId,
+    Child, ChildKind, FolderKey, Lister, Listing, Outcome, Points as _, Probed, Target, UnitId,
 };
+
+/// One call of the lister, as it was answered: what `Fake::calls` holds, oldest first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Called {
+    List {
+        unit: UnitId,
+        target: Target,
+        /// The listed folder's key, when the listing reached it.
+        key: Option<FolderKey>,
+        outcome: Outcome,
+    },
+    Read {
+        unit: UnitId,
+        folder: Target,
+        /// The key of `folder`, when it is there.
+        key: Option<FolderKey>,
+        name: Vec<u16>,
+        found: bool,
+    },
+    Probe {
+        unit: UnitId,
+        folder: Target,
+        /// The key of `folder`, when it is there.
+        key: Option<FolderKey>,
+        name: Vec<u16>,
+        answer: Probed,
+    },
+    Links {
+        unit: UnitId,
+        file: u128,
+        folders: Vec<FolderKey>,
+    },
+}
 
 /// Where a listing's hidden order puts a name.
 fn place(salt: u64, name: &[u16]) -> (u64, Vec<u16>) {
@@ -98,8 +131,8 @@ impl Fake {
     }
 }
 
-impl Lister for Fake {
-    fn list(&mut self, unit: UnitId, target: &Target) -> Listing {
+impl Fake {
+    fn list_now(&mut self, unit: UnitId, target: &Target) -> Listing {
         self.observe();
         let listing = self.listings;
         self.listings += 1;
@@ -179,7 +212,7 @@ impl Lister for Fake {
         self.listing_of(unit, &path, Outcome::Listed, out)
     }
 
-    fn read(&mut self, unit: UnitId, folder: &Target, name: &[u16]) -> Option<Vec<u8>> {
+    fn read_now(&mut self, unit: UnitId, folder: &Target, name: &[u16]) -> Option<Vec<u8>> {
         self.observe();
         if !self.disk.unit(unit)?.present {
             return None;
@@ -188,5 +221,111 @@ impl Lister for Fake {
         let node = self.disk.node(unit, &path)?;
         let child = &node.children[node.child(name)?];
         (!child.folder).then(|| child.content.clone())
+    }
+
+    /// Opens a folder by path: neither its parent's refusal nor its parent's hold stands in the
+    /// way, and a placeholder is opened without a recall.
+    fn probe_now(&mut self, unit: UnitId, folder: &Target, name: &[u16]) -> Probed {
+        self.observe();
+        if !self.disk.unit(unit).is_some_and(|fake| fake.present) {
+            return Probed::Gone(self.disk.gone_code());
+        }
+        let Some((mut path, _)) = self.resolve(unit, folder) else {
+            return Probed::Gone(3);
+        };
+        let above = self.disk.node(unit, &path).expect("resolved");
+        let Some(node) = above
+            .child(name)
+            .map(|at| &above.children[at])
+            .filter(|node| node.folder)
+        else {
+            return Probed::Gone(2);
+        };
+        let (key, own, refused) = (node.key, node.name.clone(), node.refused);
+        if let Some(failing) = self.disk.busy(unit, key) {
+            return if failing {
+                Probed::Failed(1392)
+            } else {
+                Probed::Busy
+            };
+        }
+        if refused {
+            return Probed::Refused;
+        }
+        path.push(own);
+        let path = self.elsewhere.get(&(unit, key)).cloned().unwrap_or(path);
+        Probed::Opened { key, path }
+    }
+
+    fn links_now(&mut self, unit: UnitId, file: u128) -> Vec<FolderKey> {
+        self.observe();
+        self.disk
+            .unit(unit)
+            .filter(|fake| fake.present)
+            .map(|fake| fake.journal.links_of(file))
+            .unwrap_or_default()
+    }
+
+    /// Logs a call, when a test asked for the log.
+    fn log(&mut self, call: impl FnOnce(&Fake) -> Called) {
+        if self.calls.is_none() {
+            return;
+        }
+        let call = call(&*self);
+        if let Some(calls) = self.calls.as_mut() {
+            calls.push(call);
+        }
+    }
+
+    fn key_of(&self, unit: UnitId, folder: &Target) -> Option<FolderKey> {
+        self.disk.unit(unit).filter(|fake| fake.present)?;
+        self.resolve(unit, folder).map(|(_, key)| key)
+    }
+}
+
+impl Lister for Fake {
+    fn list(&mut self, unit: UnitId, target: &Target) -> Listing {
+        let listing = self.list_now(unit, target);
+        self.log(|_| Called::List {
+            unit,
+            target: target.clone(),
+            key: listing.key,
+            outcome: listing.outcome,
+        });
+        listing
+    }
+
+    fn read(&mut self, unit: UnitId, folder: &Target, name: &[u16]) -> Option<Vec<u8>> {
+        let bytes = self.read_now(unit, folder, name);
+        self.log(|fake| Called::Read {
+            unit,
+            folder: folder.clone(),
+            key: fake.key_of(unit, folder),
+            name: name.to_vec(),
+            found: bytes.is_some(),
+        });
+        bytes
+    }
+
+    fn links(&mut self, unit: UnitId, file: u128) -> Vec<FolderKey> {
+        let folders = self.links_now(unit, file);
+        self.log(|_| Called::Links {
+            unit,
+            file,
+            folders: folders.clone(),
+        });
+        folders
+    }
+
+    fn probe(&mut self, unit: UnitId, folder: &Target, name: &[u16]) -> Probed {
+        let answer = self.probe_now(unit, folder, name);
+        self.log(|fake| Called::Probe {
+            unit,
+            folder: folder.clone(),
+            key: fake.key_of(unit, folder),
+            name: name.to_vec(),
+            answer: answer.clone(),
+        });
+        answer
     }
 }

@@ -236,6 +236,16 @@ pub fn open(fake: &mut Fake, owner: u32) -> Result<Index, StoreError> {
     Index::open(fake, owner, scope(), small_bounds(), vec![meta()])
 }
 
+/// An index whose list is grown by exactly what it holds, so a full disk refuses its next append:
+/// a full disk refuses only what grows a file.
+pub fn open_tight(fake: &mut Fake, owner: u32) -> Result<Index, StoreError> {
+    let bounds = Bounds {
+        growth: 1,
+        ..small_bounds()
+    };
+    Index::open(fake, owner, scope(), bounds, vec![meta()])
+}
+
 pub fn batch(index: &mut Index, fake: &mut Fake, listings: Vec<Listed>) -> Result<bool, StoreError> {
     index.batch(
         fake,
@@ -1123,7 +1133,7 @@ fn a_folder_renamed_out_of_an_exclusion_keeps_its_content_when_markers_wait() {
     let x = world.mkdir(ROOT, "X");
     world.put(x, file("a.txt", 1, 1));
     world.put(x, file("b.txt", 1, 1));
-    let mut index = open(&mut fake, 1).expect("open");
+    let mut index = open_tight(&mut fake, 1).expect("open");
     batch(&mut index, &mut fake, world.all()).expect("a batch");
     let excluding = Scope {
         excluded: vec!["C:\\X".into()],
@@ -1131,9 +1141,11 @@ fn a_folder_renamed_out_of_an_exclusion_keeps_its_content_when_markers_wait() {
     };
     index.set_scope(&mut fake, excluding).expect("the exclusion");
     batch(&mut index, &mut fake, vec![world.listing(ROOT)]).expect("the root's listing");
+    let end = index.pair(0).expect("a pair").2;
     fake.store.full = true;
     index.set_scope(&mut fake, scope()).expect("the exclusion removed");
     fake.store.full = false;
+    assert_eq!(index.pair(0).expect("a pair").2, end, "the full disk took the markers");
     // Renamed out of the removed exclusion, one file changed.
     world.mv(x, ROOT, "Y");
     world.put(x, file("b.txt", 1, 5));
@@ -1147,7 +1159,7 @@ fn back_from_an_exclusion(full: bool) {
     world.put(ROOT, file("top.txt", 1, 1));
     let x = world.mkdir(ROOT, "X");
     world.put(x, file("a.txt", 1, 1));
-    let mut index = open(&mut fake, 1).expect("open");
+    let mut index = open_tight(&mut fake, 1).expect("open");
     batch(&mut index, &mut fake, world.all()).expect("a batch");
     rebuild(&mut index, &mut fake);
     let excluding = Scope {
@@ -1159,9 +1171,16 @@ fn back_from_an_exclusion(full: bool) {
     // It changes while excluded: no listing of it comes.
     world.remove(x, "a.txt");
     world.put(x, file("b.txt", 1, 2));
+    let end = index.pair(0).expect("a pair").2;
     fake.store.full = full;
     index.set_scope(&mut fake, scope()).expect("the exclusion removed");
     fake.store.full = false;
+    let after = index.pair(0).expect("a pair").2;
+    if full {
+        assert_eq!(after, end, "the full disk took the marker");
+    } else {
+        assert!(after > end, "no marker was written");
+    }
     // Its parent names it again; it is busy, so its own listing waits.
     batch(&mut index, &mut fake, vec![world.listing(ROOT)]).expect("the root's listing");
     let inside: Vec<Row> = rows(&index, &fake)

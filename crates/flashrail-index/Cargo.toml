@@ -21,6 +21,7 @@ fake = []
 
 [dependencies]
 flashrail-match = { path = "../flashrail-match" }
+ignore = "0.4.33"
 
 [dev-dependencies]
 # The reference model, its windows and the generator, for the harness only.

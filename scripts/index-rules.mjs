@@ -9,6 +9,7 @@
  *   no `windows::`, `windows_sys::`, `windows_targets::`, `windows_core::`, `winapi::`,
  *   `#[link(` or `extern "system"` anywhere else in its sources.
  * - `flashrail-index` takes `flashrail-match`'s `reference` feature only as a dev-dependency.
+ * - The engine swallows no `io.storage()` result and panics on no mapped view.
  *
  * Each rule is a function over text, handed its planted fault by `selfTests`.
  */
@@ -80,6 +81,34 @@ export function indexSeams(files) {
   return found;
 }
 
+/** No swallowed Storage calls or `.expect("mapped` panics under `src/engine/` (card F1.2b). */
+export function engineSafety(files) {
+  const found = [];
+  for (const { path, text } of files) {
+    if (!path.startsWith(`${INDEX}/src/engine/`)) continue;
+    const lexed = code(text);
+    for (const hit of lexed.matchAll(/\blet\s+_\s*=[^;]*\.storage\s*\(\s*\)/g)) {
+      found.push(
+        problem(
+          path,
+          lineOf(text, hit.index),
+          "swallows a Storage result via `let _ = ...storage()`: propagate StoreError::Stopped cleanly",
+        ),
+      );
+    }
+    for (const hit of text.matchAll(/\.expect\s*\(\s*"mapped/g)) {
+      found.push(
+        problem(
+          path,
+          lineOf(text, hit.index),
+          'panics on a mapped view via `.expect("mapped`: return Result<..., StoreError> instead',
+        ),
+      );
+    }
+  }
+  return found;
+}
+
 /** The `reference` feature reaches the index only through its dev-dependencies. */
 export function referenceOnlyInTests(manifest, path = INDEX_MANIFEST) {
   const found = [];
@@ -111,6 +140,7 @@ export function indexProblems() {
   const files = [...matchFiles, ...indexFiles].map((path) => ({ path, text: readText(path) }));
   found.push(...referenceIsolation(files));
   found.push(...indexSeams(files));
+  found.push(...engineSafety(files));
   if (existsSync(join(root, INDEX_MANIFEST))) found.push(...referenceOnlyInTests(readText(INDEX_MANIFEST)));
   else found.push(problem(INDEX_MANIFEST, null, "is not there"));
   return { problems: found, counts };
@@ -158,5 +188,30 @@ export function selfTests() {
     false,
   );
   expect("tokio in the manifest", referenceOnlyInTests('[dependencies]\ntokio = "1"\n'), true);
+  expect(
+    "swallowed io.storage() call in the engine",
+    engineSafety(rs(`${INDEX}/src/engine/index.rs`, "fn f(io: &mut dyn EngineIo) { let _ = io.storage().close(\"a\"); }\n")),
+    true,
+  );
+  expect(
+    "a swallowed io.storage() call over several lines",
+    engineSafety(rs(`${INDEX}/src/engine/index.rs`, "fn f(io: &mut dyn EngineIo) {\n    let _ = io\n        .storage()\n        .close(\"a\");\n}\n")),
+    true,
+  );
+  expect(
+    "propagated io.storage() call in the engine",
+    engineSafety(rs(`${INDEX}/src/engine/index.rs`, "fn f(io: &mut dyn EngineIo) -> Result<(), StoreError> { io.storage().close(\"a\") }\n")),
+    false,
+  );
+  expect(
+    'expect("mapped...") panic in the engine',
+    engineSafety(rs(`${INDEX}/src/engine/tables.rs`, 'fn f(io: &dyn Storage, m: MapId) -> &[u8] { io.mapped(m).expect("mapped table") }\n')),
+    true,
+  );
+  expect(
+    "propagated mapped() call in the engine",
+    engineSafety(rs(`${INDEX}/src/engine/tables.rs`, "fn f(io: &dyn Storage, m: MapId) -> Result<&[u8], StoreError> { io.mapped(m) }\n")),
+    false,
+  );
   return { problems: failed, ran };
 }

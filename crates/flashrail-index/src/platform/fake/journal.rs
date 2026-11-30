@@ -5,33 +5,25 @@
 
 use std::collections::VecDeque;
 
-use crate::platform::{Change, Cursor, Fingerprint, FolderKey, Gap, Target};
+use crate::platform::{Change, Changed, Cursor, Fingerprint, FolderKey, Gap, Reasons, Target};
 
-/// Why a record was written.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Reason {
-    Create,
-    Delete,
-    RenameOld,
-    RenameNew,
-    Data,
-    Basic,
-    Security,
-}
-
-impl Reason {
-    /// The reason as the record's bits carry it.
-    pub fn bits(self) -> u32 {
-        match self {
-            Reason::Create => 0x100,
-            Reason::Delete => 0x200,
-            Reason::RenameOld => 0x1000,
-            Reason::RenameNew => 0x2000,
-            Reason::Data => 0x2,
-            Reason::Basic => 0x8000,
-            Reason::Security => 0x800,
+/// The reasons as a Windows record's bits carry them.
+fn bits(reasons: Reasons) -> u32 {
+    let mut out = 0;
+    for (reason, bit) in [
+        (Reasons::CREATE, 0x100),
+        (Reasons::DELETE, 0x200),
+        (Reasons::RENAME_OLD, 0x1000),
+        (Reasons::RENAME_NEW, 0x2000),
+        (Reasons::DATA, 0x2),
+        (Reasons::BASIC, 0x8000),
+        (Reasons::SECURITY, 0x800),
+    ] {
+        if reasons.any(reason) {
+            out |= bit;
         }
     }
+    out
 }
 
 /// One record: the parent's key, the entry's own key when it is a folder, its file reference,
@@ -42,7 +34,7 @@ pub struct Record {
     pub parent: FolderKey,
     pub own: FolderKey,
     pub folder: bool,
-    pub reason: Reason,
+    pub reasons: Reasons,
     pub links: Vec<FolderKey>,
     /// The entry's file reference: a folder's key, a file's own id.
     pub file_ref: u128,
@@ -55,7 +47,7 @@ impl Record {
         Fingerprint {
             usn: self.usn,
             file_ref: self.file_ref,
-            reason: self.reason.bits(),
+            reason: bits(self.reasons),
             time: self.time,
         }
     }
@@ -96,7 +88,7 @@ impl Journal {
         parent: FolderKey,
         own: FolderKey,
         folder: bool,
-        reason: Reason,
+        reasons: Reasons,
         links: Vec<FolderKey>,
         file_ref: u128,
         time: u32,
@@ -106,7 +98,7 @@ impl Journal {
             parent,
             own,
             folder,
-            reason,
+            reasons,
             links,
             file_ref,
             time,
@@ -145,9 +137,26 @@ impl Journal {
         self.first = self.first.min(self.next);
     }
 
-    /// The cursor's next answer: a gap, the folders of up to `budget` records (each record's
-    /// parent; its own key, deep, for a folder created or renamed in; every other link folder
-    /// of a data change) with the cursor just past them, or caught up.
+    /// The folders that held a link to `file` when its records were written: each record's
+    /// parent and the other folders its data records named, each once. None when the journal
+    /// holds no record of it.
+    pub fn links_of(&self, file: u128) -> Vec<FolderKey> {
+        let mut out = Vec::new();
+        for record in &self.records {
+            if record.folder || record.file_ref != file {
+                continue;
+            }
+            for folder in std::iter::once(&record.parent).chain(&record.links) {
+                if !out.contains(folder) {
+                    out.push(*folder);
+                }
+            }
+        }
+        out
+    }
+
+    /// The cursor's next answer: a gap, up to `budget` records with the cursor just past them,
+    /// or caught up.
     pub fn step(&self, cursor: &mut Cursor, budget: usize) -> Change {
         if cursor.journal != self.id {
             return Change::Gap(Gap::Recreated);
@@ -173,33 +182,27 @@ impl Journal {
                 }
             }
         }
-        let mut folders = Vec::new();
-        let mut taken = 0;
+        let mut records = Vec::new();
         let from = cursor.usn;
         for record in self.records.iter().filter(|record| record.usn >= from) {
-            if taken == budget {
+            if records.len() == budget {
                 break;
             }
-            folders.push((Target::Key(record.parent), false));
-            if record.folder && matches!(record.reason, Reason::Create | Reason::RenameNew) {
-                folders.push((Target::Key(record.own), true));
-            }
-            if record.folder && matches!(record.reason, Reason::Basic | Reason::Security) {
-                folders.push((Target::Key(record.own), false));
-            }
-            for link in &record.links {
-                folders.push((Target::Key(*link), false));
-            }
+            records.push(Changed {
+                parent: Target::Key(record.parent),
+                own: record.folder.then_some(Target::Key(record.own)),
+                file: (!record.folder).then_some(record.file_ref),
+                reasons: record.reasons,
+            });
             cursor.usn = record.usn + 1;
             cursor.fingerprint = Some(record.fingerprint());
-            taken += 1;
         }
-        if taken == 0 {
+        if records.is_empty() {
             cursor.usn = self.next;
             return Change::Caught(*cursor);
         }
-        Change::Folders {
-            folders,
+        Change::Records {
+            records,
             through: *cursor,
         }
     }

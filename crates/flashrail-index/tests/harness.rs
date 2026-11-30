@@ -30,12 +30,15 @@
 //! harness turns each one red through the check meant to catch it. Card F1.2 plugs the real
 //! index into the same trait.
 
+mod common;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
 
+use common::world::{fake_of, fs_op, names, KeyMap};
 use flashrail_index::engine::index::{
     Bounds as EngineBounds, Index, Listed, Scope as EngineScope, UnitBatch, UnitMeta,
 };
@@ -265,175 +268,6 @@ impl<I: IndexUnderTest> IndexUnderTest for Opaque<I> {
 }
 
 // ------------------------------------------------------------------ the model into the fake
-
-/// The fake's tree for a model node, and each folder's (model key, fake key).
-fn to_fake(node: &Node, disk: &mut Disk, keys: &mut Vec<(u64, u128)>) -> FakeNode {
-    let key = if node.kind == Kind::Folder {
-        let key = disk.key();
-        keys.push((node.key, key));
-        key
-    } else {
-        0
-    };
-    FakeNode {
-        name: node.name.units().to_vec(),
-        short: None,
-        folder: node.kind == Kind::Folder,
-        kib: node.kib,
-        time: node.time,
-        hidden: node.hidden,
-        recall: node.recall,
-        reparse: node.reparse,
-        refused: node.refused,
-        case_sensitive: node.case_sensitive,
-        key,
-        link: node.link,
-        content: node.content.clone(),
-        children: node
-            .children
-            .iter()
-            .map(|child| to_fake(child, disk, keys))
-            .collect(),
-        names: Default::default(),
-    }
-}
-
-/// Each folder's fake key by its model key, and back.
-#[derive(Clone, Debug, Default)]
-struct KeyMap {
-    fake: HashMap<(UnitId, u64), u128>,
-    model: HashMap<(UnitId, u128), u64>,
-}
-
-impl KeyMap {
-    fn pair(&mut self, unit: UnitId, model: u64, fake: u128) {
-        self.fake.insert((unit, model), fake);
-        self.model.insert((unit, fake), model);
-    }
-}
-
-/// The fake disk for a world, and the keys of its folders.
-fn fake_of(model: &Model, disk: &mut Disk) -> KeyMap {
-    let mut map = KeyMap::default();
-    for unit in &model.units {
-        let mut keys = Vec::new();
-        let root = to_fake(&unit.root, disk, &mut keys);
-        for (model_key, fake_key) in keys {
-            map.pair(unit.id, model_key, fake_key);
-        }
-        let source = if unit.source == Source::Journal {
-            SourceKind::Journal
-        } else {
-            SourceKind::Watch
-        };
-        disk.add_unit(unit.id, &unit.mount, source, root);
-    }
-    map
-}
-
-fn names(rel: &[Name]) -> Vec<Vec<u16>> {
-    rel.iter().map(|name| name.units().to_vec()).collect()
-}
-
-/// The fake's change for a model action; `None` for the scope's own changes.
-fn fs_op(action: &Action, security_record: bool) -> Option<FsOp> {
-    Some(match action {
-        Action::Create {
-            unit,
-            parent,
-            name,
-            kind,
-            kib,
-            hidden,
-            content,
-        } => FsOp::Create {
-            unit: *unit,
-            parent: names(parent),
-            name: name.units().to_vec(),
-            folder: *kind == Kind::Folder,
-            kib: *kib,
-            hidden: *hidden,
-            content: content.clone(),
-        },
-        Action::Link {
-            unit,
-            from,
-            parent,
-            name,
-        } => FsOp::Link {
-            unit: *unit,
-            from: names(from),
-            parent: names(parent),
-            name: name.units().to_vec(),
-        },
-        Action::Write { unit, path, kib } => FsOp::Write {
-            unit: *unit,
-            path: names(path),
-            kib: *kib,
-        },
-        Action::Touch { unit, path } => FsOp::Touch {
-            unit: *unit,
-            path: names(path),
-        },
-        Action::Content {
-            unit,
-            path,
-            content,
-        } => FsOp::Content {
-            unit: *unit,
-            path: names(path),
-            content: content.clone(),
-        },
-        Action::Rename {
-            unit,
-            from,
-            parent,
-            name,
-        } => FsOp::Rename {
-            unit: *unit,
-            from: names(from),
-            parent: names(parent),
-            name: name.units().to_vec(),
-        },
-        Action::Delete { unit, path } => FsOp::Delete {
-            unit: *unit,
-            path: names(path),
-        },
-        Action::Hidden { unit, path, on } => FsOp::Hidden {
-            unit: *unit,
-            path: names(path),
-            on: *on,
-        },
-        Action::Recall { unit, path, on } => FsOp::Recall {
-            unit: *unit,
-            path: names(path),
-            on: *on,
-        },
-        Action::Reparse { unit, path, on } => FsOp::Reparse {
-            unit: *unit,
-            path: names(path),
-            on: *on,
-        },
-        Action::Refused { unit, path, on } => FsOp::Refused {
-            unit: *unit,
-            path: names(path),
-            on: *on,
-            // The change that refuses a folder is an ACL change, which always writes its
-            // security record; only access regained may come without one (11.3, 11.4).
-            record: security_record || *on,
-        },
-        Action::CaseSensitive { unit, path, on } => FsOp::CaseSensitive {
-            unit: *unit,
-            path: names(path),
-            on: *on,
-        },
-        Action::Present { unit, on } => FsOp::Present {
-            unit: *unit,
-            on: *on,
-        },
-        _ => return None,
-    })
-}
 
 fn fake_point(point: Point) -> FakePoint {
     match point {
@@ -3949,7 +3783,7 @@ impl Toy {
             }
             loop {
                 match fake.step(unit, 1) {
-                    Change::Folders { .. } => {
+                    Change::Records { .. } => {
                         work = true;
                         found_records = true;
                         dirty.insert(unit);

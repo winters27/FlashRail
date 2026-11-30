@@ -117,10 +117,16 @@ pub struct FakeStore {
     pub log: Vec<Logged>,
     pub holders: Vec<Holder>,
     pub full: bool,
+    /// Explicit free-space reading returned by `free_space()` when `full` is false.
+    pub free_bytes: Option<u64>,
     /// Fail the `nth` (from 0) coming write (a create, a write or a growth) with `Full`, once:
-    /// a write failing inside a step that makes many, where `full` fails every write for whole
-    /// steps.
+    /// a write failing inside a step that makes many, where `full` fails every create and growth
+    /// for whole steps. Skips `delete_on_close` temp-table writes (use `fail_table_write` for
+    /// those).
     pub fail_write: Option<u32>,
+    /// Fail the `nth` (from 0) coming write to a `delete_on_close` table temp file (`\t-*.tmp`)
+    /// with `Full`, once, to test post-`COMMIT` reload fallback.
+    pub fail_table_write: Option<u32>,
     /// Stop at the `nth` (from 0) coming write of this kind, as this kind of stop.
     pub stop_at: Option<(WriteKind, u32, StopKind)>,
     pub stopped: bool,
@@ -171,7 +177,9 @@ impl FakeStore {
             log: Vec::new(),
             holders: Vec::new(),
             full: false,
+            free_bytes: None,
             fail_write: None,
+            fail_table_write: None,
             stop_at: None,
             stopped: false,
             last_stop: None,
@@ -226,10 +234,72 @@ impl FakeStore {
         self.rng
     }
 
-    /// Logs a write point, and stops there when it is the one asked for.
+    /// Whether `file` is a currently bound `delete_on_close` scratch file.
+    fn is_delete_on_close(&self, file: &str) -> bool {
+        self.names
+            .get(file)
+            .and_then(|inode| self.inodes.get(inode))
+            .is_some_and(|f| f.delete_on_close)
+    }
+
+    /// Approximate heap bytes owned by the fake store itself (inodes, unflushed data, log) so
+    /// L1/L2 private-memory checks isolate the engine's own heap.
+    pub fn heap_bytes(&self) -> usize {
+        let files: usize = self
+            .inodes
+            .values()
+            .map(|f| {
+                f.durable.capacity()
+                    + f.current.capacity()
+                    + f.unflushed
+                        .iter()
+                        .map(|op| match op {
+                            DataOp::Write(_, v) => v.capacity(),
+                            DataOp::SetLen(_) => 0,
+                        })
+                        .sum::<usize>()
+            })
+            .sum();
+        let log = self.log.capacity() * std::mem::size_of::<Logged>()
+            + self.log.iter().map(|l| l.file.capacity()).sum::<usize>();
+        let names: usize = self.names.keys().map(|k| k.capacity() + 64).sum::<usize>()
+            + self
+                .durable_names
+                .keys()
+                .map(|k| k.capacity() + 64)
+                .sum::<usize>()
+            + self
+                .scratch
+                .values()
+                .map(|(name, _)| name.capacity() + 64)
+                .sum::<usize>();
+        files + log + names
+    }
+
+    /// Logs a write point, and stops there when it is the one asked for. A bound table temp file
+    /// is no stop point: it goes with the process, and its failures have their own counter.
     fn point(&mut self, kind: WriteKind, file: &str) -> Result<(), StoreError> {
         if self.stopped {
             return Err(StoreError::Stopped);
+        }
+        let is_table_tmp = self.is_delete_on_close(file) && file.contains("\\t-");
+        if is_table_tmp {
+            if kind == WriteKind::Write {
+                match self.fail_table_write {
+                    Some(0) => {
+                        self.fail_table_write = None;
+                        return Err(StoreError::Full);
+                    }
+                    Some(nth) => self.fail_table_write = Some(nth - 1),
+                    None => {}
+                }
+            }
+            self.log.push(Logged {
+                kind,
+                file: file.to_string(),
+                site: self.site,
+            });
+            return Ok(());
         }
         if kind == WriteKind::Write {
             match self.fail_write {
@@ -470,7 +540,11 @@ impl Storage for FakeStore {
         let Some(&inode) = self.names.get(file) else {
             return Err(StoreError::Missing);
         };
-        if self.full && self.fills {
+        // Overwriting inside already-allocated clusters succeeds on a full NTFS volume; only
+        // growing the file fails with `Full`.
+        let grows =
+            offset.saturating_add(bytes.len() as u64) > self.inodes[&inode].current.len() as u64;
+        if grows && self.full && self.fills {
             return Err(StoreError::Full);
         }
         self.point(WriteKind::Write, file)?;
@@ -612,6 +686,17 @@ impl Storage for FakeStore {
             .ok_or(StoreError::Missing)
     }
 
+    fn mapped(&self, map: MapId) -> Result<&[u8], StoreError> {
+        if self.stopped {
+            return Err(StoreError::Stopped);
+        }
+        let (inode, _, mapped) = self.maps.get(&map).ok_or(StoreError::Missing)?;
+        self.inodes
+            .get(inode)
+            .map(|file| &file.current[..(*mapped).min(file.current.len())])
+            .ok_or(StoreError::Missing)
+    }
+
     fn view_at(&self, map: MapId, offset: u64, len: usize) -> Result<Vec<u8>, StoreError> {
         if self.stopped {
             return Err(StoreError::Stopped);
@@ -666,7 +751,7 @@ impl Storage for FakeStore {
         if self.full && self.fills {
             0
         } else {
-            1 << 40
+            self.free_bytes.unwrap_or(1 << 40)
         }
     }
 }

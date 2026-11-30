@@ -7,19 +7,21 @@
 //! turns a flag into a no-op, or a check into one that cannot fail, fails a test.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use flashrail_index::engine::memory::{linux_reading, MemoryState, Rules, State};
 use flashrail_index::platform::fake::clock::FakeClock;
 use flashrail_index::platform::fake::faults::FakeFaults;
-use flashrail_index::platform::fake::journal::{Journal, Reason};
+use flashrail_index::platform::fake::journal::Journal;
+use flashrail_index::platform::fake::lister::Called;
 use flashrail_index::platform::fake::memory::{windows_reading, FakeProbe, GB};
 use flashrail_index::platform::fake::points::{Point, Points};
 use flashrail_index::platform::fake::store::{FakeStore, StopHook, StopKind};
 use flashrail_index::platform::fake::volume::{short_name, Disk, FakeNode, FsOp};
 use flashrail_index::platform::fake::Fake;
 use flashrail_index::platform::{
-    Change, Clock, Cursor, EngineIo, Gap, Lister, MappingFaults, Outcome, Reading,
-    SourceKind, Storage, StoreError, Target,
+    Arm, Change, ChangeSource, Clock, Cursor, EngineIo, Gap, Lister, MappingFaults, Outcome,
+    Probed, Reading, Reasons, SourceKind, Storage, StoreError, Target, Volumes,
 };
 use flashrail_match::reference::generator::{world_for, Feedback, Platform};
 use flashrail_match::reference::generator::{Generator, OpKind, PointKind, WriteKind};
@@ -238,7 +240,8 @@ fn check_holds(holds: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// A full disk fails every write and growth, and a truncation still works.
+/// A full disk fails every create and whatever grows a file, by one byte too; a write inside the
+/// file's length and a truncation still work, as on NTFS.
 fn check_fills(fills: bool) -> Result<(), String> {
     let mut store = FakeStore::new(3);
     store.fills = fills;
@@ -246,10 +249,12 @@ fn check_fills(fills: bool) -> Result<(), String> {
     store.write("list", 0, &[1u8; 5000]).expect("write");
     store.full = true;
     let answers = (
-        store.write("list", 0, b"x"),
+        store.write("list", 5000, b"x"),
+        store.write("list", 4999, b"xy"),
         store.create("other", false),
         store.set_len("list", 1 << 20),
         store.free_space(),
+        store.write("list", 4999, b"x"),
         store.set_len("list", 4096),
     );
     if answers
@@ -257,14 +262,16 @@ fn check_fills(fills: bool) -> Result<(), String> {
             Err(StoreError::Full),
             Err(StoreError::Full),
             Err(StoreError::Full),
+            Err(StoreError::Full),
             0,
+            Ok(()),
             Ok(()),
         )
     {
         return Err(format!("a full disk answered {answers:?}"));
     }
     store.full = false;
-    if store.write("list", 0, b"x") != Ok(()) {
+    if store.write("list", 4096, b"x") != Ok(()) {
         return Err("space returned and a write still failed".into());
     }
     Ok(())
@@ -464,8 +471,8 @@ fn check_mapped_refusals(refuses: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// `fail_write` fails one coming write with `Full` and no other, where `full` fails every write:
-/// a write failing inside a step that makes many.
+/// `fail_write` fails one coming write with `Full` and no other, where `full` fails every create
+/// and growth: a write failing inside a step that makes many.
 #[test]
 fn fake_store_fails_one_write() {
     let mut store = FakeStore::new(19);
@@ -547,7 +554,7 @@ fn check_journal_gaps(drops: bool) -> Result<(), String> {
         fingerprint: None,
     };
     for at in 0..10u128 {
-        journal.push(at, 0, false, Reason::Data, Vec::new(), at, 100);
+        journal.push(at, 0, false, Reasons::DATA, Vec::new(), at, 100);
     }
     if journal.step(&mut cursor, 1) != Change::Gap(Gap::Lost) {
         return Err("a cursor below the first record read no gap".into());
@@ -562,7 +569,7 @@ fn check_journal_gaps(drops: bool) -> Result<(), String> {
         fingerprint: None,
     };
     match journal.step(&mut caught, 100) {
-        Change::Folders { folders, through } if folders.len() == 4 && through == caught => {}
+        Change::Records { records, through } if records.len() == 4 && through == caught => {}
         other => return Err(format!("four records read as {other:?}")),
     }
     if !matches!(journal.step(&mut caught, 100), Change::Caught(_)) {
@@ -578,8 +585,8 @@ fn check_journal_gaps(drops: bool) -> Result<(), String> {
     }
     // Rolled back two records and written two new ones at the same USNs.
     journal.roll_back(2);
-    journal.push(50, 0, false, Reason::Create, Vec::new(), 500, 200);
-    journal.push(51, 0, false, Reason::Create, Vec::new(), 501, 200);
+    journal.push(50, 0, false, Reasons::CREATE, Vec::new(), 500, 200);
+    journal.push(51, 0, false, Reasons::CREATE, Vec::new(), 501, 200);
     let mut rolled = caught;
     if journal.step(&mut rolled, 1) != Change::Gap(Gap::Reused) {
         return Err("a covered fingerprint that differs read no gap".into());
@@ -612,7 +619,7 @@ fn fake_journal_gaps() {
 fn fake_journal_gap_after_a_roll_back_and_a_truncation() {
     let mut journal = Journal::new(9, 100);
     for at in 0..12u128 {
-        journal.push(at, 0, false, Reason::Data, Vec::new(), at, 100);
+        journal.push(at, 0, false, Reasons::DATA, Vec::new(), at, 100);
     }
     let mut cursor = Cursor {
         journal: 9,
@@ -620,7 +627,7 @@ fn fake_journal_gap_after_a_roll_back_and_a_truncation() {
         fingerprint: None,
     };
     assert!(
-        matches!(journal.step(&mut cursor, 100), Change::Folders { .. }),
+        matches!(journal.step(&mut cursor, 100), Change::Records { .. }),
         "the records did not read"
     );
     assert!(
@@ -629,7 +636,7 @@ fn fake_journal_gap_after_a_roll_back_and_a_truncation() {
     );
     journal.roll_back(4);
     for at in 0..4u128 {
-        journal.push(100 + at, 0, false, Reason::Create, Vec::new(), 900 + at, 300);
+        journal.push(100 + at, 0, false, Reasons::CREATE, Vec::new(), 900 + at, 300);
     }
     journal.truncate();
     assert_eq!(
@@ -653,25 +660,210 @@ fn sabotage_journal_never_drops() {
 fn fake_journal_carries_the_cursor_a_partial_read_covers() {
     let mut journal = Journal::new(3, 100);
     for at in 0..6u128 {
-        journal.push(at, 0, false, Reason::Data, Vec::new(), 1_000 + at, 300);
+        journal.push(at, 0, false, Reasons::DATA, Vec::new(), 1_000 + at, 300);
     }
     let mut cursor = Cursor {
         journal: 3,
         usn: 1,
         fingerprint: None,
     };
-    let Change::Folders { folders, through } = journal.step(&mut cursor, 4) else {
+    let Change::Records { records, through } = journal.step(&mut cursor, 4) else {
         panic!("records to read");
     };
-    assert_eq!(folders.len(), 4);
+    assert_eq!(records.len(), 4);
     assert_eq!(through.usn, 5);
     let fingerprint = through.fingerprint.expect("a fingerprint");
     assert_eq!((fingerprint.usn, fingerprint.file_ref), (4, 1_003));
     let mut resumed = through;
-    let Change::Folders { folders, .. } = journal.step(&mut resumed, 100) else {
+    let Change::Records { records, .. } = journal.step(&mut resumed, 100) else {
         panic!("the rest to read");
     };
-    assert_eq!(folders.len(), 2);
+    assert_eq!(records.len(), 2);
+}
+
+/// Each record is handed on its own: the folder it is in, its own folder when it is one, a
+/// file's reference when it is not, and its reasons, which are a set.
+#[test]
+fn fake_journal_hands_one_change_a_record() {
+    let mut fake = two_folders(SourceKind::Journal);
+    fake.resume(0, None);
+    create(&mut fake, "F", "D", true);
+    create(&mut fake, "F", "a.txt", false);
+    let inside = [units("F"), units("D")];
+    let d = fake.disk.node(0, &inside).expect("D").key;
+    for op in [
+        FsOp::Hidden {
+            unit: 0,
+            path: vec![units("F"), units("D")],
+            on: true,
+        },
+        FsOp::Refused {
+            unit: 0,
+            path: vec![units("G")],
+            on: true,
+            record: true,
+        },
+        FsOp::Rename {
+            unit: 0,
+            from: vec![units("F"), units("D")],
+            parent: vec![units("G")],
+            name: units("E"),
+        },
+        FsOp::Delete {
+            unit: 0,
+            path: vec![units("G"), units("E")],
+        },
+    ] {
+        assert!(fake.disk.apply(&op, 11), "{op:?}");
+    }
+    let Change::Records { records, through } = fake.step(0, 100) else {
+        panic!("records to read");
+    };
+    let got: Vec<(Target, Option<Target>, bool, Reasons)> = records
+        .iter()
+        .map(|one| {
+            (
+                one.parent.clone(),
+                one.own.clone(),
+                one.file.is_some(),
+                one.reasons,
+            )
+        })
+        .collect();
+    let key = Target::Key;
+    assert_eq!(
+        got,
+        vec![
+            (key(2), Some(key(d)), false, Reasons::CREATE),
+            (key(2), None, true, Reasons::CREATE),
+            (key(2), Some(key(d)), false, Reasons::BASIC),
+            (key(1), Some(key(3)), false, Reasons::SECURITY),
+            (key(2), Some(key(d)), false, Reasons::RENAME_OLD),
+            (key(3), Some(key(d)), false, Reasons::RENAME_NEW),
+            (key(3), Some(key(d)), false, Reasons::DELETE),
+        ]
+    );
+    let deep: Vec<bool> = records.iter().map(|one| one.reasons.deep()).collect();
+    assert_eq!(deep, [true, true, false, false, false, true, false]);
+    assert_eq!(through.fingerprint.map(|print| print.reason), Some(0x200));
+    assert!(matches!(fake.step(0, 100), Change::Caught(_)));
+
+    // A file made and written before its close is one record of both reasons.
+    let mut journal = Journal::new(5, 8);
+    let made = Reasons::CREATE.with(Reasons::DATA);
+    journal.push(2, 0, false, made, Vec::new(), 77, 100);
+    let mut cursor = Cursor {
+        journal: 5,
+        usn: 1,
+        fingerprint: None,
+    };
+    let Change::Records { records, through } = journal.step(&mut cursor, 1) else {
+        panic!("a record to read");
+    };
+    assert_eq!((records[0].reasons, records[0].file), (made, Some(77)));
+    assert!(made.deep() && made.any(Reasons::DATA) && !made.any(Reasons::BASIC));
+    assert_eq!(through.fingerprint.map(|print| print.reason), Some(0x102));
+}
+
+/// A root watch names paths: the folder of the entry, the entry's own path when it is a folder,
+/// and no file reference.
+#[test]
+fn fake_watch_names_paths_and_own_folders() {
+    let mut fake = two_folders(SourceKind::Watch);
+    fake.arm(0, Arm::Hidden);
+    create(&mut fake, "F", "D", true);
+    create(&mut fake, "F", "a.txt", false);
+    for op in [
+        FsOp::Write {
+            unit: 0,
+            path: vec![units("F"), units("a.txt")],
+            kib: 9,
+        },
+        FsOp::Rename {
+            unit: 0,
+            from: vec![units("F"), units("D")],
+            parent: vec![units("G")],
+            name: units("E"),
+        },
+        FsOp::Delete {
+            unit: 0,
+            path: vec![units("G"), units("E")],
+        },
+    ] {
+        assert!(fake.disk.apply(&op, 11), "{op:?}");
+    }
+    let Change::Records { records, through } = fake.step(0, 100) else {
+        panic!("records to read");
+    };
+    assert_eq!(through, Cursor::default());
+    let path =
+        |names: &[&str]| Target::Path(names.iter().map(|name| units(name)).collect::<Vec<_>>());
+    let got: Vec<(Target, Option<Target>, Reasons)> = records
+        .iter()
+        .map(|one| {
+            assert_eq!(one.file, None);
+            (one.parent.clone(), one.own.clone(), one.reasons)
+        })
+        .collect();
+    let (f, g) = (path(&["F"]), path(&["G"]));
+    let (fd, ge) = (path(&["F", "D"]), path(&["G", "E"]));
+    assert_eq!(
+        got,
+        vec![
+            (f.clone(), Some(fd.clone()), Reasons::CREATE),
+            (f.clone(), None, Reasons::CREATE),
+            (f.clone(), None, Reasons::DATA),
+            (f, Some(fd), Reasons::RENAME_OLD),
+            (g.clone(), Some(ge.clone()), Reasons::RENAME_NEW),
+            (g, Some(ge), Reasons::DELETE),
+        ]
+    );
+}
+
+/// A file's links are every folder its records named, and a rename of the file loses none; a
+/// file the journal never named has none, and neither has a unit that is away.
+#[test]
+fn fake_links_name_every_folder_of_a_file() {
+    let mut fake = two_folders(SourceKind::Journal);
+    create(&mut fake, "F", "a.txt", false);
+    assert!(fake.disk.apply(
+        &FsOp::Link {
+            unit: 0,
+            from: vec![units("F"), units("a.txt")],
+            parent: vec![units("G")],
+            name: units("b.txt"),
+        },
+        11,
+    ));
+    fake.resume(0, None);
+    assert!(fake.disk.apply(
+        &FsOp::Write {
+            unit: 0,
+            path: vec![units("F"), units("a.txt")],
+            kib: 9,
+        },
+        12,
+    ));
+    let Change::Records { records, .. } = fake.step(0, 100) else {
+        panic!("a record to read");
+    };
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].reasons, Reasons::DATA);
+    let file = records[0].file.expect("a file's reference");
+    assert_eq!(fake.links(0, file), vec![2, 3]);
+    assert!(fake.disk.apply(
+        &FsOp::Rename {
+            unit: 0,
+            from: vec![units("F"), units("a.txt")],
+            parent: vec![units("F")],
+            name: units("c.txt"),
+        },
+        13,
+    ));
+    assert_eq!(fake.links(0, file), vec![2, 3]);
+    assert!(fake.links(0, 7).is_empty());
+    assert!(fake.disk.apply(&FsOp::Present { unit: 0, on: false }, 14));
+    assert!(fake.links(0, file).is_empty());
 }
 
 // ------------------------------------------------------------------ the disk
@@ -850,7 +1042,7 @@ fn check_subtree_delete(per_entry: bool) -> Result<(), String> {
         .iter()
         .filter(|record| record.usn >= before)
         .map(|record| {
-            assert_eq!(record.reason, Reason::Delete);
+            assert_eq!(record.reasons, Reasons::DELETE);
             (record.parent, record.own, record.folder)
         })
         .collect();
@@ -896,6 +1088,264 @@ fn fake_busy_holds_only_a_folder_that_is_there() {
     assert_eq!(fake.disk.hold_busy(0, &[units("G")], 5, true), None);
     let listing = fake.list(0, &Target::Path(vec![units("G")]));
     assert_eq!(listing.outcome, Outcome::Listed);
+}
+
+/// A probe opens a folder by its name in a folder: its key and path, or why not. A hold or a
+/// refusal of the folder itself stands in the way, one of its parent does not.
+#[test]
+fn fake_probe_answers_as_the_disk_is() {
+    let mut fake = two_folders(SourceKind::Journal);
+    create(&mut fake, "F", "In", true);
+    create(&mut fake, "F", "a.txt", false);
+    let inside = [units("F"), units("In")];
+    let key = fake.disk.node(0, &inside).expect("In").key;
+    let folder = Target::Key(2);
+    let opened = Probed::Opened {
+        key,
+        path: inside.to_vec(),
+    };
+    assert_eq!(fake.probe(0, &folder, &units("In")), opened);
+    // By the folder's own name, as it compares names, and through a path.
+    assert_eq!(fake.probe(0, &folder, &units("iN")), opened);
+    let by_path = Target::Path(vec![units("F")]);
+    assert_eq!(fake.probe(0, &by_path, &units("In")), opened);
+    assert_eq!(fake.probe(0, &folder, &units("gone")), Probed::Gone(2));
+    assert_eq!(fake.probe(0, &folder, &units("a.txt")), Probed::Gone(2));
+    let nowhere = Target::Path(vec![units("nowhere")]);
+    assert_eq!(fake.probe(0, &nowhere, &units("In")), Probed::Gone(3));
+
+    fake.disk.hold_busy(0, &inside, 5, false).expect("held");
+    assert_eq!(fake.probe(0, &folder, &units("In")), Probed::Busy);
+    fake.disk.step = 5;
+    fake.disk.hold_busy(0, &inside, 9, true).expect("held");
+    assert_eq!(fake.probe(0, &folder, &units("In")), Probed::Failed(1392));
+    fake.disk.step = 9;
+    fake.disk
+        .hold_busy(0, &[units("F")], 12, false)
+        .expect("held");
+    assert_eq!(fake.probe(0, &folder, &units("In")), opened);
+
+    let refuse = |fake: &mut Fake, path: &[Vec<u16>], on: bool| {
+        assert!(fake.disk.apply(
+            &FsOp::Refused {
+                unit: 0,
+                path: path.to_vec(),
+                on,
+                record: true,
+            },
+            13,
+        ));
+    };
+    refuse(&mut fake, &inside[..1], true);
+    assert_eq!(fake.probe(0, &folder, &units("In")), opened);
+    refuse(&mut fake, &inside, true);
+    assert_eq!(fake.probe(0, &folder, &units("In")), Probed::Refused);
+    refuse(&mut fake, &inside, false);
+
+    // A link's target reports its own place.
+    fake.elsewhere.insert((0, key), vec![units("There")]);
+    assert_eq!(
+        fake.probe(0, &folder, &units("In")),
+        Probed::Opened {
+            key,
+            path: vec![units("There")],
+        }
+    );
+    assert!(fake.disk.apply(&FsOp::Present { unit: 0, on: false }, 14));
+    let away = fake.probe(0, &folder, &units("In"));
+    assert!(
+        matches!(away, Probed::Gone(2 | 3 | 21 | 1167)),
+        "a unit that is away answered {away:?}"
+    );
+}
+
+/// Every call of the lister is logged with its answer once a test asks for the log, and a
+/// batch's start, which zeroes `listings`, clears none of it.
+#[test]
+fn fake_calls_are_logged_and_no_batch_clears_them() {
+    let mut fake = eight_files(6);
+    let folder = Target::Path(vec![units("F")]);
+    fake.list(0, &folder);
+    assert_eq!(fake.calls, None, "a call was logged that no test asked for");
+    fake.calls = Some(Vec::new());
+    fake.list(0, &folder);
+    assert!(fake.read(0, &folder, &units("f1")).is_some());
+    engine_side(&mut fake).expect("a batch begun");
+    assert_eq!(fake.listings, 0, "the batch did not begin");
+    fake.probe(0, &Target::Key(1), &units("F"));
+    fake.links(0, 9);
+    assert_eq!(
+        fake.calls,
+        Some(vec![
+            Called::List {
+                unit: 0,
+                target: folder.clone(),
+                key: Some(2),
+                outcome: Outcome::Listed,
+            },
+            Called::Read {
+                unit: 0,
+                folder,
+                key: Some(2),
+                name: units("f1"),
+                found: true,
+            },
+            Called::Probe {
+                unit: 0,
+                folder: Target::Key(1),
+                key: Some(1),
+                name: units("F"),
+                answer: Probed::Opened {
+                    key: 2,
+                    path: vec![units("F")],
+                },
+            },
+            Called::Links {
+                unit: 0,
+                file: 9,
+                folders: Vec::new(),
+            },
+        ])
+    );
+}
+
+/// An absent unit's mount is derived as it was, or hidden until it returns when a test asks.
+#[test]
+fn fake_hides_an_absent_units_mount() {
+    let mut fake = two_folders(SourceKind::Journal);
+    let shown = |fake: &mut Fake| {
+        let unit = fake.derive().remove(0);
+        (unit.mounts, unit.display, unit.present)
+    };
+    let mount = || (vec!["E:".to_string()], "E:".to_string());
+    assert!(fake.disk.apply(&FsOp::Present { unit: 0, on: false }, 11));
+    assert_eq!(shown(&mut fake), (mount().0, mount().1, false));
+    fake.disk.hides_absent = true;
+    assert_eq!(shown(&mut fake), (Vec::new(), String::new(), false));
+    assert!(fake.disk.apply(&FsOp::Present { unit: 0, on: true }, 12));
+    assert_eq!(shown(&mut fake), (mount().0, mount().1, true));
+}
+
+// ------------------------------------------------------------------ the store, as the engine maps it
+
+/// A mapping lent in place shows what `view` copies: the file's length when it was made and never
+/// more, and what is written inside it since.
+#[test]
+fn fake_store_lends_a_mapping_in_place() {
+    let mut store = FakeStore::new(23);
+    store.create("list", false).expect("create");
+    store.write("list", 0, &[1u8; 100]).expect("write");
+    let map = store.map("list", true).expect("map");
+    store.write("list", 100, &[2u8; 50]).expect("a growth");
+    assert_eq!(store.mapped(map), Ok(&[1u8; 100][..]));
+    store.write("list", 10, &[3u8; 5]).expect("a write inside");
+    assert_eq!(
+        store.mapped(map).map(|bytes| bytes[10..15].to_vec()),
+        Ok(vec![3u8; 5])
+    );
+    store.unmap(map);
+    assert_eq!(store.mapped(map), Err(StoreError::Missing));
+    let again = store.map("list", true).expect("map again");
+    assert_eq!(store.mapped(again).map(<[u8]>::len), Ok(150));
+    store.stop(StopKind::Kill);
+    assert_eq!(store.mapped(again), Err(StoreError::Stopped));
+}
+
+/// The free space is what a test says, and 0 on a full disk whatever it says.
+#[test]
+fn fake_store_reads_the_free_space_it_is_given() {
+    let mut store = FakeStore::new(24);
+    assert_eq!(store.free_space(), 1 << 40);
+    store.free_bytes = Some(7);
+    assert_eq!(store.free_space(), 7);
+    store.full = true;
+    assert_eq!(store.free_space(), 0);
+}
+
+/// A table temp file has its own failing write; `fail_write` and the stops pass it by.
+#[test]
+fn fake_store_fails_one_table_write() {
+    use flashrail_index::platform::fake::store::WriteKind as StoreWrite;
+    let mut store = FakeStore::new(25);
+    let table = "0\\t-folders.tmp";
+    store.create(table, true).expect("a table");
+    store.create("list", false).expect("a list");
+    store.fail_table_write = Some(1);
+    store.fail_write = Some(0);
+    store.stop_at = Some((StoreWrite::Write, 0, StopKind::Kill));
+    store.write(table, 0, b"one").expect("write 0");
+    assert_eq!(store.write(table, 3, b"two"), Err(StoreError::Full));
+    assert_eq!(store.fail_table_write, None, "the failure is not spent");
+    store.write(table, 3, b"two").expect("the next one");
+    assert_eq!(store.fail_write, Some(0), "a table write spent fail_write");
+    assert!(!store.stopped, "a table write was a stop point");
+    assert_eq!(store.write("list", 0, b"x"), Err(StoreError::Full));
+    assert_eq!(store.write("list", 0, b"x"), Err(StoreError::Stopped));
+}
+
+/// The store's own heap counts what a file shows, what a power loss keeps, and the writes not
+/// flushed yet.
+#[test]
+fn fake_store_counts_its_heap() {
+    let mut store = FakeStore::new(26);
+    store.create("list", false).expect("create");
+    let before = store.heap_bytes();
+    store.write("list", 0, &[1u8; 10_000]).expect("write");
+    assert!(store.heap_bytes() >= before + 20_000, "shown and not flushed");
+    store.flush("list").expect("flush");
+    let held = store.heap_bytes() - before;
+    assert!(held >= 20_000, "shown and durable: {held}");
+    assert!(held < 25_000, "a flushed write is still counted: {held}");
+}
+
+/// The engine reads the whole platform through one trait object: storage with the fault handler,
+/// the clock and its timer, memory and power.
+#[test]
+fn the_engine_reads_its_platform_through_one_trait() {
+    let mut fake = eight_files(7);
+    fake.clock.advance_to(600_000);
+    fake.power.set(true);
+    fake.probe.set(windows_reading(87, 40));
+    let io: &mut dyn EngineIo = &mut fake;
+    assert_eq!(io.clock_now_ms(), 600_000);
+    assert_eq!(io.memory_reading(), windows_reading(87, 40));
+    assert!(io.power_saver());
+    io.set_retry_timer(Some(605_000));
+    let range = {
+        let (store, faults) = io.storage_and_faults();
+        store.create("list", false).expect("create");
+        store.write("list", 0, b"one").expect("write");
+        let map = store.map("list", true).expect("map");
+        let len = store.mapped(map).expect("a mapping").len();
+        let faults = faults.expect("a fault handler");
+        faults.register(0x1000, len).expect("a range")
+    };
+    assert_eq!(io.stored().read("list").as_deref(), Ok(&b"one"[..]));
+    assert_eq!(fake.clock.timer, Some(605_000));
+    assert!(fake.faults.fault(0x1002, 0xC000_0006));
+    assert_eq!(fake.faults.breadcrumb(), Some((range, 0xC000_0006)));
+}
+
+/// The person is idle by the fake clock, a last input in the future is no idle time, and each
+/// question is counted.
+#[test]
+fn fake_person_is_idle_by_the_fake_clock() {
+    let mut fake = eight_files(8);
+    fake.clock.advance_to(600_000);
+    fake.person.last_input_ms = 300_000;
+    {
+        let io: &mut dyn EngineIo = &mut fake;
+        assert_eq!(io.idle_for(), Duration::from_secs(300));
+        assert!(!io.full_screen());
+    }
+    fake.person.last_input_ms = 700_000;
+    fake.person.full_screen = true;
+    let io: &mut dyn EngineIo = &mut fake;
+    assert_eq!(io.idle_for(), Duration::ZERO);
+    assert!(io.full_screen());
+    assert!(io.full_screen());
+    let person = fake.person;
+    assert_eq!((person.idle_asked, person.full_screen_asked), (2, 3));
 }
 
 // ------------------------------------------------------------------ points, time, faults

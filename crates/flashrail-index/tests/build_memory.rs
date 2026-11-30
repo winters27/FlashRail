@@ -47,6 +47,7 @@ struct DiskStore {
     maps: HashMap<MapId, String>,
     next: MapId,
     scratch: Vec<String>,
+    mapped_calls: AtomicUsize,
 }
 
 impl DiskStore {
@@ -59,6 +60,7 @@ impl DiskStore {
             maps: HashMap::new(),
             next: 0,
             scratch: Vec::new(),
+            mapped_calls: AtomicUsize::new(0),
         }
     }
 
@@ -132,6 +134,10 @@ impl Storage for DiskStore {
     fn view(&self, map: MapId) -> Result<Vec<u8>, StoreError> {
         let file = self.maps.get(&map).ok_or(StoreError::Missing)?;
         std::fs::read(self.path(file)).map_err(|_| StoreError::Missing)
+    }
+    fn mapped(&self, _map: MapId) -> Result<&[u8], StoreError> {
+        self.mapped_calls.fetch_add(1, Ordering::Relaxed);
+        Err(StoreError::Missing)
     }
     fn view_at(&self, map: MapId, offset: u64, len: usize) -> Result<Vec<u8>, StoreError> {
         let file = self.maps.get(&map).ok_or(StoreError::Missing)?;
@@ -266,6 +272,11 @@ fn peak_of(entries: u64, run_bytes: usize) -> (f64, u32, f64) {
     let (header, built) = build::build(&mut store, &plan, &mut live).expect("a build");
     let took = began.elapsed().as_secs_f64();
     let peak = PEAK.load(Ordering::Relaxed) - before;
+    assert_eq!(
+        store.mapped_calls.load(Ordering::Relaxed),
+        0,
+        "build must read sort runs through bounded view_at, never Storage::mapped"
+    );
     drop(store);
     println!(
         "BUILD_MEMORY entries={} folders={} runs={} run_bytes={run_bytes} private peak {:.1} MB in {took:.1} s",
