@@ -310,9 +310,10 @@ fn writes_since(fake: &Fake, from: usize) -> (usize, usize) {
     (count(WriteKind::Write), count(WriteKind::Flush))
 }
 
-/// The writer's tables' mappings.
+/// The writer's tables' mappings, and the scan array's.
 fn table_maps(index: &Index) -> usize {
-    index.tables(0).map_or(0, |tables| tables.maps_held())
+    let scan = index.shared().borrow().scan.maps_held();
+    index.tables(0).map_or(0, |tables| tables.maps_held()) + scan
 }
 
 // ------------------------------------------------------------------ the tests
@@ -689,13 +690,7 @@ fn wide_folder_edit_appends_the_change() {
     let body = appended - Commit::default().encode().len() as u64;
     let merged = index.counts.merge_steps - steps;
     let anchors = index.shared().borrow().anchoring.anchored - anchored;
-    let changed = index
-        .tree(0)
-        .expect("a tree")
-        .changes
-        .iter()
-        .filter(|change| change.folder == wide)
-        .count();
+    let changed = index.shared().borrow().changed_in(&fake.store, 0, wide);
     println!(
         "WIDE_FOLDER record {body} bytes, changed entries {changed}, anchored {anchors}, merge steps {merged}"
     );

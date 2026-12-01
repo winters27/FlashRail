@@ -5019,7 +5019,9 @@ impl IndexUnderTest for Real {
         let _ = self.engine.retry(fake);
     }
 
-    fn hide(&mut self, _fake: &mut Fake) {}
+    fn hide(&mut self, _fake: &mut Fake) {
+        self.engine.hide();
+    }
 
     fn settings_changed(&mut self, fake: &mut Fake) {
         *self.stripped.borrow_mut() = stripped(&self.settings.borrow());
@@ -6028,7 +6030,7 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
         }
         for logged in &fake.store.log[before.min(fake.store.log.len())..] {
             // A table's file is no stop point once made: it goes with the process.
-            if logged.file.contains("\\t-") {
+            if logged.file.contains("\\t-") || logged.file.starts_with("scan-") {
                 continue;
             }
             let at = match logged.kind {

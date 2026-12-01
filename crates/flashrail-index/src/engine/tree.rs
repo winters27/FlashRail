@@ -29,7 +29,8 @@ use super::base::BaseView;
 use flashrail_match::scope::folded;
 
 use super::records::{join_path, text, Entry, Kind, Outcome};
-use super::tables::{Change, Read};
+use super::scan::{Changed, Source};
+use super::tables::Read;
 
 /// A base folder's state, one byte (design 4.2).
 pub const NOWHERE: u8 = 0;
@@ -138,23 +139,6 @@ impl Places {
     }
 }
 
-/// Where a change entry's name lives.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source {
-    /// In the record at this offset of the list.
-    Record(u64),
-    /// In the base, at this rank.
-    Base(u32),
-}
-
-/// An entry that answers from the list.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Changed {
-    pub folder: u64,
-    pub entry: Entry,
-    pub source: Source,
-}
-
 /// One unit's current tree.
 #[derive(Clone, Debug, Default)]
 pub struct Tree {
@@ -167,7 +151,8 @@ pub struct Tree {
     pub dead: Vec<u64>,
     pub dead_count: u64,
     pub unlisted: Vec<u64>,
-    pub changes: Vec<Changed>,
+    /// How many entries answer from the list.
+    pub changed: u64,
 }
 
 impl Tree {
@@ -326,8 +311,13 @@ fn is_named(
 }
 
 /// The current tree of `tables` with `root` as the unit's root and `named` as its named roots'
-/// names below it.
-pub fn current_tree(tables: &Read<'_>, root: u64, named: &[Vec<String>], work: &mut Work) -> Tree {
+/// names below it, and its change entries, by their folders' keys and their names.
+pub fn current_tree(
+    tables: &Read<'_>,
+    root: u64,
+    named: &[Vec<String>],
+    work: &mut Work,
+) -> (Tree, Vec<Changed>) {
     let base = &tables.base;
     let folders = base.folders() as usize;
     let mut tree = Tree {
@@ -612,51 +602,59 @@ pub fn current_tree(tables: &Read<'_>, root: u64, named: &[Vec<String>], work: &
         .filter(|(_, place)| place.usable && !on_the_way(place.kind))
         .map(|(key, place)| (key, place.at_base))
         .collect();
+    let mut changes: Vec<Changed> = Vec::new();
+    // The folders among them that are placed nowhere: where each is, its key, and how new what
+    // holds it is.
+    let mut unplaced: Vec<(usize, u64, (u64, u64))> = Vec::new();
     for (folder, at_base) in usable {
-        let mut entries: Vec<(Entry, Source)> = Vec::new();
-        if at_base {
-            for (_, change) in tables.overlay(folder) {
-                if let Some(entry) = &change.entry {
-                    entries.push((entry.clone(), Source::Record(change.at)));
-                }
-            }
-        } else {
-            let ordinal = tables
-                .folders
-                .get(&folder)
-                .and_then(|record| record.ordinal)
-                .or_else(|| base.ordinal(folder));
-            let overlay: HashMap<&[u8], Change> = tables.overlay(folder).into_iter().collect();
-            if let Some(ordinal) = ordinal {
-                for (rank, entry) in base.base_children(ordinal) {
-                    if !overlay.contains_key(entry.name.as_slice()) {
-                        entries.push((entry, Source::Base(rank)));
-                    }
-                }
-            }
-            for change in overlay.values() {
-                if let Some(entry) = &change.entry {
-                    entries.push((entry.clone(), Source::Record(change.at)));
-                }
+        let differs = tables.differs(folder);
+        let ordinal = tables
+            .folders
+            .get(&folder)
+            .and_then(|record| record.ordinal)
+            .or_else(|| base.ordinal(folder));
+        let children = match ordinal {
+            Some(ordinal) if !at_base => base.base_children(ordinal),
+            _ => Vec::new(),
+        };
+        let mut entries: Vec<(&[u8], Kind, u64, Source)> = Vec::new();
+        for (rank, entry) in &children {
+            let name = entry.name.as_slice();
+            if differs.binary_search_by(|one| one.name.cmp(name)).is_err() {
+                entries.push((name, entry.kind, entry.key, Source::Base(*rank)));
             }
         }
-        for (entry, source) in entries {
-            if !entry.kind.answers() {
+        for one in &differs {
+            if let Some(entry) = &one.entry {
+                let source = Source::Record {
+                    at: one.at,
+                    item: one.item,
+                };
+                entries.push((one.name, entry.kind, entry.key, source));
+            }
+        }
+        entries.sort_by(|a, b| a.0.cmp(b.0));
+        for (name, kind, key, source) in entries {
+            if !kind.answers() {
                 continue;
             }
-            if entry.kind.placed() {
+            if kind.placed() {
                 // A child folder answers here only when it is placed here or nowhere.
-                if let Some((parent, name)) = tree.place_of(base, entry.key) {
-                    if parent != folder || name != entry.name {
-                        continue;
+                match tree.place_of(base, key) {
+                    Some((parent, own)) if parent != folder || own != name => continue,
+                    Some(_) => {}
+                    None if key == 0 => {}
+                    None => {
+                        let record = match source {
+                            Source::Record { at, .. } => at + 1,
+                            Source::Base(_) => 0,
+                        };
+                        let when = (tables.content_stamp(folder), record);
+                        unplaced.push((changes.len(), key, when));
                     }
                 }
             }
-            tree.changes.push(Changed {
-                folder,
-                entry,
-                source,
-            });
+            changes.push(Changed { folder, source });
         }
     }
 
@@ -666,18 +664,7 @@ pub fn current_tree(tables: &Read<'_>, root: u64, named: &[Vec<String>], work: &
     // the base. Its base entry dies when a record holds it, as it would once its own listing
     // placed it.
     let mut newest: HashMap<u64, ((u64, u64), usize)> = HashMap::new();
-    for (at, change) in tree.changes.iter().enumerate() {
-        let key = change.entry.key;
-        if !change.entry.kind.placed() || key == 0 || tree.place_of(base, key).is_some() {
-            continue;
-        }
-        let when = (
-            tables.content_stamp(change.folder),
-            match change.source {
-                Source::Record(offset) => offset + 1,
-                Source::Base(_) => 0,
-            },
-        );
+    for &(at, key, when) in &unplaced {
         newest
             .entry(key)
             .and_modify(|best| {
@@ -688,14 +675,16 @@ pub fn current_tree(tables: &Read<'_>, root: u64, named: &[Vec<String>], work: &
             .or_insert((when, at));
     }
     if !newest.is_empty() {
-        let keep: HashSet<usize> = newest.values().map(|(_, at)| *at).collect();
+        let left: HashSet<usize> = unplaced
+            .iter()
+            .filter(|(at, key, _)| newest[key].1 != *at)
+            .map(|(at, _, _)| *at)
+            .collect();
         let mut at = 0;
-        tree.changes.retain(|change| {
+        changes.retain(|_| {
             let here = at;
             at += 1;
-            !change.entry.kind.placed()
-                || !newest.contains_key(&change.entry.key)
-                || keep.contains(&here)
+            !left.contains(&here)
         });
         for (key, (when, _)) in &newest {
             if when.1 > 0 {
@@ -705,10 +694,6 @@ pub fn current_tree(tables: &Read<'_>, root: u64, named: &[Vec<String>], work: &
             }
         }
     }
-    tree.changes.sort_by(|a, b| {
-        a.folder
-            .cmp(&b.folder)
-            .then_with(|| a.entry.name.cmp(&b.entry.name))
-    });
-    tree
+    tree.changed = changes.len() as u64;
+    (tree, changes)
 }

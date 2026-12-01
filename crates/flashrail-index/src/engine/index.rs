@@ -1127,7 +1127,7 @@ impl Index {
             if !unit.made {
                 continue;
             }
-            let changed = unit.tree.changes.len() as u64;
+            let changed = unit.tree.changed;
             let dead = unit.tree.dead_count;
             // A unit's first base: its list holds entries and its base none (S6b).
             let first = unit.tables.base.entries() == 0 && changed > 0;
@@ -1483,7 +1483,7 @@ impl Index {
         let unit = self.units.get_mut(&id).expect("a known unit");
         unit.tables.settle(io.storage())?;
         io.reach(Point::InsideSwitch(2));
-        self.shared.borrow_mut().shrink();
+        self.shared.borrow_mut().shrink(io.storage())?;
         self.retire(io)?;
         self.deletes.retry(io.storage())?;
         Ok(())
@@ -1618,7 +1618,7 @@ impl Index {
                 let unit = self.units.get_mut(&id).expect("a known unit");
                 unit.tables.settle(io.storage())?;
                 io.reach(Point::InsideRewrite(2));
-                self.shared.borrow_mut().shrink();
+                self.shared.borrow_mut().shrink(io.storage())?;
                 self.retire(io)?;
                 self.deletes.retry(io.storage())?;
             }
@@ -1801,12 +1801,24 @@ impl Index {
     fn publish(&mut self, io: &mut dyn EngineIo) -> Result<(), StoreError> {
         let mut units = Vec::new();
         let named = self.named_paths();
+        let mut next = self.shared.borrow().scan.begin();
         for unit in self.units.values_mut() {
             let mut work = Work::default();
             let paths = named.get(&unit.meta.id).map_or(&[][..], Vec::as_slice);
             let tree = {
                 let tables = unit.tables.read(io.stored())?;
-                current_tree(&tables, unit.meta.root, paths, &mut work)
+                let (tree, changes) = current_tree(&tables, unit.meta.root, paths, &mut work);
+                let pair = (unit.n, unit.k);
+                self.shared.borrow().scan.unit(
+                    io.stored(),
+                    &mut next,
+                    unit.meta.id,
+                    pair,
+                    &tables,
+                    &tree,
+                    &changes,
+                )?;
+                tree
             };
             unit.tree = Arc::new(tree);
             self.counts.tree.folders += work.folders;
@@ -1830,6 +1842,7 @@ impl Index {
                 base: unit.tables.base.clone(),
                 tree: unit.tree.clone(),
                 maps,
+                list: unit.tables.list.map(|(map, _)| map),
             });
         }
         self.generation += 1;
@@ -1839,9 +1852,18 @@ impl Index {
             roots,
             drop_system: self.scope.drop_system,
         });
-        self.shared.borrow_mut().pending = Some(value);
+        {
+            let mut shared = self.shared.borrow_mut();
+            shared.pending = Some(value);
+            shared.next = Some(next);
+        }
         io.reach(Point::PublishThenMap);
-        self.shared.borrow_mut().adopt(io.stored())
+        self.shared.borrow_mut().adopt(io.storage())
+    }
+
+    /// The launcher hid: the answers it kept go.
+    pub fn hide(&mut self) {
+        self.shared.borrow_mut().hide();
     }
 
     /// What the index holds along a unit-relative path, for a failure's report: each folder's
@@ -1921,13 +1943,13 @@ impl Index {
             parts.list += io.stored().allocated(&unit.list()).unwrap_or(0);
             parts.tables += unit.tables.bytes(io.stored());
             parts.live += unit.tables.read(io.stored())?.live_bytes(&unit.tree);
-            parts.changed += unit.tree.changes.len() as u64;
+            parts.changed += unit.tree.changed;
             parts.base_entries += u64::from(unit.tables.base.entries());
             parts.base_folders += u64::from(unit.tables.base.folders());
             parts.private += unit.tree.private_bytes();
             parts.folders_with_records += unit.tables.records() as u64;
         }
-        parts.scan = self.shared.borrow().scan_bytes();
+        parts.scan = self.shared.borrow().scan_bytes(io.stored());
         Ok(parts)
     }
 }

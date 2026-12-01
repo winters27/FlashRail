@@ -590,7 +590,7 @@ fn open_and_publish_at_the_cap() {
         let shared = index.shared();
         let work = shared.borrow().anchoring;
         let with_records = index.tables(0).expect("tables").records() as u64;
-        let listed = index.tree(0).expect("a tree").changes.len() as u64;
+        let listed = index.tree(0).expect("a tree").changed;
         println!(
             "BENCH open_and_publish_at_the_cap changed={changed} open {took:.3} s (gate {limit} s): {}; descents {} folders with records {with_records}; order searches {} for {listed} changed entries; key searches {}",
             if took <= limit { "ok" } else { "FAIL" },
@@ -770,7 +770,7 @@ fn publish_at_p0_s_folders() {
         took[12],
         took[23]
     );
-    let listed = index.tree(0).expect("a tree").changes.len();
+    let listed = index.tree(0).expect("a tree").changed;
     assert_eq!(listed, 24, "the changes do not answer");
 }
 
@@ -839,7 +839,7 @@ fn publish_of_a_moved_subtree() {
     assert!(index.batch(&mut fake, vec![batch(below)]).expect("the listings"));
     let took = began.elapsed().as_secs_f64();
     let tree = index.tree(0).expect("a tree");
-    let answering = tree.changes.len();
+    let answering = tree.changed;
     assert_eq!(answering, 1 + 522 + 6 + 522 * 515, "the subtree does not answer whole");
     assert!(tree.unlisted.is_empty(), "{} folders are unlisted", tree.unlisted.len());
     drop(tree);
@@ -959,6 +959,8 @@ struct Reading {
     placed: isize,
     /// Of it, the rest: the folder state, the dead bits, the unlisted folders.
     rest: isize,
+    /// Everything the index holds, its tables, its list, its base and its scan array mapped.
+    whole: isize,
 }
 
 impl Reading {
@@ -1016,9 +1018,9 @@ fn assert_rate(
 /// the path a folder with records, 0 a changed entry, and 16 an unlisted folder (a term S1 does
 /// not name: the code holds 8 bytes each, its vector's growth up to twice that). The fixed 0.4 MB
 /// is asserted on the smallest reading only, and the places' rate at every reading too.
-/// The rest of what the index holds now (the change entries the publish hands, the scan array)
-/// the design maps: it is printed, and S1 and S2 are not measured until card F1.2b maps them.
-/// The base, the list and the writer's tables are mapped.
+/// Every term is asserted on everything the index holds too, counted by what dropping it frees:
+/// the base, the list, the writer's tables and the scan array are mapped, so a cost hidden in any
+/// of them is seen. S2 is `the_shown_cache_is_bounded_and_goes_at_hide`.
 #[test]
 #[ignore = "release, through build-slot"]
 fn private_by_rate() {
@@ -1061,12 +1063,11 @@ fn private_by_rate() {
         // The private part, its change entries taken out; then its places alone.
         let before = held();
         let mut work = Work::default();
-        let mut tree = {
+        let (mut tree, changes) = {
             let read = tables.read(&fake.store).expect("a read");
             current_tree(&read, 1, &[], &mut work)
         };
         let unlisted = tree.unlisted.len() as u64;
-        let changes = std::mem::take(&mut tree.changes);
         let with_changes = held() - before;
         drop(changes);
         let private = held() - before;
@@ -1080,15 +1081,15 @@ fn private_by_rate() {
         drop(index);
         let index_heap = with_index - held();
         println!(
-            "PRIVATE {at}: folders={folders} files={files} the private part {private} bytes by the allocator, its places {placed_bytes} for {} folders with records, the rest {}; base folders {}, base entries {}, changed entries {}, unlisted folders {unlisted}; the base's {base_bytes} bytes are mapped; the index holds {index_heap} bytes, of them the change entries {}, which the design maps with the scan array ({} bytes); the writer's tables' {} bytes are mapped: S1 and S2 NOT MEASURED (card F1.2b)",
+            "PRIVATE {at}: folders={folders} files={files} the private part {private} bytes by the allocator, its places {placed_bytes} for {} folders with records, the rest {}; base folders {}, base entries {}, changed entries {}, unlisted folders {unlisted}; the index holds {index_heap} bytes; the base's {base_bytes} bytes, the scan array's {} and the writer's tables' {} are mapped; a derivation's change entries take {} while it runs",
             parts.folders_with_records,
             private - placed_bytes,
             parts.base_folders,
             parts.base_entries,
             parts.changed,
-            with_changes - private,
             parts.scan,
-            parts.tables
+            parts.tables,
+            with_changes - private
         );
         readings.push(Reading {
             base_entries: parts.base_entries,
@@ -1100,6 +1101,7 @@ fn private_by_rate() {
             private,
             placed: placed_bytes,
             rest: private - placed_bytes,
+            whole: index_heap,
         });
     }
     // The fixed term, on the smallest reading alone: 0.4 MB with its own counts' rates.
@@ -1113,6 +1115,19 @@ fn private_by_rate() {
         "the fixed term: the private part {} at the smallest reading, allowed {allowed:.0}",
         small.private
     );
+    assert!(
+        small.whole as f64 <= allowed,
+        "the fixed term: the index holds {} at the smallest reading, allowed {allowed:.0}",
+        small.whole
+    );
+    let all: (&str, fn(&Reading) -> isize) = ("the whole index", |reading| reading.whole);
+    assert_rate(&readings, (0, 5), Term::BaseEntries, 0.25, all, "");
+    assert_rate(&readings, (6, 7), Term::BaseFolders, 2.0, all, "");
+    // 0 a changed entry: 196,608 more of them may not cost a kilobyte.
+    let grew = readings[3].whole - readings[1].whole;
+    assert!(grew <= 1_024, "the whole index grew {grew} for 196,608 more changed entries");
+    assert_rate(&readings, (10, 9), Term::Unlisted, 16.0, all, "");
+    assert_rate(&readings, (8, 1), Term::Records, 48.0, all, "");
     let rest: (&str, fn(&Reading) -> isize) = ("the rest", |reading| reading.rest);
     let whole: (&str, fn(&Reading) -> isize) = ("the private part", |reading| reading.private);
     let places: (&str, fn(&Reading) -> isize) = ("the places", |reading| reading.placed);
@@ -1136,6 +1151,37 @@ fn private_by_rate() {
         );
     }
     assert_rate(&readings, (8, 1), Term::Records, 48.0, places, "");
+}
+
+/// Shown, the index holds at most 2.0 MB more than hidden (S2): the answers of the last 64
+/// queries, however many were asked, and none of it once the launcher hides.
+#[test]
+#[ignore = "release, through build-slot"]
+fn the_shown_cache_is_bounded_and_goes_at_hide() {
+    let mut fake = Fake::new(16);
+    synthetic(&mut fake, 1_024, 256);
+    let mut index = Index::open(&mut fake, 1, scope(), Bounds::FULL, vec![meta()]).expect("open");
+    let hidden = held();
+    let mut shown = Vec::new();
+    for asked in 0..192u32 {
+        // Each one fills its 200 rows.
+        let query = format!("f{:06}", asked);
+        let rows = index
+            .search()
+            .query(&fake.store, &query, &[], 200, 1_800_000_000, 0, true);
+        assert_eq!(rows.len(), 200, "{query}");
+        drop(rows);
+        if matches!(asked, 63 | 127 | 191) {
+            shown.push(held() - hidden);
+        }
+    }
+    println!("SHOWN hidden {hidden} bytes, with 64, 128 and 192 queries asked {shown:?} more, S2 allows 2,000,000");
+    assert!(shown.iter().all(|more| *more <= 2_000_000), "S2: {shown:?}");
+    assert!(shown[0] > 500_000, "the cache holds {} bytes: it proves nothing", shown[0]);
+    assert!(shown[2] <= shown[0] + shown[0] / 20, "the cache grows past 64 queries: {shown:?}");
+    index.hide();
+    let left = held() - hidden;
+    assert!(left <= 1_024, "{left} bytes are left once the launcher hid");
 }
 
 /// Disk by rates (S9, S10; round 7 design M15) on P0's frozen entries: each part by its

@@ -953,7 +953,14 @@ fn maps(index: &Index) -> usize {
     let shared = shared.borrow();
     let units = &shared.mapped.as_ref().expect("a publish").units;
     let held = |unit: u32| index.tables(unit).expect("tables").maps_held();
-    units.iter().map(|view| view.maps.len() + held(view.unit)).sum()
+    let pairs: usize = units.iter().map(|view| view.maps.len() + held(view.unit)).sum();
+    pairs + shared.scan.maps_held()
+}
+
+/// The scan array's files the store names.
+fn scan_files(fake: &Fake) -> usize {
+    let files = fake.store.files();
+    files.iter().filter(|file| file.starts_with("scan-")).count()
 }
 
 /// The tables' files the store names.
@@ -1241,7 +1248,9 @@ fn a_table_write_failing_after_the_commit_keeps_the_index_whole() {
         let stamped = index.tables(0).expect("tables").stamped();
         fake.store.fail_table_write = Some(nth);
         assert!(batch(&mut index, &mut fake, vec![d(&["b.txt", "c.txt"])]));
-        if fake.store.fail_table_write.take().is_some() {
+        let made = fake.store.fail_table_write.take().is_none();
+        if !made || index.counts.reloads == 0 {
+            // Past the tables' writes: the scan's, which reload nothing.
             assert_eq!(index.counts.reloads, 0);
             break;
         }
@@ -1474,7 +1483,7 @@ fn a_scan_holds_what_it_was_given() {
         let pair = (1, round / 150);
         let next = {
             let read = tables.read(&store).expect("a read");
-            let tree = current_tree(&read, 1, &[], &mut Work::default());
+            let (tree, _) = current_tree(&read, 1, &[], &mut Work::default());
             let changes: Vec<Changed> = given
                 .iter()
                 .map(|rank| Changed {
@@ -1546,6 +1555,143 @@ fn a_scan_holds_what_it_was_given() {
 
 fn view_of<'a>(base: &'a base::Base, store: &'a FakeStore) -> base::BaseView<'a> {
     base.view(store).expect("a view")
+}
+
+/// 40 names that come and go, every one a change: what the scan array writes follows them, a
+/// publish that changes nothing writes nothing, and its files are two, gone with the entries.
+#[test]
+fn the_scan_array_writes_what_came_and_what_left() {
+    let mut fake = Fake::new(1);
+    let mut index = first(&mut fake, scope());
+    settle(&mut index, &mut fake);
+    let mut rng = Rng::new(3);
+    let mut names: Vec<String> = Vec::new();
+    let mut most = 0;
+    for round in 0..400 {
+        let mut now: Vec<String> = names.iter().filter(|_| !rng.one_in(5)).cloned().collect();
+        for _ in 0..rng.below(6) {
+            let name = format!("n{:03}.txt", rng.below(40));
+            if !now.contains(&name) {
+                now.push(name);
+            }
+        }
+        now.sort();
+        let came = now.iter().filter(|name| !names.contains(name)).count();
+        let left = names.iter().filter(|name| !now.contains(name)).count();
+        let shown: Vec<&str> = now.iter().map(String::as_str).collect();
+        let was = index.shared().borrow().scan.written();
+        let maps_were = index.shared().borrow().scan.maps_held();
+        let appended = batch(&mut index, &mut fake, vec![d(&shown)]);
+        assert_eq!(appended, came + left > 0 || round == 0, "round {round}");
+        let wrote = index.shared().borrow().scan.written() - was;
+        // A slot and at most two places of the index each, and the index built again; the files'
+        // making aside.
+        if maps_were == 2 {
+            let most_now = 68 * came.max(left) + 4 * (came + left) + 4 * 64;
+            assert!(wrote <= most_now as u64, "round {round}: {wrote} bytes for {came} and {left}");
+        }
+        let want: Vec<String> = now.iter().map(|name| format!("C:\\D\\{name}")).collect();
+        let mut got = paths(&index, &fake);
+        got.retain(|path| path.starts_with("C:\\D\\"));
+        assert_eq!(got, want, "round {round}");
+        assert_eq!(index.shared().borrow().changed_in(&fake.store, 0, 2), now.len());
+        assert_eq!(fake.store.maps_held(), maps(&index), "round {round}");
+        assert!(scan_files(&fake) <= 2, "round {round}");
+        assert!(index.search().liveness(&fake.store).is_ok(), "round {round}");
+        most = most.max(now.len());
+        names = now;
+    }
+    assert!(most > 10, "the entries were at most {most}");
+    let was = index.shared().borrow().scan.written();
+    let shown: Vec<&str> = names.iter().map(String::as_str).collect();
+    assert!(!batch(&mut index, &mut fake, vec![d(&shown)]));
+    assert_eq!(index.shared().borrow().scan.written(), was, "an equal listing wrote");
+    index.start(true);
+    settle(&mut index, &mut fake);
+    assert_eq!((scan_files(&fake), index.shared().borrow().scan.maps_held()), (0, 0));
+    assert_eq!(fake.store.maps_held(), maps(&index));
+}
+
+/// A scan array past its first sizes, rewritten and reopened, answers each entry once; an entry
+/// of the base whose folder moved is read there.
+#[test]
+fn a_scan_array_grows_shrinks_and_reads_the_base() {
+    let mut fake = Fake::new(1);
+    let mut index = first(&mut fake, scope());
+    settle(&mut index, &mut fake);
+    let names: Vec<String> = (0..1_500).map(|at| format!("n{at:05}.txt")).collect();
+    let shown: Vec<&str> = names.iter().map(String::as_str).collect();
+    // A rewrite's one record lies where the last one's did, and its names where others were.
+    for now in [&["b1.txt", "c1.txt"][..], &["a0.txt", "b1.txt", "c1.txt"]] {
+        assert!(batch(&mut index, &mut fake, vec![d(now)]));
+        index.start(false);
+        settle(&mut index, &mut fake);
+    }
+    assert_eq!(index.search().liveness(&fake.store), Ok(()));
+    assert_eq!(paths(&index, &fake).len(), 4);
+    for end in [100, 700, 1_500] {
+        assert!(batch(&mut index, &mut fake, vec![d(&shown[..end])]));
+        assert_eq!(paths(&index, &fake).len(), end + 1);
+    }
+    let grown = index.parts(&fake).expect("the parts").scan;
+    assert!(grown >= 1_500 * 72, "{grown}");
+    index.start(false);
+    settle(&mut index, &mut fake);
+    let shrunk = index.parts(&fake).expect("the parts").scan;
+    assert!(shrunk <= 1_500 * 68 + 4_096 + 4 * 4_096, "{shrunk} after a rewrite, {grown} before");
+    assert_eq!(paths(&index, &fake).len(), 1_501);
+    assert_eq!(index.shared().borrow().changed_in(&fake.store, 0, 2), 1_500);
+    // Into the base, then D moves to E: its files answer from the base's bytes.
+    index.start(true);
+    settle(&mut index, &mut fake);
+    let moved = Listed {
+        header: index::header(2, 1, b"E", &[b"E".to_vec()], Outcome::Listed, false),
+        ..d(&shown)
+    };
+    let root = Listed {
+        entries: vec![folder("E", 2), file("top.txt", 1)],
+        ..root()
+    };
+    assert!(batch(&mut index, &mut fake, vec![root, moved]));
+    let got = paths(&index, &fake);
+    assert_eq!((got.len(), got[0].as_str()), (1_501, "C:\\E\\n00000.txt"));
+    assert_eq!(index.shared().borrow().changed_in(&fake.store, 0, 2), 1_500);
+    fake.store = ended(index, &mut fake);
+    fake.process_ended();
+    let index = open(&mut fake);
+    assert_eq!(paths(&index, &fake), got);
+    assert_eq!((scan_files(&fake), fake.store.maps_held()), (2, maps(&index)));
+}
+
+/// A scan write that fails, whichever it is, fails no publish: the entries answer from memory,
+/// and from their files again at the next.
+#[test]
+fn a_scan_write_that_fails_fails_no_publish() {
+    let mut failed = 0;
+    for nth in 0..16 {
+        let mut fake = Fake::new(1);
+        let mut index = first(&mut fake, scope());
+        settle(&mut index, &mut fake);
+        assert!(batch(&mut index, &mut fake, vec![d(&["a.txt", "b.txt"])]));
+        fake.store.fail_table_write = Some(nth);
+        assert!(batch(&mut index, &mut fake, vec![d(&["a.txt", "b.txt", "c.txt"])]));
+        if fake.store.fail_table_write.take().is_some() {
+            break;
+        }
+        let shown = ["C:\\D\\a.txt", "C:\\D\\b.txt", "C:\\D\\c.txt", "C:\\top.txt"];
+        assert_eq!(paths(&index, &fake), shown, "write {nth}");
+        assert_eq!(index.search().liveness(&fake.store), Ok(()), "write {nth}");
+        if index.counts.reloads == 0 {
+            // Past the tables' own: the scan's slots, then its index.
+            failed += 1;
+            assert_eq!(index.shared().borrow().scan.maps_held(), 1, "write {nth}");
+        }
+        assert!(batch(&mut index, &mut fake, vec![d(&["a.txt", "b.txt"])]));
+        assert_eq!(index.shared().borrow().scan.maps_held(), 2, "write {nth}");
+        assert_eq!(fake.store.maps_held(), maps(&index), "write {nth}");
+        assert_eq!(paths(&index, &fake), ["C:\\D\\a.txt", "C:\\D\\b.txt", "C:\\top.txt"]);
+    }
+    assert!(failed >= 2, "only {failed} writes were the scan's");
 }
 
 // ------------------------------------------------------------------ the pending set, retries

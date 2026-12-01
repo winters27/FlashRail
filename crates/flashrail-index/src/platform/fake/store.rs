@@ -280,13 +280,16 @@ impl FakeStore {
     }
 
     /// Logs a write point, and stops there when it is the one asked for. A bound table temp file
-    /// is no stop point: it goes with the process, and its failures have their own counter.
+    /// is no stop point: it goes with the process, and its failures have their own counter. A
+    /// scan file is none from its create on: the search side writes it while it adopts a value,
+    /// when the product's search thread answers nothing, so a stop there could only be read by
+    /// a query that cannot happen.
     fn point(&mut self, kind: WriteKind, file: &str) -> Result<(), StoreError> {
         if self.stopped {
             return Err(StoreError::Stopped);
         }
-        let is_table_tmp = self.is_delete_on_close(file)
-            && (file.contains("\\t-") || file.starts_with("scan-"));
+        let is_table_tmp =
+            (self.is_delete_on_close(file) && file.contains("\\t-")) || file.starts_with("scan-");
         if is_table_tmp {
             if kind == WriteKind::Write {
                 match self.fail_table_write {

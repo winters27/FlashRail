@@ -1,11 +1,10 @@
 //! What a publish hands the search side, and the search side itself (design 4.2, 7).
 //!
 //! After each batch the writer derives each unit's current tree and hands the search side one
-//! value naming the base `n` and list `k` it came from, with the folder state, the dead bits,
-//! the places of the folders with records and the change entries. The search side maps the pair
-//! before it uses the value, brings its scan array up to date (entries that stopped answering
-//! leave, new ones are anchored in the base's rank and time orders, O(changed entries)), and
-//! answers.
+//! value naming the base `n` and list `k` it came from, with the folder state, the dead bits and
+//! the places of the folders with records. The search side maps the pair before it uses the
+//! value, brings its scan array up to date (entries that stopped answering leave, new ones are
+//! anchored in the base's rank and time orders, and are all it writes), and answers.
 //!
 //! Its answers are the base entries alive by the design's liveness (their folder at its base
 //! place, their dead bit clear) and the change entries, below each named root, judged and
@@ -13,7 +12,7 @@
 //! base (card F1.3), replaces the full pass and keeps the order.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -26,7 +25,9 @@ use flashrail_match::scope::SYSTEM;
 use super::base::{Base, BaseView, SUB};
 use super::order;
 use super::records::{text, EntryIn, Kind};
-use super::tree::{Changed, Tree, NOWHERE};
+pub use super::scan::SCAN_ENTRY;
+use super::scan::{entries, stale, Next, Scan};
+use super::tree::{Tree, NOWHERE};
 use crate::platform::{MapId, Storage, StoreError};
 
 /// A named root as the search walks it: its unit, its folder's key, and its spelling as
@@ -49,6 +50,18 @@ pub struct UnitView {
     pub tree: Arc<Tree>,
     /// The mappings of the pair it names: every base file and the list.
     pub maps: Vec<MapId>,
+    /// The list's, when it has one.
+    pub list: Option<MapId>,
+}
+
+impl UnitView {
+    /// Its list's bytes.
+    fn list<'a>(&self, store: &'a dyn Storage) -> Result<&'a [u8], StoreError> {
+        match self.list {
+            Some(map) => store.mapped(map),
+            None => Ok(&[]),
+        }
+    }
 }
 
 /// A publish (design 4.2).
@@ -78,11 +91,6 @@ impl Row {
     }
 }
 
-/// The scan array's entry: the signature column (24 bytes), the name's place, the facts, the
-/// extension hash, its folder's record index and two anchors (40 bytes), and its time-order
-/// index (4 bytes).
-pub const SCAN_ENTRY: u64 = 68;
-
 /// What the search side's upkeep cost, for the gates (S11, design 4.2).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Anchoring {
@@ -98,15 +106,11 @@ pub struct Anchoring {
     pub left: u64,
 }
 
-/// One change entry in the scan array.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Scanned {
-    kib: u32,
-    time: u32,
-    kind: Kind,
-    rank_anchor: u32,
-    time_anchor: u32,
-}
+/// A query as it was asked, its limit aside.
+type Asked = (String, Vec<String>, u32, i32, bool);
+
+/// How many queries' answers are kept (S2).
+pub const ANSWERS: usize = 64;
 
 /// What the writer and the search side share: the value published and not yet mapped, the
 /// value mapped, and the scan array. In the product the search thread holds its own half; here
@@ -117,90 +121,72 @@ pub struct Shared {
     pub pending: Option<Arc<Published>>,
     /// The value the search side mapped and answers from.
     pub mapped: Option<Arc<Published>>,
-    scan: HashMap<(u32, u64, Vec<u8>), Scanned>,
-    /// The scan array's capacity, in entries: shrunk to its live size at a switch or a rewrite.
-    pub scan_capacity: u64,
+    /// What the pending value changes of the scan array.
+    pub next: Option<Next>,
+    /// The scan array of the value mapped.
+    pub scan: Scan,
     pub anchoring: Anchoring,
     rows: Option<(u64, Rc<Vec<Row>>)>,
-    /// Each query's answer at its widest asked limit, for the value mapped: a shorter limit's
-    /// answer is its prefix, since the order is total.
-    answers: HashMap<(String, Vec<String>, u32, i32, bool), (usize, Rc<Vec<Row>>)>,
+    /// The last queries' answers, each at its widest asked limit, for the value mapped: a shorter
+    /// limit's answer is its prefix, since the order is total. The oldest goes first.
+    answers: VecDeque<(Asked, usize, Rc<Vec<Row>>)>,
 }
 
 impl Shared {
-    /// The scan array's bytes as its mapped file would allocate them.
-    pub fn scan_bytes(&self) -> u64 {
-        self.scan_capacity.max(self.scan.len() as u64) * SCAN_ENTRY
-    }
-
-    pub fn scan_len(&self) -> usize {
-        self.scan.len()
+    /// The bytes the scan array's files take.
+    pub fn scan_bytes(&self, store: &dyn Storage) -> u64 {
+        self.scan.bytes(store)
     }
 
     /// Shrinks the scan array to its live size (design 6.3).
-    pub fn shrink(&mut self) {
-        self.scan_capacity = self.scan.len() as u64;
+    pub fn shrink(&mut self, io: &mut dyn Storage) -> Result<(), StoreError> {
+        self.scan.shrink(io)
+    }
+
+    /// The launcher hid: what it was answered from memory goes (S2).
+    pub fn hide(&mut self) {
+        self.rows = None;
+        self.answers = VecDeque::new();
+    }
+
+    /// How many entries of a folder the scan array holds.
+    pub fn changed_in(&self, store: &dyn Storage, unit: u32, folder: u64) -> usize {
+        let Some(view) = self
+            .mapped
+            .iter()
+            .flat_map(|value| &value.units)
+            .find(|view| view.unit == unit)
+        else {
+            return 0;
+        };
+        match (self.scan.view(store), view.list(store), view.base.view(store)) {
+            (Ok(slots), Ok(list), Ok(base)) => entries(slots, unit, list, base)
+                .filter(|(at, _)| *at == folder)
+                .count(),
+            _ => 0,
+        }
     }
 
     /// The search side takes the pending value: its pair is mapped (the writer mapped it before
     /// handing it over), so it brings its scan array up to date and answers from it. A store that
     /// does not read leaves it pending.
-    pub fn adopt(&mut self, store: &dyn Storage) -> Result<(), StoreError> {
+    pub fn adopt(&mut self, io: &mut dyn Storage) -> Result<(), StoreError> {
         let Some(value) = self.pending.clone() else {
             return Ok(());
         };
-        let mut bases = Vec::with_capacity(value.units.len());
         for unit in &value.units {
-            bases.push(unit.base.view(store)?);
+            unit.base.view(&*io)?;
+        }
+        if let Some(next) = self.next.take() {
+            let work = next.work;
+            let left = self.scan.take(io, next)?;
+            self.anchoring.descents += work.descents;
+            self.anchoring.key_searches += work.key_searches;
+            self.anchoring.order_searches += work.order_searches;
+            self.anchoring.anchored += work.anchored;
+            self.anchoring.left += left as u64;
         }
         self.pending = None;
-        let mut wanted: HashSet<(u32, u64, Vec<u8>)> = HashSet::new();
-        for (unit, base) in value.units.iter().zip(&bases) {
-            let mut descended: HashMap<u64, Option<(u32, usize)>> = HashMap::new();
-            for change in &unit.tree.changes {
-                let id = (unit.unit, change.folder, change.entry.name.clone());
-                wanted.insert(id.clone());
-                let same = self.scan.get(&id).is_some_and(|had| {
-                    had.kib == change.entry.kib
-                        && had.time == change.entry.time
-                        && had.kind == change.entry.kind
-                });
-                if same {
-                    continue;
-                }
-                let entry = EntryIn {
-                    name: &change.entry.name,
-                    kind: change.entry.kind,
-                    hidden: change.entry.hidden,
-                    kib: change.entry.kib,
-                    time: change.entry.time,
-                    key: change.entry.key,
-                };
-                let anchors = anchor(
-                    base,
-                    &unit.tree,
-                    change.folder,
-                    &entry,
-                    &mut descended,
-                    &mut self.anchoring,
-                );
-                self.anchoring.anchored += 1;
-                self.scan.insert(
-                    id,
-                    Scanned {
-                        kib: change.entry.kib,
-                        time: change.entry.time,
-                        kind: change.entry.kind,
-                        rank_anchor: anchors.0,
-                        time_anchor: anchors.1,
-                    },
-                );
-            }
-        }
-        let before = self.scan.len();
-        self.scan.retain(|id, _| wanted.contains(id));
-        self.anchoring.left += (before - self.scan.len()) as u64;
-        self.scan_capacity = self.scan_capacity.max(self.scan.len() as u64);
         self.mapped = Some(value);
         self.rows = None;
         self.answers.clear();
@@ -328,7 +314,10 @@ impl Search {
                 return Some(rows.clone());
             }
         }
-        let rows = Rc::new(walk(&value, store).ok()?);
+        let rows = {
+            let slots = shared.scan.view(store).ok()?;
+            Rc::new(walk(&value, store, slots).ok()?)
+        };
         shared.rows = Some((value.generation, rows.clone()));
         Some(rows)
     }
@@ -355,8 +344,13 @@ impl Search {
             return Vec::new();
         }
         let key = (query.to_string(), only_in.to_vec(), now, offset_secs, bucket);
-        if let Some((widest, all)) = self.shared.borrow().answers.get(&key) {
-            if *widest >= limit || all.len() < *widest {
+        let held = {
+            let shared = self.shared.borrow();
+            let held = shared.answers.iter().find(|(asked, _, _)| *asked == key);
+            held.map(|(_, widest, all)| (*widest, all.clone()))
+        };
+        if let Some((widest, all)) = held {
+            if widest >= limit || all.len() < widest {
                 return all.iter().take(limit).cloned().collect();
             }
         }
@@ -364,13 +358,19 @@ impl Search {
         // can answer are made, then ordered under the D309 (b) ranking rules.
         let judge = Judge::new(query, only_in, now, offset_secs, bucket);
         let mut by_root: Vec<Vec<Row>> = vec![Vec::new(); value.roots.len()];
-        let read = visit(&value, store, &mut |at, seen| {
-            if judge.passes(seen) {
-                by_root[at].push(seen.row());
+        {
+            let shared = self.shared.borrow();
+            let Ok(slots) = shared.scan.view(store) else {
+                return Vec::new();
+            };
+            let read = visit(&value, store, slots, &mut |at, seen| {
+                if judge.passes(seen) {
+                    by_root[at].push(seen.row());
+                }
+            });
+            if read.is_err() {
+                return Vec::new();
             }
-        });
-        if read.is_err() {
-            return Vec::new();
         }
         let candidates = first_roots_first(by_root);
         let widest = limit.max(200);
@@ -384,7 +384,12 @@ impl Search {
             bucket,
         ));
         let out = all.iter().take(limit).cloned().collect();
-        self.shared.borrow_mut().answers.insert(key, (widest, all));
+        let answers = &mut self.shared.borrow_mut().answers;
+        answers.retain(|(asked, _, _)| *asked != key);
+        if answers.len() >= ANSWERS {
+            answers.pop_front();
+        }
+        answers.push_back((key, widest, all));
         out
     }
 
@@ -396,11 +401,15 @@ impl Search {
     /// an entry the liveness answers and the walk hides is one that search would answer.
     pub fn liveness(&self, store: &dyn Storage) -> Result<(), String> {
         let value = self.shared.borrow().mapped.clone();
-        match value {
-            Some(value) => liveness_of(&value, store)
-                .unwrap_or_else(|error| Err(format!("the store does not read: {error:?}"))),
-            None => Ok(()),
-        }
+        let Some(value) = value else {
+            return Ok(());
+        };
+        let shared = self.shared.borrow();
+        shared
+            .scan
+            .view(store)
+            .and_then(|slots| liveness_of(&value, store, slots))
+            .unwrap_or_else(|error| Err(format!("the store does not read: {error:?}")))
     }
 }
 
@@ -408,9 +417,13 @@ impl Search {
 type Answered = (u32, u64, Vec<u8>);
 
 /// See [`Search::liveness`].
-fn liveness_of(value: &Published, store: &dyn Storage) -> Result<Result<(), String>, StoreError> {
+fn liveness_of(
+    value: &Published,
+    store: &dyn Storage,
+    slots: &[u8],
+) -> Result<Result<(), String>, StoreError> {
     let mut walked: HashSet<Answered> = HashSet::new();
-    visit(value, store, &mut |_, seen| {
+    visit(value, store, slots, &mut |_, seen| {
         walked.insert((seen.unit, seen.key, seen.name.as_bytes().to_vec()));
     })?;
     let mut live: HashSet<Answered> = HashSet::new();
@@ -426,10 +439,15 @@ fn liveness_of(value: &Published, store: &dyn Storage) -> Result<Result<(), Stri
                 live.insert((unit.unit, base.folder_key(entry.folder), entry.name.to_vec()));
             }
         }
-        for change in &tree.changes {
-            if change.entry.kind.answers() {
-                live.insert((unit.unit, change.folder, change.entry.name.clone()));
+        let list = unit.list(store)?;
+        for (folder, entry) in entries(slots, unit.unit, list, base) {
+            if entry.kind.answers() {
+                live.insert((unit.unit, folder, entry.name.to_vec()));
             }
+        }
+        let wrong = stale(slots, unit.unit, list, base);
+        if wrong > 0 {
+            return Ok(Err(format!("{wrong} slots of the scan array are not what their entries are")));
         }
     }
     let mut hidden: Vec<&Answered> = live.difference(&walked).collect();
@@ -447,7 +465,7 @@ fn liveness_of(value: &Published, store: &dyn Storage) -> Result<Result<(), Stri
                 format!(
                     "{} in folder {folder} of unit {unit} at {}",
                     String::from_utf8_lossy(name),
-                    chain_of(value, store, *unit, *folder)
+                    chain_of(value, store, slots, *unit, *folder)
                 )
             })
             .collect::<Vec<_>>()
@@ -464,20 +482,24 @@ fn liveness_of(value: &Published, store: &dyn Storage) -> Result<Result<(), Stri
 
 /// Where a folder is, for a report: each folder from the unit's root down to it, by its name
 /// and the kind its parent's answering content gives it.
-fn chain_of(value: &Published, store: &dyn Storage, unit: u32, folder: u64) -> String {
+fn chain_of(
+    value: &Published,
+    store: &dyn Storage,
+    slots: &[u8],
+    unit: u32,
+    folder: u64,
+) -> String {
     let Some(view) = value.units.iter().find(|view| view.unit == unit) else {
         return "no such unit".into();
     };
-    let base = match view.base.view(store) {
-        Ok(base) => base,
-        Err(error) => return format!("the store does not read: {error:?}"),
+    let (base, list) = match (view.base.view(store), view.list(store)) {
+        (Ok(base), Ok(list)) => (base, list),
+        (Err(error), _) | (_, Err(error)) => return format!("the store does not read: {error:?}"),
     };
     let base = &base;
     let tree = &*view.tree;
-    let changes: HashMap<(u64, &[u8]), &Changed> = tree
-        .changes
-        .iter()
-        .map(|change| ((change.folder, change.entry.name.as_slice()), change))
+    let changes: HashMap<(u64, &[u8]), Kind> = entries(slots, unit, list, *base)
+        .map(|(folder, entry)| ((folder, entry.name), entry.kind))
         .collect();
     let mut parts = Vec::new();
     let mut at = folder;
@@ -542,6 +564,7 @@ struct Context {
 fn visit(
     value: &Published,
     store: &dyn Storage,
+    slots: &[u8],
     each: &mut dyn FnMut(usize, &Seen<'_>),
 ) -> Result<(), StoreError> {
     for (at_root, root) in value.roots.iter().enumerate() {
@@ -554,11 +577,10 @@ fn visit(
         };
         let base = unit.base.view(store)?;
         let base = &base;
+        let list = unit.list(store)?;
         let tree = &*unit.tree;
-        let changes: HashMap<(u64, &[u8]), &Changed> = tree
-            .changes
-            .iter()
-            .map(|change| ((change.folder, change.entry.name.as_slice()), change))
+        let changes: HashMap<(u64, &[u8]), Kind> = entries(slots, unit.unit, list, *base)
+            .map(|(folder, entry)| ((folder, entry.name), entry.kind))
             .collect();
         let mut contexts: HashMap<u64, Option<Context>> = HashMap::new();
         contexts.insert(
@@ -651,10 +673,8 @@ fn visit(
                 known.insert(key, context(key));
             }
         }
-        for change in &tree.changes {
-            known
-                .entry(change.folder)
-                .or_insert_with(|| context(change.folder));
+        for (folder, _) in changes.keys() {
+            known.entry(*folder).or_insert_with(|| context(*folder));
         }
         let lookup = |key: u64| known.get(&key).cloned().flatten();
         for rank in 0..base.entries() {
@@ -671,11 +691,10 @@ fn visit(
                 &lookup,
             );
         }
-        for change in &tree.changes {
-            let entry = &change.entry;
+        for (folder, entry) in entries(slots, unit.unit, list, *base) {
             hand(
-                change.folder,
-                &entry.name,
+                folder,
+                entry.name,
                 entry.kind,
                 entry.kib,
                 entry.time,
@@ -692,7 +711,7 @@ fn visit(
 fn entry_kind(
     base: &BaseView<'_>,
     tree: &Tree,
-    changes: &HashMap<(u64, &[u8]), &Changed>,
+    changes: &HashMap<(u64, &[u8]), Kind>,
     parent: u64,
     name: &[u8],
     folder: u64,
@@ -710,17 +729,15 @@ fn entry_kind(
             }
         }
     }
-    changes
-        .get(&(parent, name))
-        .map(|change| change.entry.kind)
+    changes.get(&(parent, name)).copied()
 }
 
 /// Every row of a value. A path an earlier root's walk answered is not answered again by a
 /// later root's, as today's walk keeps the first; inside one walk nothing is folded together, so
 /// an entry answering twice shows twice.
-fn walk(value: &Published, store: &dyn Storage) -> Result<Vec<Row>, StoreError> {
+fn walk(value: &Published, store: &dyn Storage, slots: &[u8]) -> Result<Vec<Row>, StoreError> {
     let mut by_root: Vec<Vec<Row>> = vec![Vec::new(); value.roots.len()];
-    visit(value, store, &mut |at, seen| by_root[at].push(seen.row()))?;
+    visit(value, store, slots, &mut |at, seen| by_root[at].push(seen.row()))?;
     Ok(first_roots_first(by_root))
 }
 

@@ -6972,7 +6972,8 @@
         "prank_equals_strings",
         "private_by_rate",
         "publish_at_p0_s_folders",
-        "publish_of_a_moved_subtree"
+        "publish_of_a_moved_subtree",
+        "the_shown_cache_is_bounded_and_goes_at_hide"
       ],
       "run": []
     },
@@ -6995,7 +6996,9 @@
         "a_place_is_24_bytes_and_its_name",
         "a_rebuild_waits_longer_after_each_failure",
         "a_record_s_stamps_come_back_and_read_in_place",
+        "a_scan_array_grows_shrinks_and_reads_the_base",
         "a_scan_holds_what_it_was_given",
+        "a_scan_write_that_fails_fails_no_publish",
         "a_scope_change_dates_what_it_touches",
         "a_scope_comes_back_whole_and_the_counter_passes_its_stamps",
         "a_scope_damaged_in_mid_list_leaves_the_state_before_it",
@@ -7015,6 +7018,7 @@
         "step_equals_the_model_s_walk",
         "table_writes_follow_the_changed_names",
         "the_decoder_refuses",
+        "the_scan_array_writes_what_came_and_what_left",
         "the_tables_hold_what_their_records_say",
         "the_tables_stay_in_memory_on_a_full_disk"
       ]
