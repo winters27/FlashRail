@@ -23,7 +23,7 @@ use flashrail_index::engine::scope::{
 };
 use flashrail_index::engine::storage::{self, Current};
 use flashrail_index::engine::tables::Tables;
-use flashrail_index::engine::tree::{current_tree, Work};
+use flashrail_index::engine::tree::{current_tree, Debt, Work};
 use flashrail_index::platform::fake::store::{FakeStore, StopKind};
 use flashrail_index::platform::fake::Fake;
 use flashrail_index::platform::{Storage, StoreError};
@@ -1430,6 +1430,502 @@ fn a_failed_append_past_a_growth_leaks_no_mapping() {
     assert_eq!(fake.store.maps_held(), maps(&index), "the list's old mapping is held");
     assert!(batch(&mut index, &mut fake, vec![d(&["b.txt"])]));
     assert_eq!(fake.store.maps_held(), maps(&index));
+}
+
+// ------------------------------------------------------------------ C4b: the rule's cases
+
+/// A tree the X cases hand listings of by hand (SECTION-SCOPE 9): each folder's parent, name and
+/// entries by name; key 1 is the unit's root.
+#[derive(Clone, Debug)]
+struct Disk {
+    folders: BTreeMap<u64, (u64, String, BTreeMap<String, Entry>)>,
+}
+
+impl Disk {
+    fn new() -> Self {
+        let mut folders = BTreeMap::new();
+        folders.insert(1, (0, String::new(), BTreeMap::new()));
+        Disk { folders }
+    }
+
+    /// A new folder `name` with key `key` in `parent`.
+    fn mkdir(&mut self, parent: u64, name: &str, key: u64) {
+        self.folders
+            .insert(key, (parent, name.to_string(), BTreeMap::new()));
+        self.put(parent, folder(name, key));
+    }
+
+    fn put(&mut self, at: u64, entry: Entry) {
+        let name = String::from_utf8(entry.name.clone()).expect("a name");
+        self.folders
+            .get_mut(&at)
+            .expect("a folder")
+            .2
+            .insert(name, entry);
+    }
+
+    fn remove(&mut self, at: u64, name: &str) -> Entry {
+        self.folders
+            .get_mut(&at)
+            .expect("a folder")
+            .2
+            .remove(name)
+            .expect("an entry")
+    }
+
+    /// Renames folder `key` in its parent.
+    fn rename(&mut self, key: u64, name: &str) {
+        let (parent, old) = {
+            let (parent, old, _) = &self.folders[&key];
+            (*parent, old.clone())
+        };
+        let mut entry = self.remove(parent, &old);
+        entry.name = name.as_bytes().to_vec();
+        self.put(parent, entry);
+        self.folders.get_mut(&key).expect("a folder").1 = name.to_string();
+    }
+
+    /// Moves folder `key` into `to`, its name kept.
+    fn mv(&mut self, key: u64, to: u64) {
+        let (parent, name) = {
+            let (parent, name, _) = &self.folders[&key];
+            (*parent, name.clone())
+        };
+        let entry = self.remove(parent, &name);
+        self.put(to, entry);
+        self.folders.get_mut(&key).expect("a folder").0 = to;
+    }
+
+    fn names(&self, key: u64) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut at = key;
+        while at != 1 {
+            let (parent, name, _) = &self.folders[&at];
+            out.push(name.as_bytes().to_vec());
+            at = *parent;
+        }
+        out.reverse();
+        out
+    }
+
+    fn listing(&self, key: u64) -> Listed {
+        let (parent, name, entries) = &self.folders[&key];
+        Listed {
+            header: index::header(
+                key,
+                *parent,
+                name.as_bytes(),
+                &self.names(key),
+                Outcome::Listed,
+                false,
+            ),
+            entries: entries.values().cloned().collect(),
+        }
+    }
+
+    fn all(&self) -> Vec<Listed> {
+        self.folders.keys().map(|key| self.listing(*key)).collect()
+    }
+}
+
+/// An index under `scope` over `disk`: every folder listed, and its first base installed.
+fn based_on(fake: &mut Fake, scope: Scope, disk: &Disk) -> Index {
+    let mut index = open_under(fake, scope);
+    assert!(batch(&mut index, fake, disk.all()));
+    settle(&mut index, fake);
+    assert_eq!(index.pair(0).expect("a pair").0, 1, "the first base did not install");
+    index
+}
+
+/// A folder swapped with one at an excluded name and swapped back answers nothing it held from
+/// before its return until it lists, nor does anything below it; moved out to an excluded name
+/// and back unchanged, its equal listing is written and its rows stay through a stop
+/// (SECTION-SCOPE 2.1, 5.1; F, seeds 1079 and 1147).
+#[test]
+fn a_folder_moved_back_answers_nothing_stale() {
+    let mut fake = Fake::new(1);
+    let mut disk = Disk::new();
+    disk.put(1, file("top.txt", 1));
+    disk.mkdir(1, "E", 2);
+    disk.mkdir(2, "D", 3);
+    disk.put(3, file("d.txt", 1));
+    disk.mkdir(2, "K", 4);
+    disk.put(4, file("k.txt", 1));
+    disk.mkdir(3, "R", 5);
+    disk.put(5, file("r.txt", 1));
+    let shut = excluding(&["C:\\E\\K", "C:\\E\\X"]);
+    let mut index = based_on(&mut fake, shut.clone(), &disk);
+    assert_eq!(
+        paths(&index, &fake),
+        ["C:\\E\\D\\R\\r.txt", "C:\\E\\D\\d.txt", "C:\\top.txt"]
+    );
+    // D and K swap names while E alone lists; what D holds changes while it is excluded.
+    disk.rename(3, "T");
+    disk.rename(4, "D");
+    disk.rename(3, "K");
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(2)]));
+    disk.remove(3, "d.txt");
+    disk.put(3, file("d2.txt", 2));
+    disk.remove(5, "r.txt");
+    disk.put(5, file("r2.txt", 2));
+    // They swap back; E lists, D and R do not yet.
+    disk.rename(3, "T");
+    disk.rename(4, "K");
+    disk.rename(3, "D");
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(2)]));
+    assert_eq!(
+        paths(&index, &fake),
+        ["C:\\top.txt"],
+        "D answers what it held before its return"
+    );
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(3)]));
+    assert_eq!(
+        paths(&index, &fake),
+        ["C:\\E\\D\\d2.txt", "C:\\top.txt"],
+        "R answers what it held before D's return"
+    );
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(5)]));
+    let shown = ["C:\\E\\D\\R\\r2.txt", "C:\\E\\D\\d2.txt", "C:\\top.txt"];
+    assert_eq!(paths(&index, &fake), shown);
+    // D moves out to the excluded X and back with nothing changed: its equal listing and R's are
+    // written, and the rows stay through a stop.
+    disk.rename(3, "X");
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(2)]));
+    disk.rename(3, "D");
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(2)]));
+    assert_eq!(paths(&index, &fake), ["C:\\top.txt"]);
+    let end = index.pair(0).expect("a pair").2;
+    assert!(
+        batch(&mut index, &mut fake, vec![disk.listing(3), disk.listing(5)]),
+        "the equal listings were not written"
+    );
+    assert!(index.pair(0).expect("a pair").2 > end);
+    assert_eq!(paths(&index, &fake), shown, "after D and R listed equal");
+    fake.store = ended(index, &mut fake);
+    fake.process_ended();
+    let index = open_under(&mut fake, shut);
+    assert_eq!(paths(&index, &fake), shown, "after a stop");
+}
+
+/// A folder renamed by case alone while it is busy keeps its rows under the new spelling: its
+/// parent's listing places it by a name compared as the parent compares names, and a path held
+/// in the old case is its place's (SECTION-SCOPE 5.2, 5.3; I, seeds 1693 and 1968).
+#[test]
+fn a_case_rename_keeps_a_busy_folder_s_rows() {
+    let mut fake = Fake::new(1);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "D", 2);
+    disk.put(2, file("d.txt", 1));
+    let mut index = based_on(&mut fake, scope(), &disk);
+    // A base folder with no record: the root lists `d`, D does not list.
+    disk.rename(2, "d");
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(1)]));
+    assert_eq!(
+        paths(&index, &fake),
+        ["C:\\d\\d.txt"],
+        "a case rename lost a base folder's rows"
+    );
+    // A folder with a record of its own under the old spelling.
+    disk.mkdir(1, "F", 3);
+    disk.put(3, file("f.txt", 1));
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(1), disk.listing(3)]));
+    disk.rename(3, "f");
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(1)]));
+    assert_eq!(
+        paths(&index, &fake),
+        ["C:\\d\\d.txt", "C:\\f\\f.txt"],
+        "a case rename lost a folder's rows"
+    );
+}
+
+/// The fold carries every debt (SECTION-SCOPE 2.5): A, the switch's tail keeps a date the base
+/// cannot hold; B, an unreached folder's marker keeps its own word; C, a rewrite with a debt left
+/// keeps every date (D11); D, a listing from before the snapshot of a blind folder comes through
+/// the switch `Unlisted` (D12); E, a parent is stamped before its child in one batch (2.4).
+#[test]
+fn a_fold_carries_every_debt() {
+    // A.
+    let mut fake = Fake::new(1);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "P", 2);
+    disk.put(2, file("p.txt", 1));
+    let mut index = based_on(&mut fake, scope(), &disk);
+    index.start(true);
+    index.step(&mut fake).expect("the rebuild's first step");
+    disk.rename(2, "P2");
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(1)]));
+    disk.remove(2, "p.txt");
+    disk.put(2, file("p2.txt", 2));
+    disk.rename(2, "P");
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(1)]));
+    settle(&mut index, &mut fake);
+    assert_eq!(index.pair(0).expect("a pair").0, 2, "A: the rebuild did not install");
+    assert!(
+        paths(&index, &fake).is_empty(),
+        "A: P answers what it held before it went"
+    );
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(2)]));
+    assert_eq!(paths(&index, &fake), ["C:\\P\\p2.txt"], "A: P's own listing");
+
+    // B.
+    let mut fake = Fake::new(2);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "A", 2);
+    disk.mkdir(2, "d", 3);
+    disk.put(3, file("d.txt", 1));
+    let mut index = based_on(&mut fake, scope(), &disk);
+    // d moves into a new folder Q, which does not list.
+    disk.mkdir(1, "Q", 4);
+    disk.mv(3, 4);
+    let listings = vec![disk.listing(1), disk.listing(2), disk.listing(3)];
+    assert!(batch(&mut index, &mut fake, listings));
+    index.start(false);
+    settle(&mut index, &mut fake);
+    let tables = index.tables(0).expect("tables");
+    let header = tables
+        .read(&fake.store)
+        .expect("a read")
+        .header(3)
+        .expect("d's header");
+    assert_eq!(
+        (header.parent, header.outcome),
+        (4, Outcome::Unlisted),
+        "B: the marker was not d's own word"
+    );
+
+    // B2. The same move after a rebuild's snapshot: the switch's tail keeps d's own word too.
+    let mut fake = Fake::new(6);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "A", 2);
+    disk.mkdir(2, "d", 3);
+    disk.put(3, file("d.txt", 1));
+    let mut index = based_on(&mut fake, scope(), &disk);
+    index.start(true);
+    index.step(&mut fake).expect("the rebuild's first step");
+    disk.mkdir(1, "Q", 4);
+    disk.mv(3, 4);
+    let listings = vec![disk.listing(1), disk.listing(2), disk.listing(3)];
+    assert!(batch(&mut index, &mut fake, listings));
+    settle(&mut index, &mut fake);
+    assert_eq!(index.pair(0).expect("a pair").0, 2, "B2: the rebuild did not install");
+    let tables = index.tables(0).expect("tables");
+    let header = tables
+        .read(&fake.store)
+        .expect("a read")
+        .header(3)
+        .expect("d's header");
+    assert_eq!(
+        (header.parent, header.outcome),
+        (4, Outcome::Unlisted),
+        "B2: the switch's marker was not d's own word"
+    );
+
+    // C.
+    let mut fake = Fake::new(3);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "O", 2);
+    disk.mkdir(2, "p", 4);
+    disk.mkdir(4, "d", 5);
+    disk.put(5, file("d.txt", 1));
+    let mut index = based_on(&mut fake, scope(), &disk);
+    // O becomes Oold, a new O comes, and p moves into it; p and d are busy.
+    disk.rename(2, "Oold");
+    disk.mkdir(1, "O", 3);
+    disk.mv(4, 3);
+    disk.remove(5, "d.txt");
+    disk.put(5, file("d2.txt", 2));
+    let listings = vec![disk.listing(1), disk.listing(2), disk.listing(3)];
+    assert!(batch(&mut index, &mut fake, listings));
+    index.start(false);
+    settle(&mut index, &mut fake);
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(4)]));
+    assert!(
+        paths(&index, &fake).is_empty(),
+        "C: what was below p answers stale"
+    );
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(5)]));
+    assert_eq!(paths(&index, &fake), ["C:\\O\\p\\d\\d2.txt"], "C: d's own listing");
+
+    // D.
+    let mut fake = Fake::new(4);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "F", 2);
+    disk.put(2, file("f.txt", 1));
+    let mut index = based_on(&mut fake, scope(), &disk);
+    let early = index.take_stamp(0);
+    disk.rename(2, "G");
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(1)]));
+    index.start(true);
+    index.step(&mut fake).expect("the rebuild's first step");
+    disk.put(2, file("g.txt", 2));
+    let mut late = disk.listing(2);
+    late.header.stamp = early;
+    assert!(batch(&mut index, &mut fake, vec![late]));
+    settle(&mut index, &mut fake);
+    assert_eq!(index.pair(0).expect("a pair").0, 2, "D: the rebuild did not install");
+    assert!(
+        index.tree(0).expect("a tree").owes(2),
+        "D: a listing from before the snapshot made F current"
+    );
+
+    // E.
+    let mut fake = Fake::new(5);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "N", 2);
+    disk.put(2, file("n.txt", 1));
+    let mut index = open(&mut fake);
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(2), disk.listing(1)]));
+    assert_eq!(
+        paths(&index, &fake),
+        ["C:\\N\\n.txt"],
+        "E: a child listed with its parent is blind"
+    );
+}
+
+/// A folder on a root's way that the follower's filters kept as a chain becomes a folder: it is
+/// entered, so what it holds is blind until it lists, and the named root below it keeps its rows,
+/// since `entered` is not `placed` (SECTION-SCOPE 2.1, 2.7).
+#[test]
+fn a_filter_taken_off_a_way_keeps_the_root() {
+    let mut fake = Fake::new(1);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "W", 2);
+    disk.put(2, file("w.txt", 1));
+    disk.mkdir(2, "R", 3);
+    disk.put(3, file("r.txt", 1));
+    let kind_of_w = |disk: &mut Disk, kind: Kind| {
+        disk.folders
+            .get_mut(&1)
+            .expect("the root")
+            .2
+            .get_mut("W")
+            .expect("W")
+            .kind = kind;
+    };
+    kind_of_w(&mut disk, Kind::Chain);
+    let named = Scope {
+        roots: vec!["C:\\".into(), "C:\\W\\R".into()],
+        ..scope()
+    };
+    let mut index = based_on(&mut fake, named, &disk);
+    assert_eq!(paths(&index, &fake), ["C:\\W\\R\\r.txt"]);
+    kind_of_w(&mut disk, Kind::Folder);
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(1)]));
+    assert_eq!(
+        paths(&index, &fake),
+        ["C:\\W\\R\\r.txt"],
+        "the root below the way blinked"
+    );
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(2)]));
+    assert_eq!(paths(&index, &fake), ["C:\\W\\R\\r.txt", "C:\\W\\w.txt"]);
+}
+
+/// A Way folder's listing is cut to its passing children, probes and rule files: a file written
+/// in an excluded folder on a root's way writes nothing (SECTION-SCOPE 4, D10, S15).
+#[test]
+fn a_way_folder_s_listing_is_cut() {
+    let mut fake = Fake::new(1);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "Downloads", 2);
+    disk.put(2, file("a.zip", 1));
+    disk.mkdir(2, "Keep", 3);
+    disk.put(3, file("k.txt", 1));
+    let way = Scope {
+        roots: vec!["C:\\".into(), "C:\\Downloads\\Keep".into()],
+        excluded: vec!["C:\\Downloads".into()],
+        ..scope()
+    };
+    let mut index = based_on(&mut fake, way, &disk);
+    assert_eq!(paths(&index, &fake), ["C:\\Downloads\\Keep\\k.txt"]);
+    let end = index.pair(0).expect("a pair").2;
+    disk.put(2, file("b.zip", 2));
+    assert!(
+        !batch(&mut index, &mut fake, vec![disk.listing(2)]),
+        "a file in a Way folder was written"
+    );
+    assert_eq!(index.pair(0).expect("a pair").2, end);
+}
+
+/// A folder renamed into an excluded place while its parent is busy lists by its own word: the
+/// path walks to Shut, and it is written `Unlisted` with that word, so it leaves its old place at
+/// once and what it held answers nothing; it is owed (SECTION-SCOPE 3.2, D21).
+#[test]
+fn a_listing_that_walks_to_shut_is_written_unlisted() {
+    let mut fake = Fake::new(1);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "E", 2);
+    disk.mkdir(2, "D", 3);
+    disk.put(3, file("d.txt", 1));
+    let mut index = based_on(&mut fake, excluding(&["C:\\E\\K"]), &disk);
+    assert_eq!(paths(&index, &fake), ["C:\\E\\D\\d.txt"]);
+    disk.rename(3, "K");
+    assert!(
+        batch(&mut index, &mut fake, vec![disk.listing(3)]),
+        "the listing that walks to Shut was dropped"
+    );
+    let tables = index.tables(0).expect("tables");
+    let header = tables
+        .read(&fake.store)
+        .expect("a read")
+        .header(3)
+        .expect("D's header");
+    assert_eq!(
+        (header.outcome, header.parent, header.name.as_slice()),
+        (Outcome::Unlisted, 2, &b"K"[..])
+    );
+    assert!(paths(&index, &fake).is_empty(), "D answers at its old place");
+    assert!(index.tree(0).expect("a tree").owes(3), "D is not owed");
+}
+
+/// A current folder where a root's walk stops, older than the root's mark, is asked alone until
+/// it lists (D1); so is a current folder whose child's newer record says it is elsewhere
+/// (SECTION-SCOPE 3.1's two causes of `look`).
+#[test]
+fn a_root_s_way_and_a_newer_word_below_are_asked_alone() {
+    let mut fake = Fake::new(1);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "A", 2);
+    disk.put(2, file("a.txt", 1));
+    let mut index = based_on(&mut fake, scope(), &disk);
+    let rooted = Scope {
+        roots: vec!["C:\\".into(), "C:\\A\\Z".into()],
+        ..scope()
+    };
+    index.set_scope(&mut fake, rooted).expect("a root added");
+    {
+        let tree = index.tree(0).expect("a tree");
+        let tables = index.tables(0).expect("tables");
+        let read = tables.read(&fake.store).expect("a read");
+        assert_eq!(
+            tree.debt(&read.base, 2),
+            Some(Debt::Look),
+            "the way's folder is not asked alone"
+        );
+        assert_eq!(tree.ways, [1]);
+    }
+    assert!(
+        batch(&mut index, &mut fake, vec![disk.listing(2)]),
+        "its equal listing was not written"
+    );
+    assert!(
+        !index.tree(0).expect("a tree").owes(2),
+        "the way's folder is owed after it listed"
+    );
+
+    // C moves from P to Q and lists itself; P and Q do not list.
+    let mut fake = Fake::new(2);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "P", 2);
+    disk.mkdir(2, "C", 3);
+    disk.mkdir(1, "Q", 4);
+    let mut index = based_on(&mut fake, scope(), &disk);
+    disk.mv(3, 4);
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(3)]));
+    let tree = index.tree(0).expect("a tree");
+    assert!(tree.owes(2), "the folder whose listing is stale is not asked");
+    let tables = index.tables(0).expect("tables");
+    let read = tables.read(&fake.store).expect("a read");
+    assert_eq!(tree.debt(&read.base, 2), Some(Debt::Look));
 }
 
 // ------------------------------------------------------------------ C4b: dates
@@ -2981,6 +3477,43 @@ fn a_unit_starts_by_its_roots() {
 /// name, files too.
 #[test]
 fn a_system_folder_is_dropped_by_the_rule() {
+    // The index (K17 whole): the unit root's system folder leaves while they are dropped and a
+    // nested root's stays; turned on again after a change inside, nothing it held answers.
+    let mut fake = Fake::new(1);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "Windows", 2);
+    disk.put(2, file("w.txt", 1));
+    disk.mkdir(1, "D", 3);
+    disk.mkdir(3, "Windows", 4);
+    disk.put(4, file("x.txt", 1));
+    let keeping = Scope {
+        roots: vec!["C:\\".into(), "C:\\D".into()],
+        ..scope()
+    };
+    let mut index = based_on(&mut fake, keeping.clone(), &disk);
+    assert_eq!(paths(&index, &fake), ["C:\\D\\Windows\\x.txt", "C:\\Windows\\w.txt"]);
+    let dropping = Scope {
+        drop_system: true,
+        ..keeping.clone()
+    };
+    index.set_scope(&mut fake, dropping).expect("dropped");
+    assert_eq!(
+        paths(&index, &fake),
+        ["C:\\D\\Windows\\x.txt"],
+        "the unit root's system folder answers, or a nested root's does not"
+    );
+    disk.remove(2, "w.txt");
+    disk.put(2, file("w2.txt", 2));
+    index.set_scope(&mut fake, keeping).expect("kept");
+    assert_eq!(
+        paths(&index, &fake),
+        ["C:\\D\\Windows\\x.txt"],
+        "a dropped folder answers what it held when dropped"
+    );
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(2)]));
+    assert_eq!(paths(&index, &fake), ["C:\\D\\Windows\\x.txt", "C:\\Windows\\w2.txt"]);
+
+    // `step` alone.
     let dates = Dates::default();
     let judge = |scope: &UnitScope, above: &str, name: &str, kind: Kind| {
         let context = at(scope, &dates, above);

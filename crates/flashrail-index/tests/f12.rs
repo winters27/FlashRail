@@ -1193,6 +1193,42 @@ fn a_folder_renamed_out_of_an_exclusion_keeps_its_content_when_markers_wait() {
     world.put(x, file("b.txt", 1, 5));
     batch(&mut index, &mut fake, vec![world.listing(ROOT), world.listing(x)]).expect("a batch");
     assert_eq!(rows(&index, &fake), world.rows(), "after the rename out of the exclusion");
+
+    // X in a base, then excluded, a record made under the exclusion; the disk full until a stop:
+    // the SCOPE that opens X never lands, and the next open compares the settings with the list's
+    // effective one and dates X (K4, reopened).
+    let mut fake = Fake::new(34);
+    let mut world = World::new();
+    let x = world.mkdir(ROOT, "X");
+    world.put(x, file("a.txt", 1, 1));
+    let mut index = open_tight(&mut fake, 1).expect("open");
+    batch(&mut index, &mut fake, world.all()).expect("a batch");
+    rebuild(&mut index, &mut fake);
+    let excluding = Scope {
+        excluded: vec!["C:\\X".into()],
+        ..scope()
+    };
+    index.set_scope(&mut fake, excluding).expect("the exclusion");
+    // A record under the exclusion makes its SCOPE the list's effective one (1.4).
+    world.put(ROOT, file("top.txt", 1, 1));
+    batch(&mut index, &mut fake, vec![world.listing(ROOT)]).expect("a record under the exclusion");
+    world.put(x, file("b.txt", 1, 2));
+    let end = index.pair(0).expect("a pair").2;
+    fake.store.full = true;
+    index.set_scope(&mut fake, scope()).expect("the exclusion removed");
+    assert_eq!(index.pair(0).expect("a pair").2, end, "the full disk took the SCOPE");
+    drop(index);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.store.full = false;
+    let mut index = open_tight(&mut fake, 1).expect("the open");
+    let inside: Vec<Row> = rows(&index, &fake)
+        .into_iter()
+        .filter(|row| row.path.starts_with("C:\\X\\"))
+        .collect();
+    assert!(inside.is_empty(), "what X held before the exclusion answers after the open: {inside:?}");
+    batch(&mut index, &mut fake, vec![world.listing(x)]).expect("its own listing");
+    assert_eq!(rows(&index, &fake), world.rows(), "X's own listing after the open");
 }
 
 fn back_from_an_exclusion(full: bool) {
