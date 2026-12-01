@@ -1928,6 +1928,288 @@ fn a_root_s_way_and_a_newer_word_below_are_asked_alone() {
     assert_eq!(tree.debt(&read.base, 2), Some(Debt::Look));
 }
 
+// ------------------------------------------------------------------ C4b: marks
+
+/// An index of unit 0 under `scope` and `bounds`.
+fn marking(fake: &mut Fake, scope: Scope, bounds: Bounds) -> Index {
+    let meta = UnitMeta {
+        id: 0,
+        mount: "C:".into(),
+        root: 1,
+        present: true,
+    };
+    Index::open(fake, 1, scope, bounds, vec![meta]).expect("open")
+}
+
+/// A purge mark starts its rebuild at the first wake after the 60 s quiet with nothing full
+/// screen, the person at the keyboard; an exclusion over nothing indexed sets none; an undo takes
+/// it away; the rebuild clears it (SECTION-SCOPE 6.1, 6.2, D325).
+#[test]
+fn a_scope_change_s_marks_start_at_the_quiet() {
+    let mut fake = Fake::new(1);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "X", 2);
+    disk.put(2, file("x.txt", 1));
+    let bounds = Bounds {
+        growth: 4096,
+        ..Bounds::FULL
+    };
+    let mut index = marking(&mut fake, scope(), bounds);
+    assert!(batch(&mut index, &mut fake, disk.all()));
+    settle(&mut index, &mut fake);
+    let built = index.pair(0).expect("a pair").0;
+    let purge = |index: &Index| index.unit_scope(0).expect("a scope").purge.len();
+    index
+        .set_scope(&mut fake, excluding(&["C:\\Nothing"]))
+        .expect("an exclusion");
+    assert_eq!(purge(&index), 0, "an exclusion over nothing was marked");
+    index
+        .set_scope(&mut fake, excluding(&["C:\\X"]))
+        .expect("an exclusion");
+    assert_eq!(purge(&index), 1, "an exclusion over X was not marked");
+    index.set_scope(&mut fake, scope()).expect("undone");
+    assert_eq!(purge(&index), 0, "an undone exclusion kept its mark");
+    index
+        .set_scope(&mut fake, excluding(&["C:\\X"]))
+        .expect("an exclusion");
+    fake.clock.advance(30_000);
+    fake.person.last_input_ms = fake.clock.millis;
+    index.retry(&mut fake).expect("a wake");
+    assert!(index.job().is_none(), "a purge started inside the quiet");
+    fake.clock.advance(31_000);
+    fake.person.last_input_ms = fake.clock.millis;
+    fake.person.full_screen = true;
+    index.retry(&mut fake).expect("a wake");
+    assert!(index.job().is_none(), "a purge started under a full-screen app");
+    fake.person.full_screen = false;
+    index.show();
+    index.retry(&mut fake).expect("a wake");
+    assert!(index.job().is_none(), "a purge started while the launcher showed");
+    index.hide();
+    let asked = fake.person.idle_asked;
+    index.retry(&mut fake).expect("a wake");
+    assert!(
+        matches!(index.job(), Some(index::Job::Rebuild { .. })),
+        "a purge did not start at the quiet with the person at the keyboard"
+    );
+    assert_eq!(fake.person.idle_asked, asked, "a purge asked the idle time");
+    settle(&mut index, &mut fake);
+    assert_eq!(index.pair(0).expect("a pair").0, built + 1);
+    assert_eq!(purge(&index), 0, "the rebuild kept the purge");
+}
+
+/// Dead and hidden entries at their bound mark a rebuild (K22), which waits for 5 minutes of no
+/// input, not for the quiet alone; an unmarked index asks nothing of the person
+/// (SECTION-SCOPE 4.1, 6.2, D325).
+#[test]
+fn hidden_entries_mark_a_rebuild() {
+    let mut fake = Fake::new(1);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "X", 2);
+    for at in 0..100 {
+        disk.put(2, file(&format!("x{at:03}.txt"), 1));
+    }
+    let bounds = Bounds {
+        growth: 4096,
+        marked: 64,
+        ..Bounds::FULL
+    };
+    let mut index = marking(&mut fake, scope(), bounds);
+    assert!(batch(&mut index, &mut fake, disk.all()));
+    settle(&mut index, &mut fake);
+    let built = index.pair(0).expect("a pair").0;
+    fake.clock.advance(120_000);
+    index.retry(&mut fake).expect("a wake");
+    assert_eq!(
+        (fake.person.idle_asked, fake.person.full_screen_asked),
+        (0, 0),
+        "an unmarked index asked of the person"
+    );
+    disk.remove(1, "X");
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(1)]));
+    assert!(index.tree(0).expect("a tree").hidden >= 100, "X's entries are not hidden");
+    fake.person.last_input_ms = fake.clock.millis;
+    index.retry(&mut fake).expect("a wake");
+    assert!(
+        index.job().is_none(),
+        "a hidden mark started with the person at the keyboard"
+    );
+    fake.clock.advance(5 * 60 * 1_000);
+    index.retry(&mut fake).expect("a wake");
+    assert!(
+        matches!(index.job(), Some(index::Job::Rebuild { .. })),
+        "a hidden mark did not start after 5 minutes idle"
+    );
+    settle(&mut index, &mut fake);
+    assert_eq!(index.pair(0).expect("a pair").0, built + 1);
+    assert_eq!(index.tree(0).expect("a tree").hidden, 0, "the rebuild left X's entries hidden");
+}
+
+/// A root added moves the scope's digest: its mark starts at the quiet with the person at the
+/// keyboard, as a purge does, and its rebuild ends it (SECTION-SCOPE 6.1, D325).
+#[test]
+fn a_digest_mark_starts_at_the_quiet() {
+    let mut fake = Fake::new(1);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "X", 2);
+    disk.put(2, file("x.txt", 1));
+    let bounds = Bounds {
+        growth: 4096,
+        ..Bounds::FULL
+    };
+    let mut index = marking(&mut fake, scope(), bounds);
+    assert!(batch(&mut index, &mut fake, disk.all()));
+    settle(&mut index, &mut fake);
+    let built = index.pair(0).expect("a pair").0;
+    let rooted = Scope {
+        roots: vec!["C:\\".into(), "C:\\X".into()],
+        ..scope()
+    };
+    index.set_scope(&mut fake, rooted).expect("a root");
+    assert_eq!(
+        index.unit_scope(0).expect("a scope").purge.len(),
+        0,
+        "a root added was marked as a purge"
+    );
+    fake.clock.advance(61_000);
+    fake.person.last_input_ms = fake.clock.millis;
+    index.retry(&mut fake).expect("a wake");
+    assert!(
+        matches!(index.job(), Some(index::Job::Rebuild { .. })),
+        "a digest mark did not start at the quiet"
+    );
+    settle(&mut index, &mut fake);
+    assert_eq!(index.pair(0).expect("a pair").0, built + 1);
+    fake.clock.advance(61_000);
+    index.retry(&mut fake).expect("a wake");
+    assert!(index.job().is_none(), "the digest mark outlived its rebuild");
+}
+
+/// A rebuild a mark started that memory abandons arms no timer: the mark starts it again at a
+/// wake that happens anyway (SECTION-SCOPE 6.2).
+#[test]
+fn a_marked_rebuild_abandoned_for_memory_arms_no_timer() {
+    use flashrail_index::platform::fake::memory::{windows_reading, FakeProbe};
+    let mut fake = Fake::new(1);
+    let mut index = slow(&mut fake, 64);
+    assert!(batch(&mut index, &mut fake, vec![root(), d(&["a.txt", "b.txt"])]));
+    settle(&mut index, &mut fake);
+    index
+        .set_scope(&mut fake, excluding(&["C:\\D"]))
+        .expect("an exclusion");
+    fake.clock.advance(61_000);
+    fake.person.last_input_ms = fake.clock.millis;
+    index.retry(&mut fake).expect("a wake");
+    assert!(
+        matches!(index.job(), Some(index::Job::Rebuild { step: 0, .. })),
+        "the purge did not start"
+    );
+    step_to(&mut index, &mut fake, 1);
+    let nodes = base::file_name(0, 2, "nodes.bin");
+    for _ in 0..64 {
+        if fake.store.exists(&nodes) {
+            break;
+        }
+        index.step(&mut fake).expect("a step");
+    }
+    assert!(fake.store.exists(&nodes), "no base file was begun");
+    fake.probe = FakeProbe::new(vec![windows_reading(99, 4)]);
+    index.step(&mut fake).expect("a step");
+    assert!(index.job().is_none(), "not abandoned");
+    assert_eq!(index.retry_state(0).abandons, 1);
+    assert_eq!(
+        fake.clock.timer, None,
+        "a marked rebuild abandoned for memory armed the timer"
+    );
+}
+
+/// While a deep listing pays, a rebuild falls due at the paid bound with no quiet and no idle,
+/// and no rewrite is asked meanwhile (D323).
+#[test]
+fn a_paid_region_folds_while_it_pays() {
+    let mut fake = Fake::new(1);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "E", 2);
+    for at in 0..12u64 {
+        disk.mkdir(2, &format!("F{at:02}"), 10 + at);
+    }
+    let bounds = Bounds {
+        growth: 4096,
+        rewrite_floor: 1,
+        paid: 8,
+        ..Bounds::FULL
+    };
+    let mut index = marking(&mut fake, scope(), bounds);
+    assert!(batch(&mut index, &mut fake, disk.all()));
+    settle(&mut index, &mut fake);
+    let built = index.pair(0).expect("a pair").0;
+    index.set_deep(0, true);
+    index
+        .set_scope(&mut fake, excluding(&["C:\\E"]))
+        .expect("an exclusion");
+    index.set_scope(&mut fake, scope()).expect("undone");
+    assert!(
+        batch(&mut index, &mut fake, vec![disk.listing(2)]),
+        "E's equal listing was not written"
+    );
+    assert!(index.job().is_none(), "a rewrite was asked while a deep listing paid");
+    let below: Vec<Listed> = (0..12u64).map(|at| disk.listing(10 + at)).collect();
+    assert!(batch(&mut index, &mut fake, below), "the paid listings were not written");
+    assert!(
+        matches!(index.job(), Some(index::Job::Rebuild { .. })),
+        "a paid region did not fold at its bound"
+    );
+    settle(&mut index, &mut fake);
+    assert_eq!(index.pair(0).expect("a pair").0, built + 1);
+}
+
+/// Header-only records kept while a debt will not pay, its deep listing idle, mark a rebuild,
+/// which waits for the idle as a hidden mark does (SECTION-SCOPE 2.5, 6.1).
+#[test]
+fn kept_records_mark_a_rebuild_in_the_index() {
+    let mut fake = Fake::new(1);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "E", 2);
+    for at in 0..12u64 {
+        disk.mkdir(2, &format!("F{at:02}"), 10 + at);
+    }
+    let bounds = Bounds {
+        growth: 4096,
+        kept: 4,
+        ..Bounds::FULL
+    };
+    let mut index = marking(&mut fake, scope(), bounds);
+    assert!(batch(&mut index, &mut fake, disk.all()));
+    settle(&mut index, &mut fake);
+    let built = index.pair(0).expect("a pair").0;
+    // N never lists: a debt that will not pay.
+    disk.mkdir(1, "N", 99);
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(1)]));
+    index
+        .set_scope(&mut fake, excluding(&["C:\\E"]))
+        .expect("an exclusion");
+    index.set_scope(&mut fake, scope()).expect("undone");
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(2)]));
+    let below: Vec<Listed> = (0..12u64).map(|at| disk.listing(10 + at)).collect();
+    assert!(batch(&mut index, &mut fake, below));
+    assert!(index.tree(0).expect("a tree").owes(99), "N is not owed");
+    fake.clock.advance(61_000);
+    fake.person.last_input_ms = fake.clock.millis;
+    index.retry(&mut fake).expect("a wake");
+    assert!(
+        index.job().is_none(),
+        "a kept mark started with the person at the keyboard"
+    );
+    fake.clock.advance(5 * 60 * 1_000);
+    index.retry(&mut fake).expect("a wake");
+    assert!(
+        matches!(index.job(), Some(index::Job::Rebuild { .. })),
+        "kept records did not mark a rebuild"
+    );
+    settle(&mut index, &mut fake);
+    assert_eq!(index.pair(0).expect("a pair").0, built + 1);
+}
+
 // ------------------------------------------------------------------ C4b: dates
 
 /// The dates the tables hold for a keyed child: (`placed`, `entered`), 0 for none.

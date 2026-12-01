@@ -4547,6 +4547,9 @@ fn engine_bounds(bounds: Bounds) -> EngineBounds {
         pending: bounds.pending as usize,
         chunk_folders: bounds.chunk,
         chunk_ms: 1_000,
+        marked: 65_536,
+        kept: 4_096,
+        paid: 32_768,
     }
 }
 

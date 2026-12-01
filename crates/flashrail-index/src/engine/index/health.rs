@@ -56,8 +56,13 @@ impl Index {
         unit.tree = Arc::new(Tree::default());
         unit.stored = None;
         unit.scope_len = 0;
-        // Its folders are listed again whole: no date of its old content stands.
+        // Its folders are listed again whole: no date of its old content stands. A deep listing
+        // of it ends with it.
         unit.scope.dates = Default::default();
+        unit.header_only = 0;
+        unit.paying = false;
+        unit.hidden_since = None;
+        unit.kept_since = None;
         unit.ragged = 0;
         let mut maps = old.base.maps();
         maps.extend(old.list.take());

@@ -15,24 +15,25 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use flashrail_match::scope::folded;
 
 use super::base::{self, Base, Mapping};
 use super::build::{self, FolderContent, Live};
-use super::memory::{MemoryState, Rules};
+use super::memory::{MemoryState, Rules, State};
 use super::publish::{Published, RootAt, Search, Shared, UnitView};
 use super::records::{
     self, Commit, Entry, Header, Kind, ListHeader, Outcome, Record, Repl, HEADER,
 };
 use super::retry::RetryState;
 use super::scope::{
-    dates_after, in_force, named_by_names, resolve, start, step, Context, Dated, Dates, Role,
-    StoredScope,
+    dates_after, in_force, named_by_names, opens, purge_paths, resolve, start, step, Context,
+    Dated, Dates, Purge, Role, StoredScope,
 };
 use super::storage::{self, Current, Deletes, Replace};
 use super::tables::{Read, Tables};
-use super::tree::{current_tree, placed_at, same_name, Tree, Work};
+use super::tree::{current_tree, held_at, placed_at, same_name, Tree, Work};
 use crate::platform::{Cursor, EngineIo, MapId, Point, Storage, StoreError};
 
 mod health;
@@ -65,6 +66,12 @@ pub struct Bounds {
     /// comes first.
     pub chunk_folders: u32,
     pub chunk_ms: u64,
+    /// Dead plus hidden entries at which a unit is marked for a rebuild (SECTION-SCOPE 4.1, 6.1).
+    pub marked: u64,
+    /// Header-only records at which a unit that owes, its deep listing idle, is marked (2.5).
+    pub kept: u64,
+    /// Header-only records at which a rebuild falls due while a deep listing pays (D323).
+    pub paid: u64,
 }
 
 impl Bounds {
@@ -80,8 +87,18 @@ impl Bounds {
         pending: 1_024,
         chunk_folders: 4_096,
         chunk_ms: 1_000,
+        marked: 65_536,
+        kept: 4_096,
+        paid: 32_768,
     };
 }
+
+/// A marked rebuild starts no sooner than this after its unit's last scope change (6.2).
+const MARK_QUIET_MS: u64 = 60_000;
+/// The person idle this long starts a hidden or kept mark (6.2).
+const MARK_IDLE: Duration = Duration::from_secs(5 * 60);
+/// A hidden or kept mark this old starts without the idle (6.2).
+const MARK_WAIT_MS: u64 = 24 * 60 * 60 * 1_000;
 
 /// What the scope says the index needs: the named roots and exclusions as written (the
 /// predicate, and the spellings rows show), what the system folders do, and the versions a base
@@ -188,6 +205,15 @@ struct Unit {
     /// The scope and table in force (SECTION-SCOPE 1.3): the next append writes it first where
     /// it is not `stored`, and the tree is derived under it.
     scope: StoredScope,
+    /// Header-only records in its list (D323, 2.5).
+    header_only: u64,
+    /// Whether its deep listing runs (D323).
+    paying: bool,
+    /// When its scope last changed, by the clock (6.2's 60 s).
+    scope_changed_ms: u64,
+    /// When this process first saw its hidden and its kept mark.
+    hidden_since: Option<u64>,
+    kept_since: Option<u64>,
     /// The furthest byte an append has written in this process: what lies between `end` and it
     /// may be whole records of a failed one.
     ragged: u64,
@@ -240,6 +266,11 @@ pub struct Index {
     retired: Vec<(Vec<Mapping>, Vec<String>)>,
     /// Rebuild tries made in this process: each try's scratch names carry its number.
     attempts: u32,
+    /// Whether the launcher shows: a marked rebuild waits while it does (6.2).
+    shown: bool,
+    /// Whether the rebuild under way was started by a mark: abandoned for memory, it arms no
+    /// timer, and the mark starts it again at a wake that happens anyway (6.2).
+    marked_job: bool,
     pub replace: Replace,
     pub counts: Counts,
 }
@@ -400,6 +431,11 @@ fn header_alone(header: Header, total: u32) -> Repl {
         total,
         dates: Vec::new(),
     }
+}
+
+/// Whether a record is its header alone.
+fn header_only(repl: &Repl) -> bool {
+    !repl.whole && repl.changed.is_empty() && repl.removed.is_empty()
 }
 
 /// A listing's children with each name once.
@@ -683,6 +719,8 @@ impl Index {
             generation: 0,
             retired: Vec::new(),
             attempts: 0,
+            shown: false,
+            marked_job: false,
             replace: Replace::Handle,
             counts: Counts::default(),
         };
@@ -740,7 +778,7 @@ impl Index {
             // makes them panic is withdrawn as a corrupt one is (its files deleted below), and
             // the unit starts again empty.
             let root = meta.root;
-            type Whole = (Tables, u64, Commit, StoredScope, StoredScope, Tree);
+            type Whole = (Tables, u64, Commit, StoredScope, StoredScope, Tree, u64);
             let base = Arc::new(base);
             let store = io.stored();
             let decode = || -> Result<Option<Whole>, StoreError> {
@@ -753,6 +791,7 @@ impl Index {
                 // `REPL`, or at the newest `COMMIT` that differs from the one before but for its
                 // stamp counter, whichever is later; with neither, the first.
                 let mut effective: Option<StoredScope> = None;
+                let mut alone = 0u64;
                 for (at, record) in &records {
                     match record {
                         Record::Repl(repl) => {
@@ -760,6 +799,9 @@ impl Index {
                                 return Ok(None);
                             }
                             effective = stored.clone();
+                            if header_only(repl) {
+                                alone += 1;
+                            }
                         }
                         Record::Scope(scope) => {
                             if effective.is_none() {
@@ -793,10 +835,10 @@ impl Index {
                     let mut work = Work::default();
                     current_tree(&read, root, &effective.scope, &effective.dates, &mut work).0
                 };
-                Ok(Some((tables, end, last, stored, effective, tree)))
+                Ok(Some((tables, end, last, stored, effective, tree, alone)))
             };
             let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode));
-            let (tables, end, last, stored, effective, tree) = match decoded {
+            let (tables, end, last, stored, effective, tree, alone) = match decoded {
                 Ok(Ok(Some(whole))) => whole,
                 Ok(Err(error)) => {
                     let_go(io, &base);
@@ -831,6 +873,11 @@ impl Index {
                     scope_len: stored.encode().len() as u64,
                     stored: Some(stored),
                     scope: effective,
+                    header_only: alone,
+                    paying: false,
+                    scope_changed_ms: 0,
+                    hidden_since: None,
+                    kept_since: None,
                     ragged: 0,
                 },
             );
@@ -871,6 +918,11 @@ impl Index {
                         stored: None,
                         scope_len: 0,
                         scope: StoredScope::default(),
+                        header_only: 0,
+                        paying: false,
+                        scope_changed_ms: 0,
+                        hidden_since: None,
+                        kept_since: None,
                         ragged: 0,
                     },
                 );
@@ -997,6 +1049,11 @@ impl Index {
                             stored: None,
                             scope_len: 0,
                             scope: StoredScope::default(),
+                            header_only: 0,
+                            paying: false,
+                            scope_changed_ms: 0,
+                            hidden_since: None,
+                            kept_since: None,
                             ragged: 0,
                         },
                     );
@@ -1061,6 +1118,7 @@ impl Index {
                 continue;
             }
             let stamp = self.take_stamp(id);
+            let now = io.clock_now_ms();
             let unit = &self.units[&id];
             let made = guarded(|| {
                 let tables = unit.tables.read(io.stored())?;
@@ -1068,18 +1126,46 @@ impl Index {
                 let placed = |path: &[String]| {
                     placed_at(&unit.tree, &tables, &old.scope, &old.dates, path)
                 };
-                Ok(dates_after(&old.scope, &resolved, &old.dates, &placed, stamp))
+                let dates = dates_after(&old.scope, &resolved, &old.dates, &placed, stamp);
+                // 6.1: a purge entry goes where the change opens its path again, and comes for
+                // each path it takes out of Full over what the store may hold.
+                let mut purge: Vec<Purge> = old
+                    .purge
+                    .iter()
+                    .filter(|purge| !opens(&resolved, &purge.path))
+                    .cloned()
+                    .collect();
+                for path in purge_paths(&old.scope, &resolved) {
+                    if !purge.iter().any(|purge| purge.path == path)
+                        && held_at(&unit.tree, &tables, &path)
+                    {
+                        purge.push(Purge {
+                            path,
+                            stamp,
+                            time: now,
+                        });
+                    }
+                }
+                Ok((dates, purge))
             })?;
-            let Some(dates) = made else {
+            let Some((dates, purge)) = made else {
                 self.sick.insert(id);
                 continue;
             };
             let unit = self.units.get_mut(&id).expect("a known unit");
+            let digest_time = if resolved.digest() != unit.scope.scope.digest() {
+                now
+            } else {
+                unit.scope.digest_time
+            };
             unit.scope = StoredScope {
                 scope: resolved,
                 dates,
+                purge,
+                digest_time,
                 ..unit.scope.clone()
             };
+            unit.scope_changed_ms = now;
             changed = true;
             if let Err(StoreError::Stopped) = self.append(io, id, &[], None) {
                 return Err(StoreError::Stopped);
@@ -1090,6 +1176,19 @@ impl Index {
 
     pub fn scope(&self) -> &Scope {
         &self.scope
+    }
+
+    /// The follower's word on a unit's deep listing (D323): while it runs a rebuild falls due at
+    /// `Bounds.paid` header-only records, no rewrite is asked, and no mark starts.
+    pub fn set_deep(&mut self, unit: u32, running: bool) {
+        if let Some(unit) = self.units.get_mut(&unit) {
+            unit.paying = running;
+        }
+    }
+
+    /// The launcher shows: a marked rebuild does not start while it does (6.2).
+    pub fn show(&mut self) {
+        self.shown = true;
     }
 
     /// The scope and table in force in a unit (SECTION-SCOPE 1.3).
@@ -1334,6 +1433,7 @@ impl Index {
             unit.scope_len = opening.len() as u64;
             unit.stored = Some(scope);
         }
+        unit.header_only += repls.iter().filter(|repl| header_only(repl)).count() as u64;
         self.counts.repls += repls.len() as u64;
         self.counts.commits += 1;
         self.counts.flushes += 1;
@@ -1398,10 +1498,16 @@ impl Index {
         Ok(())
     }
 
-    /// The job the bounds make due, if any (design 4.1). A rebuild that may not begin holds
-    /// nothing else up.
+    /// The job the bounds or a mark make due, if any (design 4.1, SECTION-SCOPE 6.2, D323). A
+    /// rebuild that may not begin holds nothing else up.
     fn due(&mut self, io: &mut dyn EngineIo) -> Result<Option<Job>, StoreError> {
         let ids: Vec<u32> = self.units.keys().copied().collect();
+        let rebuild = |unit: u32| Job::Rebuild {
+            unit,
+            step: 0,
+            snapshot: 0,
+            floor: 0,
+        };
         for id in ids {
             let unit = &self.units[&id];
             if !unit.made {
@@ -1411,16 +1517,25 @@ impl Index {
             let dead = unit.tree.dead_count;
             // A unit's first base: its list holds entries and its base none (S6b).
             let first = unit.tables.base.entries() == 0 && changed > 0;
-            let due = first || changed >= self.bounds.cap || dead >= self.bounds.dead;
+            // A deep listing that pays a large region folds it as it goes (D323).
+            let paid = unit.paying && unit.header_only >= self.bounds.paid;
+            let due = first || changed >= self.bounds.cap || dead >= self.bounds.dead || paid;
             if due && self.may_begin(io, id) {
-                return Ok(Some(Job::Rebuild {
-                    unit: id,
-                    step: 0,
-                    snapshot: 0,
-                    floor: 0,
-                }));
+                self.marked_job = false;
+                return Ok(Some(rebuild(id)));
+            }
+            // A mark has read memory Calm itself: it asks the rest alone, and its rebuild never
+            // arms the timer (6.2).
+            if self.starts_marked(io, id) && self.may_begin_but_memory(&*io, id) {
+                self.marked_job = true;
+                return Ok(Some(rebuild(id)));
             }
             let unit = &self.units[&id];
+            // While a deep listing pays no rewrite is asked: its test reads every folder with
+            // records (D323).
+            if unit.paying {
+                continue;
+            }
             let read = guarded(|| Ok(unit.tables.read(io.stored())?.live_bytes(&unit.tree)))?;
             let Some(live) = read else {
                 self.sick.insert(id);
@@ -1432,6 +1547,49 @@ impl Index {
             }
         }
         Ok(None)
+    }
+
+    /// Whether a marked unit's rebuild starts at this wake (SECTION-SCOPE 6.1, 6.2, D325). A unit
+    /// is marked by a purge entry, by a digest unlike its built base's, by `Bounds.marked` dead and
+    /// hidden entries, or by `Bounds.kept` header-only records while it owes and no deep listing
+    /// runs. It is startable when present, no deep listing runs, its last scope change is 60 s
+    /// old, the launcher is hidden, battery saver is off and memory is Calm. A purge or digest
+    /// mark then starts when nothing is full screen; a hidden or kept mark when nothing is full
+    /// screen and the person has been idle 5 minutes, or 24 hours have passed since this process
+    /// first saw it (a time in the future counts as passed). `full_screen` and `idle_for` are
+    /// asked of a marked, startable unit alone.
+    fn starts_marked(&mut self, io: &mut dyn EngineIo, id: u32) -> bool {
+        let now = io.clock_now_ms();
+        let bounds = self.bounds;
+        let unit = self.units.get_mut(&id).expect("a known unit");
+        let hidden = unit.tree.dead_count + unit.tree.hidden >= bounds.marked;
+        let kept = unit.header_only >= bounds.kept && !unit.tree.owed.is_empty() && !unit.paying;
+        let (was_hidden, was_kept) = (unit.hidden_since, unit.kept_since);
+        unit.hidden_since = hidden.then_some(was_hidden.unwrap_or(now));
+        unit.kept_since = kept.then_some(was_kept.unwrap_or(now));
+        let base = &unit.tables.base;
+        let at_once = !unit.scope.purge.is_empty()
+            || (base.entries() > 0 && base.header.digest != unit.scope.scope.digest());
+        let waits = unit.hidden_since.into_iter().chain(unit.kept_since).min();
+        if !at_once && waits.is_none() {
+            return false;
+        }
+        let quiet = now.saturating_sub(unit.scope_changed_ms) >= MARK_QUIET_MS;
+        if !unit.meta.present || unit.paying || !quiet || self.shown || io.power_saver() {
+            return false;
+        }
+        let state = {
+            let (_, probe) = io.storage_and_memory();
+            self.memory.read(probe)
+        };
+        if state != State::Calm || io.full_screen() {
+            return false;
+        }
+        if at_once {
+            return true;
+        }
+        let since = waits.unwrap_or(now);
+        since > now || now - since >= MARK_WAIT_MS || io.idle_for() >= MARK_IDLE
     }
 
     /// The unit with the most folders with records, for a job asked for by the caller.
@@ -1452,6 +1610,7 @@ impl Index {
         let Some(unit) = self.busiest() else {
             return;
         };
+        self.marked_job = false;
         self.job = Some(if rebuild {
             Job::Rebuild {
                 unit,
@@ -1594,8 +1753,17 @@ impl Index {
         let Some(dates) = dates else {
             return self.withdraw(io, id);
         };
+        // A purge entry goes with a switch whose floor is above its stamp (6.1).
+        let purge: Vec<Purge> = unit
+            .scope
+            .purge
+            .iter()
+            .filter(|purge| purge.stamp > floor)
+            .cloned()
+            .collect();
         let scope = StoredScope {
             dates,
+            purge,
             ..unit.scope.clone()
         };
         // A folder in neither the new base nor the tail (the tree did not place it at the
@@ -1668,6 +1836,7 @@ impl Index {
         unit.scope = scope.clone();
         unit.stored = Some(scope);
         unit.ragged = 0;
+        unit.header_only = written.0.iter().filter(|(_, repl)| header_only(repl)).count() as u64;
         let mut gone = build::files_of(id, old.0);
         gone.push(storage::list_name(id, old.0, old.1));
         self.job = None;
@@ -1825,6 +1994,7 @@ impl Index {
                 unit.scope = scope.clone();
                 unit.stored = Some(scope);
                 unit.ragged = 0;
+                unit.header_only = written.0.iter().filter(|(_, repl)| header_only(repl)).count() as u64;
                 let n = unit.n;
                 self.job = None;
                 self.waiting = false;
@@ -1985,8 +2155,9 @@ impl Index {
         self.shared.borrow_mut().adopt(io.storage())
     }
 
-    /// The launcher hid: the answers it kept go.
+    /// The launcher hid: the answers it kept go, and a marked rebuild may start (6.2).
     pub fn hide(&mut self) {
+        self.shown = false;
         self.shared.borrow_mut().hide();
     }
 

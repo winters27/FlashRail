@@ -862,3 +862,20 @@ pub fn dates_after(
     }
     out
 }
+
+/// The paths a change of scope from `old` to `new` takes out of Full (6.1's purge): each
+/// exclusion of `new` and each root of `old` that `old` follows Full and `new` does not.
+pub fn purge_paths(old: &UnitScope, new: &UnitScope) -> Vec<Vec<String>> {
+    let (before, after) = (Marks::of(old), Marks::of(new));
+    let mut paths: BTreeSet<Vec<String>> = new.excluded.paths().into_iter().collect();
+    paths.extend(before.roots.keys().cloned());
+    paths
+        .into_iter()
+        .filter(|path| before.used(path) == Some(Role::Full) && after.used(path) != Some(Role::Full))
+        .collect()
+}
+
+/// Whether `scope` follows `path` Full by its marks alone: a purge entry there goes (6.1).
+pub fn opens(scope: &UnitScope, path: &[String]) -> bool {
+    Marks::of(scope).used(path) == Some(Role::Full)
+}

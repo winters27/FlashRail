@@ -275,9 +275,12 @@ impl Index {
         let now = io.clock_now_ms();
         let state = self.retries.entry(id).or_default();
         state.ended(why, now);
-        if why == End::Memory {
+        // A rebuild a mark started arms no timer: the mark starts it again at a wake that happens
+        // anyway (SECTION-SCOPE 6.2).
+        if why == End::Memory && !self.marked_job {
             io.set_retry_timer(state.next_rebuild_ms);
         }
+        self.marked_job = false;
         self.deletes.retry(io.storage())
     }
 
@@ -295,16 +298,10 @@ impl Index {
     /// Whether a rebuild the bounds make due may begin now: its unit is here, no wait is over it,
     /// power allows it, and memory is not Critical, which sets the one timer.
     pub(super) fn may_begin(&mut self, io: &mut dyn EngineIo, id: u32) -> bool {
-        let unit = &self.units[&id];
-        let now = io.clock_now_ms();
-        let waits = self
-            .retries
-            .get(&id)
-            .is_some_and(|state| !state.may_rebuild(now));
-        let saving = unit.tree.changed < self.bounds.priority && io.power_saver();
-        if !unit.meta.present || waits || saving {
+        if !self.may_begin_but_memory(&*io, id) {
             return false;
         }
+        let now = io.clock_now_ms();
         let state = {
             let (_, probe) = io.storage_and_memory();
             self.memory.read(probe)
@@ -316,6 +313,19 @@ impl Index {
         self.memory_wait_ms = (self.memory_wait_ms * 2).clamp(first, longest);
         io.set_retry_timer(Some(now + self.memory_wait_ms));
         false
+    }
+
+    /// Whether nothing but memory holds a unit's rebuild: the unit is here, no wait is over it,
+    /// and power allows it. A mark asks this alone: it read memory Calm itself (SECTION-SCOPE 6.2).
+    pub(super) fn may_begin_but_memory(&self, io: &dyn EngineIo, id: u32) -> bool {
+        let unit = &self.units[&id];
+        let now = io.clock_now_ms();
+        let waits = self
+            .retries
+            .get(&id)
+            .is_some_and(|state| !state.may_rebuild(now));
+        let saving = unit.tree.changed < self.bounds.priority && io.power_saver();
+        unit.meta.present && !waits && !saving
     }
 
     /// A unit's rebuilds that did not install.

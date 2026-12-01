@@ -664,6 +664,33 @@ pub fn placed_at(
     Some((role, since))
 }
 
+/// Whether the store may hold content at `path` (folded names from the unit's root), for a purge
+/// (6.1): the tree places a folder there with content, or places none and no current folder above
+/// says it is absent (a parent blind or owed, whose base may hold it).
+pub fn held_at(tree: &Tree, tables: &Read<'_>, path: &[String]) -> bool {
+    let base = &tables.base;
+    let mut at = tree.root;
+    for upper in path {
+        let Some(content) = tables.content(at) else {
+            return !tree.is_current(base, at);
+        };
+        let found = content.into_iter().find(|entry| {
+            entry.kind.placed() && text(&entry.name).is_some_and(|name| folded(name) == *upper)
+        });
+        let Some(entry) = found else {
+            return !tree.is_current(base, at);
+        };
+        let here = tree
+            .place_of(base, entry.key)
+            .is_some_and(|(parent, name)| parent == at && name == entry.name);
+        if !here {
+            return true;
+        }
+        at = entry.key;
+    }
+    tables.content(at).is_some()
+}
+
 /// The current tree of `tables` with `root` as the unit's root under `scope` and its table
 /// `dates`, and its change entries, by their folders' keys and their names.
 pub fn current_tree(
