@@ -6971,7 +6971,8 @@
         "open_and_publish_at_the_cap",
         "prank_equals_strings",
         "private_by_rate",
-        "publish_at_p0_s_folders"
+        "publish_at_p0_s_folders",
+        "publish_of_a_moved_subtree"
       ],
       "run": []
     },
@@ -6991,6 +6992,7 @@
         "a_mapped_base_reads_as_its_files",
         "a_pending_folder_waits_longer_and_keeps_its_debt",
         "a_pending_set_overflows_once",
+        "a_place_is_24_bytes_and_its_name",
         "a_rebuild_waits_longer_after_each_failure",
         "a_record_s_stamps_come_back_and_read_in_place",
         "a_scope_change_dates_what_it_touches",

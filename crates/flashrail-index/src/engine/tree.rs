@@ -38,11 +38,11 @@ pub const AT_BASE_WITH_RECORDS: u8 = 2;
 
 /// Where a placed folder is. A base folder at its base place with no record has none: its state
 /// byte and the base say it all.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Place {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place<'a> {
     /// Its parent's key, 0 for the root.
     pub parent: u64,
-    pub name: Vec<u8>,
+    pub name: &'a [u8],
     /// The kind its parent's content gives it; a named root reached through a chain entry is
     /// placed as a folder.
     pub kind: Kind,
@@ -50,6 +50,92 @@ pub struct Place {
     pub usable: bool,
     /// Whether it is at its base place.
     pub at_base: bool,
+}
+
+const USABLE: u8 = 1;
+const AT_PLACE: u8 = 2;
+
+/// A placed folder as it is held: 24 bytes, its name in the arena (S1).
+#[derive(Clone, Copy, Debug)]
+struct Placed {
+    key: u64,
+    parent: u64,
+    name: u32,
+    len: u16,
+    kind: u8,
+    flags: u8,
+}
+
+/// Every placed folder but the base's at their base place with no record: while a tree is
+/// derived in the order they came, once sealed by key, each vector as long as what it holds.
+#[derive(Clone, Debug, Default)]
+pub struct Places {
+    list: Vec<Placed>,
+    names: Vec<u8>,
+    /// Each key's slot, until it is sealed.
+    at: HashMap<u64, u32>,
+    sealed: bool,
+}
+
+impl Places {
+    fn place(&self, placed: &Placed) -> Place<'_> {
+        let from = placed.name as usize;
+        Place {
+            parent: placed.parent,
+            name: &self.names[from..from + usize::from(placed.len)],
+            kind: Kind::from_byte(placed.kind).unwrap_or(Kind::Folder),
+            usable: placed.flags & USABLE != 0,
+            at_base: placed.flags & AT_PLACE != 0,
+        }
+    }
+
+    pub fn get(&self, key: u64) -> Option<Place<'_>> {
+        let at = if self.sealed {
+            self.list.binary_search_by_key(&key, |placed| placed.key).ok()?
+        } else {
+            *self.at.get(&key)? as usize
+        };
+        Some(self.place(&self.list[at]))
+    }
+
+    fn insert(&mut self, key: u64, place: Place<'_>) {
+        let placed = Placed {
+            key,
+            parent: place.parent,
+            name: self.names.len() as u32,
+            len: place.name.len() as u16,
+            kind: place.kind as u8,
+            flags: if place.usable { USABLE } else { 0 }
+                | if place.at_base { AT_PLACE } else { 0 },
+        };
+        self.names.extend(place.name);
+        match self.at.get(&key) {
+            Some(at) => self.list[*at as usize] = placed,
+            None => {
+                self.at.insert(key, self.list.len() as u32);
+                self.list.push(placed);
+            }
+        }
+    }
+
+    /// Every folder is placed: by key from here on, no byte over.
+    fn seal(&mut self) {
+        self.list.sort_unstable_by_key(|placed| placed.key);
+        self.list.shrink_to_fit();
+        self.names.shrink_to_fit();
+        self.at = HashMap::new();
+        self.sealed = true;
+    }
+
+    /// Each folder's key and place, by key once sealed.
+    pub fn iter(&self) -> impl Iterator<Item = (u64, Place<'_>)> + '_ {
+        self.list.iter().map(move |placed| (placed.key, self.place(placed)))
+    }
+
+    /// The bytes they hold.
+    pub fn bytes(&self) -> u64 {
+        (self.list.capacity() * std::mem::size_of::<Placed>() + self.names.capacity()) as u64
+    }
 }
 
 /// Where a change entry's name lives.
@@ -74,7 +160,7 @@ pub struct Changed {
 pub struct Tree {
     pub root: u64,
     /// Every placed folder but the base's at their base place with no record.
-    pub placed: HashMap<u64, Place>,
+    pub placed: Places,
     /// One byte a base folder.
     pub state: Vec<u8>,
     /// One bit a base entry.
@@ -106,8 +192,8 @@ impl Tree {
 
     /// Whether a folder is placed, and where: its parent and name (none for the root).
     pub fn place_of(&self, base: &BaseView<'_>, key: u64) -> Option<(u64, Vec<u8>)> {
-        if let Some(place) = self.placed.get(&key) {
-            return Some((place.parent, place.name.clone()));
+        if let Some(place) = self.placed.get(key) {
+            return Some((place.parent, place.name.to_vec()));
         }
         let ordinal = base.ordinal(key)?;
         if self.state_of(ordinal) == NOWHERE {
@@ -136,12 +222,12 @@ impl Tree {
     /// root: placed only for its chains, on the way to a named root below it, and nothing else of
     /// it answers (design 3.8, "reachable, never answering"; 4.2).
     pub fn chains_only(&self, key: u64) -> bool {
-        self.placed.get(&key).is_some_and(|place| on_the_way(place.kind))
+        self.placed.get(key).is_some_and(|place| on_the_way(place.kind))
     }
 
     /// Whether a placed folder's content is usable where it is.
     pub fn usable(&self, base: &BaseView<'_>, key: u64) -> bool {
-        match self.placed.get(&key) {
+        match self.placed.get(key) {
             Some(place) => place.usable,
             None => base
                 .ordinal(key)
@@ -172,11 +258,7 @@ impl Tree {
     pub fn private_bytes(&self) -> u64 {
         self.state.capacity() as u64
             + self.dead.capacity() as u64 * 8
-            + self
-                .placed
-                .values()
-                .map(|place| 48 + place.name.capacity() as u64)
-                .sum::<u64>()
+            + self.placed.bytes()
     }
 }
 
@@ -250,7 +332,7 @@ pub fn current_tree(tables: &Read<'_>, root: u64, named: &[Vec<String>], work: &
     let folders = base.folders() as usize;
     let mut tree = Tree {
         root,
-        placed: HashMap::new(),
+        placed: Places::default(),
         state: vec![NOWHERE; folders],
         dead: vec![0; (base.entries() as usize).div_ceil(64)],
         ..Tree::default()
@@ -308,7 +390,7 @@ pub fn current_tree(tables: &Read<'_>, root: u64, named: &[Vec<String>], work: &
                         key,
                         Place {
                             parent: parent_key,
-                            name: name.to_vec(),
+                            name,
                             kind: through,
                             usable: false,
                             at_base: true,
@@ -341,7 +423,7 @@ pub fn current_tree(tables: &Read<'_>, root: u64, named: &[Vec<String>], work: &
                     key,
                     Place {
                         parent,
-                        name,
+                        name: &name,
                         kind: through,
                         usable: true,
                         at_base: true,
@@ -358,7 +440,7 @@ pub fn current_tree(tables: &Read<'_>, root: u64, named: &[Vec<String>], work: &
             key,
             Place {
                 parent,
-                name,
+                name: &name,
                 kind: through,
                 usable,
                 at_base: true,
@@ -381,7 +463,7 @@ pub fn current_tree(tables: &Read<'_>, root: u64, named: &[Vec<String>], work: &
             root,
             Place {
                 parent: 0,
-                name: Vec::new(),
+                name: &[],
                 kind: Kind::Folder,
                 usable,
                 at_base: false,
@@ -392,7 +474,7 @@ pub fn current_tree(tables: &Read<'_>, root: u64, named: &[Vec<String>], work: &
         }
     }
     while let Some(folder) = queue.pop_front() {
-        let at_base = tree.placed.get(&folder).is_some_and(|place| place.at_base);
+        let at_base = tree.placed.get(folder).is_some_and(|place| place.at_base);
         let children: Vec<Entry> = if at_base {
             tables
                 .overlay(folder)
@@ -445,7 +527,7 @@ pub fn current_tree(tables: &Read<'_>, root: u64, named: &[Vec<String>], work: &
                 child.key,
                 Place {
                     parent: folder,
-                    name: child.name.clone(),
+                    name: &child.name,
                     kind,
                     usable,
                     at_base: false,
@@ -457,10 +539,12 @@ pub fn current_tree(tables: &Read<'_>, root: u64, named: &[Vec<String>], work: &
         }
     }
 
+    tree.placed.seal();
+
     // 3. Unlisted folders: placed with no usable content, or listed and placed nowhere.
-    for (key, place) in &tree.placed {
+    for (key, place) in tree.placed.iter() {
         if !place.usable {
-            tree.unlisted.push(*key);
+            tree.unlisted.push(key);
         }
     }
     for key in listed_nowhere {
@@ -482,11 +566,11 @@ pub fn current_tree(tables: &Read<'_>, root: u64, named: &[Vec<String>], work: &
         }
         kills.extend(tables.ranks(&folder));
     }
-    for (key, place) in &tree.placed {
+    for (key, place) in tree.placed.iter() {
         if place.at_base {
             continue;
         }
-        let Some(ordinal) = base.ordinal(*key) else {
+        let Some(ordinal) = base.ordinal(key) else {
             continue;
         };
         let Some((parent, _)) = base.folder_parent(ordinal) else {
@@ -501,11 +585,11 @@ pub fn current_tree(tables: &Read<'_>, root: u64, named: &[Vec<String>], work: &
     // A folder on the way (behind a link, a placeholder or a chain, and no named root) at its
     // base place: nothing of its base content answers but its chains and rule files, which
     // answer nothing.
-    for (key, place) in &tree.placed {
+    for (key, place) in tree.placed.iter() {
         if !place.at_base || !on_the_way(place.kind) {
             continue;
         }
-        let Some(ordinal) = base.ordinal(*key) else {
+        let Some(ordinal) = base.ordinal(key) else {
             continue;
         };
         if tree.state_of(ordinal) == NOWHERE {
@@ -526,7 +610,7 @@ pub fn current_tree(tables: &Read<'_>, root: u64, named: &[Vec<String>], work: &
         .placed
         .iter()
         .filter(|(_, place)| place.usable && !on_the_way(place.kind))
-        .map(|(key, place)| (*key, place.at_base))
+        .map(|(key, place)| (key, place.at_base))
         .collect();
     for (folder, at_base) in usable {
         let mut entries: Vec<(Entry, Source)> = Vec::new();

@@ -774,6 +774,89 @@ fn publish_at_p0_s_folders() {
     assert_eq!(listed, 24, "the changes do not answer");
 }
 
+/// One publish of a moved subtree (spike 4): `C:\M` of 523 folders and 269,358 entries becomes
+/// `C:\N`, and its 522 folders are listed at their new place in one batch, so every entry of it
+/// answers from the list. The batch, append and publish, is a bench line (S11 at 262,144: 2 s).
+#[test]
+#[ignore = "release, through build-slot"]
+fn publish_of_a_moved_subtree() {
+    let entry = |name: String, kind: Kind, key: u64| Entry {
+        name: name.into_bytes(),
+        kind,
+        hidden: false,
+        kib: if kind == Kind::File { 2 } else { 0 },
+        time: 1_000,
+        key,
+    };
+    let sub = |at: u64| format!("S{at:05}");
+    let files = |count: u32| {
+        (0..count).map(move |one| entry(format!("f{one:06}.dat"), Kind::File, 0))
+    };
+    let mut children: Vec<Vec<Entry>> = vec![vec![entry("M".into(), Kind::Folder, 2)]];
+    let mut inside: Vec<Entry> = (0..522).map(|at| entry(sub(at), Kind::Folder, at + 3)).collect();
+    inside.extend(files(6));
+    children.push(inside.clone());
+    let whole: Vec<Entry> = files(515).collect();
+    children.extend((0..522).map(|_| whole.clone()));
+    let mut fake = Fake::new(15);
+    build::build(&mut fake.store, &plan(1, 1), &mut TreeLive { children }).expect("a build");
+    build::flush(&mut fake.store, 0, 1).expect("a flush");
+    install_list(&mut fake);
+    let mut index = Index::open(&mut fake, 1, scope(), Bounds::FULL, vec![meta()]).expect("open");
+    assert_eq!(index.pair(0).map(|pair| pair.0), Some(1), "the base was withdrawn");
+    let listed = |key: u64, parent: u64, names: &[String], entries: Vec<Entry>| {
+        let names: Vec<Vec<u8>> = names.iter().map(|name| name.clone().into_bytes()).collect();
+        Listed {
+            header: Header {
+                key,
+                parent,
+                name: names.last().cloned().unwrap_or_default(),
+                path: records::join_path(&names),
+                time: 7,
+                hidden: false,
+                outcome: Outcome::Listed,
+                case_sensitive: false,
+                stamp: 0,
+            },
+            entries,
+        }
+    };
+    let batch = |listings: Vec<Listed>| UnitBatch {
+        unit: 0,
+        listings,
+        cursor: None,
+    };
+    let moved = vec![
+        listed(1, 0, &[], vec![entry("N".into(), Kind::Folder, 2)]),
+        listed(2, 1, &["N".into()], inside),
+    ];
+    assert!(index.batch(&mut fake, vec![batch(moved)]).expect("the move"));
+    assert_eq!(index.tree(0).expect("a tree").unlisted.len(), 522);
+    let below: Vec<Listed> = (0..522)
+        .map(|at| listed(at + 3, 2, &["N".into(), sub(at)], whole.clone()))
+        .collect();
+    let began = Instant::now();
+    assert!(index.batch(&mut fake, vec![batch(below)]).expect("the listings"));
+    let took = began.elapsed().as_secs_f64();
+    let tree = index.tree(0).expect("a tree");
+    let answering = tree.changes.len();
+    assert_eq!(answering, 1 + 522 + 6 + 522 * 515, "the subtree does not answer whole");
+    assert!(tree.unlisted.is_empty(), "{} folders are unlisted", tree.unlisted.len());
+    drop(tree);
+    // A publish alone, with nothing new in it.
+    let gone = UnitMeta {
+        present: false,
+        ..meta()
+    };
+    let began = Instant::now();
+    index.set_units(&mut fake, vec![gone]).expect("a publish");
+    let again = began.elapsed().as_secs_f64();
+    println!(
+        "BENCH publish_of_a_moved_subtree entries={answering} batch {took:.3} s (gate 2 s): {}; a publish with nothing new {again:.3} s",
+        if took <= 2.0 { "ok" } else { "FAIL" }
+    );
+}
+
 /// Like [`change`], with folders in place of the new files: each of the first `touched` folders
 /// gets `per` new folders, listed whole, which no listing of their own places, so each is
 /// unlisted.
@@ -932,8 +1015,7 @@ fn assert_rate(
 /// pair of readings that differ only in its count: 0.25 a base entry, 2 a base folder, 48 and
 /// the path a folder with records, 0 a changed entry, and 16 an unlisted folder (a term S1 does
 /// not name: the code holds 8 bytes each, its vector's growth up to twice that). The fixed 0.4 MB
-/// is asserted on the smallest reading only. The places' ceiling, three times their rate, comes
-/// before the per-record term, which is checked last: a `HashMap` place costs about twice it.
+/// is asserted on the smallest reading only, and the places' rate at every reading too.
 /// The rest of what the index holds now (the change entries the publish hands, the scan array)
 /// the design maps: it is printed, and S1 and S2 are not measured until card F1.2b maps them.
 /// The base, the list and the writer's tables are mapped.
@@ -1043,24 +1125,17 @@ fn private_by_rate() {
     );
     assert_rate(&readings, (1, 3), Term::Changed, 0.0, whole, "");
     assert_rate(&readings, (10, 9), Term::Unlisted, 16.0, whole, "");
-    // The places' ceiling: three times S1's rate, above a `HashMap` place's known overhead.
+    // S1's per-record rate, at every reading and on its own pair.
     for (at, reading) in readings.iter().enumerate() {
-        let ceiling = 3 * (48 * reading.records + reading.paths);
+        let ceiling = 48 * reading.records + reading.paths;
         assert!(
             reading.placed <= ceiling as isize,
-            "reading {at}: the places cost more than a HashMap place's known overhead: {} for {} folders with records, three times S1's rate is {ceiling}",
+            "reading {at}: the places cost {} for {} folders with records, S1's rate is {ceiling}",
             reading.placed,
             reading.records
         );
     }
-    assert_rate(
-        &readings,
-        (8, 1),
-        Term::Records,
-        48.0,
-        places,
-        "S1's per-record rate NOT MET: ",
-    );
+    assert_rate(&readings, (8, 1), Term::Records, 48.0, places, "");
 }
 
 /// Disk by rates (S9, S10; round 7 design M15) on P0's frozen entries: each part by its

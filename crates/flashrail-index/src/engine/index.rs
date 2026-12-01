@@ -1881,7 +1881,7 @@ impl Index {
             });
             out.push_str(&format!(
                 "\n    key {at}: base ordinal {ordinal:?} state {state:?} placed {:?} record {record:?}",
-                unit.tree.placed.get(&at)
+                unit.tree.placed.get(at)
             ));
             let Some(name) = names.get(depth) else {
                 break;

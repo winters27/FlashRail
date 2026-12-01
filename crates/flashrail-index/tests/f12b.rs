@@ -1384,6 +1384,52 @@ fn a_failed_append_past_a_growth_leaks_no_mapping() {
     assert_eq!(fake.store.maps_held(), maps(&index));
 }
 
+// ------------------------------------------------------------------ the tree
+
+/// Every place reads by its key what its walk gives, in the order of the keys, in 24 bytes and
+/// its name; a folder not placed has none.
+#[test]
+fn a_place_is_24_bytes_and_its_name() {
+    let mut fake = Fake::new(1);
+    let mut index = first(&mut fake, scope());
+    settle(&mut index, &mut fake);
+    // Keys in no order, some of them nested.
+    let keys: Vec<u64> = (0..40).map(|at| 100 + (at * 17) % 40).collect();
+    let mut entries: Vec<Entry> = vec![folder("D", 2), file("top.txt", 1)];
+    entries.extend(keys.iter().map(|key| folder(&format!("F{key}"), *key)));
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    let root = Listed { entries, ..root() };
+    let mut listings = vec![root];
+    for key in &keys {
+        let name = format!("F{key}").into_bytes();
+        listings.push(Listed {
+            header: index::header(*key, 1, &name, &[name.clone()], Outcome::Listed, false),
+            entries: vec![file("in.txt", 1)],
+        });
+    }
+    assert!(batch(&mut index, &mut fake, listings));
+    let tree = index.tree(0).expect("a tree");
+    let places: Vec<(u64, Vec<u8>)> = tree
+        .placed
+        .iter()
+        .map(|(key, place)| (key, place.name.to_vec()))
+        .collect();
+    assert!(places.windows(2).all(|two| two[0].0 < two[1].0), "{places:?}");
+    assert!(places.len() >= 41, "{places:?}");
+    for (key, place) in tree.placed.iter() {
+        assert_eq!(tree.placed.get(key), Some(place));
+    }
+    for key in &keys {
+        let place = tree.placed.get(*key).expect("a place");
+        assert_eq!((place.parent, place.kind), (1, Kind::Folder));
+        assert_eq!(place.name, format!("F{key}").as_bytes());
+        assert!(place.usable && !place.at_base);
+    }
+    assert_eq!(tree.placed.get(99), None);
+    let names: usize = places.iter().map(|(_, name)| name.len()).sum();
+    assert_eq!(tree.placed.bytes(), (24 * places.len() + names) as u64);
+}
+
 // ------------------------------------------------------------------ the pending set, retries
 
 /// A pending folder is due 1, 4 and 16 s after its failures, then at a summon; a record on it
