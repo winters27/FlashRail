@@ -320,6 +320,17 @@ pub fn same_facts(one: &Entry, two: &Entry) -> bool {
         && one.key == two.key
 }
 
+/// Whether a keyed child's kind going from `was` to `now` in its parent's content enters it
+/// (SECTION-SCOPE 2.1): a link or a placeholder that became a folder or a chain, or a chain that
+/// became a folder where the child is no named root.
+pub fn entered(was: Kind, now: Kind, named: bool) -> bool {
+    match (was, now) {
+        (Kind::Link | Kind::Partial, Kind::Folder | Kind::Chain) => true,
+        (Kind::Chain, Kind::Folder) => !named,
+        _ => false,
+    }
+}
+
 /// The difference of a new content from an old one, both sorted by exact name: every entry
 /// added or changed, and every exact name removed (design 4.1). An entry equal in every fact
 /// is no difference, so an equal listing differs by nothing (S15). Each step of the merge is

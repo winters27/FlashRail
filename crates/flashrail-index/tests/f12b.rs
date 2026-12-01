@@ -979,6 +979,14 @@ fn scan_files(fake: &Fake) -> usize {
     files.iter().filter(|file| file.starts_with("scan-")).count()
 }
 
+/// The units of the first two whose dates table holds a child: each has a `t-dates` file, the
+/// others none.
+fn dated_units(index: &Index) -> usize {
+    (0..2)
+        .filter(|unit| index.tables(*unit).is_some_and(|tables| tables.dated() > 0))
+        .count()
+}
+
 /// The tables' files the store names.
 fn table_files(fake: &Fake) -> usize {
     let files = fake.store.files();
@@ -1144,7 +1152,7 @@ fn the_tables_hold_what_their_records_say() {
                 index::header(key, 1, &name, &[name.clone()], Outcome::Listed, false)
             });
             let header = Header { stamp, ..header };
-            read.prepare(&header, &now, &mut 0)
+            read.prepare(&header, &now, &|_| false, &mut 0)
         };
         match prepared {
             Some(mut repl) => {
@@ -1379,7 +1387,7 @@ fn no_table_file_mapping_or_range_is_left_over() {
         let name = format!("n{round:02}.txt");
         let listings = both(vec![d(&["a.txt", &name])]);
         assert_eq!(index.batch(&mut fake, listings), Ok(true));
-        assert_eq!(table_files(&fake), 6, "round {round}");
+        assert_eq!(table_files(&fake), 6 + dated_units(&index), "round {round}");
         assert_eq!(fake.store.maps_held(), maps(&index), "round {round}");
     }
     let shown = paths(&index, &fake);
@@ -1392,7 +1400,7 @@ fn no_table_file_mapping_or_range_is_left_over() {
         fake.process_ended();
         index = open(&mut fake);
         assert_eq!(paths(&index, &fake), shown, "open {round}");
-        assert_eq!(table_files(&fake), 6, "open {round}");
+        assert_eq!(table_files(&fake), 6 + dated_units(&index), "open {round}");
         assert_eq!(fake.store.maps_held(), maps(&index), "open {round}");
         assert_eq!(fake.faults.ranges.len(), ranges, "open {round}");
         assert!(fake.store.scratch_left().is_empty(), "open {round}");
@@ -1422,6 +1430,193 @@ fn a_failed_append_past_a_growth_leaks_no_mapping() {
     assert_eq!(fake.store.maps_held(), maps(&index), "the list's old mapping is held");
     assert!(batch(&mut index, &mut fake, vec![d(&["b.txt"])]));
     assert_eq!(fake.store.maps_held(), maps(&index));
+}
+
+// ------------------------------------------------------------------ C4b: dates
+
+/// The dates the tables hold for a keyed child: (`placed`, `entered`), 0 for none.
+fn dates_of(index: &Index, fake: &Fake, key: u64) -> (u64, u64) {
+    let tables = index.tables(0).expect("tables");
+    let read = tables.read(&fake.store).expect("a read");
+    read.dates.get(key).unwrap_or((0, 0))
+}
+
+/// The root's listing at a stamp of its own, `D` (key 2) in it as `kind` under `name`, the
+/// root's names compared exactly when `case`.
+fn root_with(index: &mut Index, name: &str, kind: Kind, case: bool) -> (Listed, u64) {
+    let stamp = index.take_stamp(0);
+    let mut listed = root();
+    listed.header.stamp = stamp;
+    listed.header.case_sensitive = case;
+    listed.entries = vec![
+        Entry {
+            kind,
+            ..folder(name, 2)
+        },
+        file("top.txt", 1),
+    ];
+    listed.entries.sort_by(|a, b| a.name.cmp(&b.name));
+    (listed, stamp)
+}
+
+/// A listing dates each keyed child it places (a key not listed under that name before, names
+/// compared as the folder compares them) or enters (a link or a placeholder become a folder or a
+/// chain, a chain become a folder that is no named root), keeps the dates it does not set, and an
+/// equal listing dates nothing; an open reads them back from the list (SECTION-SCOPE 2.1).
+#[test]
+fn a_listing_dates_what_it_places_and_enters() {
+    let mut fake = Fake::new(1);
+    let mut index = first(&mut fake, scope());
+    let placed = dates_of(&index, &fake, 2).0;
+    assert!(placed > 0, "the first listing did not place D");
+    assert_eq!(dates_of(&index, &fake, 2).1, 0, "the first listing entered D");
+    let (listed, _) = root_with(&mut index, "d", Kind::Folder, false);
+    assert!(batch(&mut index, &mut fake, vec![listed]));
+    assert_eq!(dates_of(&index, &fake, 2), (placed, 0), "a rename by case alone placed it");
+    let (listed, renamed) = root_with(&mut index, "E", Kind::Folder, false);
+    assert!(batch(&mut index, &mut fake, vec![listed]));
+    assert_eq!(dates_of(&index, &fake, 2), (renamed, 0), "a rename did not place it");
+    let (listed, exact) = root_with(&mut index, "e", Kind::Folder, true);
+    assert!(batch(&mut index, &mut fake, vec![listed]));
+    assert_eq!(
+        dates_of(&index, &fake, 2),
+        (exact, 0),
+        "a case rename where names compare exactly did not place it"
+    );
+    let (listed, _) = root_with(&mut index, "e", Kind::Link, true);
+    assert!(batch(&mut index, &mut fake, vec![listed]));
+    assert_eq!(dates_of(&index, &fake, 2), (exact, 0), "a folder become a link was dated");
+    let (listed, back) = root_with(&mut index, "e", Kind::Folder, true);
+    assert!(batch(&mut index, &mut fake, vec![listed]));
+    assert_eq!(dates_of(&index, &fake, 2), (exact, back), "a link become a folder was not entered");
+    let (listed, _) = root_with(&mut index, "e", Kind::Chain, true);
+    assert!(batch(&mut index, &mut fake, vec![listed]));
+    let (listed, again) = root_with(&mut index, "e", Kind::Folder, true);
+    assert!(batch(&mut index, &mut fake, vec![listed]));
+    assert_eq!(dates_of(&index, &fake, 2), (exact, again), "a chain become a folder was not entered");
+    let (listed, _) = root_with(&mut index, "e", Kind::Folder, true);
+    assert!(!batch(&mut index, &mut fake, vec![listed]), "an equal listing wrote");
+    assert_eq!(dates_of(&index, &fake, 2), (exact, again), "an equal listing dated");
+    fake.store = ended(index, &mut fake);
+    fake.process_ended();
+    let index = open(&mut fake);
+    assert_eq!(dates_of(&index, &fake, 2), (exact, again), "the open lost the dates");
+
+    // A chain become a folder that is a named root is not entered.
+    let mut fake = Fake::new(2);
+    let named = Scope {
+        roots: vec!["C:\\".into(), "C:\\E".into()],
+        ..scope()
+    };
+    let mut index = first(&mut fake, named);
+    let (listed, chained) = root_with(&mut index, "E", Kind::Chain, false);
+    assert!(batch(&mut index, &mut fake, vec![listed]));
+    assert_eq!(dates_of(&index, &fake, 2), (chained, 0));
+    let (listed, _) = root_with(&mut index, "E", Kind::Folder, false);
+    assert!(batch(&mut index, &mut fake, vec![listed]));
+    assert_eq!(
+        dates_of(&index, &fake, 2),
+        (chained, 0),
+        "a named root's chain become a folder was entered"
+    );
+}
+
+/// A rebuild's switch keeps no date at or below its floor, and the tail keeps a date above it
+/// through the switch and an open, a child's whose facts equal the new base's too.
+#[test]
+fn a_switch_carries_the_dates_above_its_floor() {
+    let mut fake = Fake::new(1);
+    let mut index = first(&mut fake, scope());
+    settle(&mut index, &mut fake);
+    assert_eq!(index.pair(0).expect("a pair").0, 1, "the first base did not install");
+    assert_eq!(dates_of(&index, &fake, 2), (0, 0), "a date at or below the floor was carried");
+    assert_eq!(index.tables(0).expect("tables").dated(), 0);
+    index.start(true);
+    index.step(&mut fake).expect("the rebuild's first step");
+    let stamp = index.take_stamp(0);
+    let mut listed = root();
+    listed.header.stamp = stamp;
+    listed.entries.push(folder("E", 3));
+    listed.entries.sort_by(|a, b| a.name.cmp(&b.name));
+    assert!(batch(&mut index, &mut fake, vec![listed]));
+    settle(&mut index, &mut fake);
+    assert_eq!(index.pair(0).expect("a pair").0, 2, "the rebuild did not install");
+    assert_eq!(dates_of(&index, &fake, 3), (stamp, 0), "the switch lost a date above its floor");
+    fake.store = ended(index, &mut fake);
+    fake.process_ended();
+    let index = open(&mut fake);
+    assert_eq!(dates_of(&index, &fake, 3), (stamp, 0), "the open lost it");
+
+    // F placed before the snapshot, D renamed away and back after it: the root's tail record
+    // equals the new base, and keeps D's date above the floor alone.
+    let mut fake = Fake::new(1);
+    let mut index = first(&mut fake, scope());
+    settle(&mut index, &mut fake);
+    let early = index.take_stamp(0);
+    let mut listed = root();
+    listed.header.stamp = early;
+    listed.entries.push(folder("F", 4));
+    listed.entries.sort_by(|a, b| a.name.cmp(&b.name));
+    assert!(batch(&mut index, &mut fake, vec![listed.clone()]));
+    index.start(true);
+    index.step(&mut fake).expect("the rebuild's first step");
+    let away_at = index.take_stamp(0);
+    let mut away = listed.clone();
+    away.header.stamp = away_at;
+    for entry in away.entries.iter_mut() {
+        if entry.name == b"D" {
+            entry.name = b"Dx".to_vec();
+        }
+    }
+    away.entries.sort_by(|a, b| a.name.cmp(&b.name));
+    assert!(batch(&mut index, &mut fake, vec![away]));
+    let back = index.take_stamp(0);
+    let mut home = listed.clone();
+    home.header.stamp = back;
+    assert!(batch(&mut index, &mut fake, vec![home]));
+    settle(&mut index, &mut fake);
+    assert_eq!(index.pair(0).expect("a pair").0, 2, "the rebuild did not install");
+    assert_eq!(
+        dates_of(&index, &fake, 4),
+        (0, 0),
+        "F's date at or below the floor was carried through the tail"
+    );
+    assert_eq!(
+        dates_of(&index, &fake, 2),
+        (back, 0),
+        "the switch lost a date of a child equal to its base"
+    );
+}
+
+/// A first crawl's content stamps and dates end with its switch (S9): after 300 folders listed
+/// whole and their rebuild in one process, the tables hold no stamp, no date and no file. The
+/// batch had room for its dates.
+#[test]
+fn a_crawl_s_stamps_end_with_its_switch() {
+    let mut fake = Fake::new(1);
+    let mut index = open(&mut fake);
+    let mut entries = vec![file("top.txt", 1)];
+    let mut listings = Vec::new();
+    for at in 0..300u64 {
+        let name = format!("F{at:03}");
+        entries.push(folder(&name, 10 + at));
+        let bytes = name.into_bytes();
+        listings.push(Listed {
+            header: index::header(10 + at, 1, &bytes, &[bytes.clone()], Outcome::Listed, false),
+            entries: vec![file("in.txt", 1)],
+        });
+    }
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    listings.insert(0, Listed { entries, ..root() });
+    assert!(batch(&mut index, &mut fake, listings));
+    assert_eq!(index.counts.reloads, 0, "the batch had no room for its dates");
+    let tables = index.tables(0).expect("tables");
+    assert_eq!((tables.stamped(), tables.dated()), (301, 300), "the crawl's stamps and dates");
+    settle(&mut index, &mut fake);
+    assert_eq!(index.pair(0).expect("a pair").0, 1, "the rebuild did not install");
+    let tables = index.tables(0).expect("tables");
+    assert_eq!((tables.stamped(), tables.dated()), (0, 0), "the switch kept the crawl's stamps");
+    assert_eq!(table_files(&fake), 0, "a table's file outlived the switch");
 }
 
 // ------------------------------------------------------------------ the tree
@@ -2075,7 +2270,7 @@ fn batches_between_the_steps_of_a_rebuild_survive_it() {
         settle_all(&mut index, &mut fake);
         assert_eq!(paths(&index, &fake), want(&folders), "round {round}: after the switch");
         assert_eq!(fake.store.maps_held(), maps(&index), "round {round}");
-        assert!(table_files(&fake) <= 3, "round {round}: {}", table_files(&fake));
+        assert!(table_files(&fake) <= 4, "round {round}: {}", table_files(&fake));
     }
     assert!(between >= 100 && made >= 5, "{between} batches between steps, {made} new folders");
     assert_eq!(index.counts.reloads, 0);
@@ -2130,7 +2325,7 @@ fn a_critical_reading_mid_build_abandons_it_and_waits() {
         let left = fake.store.files();
         let of_it = |file: &&String| file.contains("base-1\\") || file.contains("\\build-");
         assert_eq!(left.iter().filter(of_it).count(), 0, "attempt {at}: {left:?}");
-        assert_eq!((fake.store.maps_held(), table_files(&fake)), (held, 3), "attempt {at}");
+        assert_eq!((fake.store.maps_held(), table_files(&fake)), (held, 4), "attempt {at}");
         assert_eq!(paths(&index, &fake), shown);
         fake.probe = FakeProbe::new(vec![calm]);
         // Wakes before it: none begins one, whatever the reading.

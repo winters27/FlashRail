@@ -757,7 +757,10 @@ fn created_and_removed_folders_leave_with_the_next_rewrite() {
         "the rewrite kept folders the tree no longer reaches"
     );
     let tables = index.tables(0).expect("tables");
-    assert_eq!(tables.stamped(), stamps, "the rewrite kept their stamps");
+    // The base's switch kept none of the crawl's stamps; the churned folder keeps its newest
+    // listing's, newer than the floor, so an older listing of it is still refused.
+    assert_eq!(stamps, 0, "the base's switch kept the crawl's stamps");
+    assert_eq!(tables.stamped(), 1, "the rewrite kept their stamps");
     assert!(gone.iter().all(|key| !tables.read(&fake.store).expect("a read").known(*key)), "a removed folder is still known");
     assert_eq!(rows(&index, &fake), world.rows());
     // The same while a rebuild runs: made and removed after its snapshot.

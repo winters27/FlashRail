@@ -24,9 +24,9 @@ use super::memory::{MemoryState, Rules};
 use super::publish::{Published, RootAt, Search, Shared, UnitView};
 use super::records::{self, text, Commit, Entry, Header, Kind, ListHeader, Record, Repl, HEADER};
 use super::retry::RetryState;
-use super::scope::{in_force, StoredScope};
+use super::scope::{in_force, named_by_names, StoredScope};
 use super::storage::{self, Current, Deletes, Replace};
-use super::tables::{Read, Tables};
+use super::tables::{dated, Read, Tables};
 use super::tree::{current_tree, kept_on_the_way, Tree, Work};
 use crate::platform::{Cursor, EngineIo, MapId, Point, Storage, StoreError};
 
@@ -335,8 +335,18 @@ fn replay_list(
             return Err(StoreError::Missing);
         }
     }
+    // A stamp is carried only where it is newer than what the new tables answer for its key: a
+    // listing at or below the new floor is older than every content the new base holds, and a
+    // record written again answers its own (S9: a crawl's stamps end with its switch).
     let was = was.read(io)?;
-    fresh.carry_stamps(was.stamps.iter(), |key| keep(&view, key));
+    let newer: Vec<(u64, u64)> = {
+        let read = fresh.over(view, list).ok_or(StoreError::Missing)?;
+        was.stamps
+            .iter()
+            .filter(|(key, stamp)| keep(&view, *key) && *stamp > read.content_stamp(*key))
+            .collect()
+    };
+    fresh.carry_stamps(newer.into_iter(), |_| true);
     Ok(())
 }
 
@@ -1002,6 +1012,7 @@ impl Index {
             return Ok(false);
         }
         let meta = self.units[&id].meta.clone();
+        let scope = self.scope_of(id);
         // Markers a removed exclusion still owes go first in this unit's next append, stamped
         // before its listings.
         let Some(markers) = guarded(|| self.owed_markers(io.stored(), id))? else {
@@ -1016,6 +1027,9 @@ impl Index {
             let entries = self.judged(&meta, &listed.header, &listed.entries);
             let owes = self.owes(id, listed.header.key);
             let unit = &self.units[&id];
+            let names = listed.header.names();
+            let case = listed.header.case_sensitive;
+            let named = |child: &[u8]| named_by_names(&scope.scope, &names, case, child);
             let mut steps = 0;
             let prepared = guarded(|| {
                 let tables = unit.tables.read(io.stored())?;
@@ -1024,16 +1038,18 @@ impl Index {
                     // A folder its marker will make unlisted is written whole, equal or not, so
                     // the marker never outlives its own listing.
                     steps += entries.len() as u64;
+                    let old = tables.content(listed.header.key);
+                    let dates = dated(old.as_deref(), &entries, &listed.header, &named);
                     Some(Repl {
                         total: entries.len() as u32,
                         header: listed.header.clone(),
                         whole: true,
                         changed: entries,
                         removed: Vec::new(),
-                        dates: Vec::new(),
+                        dates,
                     })
                 } else {
-                    tables.prepare(&listed.header, &entries, &mut steps)
+                    tables.prepare(&listed.header, &entries, &named, &mut steps)
                 };
                 Ok((repl, newer))
             })?;
@@ -1357,23 +1373,17 @@ impl Index {
                 }
                 continue;
             }
-            let now = was.content(key).unwrap_or_default();
-            let mut steps = 0;
-            let (whole, changed, removed) = match new.content(key) {
-                Some(old) => {
-                    let (changed, removed) = records::difference(old.iter(), &now, &mut steps);
-                    (false, changed, removed)
-                }
-                None => (true, now.clone(), Vec::new()),
-            };
-            tail.push(Repl {
+            // Its difference from the new base, every child dated above the new floor kept with
+            // its dates; one equal to the new base keeps its record, its header alone.
+            let repl = was.rebased(&new, floor, key).unwrap_or_else(|| Repl {
                 header: folder.header.owned(),
-                whole,
-                changed,
-                removed,
-                total: now.len() as u32,
+                whole: false,
+                changed: Vec::new(),
+                removed: Vec::new(),
+                total: was.content(key).map_or(0, |content| content.len()) as u32,
                 dates: Vec::new(),
             });
+            tail.push(repl);
         }
         Ok(tail)
         })?;

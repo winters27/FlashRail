@@ -429,6 +429,38 @@ pub fn in_force(
     }
 }
 
+/// Whether the folder `child` in the folder whose names from the unit's root are `above` is one
+/// of `scope`'s roots, by names alone (SECTION-SCOPE 2.1): each name of `above` folded, the child's
+/// exactly where its folder compares names exactly (`case`). A name that is not Unicode is no
+/// root's.
+pub fn named_by_names(scope: &UnitScope, above: &[Vec<u8>], case: bool, child: &[u8]) -> bool {
+    let Some(last) = records::text(child) else {
+        return false;
+    };
+    let Some(path) = above
+        .iter()
+        .map(|name| records::text(name).map(folded))
+        .collect::<Option<Vec<String>>>()
+    else {
+        return false;
+    };
+    scope.roots.iter().any(|root| {
+        root.names.len() == path.len() + 1
+            && root
+                .names
+                .iter()
+                .zip(&path)
+                .all(|(name, upper)| records::text(name).is_some_and(|name| folded(name) == *upper))
+            && records::text(&root.names[path.len()]).is_some_and(|name| {
+                if case {
+                    name == last
+                } else {
+                    folded(name) == folded(last)
+                }
+            })
+    })
+}
+
 // ------------------------------------------------------------------ the one rule
 
 /// What a scope makes of a placed folder.
