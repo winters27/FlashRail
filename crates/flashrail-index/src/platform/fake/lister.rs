@@ -223,8 +223,10 @@ impl Fake {
         (!child.folder).then(|| child.content.clone())
     }
 
-    /// Opens a folder by path: neither its parent's refusal nor its parent's hold stands in the
-    /// way, and a placeholder is opened without a recall.
+    /// Opens a folder by path for its attributes: no refused listing stands in the way, its own
+    /// or its parent's (Windows bypasses traverse checking for every user by default), nor its
+    /// parent's hold, and a placeholder is opened without a recall. A refused open
+    /// (`Probed::Refused`) is never drawn: the model has no folder that refuses one.
     fn probe_now(&mut self, unit: UnitId, folder: &Target, name: &[u16]) -> Probed {
         self.observe();
         if !self.disk.unit(unit).is_some_and(|fake| fake.present) {
@@ -241,16 +243,13 @@ impl Fake {
         else {
             return Probed::Gone(2);
         };
-        let (key, own, refused) = (node.key, node.name.clone(), node.refused);
+        let (key, own) = (node.key, node.name.clone());
         if let Some(failing) = self.disk.busy(unit, key) {
             return if failing {
                 Probed::Failed(1392)
             } else {
                 Probed::Busy
             };
-        }
-        if refused {
-            return Probed::Refused;
         }
         path.push(own);
         let path = self.elsewhere.get(&(unit, key)).cloned().unwrap_or(path);

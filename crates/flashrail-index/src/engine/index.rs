@@ -324,10 +324,7 @@ impl LiveTree<'_> {
         let case = self.tree.case_of(base, key);
         let entries = content
             .into_iter()
-            .filter(|entry| {
-                matches!(entry.kind, Kind::Probe | Kind::Rule)
-                    || step(scope, dates, &context, case, &entry.name, entry.kind).passes
-            })
+            .filter(|entry| kept_in_a_way(self.scope, Some(&context), case, entry))
             .filter(|entry| here(entry))
             .collect();
         Some(FolderContent {
@@ -417,10 +414,6 @@ fn map_list(
     Ok(())
 }
 
-fn written_roots(scope: &Scope) -> Vec<String> {
-    scope.roots.clone()
-}
-
 /// A folder's record with no difference: its header alone.
 fn header_alone(header: Header, total: u32) -> Repl {
     Repl {
@@ -450,15 +443,29 @@ fn distinct(entries: &[Entry]) -> Vec<Entry> {
     out
 }
 
-/// A Way folder's listing as the batch stores it (SECTION-SCOPE 4): its passing children, its
-/// probes and its rule files.
+/// What a Way or blind folder keeps of its content (SECTION-SCOPE 4): its probes, its rule files
+/// (a rule-named entry of any kind, so one a rule admits as a file is kept too) and, where its
+/// context is known, the children that pass.
+fn kept_in_a_way(
+    scope: &StoredScope,
+    context: Option<&Context>,
+    case: bool,
+    entry: &Entry,
+) -> bool {
+    matches!(entry.kind, Kind::Probe | Kind::Rule)
+        || flashrail_match::rules::RULE_NAMES
+            .iter()
+            .any(|rule| same_name(case, &entry.name, rule.as_bytes()))
+        || context.is_some_and(|context| {
+            step(&scope.scope, &scope.dates, context, case, &entry.name, entry.kind).passes
+        })
+}
+
+/// A Way folder's listing as the batch stores it (SECTION-SCOPE 4): what a Way folder keeps.
 fn cut(scope: &StoredScope, context: &Context, case: bool, entries: &[Entry]) -> Vec<Entry> {
     distinct(entries)
         .into_iter()
-        .filter(|entry| {
-            matches!(entry.kind, Kind::Probe | Kind::Rule)
-                || step(&scope.scope, &scope.dates, context, case, &entry.name, entry.kind).passes
-        })
+        .filter(|entry| kept_in_a_way(scope, Some(context), case, entry))
         .collect()
 }
 
@@ -468,14 +475,14 @@ fn cut(scope: &StoredScope, context: &Context, case: bool, entries: &[Entry]) ->
 /// key (its listing in this batch, else the tables), else a folder; each name compared as its
 /// parent compares names. `None`, unknown, when a step is not known, the chain does not reach the
 /// root, or it does not spell the listing's own path but for case. A chain that meets Shut stops
-/// there.
+/// there. With them, the keys of the folders above it, from the unit's root down.
 fn role_of(
     tables: &Read<'_>,
     root: u64,
     scope: &StoredScope,
     listings: &[Listed],
     header: &Header,
-) -> Option<(Role, Context)> {
+) -> Option<(Role, Context, Vec<u64>)> {
     let newest = |key: u64| listings.iter().rev().find(|listed| listed.header.key == key);
     let mut steps: Vec<(u64, Vec<u8>, u64)> = Vec::new();
     let mut at = header.key;
@@ -527,7 +534,8 @@ fn role_of(
             break;
         }
     }
-    Some((context.role, context))
+    let above: Vec<u64> = steps.iter().map(|(parent, _, _)| *parent).collect();
+    Some((context.role, context, above))
 }
 
 /// A listing whose path walks to Shut (SECTION-SCOPE 3.2): dropped when the index holds no content
@@ -580,12 +588,7 @@ fn unlisted_passing(
         .content(key)
         .unwrap_or_default()
         .into_iter()
-        .filter(|entry| {
-            matches!(entry.kind, Kind::Probe | Kind::Rule)
-                || context.as_ref().is_some_and(|context| {
-                    step(&scope.scope, &scope.dates, context, case, &entry.name, entry.kind).passes
-                })
-        })
+        .filter(|entry| kept_in_a_way(scope, context.as_ref(), case, entry))
         .collect();
     let mut steps = 0;
     let (whole, changed, removed) = match onto.base.ordinal(key) {
@@ -1196,6 +1199,25 @@ impl Index {
         self.units.get(&unit).map(|unit| unit.scope.clone())
     }
 
+    /// Where a listed folder stands as a batch holding no other listing judges it
+    /// (SECTION-SCOPE 4): its context, and the keys of the folders above it from the unit's root
+    /// down. `None` when that is unknown, or the unit is not known or its bytes do not decode.
+    pub fn way_of(
+        &self,
+        io: &dyn Storage,
+        unit: u32,
+        header: &Header,
+    ) -> Result<Option<(Context, Vec<u64>)>, StoreError> {
+        let Some(unit) = self.units.get(&unit) else {
+            return Ok(None);
+        };
+        let found = guarded(|| {
+            let tables = unit.tables.read(io)?;
+            Ok(role_of(&tables, unit.meta.root, &unit.scope, &[], header))
+        })?;
+        Ok(found.flatten().map(|(_, context, above)| (context, above)))
+    }
+
     /// Reserves `n` stamps of a unit and answers the first, 0 for a unit it does not know: a
     /// follower that stamps its listings as it reads them takes them in that order.
     pub fn reserve_stamps(&mut self, unit: u32, n: u64) -> u64 {
@@ -1327,11 +1349,11 @@ impl Index {
                 let key = header.key;
                 let newer = header.stamp > tables.content_stamp(key);
                 let entries = match role_of(&tables, root, scope, &listings, header) {
-                    Some((Role::Shut, _)) => {
+                    Some((Role::Shut, ..)) => {
                         repls.extend(shut_listing(&tables, tree, header));
                         continue;
                     }
-                    Some((Role::Way, context)) => {
+                    Some((Role::Way, context, _)) => {
                         cut(scope, &context, header.case_sensitive, &listed.entries)
                     }
                     _ => distinct(&listed.entries),

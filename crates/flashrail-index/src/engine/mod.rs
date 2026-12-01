@@ -12,11 +12,13 @@
 //! - [`storage`]: `LOCK`, `CURRENT`, the handle rename, deletes and their retries.
 //! - [`index`]: the writer: batches, publishes, the rebuild, the switch and the rewrite.
 //! - [`memory`]: the one memory state.
+//! - [`crawl`]: the deep and compare listings in chunks, the follower's filters, the probe.
 //!
-//! The follower, the compare crawl and the rest of the jobs' rules arrive with card F1.2b.
+//! The follower and the rest of the jobs' rules arrive with card F1.2b.
 
 pub mod base;
 pub mod build;
+pub mod crawl;
 pub mod index;
 pub mod memory;
 pub mod order;

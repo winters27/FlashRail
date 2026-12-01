@@ -1090,8 +1090,9 @@ fn fake_busy_holds_only_a_folder_that_is_there() {
     assert_eq!(listing.outcome, Outcome::Listed);
 }
 
-/// A probe opens a folder by its name in a folder: its key and path, or why not. A hold or a
-/// refusal of the folder itself stands in the way, one of its parent does not.
+/// A probe opens a folder by its name in a folder: its key and path, or why not. A hold of the
+/// folder itself stands in the way, one of its parent does not; a refused listing of either does
+/// not (traverse checking is bypassed).
 #[test]
 fn fake_probe_answers_as_the_disk_is() {
     let mut fake = two_folders(SourceKind::Journal);
@@ -1139,7 +1140,7 @@ fn fake_probe_answers_as_the_disk_is() {
     refuse(&mut fake, &inside[..1], true);
     assert_eq!(fake.probe(0, &folder, &units("In")), opened);
     refuse(&mut fake, &inside, true);
-    assert_eq!(fake.probe(0, &folder, &units("In")), Probed::Refused);
+    assert_eq!(fake.probe(0, &folder, &units("In")), opened);
     refuse(&mut fake, &inside, false);
 
     // A link's target reports its own place.

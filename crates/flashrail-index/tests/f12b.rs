@@ -1,12 +1,17 @@
 //! Card F1.2b's tests. The formats (K14): the list's `SCOPE` and its stamps, the base's header,
 //! `CURRENT`, and what a decoder refuses. Then the build in steps, the pending set and the retry
-//! ladder.
+//! ladder. Then the crawl.
 
-use std::collections::BTreeMap;
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use flashrail_index::engine::base;
 use flashrail_index::engine::build::{self, BuildJob, FolderContent, Live, Plan, Progress};
+use flashrail_index::engine::crawl::{
+    global_rules, step_chunk, ChunkOutcome, CrawlState, Filters, OnDisk, RuleCache, Site,
+};
 use flashrail_index::engine::index::{self, Bounds, Index, Listed, Scope, UnitBatch, UnitMeta};
 use flashrail_index::engine::memory::State;
 use flashrail_index::engine::pending::{PendingSet, BACKOFF_MS};
@@ -24,15 +29,19 @@ use flashrail_index::engine::scope::{
 use flashrail_index::engine::storage::{self, Current};
 use flashrail_index::engine::tables::Tables;
 use flashrail_index::engine::tree::{current_tree, Debt, Work};
+use flashrail_index::platform::fake::lister::Called;
 use flashrail_index::platform::fake::store::{FakeStore, StopKind};
+use flashrail_index::platform::fake::volume::{FakeNode, FsOp};
 use flashrail_index::platform::fake::Fake;
-use flashrail_index::platform::{Storage, StoreError};
+use flashrail_index::platform::{SourceKind, Storage, StoreError, Target, Volumes};
+use flashrail_match::reference::generator::{world as seeds_world, world_for, Feedback, Generator};
 use flashrail_match::reference::model::{
     Ident, Kind as ModelKind, Model, Node, Rel, Scope as ModelScope, Source, SystemRule, Unit,
 };
 use flashrail_match::reference::names::Name;
 use flashrail_match::rules::Env;
 use flashrail_match::scope::{NOISE, SYSTEM};
+use ignore::gitignore::Gitignore;
 
 // ------------------------------------------------------------------ a small index
 
@@ -4039,4 +4048,680 @@ fn a_scope_change_dates_what_it_touches() {
         since: 5,
         marked: 90,
     }));
+}
+
+// ------------------------------------------------------------------ C5a: the crawl
+
+/// A path's names below a unit's root.
+fn names_of(path: &str) -> Vec<Vec<u16>> {
+    path.split('\\')
+        .filter(|name| !name.is_empty())
+        .map(|name| name.encode_utf16().collect())
+        .collect()
+}
+
+/// Unit 0 at `C:`, its root key 1, under `bounds`.
+fn c_site(mounts: &[(u32, String)], bounds: Bounds) -> Site<'_> {
+    Site {
+        unit: 0,
+        root: 1,
+        mount: "C:",
+        mounts,
+        bounds,
+    }
+}
+
+/// A row as the crawl's cases compare it: unit, path, folder or not, size and time.
+type Answer = (u32, String, bool, u32, u32);
+
+/// What answers. The demotion of the system folders is the scope's, not the crawl's, and is left
+/// out.
+fn answered(index: &Index, fake: &Fake) -> BTreeSet<Answer> {
+    index
+        .search()
+        .rows(&fake.store)
+        .iter()
+        .flat_map(|rows| rows.iter())
+        .map(|row| (row.unit, row.path.clone(), row.is_dir, row.kib, row.time))
+        .collect()
+}
+
+/// Crawls a unit whole: a compare crawl from its root, each chunk one batch, its jobs settled.
+fn crawl_whole(
+    fake: &mut Fake,
+    index: &mut Index,
+    site: &Site<'_>,
+    cache: &mut RuleCache,
+    filters: &Filters,
+) {
+    let mut crawl = CrawlState::default();
+    crawl.start_compare(site.root);
+    for _ in 0..1_000 {
+        if crawl.is_idle() {
+            break;
+        }
+        let mut out = step_chunk(fake, index, site, &mut crawl, cache, filters, Vec::new())
+            .expect("a chunk");
+        assert!(
+            out.busy.is_empty() && out.gone.is_empty(),
+            "a quiet disk answered busy or gone"
+        );
+        let batch = UnitBatch {
+            unit: site.unit,
+            listings: std::mem::take(&mut out.listings),
+            cursor: None,
+        };
+        index.batch(fake, vec![batch]).expect("a batch");
+        crawl.apply(&out);
+        settle(index, fake);
+    }
+    assert!(crawl.is_idle(), "a crawl did not end");
+}
+
+/// A model's world on the fake, and an index of it opened under the model's scope, chunks of 16
+/// folders, the model's noise as the crawl's.
+struct Crawled {
+    model: Model,
+    fake: Fake,
+    index: Index,
+    global: Gitignore,
+    mounts: Vec<(u32, String)>,
+    bounds: Bounds,
+    filters: Filters,
+}
+
+impl Crawled {
+    /// The seeds' world as every seed starts it (`generator::world`).
+    fn open() -> Self {
+        Crawled::of(seeds_world(None))
+    }
+
+    /// `model`'s world, each unit present or away as the model holds it.
+    fn of(model: Model) -> Self {
+        let mut fake = Fake::new(1);
+        common::world::fake_of(&model, &mut fake.disk);
+        for unit in &model.units {
+            fake.disk.unit_mut(unit.id).expect("a unit").present = unit.present;
+        }
+        let infos = fake.derive();
+        let mounts: Vec<(u32, String)> = infos
+            .iter()
+            .map(|info| (info.id, info.display.clone()))
+            .collect();
+        let metas = infos
+            .iter()
+            .map(|info| UnitMeta {
+                id: info.id,
+                mount: info.display.clone(),
+                root: info.root as u64,
+                present: info.present,
+            })
+            .collect();
+        let scope = Scope {
+            roots: model.scope.roots.clone(),
+            implicit: Vec::new(),
+            excluded: model.scope.excluded.clone(),
+            drop_system: model.scope.system == SystemRule::Drop,
+            noise_version: model.scope.noise_version,
+            defaults_version: model.scope.defaults_version,
+        };
+        let bounds = Bounds {
+            growth: 4096,
+            chunk_folders: 16,
+            ..Bounds::FULL
+        };
+        let index = Index::open(&mut fake, 1, scope, bounds, metas).expect("open");
+        let global = {
+            let reader = OnDisk::new(&mut fake, &mounts);
+            global_rules(&model.scope.env, &model.scope.cwd, &reader)
+        };
+        let filters = Filters {
+            noise: model.scope.noise.clone(),
+        };
+        Crawled {
+            model,
+            fake,
+            index,
+            global,
+            mounts,
+            bounds,
+            filters,
+        }
+    }
+
+    /// Crawls every present unit whole, each with a rule cache of its own.
+    fn crawl_all(&mut self) {
+        for (unit, mount) in self.mounts.clone() {
+            let root = match self.fake.disk.unit(unit) {
+                Some(found) if found.present => found.root.key as u64,
+                _ => continue,
+            };
+            let site = Site {
+                unit,
+                root,
+                mount: mount.as_str(),
+                mounts: &self.mounts,
+                bounds: self.bounds,
+            };
+            let mut cache = RuleCache::new(self.global.clone());
+            crawl_whole(&mut self.fake, &mut self.index, &site, &mut cache, &self.filters);
+        }
+    }
+
+    /// A rule cache that knows nothing yet.
+    fn cache(&self) -> RuleCache {
+        RuleCache::new(self.global.clone())
+    }
+
+    /// One chunk of unit 0: `wake`, then `crawl`'s queues.
+    fn try_chunk(
+        &mut self,
+        crawl: &mut CrawlState,
+        cache: &mut RuleCache,
+        wake: Vec<(Target, bool)>,
+    ) -> Result<ChunkOutcome, StoreError> {
+        let site = Site {
+            unit: 0,
+            root: self.fake.disk.unit(0).expect("a unit").root.key as u64,
+            mount: "C:",
+            mounts: &self.mounts,
+            bounds: self.bounds,
+        };
+        step_chunk(&mut self.fake, &mut self.index, &site, crawl, cache, &self.filters, wake)
+    }
+
+    fn chunk(
+        &mut self,
+        crawl: &mut CrawlState,
+        cache: &mut RuleCache,
+        wake: Vec<(Target, bool)>,
+    ) -> ChunkOutcome {
+        self.try_chunk(crawl, cache, wake).expect("a chunk")
+    }
+
+    /// The key of the folder at `path` in unit 0.
+    fn key(&self, path: &str) -> u64 {
+        self.fake.disk.node(0, &names_of(path)).expect("a folder").key as u64
+    }
+
+    /// The rows the model admits that do not answer, and those that answer that it does not.
+    fn differences(&self) -> (Vec<Answer>, Vec<Answer>) {
+        let ours = answered(&self.index, &self.fake);
+        let theirs: BTreeSet<Answer> = self
+            .model
+            .entries()
+            .into_iter()
+            .map(|row| (row.unit, row.path, row.is_dir, row.kib, row.time))
+            .collect();
+        let missing = theirs.difference(&ours).cloned().collect();
+        let extra = ours.difference(&theirs).cloned().collect();
+        (missing, extra)
+    }
+}
+
+/// A crawl of every unit of the seeds' world, in chunks of 16 folders, answers what the model
+/// admits: the rule files of the folders above each entry (`.gitignore`, `.ignore`, a repository's
+/// and a worktree's exclude, the global excludes), the hidden and dot names, `NOISE`, and a named
+/// root inside a noise folder, reached by a chain. It lists each folder once, never an excluded
+/// one or one the filters drop (SECTION-SCOPE 3.2, 4.2).
+#[test]
+fn a_crawl_admits_what_the_model_admits() {
+    let mut world = Crawled::open();
+    world.fake.calls = Some(Vec::new());
+    world.crawl_all();
+    let (missing, extra) = world.differences();
+    assert!(
+        missing.is_empty() && extra.is_empty(),
+        "the crawl admitted other rows than the model: missing {missing:?}, extra {extra:?}"
+    );
+    let mut lists: BTreeMap<u128, usize> = BTreeMap::new();
+    for call in world.fake.calls.as_ref().expect("the calls") {
+        if let Called::List { key: Some(key), .. } = call {
+            *lists.entry(*key).or_default() += 1;
+        }
+    }
+    assert!(
+        lists.values().all(|count| *count == 1),
+        "a folder was listed twice: {lists:?}"
+    );
+    let excluded = u128::from(world.key("Users\\me\\Apple\\MobileSync"));
+    assert!(!lists.contains_key(&excluded), "an excluded folder was listed");
+    let noise = u128::from(world.key("Users\\me\\node_modules"));
+    assert!(!lists.contains_key(&noise), "a folder the filters drop was listed");
+}
+
+/// A crawl of the seeds' world after 30 steps of each of 60 seeds' changes answers what the model
+/// admits: the rule shapes the start lacks, `.gitignore` only inside a repository, a repository's
+/// bound at its nearest `.git` or `.jj`, the nearest rules first (C5a.8 P1).
+#[test]
+fn a_crawl_admits_what_the_model_admits_after_the_seeds_change_it() {
+    for seed in 0..60 {
+        let mut generator = Generator::new(seed);
+        let mut model = world_for(&generator);
+        for _ in 0..30 {
+            let step = generator.step(&model, &Feedback::default());
+            for op in &step.ops {
+                for action in &op.actions {
+                    let _ = model.apply(action, step.now);
+                }
+            }
+        }
+        let mut world = Crawled::of(model);
+        world.crawl_all();
+        let (missing, extra) = world.differences();
+        assert!(
+            missing.is_empty() && extra.is_empty(),
+            "seed {seed}: the crawl admitted other rows than the model: missing {missing:?}, extra {extra:?}"
+        );
+    }
+}
+
+/// A folder listed deep by a rule cache that knows nothing reads the rule files of every folder
+/// above it: the repository's exclude in the folder above keeps `secret.key` out (SECTION-SCOPE
+/// 3.2). Settled, the cache keeps the one folder that holds rule files, and no matcher.
+#[test]
+fn a_crawl_reads_the_rules_above_a_folder_it_lists_cold() {
+    let mut world = Crawled::open();
+    world.crawl_all();
+    let src = world.key("Users\\me\\Projects\\app\\src");
+    let mut crawl = CrawlState::default();
+    crawl.push_deep(src);
+    let mut cache = world.cache();
+    let out = world.chunk(&mut crawl, &mut cache, Vec::new());
+    let names: Vec<String> = out
+        .listings
+        .iter()
+        .filter(|listed| listed.header.key == src)
+        .flat_map(|listed| listed.entries.iter())
+        .map(|entry| String::from_utf8_lossy(&entry.name).into_owned())
+        .collect();
+    assert_eq!(names, ["lib.rs", "main.rs"], "a cold crawl lost the rules above it");
+    cache.settle();
+    assert_eq!(
+        (cache.held(), cache.built()),
+        (1, 0),
+        "a settled rule cache kept matchers, or folders that hold no rule file"
+    );
+}
+
+/// A store that does not read inside a chunk: its error comes back, and what the chunk took goes
+/// back first in its queue, in order (STORAGE-M3).
+#[test]
+fn an_error_inside_a_chunk_puts_back_what_it_took() {
+    let mut world = Crawled::open();
+    world.crawl_all();
+    let keys = [
+        world.key("Users\\me\\Projects\\app\\src"),
+        world.key("Users\\me\\Projects\\app"),
+        world.key("Users\\me\\Documents"),
+    ];
+    let mut crawl = CrawlState::default();
+    for key in keys {
+        crawl.push_deep(key);
+    }
+    let mut cache = world.cache();
+    world.fake.store.stopped = true;
+    let failed = world.try_chunk(&mut crawl, &mut cache, Vec::new());
+    world.fake.store.stopped = false;
+    assert!(failed.is_err(), "a chunk over a store that does not read answered");
+    let order: Vec<u64> = crawl.deep.keys().collect();
+    assert_eq!(order, keys, "an error inside a chunk lost or reordered what it took");
+}
+
+/// A record's listing of a folder whose `.gitignore` changed lists the folder deep: `out`, no
+/// longer ignored, is listed in the same chunk. Unchanged, the folder is listed alone (R7 5.3).
+#[test]
+fn a_changed_rule_file_lists_its_folder_deep() {
+    let mut world = Crawled::open();
+    world.crawl_all();
+    let app = world.key("Users\\me\\Projects\\app");
+    let out_folder = world.key("Users\\me\\Projects\\app\\out");
+    let wake = || vec![(Target::Key(u128::from(app)), false)];
+    let mut crawl = CrawlState::default();
+    let mut cache = world.cache();
+    let same = world.chunk(&mut crawl, &mut cache, wake());
+    assert_eq!(same.listings.len(), 1, "an unchanged folder was listed deep");
+    let content = FsOp::Content {
+        unit: 0,
+        path: names_of("Users\\me\\Projects\\app\\.gitignore"),
+        content: b"*.tmp\n".to_vec(),
+    };
+    assert!(world.fake.disk.apply(&content, 1_800_000_000));
+    let mut cache = world.cache();
+    let moved = world.chunk(&mut crawl, &mut cache, wake());
+    assert!(
+        moved
+            .listings
+            .iter()
+            .any(|listed| listed.header.key == out_folder),
+        "a changed rule file did not list its folder deep"
+    );
+}
+
+/// `C:\.ignore` (`!.gitignore`), `C:\A\.gitignore` (`*.tmp`) and `C:\A\B\x.txt`: keys 1, 2 and 3.
+fn admitted_rule_file() -> Fake {
+    let file = |name: &str, content: &str| {
+        let mut node = FakeNode::new(name.encode_utf16().collect(), false, 0);
+        node.kib = 1;
+        node.content = content.as_bytes().to_vec();
+        node
+    };
+    let mut fake = Fake::new(1);
+    let mut root = FakeNode::new(Vec::new(), true, 1);
+    let mut a = FakeNode::new("A".encode_utf16().collect(), true, 2);
+    let mut b = FakeNode::new("B".encode_utf16().collect(), true, 3);
+    b.children.push(file("x.txt", ""));
+    a.children.push(file(".gitignore", "*.tmp\n"));
+    a.children.push(b);
+    root.children.push(file(".ignore", "!.gitignore\n"));
+    root.children.push(a);
+    fake.disk.add_unit(0, "C:", SourceKind::Journal, root);
+    fake
+}
+
+/// A rule file a rule admits, in a Way folder, is kept through the batch's cut and the rebuild, so
+/// a record's listing of the folder finds its rule files as the index holds them and lists it
+/// alone; the file does not answer (SECTION-SCOPE 4, C5a.9 finding 6).
+#[test]
+fn a_way_folder_keeps_a_rule_file_a_rule_admits() {
+    let mut fake = admitted_rule_file();
+    let below = Scope {
+        roots: vec!["C:\\A\\B".into()],
+        ..scope()
+    };
+    let mut index = open_under(&mut fake, below);
+    let mounts = vec![(0, "C:".to_string())];
+    let site = c_site(&mounts, Bounds::FULL);
+    let filters = Filters::default();
+    let mut cache = RuleCache::new(Gitignore::empty());
+    crawl_whole(&mut fake, &mut index, &site, &mut cache, &filters);
+    for round in 0..2 {
+        let mut crawl = CrawlState::default();
+        let wake = vec![(Target::Key(2), false)];
+        let mut out =
+            step_chunk(&mut fake, &mut index, &site, &mut crawl, &mut cache, &filters, wake)
+                .expect("a chunk");
+        assert_eq!(
+            out.listings.len(),
+            1,
+            "round {round}: a record's listing of a Way folder holding an admitted rule file was listed deep"
+        );
+        let batch = UnitBatch {
+            unit: 0,
+            listings: std::mem::take(&mut out.listings),
+            cursor: None,
+        };
+        index.batch(&mut fake, vec![batch]).expect("a batch");
+        crawl.apply(&out);
+        settle(&mut index, &mut fake);
+    }
+    let shown = paths(&index, &fake);
+    assert!(
+        shown.contains(&"C:\\A\\B\\x.txt".to_string()),
+        "the root's file did not answer"
+    );
+    assert!(
+        !shown.iter().any(|path| path.ends_with(".gitignore")),
+        "a Way folder's rule file answered"
+    );
+}
+
+/// `C:\R\W\x.txt` and `C:\R\W\Y`, R refused: keys 1, 2, 3 and 4.
+fn refused_way() -> Fake {
+    let mut fake = Fake::new(1);
+    let mut root = FakeNode::new(Vec::new(), true, 1);
+    let mut r = FakeNode::new("R".encode_utf16().collect(), true, 2);
+    r.refused = true;
+    let mut w = FakeNode::new("W".encode_utf16().collect(), true, 3);
+    let mut x = FakeNode::new("x.txt".encode_utf16().collect(), false, 0);
+    x.kib = 1;
+    w.children.push(x);
+    w.children.push(FakeNode::new("Y".encode_utf16().collect(), true, 4));
+    r.children.push(w);
+    root.children.push(r);
+    fake.disk.add_unit(0, "C:", SourceKind::Journal, root);
+    fake
+}
+
+/// What one chunk that lists R (key 2) alone, shallow, with a rule cache that knows nothing, hands
+/// of it.
+fn entries_of_r(fake: &mut Fake, index: &mut Index) -> Vec<Entry> {
+    let mounts = vec![(0, "C:".to_string())];
+    let mut cache = RuleCache::new(Gitignore::empty());
+    let mut crawl = CrawlState::default();
+    let wake = vec![(Target::Key(2), false)];
+    let site = c_site(&mounts, Bounds::FULL);
+    let out = step_chunk(fake, index, &site, &mut crawl, &mut cache, &Filters::default(), wake)
+        .expect("a chunk");
+    out.listings
+        .into_iter()
+        .find(|listed| listed.header.key == 2)
+        .expect("R's listing")
+        .entries
+}
+
+/// A named root below a refused folder is reached by a probe: opened, a chain, and the root
+/// answers; two roots through one next name ask it once a listing. Busy, the entry it had, else a
+/// `Probe`; opened at another place, nothing (SECTION-SCOPE 3.2).
+#[test]
+fn a_folder_on_a_way_that_lists_nothing_probes_its_next_name() {
+    let way = Scope {
+        roots: vec!["C:\\".into(), "C:\\R\\W".into(), "C:\\R\\W\\Y".into()],
+        ..scope()
+    };
+    let w = names_of("R\\W");
+    let chain = Entry {
+        name: b"W".to_vec(),
+        kind: Kind::Chain,
+        hidden: false,
+        kib: 0,
+        time: 0,
+        key: 3,
+    };
+    let probe = |kib: u32| Entry {
+        kind: Kind::Probe,
+        kib,
+        key: 0,
+        ..chain.clone()
+    };
+    let mut fake = refused_way();
+    let mut index = open_under(&mut fake, way);
+    fake.disk.hold_busy(0, &w, 1_000, false).expect("held");
+    assert_eq!(
+        entries_of_r(&mut fake, &mut index),
+        [probe(0)],
+        "a busy probe kept no Probe"
+    );
+    fake.disk.step = 1_000;
+    fake.calls = Some(Vec::new());
+    let mounts = vec![(0, "C:".to_string())];
+    let mut cache = RuleCache::new(Gitignore::empty());
+    let site = c_site(&mounts, Bounds::FULL);
+    crawl_whole(&mut fake, &mut index, &site, &mut cache, &Filters::default());
+    assert!(
+        paths(&index, &fake).contains(&"C:\\R\\W\\x.txt".to_string()),
+        "the root below a refused folder answered nothing"
+    );
+    let held = index
+        .tables(0)
+        .expect("tables")
+        .read(&fake.store)
+        .expect("a read")
+        .content(2)
+        .expect("R's content");
+    assert_eq!(
+        held,
+        [chain.clone()],
+        "a refused folder on a way did not keep its next name as a chain"
+    );
+    let opened = fake
+        .calls
+        .as_ref()
+        .expect("the calls")
+        .iter()
+        .filter(|call| matches!(call, Called::Probe { name, .. } if *name == w[1]))
+        .count();
+    assert_eq!(opened, 1, "the next name was opened more than once");
+    fake.disk.hold_busy(0, &w, 2_000, false).expect("held");
+    assert_eq!(
+        entries_of_r(&mut fake, &mut index),
+        [chain.clone()],
+        "a busy probe dropped the entry it had"
+    );
+    fake.disk.step = 2_000;
+    fake.elsewhere.insert((0, 3), names_of("Q\\W"));
+    assert!(
+        entries_of_r(&mut fake, &mut index).is_empty(),
+        "a probe that reported another place was kept"
+    );
+}
+
+/// `C:\U\M\P\T\t.txt`, U a placeholder and M refused: keys 1 to 5.
+fn behind_a_refusal() -> Fake {
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let mut fake = Fake::new(1);
+    let mut root = FakeNode::new(Vec::new(), true, 1);
+    let mut u = FakeNode::new(units("U"), true, 2);
+    u.recall = true;
+    let mut m = FakeNode::new(units("M"), true, 3);
+    m.refused = true;
+    let mut p = FakeNode::new(units("P"), true, 4);
+    let mut t = FakeNode::new(units("T"), true, 5);
+    let mut file = FakeNode::new(units("t.txt"), false, 0);
+    file.kib = 1;
+    t.children.push(file);
+    p.children.push(t);
+    m.children.push(p);
+    u.children.push(m);
+    root.children.push(u);
+    fake.disk.add_unit(0, "C:", SourceKind::Journal, root);
+    fake
+}
+
+/// A named root below a placeholder and then a folder whose listing is refused is reached probe by
+/// probe: a refused listing does not refuse an open by path below it, as on Windows, where
+/// traverse checking is bypassed for every user by default (seed 132's shape, CHECK-DELTA-C5A M2).
+#[test]
+fn a_root_below_a_placeholder_and_a_refused_folder_answers() {
+    let below = Scope {
+        roots: vec!["C:\\".into(), "C:\\U\\M\\P\\T".into()],
+        ..scope()
+    };
+    let mut fake = behind_a_refusal();
+    let mut index = open_under(&mut fake, below);
+    let mounts = vec![(0, "C:".to_string())];
+    let site = c_site(&mounts, Bounds::FULL);
+    let mut cache = RuleCache::new(Gitignore::empty());
+    crawl_whole(&mut fake, &mut index, &site, &mut cache, &Filters::default());
+    assert_eq!(
+        paths(&index, &fake),
+        ["C:\\U\\M\\P\\T\\t.txt"],
+        "the root below a placeholder and a refused folder answered nothing"
+    );
+}
+
+/// `C:\F00` to `C:\F39`, empty: keys 10 to 49.
+fn forty() -> Fake {
+    let mut fake = Fake::new(1);
+    let mut root = FakeNode::new(Vec::new(), true, 1);
+    for at in 0..40u128 {
+        let name = format!("F{at:02}").encode_utf16().collect();
+        root.children.push(FakeNode::new(name, true, 10 + at));
+    }
+    fake.disk.add_unit(0, "C:", SourceKind::Journal, root);
+    fake
+}
+
+/// The deep queue holds a folder once, in order. A chunk ends at its folders or its time, never
+/// inside a wake's own listings; one rolled back puts back what it took in order; busy and gone
+/// are told. A compare crawl replaces the deep queue, and its end is told (SECTION-SCOPE 3.2).
+#[test]
+fn a_chunk_ends_at_its_bounds_and_puts_back_what_it_took() {
+    let mut fake = forty();
+    let mut index = open(&mut fake);
+    let mounts = vec![(0, "C:".to_string())];
+    let mut cache = RuleCache::new(Gitignore::empty());
+    let filters = Filters::default();
+    let mut chunk = |fake: &mut Fake,
+                     index: &mut Index,
+                     crawl: &mut CrawlState,
+                     bounds: Bounds,
+                     wake: Vec<(Target, bool)>| {
+        let site = c_site(&mounts, bounds);
+        step_chunk(fake, index, &site, crawl, &mut cache, &filters, wake).expect("a chunk")
+    };
+    let keys: Vec<u64> = (10..50).collect();
+    let mut crawl = CrawlState::default();
+    for key in &keys {
+        crawl.push_deep(*key);
+    }
+    crawl.push_deep(keys[0]);
+    assert_eq!(crawl.deep.len(), 40, "a folder was queued twice");
+    let sixteen = Bounds {
+        chunk_folders: 16,
+        ..Bounds::FULL
+    };
+    let out = chunk(&mut fake, &mut index, &mut crawl, sixteen, Vec::new());
+    assert_eq!(out.listings.len(), 16, "a chunk listed past its folders");
+    crawl.rollback(&out);
+    let order: Vec<u64> = crawl.deep.keys().collect();
+    assert_eq!(order, keys, "a rolled-back chunk lost or reordered what it took");
+    let at_once = Bounds {
+        chunk_ms: 0,
+        ..Bounds::FULL
+    };
+    let out = chunk(&mut fake, &mut index, &mut crawl, at_once, Vec::new());
+    assert_eq!(out.listings.len(), 1, "a chunk ran past its time");
+    crawl.apply(&out);
+    assert_eq!(crawl.deep.len(), 39);
+    let one = Bounds {
+        chunk_folders: 1,
+        chunk_ms: 0,
+        ..Bounds::FULL
+    };
+    let wake = keys[..3]
+        .iter()
+        .map(|key| (Target::Key(u128::from(*key)), false))
+        .collect();
+    let out = chunk(&mut fake, &mut index, &mut crawl, one, wake);
+    assert_eq!(
+        (out.listings.len(), crawl.deep.len()),
+        (3, 39),
+        "a wake's listings were cut"
+    );
+    fake.disk
+        .hold_busy(0, &names_of("F03"), 10, false)
+        .expect("held");
+    let gone = Target::Path(names_of("Nowhere"));
+    let wake = vec![(Target::Key(13), true), (gone.clone(), false)];
+    let out = chunk(&mut fake, &mut index, &mut crawl, one, wake);
+    assert_eq!(
+        (out.busy, out.gone, out.any_failed),
+        (vec![(13, true)], vec![gone], true),
+        "a busy or gone folder was not told"
+    );
+    crawl.start_compare(1);
+    assert!(
+        !crawl.deep_running() && crawl.comparing(),
+        "a whole-unit crawl left the deep queue"
+    );
+    let mut ended = false;
+    for _ in 0..100 {
+        if crawl.is_idle() {
+            break;
+        }
+        let mut out = chunk(&mut fake, &mut index, &mut crawl, sixteen, Vec::new());
+        let batch = UnitBatch {
+            unit: 0,
+            listings: std::mem::take(&mut out.listings),
+            cursor: None,
+        };
+        index.batch(&mut fake, vec![batch]).expect("a batch");
+        ended |= crawl.apply(&out);
+        settle(&mut index, &mut fake);
+    }
+    assert!(
+        ended && !crawl.comparing(),
+        "the compare crawl's end was not told"
+    );
 }
