@@ -133,7 +133,7 @@ fn summon_answer_and_first_settings() {
     until("a first run wrote no settings file", || file.exists());
 
     // A file already as this build writes its stamps, so reading it writes nothing back.
-    let current = r#"{"appearance":{"visibleRows":7},"version":1,"migrated":7}"#;
+    let current = r#"{"appearance":{"visibleRows":7},"version":1,"migrated":8}"#;
     let (later, built) = started_on(current);
     assert!(!built.shell.calls().contains(&Call::Summon(Summon::Welcome)));
     std::thread::sleep(Duration::from_millis(200));

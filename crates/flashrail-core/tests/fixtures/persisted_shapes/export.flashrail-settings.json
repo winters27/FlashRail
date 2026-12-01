@@ -1,7 +1,7 @@
 {
   "flashrail": "flashrail-preferences",
   "format": 1,
-  "schema": 7,
+  "schema": 8,
   "app": "0.4.8",
   "withheld": [],
   "preferences": {
@@ -135,8 +135,6 @@
       "onlyIn": [],
       "roots": [],
       "excludedFolders": [
-        "%USERPROFILE%\\Apple\\MobileSync",
-        "%APPDATA%\\Apple Computer\\MobileSync",
         "%USERPROFILE%\\CrossDevice",
         "%SystemRoot%\\WinSxS",
         "%SystemRoot%\\Installer",

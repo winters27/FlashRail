@@ -59,7 +59,7 @@ fn a_file_from_before_w1_gets_both_bindings() {
         assert_eq!(read.hotkey.open, open, "{file}");
         assert_eq!(on_disk["hotkey"]["open"], serde_json::json!(open), "{file}: not written back");
         assert!(on_disk["hotkey"].get("summon").is_none(), "{file}: summon is still in the file");
-        assert_eq!(on_disk["migrated"], 7, "{file}");
+        assert_eq!(on_disk["migrated"], 8, "{file}");
         if read.taps.modifier == Some(flashrail_core::taps::Modifier::Win) {
             assert!(
                 !read.hotkey.windows_key(),

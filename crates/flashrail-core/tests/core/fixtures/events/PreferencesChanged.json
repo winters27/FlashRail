@@ -131,8 +131,6 @@
     "onlyIn": [],
     "roots": [],
     "excludedFolders": [
-      "%USERPROFILE%\\Apple\\MobileSync",
-      "%APPDATA%\\Apple Computer\\MobileSync",
       "%USERPROFILE%\\CrossDevice",
       "%SystemRoot%\\WinSxS",
       "%SystemRoot%\\Installer",

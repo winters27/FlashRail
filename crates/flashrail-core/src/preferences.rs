@@ -1014,18 +1014,20 @@ impl FileSearch {
     }
 }
 
-/// The folders the file index leaves out until a person says otherwise: where a phone's files
-/// land on a PC. A phone backup is hundreds of thousands of files named by their hash, which
-/// nobody searches by name (measured here: one iPhone backup was 269,358 of a home folder's
-/// 358,391 entries). Apple Devices keeps its backups in the first, iTunes in the second, and
-/// Windows shows a linked phone's own storage in the third, each file fetched from the phone as
-/// it is read.
+/// Every folder ever given as a default exclusion, in the order given: what a file's
+/// `defaultExclusionsGiven` records. The excluded list a file starts with is this less
+/// [`NO_LONGER_DEFAULT`] ([`default_excluded_folders`]).
 ///
-/// After the device folders come the machine's own: Windows' component store, installer cache,
-/// servicing and update download folders, the recycle bin and system volume information, and
-/// what an upgrade leaves behind. Nobody searches them by name and they hold hundreds of
-/// thousands of entries. They are written from `%SystemRoot%` and `%SystemDrive%` so they hold
-/// on any system drive letter.
+/// First the device folders. Apple Devices keeps its phone backups in the first and iTunes in the
+/// second; both are no longer excluded, so a backup is searched like any other folder. Windows
+/// shows a linked phone's own storage in the third, each file fetched from the phone as it is
+/// read, so walking it reaches the phone.
+///
+/// After them come the machine's own: Windows' component store, installer cache, servicing and
+/// update download folders, the recycle bin and system volume information, and what an upgrade
+/// leaves behind. Nobody searches them by name and they hold hundreds of thousands of entries.
+/// They are written from `%SystemRoot%` and `%SystemDrive%` so they hold on any system drive
+/// letter.
 ///
 /// A list that only grows at the end: [`FIRST_DEFAULTS`] were given before there was a record,
 /// and each later migration gives the slice it appends.
@@ -1053,6 +1055,22 @@ pub const EXCLUDED_BY_DEFAULT: &[&str] = &[
 /// How many of [`EXCLUDED_BY_DEFAULT`] a file with no `defaultExclusionsGiven` was already
 /// given: the device folders, which every file written before the record held.
 pub const FIRST_DEFAULTS: usize = 3;
+
+/// Defaults that are no longer given: Apple's phone backup folders (level 8). They stay in
+/// [`EXCLUDED_BY_DEFAULT`] and in each file's record, so no later migration gives them again.
+pub const NO_LONGER_DEFAULT: &[&str] = &[
+    r"%USERPROFILE%\Apple\MobileSync",
+    r"%APPDATA%\Apple Computer\MobileSync",
+];
+
+/// The excluded folders a file starts with: [`EXCLUDED_BY_DEFAULT`] less [`NO_LONGER_DEFAULT`].
+pub fn default_excluded_folders() -> Vec<String> {
+    EXCLUDED_BY_DEFAULT
+        .iter()
+        .filter(|folder| !NO_LONGER_DEFAULT.contains(folder))
+        .map(|folder| (*folder).to_string())
+        .collect()
+}
 
 /// Where the person using this keeps their own files.
 fn home() -> Option<std::path::PathBuf> {
@@ -1429,10 +1447,7 @@ impl Default for FileSearch {
             regex: false,
             only_in: Vec::new(),
             roots: Vec::new(),
-            excluded_folders: EXCLUDED_BY_DEFAULT
-                .iter()
-                .map(|folder| (*folder).to_string())
-                .collect(),
+            excluded_folders: default_excluded_folders(),
             default_exclusions_given: EXCLUDED_BY_DEFAULT
                 .iter()
                 .map(|folder| (*folder).to_string())
@@ -1712,6 +1727,11 @@ pub(crate) const MIGRATIONS: crate::json_store::Migrations = crate::json_store::
             what: "the open bindings: a tap of the Windows key, beside the summon key the file named",
             apply: open_bindings_given,
         },
+        crate::json_store::Migration {
+            to: 8,
+            what: "Apple's phone backup folders are no longer excluded by default",
+            apply: phone_backups_searchable,
+        },
     ],
     legacy: 3,
 };
@@ -1877,6 +1897,29 @@ fn browser_search_given(payload: &mut serde_json::Value) -> bool {
     }
     browsers.insert("enabled".to_string(), serde_json::Value::from(true));
     true
+}
+
+/// Level 8: [`NO_LONGER_DEFAULT`] leave the file's excluded folders, in any case, wherever it
+/// holds them, since every earlier build wrote them as defaults. The record is left as it is: it
+/// keeps them from being given again. A file with no `excludedFolders` already reads
+/// [`default_excluded_folders`].
+fn phone_backups_searchable(payload: &mut serde_json::Value) -> bool {
+    let Some(excluded) = payload
+        .get_mut("files")
+        .and_then(|files| files.get_mut("excludedFolders"))
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return false;
+    };
+    let before = excluded.len();
+    excluded.retain(|folder| {
+        !folder.as_str().is_some_and(|folder| {
+            NO_LONGER_DEFAULT
+                .iter()
+                .any(|gone| gone.eq_ignore_ascii_case(folder))
+        })
+    });
+    excluded.len() != before
 }
 
 /// Schema 3: [`EXCLUDED_BY_DEFAULT`] past [`FIRST_DEFAULTS`] reach a file written before them.
@@ -2360,7 +2403,7 @@ mod tests {
             levels.windows(2).all(|pair| pair[0] < pair[1]),
             "{levels:?}"
         );
-        assert_eq!(MIGRATIONS.latest(), 7);
+        assert_eq!(MIGRATIONS.latest(), 8);
         assert!(
             SCHEMA.version == 1 || SCHEMA.version > MIGRATIONS.legacy,
             "version {} is a number an earlier build wrote as a migration level",
@@ -2521,13 +2564,13 @@ mod tests {
     #[test]
     fn a_fresh_file_has_the_machine_folders_excluded() {
         let fresh = Preferences::default();
-        assert_eq!(fresh.files.excluded_folders, EXCLUDED_BY_DEFAULT);
+        assert_eq!(fresh.files.excluded_folders, default_excluded_folders());
         assert_eq!(fresh.files.default_exclusions_given, EXCLUDED_BY_DEFAULT);
         assert_eq!(
             Preferences::load(&std::path::PathBuf::from(r"Z:\no\such\preferences.json"))
                 .files
                 .excluded_folders,
-            EXCLUDED_BY_DEFAULT
+            default_excluded_folders()
         );
         let kin = [
             r"%SystemRoot%\WinSxS",
@@ -2607,7 +2650,7 @@ mod tests {
         // A file that never named its excluded folders keeps meaning the defaults.
         std::fs::write(&file, r#"{"version":2,"files":{"enabled":true}}"#).expect("writes");
         let bare = Preferences::load(&file);
-        assert_eq!(bare.files.excluded_folders, EXCLUDED_BY_DEFAULT);
+        assert_eq!(bare.files.excluded_folders, default_excluded_folders());
         assert_eq!(bare.files.default_exclusions_given, EXCLUDED_BY_DEFAULT);
     }
 
@@ -2924,7 +2967,7 @@ mod tests {
     fn the_excluded_folders_default_only_when_the_file_never_named_them() {
         let old: Preferences =
             serde_json::from_str(r#"{"files":{"enabled":true}}"#).expect("parses");
-        assert_eq!(old.files.excluded_folders, EXCLUDED_BY_DEFAULT);
+        assert_eq!(old.files.excluded_folders, default_excluded_folders());
         let none: Preferences =
             serde_json::from_str(r#"{"files":{"excludedFolders":[]}}"#).expect("parses");
         assert!(
@@ -2949,7 +2992,67 @@ mod tests {
         let profile = std::env::var("USERPROFILE").expect("a profile");
         assert!(!scope.excludes(&std::path::Path::new(&profile).join("CrossDevice")));
         assert!(scope.excludes(std::path::Path::new(r"d:\phone dumps\2026")));
-        assert!(scope.excludes(&std::path::Path::new(&profile).join(r"Apple\MobileSync\Backup")));
+        let root = std::env::var("SystemRoot").expect("a system root");
+        assert!(scope.excludes(&std::path::Path::new(&root).join(r"WinSxS\amd64_x")));
+    }
+
+    /// A phone backup is searched like any other folder: a fresh file excludes neither of
+    /// Apple's backup folders and records both as given; a file from before level 8 loses them
+    /// in any case and keeps the rest in its own order; read again, nothing changes; and the
+    /// machine-folder migration never gives them back.
+    #[test]
+    fn phone_backups_are_not_excluded() {
+        let fresh = Preferences::default();
+        for gone in NO_LONGER_DEFAULT {
+            assert!(
+                !fresh.files.excluded_folders.iter().any(|held| held == gone),
+                "{gone} is still a default"
+            );
+            assert!(
+                fresh.files.default_exclusions_given.iter().any(|held| held == gone),
+                "{gone} left the record"
+            );
+        }
+        let profile = std::env::var("USERPROFILE").expect("a profile");
+        let scope = fresh.files.indexed_scope();
+        assert!(!scope.excludes(&std::path::Path::new(&profile).join(r"Apple\MobileSync\Backup")));
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("preferences.json");
+        std::fs::write(
+            &file,
+            r#"{"version":1,"migrated":7,"files":{"excludedFolders":["%userprofile%\\apple\\mobilesync","D:\\Mine","%APPDATA%\\Apple Computer\\MobileSync","%SystemRoot%\\WinSxS"]}}"#,
+        )
+        .expect("writes");
+        let moved = Preferences::load(&file);
+        assert_eq!(
+            moved.files.excluded_folders,
+            vec![r"D:\Mine".to_string(), r"%SystemRoot%\WinSxS".to_string()]
+        );
+        let on_disk = written(&file);
+        assert_eq!(on_disk["migrated"], MIGRATIONS.latest());
+        assert_eq!(
+            on_disk["files"]["excludedFolders"],
+            serde_json::json!([r"D:\Mine", r"%SystemRoot%\WinSxS"])
+        );
+        let text = std::fs::read_to_string(&file).expect("reads");
+        Preferences::load(&file);
+        assert_eq!(std::fs::read_to_string(&file).expect("reads"), text, "migrated twice");
+
+        // A file from before the record: given the machine folders, never the backups again.
+        std::fs::write(
+            &file,
+            r#"{"version":2,"files":{"excludedFolders":["%USERPROFILE%\\Apple\\MobileSync"]}}"#,
+        )
+        .expect("writes");
+        let old = Preferences::load(&file);
+        assert!(old.files.excluded_folders.iter().any(|held| held == r"%SystemRoot%\WinSxS"));
+        for gone in NO_LONGER_DEFAULT {
+            assert!(
+                !old.files.excluded_folders.iter().any(|held| held == gone),
+                "{gone} came back"
+            );
+        }
     }
 
     #[test]

@@ -1775,8 +1775,12 @@ mod tests {
         );
         assert_eq!(
             back.files.excluded_folders,
-            EXCLUDED_BY_DEFAULT[..FIRST_DEFAULTS],
-            "machine folders taken off came back"
+            EXCLUDED_BY_DEFAULT[..FIRST_DEFAULTS]
+                .iter()
+                .filter(|folder| !crate::preferences::NO_LONGER_DEFAULT.contains(folder))
+                .copied()
+                .collect::<Vec<_>>(),
+            "machine folders taken off came back, or the phone backups stayed"
         );
     }
 

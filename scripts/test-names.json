@@ -4730,6 +4730,7 @@
         "preferences::tests::defaults_are_sensible",
         "preferences::tests::documents_without_the_secret_are_left_alone",
         "preferences::tests::level_four_gives_browser_search_to_an_untouched_section",
+        "preferences::tests::phone_backups_are_not_excluded",
         "preferences::tests::sealing_only_touches_the_credential",
         "preferences::tests::the_clipboard_limit_and_the_picture_lock_are_written_and_read_back",
         "preferences::tests::the_default_launcher_is_raycasts_750_by_475",
