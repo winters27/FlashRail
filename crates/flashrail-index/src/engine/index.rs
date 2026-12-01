@@ -19,9 +19,11 @@ use std::sync::Arc;
 use flashrail_match::scope::{folded, within, Predicate};
 
 use super::base::{self, Base, Mapping};
-use super::build::{self, FolderContent, Live, Plan};
+use super::build::{self, FolderContent, Live};
+use super::memory::{MemoryState, Rules};
 use super::publish::{Published, RootAt, Search, Shared, UnitView};
 use super::records::{self, text, Commit, Entry, Header, Kind, ListHeader, Record, Repl, HEADER};
+use super::retry::RetryState;
 use super::scope::{in_force, StoredScope};
 use super::storage::{self, Current, Deletes, Replace};
 use super::tables::{Read, Tables};
@@ -29,6 +31,7 @@ use super::tree::{current_tree, kept_on_the_way, Tree, Work};
 use crate::platform::{Cursor, EngineIo, MapId, Point, Storage, StoreError};
 
 mod health;
+mod rebuild;
 
 pub(super) use health::guarded;
 
@@ -49,6 +52,8 @@ pub struct Bounds {
     pub run_bytes: usize,
     /// The bytes a build writes between two readings of the memory state inside a step.
     pub mem_check_bytes: u64,
+    /// The folders, or the records before them, one step of a build takes.
+    pub build_folders: usize,
     /// Pending folders past which the unit is crawled now.
     pub pending: usize,
     /// A crawl's chunk ends at this many folders or this long after its first listing, whichever
@@ -66,6 +71,7 @@ impl Bounds {
         growth: 1 << 20,
         run_bytes: 8 << 20,
         mem_check_bytes: 64 << 20,
+        build_folders: 4_096,
         pending: 1_024,
         chunk_folders: 4_096,
         chunk_ms: 1_000,
@@ -209,8 +215,15 @@ pub struct Index {
     /// A job step the store refused: retried at a wake that happens anyway.
     blocked: bool,
     blocked_by: Option<StoreError>,
+    /// The build under way.
+    building: Option<rebuild::Building>,
     /// The new base a rebuild read back and checked, kept for its switch and every retry of it.
     built: Option<Arc<Base>>,
+    /// Each unit's rebuilds that ended without an install, until one installs.
+    retries: BTreeMap<u32, RetryState>,
+    /// The one memory state, and how long a due rebuild waited for it last.
+    memory: MemoryState,
+    memory_wait_ms: u64,
     /// The folders each unit still owes an `unlisted` marker for, by key: those at or below a
     /// removed exclusion when it went. Written at the scope change, else first in the unit's next
     /// append.
@@ -372,7 +385,11 @@ impl Index {
             waiting: false,
             blocked: false,
             blocked_by: None,
+            building: None,
             built: None,
+            retries: BTreeMap::new(),
+            memory: MemoryState::new(Rules::Windows),
+            memory_wait_ms: 0,
             owed: BTreeMap::new(),
             sick: BTreeSet::new(),
             withdrawn: Vec::new(),
@@ -968,7 +985,14 @@ impl Index {
                 }
                 Err(error)
             }
-            None => Ok(changed),
+            None => {
+                // The store took this batch's writes: a job it refused goes on. A batch that
+                // wrote nothing says nothing of the store, and leaves the job waiting.
+                if changed {
+                    self.blocked = false;
+                }
+                Ok(changed)
+            }
         }
     }
 
@@ -1166,14 +1190,17 @@ impl Index {
             self.step_job(io)?;
         }
         if self.job.is_none() {
-            self.job = self.due(io.stored())?;
+            self.job = self.due(io)?;
         }
         Ok(())
     }
 
-    /// The job the bounds make due, if any (design 4.1).
-    fn due(&mut self, io: &dyn Storage) -> Result<Option<Job>, StoreError> {
-        for (id, unit) in &self.units {
+    /// The job the bounds make due, if any (design 4.1). A rebuild that may not begin holds
+    /// nothing else up.
+    fn due(&mut self, io: &mut dyn EngineIo) -> Result<Option<Job>, StoreError> {
+        let ids: Vec<u32> = self.units.keys().copied().collect();
+        for id in ids {
+            let unit = &self.units[&id];
             if !unit.made {
                 continue;
             }
@@ -1181,22 +1208,24 @@ impl Index {
             let dead = unit.tree.dead_count;
             // A unit's first base: its list holds entries and its base none (S6b).
             let first = unit.tables.base.entries() == 0 && changed > 0;
-            if first || changed >= self.bounds.cap || dead >= self.bounds.dead {
+            let due = first || changed >= self.bounds.cap || dead >= self.bounds.dead;
+            if due && self.may_begin(io, id) {
                 return Ok(Some(Job::Rebuild {
-                    unit: *id,
+                    unit: id,
                     step: 0,
                     snapshot: 0,
                     floor: 0,
                 }));
             }
-            let read = guarded(|| Ok(unit.tables.read(io)?.live_bytes(&unit.tree)))?;
+            let unit = &self.units[&id];
+            let read = guarded(|| Ok(unit.tables.read(io.stored())?.live_bytes(&unit.tree)))?;
             let Some(live) = read else {
-                self.sick.insert(*id);
+                self.sick.insert(id);
                 continue;
             };
             let superseded = (unit.end - HEADER as u64 - unit.scope_len).saturating_sub(live);
             if superseded >= self.bounds.rewrite_floor.max(live) {
-                return Ok(Some(Job::Rewrite { unit: *id, step: 0 }));
+                return Ok(Some(Job::Rewrite { unit: id, step: 0 }));
             }
         }
         Ok(None)
@@ -1232,23 +1261,6 @@ impl Index {
         });
     }
 
-    /// Memory went Critical: a rebuild not yet at its switch is abandoned, its files deleted;
-    /// it stays due (design 6.1).
-    pub fn abandon(&mut self, io: &mut dyn EngineIo) -> Result<(), StoreError> {
-        if let Some(Job::Rebuild { unit, step, .. }) = self.job.clone() {
-            if step < 3 && !self.waiting {
-                let n = self.units[&unit].n + 1;
-                for file in build::files_of(unit, n) {
-                    self.deletes.add(file);
-                }
-                self.deletes.add(storage::list_name(unit, n, 0));
-                self.let_job_go(io)?;
-                self.deletes.retry(io.storage())?;
-            }
-        }
-        Ok(())
-    }
-
     /// One step of the job, if one runs. A refusal by the store blocks it until a wake that
     /// happens anyway; a stop is passed on.
     pub fn step(&mut self, io: &mut dyn EngineIo) -> Result<(), StoreError> {
@@ -1275,13 +1287,7 @@ impl Index {
     pub fn retry(&mut self, io: &mut dyn EngineIo) -> Result<(), StoreError> {
         self.heal(io)?;
         self.blocked = false;
-        self.retire(io)?;
-        self.deletes.retry(io.storage())?;
-        if self.waiting {
-            self.waiting = false;
-            self.step_job(io)?;
-        }
-        Ok(())
+        self.after_batch(io)
     }
 
     fn step_job(&mut self, io: &mut dyn EngineIo) -> Result<(), StoreError> {
@@ -1297,98 +1303,6 @@ impl Index {
             } => self.step_rebuild(io, id, step, snapshot, floor),
             Job::Rewrite { unit: id, step } => self.step_rewrite(io, id, step),
         }
-    }
-
-    fn step_rebuild(
-        &mut self,
-        io: &mut dyn EngineIo,
-        id: u32,
-        step: u32,
-        snapshot: u64,
-        floor: u64,
-    ) -> Result<(), StoreError> {
-        match step {
-            0 => {
-                // The merge: the tree at L, written as the new base.
-                self.deletes.retry(io.storage())?;
-                self.attempts += 1;
-                let roots = self.root_keys(io.stored(), id)?;
-                // The new base's floor is a stamp of its own: every listing stamped before the
-                // snapshot is below it and every one after above it, so a listing taken next is
-                // newer than the base even when none came between this step and the switch.
-                let floor = self.take_stamp(id);
-                let digest = self.scope_of(id).scope.digest();
-                let unit = &self.units[&id];
-                let n = unit.n + 1;
-                let snapshot = unit.end;
-                self.deletes.forgive(&build::files_of(id, n));
-                let plan = Plan {
-                    unit: id,
-                    n,
-                    root: unit.meta.root,
-                    roots,
-                    demote_system: !self.scope.drop_system,
-                    noise_version: self.scope.noise_version,
-                    defaults_version: self.scope.defaults_version,
-                    digest,
-                    run_bytes: self.bounds.run_bytes,
-                    attempt: self.attempts,
-                    mem_check_bytes: self.bounds.mem_check_bytes,
-                };
-                let mut live = LiveTree {
-                    tables: &unit.tables,
-                    tree: &unit.tree,
-                };
-                build::build(io.storage(), &plan, &mut live)?;
-                self.counts.rebuilds += 1;
-                self.job = Some(Job::Rebuild {
-                    unit: id,
-                    step: 1,
-                    snapshot,
-                    floor,
-                });
-                io.reach(Point::InsideRebuild(0));
-            }
-            1 => {
-                let n = self.units[&id].n + 1;
-                build::flush(io.storage(), id, n)?;
-                self.job = Some(Job::Rebuild {
-                    unit: id,
-                    step: 2,
-                    snapshot,
-                    floor,
-                });
-                io.reach(Point::InsideRebuild(1));
-            }
-            2 => {
-                let n = self.units[&id].n + 1;
-                // The new base's first open: every file's CRC checked, once; the switch and each
-                // of its retries take this base as opened here.
-                let opened = {
-                    let (store, faults) = io.storage_and_faults();
-                    Base::open_mapped(store, faults, id, n, true)?
-                };
-                let Some(base) = opened else {
-                    // A base that does not read back is withdrawn; the rebuild stays due.
-                    for file in build::files_of(id, n) {
-                        self.deletes.add(file);
-                    }
-                    self.job = None;
-                    return Ok(());
-                };
-                self.counts.crc_bytes += base.checked;
-                self.built = Some(Arc::new(base));
-                self.job = Some(Job::Rebuild {
-                    unit: id,
-                    step: 3,
-                    snapshot,
-                    floor,
-                });
-                io.reach(Point::InsideRebuild(2));
-            }
-            _ => self.switch(io, id, snapshot, floor)?,
-        }
-        Ok(())
     }
 
     /// The switch (design 6.1): the tail rebased onto the new base as `changes-<n+1>-0.log`,
@@ -1541,6 +1455,7 @@ impl Index {
         self.job = None;
         self.waiting = false;
         self.built = None;
+        self.retries.remove(&id);
         self.publish_retiring(io, old_maps, gone)?;
         old_tables.close(io.storage())?;
         let unit = self.units.get_mut(&id).expect("a known unit");

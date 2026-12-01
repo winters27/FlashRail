@@ -1314,7 +1314,7 @@ fn disk_by_rate() {
         s9(&index, &fake, label);
     }
     index.start(true);
-    for _ in 0..16 {
+    for _ in 0..4_096 {
         if !index.wants_a_step() {
             break;
         }

@@ -784,6 +784,35 @@ pub fn replay(bytes: &[u8]) -> (Vec<(u64, Record)>, u64) {
     (out, committed as u64)
 }
 
+/// At most `max` of a list's records from offset `from` on, those that start before `upto`, and
+/// where the next one starts. `None` when one does not decode.
+pub fn records_from(
+    list: &[u8],
+    from: u64,
+    upto: u64,
+    max: usize,
+) -> Option<(Vec<(u64, Record)>, u64)> {
+    let mut out = Vec::new();
+    let mut at = from as usize;
+    while at < upto as usize && out.len() < max {
+        let len = u32::from_le_bytes(list.get(at..at + 4)?.try_into().ok()?) as usize;
+        let crc = u32::from_le_bytes(list.get(at + 4..at + 8)?.try_into().ok()?);
+        let body = list.get(at + 8..at.checked_add(8 + len)?)?;
+        if crc32(body) != crc {
+            return None;
+        }
+        let record = match *body.first()? {
+            KIND_REPL => Record::Repl(Repl::decode(&body[1..])?),
+            KIND_COMMIT => Record::Commit(Commit::decode(&body[1..])?),
+            KIND_SCOPE => Record::Scope(StoredScope::decode(&body[1..])?),
+            _ => return None,
+        };
+        out.push((at as u64, record));
+        at += 8 + len;
+    }
+    Some((out, at as u64))
+}
+
 /// Little-endian reads that stop at the end.
 pub struct Reader<'a> {
     pub bytes: &'a [u8],

@@ -4520,6 +4520,7 @@ fn engine_bounds(bounds: Bounds) -> EngineBounds {
         growth: 4096,
         run_bytes: 8 << 20,
         mem_check_bytes: 64 << 20,
+        build_folders: 64,
         pending: bounds.pending as usize,
         chunk_folders: bounds.chunk,
         chunk_ms: 1_000,
@@ -5073,7 +5074,7 @@ impl IndexUnderTest for Real {
 
     fn job_steps(&self) -> JobSteps {
         JobSteps {
-            rebuild: 3,
+            rebuild: 5,
             switch: 3,
             rewrite: 3,
         }
@@ -5087,6 +5088,10 @@ impl IndexUnderTest for Real {
         // Nothing here damages a byte: a unit withdrawn is the engine's own panic.
         if self.engine.counts.quarantined > 0 {
             return Err("a unit was withdrawn with nothing damaged".into());
+        }
+        let failed = |unit: &u32| self.engine.retry_state(*unit).failures > 0;
+        if self.engine.units().iter().any(failed) {
+            return Err("a build failed with nothing damaged".into());
         }
         self.engine.search().liveness(store)
     }

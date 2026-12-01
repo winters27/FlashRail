@@ -14,7 +14,7 @@ use flashrail_index::engine::records::{
     self, Commit, Entry, Header, Kind, ListHeader, Outcome, Record, Repl, HEADER,
 };
 use flashrail_index::engine::retry::{
-    Notice, RetryState, PRECHECK_HEADROOM, REBUILD_BACKOFF_MS, REBUILD_BYTES_PER_ENTRY,
+    End, Notice, RetryState, PRECHECK_HEADROOM, REBUILD_BACKOFF_MS, REBUILD_BYTES_PER_ENTRY,
 };
 use flashrail_index::engine::scan::{self, Changed, Scan, Source as ScanSource};
 use flashrail_index::engine::scope::{
@@ -122,8 +122,24 @@ fn first(fake: &mut Fake, scope: Scope) -> Index {
     index
 }
 
+/// Steps a rebuild until its next step is `at`.
+fn step_to(index: &mut Index, fake: &mut Fake, at: u32) {
+    for _ in 0..64 {
+        match index.job() {
+            Some(index::Job::Rebuild { step, .. }) if *step < at => {}
+            _ => break,
+        }
+        index.step(fake).expect("a step");
+    }
+    assert!(
+        matches!(index.job(), Some(index::Job::Rebuild { step, .. }) if *step == at),
+        "{:?}",
+        index.job()
+    );
+}
+
 fn settle(index: &mut Index, fake: &mut Fake) {
-    for _ in 0..16 {
+    for _ in 0..64 {
         if !index.wants_a_step() {
             break;
         }
@@ -1030,8 +1046,7 @@ fn a_base_that_does_not_read_back_is_let_go() {
     let mut fake = Fake::new(1);
     let mut index = first(&mut fake, scope());
     let shown = paths(&index, &fake);
-    index.step(&mut fake).expect("the merge");
-    index.step(&mut fake).expect("the flush");
+    step_to(&mut index, &mut fake, 3);
     let nodes = base::file_name(0, 1, "nodes.bin");
     fake.store.write(&nodes, 0, &[0xEE]).expect("the corruption");
     let held = (fake.store.maps_held(), fake.faults.ranges.len());
@@ -1961,6 +1976,349 @@ fn an_open_that_fails_leaves_nothing() {
     assert_eq!(fake.store.maps_held(), maps(&index));
 }
 
+// ------------------------------------------------------------------ the rebuild in steps
+
+/// An index whose builds take one folder a step.
+fn slow(fake: &mut Fake, mem_check_bytes: u64) -> Index {
+    let bounds = Bounds {
+        growth: 4096,
+        build_folders: 1,
+        mem_check_bytes,
+        ..Bounds::FULL
+    };
+    let meta = UnitMeta {
+        id: 0,
+        mount: "C:".into(),
+        root: 1,
+        present: true,
+    };
+    Index::open(fake, 1, scope(), bounds, vec![meta]).expect("open")
+}
+
+/// `C:\F<at>`, key 100 and `at`, with these files.
+fn f(at: u64, files: &[String]) -> Listed {
+    let name = format!("F{at:02}").into_bytes();
+    Listed {
+        header: index::header(100 + at, 1, &name, &[name.clone()], Outcome::Listed, false),
+        entries: files.iter().map(|one| file(one, 1)).collect(),
+    }
+}
+
+/// The root's listing over these folders, by number.
+fn over(folders: &BTreeMap<u64, Vec<String>>) -> Listed {
+    Listed {
+        entries: folders
+            .keys()
+            .map(|at| folder(&format!("F{at:02}"), 100 + at))
+            .collect(),
+        ..root()
+    }
+}
+
+fn want(folders: &BTreeMap<u64, Vec<String>>) -> Vec<String> {
+    let mut out: Vec<String> = folders
+        .iter()
+        .flat_map(|(at, files)| files.iter().map(move |one| format!("C:\\F{at:02}\\{one}")))
+        .collect();
+    out.sort();
+    out
+}
+
+/// Batches of every kind between the steps of six rebuilds: files changed, folders made and gone,
+/// and the folder a step just built. Each answers at once and after the switch, and a reopen
+/// answers the same.
+#[test]
+fn batches_between_the_steps_of_a_rebuild_survive_it() {
+    let mut fake = Fake::new(1);
+    let mut index = slow(&mut fake, 64 << 20);
+    let mut folders: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+    for at in 0..20 {
+        folders.insert(at, (0..5).map(|one| format!("o{one}.txt")).collect());
+    }
+    let mut first = vec![over(&folders)];
+    first.extend(folders.iter().map(|(at, files)| f(*at, files)));
+    assert!(batch(&mut index, &mut fake, first));
+    settle_all(&mut index, &mut fake);
+    let mut rng = Rng::new(21);
+    let (mut between, mut made) = (0, 0);
+    for round in 0..6u64 {
+        index.start(true);
+        while index.wants_a_step() {
+            index.step(&mut fake).expect("a step");
+            if index.job().is_none() {
+                break;
+            }
+            let at = rng.below(26) as u64;
+            let listings = if rng.one_in(6) && folders.len() > 8 {
+                folders.remove(&at);
+                vec![over(&folders)]
+            } else {
+                let new = !folders.contains_key(&at);
+                made += usize::from(new);
+                let files = folders.entry(at).or_default();
+                files.retain(|_| !rng.one_in(3));
+                let name = format!("n{round}{:03}.txt", rng.below(1_000));
+                if !files.contains(&name) {
+                    files.push(name);
+                }
+                files.sort();
+                let mut listings = vec![f(at, files)];
+                if new {
+                    listings.insert(0, over(&folders));
+                }
+                listings
+            };
+            batch(&mut index, &mut fake, listings);
+            between += 1;
+            assert_eq!(paths(&index, &fake), want(&folders), "round {round}");
+        }
+        settle_all(&mut index, &mut fake);
+        assert_eq!(paths(&index, &fake), want(&folders), "round {round}: after the switch");
+        assert_eq!(fake.store.maps_held(), maps(&index), "round {round}");
+        assert!(table_files(&fake) <= 3, "round {round}: {}", table_files(&fake));
+    }
+    assert!(between >= 100 && made >= 5, "{between} batches between steps, {made} new folders");
+    assert_eq!(index.counts.reloads, 0);
+    fake.store = ended(index, &mut fake);
+    fake.process_ended();
+    let index = open(&mut fake);
+    assert_eq!(paths(&index, &fake), want(&folders));
+}
+
+fn settle_all(index: &mut Index, fake: &mut Fake) {
+    for _ in 0..400 {
+        if !index.wants_a_step() {
+            break;
+        }
+        index.step(fake).expect("a step");
+    }
+    assert!(index.settled(), "a job did not end: {:?}", index.job());
+}
+
+/// Critical read while a build writes: it ends there with nothing left, waits 15, 30, 60 and 60
+/// minutes after each in a row with one timer set, and no wake before begins another; the next
+/// runs at Pressure sizes, and an install ends it all.
+#[test]
+fn a_critical_reading_mid_build_abandons_it_and_waits() {
+    use flashrail_index::platform::fake::memory::{windows_reading, FakeProbe};
+    let calm = windows_reading(50, 50);
+    let critical = windows_reading(99, 4);
+    let mut fake = Fake::new(1);
+    let mut index = slow(&mut fake, 64);
+    assert!(batch(&mut index, &mut fake, vec![root(), d(&["a.txt"])]));
+    let shown = paths(&index, &fake);
+    let held = fake.store.maps_held();
+    for (at, delay) in [0usize, 1, 2, 2].into_iter().enumerate() {
+        assert!(matches!(index.job(), Some(index::Job::Rebuild { step: 0, .. })), "attempt {at}");
+        // Critical once its first files are there.
+        step_to(&mut index, &mut fake, 1);
+        let nodes = base::file_name(0, 1, "nodes.bin");
+        for _ in 0..64 {
+            if fake.store.exists(&nodes) {
+                break;
+            }
+            index.step(&mut fake).expect("a step");
+        }
+        assert!(fake.store.exists(&nodes), "attempt {at}: no base file was begun");
+        fake.probe = FakeProbe::new(vec![critical]);
+        index.step(&mut fake).expect("a step");
+        assert!(index.job().is_none(), "attempt {at}: not abandoned");
+        let state = index.retry_state(0);
+        assert_eq!((state.abandons, state.failures), (at as u32 + 1, 0), "attempt {at}");
+        let until = fake.clock.millis + REBUILD_BACKOFF_MS[delay];
+        assert_eq!((state.next_rebuild_ms, fake.clock.timer), (Some(until), Some(until)));
+        let left = fake.store.files();
+        let of_it = |file: &&String| file.contains("base-1\\") || file.contains("\\build-");
+        assert_eq!(left.iter().filter(of_it).count(), 0, "attempt {at}: {left:?}");
+        assert_eq!((fake.store.maps_held(), table_files(&fake)), (held, 3), "attempt {at}");
+        assert_eq!(paths(&index, &fake), shown);
+        fake.probe = FakeProbe::new(vec![calm]);
+        // Wakes before it: none begins one, whatever the reading.
+        for _ in 0..50 {
+            index.retry(&mut fake).expect("a wake");
+            assert!(index.job().is_none(), "attempt {at}: began before its wait");
+        }
+        fake.clock.advance_to(until);
+        // Critical still: the timer, doubling, and nothing begins.
+        fake.probe = FakeProbe::new(vec![critical]);
+        for wait in [5_000, 10_000, 20_000] {
+            index.retry(&mut fake).expect("a wake");
+            assert!(index.job().is_none());
+            assert_eq!(fake.clock.timer, Some(fake.clock.millis + wait));
+        }
+        fake.probe = FakeProbe::new(vec![windows_reading(50, 50); 3]);
+        while index.job().is_none() {
+            index.retry(&mut fake).expect("a wake");
+        }
+    }
+    step_to(&mut index, &mut fake, 1);
+    assert_eq!((index.run_bytes(), fake.clock.timer), (Some(1 << 20), None));
+    settle_all(&mut index, &mut fake);
+    assert_eq!(index.pair(0).expect("a pair").0, 1);
+    assert_eq!(index.retry_state(0), RetryState::default());
+    assert_eq!(paths(&index, &fake), shown);
+    // Calm at every step's start and Critical at its next reading: only one inside a step ends it.
+    let mut other = Fake::new(1);
+    let bounds = Bounds {
+        growth: 4096,
+        run_bytes: 4096,
+        mem_check_bytes: 64,
+        ..Bounds::FULL
+    };
+    let meta = UnitMeta {
+        id: 0,
+        mount: "C:".into(),
+        root: 1,
+        present: true,
+    };
+    let mut small = Index::open(&mut other, 1, scope(), bounds, vec![meta]).expect("open");
+    let names: Vec<String> = (0..400).map(|at| format!("a name long enough {at:03}.txt")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    assert!(batch(&mut small, &mut other, vec![root(), d(&names)]));
+    for _ in 0..64 {
+        if !small.wants_a_step() {
+            break;
+        }
+        other.probe = FakeProbe::new(vec![calm, critical]);
+        small.step(&mut other).expect("a step");
+    }
+    assert_eq!((small.retry_state(0).abandons, small.pair(0).expect("a pair").0), (1, 0));
+}
+
+/// A panic while a build reads: the build ends as a failure with nothing of it left, and the unit
+/// whose bytes caused it is withdrawn at the next publish.
+#[test]
+fn a_panic_in_a_build_ends_it() {
+    // In the replay of the list up to `L`, and in the build past it.
+    for replayed in [false, true] {
+        let mut fake = Fake::new(1);
+        let mut index = two_units(&mut fake);
+        let mut extra = changed_batch(0);
+        extra[0].listings = vec![Listed {
+            entries: vec![folder("D", 2), file("top.txt", 1), file("top2.txt", 1)],
+            ..root()
+        }];
+        index.batch(&mut fake, extra).expect("a batch");
+        let held = (fake.store.maps_held(), table_files(&fake));
+        index.start(true);
+        assert_eq!(index.job_unit(), Some(0));
+        step_to(&mut index, &mut fake, 1);
+        if replayed {
+            index.step(&mut fake).expect("the replay");
+        }
+        let n = index.pair(0).expect("a pair").0;
+        let file = base::file_name(0, n, "kidx.bin");
+        let len = fake.store.bytes(&file).expect("a file").len();
+        fake.store.write(&file, 0, &vec![0xEE; len]).expect("the damage");
+        for _ in 0..8 {
+            if index.job().is_some() {
+                index.step(&mut fake).expect("a step");
+            }
+        }
+        assert!(index.job().is_none() && index.run_bytes().is_none(), "{:?}", index.job());
+        let state = index.retry_state(0);
+        assert_eq!((state.failures, state.abandons, state.ended), (1, 0, 1), "{replayed}");
+        let left = fake.store.files();
+        let next = format!("base-{}\\", n + 1);
+        let of_it = |file: &&String| file.contains(&next) || file.contains("\\build-");
+        assert_eq!(left.iter().filter(of_it).count(), 0, "{replayed}: {left:?}");
+        assert_eq!((fake.store.maps_held(), table_files(&fake)), held, "{replayed}");
+        assert_eq!(fake.clock.timer, None, "a failure set a timer");
+        let answer = index.batch(&mut fake, changed_batch(0));
+        assert_eq!(answer, Err(StoreError::Missing), "{replayed}");
+        assert_eq!(index.take_withdrawn(), [0], "{replayed}");
+        assert_eq!(paths_of(&index, &fake, "D:\\").len(), 4, "{replayed}");
+    }
+}
+
+/// Asked at every step of a rebuild, its switch among them, and at every step of a rewrite, a
+/// query answers the same.
+#[test]
+fn a_query_at_every_step_answers_the_same() {
+    let mut fake = Fake::new(1);
+    let mut index = slow(&mut fake, 64 << 20);
+    assert!(batch(&mut index, &mut fake, vec![root(), d(&["a.txt", "b.txt"])]));
+    let search = index.search();
+    let ask = |fake: &Fake| search.query(&fake.store, "txt", &[], 50, 0, 0, false).len();
+    let (mut asked, mut installed) = (0, 0);
+    for rebuild in [true, true, false] {
+        index.start(rebuild);
+        while index.wants_a_step() {
+            let n = index.pair(0).expect("a pair");
+            index.step(&mut fake).expect("a step");
+            // Not from the answers it kept.
+            index.hide();
+            assert_eq!(ask(&fake), 3, "{:?}", index.job());
+            asked += 1;
+            installed += usize::from(index.pair(0).expect("a pair") != n);
+        }
+        assert!(index.settled());
+    }
+    assert_eq!(installed, 3);
+    assert!(asked >= 20, "asked at {asked} steps");
+}
+
+/// A job a refused write blocked runs again after a batch that succeeds, and not before (m5).
+#[test]
+fn a_blocked_job_runs_after_a_later_batch() {
+    let mut fake = Fake::new(1);
+    let mut index = first(&mut fake, scope());
+    settle(&mut index, &mut fake);
+    assert!(batch(&mut index, &mut fake, vec![d(&["b.txt"])]));
+    index.start(false);
+    fake.store.fail_write = Some(0);
+    assert_eq!(index.step(&mut fake), Err(StoreError::Full));
+    assert!(!index.wants_a_step() && !index.settled());
+    assert_eq!(index.blocked(), Some(StoreError::Full));
+    assert!(batch(&mut index, &mut fake, vec![d(&["c.txt"])]));
+    assert!(index.wants_a_step(), "{:?}", index.blocked());
+    settle(&mut index, &mut fake);
+    assert_eq!(paths(&index, &fake), ["C:\\D\\c.txt", "C:\\top.txt"]);
+    assert_eq!(index.counts.rewrites, 1);
+}
+
+/// A due rebuild waits for its unit to be here, for battery saver to end below the priority point,
+/// and for free space, with a notice at the third refusal; none of it sets a timer or is a failure.
+#[test]
+fn a_due_rebuild_waits_for_power_space_and_its_unit() {
+    let mut fake = Fake::new(1);
+    fake.power.set(true);
+    let mut index = first(&mut fake, scope());
+    assert!(index.job().is_none(), "begun on battery saver");
+    fake.power.set(false);
+    let away = UnitMeta {
+        id: 0,
+        mount: "C:".into(),
+        root: 1,
+        present: false,
+    };
+    let here = UnitMeta {
+        present: true,
+        ..away.clone()
+    };
+    index.set_units(&mut fake, vec![away]).expect("gone");
+    index.retry(&mut fake).expect("a wake");
+    assert!(index.job().is_none(), "begun with its unit away");
+    index.set_units(&mut fake, vec![here]).expect("back");
+    fake.store.free_bytes = Some(PRECHECK_HEADROOM);
+    for refusal in 1..=3u32 {
+        fake.clock.advance(2 * REBUILD_BACKOFF_MS[2]);
+        index.retry(&mut fake).expect("a wake");
+        index.step(&mut fake).expect("a step");
+        assert!(index.job().is_none());
+        let state = index.retry_state(0);
+        assert_eq!((state.consecutive_refusals, state.ended), (refusal, 0));
+        assert_eq!(state.notice, (refusal == 3).then_some(Notice::DiskLow));
+    }
+    assert_eq!((fake.clock.timer, index.counts.rebuilds), (None, 0));
+    fake.store.free_bytes = None;
+    fake.clock.advance(2 * REBUILD_BACKOFF_MS[2]);
+    index.retry(&mut fake).expect("a wake");
+    settle(&mut index, &mut fake);
+    assert_eq!(index.pair(0).expect("a pair").0, 1);
+    assert_eq!(index.retry_state(0), RetryState::default());
+}
+
 // ------------------------------------------------------------------ the pending set, retries
 
 /// A pending folder is due 1, 4 and 16 s after its failures, then at a summon; a record on it
@@ -2047,9 +2405,19 @@ fn a_rebuild_waits_longer_after_each_failure() {
     assert!(retry.precheck(1_000, need, 0));
     assert_eq!((retry.notice, retry.consecutive_refusals), (None, 0));
     for delay in [0, 1, 2, 2] {
-        retry.failed(70);
+        retry.ended(End::Store, 70);
         assert_eq!(retry.next_rebuild_ms, Some(70 + REBUILD_BACKOFF_MS[delay]));
     }
+    // What ended them: a store error alone counts for nothing more, an abandon makes the next one
+    // small, and two failures, whatever came between, make it a crawl.
+    assert_eq!((retry.run_bytes(8 << 20), retry.wants_crawl()), (8 << 20, false));
+    retry.ended(End::Memory, 70);
+    assert_eq!((retry.run_bytes(8 << 20), retry.wants_crawl()), (1 << 20, false));
+    for (why, crawl) in [(End::Failed, false), (End::Memory, false), (End::Failed, true)] {
+        retry.ended(why, 70);
+        assert_eq!(retry.wants_crawl(), crawl, "{why:?}");
+    }
+    assert_eq!((retry.ended, retry.failures, retry.abandons), (8, 2, 2));
     retry.installed();
     assert_eq!(retry, RetryState::default());
     assert!(!RetryState::default().precheck(u64::MAX, u64::MAX - 1, 0), "an overflow");

@@ -61,6 +61,7 @@ impl Index {
         maps.extend(old.list.take());
         self.retired.push((maps, files));
         self.owed.remove(&id);
+        self.retries.remove(&id);
         self.withdrawn.push(id);
         self.counts.quarantined += 1;
         old.close(io.storage())
@@ -74,7 +75,10 @@ impl Index {
         self.job = None;
         self.waiting = false;
         self.blocked = false;
-        Ok(())
+        match self.building.take() {
+            Some(mut building) => building.close(io),
+            None => Ok(()),
+        }
     }
 
     /// Withdraws a unit in the middle of a call: it is published so, and the call answers

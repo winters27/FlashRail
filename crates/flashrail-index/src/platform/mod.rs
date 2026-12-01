@@ -376,6 +376,8 @@ pub trait EngineIo: Points {
     /// Storage and mapping fault registrar together so every map/unmap registers and clears its
     /// range atomically (design 9).
     fn storage_and_faults(&mut self) -> (&mut dyn Storage, Option<&mut dyn MappingFaults>);
+    /// Storage and the memory probe together, so a build reads the state while it writes.
+    fn storage_and_memory(&mut self) -> (&mut dyn Storage, &dyn MemoryProbe);
     fn clock_now_ms(&self) -> u64;
     fn set_retry_timer(&mut self, at_ms: Option<u64>);
     fn memory_reading(&self) -> Reading;

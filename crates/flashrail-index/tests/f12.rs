@@ -268,7 +268,7 @@ pub fn rows(index: &Index, fake: &Fake) -> Vec<Row> {
 
 /// Runs the index's job to its end, a step at a time.
 pub fn finish_job(index: &mut Index, fake: &mut Fake) {
-    for _ in 0..16 {
+    for _ in 0..64 {
         if !index.wants_a_step() {
             break;
         }
@@ -417,7 +417,7 @@ fn a_rebuild_of_an_emptied_unit_installs() {
     batch(&mut index, &mut fake, vec![world.listing(ROOT)]).expect("a batch");
     index.start(true);
     for _ in 0..16 {
-        if !index.wants_a_step() {
+        if index.settled() {
             break;
         }
         assert_eq!(index.step(&mut fake), Ok(()), "the rebuild of an emptied unit failed");
@@ -503,7 +503,7 @@ fn a_failed_build_leaves_no_scratch_and_a_retry_installs() {
         index.start(true);
         let from = fake.store.log.len();
         fake.store.fail_write = Some(k);
-        for _ in 0..32 {
+        for _ in 0..64 {
             if !index.wants_a_step() {
                 break;
             }
@@ -526,7 +526,7 @@ fn a_failed_build_leaves_no_scratch_and_a_retry_installs() {
             // Past its read-back the new base is mapped for its switch: its files but the empty.
             let switching = matches!(
                 index.job(),
-                Some(flashrail_index::engine::index::Job::Rebuild { step: 3, .. })
+                Some(flashrail_index::engine::index::Job::Rebuild { step: 4, .. })
             );
             let new = build::files_of(0, 1)
                 .into_iter()
@@ -538,6 +538,8 @@ fn a_failed_build_leaves_no_scratch_and_a_retry_installs() {
                 published_maps(&index) + table_maps(&index) + new,
                 "write {k}: the failed build holds its mappings"
             );
+            // A build the store refused waits; a later step is tried at the next wake.
+            fake.clock.advance(60 * 60 * 1_000);
             index.retry(&mut fake).expect("a retry");
         }
         if fake.store.fail_write.is_some() {

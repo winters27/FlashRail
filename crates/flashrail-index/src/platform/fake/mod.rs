@@ -257,6 +257,9 @@ impl EngineIo for Fake {
     fn storage_and_faults(&mut self) -> (&mut dyn Storage, Option<&mut dyn MappingFaults>) {
         (&mut self.store, Some(&mut self.faults))
     }
+    fn storage_and_memory(&mut self) -> (&mut dyn Storage, &dyn MemoryProbe) {
+        (&mut self.store, &self.probe)
+    }
     fn clock_now_ms(&self) -> u64 {
         self.clock.now_ms()
     }
