@@ -127,6 +127,7 @@ impl Fake {
             outcome,
             case_sensitive: node.is_some_and(|node| node.case_sensitive),
             children,
+            time: node.map_or(0, |node| node.time),
         }
     }
 }
@@ -143,6 +144,7 @@ impl Fake {
             outcome: Outcome::Gone(code),
             case_sensitive: false,
             children: Vec::new(),
+            time: 0,
         };
         if !self.disk.unit(unit).is_some_and(|fake| fake.present) {
             let code = self.disk.gone_code();

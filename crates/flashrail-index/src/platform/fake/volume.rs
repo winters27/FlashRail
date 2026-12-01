@@ -672,7 +672,9 @@ impl Disk {
                 node.hidden = *hidden;
                 node.content = content.clone();
                 dir.push_child(node);
-                dir.time = at;
+                if !dir.reparse {
+                    dir.time = at;
+                }
                 let own: Vec<Vec<u16>> = [parent.as_slice(), &[name.clone()]].concat();
                 self.record(*unit, parent, Some(&own), Reasons::CREATE, at);
             }
@@ -706,7 +708,9 @@ impl Disk {
                 node.link = link;
                 node.hidden = false;
                 dir.push_child(node);
-                dir.time = at;
+                if !dir.reparse {
+                    dir.time = at;
+                }
                 let own: Vec<Vec<u16>> = [parent.as_slice(), &[name.clone()]].concat();
                 self.record(*unit, parent, Some(&own), Reasons::CREATE, at);
             }
@@ -817,7 +821,9 @@ impl Disk {
                 let source = self.node_mut(*unit, above).expect("found");
                 let index = source.exact(last).expect("found");
                 let mut node = source.remove_child(index);
-                source.time = at;
+                if !source.reparse {
+                    source.time = at;
+                }
                 let target = self.node_mut(*unit, parent).expect("checked");
                 if !same_entry {
                     if let Some(index) = target.child(name) {
@@ -830,7 +836,9 @@ impl Disk {
                 node.name = name.clone();
                 let target = self.node_mut(*unit, parent).expect("checked");
                 target.push_child(node);
-                target.time = at;
+                if !target.reparse {
+                    target.time = at;
+                }
                 let own: Vec<Vec<u16>> = [parent.as_slice(), &[name.clone()]].concat();
                 self.record(*unit, parent, Some(&own), Reasons::RENAME_NEW, at);
             }
@@ -853,7 +861,9 @@ impl Disk {
                 let dir = self.node_mut(*unit, above).expect("found");
                 let index = dir.exact(last).expect("found");
                 dir.remove_child(index);
-                dir.time = at;
+                if !dir.reparse {
+                    dir.time = at;
+                }
             }
             FsOp::Hidden { unit, path, on }
             | FsOp::Recall { unit, path, on }

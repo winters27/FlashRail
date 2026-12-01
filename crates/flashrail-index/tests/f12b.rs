@@ -12,6 +12,7 @@ use flashrail_index::engine::build::{self, BuildJob, FolderContent, Live, Plan, 
 use flashrail_index::engine::crawl::{
     global_rules, step_chunk, ChunkOutcome, CrawlState, Filters, OnDisk, RuleCache, Site,
 };
+use flashrail_index::engine::follow::{Engine, Inputs, Woke};
 use flashrail_index::engine::index::{self, Bounds, Index, Listed, Scope, UnitBatch, UnitMeta};
 use flashrail_index::engine::memory::State;
 use flashrail_index::engine::pending::{PendingSet, BACKOFF_MS};
@@ -36,7 +37,8 @@ use flashrail_index::platform::fake::Fake;
 use flashrail_index::platform::{SourceKind, Storage, StoreError, Target, Volumes};
 use flashrail_match::reference::generator::{world as seeds_world, world_for, Feedback, Generator};
 use flashrail_match::reference::model::{
-    Ident, Kind as ModelKind, Model, Node, Rel, Scope as ModelScope, Source, SystemRule, Unit,
+    Action, Ident, Kind as ModelKind, Model, Node, Rel, Scope as ModelScope, Source, SystemRule,
+    Unit,
 };
 use flashrail_match::reference::names::Name;
 use flashrail_match::rules::Env;
@@ -4723,5 +4725,753 @@ fn a_chunk_ends_at_its_bounds_and_puts_back_what_it_took() {
     assert!(
         ended && !crawl.comparing(),
         "the compare crawl's end was not told"
+    );
+}
+
+// ------------------------------------------------------------------ C5b1: the follower
+
+fn utf16(name: &str) -> Vec<u16> {
+    name.encode_utf16().collect()
+}
+
+/// A folder of the fake disk and what it holds.
+fn dir(name: &str, key: u128, children: Vec<FakeNode>) -> FakeNode {
+    let mut node = FakeNode::new(utf16(name), true, key);
+    node.children = children;
+    node
+}
+
+/// A file of 1 KiB.
+fn leaf(name: &str) -> FakeNode {
+    let mut node = FakeNode::new(utf16(name), false, 0);
+    node.kib = 1;
+    node
+}
+
+/// `\A\a.txt`, `\B\b.txt` and `\E\D\d.txt`: keys 1 (the root), 2 (A), 3 (B), 4 (E) and 5 (D).
+fn small_tree() -> FakeNode {
+    dir(
+        "",
+        1,
+        vec![
+            dir("A", 2, vec![leaf("a.txt")]),
+            dir("B", 3, vec![leaf("b.txt")]),
+            dir("E", 4, vec![dir("D", 5, vec![leaf("d.txt")])]),
+        ],
+    )
+}
+
+/// `small_tree` as unit 0 at `C:`, followed by `source`.
+fn small(source: SourceKind) -> Fake {
+    let mut fake = Fake::new(1);
+    fake.disk.add_unit(0, "C:", source, small_tree());
+    fake
+}
+
+/// An engine over `fake`'s units under `scope`, chunks of `chunk` folders, the list growing in
+/// 4 KB steps.
+fn engine_on(fake: &mut Fake, scope: Scope, chunk: u32) -> Engine {
+    let bounds = Bounds {
+        growth: 4096,
+        chunk_folders: chunk,
+        ..Bounds::FULL
+    };
+    Engine::open(fake, 1, scope, Inputs::default(), bounds).expect("open")
+}
+
+/// Wakes until a wake does nothing; `false` when 64 wakes did not get there or the store stopped.
+fn rested(engine: &mut Engine, fake: &mut Fake) -> bool {
+    for _ in 0..64 {
+        match engine.wake(fake) {
+            Woke::Idle => return true,
+            Woke::Worked => {}
+            Woke::Died => return false,
+        }
+    }
+    false
+}
+
+/// The folders listed by key since the log began, in order.
+fn listed(fake: &Fake) -> Vec<u128> {
+    fake.calls
+        .as_ref()
+        .expect("the calls")
+        .iter()
+        .filter_map(|call| match call {
+            Called::List {
+                target: Target::Key(key),
+                ..
+            } => Some(*key),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The folders listed by path since the log began, in order.
+fn listed_paths(fake: &Fake) -> Vec<Vec<Vec<u16>>> {
+    fake.calls
+        .as_ref()
+        .expect("the calls")
+        .iter()
+        .filter_map(|call| match call {
+            Called::List {
+                target: Target::Path(path),
+                ..
+            } => Some(path.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Makes the entry `path` of unit 0 at `at`.
+fn made(fake: &mut Fake, path: &str, folder: bool, at: u32) {
+    let mut parent = names_of(path);
+    let name = parent.pop().expect("a name");
+    let op = FsOp::Create {
+        unit: 0,
+        parent,
+        name,
+        folder,
+        kib: 1,
+        hidden: false,
+        content: Vec::new(),
+    };
+    assert!(fake.disk.apply(&op, at), "{path} was not made");
+}
+
+/// A record is judged before anything is opened (SECTION-SCOPE 3.4): a file written below an
+/// excluded folder opens nothing; a folder made in a current one lists that folder alone and the
+/// new folder deep, in the wake that reads the record, and the new folder's file answers.
+#[test]
+fn a_record_is_listed_only_where_its_return_is_not_dated() {
+    let mut fake = small(SourceKind::Journal);
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    engine
+        .apply_scope(&mut fake, excluding(&["C:\\E"]), Filters::default())
+        .expect("a scope");
+    assert!(rested(&mut engine, &mut fake), "a scope change did not settle");
+    fake.calls = Some(Vec::new());
+    let write = FsOp::Write {
+        unit: 0,
+        path: names_of("E\\D\\d.txt"),
+        kib: 2,
+    };
+    assert!(fake.disk.apply(&write, 10));
+    assert!(rested(&mut engine, &mut fake), "a dropped record did not settle");
+    assert!(
+        listed(&fake).is_empty(),
+        "a record below an excluded folder was listed: {:?}",
+        listed(&fake)
+    );
+    made(&mut fake, "A\\N", true, 11);
+    made(&mut fake, "A\\N\\n.txt", false, 12);
+    assert_eq!(engine.wake(&mut fake), Woke::Worked);
+    let n = fake.disk.node(0, &names_of("A\\N")).expect("N").key;
+    assert_eq!(
+        listed(&fake),
+        [2, n],
+        "a new folder was not listed deep with its record's folder"
+    );
+    assert!(rested(&mut engine, &mut fake), "the new folder did not settle");
+    assert!(
+        paths(&engine.index, &fake).contains(&"C:\\A\\N\\n.txt".to_string()),
+        "the new folder's file did not answer"
+    );
+}
+
+/// A watch record is judged by its path (SECTION-SCOPE 3.6): one below an excluded folder opens
+/// nothing; a folder made in a current one lists that folder by its path and the new folder deep,
+/// and a record inside the new folder, which no content holds yet, is dropped.
+#[test]
+fn a_watch_record_is_walked_by_its_path() {
+    let mut fake = small(SourceKind::Watch);
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    engine
+        .apply_scope(&mut fake, excluding(&["C:\\E"]), Filters::default())
+        .expect("a scope");
+    assert!(rested(&mut engine, &mut fake), "a scope change did not settle");
+    fake.calls = Some(Vec::new());
+    let write = FsOp::Write {
+        unit: 0,
+        path: names_of("E\\D\\d.txt"),
+        kib: 2,
+    };
+    assert!(fake.disk.apply(&write, 10));
+    assert!(rested(&mut engine, &mut fake), "a dropped record did not settle");
+    assert!(
+        listed(&fake).is_empty() && listed_paths(&fake).is_empty(),
+        "a watch record below an excluded folder was listed"
+    );
+    made(&mut fake, "A\\N", true, 11);
+    made(&mut fake, "A\\N\\n.txt", false, 12);
+    assert_eq!(engine.wake(&mut fake), Woke::Worked);
+    assert_eq!(
+        listed_paths(&fake),
+        [names_of("A"), names_of("A\\N")],
+        "a watch record's folder and its new folder were not each listed by path once"
+    );
+    assert!(rested(&mut engine, &mut fake), "the new folder did not settle");
+    assert!(
+        paths(&engine.index, &fake).contains(&"C:\\A\\N\\n.txt".to_string()),
+        "the new folder's file did not answer"
+    );
+}
+
+/// A record whose folder answers busy leaves that folder in the pending set, which the `COMMIT`
+/// that carries the cursor past the record keeps; after a stop the set comes back, and the folder
+/// is listed once it frees (SECTION-SCOPE 3.3, R7 5.1).
+#[test]
+fn a_busy_folder_s_record_survives_a_stop_in_the_pending_set() {
+    let mut fake = small(SourceKind::Journal);
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    made(&mut fake, "A\\new.txt", false, 10);
+    fake.disk.hold_busy(0, &names_of("A"), 1_000, false).expect("held");
+    assert!(rested(&mut engine, &mut fake), "a busy folder did not rest");
+    assert_eq!(
+        engine.index.kept(0).expect("a unit").pending,
+        [(2, false)],
+        "a busy folder's key was not kept by its COMMIT"
+    );
+    let next = fake.disk.unit(0).expect("a unit").journal.next;
+    assert_eq!(
+        engine.index.cursor(0).map(|cursor| cursor.usn),
+        Some(next),
+        "the cursor did not move past the busy folder's record"
+    );
+    drop(engine);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+    fake.disk.step = 1_000;
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested(&mut engine, &mut fake), "the reopened engine did not settle");
+    assert!(
+        paths(&engine.index, &fake).contains(&"C:\\A\\new.txt".to_string()),
+        "the record of a busy folder was lost across a stop"
+    );
+    assert!(
+        engine.index.kept(0).expect("a unit").pending.is_empty(),
+        "a folder that listed stayed in the pending set"
+    );
+}
+
+/// Makes `name` and two folders in it, each a record of its own, from `at`.
+fn made_deep(fake: &mut Fake, name: &str, at: u32) {
+    made(fake, name, true, at);
+    made(fake, &format!("{name}\\S1"), true, at + 1);
+    made(fake, &format!("{name}\\S2"), true, at + 2);
+}
+
+/// The index is told that a unit's deep listing runs while its deep queue holds a folder, and
+/// that it ended when the queue empties, when a compare crawl replaces it, and when the unit goes
+/// (SECTION-SCOPE 2.5, D323). Chunks of one folder keep the queue across wakes.
+#[test]
+fn the_index_is_told_each_end_of_a_deep_listing() {
+    let mut fake = small(SourceKind::Journal);
+    let mut engine = engine_on(&mut fake, scope(), 1);
+    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    made_deep(&mut fake, "A\\N", 10);
+    assert_eq!(engine.wake(&mut fake), Woke::Worked);
+    assert!(engine.index.deep_running(0), "a deep listing that runs was not told");
+    assert!(rested(&mut engine, &mut fake), "a deep listing did not end");
+    assert!(
+        !engine.index.deep_running(0),
+        "a deep listing that ended was still told"
+    );
+    made_deep(&mut fake, "B\\M", 20);
+    assert_eq!(engine.wake(&mut fake), Woke::Worked);
+    assert!(engine.index.deep_running(0), "a second deep listing was not told");
+    fake.disk.unit_mut(0).expect("a unit").journal.recreate();
+    assert_eq!(engine.wake(&mut fake), Woke::Worked);
+    assert!(
+        !engine.index.deep_running(0) && engine.crawl(0).expect("a unit").comparing(),
+        "a compare crawl left the deep listing told"
+    );
+    assert!(rested(&mut engine, &mut fake), "a compare crawl did not end");
+    made_deep(&mut fake, "A\\K", 30);
+    assert_eq!(engine.wake(&mut fake), Woke::Worked);
+    assert!(engine.index.deep_running(0), "a third deep listing was not told");
+    assert!(fake.disk.apply(&FsOp::Present { unit: 0, on: false }, 40));
+    engine.volumes_changed(&mut fake).expect("the units");
+    assert!(
+        !engine.index.deep_running(0),
+        "a unit gone was still told its deep listing runs"
+    );
+}
+
+/// Two units, `C:` and `D:` (away), `C:`'s first base refused by the free space: its rebuild is
+/// held until the backoff's end, which the answer names. Then the free space is back, a minute
+/// has passed, and `D:` is back.
+fn held_world() -> (Fake, Engine, Option<u64>) {
+    let mut fake = small(SourceKind::Journal);
+    fake.disk.add_unit(1, "D:", SourceKind::Journal, small_tree());
+    assert!(fake.disk.apply(&FsOp::Present { unit: 1, on: false }, 1));
+    fake.store.free_bytes = Some(1);
+    let two = Scope {
+        roots: vec!["C:\\".into(), "D:\\".into()],
+        ..scope()
+    };
+    let mut engine = engine_on(&mut fake, two, 16);
+    assert!(rested(&mut engine, &mut fake), "a refused rebuild did not rest");
+    let held = engine.index.retry_state(0).next_rebuild_ms;
+    assert!(held.is_some(), "the free space refused no rebuild");
+    assert_eq!(
+        fake.clock.timer, held,
+        "a held rebuild that does not wait armed no timer"
+    );
+    fake.store.free_bytes = None;
+    fake.clock.advance(60_000);
+    assert!(fake.disk.apply(&FsOp::Present { unit: 1, on: true }, 2));
+    engine.volumes_changed(&mut fake).expect("the units");
+    (fake, engine, held)
+}
+
+/// The core's word that memory went Critical abandons `D:`'s rebuild under way, whose end asks
+/// for a wake after its own backoff; step 8 keeps `C:`'s earlier one (C4A4 b6, CHECK-DELTA-C5B
+/// B4).
+#[test]
+fn an_abandon_keeps_another_unit_s_earlier_timer() {
+    let (mut fake, mut engine, held) = held_world();
+    for _ in 0..64 {
+        let building = matches!(
+            engine.index.job(),
+            Some(index::Job::Rebuild { unit: 1, step, .. }) if (1..4).contains(step)
+        );
+        if building {
+            break;
+        }
+        assert_ne!(engine.wake(&mut fake), Woke::Died, "the store stopped");
+    }
+    assert!(
+        matches!(engine.index.job(), Some(index::Job::Rebuild { unit: 1, .. })),
+        "the other unit's rebuild did not begin"
+    );
+    engine.abandon(&mut fake).expect("an abandon");
+    assert!(engine.index.job().is_none(), "the rebuild was not abandoned");
+    assert_eq!(
+        fake.clock.timer, held,
+        "an abandon left another unit's earlier wait with no timer"
+    );
+}
+
+/// One timer serves every unit (C4A4 b6, SECTION-SCOPE 6.2): a first base the free space refused
+/// arms it for the backoff's end; another unit's rebuild, begun and installed meanwhile, leaves it
+/// armed there; once the held rebuild installs, nothing is armed at rest.
+#[test]
+fn one_timer_serves_every_unit() {
+    let (mut fake, mut engine, held) = held_world();
+    assert!(rested(&mut engine, &mut fake), "the other unit's rebuild did not rest");
+    assert!(
+        engine.index.pair(1).is_some_and(|(n, _, _)| n > 0),
+        "the other unit's first base was not built"
+    );
+    assert_eq!(
+        fake.clock.timer, held,
+        "another unit's rebuild left the held one with no timer"
+    );
+    fake.clock.advance_to(held.expect("a time"));
+    assert!(rested(&mut engine, &mut fake), "the held rebuild did not rest");
+    assert!(
+        engine.index.pair(0).is_some_and(|(n, _, _)| n > 0),
+        "the held unit's first base was not built"
+    );
+    assert_eq!(fake.clock.timer, None, "a timer was left armed at rest");
+}
+
+/// A folder an opened exclusion leaves blind is asked once in its stretch of being owed: busy, it
+/// waits in the pending set and is not queued again at each wake; freed and retried, it lists and
+/// its file answers (SECTION-SCOPE 3.2, D25, D318).
+#[test]
+fn an_owed_folder_is_asked_once_a_stretch() {
+    let mut fake = small(SourceKind::Journal);
+    let mut engine = engine_on(&mut fake, excluding(&["C:\\E"]), 16);
+    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    fake.disk.hold_busy(0, &names_of("E"), 1_000, false).expect("held");
+    fake.calls = Some(Vec::new());
+    engine
+        .apply_scope(&mut fake, scope(), Filters::default())
+        .expect("a scope");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "an owed folder kept the follower awake"
+    );
+    assert_eq!(
+        listed(&fake),
+        [4],
+        "an owed folder was not asked once in its stretch"
+    );
+    fake.disk.step = 1_000;
+    engine.summon(&mut fake).expect("a summon");
+    assert_eq!(
+        fake.clock.timer,
+        Some(fake.clock.millis),
+        "a summon asked no wake for the pending folders"
+    );
+    assert!(rested(&mut engine, &mut fake), "a retried folder did not settle");
+    assert!(
+        paths(&engine.index, &fake).contains(&"C:\\E\\D\\d.txt".to_string()),
+        "a folder back from an exclusion did not answer once it listed"
+    );
+}
+
+/// The time of the row at `path`, a folder's or a file's, when one answers.
+fn row_time(engine: &Engine, fake: &Fake, path: &str) -> Option<u32> {
+    let rows = engine.index.search().rows(&fake.store);
+    rows.iter()
+        .flat_map(|rows| rows.iter())
+        .find(|row| row.path == path)
+        .map(|row| row.time)
+}
+
+/// A folder's own time comes with its listing (D330): a file made in `A` lists `A` alone, and
+/// `A`'s row in its parent takes `A`'s new time, the parent not listed for it.
+#[test]
+fn a_folder_s_row_takes_its_own_time_from_its_listing() {
+    let mut fake = small(SourceKind::Journal);
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    assert_eq!(
+        row_time(&engine, &fake, "C:\\A"),
+        Some(0),
+        "the folder's row was not there"
+    );
+    fake.calls = Some(Vec::new());
+    made(&mut fake, "A\\new.txt", false, 50);
+    assert!(rested(&mut engine, &mut fake), "a record did not settle");
+    assert_eq!(listed(&fake), [2], "the parent was listed for its folder's time");
+    assert_eq!(
+        row_time(&engine, &fake, "C:\\A"),
+        Some(50),
+        "a folder's row kept its old time after a file was made in it"
+    );
+}
+
+/// A placeholder whose child changed is listed alone (one open, no enumeration, no recall), and
+/// its own time moves its row (D331 item 1, D330).
+#[test]
+fn a_placeholder_s_row_takes_its_own_time() {
+    let mut fake = small(SourceKind::Journal);
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    let recall = FsOp::Recall {
+        unit: 0,
+        path: names_of("A"),
+        on: true,
+    };
+    assert!(fake.disk.apply(&recall, 20));
+    assert!(rested(&mut engine, &mut fake), "a recall did not settle");
+    fake.calls = Some(Vec::new());
+    made(&mut fake, "A\\new.txt", false, 60);
+    assert!(rested(&mut engine, &mut fake), "a record in a placeholder did not settle");
+    assert_eq!(
+        listed(&fake),
+        [2],
+        "a placeholder whose child changed was not listed alone"
+    );
+    assert_eq!(
+        row_time(&engine, &fake, "C:\\A"),
+        Some(60),
+        "a placeholder's row kept its old time after a file was made in it"
+    );
+}
+
+/// On a watch unit too: a record whose folder is a placeholder is listed alone by its path, and
+/// the placeholder's own time moves its row (D331 item 1, CHECK-DELTA-C5-3 M1).
+#[test]
+fn a_watch_placeholder_s_row_takes_its_own_time() {
+    let mut fake = small(SourceKind::Watch);
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    let recall = FsOp::Recall {
+        unit: 0,
+        path: names_of("A"),
+        on: true,
+    };
+    assert!(fake.disk.apply(&recall, 20));
+    assert!(rested(&mut engine, &mut fake), "a recall did not settle");
+    fake.calls = Some(Vec::new());
+    made(&mut fake, "A\\new.txt", false, 60);
+    assert!(rested(&mut engine, &mut fake), "a record in a placeholder did not settle");
+    assert_eq!(
+        listed_paths(&fake),
+        [names_of("A")],
+        "a placeholder whose child changed was not listed alone by its path"
+    );
+    assert_eq!(
+        row_time(&engine, &fake, "C:\\A"),
+        Some(60),
+        "a watch placeholder's row kept its old time after a file was made in it"
+    );
+}
+
+/// The seeds' world (`generator::world`), its model, its fake and an engine of it at rest, chunks
+/// of 16 folders.
+fn seeds_engine() -> (Model, Fake, Engine) {
+    let model = seeds_world(None);
+    let mut fake = Fake::new(1);
+    common::world::fake_of(&model, &mut fake.disk);
+    for unit in &model.units {
+        fake.disk.unit_mut(unit.id).expect("a unit").present = unit.present;
+    }
+    let scope = Scope {
+        roots: model.scope.roots.clone(),
+        implicit: Vec::new(),
+        excluded: model.scope.excluded.clone(),
+        drop_system: model.scope.system == SystemRule::Drop,
+        noise_version: model.scope.noise_version,
+        defaults_version: model.scope.defaults_version,
+    };
+    let inputs = Inputs {
+        filters: Filters {
+            noise: model.scope.noise.clone(),
+        },
+        env: model.scope.env.clone(),
+        cwd: model.scope.cwd.clone(),
+    };
+    let bounds = Bounds {
+        growth: 4096,
+        chunk_folders: 16,
+        ..Bounds::FULL
+    };
+    let mut engine = Engine::open(&mut fake, 1, scope, inputs, bounds).expect("open");
+    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    (model, fake, engine)
+}
+
+/// Applies `action` to the model and to its fake.
+fn both(model: &mut Model, fake: &mut Fake, action: &Action, at: u32) {
+    assert!(model.apply(action, at).is_ok(), "the model refused it");
+    let op = common::world::fs_op(action, false).expect("a disk change");
+    assert!(fake.disk.apply(&op, at), "the fake refused it");
+}
+
+/// A write through a link changes its target, not the link (D331 item 2): the model and the
+/// fake keep the link's own time, and the link's row answers the model's.
+#[test]
+fn a_link_s_row_keeps_its_time_after_a_write_through_it() {
+    let (mut model, mut fake, mut engine) = seeds_engine();
+    let src: Rel = ["Users", "me", "Projects", "app", "src"]
+        .iter()
+        .map(|name| Name::new(name))
+        .collect();
+    let reparse = Action::Reparse {
+        unit: 0,
+        path: src.clone(),
+        on: true,
+    };
+    both(&mut model, &mut fake, &reparse, 1_900_000_000);
+    assert!(rested(&mut engine, &mut fake), "a reparse did not settle");
+    let before = model.node(0, &src).expect("src").time;
+    let made_through = Action::Create {
+        unit: 0,
+        parent: src.clone(),
+        name: Name::new("new.txt"),
+        kind: ModelKind::File,
+        kib: 1,
+        hidden: false,
+        content: Vec::new(),
+    };
+    both(&mut model, &mut fake, &made_through, 1_900_000_100);
+    assert!(rested(&mut engine, &mut fake), "a write through a link did not settle");
+    assert_eq!(
+        model.node(0, &src).expect("src").time,
+        before,
+        "the model moved a link's own time for a write through it"
+    );
+    let path = names_of("Users\\me\\Projects\\app\\src");
+    assert_eq!(
+        fake.disk.node(0, &path).expect("src").time,
+        before,
+        "the fake moved a link's own time for a write through it"
+    );
+    let shown = "C:\\Users\\me\\Projects\\app\\src";
+    let theirs = model
+        .entries()
+        .into_iter()
+        .find(|row| row.path == shown)
+        .map(|row| row.time);
+    assert!(theirs.is_some(), "the model shows no row of the link");
+    assert_eq!(
+        row_time(&engine, &fake, shown),
+        theirs,
+        "a link's row differs from the model's"
+    );
+}
+
+/// `C:\P\.gitignore` (`Taxes`, read only inside a repository), `C:\P\Inner`, `C:\Q\Taxes\t.txt`:
+/// keys 1 (the root), 10 (P), 11 (Inner), 12 (Q), 13 (Taxes).
+fn repository_to_be() -> Fake {
+    let mut ignore = leaf(".gitignore");
+    ignore.content = b"Taxes\n".to_vec();
+    let tree = dir(
+        "",
+        1,
+        vec![
+            dir("P", 10, vec![ignore, dir("Inner", 11, Vec::new())]),
+            dir("Q", 12, vec![dir("Taxes", 13, vec![leaf("t.txt")])]),
+        ],
+    );
+    let mut fake = Fake::new(1);
+    fake.disk.add_unit(0, "C:", SourceKind::Journal, tree);
+    fake
+}
+
+/// A wake lists its own targets parents first (D331 item 3, seed 4's shape): `Taxes` moved below
+/// `P` and `P\.git` made in one wake, `P` is listed before `Inner`, so `Inner`'s listing reads `P`'s
+/// rules as a repository's and the moved folder's row, which they hide, does not answer.
+#[test]
+fn a_folder_moved_below_a_new_repository_is_judged_by_its_rules() {
+    let mut fake = repository_to_be();
+    let mut engine = engine_on(&mut fake, scope(), 1);
+    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    assert!(
+        row_time(&engine, &fake, "C:\\Q\\Taxes\\t.txt").is_some(),
+        "the folder to be moved did not answer"
+    );
+    let moved = FsOp::Rename {
+        unit: 0,
+        from: names_of("Q\\Taxes"),
+        parent: names_of("P\\Inner"),
+        name: utf16("Taxes"),
+    };
+    assert!(fake.disk.apply(&moved, 20));
+    made(&mut fake, "P\\.git", true, 21);
+    assert_eq!(engine.wake(&mut fake), Woke::Worked);
+    let hidden = |engine: &Engine, fake: &Fake| {
+        row_time(engine, fake, "C:\\P\\Inner\\Taxes").is_none()
+            && row_time(engine, fake, "C:\\P\\Inner\\Taxes\\t.txt").is_none()
+    };
+    assert!(
+        hidden(&engine, &fake),
+        "a folder moved below a new repository answered a row its rules hide"
+    );
+    assert!(rested(&mut engine, &mut fake), "the new repository did not settle");
+    assert!(
+        hidden(&engine, &fake),
+        "at rest, a folder moved below a new repository answered a row its rules hide"
+    );
+}
+
+/// `E` owed after its exclusion is taken off (D318), and asked; the wake has not listed it.
+fn an_asked_debt() -> (Fake, Engine) {
+    let mut fake = small(SourceKind::Journal);
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    engine
+        .apply_scope(&mut fake, excluding(&["C:\\E"]), Filters::default())
+        .expect("a scope");
+    assert!(rested(&mut engine, &mut fake), "an exclusion did not settle");
+    engine
+        .apply_scope(&mut fake, scope(), Filters::default())
+        .expect("a scope");
+    assert!(
+        engine.index.tree(0).expect("a tree").owes(4),
+        "a folder back from an exclusion was not owed"
+    );
+    (fake, engine)
+}
+
+/// A debt asked and renamed in its own wake is paid by that wake (D331 item 3, seed 223's shape):
+/// its parent is listed first, so the folder's listing is newer than the place its parent gives
+/// it.
+#[test]
+fn a_debt_renamed_in_its_own_wake_is_paid() {
+    let (mut fake, mut engine) = an_asked_debt();
+    made(&mut fake, "E\\new.txt", false, 30);
+    let renamed = FsOp::Rename {
+        unit: 0,
+        from: names_of("E"),
+        parent: Vec::new(),
+        name: utf16("E2"),
+    };
+    assert!(fake.disk.apply(&renamed, 31));
+    assert_eq!(engine.wake(&mut fake), Woke::Worked);
+    assert!(
+        !engine.index.tree(0).expect("a tree").owes(4),
+        "a debt renamed in its own wake was paid before its parent placed it"
+    );
+    assert!(rested(&mut engine, &mut fake), "a renamed debt did not settle");
+    assert!(
+        paths(&engine.index, &fake).contains(&"C:\\E2\\new.txt".to_string()),
+        "a renamed debt's file did not answer"
+    );
+}
+
+/// A debt moved below a folder no deeper than it, in its own wake, is listed before its new parent
+/// places it: it leaves the asked set, is asked again and paid (D331 item 3's second guard).
+#[test]
+fn a_debt_moved_below_a_sibling_is_asked_again() {
+    let (mut fake, mut engine) = an_asked_debt();
+    made(&mut fake, "E\\new.txt", false, 30);
+    let moved = FsOp::Rename {
+        unit: 0,
+        from: names_of("E"),
+        parent: names_of("A"),
+        name: utf16("E2"),
+    };
+    assert!(fake.disk.apply(&moved, 31));
+    assert!(rested(&mut engine, &mut fake), "a moved debt did not settle");
+    assert!(
+        !engine.index.tree(0).expect("a tree").owes(4),
+        "a debt listed before its new parent stayed owed"
+    );
+    assert!(
+        paths(&engine.index, &fake).contains(&"C:\\A\\E2\\new.txt".to_string()),
+        "a moved debt's file did not answer"
+    );
+}
+
+/// A unit at rest keeps its rule cache's entries, those of folders that hold no rule file too:
+/// the same record three times, its folder's listing reads no rule file by name in the second
+/// and third rounds (CHECK-DELTA-C5B B2).
+#[test]
+fn a_record_s_listing_reads_no_rule_file_again() {
+    let (_, mut fake, mut engine) = seeds_engine();
+    let main = names_of("Users\\me\\Projects\\app\\src\\main.rs");
+    for round in 0..3u32 {
+        fake.calls = Some(Vec::new());
+        let write = FsOp::Write {
+            unit: 0,
+            path: main.clone(),
+            kib: 10 + round,
+        };
+        assert!(fake.disk.apply(&write, 100 + round));
+        assert!(rested(&mut engine, &mut fake), "round {round}: a record did not settle");
+        let read = fake
+            .calls
+            .as_ref()
+            .expect("the calls")
+            .iter()
+            .filter(|call| matches!(call, Called::Read { .. } | Called::Probe { .. }))
+            .count();
+        assert!(
+            round == 0 || read == 0,
+            "round {round}: a record's listing read {read} rule files by name again"
+        );
+    }
+}
+
+/// A folder a record made that the follower's filters drop is not listed, nor anything below it:
+/// `A\node_modules\pkg\index.js` and `A\.git\objects` made in one wake list `A` alone (finding 8;
+/// the drop is the filters' own, so with them off, D332, they list as any other folder).
+#[test]
+fn a_folder_the_filters_drop_is_not_crawled() {
+    let mut fake = small(SourceKind::Journal);
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    fake.calls = Some(Vec::new());
+    made(&mut fake, "A\\node_modules", true, 20);
+    made(&mut fake, "A\\node_modules\\pkg", true, 21);
+    made(&mut fake, "A\\node_modules\\pkg\\index.js", false, 22);
+    made(&mut fake, "A\\.git", true, 23);
+    made(&mut fake, "A\\.git\\objects", true, 24);
+    assert!(rested(&mut engine, &mut fake), "the made folders did not settle");
+    assert_eq!(
+        listed(&fake),
+        [2],
+        "a folder the filters drop was listed below its parent"
     );
 }

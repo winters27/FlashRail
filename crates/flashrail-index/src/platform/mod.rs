@@ -120,6 +120,10 @@ pub struct Listing {
     pub outcome: Outcome,
     pub case_sensitive: bool,
     pub children: Vec<Child>,
+    /// The folder's own last-write time, read on the handle the listing holds (on Windows one
+    /// `FileBasicInfo` call): what its entry in its parent's content shows (D330). 0 when the
+    /// listing did not reach the folder.
+    pub time: u32,
 }
 
 pub trait Lister {

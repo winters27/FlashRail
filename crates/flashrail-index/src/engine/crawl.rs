@@ -407,6 +407,10 @@ pub struct RuleCache {
 /// table at 65,537 entries).
 pub const RULES_HELD: usize = 65_536;
 
+/// Entries past which a rule cache at rest forgets the folders that hold no rule file (about
+/// 140 KB of table at 4,096 entries).
+pub const RULES_RESTING: usize = 4_096;
+
 impl RuleCache {
     pub fn new(global: Gitignore) -> Self {
         RuleCache {
@@ -450,6 +454,17 @@ impl RuleCache {
         self.dirs.retain(|_, rules| rules.is_some());
         self.dirs.shrink_to_fit();
         self.built = HashMap::new();
+    }
+
+    /// Lets every matcher go and keeps each folder's entry, those that hold no rule file too, up
+    /// to `RULES_RESTING` entries: the follower's unit is idle, and the next record's listing
+    /// reads nothing by name for the folders above it (CHECK-DELTA-C5B B2).
+    pub fn rest(&mut self) {
+        self.built = HashMap::new();
+        if self.dirs.len() > RULES_RESTING {
+            self.dirs.retain(|_, rules| rules.is_some());
+            self.dirs.shrink_to_fit();
+        }
     }
 
     /// How many folders it holds an entry of.
@@ -562,6 +577,16 @@ impl CrawlState {
         self.comparing
     }
 
+    /// Whether a compare crawl still runs once `outcome`'s batch lands: what that batch's `COMMIT`
+    /// keeps as its crawl flag.
+    pub fn comparing_after(&self, outcome: &ChunkOutcome) -> bool {
+        let found = outcome
+            .found
+            .iter()
+            .any(|(origin, _)| *origin == Origin::Compare);
+        self.comparing && (found || !self.compare.is_empty())
+    }
+
     pub fn is_idle(&self) -> bool {
         self.deep.is_empty() && self.compare.is_empty()
     }
@@ -614,6 +639,9 @@ pub struct ChunkOutcome {
     pub listings: Vec<Listed>,
     /// Folders that answered busy or failing, and whether their subtree is owed with them.
     pub busy: Vec<(u64, bool)>,
+    /// Targets by path that answered busy or failing, and whether deep: a path-addressed unit's
+    /// listing may report no key, so they are listed again by path.
+    pub busy_paths: Vec<(Target, bool)>,
     /// Folders whose listing was refused.
     pub refused: Vec<u64>,
     /// Folders that listed (listed, refused or a placeholder).
@@ -626,6 +654,10 @@ pub struct ChunkOutcome {
     popped: Vec<(Origin, u64)>,
     /// Folders found and not listed, for `apply`.
     found: Vec<(Origin, u64)>,
+    /// Folders a listing in this chunk dropped by the follower's filters and kept for no way, by
+    /// key and by path: the chunk lists none of them (a folder a record made, `.git` or
+    /// `node_modules`, is not crawled only to be dropped).
+    skipped: HashSet<Target>,
 }
 
 /// The unit a chunk lists.
@@ -747,6 +779,11 @@ fn chunk<P: EngineIo + Lister>(
                 }
             }
         };
+        // A folder its parent's listing in this chunk dropped is not listed: the filters said so,
+        // the same call that left it out of its parent's entries.
+        if out.skipped.contains(&item.target) {
+            continue;
+        }
         if let Target::Key(key) = &item.target {
             let key = *key as u64;
             if listed.get(&key).is_some_and(|was| *was || !item.deep) {
@@ -813,7 +850,12 @@ fn take<P: EngineIo + Lister>(
     let outcome = match listing.outcome {
         Outcome::Busy | Outcome::Failed(_) => {
             out.any_failed = true;
-            out.busy.extend(key.map(|key| (key, deep)));
+            let by_path = matches!(target, Target::Path(_));
+            if by_path {
+                out.busy_paths.push((target, deep));
+            } else {
+                out.busy.extend(key.map(|key| (key, deep)));
+            }
             return Ok(());
         }
         Outcome::Gone(_) => {
@@ -848,7 +890,7 @@ fn take<P: EngineIo + Lister>(
         parent,
         name: own_name,
         path: records::join_path(&spelled),
-        time: 0,
+        time: listing.time,
         hidden: false,
         outcome,
         case_sensitive: listing.case_sensitive,
@@ -925,6 +967,12 @@ fn take<P: EngineIo + Lister>(
         let dropped = records::text(&spelled).is_some_and(|text| {
             filtered(&chain, &cache.global, filters, &path, text, is_dir, child.hidden)
         });
+        if dropped && keyed.is_some() && !kept_for_a_way(scope, &context, case, &spelled) {
+            out.skipped.insert(Target::Key(u128::from(child_key)));
+            let mut below = names.clone();
+            below.push(child.name.clone());
+            out.skipped.insert(Target::Path(below));
+        }
         let kind = match (dropped, keyed) {
             (false, Some(kind)) => kind,
             (false, None) => Kind::File,

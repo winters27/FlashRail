@@ -9,7 +9,7 @@ use super::super::records::HEADER;
 use super::super::storage;
 use super::super::tables::Tables;
 use super::super::tree::Tree;
-use super::{forget, let_go, Index, Job};
+use super::{forget, let_go, Index, Job, Kept};
 use crate::platform::{EngineIo, StoreError};
 
 /// What `work` answers, `None` when it panicked: bytes it decoded are not what they should be.
@@ -61,6 +61,7 @@ impl Index {
         unit.scope.dates = Default::default();
         unit.header_only = 0;
         unit.paying = false;
+        unit.kept = Kept::default();
         unit.hidden_since = None;
         unit.kept_since = None;
         unit.ragged = 0;

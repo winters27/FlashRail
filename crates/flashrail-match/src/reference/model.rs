@@ -861,7 +861,10 @@ impl Model {
                 node.hidden = *hidden;
                 node.content = content.clone();
                 folder.push_child(node);
-                folder.time = at;
+                // A write through a junction modifies its target, not the junction (D331).
+                if !folder.reparse {
+                    folder.time = at;
+                }
             }
             Action::Link {
                 unit,
@@ -891,7 +894,10 @@ impl Model {
                 node.link = link;
                 node.hidden = false;
                 folder.push_child(node);
-                folder.time = at;
+                // A write through a junction modifies its target, not the junction (D331).
+                if !folder.reparse {
+                    folder.time = at;
+                }
             }
             Action::Write { unit, path, kib } => {
                 let node = self.node(*unit, path).ok_or(Refused("no such file"))?;
@@ -964,7 +970,9 @@ impl Model {
                 let source = self.folder_mut(*unit, above)?;
                 let index = source.exact(last).expect("found");
                 let mut node = source.remove_child(index);
-                source.time = at;
+                if !source.reparse {
+                    source.time = at;
+                }
                 let target = self.folder_mut(*unit, parent).expect("checked");
                 if !same_entry {
                     if let Some(index) = target.child(name) {
@@ -973,7 +981,9 @@ impl Model {
                 }
                 node.name = name.clone();
                 target.push_child(node);
-                target.time = at;
+                if !target.reparse {
+                    target.time = at;
+                }
             }
             Action::Delete { unit, path } => {
                 let Some((last, above)) = path.split_last() else {
@@ -982,7 +992,10 @@ impl Model {
                 let folder = self.folder_mut(*unit, above)?;
                 let index = folder.exact(last).ok_or(Refused("no such entry"))?;
                 folder.remove_child(index);
-                folder.time = at;
+                // A write through a junction modifies its target, not the junction (D331).
+                if !folder.reparse {
+                    folder.time = at;
+                }
             }
             Action::Hidden { unit, path, on } => {
                 self.node_mut(*unit, path)

@@ -141,6 +141,16 @@ pub struct UnitBatch {
     pub cursor: Option<Cursor>,
 }
 
+/// What a unit's `COMMIT` keeps besides its cursor and stamp counter (SECTION-SCOPE 1.3, R7 5.1):
+/// the crawl flag, the read cursor's USN when the compare crawl began, and the pending set. A
+/// scope-only append repeats the last durable one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    pub flags: u8,
+    pub since: u64,
+    pub pending: Vec<(u64, bool)>,
+}
+
 /// A step-wise job (design 6.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Job {
@@ -217,6 +227,8 @@ struct Unit {
     /// The furthest byte an append has written in this process: what lies between `end` and it
     /// may be whole records of a failed one.
     ragged: u64,
+    /// What its last durable `COMMIT` kept besides its cursor (SECTION-SCOPE 1.3).
+    kept: Kept,
 }
 
 impl Unit {
@@ -228,9 +240,9 @@ impl Unit {
         Commit {
             cursor: self.cursor,
             stamps: self.counter,
-            flags: 0,
-            since: 0,
-            pending: Vec::new(),
+            flags: self.kept.flags,
+            since: self.kept.since,
+            pending: self.kept.pending.clone(),
         }
     }
 }
@@ -257,6 +269,8 @@ pub struct Index {
     /// The one memory state, and how long a due rebuild waited for it last.
     memory: MemoryState,
     memory_wait_ms: u64,
+    /// When memory's wait over a rebuild the bounds made due ends (`next_wake`).
+    memory_until: Option<u64>,
     /// Units whose bytes did not decode, withdrawn at the next call.
     sick: BTreeSet<u32>,
     /// Units withdrawn that nobody was told of yet.
@@ -717,6 +731,7 @@ impl Index {
             retries: BTreeMap::new(),
             memory: MemoryState::new(Rules::Windows),
             memory_wait_ms: 0,
+            memory_until: None,
             sick: BTreeSet::new(),
             withdrawn: Vec::new(),
             generation: 0,
@@ -877,6 +892,11 @@ impl Index {
                     stored: Some(stored),
                     scope: effective,
                     header_only: alone,
+                    kept: Kept {
+                        flags: last.flags,
+                        since: last.since,
+                        pending: last.pending.clone(),
+                    },
                     paying: false,
                     scope_changed_ms: 0,
                     hidden_since: None,
@@ -922,6 +942,7 @@ impl Index {
                         scope_len: 0,
                         scope: StoredScope::default(),
                         header_only: 0,
+                        kept: Kept::default(),
                         paying: false,
                         scope_changed_ms: 0,
                         hidden_since: None,
@@ -942,7 +963,7 @@ impl Index {
             .map(|(id, _)| *id)
             .collect();
         for id in owed {
-            if let Err(StoreError::Stopped) = index.append(io, id, &[], None) {
+            if let Err(StoreError::Stopped) = index.append(io, id, &[], None, None) {
                 return Err(StoreError::Stopped);
             }
         }
@@ -1053,6 +1074,7 @@ impl Index {
                             scope_len: 0,
                             scope: StoredScope::default(),
                             header_only: 0,
+                            kept: Kept::default(),
                             paying: false,
                             scope_changed_ms: 0,
                             hidden_since: None,
@@ -1170,7 +1192,7 @@ impl Index {
             };
             unit.scope_changed_ms = now;
             changed = true;
-            if let Err(StoreError::Stopped) = self.append(io, id, &[], None) {
+            if let Err(StoreError::Stopped) = self.append(io, id, &[], None, None) {
                 return Err(StoreError::Stopped);
             }
         }
@@ -1192,6 +1214,63 @@ impl Index {
     /// The launcher shows: a marked rebuild does not start while it does (6.2).
     pub fn show(&mut self) {
         self.shown = true;
+    }
+
+    /// Whether the follower told the index that a unit's deep listing runs (D323).
+    pub fn deep_running(&self, unit: u32) -> bool {
+        self.units.get(&unit).is_some_and(|unit| unit.paying)
+    }
+
+    /// What a unit's last durable `COMMIT` kept besides its cursor (SECTION-SCOPE 1.3).
+    pub fn kept(&self, unit: u32) -> Option<Kept> {
+        self.units.get(&unit).map(|unit| unit.kept.clone())
+    }
+
+    /// A unit's compare crawl listed it whole: its `SCOPE` takes the versions in force, with the
+    /// next append (SECTION-SCOPE 1.3: the versions it was last crawled whole under).
+    pub fn crawled_whole(&mut self, unit: u32) {
+        let (noise, defaults) = (self.scope.noise_version, self.scope.defaults_version);
+        if let Some(unit) = self.units.get_mut(&unit) {
+            unit.scope.noise_version = noise;
+            unit.scope.defaults_version = defaults;
+        }
+    }
+
+    /// When the index asks to be woken, for every unit at once (SECTION-SCOPE 6.2, C4A4 b6): now
+    /// while a job can take a step; else the earliest end of a wait over a rebuild the bounds made
+    /// due (its backoff, else memory's wait). A mark, a blocked step and a waiting switch ask for
+    /// none: they go on at a wake that happens anyway.
+    pub fn next_wake(&self, now: u64) -> Option<u64> {
+        if self.wants_a_step() {
+            return Some(now);
+        }
+        if self.job.is_some() {
+            return None;
+        }
+        let memory = self.memory_until.filter(|at| *at > now);
+        self.units
+            .iter()
+            .filter(|(id, unit)| unit.made && unit.meta.present && self.bound_due(**id))
+            .filter_map(|(id, _)| {
+                let state = self.retries.get(id);
+                let backoff = state.and_then(|state| state.next_rebuild_ms);
+                backoff.filter(|at| *at > now).or(memory)
+            })
+            .min()
+    }
+
+    /// Whether the bounds make a unit's rebuild due (design 4.1, D323): its first base (its list
+    /// holds entries and its base none, S6b), the cap, the dead bits, or a paid region while its
+    /// deep listing runs. Such a rebuild does not wait for a mark's start.
+    fn bound_due(&self, id: u32) -> bool {
+        let unit = &self.units[&id];
+        let changed = unit.tree.changed;
+        let first = unit.tables.base.entries() == 0 && changed > 0;
+        let paid = unit.paying && unit.header_only >= self.bounds.paid;
+        first
+            || changed >= self.bounds.cap
+            || unit.tree.dead_count >= self.bounds.dead
+            || paid
     }
 
     /// The scope and table in force in a unit (SECTION-SCOPE 1.3).
@@ -1284,11 +1363,24 @@ impl Index {
         io: &mut dyn EngineIo,
         batches: Vec<UnitBatch>,
     ) -> Result<bool, StoreError> {
+        self.batch_kept(io, batches, &BTreeMap::new())
+    }
+
+    /// [`Index::batch`], with what each unit's `COMMIT` keeps (`kept`, by unit) and whether that
+    /// `COMMIT` is written when the unit's listings append no `REPL`. A unit not in `kept` repeats
+    /// what its last kept.
+    pub fn batch_kept(
+        &mut self,
+        io: &mut dyn EngineIo,
+        batches: Vec<UnitBatch>,
+        kept: &BTreeMap<u32, (Kept, bool)>,
+    ) -> Result<bool, StoreError> {
         self.heal(io)?;
         let mut changed = false;
         let mut failure = None;
         for batch in batches {
-            match self.unit_batch(io, batch) {
+            let unit = batch.unit;
+            match self.unit_batch(io, batch, kept.get(&unit)) {
                 Ok(appended) => changed |= appended,
                 Err(StoreError::Stopped) => return Err(StoreError::Stopped),
                 Err(error) => {
@@ -1322,7 +1414,12 @@ impl Index {
         }
     }
 
-    fn unit_batch(&mut self, io: &mut dyn EngineIo, batch: UnitBatch) -> Result<bool, StoreError> {
+    fn unit_batch(
+        &mut self,
+        io: &mut dyn EngineIo,
+        batch: UnitBatch,
+        kept: Option<&(Kept, bool)>,
+    ) -> Result<bool, StoreError> {
         let id = batch.unit;
         if !self.units.contains_key(&id) {
             return Ok(false);
@@ -1372,6 +1469,50 @@ impl Index {
                     None => {}
                 }
             }
+            // A folder's own time lives in its parent's entry (D330). Where a listing's time
+            // differs from the entry its current parent holds for it, and the parent is not
+            // listed in this batch, that entry takes the listing's time: a record of the parent
+            // under its own newest header, so its stamp and its currency do not move. A time of 0
+            // is none (a listing built by hand); an entry that does not show keeps its own.
+            let in_batch: HashSet<u64> = listings.iter().map(|listed| listed.header.key).collect();
+            let mut moved: BTreeMap<u64, Vec<Entry>> = BTreeMap::new();
+            for listed in &listings {
+                let header = &listed.header;
+                let parent = header.parent;
+                if header.time == 0 || parent == 0 || in_batch.contains(&parent) {
+                    continue;
+                }
+                if !tree.is_current(&tables.base, parent) {
+                    continue;
+                }
+                let held = tables.child(parent, &header.name).filter(|entry| {
+                    matches!(entry.kind, Kind::Folder | Kind::Link | Kind::Partial)
+                        && entry.key == header.key
+                        && entry.time != header.time
+                });
+                if let Some(entry) = held {
+                    let changed = moved.entry(parent).or_default();
+                    changed.push(Entry {
+                        time: header.time,
+                        ..entry
+                    });
+                }
+            }
+            for (parent, mut changed) in moved {
+                let (Some(header), Some(content)) = (tables.header(parent), tables.content(parent))
+                else {
+                    continue;
+                };
+                changed.sort_by(|one, two| one.name.cmp(&two.name));
+                repls.push(Repl {
+                    header,
+                    whole: false,
+                    changed,
+                    removed: Vec::new(),
+                    total: content.len() as u32,
+                    dates: Vec::new(),
+                });
+            }
             Ok((repls, stamped))
         })?;
         let Some((repls, stamped)) = prepared else {
@@ -1380,22 +1521,26 @@ impl Index {
         self.counts.merge_steps += steps;
         let unit = self.units.get_mut(&id).expect("a known unit");
         unit.tables.stamp(io.storage(), &stamped)?;
-        if repls.is_empty() {
+        // A batch that appends no `REPL` writes a `COMMIT` alone only when its follower says so.
+        let forced = kept.is_some_and(|(_, force)| *force);
+        if repls.is_empty() && !forced {
             return Ok(false);
         }
-        self.append(io, id, &repls, batch.cursor)?;
-        Ok(true)
+        self.append(io, id, &repls, batch.cursor, kept.map(|(kept, _)| kept))?;
+        Ok(!repls.is_empty())
     }
 
     /// Appends `repls` to a unit's list, an owed `SCOPE` first, then one `COMMIT` carrying
-    /// `cursor` (else the unit's last) and one flush, and applies them to its tables (design
-    /// 4.1). The tables' room and the list's mapping are there before anything is written.
+    /// `cursor` (else the unit's last) and `kept` (else what its last kept: a scope-only append
+    /// repeats it, SECTION-SCOPE 1.3) and one flush, and applies them to its tables (design 4.1).
+    /// The tables' room and the list's mapping are there before anything is written.
     fn append(
         &mut self,
         io: &mut dyn EngineIo,
         id: u32,
         repls: &[Repl],
         cursor: Option<Cursor>,
+        kept: Option<&Kept>,
     ) -> Result<(), StoreError> {
         self.make(io, id)?;
         let scope = self.scope_of(id);
@@ -1414,12 +1559,13 @@ impl Index {
             at += encoded.len() as u64;
         }
         let cursor = cursor.or(unit.cursor);
+        let kept = kept.cloned().unwrap_or_else(|| unit.kept.clone());
         let mut commit = Commit {
             cursor,
             stamps: unit.counter,
-            flags: 0,
-            since: 0,
-            pending: Vec::new(),
+            flags: kept.flags,
+            since: kept.since,
+            pending: kept.pending.clone(),
         }
         .encode();
         let end = at + commit.len() as u64;
@@ -1451,6 +1597,7 @@ impl Index {
         let unit = self.units.get_mut(&id).expect("a known unit");
         unit.end = end;
         unit.cursor = cursor;
+        unit.kept = kept;
         if owed {
             unit.scope_len = opening.len() as u64;
             unit.stored = Some(scope);
@@ -1535,14 +1682,7 @@ impl Index {
             if !unit.made {
                 continue;
             }
-            let changed = unit.tree.changed;
-            let dead = unit.tree.dead_count;
-            // A unit's first base: its list holds entries and its base none (S6b).
-            let first = unit.tables.base.entries() == 0 && changed > 0;
-            // A deep listing that pays a large region folds it as it goes (D323).
-            let paid = unit.paying && unit.header_only >= self.bounds.paid;
-            let due = first || changed >= self.bounds.cap || dead >= self.bounds.dead || paid;
-            if due && self.may_begin(io, id) {
+            if self.bound_due(id) && self.may_begin(io, id) {
                 self.marked_job = false;
                 return Ok(Some(rebuild(id)));
             }

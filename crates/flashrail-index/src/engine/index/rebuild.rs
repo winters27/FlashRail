@@ -117,6 +117,7 @@ impl Index {
         let run_bytes = state.run_bytes(self.bounds.run_bytes);
         io.set_retry_timer(None);
         self.memory_wait_ms = 0;
+        self.memory_until = None;
         self.attempts += 1;
         // The demotion follows the roots that answer at L (1.1).
         let roots: HashSet<u64> = self.units[&id]
@@ -311,7 +312,8 @@ impl Index {
         }
         let (first, longest) = MEMORY_WAIT_MS;
         self.memory_wait_ms = (self.memory_wait_ms * 2).clamp(first, longest);
-        io.set_retry_timer(Some(now + self.memory_wait_ms));
+        self.memory_until = Some(now + self.memory_wait_ms);
+        io.set_retry_timer(self.memory_until);
         false
     }
 
