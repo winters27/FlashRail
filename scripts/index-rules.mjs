@@ -81,20 +81,29 @@ export function indexSeams(files) {
   return found;
 }
 
+/** A Storage result nobody reads, in each shape a statement can hide one. */
+const SWALLOWED = [
+  ["`let _ = ...storage()`", /\blet\s+_\w*\s*=[^;]*\.storage\s*\(\s*\)/g],
+  ["`_ = ...storage()`", /[;{}]\s*_\s*=(?!>)[^;]*\.storage\s*\(\s*\)/g],
+  ["`...storage()....ok()`", /\.storage\s*\(\s*\)[^;]*\.ok\s*\(\s*\)/g],
+];
+
 /** No swallowed Storage calls or `.expect("mapped` panics under `src/engine/` (card F1.2b). */
 export function engineSafety(files) {
   const found = [];
   for (const { path, text } of files) {
     if (!path.startsWith(`${INDEX}/src/engine/`)) continue;
     const lexed = code(text);
-    for (const hit of lexed.matchAll(/\blet\s+_\s*=[^;]*\.storage\s*\(\s*\)/g)) {
-      found.push(
-        problem(
-          path,
-          lineOf(text, hit.index),
-          "swallows a Storage result via `let _ = ...storage()`: propagate StoreError::Stopped cleanly",
-        ),
-      );
+    for (const [shape, rule] of SWALLOWED) {
+      for (const hit of lexed.matchAll(rule)) {
+        found.push(
+          problem(
+            path,
+            lineOf(text, hit.index),
+            `swallows a Storage result via ${shape}: propagate StoreError::Stopped cleanly`,
+          ),
+        );
+      }
     }
     for (const hit of text.matchAll(/\.expect\s*\(\s*"mapped/g)) {
       found.push(
@@ -197,6 +206,23 @@ export function selfTests() {
     "a swallowed io.storage() call over several lines",
     engineSafety(rs(`${INDEX}/src/engine/index.rs`, "fn f(io: &mut dyn EngineIo) {\n    let _ = io\n        .storage()\n        .close(\"a\");\n}\n")),
     true,
+  );
+  for (const hidden of [
+    "fn f(io: &mut dyn EngineIo) { let _closed = io.storage().close(\"a\"); }\n",
+    "fn f(io: &mut dyn EngineIo) { _ = io.storage().close(\"a\"); }\n",
+    "fn f(io: &mut dyn EngineIo) { io.storage().close(\"a\").ok(); }\n",
+  ]) {
+    expect(`a swallowed io.storage() call: ${hidden.trim()}`, engineSafety(rs(`${INDEX}/src/engine/index.rs`, hidden)), true);
+  }
+  expect(
+    "a match arm before an io.storage() call",
+    engineSafety(rs(`${INDEX}/src/engine/index.rs`, "fn f(io: &mut dyn EngineIo) { match 1 { 0 => {} _ => {} }\n match 1 { 0 => {}\n _ => io.storage().close(\"a\") } }\n")),
+    false,
+  );
+  expect(
+    "a named and read io.storage() result",
+    engineSafety(rs(`${INDEX}/src/engine/index.rs`, "fn f(io: &mut dyn EngineIo) -> Result<(), StoreError> { let closed = io.storage().close(\"a\"); closed }\n")),
+    false,
   );
   expect(
     "propagated io.storage() call in the engine",

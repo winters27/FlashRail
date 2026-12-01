@@ -140,6 +140,13 @@ impl Deletes {
         self.waiting.insert(file);
     }
 
+    /// These files are about to be made: their old ones wait no more.
+    pub fn forgive(&mut self, files: &[String]) {
+        for file in files {
+            self.waiting.remove(file);
+        }
+    }
+
     /// Tries every waiting delete. A refusal keeps it; a stop ends the try.
     pub fn retry(&mut self, io: &mut dyn Storage) -> Result<(), StoreError> {
         let waiting: Vec<String> = self.waiting.iter().cloned().collect();

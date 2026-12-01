@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap};
 use super::base::{ext_hash, signature, BaseView};
 use super::publish::{anchor, Anchoring};
 use super::records::{repl_entry_in, EntryIn};
-use super::tables::{mixed, u32_at, u64_at, Read, Table};
+use super::tables::{mixed, sound, u32_at, u64_at, Read, Table};
 use super::tree::Tree;
 use crate::platform::{Storage, StoreError};
 
@@ -190,7 +190,8 @@ pub fn entries<'a>(
 ) -> impl Iterator<Item = (u64, EntryIn<'a>)> + 'a {
     slots.chunks_exact(SLOT).filter_map(move |slot| {
         let id = Id::read(slot).filter(|id| id.unit == unit)?;
-        Some((id.folder, entry_at(list, &base, id.record, id.item)?))
+        let entry = entry_at(list, &base, id.record, id.item);
+        Some((id.folder, sound(entry, "a slot's entry")))
     })
 }
 
@@ -323,9 +324,8 @@ impl Scan {
                 next.kept[at as usize / 64] |= 1 << (at % 64);
                 continue;
             }
-            let Some(entry) = entry_at(read.list, &read.base, id.record, id.item) else {
-                continue;
-            };
+            let entry = entry_at(read.list, &read.base, id.record, id.item);
+            let entry = sound(entry, "a change entry");
             let (rank, time) = anchor(
                 &read.base,
                 tree,

@@ -11,8 +11,8 @@
 //! ordered as `Catalog::search_at` does with the path built as a string: H, the routes over the
 //! base (card F1.3), replaces the full pass and keeps the order.
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -23,6 +23,7 @@ use flashrail_match::matcher::{
 use flashrail_match::scope::SYSTEM;
 
 use super::base::{Base, BaseView, SUB};
+use super::index::guarded;
 use super::order;
 use super::records::{text, EntryIn, Kind};
 pub use super::scan::SCAN_ENTRY;
@@ -125,6 +126,8 @@ pub struct Shared {
     pub next: Option<Next>,
     /// The scan array of the value mapped.
     pub scan: Scan,
+    /// Units whose bytes did not decode for a query: the writer withdraws them.
+    pub sick: BTreeSet<u32>,
     pub anchoring: Anchoring,
     rows: Option<(u64, Rc<Vec<Row>>)>,
     /// The last queries' answers, each at its widest asked limit, for the value mapped: a shorter
@@ -316,7 +319,12 @@ impl Search {
         }
         let rows = {
             let slots = shared.scan.view(store).ok()?;
-            Rc::new(walk(&value, store, slots).ok()?)
+            let under = Cell::new(None);
+            let Some(rows) = guarded(|| walk(&value, store, slots, &under)).ok()? else {
+                shared.sick.extend(under.get());
+                return None;
+            };
+            Rc::new(rows)
         };
         shared.rows = Some((value.generation, rows.clone()));
         Some(rows)
@@ -358,19 +366,30 @@ impl Search {
         // can answer are made, then ordered under the D309 (b) ranking rules.
         let judge = Judge::new(query, only_in, now, offset_secs, bucket);
         let mut by_root: Vec<Vec<Row>> = vec![Vec::new(); value.roots.len()];
-        {
+        let under = Cell::new(None);
+        let read = {
             let shared = self.shared.borrow();
             let Ok(slots) = shared.scan.view(store) else {
                 return Vec::new();
             };
-            let read = visit(&value, store, slots, &mut |at, seen| {
-                if judge.passes(seen) {
-                    by_root[at].push(seen.row());
-                }
-            });
-            if read.is_err() {
+            guarded(|| {
+                visit(&value, store, slots, &under, &mut |at, seen| {
+                    // A panic of the judge is no unit's bytes.
+                    under.set(None);
+                    if judge.passes(seen) {
+                        by_root[at].push(seen.row());
+                    }
+                    under.set(Some(seen.unit));
+                })
+            })
+        };
+        match read {
+            Ok(Some(())) => {}
+            Ok(None) => {
+                self.shared.borrow_mut().sick.extend(under.get());
                 return Vec::new();
             }
+            Err(_) => return Vec::new(),
         }
         let candidates = first_roots_first(by_root);
         let widest = limit.max(200);
@@ -404,12 +423,22 @@ impl Search {
         let Some(value) = value else {
             return Ok(());
         };
-        let shared = self.shared.borrow();
-        shared
-            .scan
-            .view(store)
-            .and_then(|slots| liveness_of(&value, store, slots))
-            .unwrap_or_else(|error| Err(format!("the store does not read: {error:?}")))
+        let under = Cell::new(None);
+        let read = {
+            let shared = self.shared.borrow();
+            shared
+                .scan
+                .view(store)
+                .and_then(|slots| guarded(|| liveness_of(&value, store, slots, &under)))
+        };
+        match read {
+            Ok(Some(answer)) => answer,
+            Ok(None) => {
+                self.shared.borrow_mut().sick.extend(under.get());
+                Err(format!("a unit does not decode: {:?}", under.get()))
+            }
+            Err(error) => Err(format!("the store does not read: {error:?}")),
+        }
     }
 }
 
@@ -421,13 +450,15 @@ fn liveness_of(
     value: &Published,
     store: &dyn Storage,
     slots: &[u8],
+    under: &Cell<Option<u32>>,
 ) -> Result<Result<(), String>, StoreError> {
     let mut walked: HashSet<Answered> = HashSet::new();
-    visit(value, store, slots, &mut |_, seen| {
+    visit(value, store, slots, under, &mut |_, seen| {
         walked.insert((seen.unit, seen.key, seen.name.as_bytes().to_vec()));
     })?;
     let mut live: HashSet<Answered> = HashSet::new();
     for unit in value.units.iter().filter(|unit| unit.present) {
+        under.set(Some(unit.unit));
         let base = unit.base.view(store)?;
         let tree = &*unit.tree;
         for rank in 0..base.entries() {
@@ -565,6 +596,7 @@ fn visit(
     value: &Published,
     store: &dyn Storage,
     slots: &[u8],
+    under: &Cell<Option<u32>>,
     each: &mut dyn FnMut(usize, &Seen<'_>),
 ) -> Result<(), StoreError> {
     for (at_root, root) in value.roots.iter().enumerate() {
@@ -575,6 +607,7 @@ fn visit(
         else {
             continue;
         };
+        under.set(Some(unit.unit));
         let base = unit.base.view(store)?;
         let base = &base;
         let list = unit.list(store)?;
@@ -735,9 +768,14 @@ fn entry_kind(
 /// Every row of a value. A path an earlier root's walk answered is not answered again by a
 /// later root's, as today's walk keeps the first; inside one walk nothing is folded together, so
 /// an entry answering twice shows twice.
-fn walk(value: &Published, store: &dyn Storage, slots: &[u8]) -> Result<Vec<Row>, StoreError> {
+fn walk(
+    value: &Published,
+    store: &dyn Storage,
+    slots: &[u8],
+    under: &Cell<Option<u32>>,
+) -> Result<Vec<Row>, StoreError> {
     let mut by_root: Vec<Vec<Row>> = vec![Vec::new(); value.roots.len()];
-    visit(value, store, slots, &mut |at, seen| by_root[at].push(seen.row()))?;
+    visit(value, store, slots, under, &mut |at, seen| by_root[at].push(seen.row()))?;
     Ok(first_roots_first(by_root))
 }
 

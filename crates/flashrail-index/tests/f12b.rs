@@ -1694,6 +1694,273 @@ fn a_scan_write_that_fails_fails_no_publish() {
     assert!(failed >= 2, "only {failed} writes were the scan's");
 }
 
+// ------------------------------------------------------------------ the guards
+
+/// Two units of the same two files, both settled in a base of their own, then changed.
+fn two_units(fake: &mut Fake) -> Index {
+    let meta = |id: u32, mount: &str| UnitMeta {
+        id,
+        mount: mount.into(),
+        root: 1,
+        present: true,
+    };
+    let scope = Scope {
+        roots: vec!["C:\\".into(), "D:\\".into()],
+        ..scope()
+    };
+    let bounds = Bounds {
+        growth: 4096,
+        ..Bounds::FULL
+    };
+    let metas = vec![meta(0, "C:"), meta(1, "D:")];
+    let mut index = Index::open(fake, 1, scope, bounds, metas).expect("open");
+    for listings in [vec![root(), d(&["a.txt"])], vec![d(&["a.txt", "b.txt"])]] {
+        let of = |unit: u32| UnitBatch {
+            unit,
+            listings: listings.clone(),
+            cursor: None,
+        };
+        index.batch(fake, vec![of(0), of(1)]).expect("a batch");
+        for _ in 0..2 {
+            settle(&mut index, fake);
+            index.retry(fake).expect("a wake");
+        }
+    }
+    // Each unit in a base of its own, whichever fell due first.
+    let nudge = |unit: u32, name: &str| UnitBatch {
+        unit,
+        listings: vec![d(&["a.txt", "b.txt", name])],
+        cursor: None,
+    };
+    for name in ["c.txt", "d.txt"] {
+        index
+            .batch(fake, vec![nudge(0, name), nudge(1, name)])
+            .expect("a batch");
+        settle(&mut index, fake);
+    }
+    assert!(index.pair(0).expect("a pair").0 > 0 && index.pair(1).expect("a pair").0 > 0);
+    assert_eq!(paths(&index, fake).len(), 8, "{:?}", paths(&index, fake));
+    index
+}
+
+fn changed_batch(unit: u32) -> Vec<UnitBatch> {
+    vec![UnitBatch {
+        unit,
+        listings: vec![d(&["b.txt", "e.txt"])],
+        cursor: None,
+    }]
+}
+
+/// What reads a unit: each of these is asked after its bytes went bad.
+#[derive(Clone, Copy, Debug)]
+enum Reads {
+    Publish,
+    Query,
+    Liveness,
+    Batch,
+    Rewrite,
+    Scope,
+}
+
+/// After unit 0's bytes went bad, what `reads` asks withdraws it: the other unit answers on, what
+/// it held is let go, the unit is named to be listed again, and comes back.
+fn withdrawn(fake: &mut Fake, mut index: Index, reads: Reads, what: &str) {
+    let other: Vec<String> = paths_of(&index, fake, "D:\\");
+    match reads {
+        Reads::Publish => {
+            let away = UnitMeta {
+                id: 1,
+                mount: "D:".into(),
+                root: 1,
+                present: false,
+            };
+            let back = UnitMeta {
+                present: true,
+                ..away.clone()
+            };
+            index.set_units(fake, vec![away]).expect("a publish");
+            index.set_units(fake, vec![back]).expect("a publish");
+        }
+        Reads::Query => {
+            let found = index.search().query(&fake.store, "txt", &[], 50, 0, 0, false);
+            assert!(found.is_empty(), "{what}: {found:?}");
+            index.retry(fake).expect("a wake");
+        }
+        Reads::Liveness => {
+            assert!(index.search().liveness(&fake.store).is_err(), "{what}");
+            index.retry(fake).expect("a wake");
+        }
+        Reads::Batch => {
+            let answer = index.batch(fake, changed_batch(0));
+            assert_eq!(answer, Err(StoreError::Missing), "{what}");
+        }
+        Reads::Rewrite => {
+            index.start(false);
+            let answer = index.step(fake);
+            assert_eq!(answer, Err(StoreError::Missing), "{what}");
+        }
+        Reads::Scope => {
+            let opened = Scope {
+                excluded: Vec::new(),
+                ..index.scope().clone()
+            };
+            index.set_scope(fake, opened).expect("a scope");
+        }
+    }
+    index.retry(fake).expect("a wake");
+    assert_eq!(index.counts.quarantined, 1, "{what}");
+    assert_eq!(index.take_withdrawn(), [0], "{what}");
+    assert!(index.take_withdrawn().is_empty(), "{what}");
+    assert_eq!(paths(&index, fake), other, "{what}: the other unit");
+    assert!(index.job().is_none() && index.settled(), "{what}");
+    assert_eq!(fake.store.maps_held(), maps(&index), "{what}: its mappings");
+    let again = |listings: Vec<Listed>| {
+        vec![UnitBatch {
+            unit: 0,
+            listings,
+            cursor: None,
+        }]
+    };
+    let listings = again(vec![root(), d(&["a.txt", "b.txt"])]);
+    assert_eq!(index.batch(fake, listings), Ok(true), "{what}");
+    let mut whole = vec!["C:\\D\\a.txt", "C:\\D\\b.txt", "C:\\top.txt"];
+    assert_eq!(paths_of(&index, fake, "C:\\"), whole, "{what}: it came back");
+    settle(&mut index, fake);
+    assert_eq!(paths_of(&index, fake, "C:\\"), whole, "{what}: after its rebuild");
+    assert_eq!(fake.store.maps_held(), maps(&index), "{what}");
+    fake.store = ended(index, fake);
+    fake.process_ended();
+    let index = open(fake);
+    whole.sort_unstable();
+    assert_eq!(paths_of(&index, fake, "C:\\"), whole, "{what}: after a reopen");
+}
+
+fn paths_of(index: &Index, fake: &Fake, root: &str) -> Vec<String> {
+    let mut all = paths(index, fake);
+    all.retain(|path| path.starts_with(root));
+    all
+}
+
+/// A base whose files went bad while it was mapped: whatever reads it, its unit is withdrawn.
+#[test]
+fn a_corrupt_base_is_withdrawn_wherever_it_is_read() {
+    for reads in [Reads::Publish, Reads::Query, Reads::Liveness, Reads::Batch] {
+        let mut fake = Fake::new(1);
+        let index = two_units(&mut fake);
+        let n = index.pair(0).expect("a pair").0;
+        for name in ["nodes.bin", "fents.bin", "kidx.bin", "kids.bin"] {
+            let file = base::file_name(0, n, name);
+            let len = fake.store.bytes(&file).expect("a file").len();
+            fake.store.write(&file, 0, &vec![0xEE; len]).expect("the damage");
+        }
+        withdrawn(&mut fake, index, reads, &format!("{reads:?}"));
+    }
+}
+
+/// A record of the list that went bad after it was applied: the same.
+#[test]
+fn a_corrupt_record_is_withdrawn_wherever_it_is_read() {
+    for reads in [
+        Reads::Publish,
+        Reads::Query,
+        Reads::Liveness,
+        Reads::Batch,
+        Reads::Rewrite,
+        Reads::Scope,
+    ] {
+        let mut fake = Fake::new(1);
+        let mut index = two_units(&mut fake);
+        if matches!(reads, Reads::Scope) {
+            let closed = Scope {
+                excluded: vec!["C:\\D\\x".into()],
+                ..index.scope().clone()
+            };
+            index.set_scope(&mut fake, closed).expect("an exclusion");
+        }
+        // More records than the other unit's, so the job asked for is this one's.
+        index.batch(&mut fake, changed_batch(0)).expect("a batch");
+        let mut extra = changed_batch(0);
+        extra[0].listings = vec![Listed {
+            entries: vec![folder("D", 2), file("top.txt", 1), file("top2.txt", 1)],
+            ..root()
+        }];
+        index.batch(&mut fake, extra).expect("a batch");
+        // Kept for this generation: `withdrawn` reads them after the damage.
+        assert_eq!(paths(&index, &fake).len(), 8, "{reads:?}");
+        let (n, k, _) = index.pair(0).expect("a pair");
+        let list = storage::list_name(0, n, k);
+        let bytes = fake.store.read(&list).expect("the list");
+        for (at, len, kind) in frames(&bytes) {
+            if kind == REPL {
+                fake.store
+                    .write(&list, at as u64, &vec![0xFF; len])
+                    .expect("the damage");
+            }
+        }
+        withdrawn(&mut fake, index, reads, &format!("{reads:?}"));
+    }
+}
+
+/// A reload whose list does not replay to its end withdraws its unit: nothing reads the
+/// half-applied tables.
+#[test]
+fn a_reload_that_does_not_replay_withdraws_the_unit() {
+    let mut fake = Fake::new(1);
+    let mut index = two_units(&mut fake);
+    let (n, k, _) = index.pair(0).expect("a pair");
+    let list = storage::list_name(0, n, k);
+    let bytes = fake.store.read(&list).expect("the list");
+    let (at, _, _) = frames(&bytes)
+        .into_iter()
+        .find(|(_, _, kind)| *kind == COMMIT)
+        .expect("a COMMIT");
+    // A `COMMIT` is read by a replay alone.
+    fake.store.write(&list, at as u64 + 4, &[0xEE; 4]).expect("the damage");
+    let other = paths_of(&index, &fake, "D:\\");
+    fake.store.fail_table_write = Some(0);
+    let answer = index.batch(&mut fake, changed_batch(0));
+    assert_eq!(answer, Err(StoreError::Missing));
+    assert_eq!((index.counts.quarantined, index.counts.reloads), (1, 0));
+    assert_eq!(index.take_withdrawn(), [0]);
+    assert_eq!(paths(&index, &fake), other);
+    assert_eq!(fake.store.maps_held(), maps(&index));
+}
+
+/// An open whose store refuses it past its bases leaves no mapping, no range and no file, and the
+/// next open is whole.
+#[test]
+fn an_open_that_fails_leaves_nothing() {
+    let mut fake = Fake::new(1);
+    let mut index = first(&mut fake, scope());
+    settle(&mut index, &mut fake);
+    assert!(batch(&mut index, &mut fake, vec![d(&["b.txt"])]));
+    let shown = paths(&index, &fake);
+    let (n, k, end) = index.pair(0).expect("a pair");
+    fake.store = ended(index, &mut fake);
+    fake.process_ended();
+    // What a torn append leaves: an open zeroes it, and this one cannot.
+    let list = storage::list_name(0, n, k);
+    fake.store.write(&list, end + 9, &[7; 3]).expect("the tail");
+    fake.store.fail_write = Some(0);
+    let meta = UnitMeta {
+        id: 0,
+        mount: "C:".into(),
+        root: 1,
+        present: true,
+    };
+    let bounds = Bounds {
+        growth: 4096,
+        ..Bounds::FULL
+    };
+    let opened = Index::open(&mut fake, 1, scope(), bounds, vec![meta]);
+    assert_eq!(opened.map(|_| ()).err(), Some(StoreError::Full));
+    assert_eq!((fake.store.maps_held(), table_files(&fake), scan_files(&fake)), (0, 0, 0));
+    assert!(fake.faults.ranges.is_empty());
+    let index = open(&mut fake);
+    assert_eq!(paths(&index, &fake), shown);
+    assert_eq!(fake.store.maps_held(), maps(&index));
+}
+
 // ------------------------------------------------------------------ the pending set, retries
 
 /// A pending folder is due 1, 4 and 16 s after its failures, then at a summon; a record on it

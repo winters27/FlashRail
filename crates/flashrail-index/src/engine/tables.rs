@@ -55,6 +55,14 @@ pub(super) fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
 }
 
+/// What must decode. A caller's guard takes its unit away when it does not.
+pub(super) fn sound<T>(value: Option<T>, what: &str) -> T {
+    match value {
+        Some(value) => value,
+        None => panic!("{what} does not decode"),
+    }
+}
+
 fn some(value: u32) -> Option<u32> {
     (value != NONE).then_some(value)
 }
@@ -165,7 +173,7 @@ impl<'a> Folders<'a> {
     fn folder(&self, slot: &[u8]) -> Option<Folder<'a>> {
         let at = u64_at(slot, 8)?;
         Some(Folder {
-            header: repl_head_at(self.list, at)?,
+            header: sound(repl_head_at(self.list, at), "a folder's record"),
             at,
             ordinal: some(u32_at(slot, 16)?),
             root: u32_at(slot, 20)?,
@@ -480,10 +488,9 @@ impl<'a> Read<'a> {
                 continue;
             }
             left -= 1;
-            if let Some(node) = Node::read(self.nodes, at - 1) {
-                each(&node);
-                stack.extend(node.child);
-            }
+            let node = sound(Node::read(self.nodes, at - 1), "a node");
+            each(&node);
+            stack.extend(node.child);
         }
     }
 
@@ -493,11 +500,9 @@ impl<'a> Read<'a> {
         let mut out = Vec::new();
         if let Some(folder) = self.folders.get(&key) {
             self.each(folder.root, &mut |node| {
-                let name = node.name(self.list, &self.base);
-                if let (true, Some(name), Some(change)) =
-                    (node.live(), name, node.change(self.list))
-                {
-                    out.push((name, change));
+                if node.live() {
+                    let name = sound(node.name(self.list, &self.base), "a name");
+                    out.push((name, sound(node.change(self.list), "an entry")));
                 }
             });
         }
@@ -510,12 +515,13 @@ impl<'a> Read<'a> {
         let mut out = Vec::new();
         if let Some(folder) = self.folders.get(&key) {
             self.each(folder.root, &mut |node| {
-                let Some(name) = node.name(self.list, &self.base).filter(|_| node.live()) else {
+                if !node.live() {
                     return;
-                };
-                let entry = (node.what & SOURCE == ENTRY)
-                    .then(|| repl_entry_in(self.list, node.at, node.item))
-                    .flatten();
+                }
+                let name = sound(node.name(self.list, &self.base), "a name");
+                let entry = (node.what & SOURCE == ENTRY).then(|| {
+                    sound(repl_entry_in(self.list, node.at, node.item), "an entry")
+                });
                 out.push(Differs {
                     name,
                     at: node.at,
@@ -547,9 +553,9 @@ impl<'a> Read<'a> {
             self.nodes.len() / NODE,
             |at| Node::read(self.nodes, at),
             |node| node.name(self.list, &self.base),
-        )?;
-        match found {
-            Seek::Found(_, node) if node.live() => node.change(self.list),
+        );
+        match sound(found, "a folder's names") {
+            Seek::Found(_, node) if node.live() => Some(sound(node.change(self.list), "an entry")),
             _ => None,
         }
     }

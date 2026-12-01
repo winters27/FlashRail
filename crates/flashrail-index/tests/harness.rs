@@ -4967,6 +4967,11 @@ impl IndexUnderTest for Real {
         if fake.store.stopped {
             return Woke::Died;
         }
+        // A unit the index withdrew is handed whole again, as a follower crawls it.
+        for unit in self.engine.take_withdrawn() {
+            self.handed.retain(|(at, _), _| *at != unit);
+            self.given.retain(|(at, _), _| *at != unit);
+        }
         let metas = self.metas();
         if self.engine.set_units(fake, metas).is_err() {
             return if fake.store.stopped {
@@ -5079,6 +5084,10 @@ impl IndexUnderTest for Real {
     }
 
     fn store_check(&self, store: &dyn Storage) -> Result<(), String> {
+        // Nothing here damages a byte: a unit withdrawn is the engine's own panic.
+        if self.engine.counts.quarantined > 0 {
+            return Err("a unit was withdrawn with nothing damaged".into());
+        }
         self.engine.search().liveness(store)
     }
 
