@@ -124,8 +124,8 @@ pub struct FakeStore {
     /// for whole steps. Skips `delete_on_close` temp-table writes (use `fail_table_write` for
     /// those).
     pub fail_write: Option<u32>,
-    /// Fail the `nth` (from 0) coming write to a `delete_on_close` table temp file (`\t-*.tmp`)
-    /// with `Full`, once, to test post-`COMMIT` reload fallback.
+    /// Fail the `nth` (from 0) coming write to a `delete_on_close` table temp file (`\t-*.tmp`,
+    /// `scan-*.tmp`) with `Full`, once, to test post-`COMMIT` reload fallback.
     pub fail_table_write: Option<u32>,
     /// Fail the next flush with `Full`, once: what was written stays, not durable.
     pub fail_flush: bool,
@@ -285,7 +285,8 @@ impl FakeStore {
         if self.stopped {
             return Err(StoreError::Stopped);
         }
-        let is_table_tmp = self.is_delete_on_close(file) && file.contains("\\t-");
+        let is_table_tmp = self.is_delete_on_close(file)
+            && (file.contains("\\t-") || file.starts_with("scan-"));
         if is_table_tmp {
             if kind == WriteKind::Write {
                 match self.fail_table_write {

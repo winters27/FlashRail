@@ -22,8 +22,9 @@ use std::sync::Arc;
 
 use super::base::{Base, BaseView, Mapping, SUB};
 use super::records::{
-    difference, join_path, repl_entry_at, repl_entry_name_at, repl_head_at, repl_item_offsets,
-    repl_removed_name_at, same_facts, Entry, HeadRef, Header, Kind, Outcome, Repl,
+    difference, join_path, repl_entry_at, repl_entry_in, repl_entry_name_at, repl_head_at,
+    repl_item_offsets, repl_removed_name_at, same_facts, Entry, EntryIn, HeadRef, Header, Kind,
+    Outcome, Repl,
 };
 use super::tree::Tree;
 use crate::platform::{MapId, Storage, StoreError};
@@ -46,11 +47,11 @@ const SOURCE: u32 = 3;
 /// The name differs from its base content. A node without it says nothing.
 const LIVE: u32 = 4;
 
-fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+pub(super) fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
 
-fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
+pub(super) fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
 }
 
@@ -58,7 +59,7 @@ fn some(value: u32) -> Option<u32> {
     (value != NONE).then_some(value)
 }
 
-fn mixed(word: u64) -> u64 {
+pub(super) fn mixed(word: u64) -> u64 {
     let word = word.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     word ^ (word >> 32)
 }
@@ -200,6 +201,16 @@ pub struct Change {
     pub base: Option<u32>,
     /// The record whose bytes hold it.
     pub at: u64,
+}
+
+/// A name of a folder that differs from its base content, where its bytes lie: its entry now, or
+/// none when it was removed, and the record and the item in it that say so.
+#[derive(Clone, Copy, Debug)]
+pub struct Differs<'a> {
+    pub name: &'a [u8],
+    pub at: u64,
+    pub item: u32,
+    pub entry: Option<EntryIn<'a>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -491,6 +502,29 @@ impl<'a> Read<'a> {
             });
         }
         out.sort_by(|a, b| a.0.cmp(b.0));
+        out
+    }
+
+    /// The same names, where their bytes lie.
+    pub fn differs(&self, key: u64) -> Vec<Differs<'a>> {
+        let mut out = Vec::new();
+        if let Some(folder) = self.folders.get(&key) {
+            self.each(folder.root, &mut |node| {
+                let Some(name) = node.name(self.list, &self.base).filter(|_| node.live()) else {
+                    return;
+                };
+                let entry = (node.what & SOURCE == ENTRY)
+                    .then(|| repl_entry_in(self.list, node.at, node.item))
+                    .flatten();
+                out.push(Differs {
+                    name,
+                    at: node.at,
+                    item: node.item,
+                    entry,
+                });
+            });
+        }
+        out.sort_by(|a, b| a.name.cmp(b.name));
         out
     }
 
@@ -926,13 +960,14 @@ enum Bytes {
 }
 
 #[derive(Debug)]
-struct Table {
-    name: &'static str,
+pub(super) struct Table {
+    /// Its file's name, up to its number.
+    name: String,
     stride: usize,
     hashed: bool,
-    used: usize,
+    pub(super) used: usize,
     /// The slots or nodes there is room for.
-    cap: usize,
+    pub(super) cap: usize,
     /// Those its file reached, mapped or not: it is never made shorter.
     reached: usize,
     bytes: Bytes,
@@ -955,13 +990,12 @@ fn closed(io: &mut dyn Storage, bytes: Bytes) -> Result<(), StoreError> {
 /// A new table file holding `bytes`, mapped.
 fn made(
     io: &mut dyn Storage,
-    unit: u32,
     name: &str,
     bytes: &[u8],
 ) -> Result<(String, MapId), StoreError> {
     let mut number = 0u32;
     let file = loop {
-        let file = format!("{unit}\\t-{name}-{number}.tmp");
+        let file = format!("{name}-{number}.tmp");
         if !io.exists(&file) {
             break file;
         }
@@ -984,7 +1018,7 @@ fn made(
 }
 
 impl Table {
-    fn new(name: &'static str, stride: usize, hashed: bool) -> Self {
+    pub(super) fn new(name: String, stride: usize, hashed: bool) -> Self {
         Table {
             name,
             stride,
@@ -997,7 +1031,7 @@ impl Table {
         }
     }
 
-    fn view<'a>(&'a self, io: &'a dyn Storage) -> Result<&'a [u8], StoreError> {
+    pub(super) fn view<'a>(&'a self, io: &'a dyn Storage) -> Result<&'a [u8], StoreError> {
         match &self.bytes {
             Bytes::Held(held) => Ok(held),
             Bytes::Mapped { map, .. } => io.mapped(*map),
@@ -1037,7 +1071,7 @@ impl Table {
     }
 
     /// Room for `more`, and its file when it can be made.
-    fn reserve(&mut self, io: &mut dyn Storage, unit: u32, more: usize) -> Result<(), StoreError> {
+    fn reserve(&mut self, io: &mut dyn Storage, more: usize) -> Result<(), StoreError> {
         if let Some(slots) = self.wanted(more) {
             let pool = match &self.bytes {
                 Bytes::Mapped { file, map } if !self.hashed => Some((file.clone(), *map)),
@@ -1058,7 +1092,7 @@ impl Table {
                     self.cap = slots;
                 } else {
                     // A file it cannot have leaves it in memory, grown.
-                    let bytes = match made(io, unit, self.name, &grown) {
+                    let bytes = match made(io, &self.name, &grown) {
                         Ok((file, map)) => {
                             self.written += grown.len() as u64;
                             Bytes::Mapped { file, map }
@@ -1072,18 +1106,77 @@ impl Table {
                 }
             }
         }
-        self.settle(io, unit)
+        self.settle(io)
+    }
+
+    /// Room for `more`, in memory when its file cannot give it.
+    pub(super) fn reserve_or_hold(
+        &mut self,
+        io: &mut dyn Storage,
+        more: usize,
+    ) -> Result<(), StoreError> {
+        match self.reserve(io, more) {
+            Ok(()) => Ok(()),
+            Err(StoreError::Stopped) => Err(StoreError::Stopped),
+            Err(_) => {
+                let slots = self.wanted(more).unwrap_or(self.cap);
+                let grown = self.grown(self.view(&*io)?, slots);
+                let old = std::mem::replace(&mut self.bytes, Bytes::Held(grown));
+                self.cap = slots;
+                closed(io, old)
+            }
+        }
+    }
+
+    /// Puts bytes it has room for. A put that fails moves it to memory, every one applied.
+    pub(super) fn put_or_hold(
+        &mut self,
+        io: &mut dyn Storage,
+        puts: &[(usize, Vec<u8>)],
+    ) -> Result<(), StoreError> {
+        for (at, bytes) in puts {
+            match self.put(io, *at, bytes) {
+                Ok(()) => {}
+                Err(StoreError::Stopped) => return Err(StoreError::Stopped),
+                Err(_) => {
+                    // Each put is whole, so all of them over some of them is right.
+                    let mut held = self.view(&*io)?.to_vec();
+                    for (at, bytes) in puts {
+                        held[*at..at + bytes.len()].copy_from_slice(bytes);
+                    }
+                    let old = std::mem::replace(&mut self.bytes, Bytes::Held(held));
+                    return closed(io, old);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// It holds `bytes` and nothing else, in a new file when one can be made.
+    pub(super) fn reset(&mut self, io: &mut dyn Storage, bytes: Vec<u8>) -> Result<(), StoreError> {
+        self.cap = bytes.len() / self.stride;
+        let old = std::mem::replace(&mut self.bytes, Bytes::Held(bytes));
+        closed(io, old)?;
+        self.settle(io)
+    }
+
+    /// The bytes it holds: its file's by its allocated size.
+    pub(super) fn allocated(&self, io: &dyn Storage) -> u64 {
+        match &self.bytes {
+            Bytes::Held(held) => held.len() as u64,
+            Bytes::Mapped { file, .. } => io.allocated(file).unwrap_or(0),
+        }
     }
 
     /// Moves it to its file. One that cannot be made leaves it in memory.
-    fn settle(&mut self, io: &mut dyn Storage, unit: u32) -> Result<(), StoreError> {
+    fn settle(&mut self, io: &mut dyn Storage) -> Result<(), StoreError> {
         let Bytes::Held(held) = &self.bytes else {
             return Ok(());
         };
         if held.is_empty() {
             return Ok(());
         }
-        match made(io, unit, self.name, held) {
+        match made(io, &self.name, held) {
             Ok((file, map)) => {
                 self.written += held.len() as u64;
                 self.reached = self.cap;
@@ -1120,7 +1213,11 @@ impl Table {
         Ok(())
     }
 
-    fn mapped(&self) -> bool {
+    pub(super) fn written(&self) -> u64 {
+        self.written
+    }
+
+    pub(super) fn mapped(&self) -> bool {
         matches!(self.bytes, Bytes::Mapped { .. })
     }
 }
@@ -1146,9 +1243,9 @@ impl Tables {
             base,
             floor,
             list: None,
-            folders: Table::new("folders", FOLDER, true),
-            overlay: Table::new("overlay", NODE, false),
-            stamps: Table::new("stamps", STAMP, true),
+            folders: Table::new(format!("{unit}\\t-folders"), FOLDER, true),
+            overlay: Table::new(format!("{unit}\\t-overlay"), NODE, false),
+            stamps: Table::new(format!("{unit}\\t-stamps"), STAMP, true),
         }
     }
 
@@ -1232,10 +1329,9 @@ impl Tables {
             let base = self.base.view(&*io)?;
             repls.iter().map(|repl| Self::nodes_of(&base, repl)).sum()
         };
-        let unit = self.unit;
-        self.folders.reserve(io, unit, repls.len())?;
-        self.stamps.reserve(io, unit, repls.len())?;
-        self.overlay.reserve(io, unit, nodes)
+        self.folders.reserve(io, repls.len())?;
+        self.stamps.reserve(io, repls.len())?;
+        self.overlay.reserve(io, nodes)
     }
 
     fn put(&mut self, io: &mut dyn Storage, done: Done) -> Result<(), StoreError> {
@@ -1274,8 +1370,7 @@ impl Tables {
         if stamps.is_empty() {
             return Ok(());
         }
-        let unit = self.unit;
-        self.stamps.reserve(io, unit, stamps.len())?;
+        self.stamps.reserve(io, stamps.len())?;
         let done = {
             let mut draft = Draft::new(self.read(&*io)?, self.overlay.used);
             for (key, stamp) in stamps {
@@ -1342,9 +1437,8 @@ impl Tables {
 
     /// Moves the tables to their files. One whose file cannot be made stays in memory.
     pub fn settle(&mut self, io: &mut dyn Storage) -> Result<(), StoreError> {
-        let unit = self.unit;
         for table in self.tables() {
-            table.settle(io, unit)?;
+            table.settle(io)?;
         }
         Ok(())
     }
@@ -1391,10 +1485,7 @@ impl Tables {
     pub fn bytes(&self, io: &dyn Storage) -> u64 {
         [&self.folders, &self.overlay, &self.stamps]
             .iter()
-            .map(|table| match &table.bytes {
-                Bytes::Held(held) => held.len() as u64,
-                Bytes::Mapped { file, .. } => io.allocated(file).unwrap_or(0),
-            })
+            .map(|table| table.allocated(io))
             .sum()
     }
 }

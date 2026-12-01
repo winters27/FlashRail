@@ -6995,6 +6995,7 @@
         "a_place_is_24_bytes_and_its_name",
         "a_rebuild_waits_longer_after_each_failure",
         "a_record_s_stamps_come_back_and_read_in_place",
+        "a_scan_holds_what_it_was_given",
         "a_scope_change_dates_what_it_touches",
         "a_scope_comes_back_whole_and_the_counter_passes_its_stamps",
         "a_scope_damaged_in_mid_list_leaves_the_state_before_it",

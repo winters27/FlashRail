@@ -16,12 +16,14 @@ use flashrail_index::engine::records::{
 use flashrail_index::engine::retry::{
     Notice, RetryState, PRECHECK_HEADROOM, REBUILD_BACKOFF_MS, REBUILD_BYTES_PER_ENTRY,
 };
+use flashrail_index::engine::scan::{self, Changed, Scan, Source as ScanSource};
 use flashrail_index::engine::scope::{
     dates_after, in_force, resolve, start, step, Context, Dated, Dates, Purge, Role, RootPath,
     StoredScope, Trie, UnitScope,
 };
 use flashrail_index::engine::storage::{self, Current};
 use flashrail_index::engine::tables::Tables;
+use flashrail_index::engine::tree::{current_tree, Work};
 use flashrail_index::platform::fake::store::{FakeStore, StopKind};
 use flashrail_index::platform::fake::Fake;
 use flashrail_index::platform::{Storage, StoreError};
@@ -1161,6 +1163,20 @@ fn the_tables_hold_what_their_records_say() {
         for (key, content) in &said {
             assert_eq!(read.content(*key).as_ref(), Some(content), "folder {key}");
             assert_eq!(read.overlay(*key), held.overlay(*key), "folder {key}");
+            let differs = read.differs(*key);
+            assert_eq!(differs.len(), read.overlay(*key).len(), "folder {key}");
+            for (one, (name, change)) in differs.iter().zip(read.overlay(*key)) {
+                assert_eq!((one.name, one.at), (name, change.at), "folder {key}");
+                let entry = one.entry.map(|entry| Entry {
+                    name: entry.name.to_vec(),
+                    kind: entry.kind,
+                    hidden: entry.hidden,
+                    kib: entry.kib,
+                    time: entry.time,
+                    key: entry.key,
+                });
+                assert_eq!(entry, change.entry, "folder {key}");
+            }
             for entry in content {
                 assert_eq!(read.child(*key, &entry.name).as_ref(), Some(entry));
             }
@@ -1428,6 +1444,108 @@ fn a_place_is_24_bytes_and_its_name() {
     assert_eq!(tree.placed.get(99), None);
     let names: usize = places.iter().map(|(_, name)| name.len()).sum();
     assert_eq!(tree.placed.bytes(), (24 * places.len() + names) as u64);
+}
+
+// ------------------------------------------------------------------ the scan array
+
+/// 400 publishes of entries that come and go, some with a write of theirs failing: the scan array
+/// holds what each was given, its columns right, and writes what came and what left alone; its
+/// files are two, and gone with the entries. Another pair takes none of its slots.
+#[test]
+fn a_scan_holds_what_it_was_given() {
+    let mut store = FakeStore::new(5);
+    build::build(&mut store, &plan(8 << 20), &mut Kids::new()).expect("a build");
+    let base = Arc::new(build::read(&store, 0, 1, false).expect("the base reads"));
+    let tables = Tables::new(0, base.clone(), 1);
+    let mut scan = Scan::default();
+    let mut rng = Rng::new(11);
+    let mut given: Vec<u32> = Vec::new();
+    let mut most = 0;
+    for round in 0..400u64 {
+        // Never more than the base holds; whole at times, none at times.
+        let was = given.clone();
+        let density = if round % 40 == 20 { 1 } else { 12 };
+        given.retain(|_| !rng.one_in(9) && round % 100 != 99);
+        given.extend((0..492).filter(|_| rng.one_in(density)));
+        given.sort_unstable();
+        given.dedup();
+        let came = given.iter().filter(|rank| !was.contains(rank)).count();
+        let left = was.iter().filter(|rank| !given.contains(rank)).count();
+        let pair = (1, round / 150);
+        let next = {
+            let read = tables.read(&store).expect("a read");
+            let tree = current_tree(&read, 1, &[], &mut Work::default());
+            let changes: Vec<Changed> = given
+                .iter()
+                .map(|rank| Changed {
+                    folder: read.base.folder_key(read.base.entry(*rank).folder),
+                    source: ScanSource::Base(*rank),
+                })
+                .collect();
+            let mut next = scan.begin();
+            scan.unit(&store, &mut next, 0, pair, &read, &tree, &changes)
+                .expect("worked out");
+            next
+        };
+        let failing = rng.one_in(4);
+        store.fail_table_write = failing.then(|| rng.below(3) as u32);
+        let wrote = scan.written();
+        let maps = scan.maps_held();
+        let gone = scan.take(&mut store, next).expect("taken");
+        let failed = failing && store.fail_table_write.take().is_none();
+        let new_pair = round > 0 && round % 150 == 0;
+        if !new_pair {
+            assert_eq!(gone, left, "round {round}");
+            let grew = came > left;
+            if !failed && maps == 2 && scan.maps_held() == 2 && !grew {
+                // The index built again at most.
+                let most = 68 * came.max(left) + 4 * (came + left) + 4 * 2_048;
+                let wrote = scan.written() - wrote;
+                assert!(wrote <= most as u64, "round {round}: {wrote} bytes");
+            }
+        }
+        let view = base.view(&store).expect("a view");
+        let slots = scan.view(&store).expect("the slots");
+        let mut held: Vec<(u64, Vec<u8>)> = scan::entries(slots, 0, &[], view)
+            .map(|(folder, entry)| (folder, entry.name.to_vec()))
+            .collect();
+        held.sort();
+        let mut want: Vec<(u64, Vec<u8>)> = given
+            .iter()
+            .map(|rank| {
+                let entry = view.entry(*rank);
+                (view.folder_key(entry.folder), entry.name.to_vec())
+            })
+            .collect();
+        want.sort();
+        assert_eq!(held, want, "round {round}");
+        assert_eq!(scan::stale(slots, 0, &[], view), 0, "round {round}");
+        for slot in slots.chunks_exact(68).filter(|slot| slot[36..44] != [0u8; 8]) {
+            let rank = u32::from_le_bytes(slot[44..48].try_into().expect("four"));
+            let entry = view.entry(rank);
+            assert_eq!(slot[48..52], entry.kib.to_le_bytes(), "round {round}");
+            assert_eq!(slot[52..56], entry.time.to_le_bytes(), "round {round}");
+        }
+        assert_eq!(scan::entries(slots, 1, &[], view).count(), 0);
+        let files = store.files().iter().filter(|file| file.starts_with("scan-")).count();
+        assert_eq!(files, scan.maps_held(), "round {round}");
+        most = most.max(given.len());
+        if round % 37 == 36 {
+            scan.shrink(&mut store).expect("shrunk");
+            let slots = scan.view(&store).expect("the slots");
+            assert_eq!(scan::entries(slots, 0, &[], view_of(&base, &store)).count(), given.len());
+        }
+    }
+    assert!(most > 480, "the scan held {most} at most");
+    let next = scan.begin();
+    scan.take(&mut store, next).expect("none");
+    scan.shrink(&mut store).expect("shrunk");
+    assert_eq!((scan.maps_held(), scan.bytes(&store)), (0, 0));
+    assert!(!store.files().iter().any(|file| file.starts_with("scan-")));
+}
+
+fn view_of<'a>(base: &'a base::Base, store: &'a FakeStore) -> base::BaseView<'a> {
+    base.view(store).expect("a view")
 }
 
 // ------------------------------------------------------------------ the pending set, retries

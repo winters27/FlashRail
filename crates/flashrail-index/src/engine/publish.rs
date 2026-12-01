@@ -25,7 +25,7 @@ use flashrail_match::scope::SYSTEM;
 
 use super::base::{Base, BaseView, SUB};
 use super::order;
-use super::records::{text, Kind};
+use super::records::{text, EntryIn, Kind};
 use super::tree::{Changed, Tree, NOWHERE};
 use crate::platform::{MapId, Storage, StoreError};
 
@@ -168,10 +168,19 @@ impl Shared {
                 if same {
                     continue;
                 }
+                let entry = EntryIn {
+                    name: &change.entry.name,
+                    kind: change.entry.kind,
+                    hidden: change.entry.hidden,
+                    kib: change.entry.kib,
+                    time: change.entry.time,
+                    key: change.entry.key,
+                };
                 let anchors = anchor(
                     base,
                     &unit.tree,
-                    change,
+                    change.folder,
+                    &entry,
                     &mut descended,
                     &mut self.anchoring,
                 );
@@ -202,16 +211,17 @@ impl Shared {
 /// The position of a path among the base's entries in path byte order, from the tree: one
 /// binary search of byte-ordered keys per folder level, no path built (design 4.2, anchors).
 /// The descent to `folder` is done once a folder and kept in `descended`.
-fn anchor(
+pub(super) fn anchor(
     base: &BaseView<'_>,
     tree: &Tree,
-    change: &Changed,
+    folder: u64,
+    entry: &EntryIn<'_>,
     descended: &mut HashMap<u64, Option<(u32, usize)>>,
     work: &mut Anchoring,
 ) -> (u32, u32) {
-    let at = *descended.entry(change.folder).or_insert_with(|| {
+    let at = *descended.entry(folder).or_insert_with(|| {
         work.descents += 1;
-        let names = tree.path(base, change.folder).unwrap_or_default();
+        let names = tree.path(base, folder).unwrap_or_default();
         // Down through the base by the folder's path, as far as the base holds it.
         let mut ordinal = 0u32;
         for name in &names {
@@ -226,7 +236,7 @@ fn anchor(
     let position = match at {
         Some((ordinal, _)) => {
             work.key_searches += 1;
-            let (at, _) = find_key(base, ordinal, &change.entry.name, false);
+            let (at, _) = find_key(base, ordinal, entry.name, false);
             let items = base.items(ordinal);
             match (at < items.len() / 4).then(|| BaseView::item(items, at)) {
                 Some(item) if item & SUB != 0 => base.sub(item & !SUB).0,
@@ -239,7 +249,7 @@ fn anchor(
         None => 0,
     };
     let demoted = false;
-    let chars = order::chars(&change.entry.name);
+    let chars = order::chars(entry.name);
     let bucket = order::bucket(demoted, chars);
     let (mut lo, mut hi) = (base.bucket_start(bucket), base.bucket_start(bucket + 1));
     work.order_searches += 1;
@@ -252,14 +262,14 @@ fn anchor(
         }
     }
     let rank_anchor = lo;
-    let mine = order::time_key(demoted, change.entry.time, position);
+    let mine = order::time_key(demoted, entry.time, position);
     let (mut lo, mut hi) = (0, base.header.tdemoted);
     work.order_searches += 1;
     while lo < hi {
         let mid = (lo + hi) / 2;
         let rank = base.time_rank(mid);
-        let entry = base.entry(rank);
-        if order::time_key(entry.demoted(), entry.time, base.prank(rank)) < mine {
+        let held = base.entry(rank);
+        if order::time_key(held.demoted(), held.time, base.prank(rank)) < mine {
             lo = mid + 1;
         } else {
             hi = mid;

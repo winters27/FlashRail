@@ -924,6 +924,40 @@ pub fn repl_entry_at(list: &[u8], offset: u64, entry: u32) -> Option<(Entry, u64
     Entry::decode(&mut at)
 }
 
+/// An entry where its bytes lie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EntryIn<'a> {
+    pub name: &'a [u8],
+    pub kind: Kind,
+    pub hidden: bool,
+    pub kib: u32,
+    pub time: u32,
+    pub key: u64,
+}
+
+/// The entry at `entry` bytes into the `REPL` framed at `offset`, in place.
+pub fn repl_entry_in(list: &[u8], offset: u64, entry: u32) -> Option<EntryIn<'_>> {
+    let mut at = Reader {
+        bytes: list.get(offset as usize + entry as usize..)?,
+        at: 0,
+    };
+    let byte = at.u8()?;
+    let kind = Kind::from_byte(byte & KIND)?;
+    let kib = at.u32()?;
+    let time = at.u32()?;
+    let key = if kind.keyed() { at.u64()? } else { 0 };
+    at.bytes(8 * (byte & (PLACED | ENTERED)).count_ones() as usize)?;
+    let len = at.u16()? as usize;
+    Some(EntryIn {
+        name: at.bytes(len)?,
+        kind,
+        hidden: byte & HIDDEN != 0,
+        kib,
+        time,
+        key,
+    })
+}
+
 /// That entry's exact name, in place.
 pub fn repl_entry_name_at(list: &[u8], offset: u64, entry: u32) -> Option<&[u8]> {
     let bytes = list.get(offset as usize + entry as usize..)?;
