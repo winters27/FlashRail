@@ -118,6 +118,32 @@ export function engineSafety(files) {
   return found;
 }
 
+/** Where the scope's one rule may be spelled out: `step` lives in `scope.rs`, the kinds in
+ * `records.rs`, the follower's filters in `crawl.rs` (SECTION-SCOPE 4.2). */
+const RULE_HOMES = ["scope.rs", "records.rs", "crawl.rs"].map((name) => `${INDEX}/src/engine/${name}`);
+const OUTSIDE_THE_RULE = [
+  ["`excludes_components`", /\bexcludes_components\b/g],
+  ["`Predicate::new`", /\bPredicate\s*::\s*new\b/g],
+  ["`Kind::Chain`", /\bKind\s*::\s*Chain\b/g],
+];
+
+/** No judging of the scope in `src/engine/` but by `scope::step` (card F1.2b, SECTION-SCOPE 4.2). */
+export function oneRule(files) {
+  const found = [];
+  for (const { path, text } of files) {
+    if (!path.startsWith(`${INDEX}/src/engine/`) || RULE_HOMES.includes(path)) continue;
+    const lexed = code(text);
+    for (const [shape, rule] of OUTSIDE_THE_RULE) {
+      for (const hit of lexed.matchAll(rule)) {
+        found.push(
+          problem(path, lineOf(text, hit.index), `uses ${shape} outside the scope's one rule: judge by scope::step (SECTION-SCOPE 4.2)`),
+        );
+      }
+    }
+  }
+  return found;
+}
+
 /** The `reference` feature reaches the index only through its dev-dependencies. */
 export function referenceOnlyInTests(manifest, path = INDEX_MANIFEST) {
   const found = [];
@@ -150,6 +176,7 @@ export function indexProblems() {
   found.push(...referenceIsolation(files));
   found.push(...indexSeams(files));
   found.push(...engineSafety(files));
+  found.push(...oneRule(files));
   if (existsSync(join(root, INDEX_MANIFEST))) found.push(...referenceOnlyInTests(readText(INDEX_MANIFEST)));
   else found.push(problem(INDEX_MANIFEST, null, "is not there"));
   return { problems: found, counts };
@@ -239,5 +266,12 @@ export function selfTests() {
     engineSafety(rs(`${INDEX}/src/engine/tables.rs`, "fn f(io: &dyn Storage, m: MapId) -> Result<&[u8], StoreError> { io.mapped(m) }\n")),
     false,
   );
+  expect("Kind::Chain in the index", oneRule(rs(`${INDEX}/src/engine/index.rs`, "fn f(k: Kind) -> bool { k == Kind::Chain }\n")), true);
+  expect("Kind::Chain wrapped", oneRule(rs(`${INDEX}/src/engine/tree.rs`, "fn f(k: Kind) -> bool {\n    k == Kind\n        ::Chain\n}\n")), true);
+  expect("Predicate::new in the engine", oneRule(rs(`${INDEX}/src/engine/index.rs`, "fn f() { let p = Predicate::new(&[], &[]); }\n")), true);
+  expect("excludes_components in the engine", oneRule(rs(`${INDEX}/src/engine/publish.rs`, 'fn f(p: &Predicate) -> bool { p.excludes_components(["a"].into_iter()) }\n')), true);
+  expect("Kind::Chain in scope.rs", oneRule(rs(`${INDEX}/src/engine/scope.rs`, "fn f(k: Kind) -> bool { k == Kind::Chain }\n")), false);
+  expect("Kind::Chain in a comment", oneRule(rs(`${INDEX}/src/engine/tree.rs`, "// Kind::Chain\nfn f() {}\n")), false);
+  expect("Kind::Chain in a test", oneRule(rs(`${INDEX}/tests/f12.rs`, "fn f(k: Kind) -> bool { k == Kind::Chain }\n")), false);
   return { problems: failed, ran };
 }

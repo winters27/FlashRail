@@ -3,6 +3,7 @@
 //! restored by copy (PROOF `## F1.2` names each and what it turned red).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 use flashrail_index::engine::build;
@@ -12,6 +13,7 @@ use flashrail_index::engine::records::{
     self, Commit, Entry, Header, Kind, Outcome, Repl, REPL_FIXED,
 };
 use flashrail_index::engine::storage;
+use flashrail_index::engine::tree::{ANSWERS, CURRENT, HERE};
 use flashrail_index::platform::fake::store::{StopKind, WriteKind};
 use flashrail_index::platform::fake::Fake;
 use flashrail_index::platform::{Storage, StoreError};
@@ -663,11 +665,11 @@ fn a_folder_the_merge_wrote_unlisted_stays_unlisted_after_the_switch() {
     world.mv(d, ROOT, "E");
     batch(&mut index, &mut fake, vec![world.listing(ROOT), world.listing(d)]).expect("a batch");
     let tree = index.tree(0).expect("a tree");
-    assert!(tree.unlisted.contains(&f), "the folder is not unlisted before the switch");
+    assert!(tree.owed.contains(&f), "the folder is not unlisted before the switch");
     rebuild(&mut index, &mut fake);
     let tree = index.tree(0).expect("a tree");
     assert!(
-        tree.unlisted.contains(&f),
+        tree.owed.contains(&f),
         "the folder the merge wrote unlisted is not unlisted after the switch"
     );
     batch(&mut index, &mut fake, vec![world.listing(f)]).expect("its deep re-list");
@@ -859,7 +861,7 @@ fn a_moved_folder_its_old_parent_lists_keeps_its_record_at_a_rewrite() {
     world.mv(f, q, "F");
     batch(&mut index, &mut fake, vec![world.listing(f)]).expect("a batch");
     let tree = index.tree(0).expect("a tree");
-    assert!(tree.unlisted.contains(&f), "the moved folder is not unlisted");
+    assert!(tree.owed.contains(&f), "the moved folder is not unlisted");
     index.start(false);
     finish_job(&mut index, &mut fake);
     assert!(index.settled(), "the rewrite did not install: {:?}", index.job());
@@ -907,7 +909,7 @@ fn a_base_folder_that_left_the_tree_answers_none_of_its_base_copy_when_it_comes_
         .collect();
     assert!(back.is_empty(), "the base copy answers at C:\\P\\X\\b: {back:?}");
     let tree = index.tree(0).expect("a tree");
-    assert!(tree.unlisted.contains(&x), "the folder that came back is not unlisted");
+    assert!(tree.owed.contains(&x), "the folder that came back is not unlisted");
     batch(&mut index, &mut fake, vec![world.listing(x)]).expect("its deep re-list");
     assert_eq!(rows(&index, &fake), world.rows());
 }
@@ -996,7 +998,8 @@ fn an_excluded_folder_keeps_only_its_way_to_a_named_root() {
             .content(folder)
             .unwrap_or_default();
         assert!(
-            kept.iter().all(|entry| matches!(entry.kind, Kind::Chain | Kind::Rule)),
+            kept.iter().all(|entry| matches!(entry.kind, Kind::Folder | Kind::Rule))
+                && kept.iter().filter(|entry| entry.kind == Kind::Folder).count() == 1,
             "an excluded folder keeps {kept:?}"
         );
     }
@@ -1013,27 +1016,45 @@ fn an_excluded_folder_keeps_only_its_way_to_a_named_root() {
     );
 }
 
-/// The store check sees an entry the design's liveness answers and the walk hides: a file stored
-/// in a system folder at a unit's root, which the walk drops while the scope drops system
-/// folders. (A file stored in a chain folder no longer answers by liveness either: a chain
-/// folder holds its chains alone.)
+/// The store check sees an entry the design's liveness answers and the walk hides: `Windows` at a
+/// unit's root, its file in the base, is Shut once the scope drops system folders, so the walk
+/// never enters it; with its state byte set to answer, its file answers by liveness alone, and
+/// the check names it (E78).
 #[test]
 fn the_store_check_names_an_entry_the_walk_hides() {
     let mut fake = Fake::new(24);
     let mut world = World::new();
     let system = world.mkdir(ROOT, "Windows");
     world.put(system, file("hidden.txt", 1, 1));
+    let mut index = open(&mut fake, 1).expect("open");
+    batch(&mut index, &mut fake, world.all()).expect("a batch");
+    rebuild(&mut index, &mut fake);
     let dropping = Scope {
         drop_system: true,
         ..scope()
     };
-    let mut index =
-        Index::open(&mut fake, 1, dropping, small_bounds(), vec![meta()]).expect("open");
-    batch(&mut index, &mut fake, world.all()).expect("a batch");
-    let problem = index
-        .search()
-        .liveness(&fake.store)
-        .expect_err("the check missed a stored entry the walk hides");
+    index.set_scope(&mut fake, dropping).expect("the system folders dropped");
+    if let Err(problem) = index.search().liveness(&fake.store) {
+        panic!("before the change the store answers what the walk hides: {problem}");
+    }
+    let shared = index.shared();
+    let mapped = shared.borrow().mapped.clone().expect("a publish");
+    let mut value = (*mapped).clone();
+    let unit = &mut value.units[0];
+    let mut tree = (*unit.tree).clone();
+    let ordinal = unit
+        .base
+        .view(&fake.store)
+        .expect("a view")
+        .ordinal(system)
+        .expect("Windows is in the base");
+    assert_eq!(tree.state_of(ordinal) & HERE, 0, "the dropped folder is placed");
+    tree.state[ordinal as usize] = HERE | CURRENT | ANSWERS;
+    unit.tree = Arc::new(tree);
+    shared.borrow_mut().mapped = Some(Arc::new(value));
+    let answer = index.search().liveness(&fake.store);
+    assert!(answer.is_err(), "the check missed a stored entry the walk hides");
+    let problem = answer.unwrap_err();
     assert!(problem.contains("hidden.txt"), "the check does not name it: {problem}");
 }
 
@@ -1198,9 +1219,9 @@ fn back_from_an_exclusion(full: bool) {
     fake.store.full = false;
     let after = index.pair(0).expect("a pair").2;
     if full {
-        assert_eq!(after, end, "the full disk took the marker");
+        assert_eq!(after, end, "the full disk took the SCOPE");
     } else {
-        assert!(after > end, "no marker was written");
+        assert!(after > end, "no SCOPE was written");
     }
     // Its parent names it again; it is busy, so its own listing waits.
     batch(&mut index, &mut fake, vec![world.listing(ROOT)]).expect("the root's listing");
@@ -1210,7 +1231,7 @@ fn back_from_an_exclusion(full: bool) {
         .collect();
     assert!(inside.is_empty(), "what X held before the exclusion answers: {inside:?}");
     let tree = index.tree(0).expect("a tree");
-    assert!(tree.unlisted.contains(&x), "X is not unlisted once the exclusion went");
+    assert!(tree.owed.contains(&x), "X is not unlisted once the exclusion went");
     if let Err(problem) = index.search().liveness(&fake.store) {
         panic!("the store answers what the walk hides: {problem}");
     }

@@ -684,37 +684,50 @@ impl<'a> Read<'a> {
     }
 
     /// The bytes a list rewrite would write for this unit's folders (design 4.1, live bytes):
-    /// each record [`Read::kept`] writes.
+    /// each record [`Read::rewritten`] writes.
     pub fn live_bytes(&self, tree: &Tree) -> u64 {
         self.folders
             .keys()
-            .filter_map(|key| self.kept(tree, key))
+            .filter_map(|key| self.rewritten(tree, key))
             .map(|repl| repl.encoded_len() as u64)
             .sum()
     }
 
-    /// What a list rewrite writes for a folder with records (design 4.1, 6.1). While the tree
-    /// reaches it (placed, or unlisted), its record rebased onto the base, or nothing when that
-    /// equals its base. A folder the base holds that the tree no longer reaches would fall back
-    /// to its base place, base copy and all, without a record: it keeps a header-only `unlisted`
-    /// marker there, as the merge writes one, so wherever a listing names it next it is
-    /// unlisted. A folder only the records held is left out.
-    pub fn kept(&self, tree: &Tree, key: u64) -> Option<Repl> {
-        if tree.reaches(&self.base, key) {
-            return self.rebased(self, self.floor, key);
+    /// What a list rewrite writes for a folder with records (SECTION-SCOPE 2.5). With nothing
+    /// owed, its record rebased with every stamp cleared, nothing for one equal to its base; with
+    /// a debt, every record kept with its stamps, one equal to its base as its header alone. A
+    /// folder the tree neither places nor owes keeps, where the base holds it, an `Unlisted`
+    /// marker with its own record's parent, name and path, so a climb by pointers follows its last
+    /// word; one only the records held is left out.
+    pub fn rewritten(&self, tree: &Tree, key: u64) -> Option<Repl> {
+        let folder = self.folders.get(&key)?;
+        if !tree.is_placed(&self.base, key) && !tree.owes(key) {
+            let ordinal = folder.ordinal?;
+            let header = Header {
+                outcome: Outcome::Unlisted,
+                stamp: self.content_stamp(key),
+                ..folder.header.owned()
+            };
+            return Some(Repl {
+                header,
+                whole: false,
+                changed: Vec::new(),
+                removed: Vec::new(),
+                total: self.base.child_count(ordinal) as u32,
+                dates: Vec::new(),
+            });
         }
-        let ordinal = self.folders.get(&key)?.ordinal?;
-        let mut header = self.base_header(ordinal);
-        header.outcome = Outcome::Unlisted;
-        header.stamp = self.content_stamp(key);
-        Some(Repl {
-            header,
+        if tree.owed.is_empty() {
+            return self.rebased(self, u64::MAX, key);
+        }
+        Some(self.rebased(self, self.floor, key).unwrap_or_else(|| Repl {
+            header: folder.header.owned(),
             whole: false,
             changed: Vec::new(),
             removed: Vec::new(),
-            total: self.base.child_count(ordinal) as u32,
+            total: self.content(key).map_or(0, |content| content.len()) as u32,
             dates: Vec::new(),
-        })
+        }))
     }
 
     /// A folder's record rebased onto `onto`'s base (SECTION-SCOPE 2.5, the one function the

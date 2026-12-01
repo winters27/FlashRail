@@ -143,6 +143,19 @@ impl UnitScope {
         add(&[u8::from(self.drop_system)]);
         hash
     }
+
+    /// One typed root at the unit's root and nothing excluded: the whole unit.
+    pub fn whole() -> Self {
+        UnitScope {
+            roots: vec![RootPath {
+                names: Vec::new(),
+                clears: true,
+                written: 0,
+            }],
+            excluded: Trie::default(),
+            drop_system: false,
+        }
+    }
 }
 
 /// One path's dates (folded names from the unit's root).
@@ -515,6 +528,27 @@ pub struct Context {
     /// The carried paths with names left here.
     carried: PathSet,
     depth: u16,
+}
+
+impl Context {
+    /// A plain folder's context at `depth`: Full, not `top`, no exclusion at or below it, no
+    /// root or carried path through it. What `step` makes of an ordinary folder below one.
+    pub fn plain(depth: u16) -> Context {
+        Context {
+            role: Role::Full,
+            top: false,
+            node: None,
+            roots: PathSet::default(),
+            near: PathSet::default(),
+            carried: PathSet::default(),
+            depth,
+        }
+    }
+
+    /// The roots with names left below this folder, by their index in the unit's scope.
+    pub fn leads(&self) -> impl Iterator<Item = usize> + '_ {
+        self.roots.iter()
+    }
 }
 
 /// What [`step`] says of an entry.

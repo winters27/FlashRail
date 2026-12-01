@@ -1,6 +1,7 @@
 //! The rebuild (design 6.1): begun at `L`, built a step at a time over tables of its own with
 //! batches between, flushed, read back, and handed to the switch.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::super::base::{Base, Mapping};
@@ -8,6 +9,7 @@ use super::super::build::{self, BuildJob, Plan, Progress};
 use super::super::memory::State;
 use super::super::records::{records_from, Record, Repl, HEADER};
 use super::super::retry::{End, RetryState};
+use super::super::scope::StoredScope;
 use super::super::storage;
 use super::super::tables::Tables;
 use super::super::tree::Tree;
@@ -24,6 +26,8 @@ pub(super) struct Building {
     tables: Tables,
     /// The tree at `L`.
     tree: Arc<Tree>,
+    /// The scope and table at `L`.
+    scope: StoredScope,
     /// The list, mapped for this build.
     list: Mapping,
     at: u64,
@@ -114,7 +118,13 @@ impl Index {
         io.set_retry_timer(None);
         self.memory_wait_ms = 0;
         self.attempts += 1;
-        let roots = self.root_keys(io.stored(), id)?;
+        // The demotion follows the roots that answer at L (1.1).
+        let roots: HashSet<u64> = self.units[&id]
+            .tree
+            .roots
+            .iter()
+            .map(|(_, key)| *key)
+            .collect();
         // The new base's floor is a stamp of its own: every listing stamped before the snapshot is
         // below it and every one after above it, so a listing taken next is newer than the base
         // even when none came between this step and the switch.
@@ -144,6 +154,7 @@ impl Index {
             job: BuildJob::new(plan),
             tables,
             tree: unit.tree.clone(),
+            scope: unit.scope.clone(),
             list,
             at: HEADER as u64,
             upto: snapshot,
@@ -233,6 +244,7 @@ impl Index {
         let mut live = LiveTree {
             tables: &building.tables,
             tree: &building.tree,
+            scope: &building.scope,
         };
         let job = &mut building.job;
         let memory = &self.memory;

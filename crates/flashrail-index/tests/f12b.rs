@@ -271,7 +271,7 @@ fn a_scope_damaged_in_mid_list_leaves_the_state_before_it() {
     let list = list_of(&index, &fake);
     assert_eq!(
         kinds(&list),
-        [SCOPE, COMMIT, REPL, REPL, COMMIT, SCOPE, REPL, COMMIT]
+        [SCOPE, COMMIT, REPL, REPL, COMMIT, SCOPE, COMMIT, REPL, COMMIT]
     );
     let store = ended(index, &mut fake);
     let (whole, index) = opened_on(&store, &list);
@@ -286,8 +286,8 @@ fn a_scope_damaged_in_mid_list_leaves_the_state_before_it() {
     assert_eq!(paths(&index, &fake), ["C:\\D\\a.txt", "C:\\top.txt"]);
 }
 
-/// An owed `SCOPE` goes first in the next append and is written once; a batch that appends
-/// nothing writes none. A switch's and a rewrite's list starts with the one in force.
+/// A scope change appends its `SCOPE` at once, and the records after it carry none; a batch that
+/// appends nothing writes none. A switch's and a rewrite's list starts with the one in force.
 #[test]
 fn a_scope_goes_before_the_records_made_under_it() {
     let mut fake = Fake::new(1);
@@ -303,7 +303,7 @@ fn a_scope_goes_before_the_records_made_under_it() {
     assert!(batch(&mut index, &mut fake, vec![d(&["a.txt"])]));
     assert_eq!(
         kinds(&list_of(&index, &fake))[before..],
-        [SCOPE, REPL, COMMIT, REPL, COMMIT]
+        [REPL, COMMIT, REPL, COMMIT]
     );
     // The switch, with a change of the scope owed.
     index
@@ -1658,7 +1658,7 @@ fn a_place_is_24_bytes_and_its_name() {
         let place = tree.placed.get(*key).expect("a place");
         assert_eq!((place.parent, place.kind), (1, Kind::Folder));
         assert_eq!(place.name, format!("F{key}").as_bytes());
-        assert!(place.usable && !place.at_base);
+        assert!(place.current && !place.at_base);
     }
     assert_eq!(tree.placed.get(99), None);
     let names: usize = places.iter().map(|(_, name)| name.len()).sum();
@@ -1693,7 +1693,13 @@ fn a_scan_holds_what_it_was_given() {
         let pair = (1, round / 150);
         let next = {
             let read = tables.read(&store).expect("a read");
-            let (tree, _) = current_tree(&read, 1, &[], &mut Work::default());
+            let (tree, _) = current_tree(
+                &read,
+                1,
+                &UnitScope::whole(),
+                &Dates::default(),
+                &mut Work::default(),
+            );
             let changes: Vec<Changed> = given
                 .iter()
                 .map(|rank| Changed {

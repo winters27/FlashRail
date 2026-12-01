@@ -28,7 +28,8 @@ use super::order;
 use super::records::{text, EntryIn, Kind};
 pub use super::scan::SCAN_ENTRY;
 use super::scan::{entries, stale, Next, Scan};
-use super::tree::{Tree, NOWHERE};
+use super::scope::{step, Context as Rule, Dates, UnitScope};
+use super::tree::{Tree, HERE};
 use crate::platform::{MapId, Storage, StoreError};
 
 /// A named root as the search walks it: its unit, its folder's key, and its spelling as
@@ -53,6 +54,9 @@ pub struct UnitView {
     pub maps: Vec<MapId>,
     /// The list's, when it has one.
     pub list: Option<MapId>,
+    /// The unit's scope and table at this publish, which the walk's `step` reads.
+    pub scope: UnitScope,
+    pub dates: Dates,
 }
 
 impl UnitView {
@@ -462,11 +466,8 @@ fn liveness_of(
         let base = unit.base.view(store)?;
         let tree = &*unit.tree;
         for rank in 0..base.entries() {
-            let entry = base.entry(rank);
-            if entry.kind.answers()
-                && tree.state_of(entry.folder) != NOWHERE
-                && !tree.is_dead(rank)
-            {
+            if tree.answers(&base, rank) {
+                let entry = base.entry(rank);
                 live.insert((unit.unit, base.folder_key(entry.folder), entry.name.to_vec()));
             }
         }
@@ -529,9 +530,8 @@ fn chain_of(
     };
     let base = &base;
     let tree = &*view.tree;
-    let changes: HashMap<(u64, &[u8]), Kind> = entries(slots, unit, list, *base)
-        .map(|(folder, entry)| ((folder, entry.name), entry.kind))
-        .collect();
+    // The kinds are the tree's: the scan and the list are not read for a report.
+    let _ = (slots, list);
     let mut parts = Vec::new();
     let mut at = folder;
     while at != tree.root && parts.len() < 64 {
@@ -539,7 +539,7 @@ fn chain_of(
             parts.push(format!("{at} (placed nowhere)"));
             break;
         };
-        let kind = entry_kind(base, tree, &changes, parent, &name, at);
+        let kind = tree.kind_of(base, at);
         parts.push(format!("{} ({kind:?})", String::from_utf8_lossy(&name)));
         at = parent;
     }
@@ -585,6 +585,8 @@ struct Context {
     path: String,
     depth: u32,
     demoted: bool,
+    /// The scope's context of the folder.
+    rule: Rule,
 }
 
 /// Each named root's entries, handed to `each` with the index of its root, by the design's own
@@ -612,9 +614,13 @@ fn visit(
         let base = &base;
         let list = unit.list(store)?;
         let tree = &*unit.tree;
+        let (scope, dates) = (&unit.scope, &unit.dates);
         let changes: HashMap<(u64, &[u8]), Kind> = entries(slots, unit.unit, list, *base)
             .map(|(folder, entry)| ((folder, entry.name), entry.kind))
             .collect();
+        let Some(rule) = tree.context_of(base, scope, dates, root.key) else {
+            continue;
+        };
         let mut contexts: HashMap<u64, Option<Context>> = HashMap::new();
         contexts.insert(
             root.key,
@@ -622,6 +628,7 @@ fn visit(
                 path: root.written.trim_end_matches(['\\', '/']).to_string(),
                 depth: 0,
                 demoted: false,
+                rule,
             }),
         );
         let mut context = |key: u64| -> Option<Context> {
@@ -643,19 +650,20 @@ fn visit(
             while let Some((folder, parent, name)) = chain.pop() {
                 let above = contexts.get(&parent).cloned().flatten();
                 let entered = above.and_then(|above| {
-                    let kind = entry_kind(base, tree, &changes, parent, &name, folder)?;
-                    if kind != Kind::Folder {
+                    // Entered by `ordinary`, never by a kind (4.2).
+                    let kind = tree.kind_of(base, folder)?;
+                    let case = tree.case_of(base, parent);
+                    let judged = step(scope, dates, &above.rule, case, &name, kind);
+                    if !judged.ordinary {
                         return None;
                     }
                     let name = text(&name)?;
                     let system = above.depth == 0 && SYSTEM.contains(&name);
-                    if system && value.drop_system {
-                        return None;
-                    }
                     Some(Context {
                         path: format!("{}\\{name}", above.path),
                         depth: above.depth + 1,
                         demoted: above.demoted || system,
+                        rule: judged.context,
                     })
                 });
                 contexts.insert(folder, entered);
@@ -677,13 +685,9 @@ fn visit(
             let Some(name) = text(name) else {
                 return;
             };
-            let mut demoted = above.demoted;
-            if above.depth == 0 && SYSTEM.contains(&name) {
-                if value.drop_system {
-                    return;
-                }
-                demoted = true;
-            }
+            // A dropped system folder's entries are dead (4.1); a system name the scope keeps is
+            // demoted at a root's own depth.
+            let demoted = above.demoted || (above.depth == 0 && SYSTEM.contains(&name));
             each(
                 at_root,
                 &Seen {
@@ -701,7 +705,7 @@ fn visit(
         // Every context the walk below can ask for, worked out first.
         let mut known: HashMap<u64, Option<Context>> = HashMap::new();
         for ordinal in 0..base.folders() {
-            if tree.state_of(ordinal) != NOWHERE {
+            if tree.state_of(ordinal) & HERE != 0 {
                 let key = base.folder_key(ordinal);
                 known.insert(key, context(key));
             }
@@ -712,7 +716,7 @@ fn visit(
         let lookup = |key: u64| known.get(&key).cloned().flatten();
         for rank in 0..base.entries() {
             let entry = base.entry(rank);
-            if tree.state_of(entry.folder) == NOWHERE || tree.is_dead(rank) {
+            if !tree.answers(base, rank) {
                 continue;
             }
             hand(
@@ -736,33 +740,6 @@ fn visit(
         }
     }
     Ok(())
-}
-
-/// The kind of a placed folder's entry in its parent's answering content: its base entry when
-/// it is alive there, else the change entry of its name. The folder's state byte already says
-/// the content lists it with its key (design 4.2), so the key is not asked again.
-fn entry_kind(
-    base: &BaseView<'_>,
-    tree: &Tree,
-    changes: &HashMap<(u64, &[u8]), Kind>,
-    parent: u64,
-    name: &[u8],
-    folder: u64,
-) -> Option<Kind> {
-    if let Some(ordinal) = base.ordinal(folder) {
-        if let (Some((base_parent, base_name)), Some(rank)) =
-            (base.folder_parent(ordinal), base.folder_entry(ordinal))
-        {
-            if base.folder_key(base_parent) == parent
-                && base_name == name
-                && tree.state_of(base_parent) != NOWHERE
-                && !tree.is_dead(rank)
-            {
-                return Some(base.entry(rank).kind);
-            }
-        }
-    }
-    changes.get(&(parent, name)).copied()
 }
 
 /// Every row of a value. A path an earlier root's walk answered is not answered again by a

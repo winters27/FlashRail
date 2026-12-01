@@ -12,22 +12,27 @@
 //! records a `COMMIT` follows.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use flashrail_match::scope::{folded, within, Predicate};
+use flashrail_match::scope::folded;
 
 use super::base::{self, Base, Mapping};
 use super::build::{self, FolderContent, Live};
 use super::memory::{MemoryState, Rules};
 use super::publish::{Published, RootAt, Search, Shared, UnitView};
-use super::records::{self, text, Commit, Entry, Header, Kind, ListHeader, Record, Repl, HEADER};
+use super::records::{
+    self, Commit, Entry, Header, Kind, ListHeader, Outcome, Record, Repl, HEADER,
+};
 use super::retry::RetryState;
-use super::scope::{in_force, named_by_names, StoredScope};
+use super::scope::{
+    dates_after, in_force, named_by_names, resolve, start, step, Context, Dated, Dates, Role,
+    StoredScope,
+};
 use super::storage::{self, Current, Deletes, Replace};
-use super::tables::{dated, Read, Tables};
-use super::tree::{current_tree, kept_on_the_way, Tree, Work};
+use super::tables::{Read, Tables};
+use super::tree::{current_tree, placed_at, same_name, Tree, Work};
 use crate::platform::{Cursor, EngineIo, MapId, Point, Storage, StoreError};
 
 mod health;
@@ -180,6 +185,9 @@ struct Unit {
     /// What the list's last `SCOPE` says, and its bytes; `None` for a unit with no list yet.
     stored: Option<StoredScope>,
     scope_len: u64,
+    /// The scope and table in force (SECTION-SCOPE 1.3): the next append writes it first where
+    /// it is not `stored`, and the tree is derived under it.
+    scope: StoredScope,
     /// The furthest byte an append has written in this process: what lies between `end` and it
     /// may be whole records of a failed one.
     ragged: u64,
@@ -205,7 +213,6 @@ impl Unit {
 pub struct Index {
     bounds: Bounds,
     scope: Scope,
-    predicate: Predicate,
     units: BTreeMap<u32, Unit>,
     shared: Rc<RefCell<Shared>>,
     deletes: Deletes,
@@ -224,10 +231,6 @@ pub struct Index {
     /// The one memory state, and how long a due rebuild waited for it last.
     memory: MemoryState,
     memory_wait_ms: u64,
-    /// The folders each unit still owes an `unlisted` marker for, by key: those at or below a
-    /// removed exclusion when it went. Written at the scope change, else first in the unit's next
-    /// append.
-    owed: BTreeMap<u32, BTreeSet<u64>>,
     /// Units whose bytes did not decode, withdrawn at the next call.
     sick: BTreeSet<u32>,
     /// Units withdrawn that nobody was told of yet.
@@ -241,11 +244,12 @@ pub struct Index {
     pub counts: Counts,
 }
 
-/// The base as the merge's tree reads it: each usable folder's content, without the entries of
-/// folders placed somewhere else (design 6.1).
+/// The base as the merge's tree reads it (SECTION-SCOPE 2.5): each placed folder's content by
+/// its currency, under the scope and table at `L`.
 struct LiveTree<'a> {
     tables: &'a Tables,
     tree: &'a Tree,
+    scope: &'a StoredScope,
 }
 
 impl Live for LiveTree<'_> {
@@ -254,35 +258,50 @@ impl Live for LiveTree<'_> {
         io: &dyn Storage,
         key: u64,
     ) -> Result<Option<FolderContent>, StoreError> {
-        Ok(self.usable(&self.tables.read(io)?, key))
+        Ok(self.live(&self.tables.read(io)?, key))
     }
 }
 
 impl LiveTree<'_> {
-    fn usable(&self, tables: &Read<'_>, key: u64) -> Option<FolderContent> {
+    /// A current folder: its content but the children placed elsewhere. A blind one: `Unlisted`,
+    /// with its passing children, its probes and its rule files. One placed nowhere, or Shut:
+    /// `None`, which the build writes `Unlisted` and empty.
+    fn live(&self, tables: &Read<'_>, key: u64) -> Option<FolderContent> {
         let base = &tables.base;
-        if !self.tree.usable(base, key) {
+        if !self.tree.is_placed(base, key) {
             return None;
         }
-        let header = tables.header(key)?;
-        // On the way (behind a link, a placeholder or a chain, and no named root), its chains
-        // and rule files alone (design 3.8).
-        let chains_only = self.tree.chains_only(key);
-        let entries = tables
-            .content(key)?
+        let here = |entry: &Entry| {
+            !entry.kind.placed()
+                || self
+                    .tree
+                    .place_of(base, entry.key)
+                    .is_none_or(|(parent, name)| parent == key && name == entry.name)
+        };
+        let content = tables.content(key).unwrap_or_default();
+        if self.tree.is_current(base, key) {
+            let header = tables.header(key)?;
+            return Some(FolderContent {
+                outcome: header.outcome,
+                case_sensitive: header.case_sensitive,
+                entries: content.into_iter().filter(|entry| here(entry)).collect(),
+            });
+        }
+        let scope = &self.scope.scope;
+        let dates = &self.scope.dates;
+        let context = self.tree.context_of(base, scope, dates, key)?;
+        let case = self.tree.case_of(base, key);
+        let entries = content
             .into_iter()
-            .filter(|entry| !chains_only || kept_on_the_way(entry.kind))
             .filter(|entry| {
-                !entry.kind.placed()
-                    || self
-                        .tree
-                        .place_of(base, entry.key)
-                        .is_none_or(|(parent, name)| parent == key && name == entry.name)
+                matches!(entry.kind, Kind::Probe | Kind::Rule)
+                    || step(scope, dates, &context, case, &entry.name, entry.kind).passes
             })
+            .filter(|entry| here(entry))
             .collect();
         Some(FolderContent {
-            outcome: header.outcome,
-            case_sensitive: header.case_sensitive,
+            outcome: Outcome::Unlisted,
+            case_sensitive: case,
             entries,
         })
     }
@@ -371,6 +390,266 @@ fn written_roots(scope: &Scope) -> Vec<String> {
     scope.roots.clone()
 }
 
+/// A folder's record with no difference: its header alone.
+fn header_alone(header: Header, total: u32) -> Repl {
+    Repl {
+        header,
+        whole: false,
+        changed: Vec::new(),
+        removed: Vec::new(),
+        total,
+        dates: Vec::new(),
+    }
+}
+
+/// A listing's children with each name once.
+fn distinct(entries: &[Entry]) -> Vec<Entry> {
+    let mut out: Vec<Entry> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if out.last().is_some_and(|last| last.name == entry.name) {
+            continue;
+        }
+        out.push(entry.clone());
+    }
+    out
+}
+
+/// A Way folder's listing as the batch stores it (SECTION-SCOPE 4): its passing children, its
+/// probes and its rule files.
+fn cut(scope: &StoredScope, context: &Context, case: bool, entries: &[Entry]) -> Vec<Entry> {
+    distinct(entries)
+        .into_iter()
+        .filter(|entry| {
+            matches!(entry.kind, Kind::Probe | Kind::Rule)
+                || step(&scope.scope, &scope.dates, context, case, &entry.name, entry.kind).passes
+        })
+        .collect()
+}
+
+/// The role of a listing's folder by its chain of pointers to the unit's root (SECTION-SCOPE 4):
+/// its own parent and name, then each folder's newest listing in this batch, else its record's
+/// pointer, else its base place; each step's kind from its parent's content where that holds the
+/// key (its listing in this batch, else the tables), else a folder; each name compared as its
+/// parent compares names. `None`, unknown, when a step is not known, the chain does not reach the
+/// root, or it does not spell the listing's own path but for case. A chain that meets Shut stops
+/// there.
+fn role_of(
+    tables: &Read<'_>,
+    root: u64,
+    scope: &StoredScope,
+    listings: &[Listed],
+    header: &Header,
+) -> Option<(Role, Context)> {
+    let newest = |key: u64| listings.iter().rev().find(|listed| listed.header.key == key);
+    let mut steps: Vec<(u64, Vec<u8>, u64)> = Vec::new();
+    let mut at = header.key;
+    let mut pointer = Some((header.parent, header.name.clone()));
+    while at != root {
+        let (parent, name) = pointer?;
+        steps.push((parent, name, at));
+        if steps.len() > 4096 {
+            return None;
+        }
+        at = parent;
+        pointer = match newest(at) {
+            Some(listed) => Some((listed.header.parent, listed.header.name.clone())),
+            None => tables.pointer(at),
+        };
+    }
+    steps.reverse();
+    let names = header.names();
+    if names.len() != steps.len()
+        || !names
+            .iter()
+            .zip(&steps)
+            .all(|(one, (_, two, _))| same_name(false, one, two))
+    {
+        return None;
+    }
+    let mut context = start(&scope.scope, &scope.dates);
+    for (parent, name, child) in &steps {
+        let (case, kind) = match newest(*parent) {
+            Some(listed) => (
+                listed.header.case_sensitive,
+                listed
+                    .entries
+                    .iter()
+                    .find(|entry| entry.key == *child && entry.name == *name)
+                    .map(|entry| entry.kind),
+            ),
+            None => (
+                tables.header(*parent).is_some_and(|header| header.case_sensitive),
+                tables
+                    .child(*parent, name)
+                    .filter(|entry| entry.key == *child)
+                    .map(|entry| entry.kind),
+            ),
+        };
+        let kind = kind.unwrap_or(Kind::Folder);
+        context = step(&scope.scope, &scope.dates, &context, case, name, kind).context;
+        if context.role == Role::Shut {
+            break;
+        }
+    }
+    Some((context.role, context))
+}
+
+/// A listing whose path walks to Shut (SECTION-SCOPE 3.2): dropped when the index holds no content
+/// for the folder and does not owe it, or holds content as new; else written header-only as
+/// `Unlisted` with the listing's own parent, name and path, unless its newest word says that
+/// already.
+fn shut_listing(tables: &Read<'_>, tree: &Tree, header: &Header) -> Option<Repl> {
+    let key = header.key;
+    let content = tables.content(key);
+    if content.is_none() && !tree.owes(key) {
+        return None;
+    }
+    if tables.known(key) && header.stamp <= tables.content_stamp(key) {
+        return None;
+    }
+    let said = tables.header(key).is_some_and(|was| {
+        was.outcome == Outcome::Unlisted
+            && was.parent == header.parent
+            && was.name == header.name
+            && was.path == header.path
+    });
+    if said {
+        return None;
+    }
+    let header = Header {
+        outcome: Outcome::Unlisted,
+        ..header.clone()
+    };
+    let total = content.as_ref().map_or(0, |content| content.len()) as u32;
+    Some(Repl {
+        whole: content.is_none(),
+        ..header_alone(header, total)
+    })
+}
+
+/// A tail record at or below the new floor of a folder the old tree did not hold current (a
+/// listing in flight across the snapshot, SECTION-SCOPE 2.5): `Unlisted`, with its passing
+/// children, its probes and its rule files, as a difference from the new base.
+fn unlisted_passing(
+    was: &Read<'_>,
+    onto: &Read<'_>,
+    tree: &Tree,
+    scope: &StoredScope,
+    key: u64,
+) -> Option<Repl> {
+    let folder = was.folders.get(&key)?;
+    let context = tree.context_of(&was.base, &scope.scope, &scope.dates, key);
+    let case = folder.header.case_sensitive;
+    let now: Vec<Entry> = was
+        .content(key)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| {
+            matches!(entry.kind, Kind::Probe | Kind::Rule)
+                || context.as_ref().is_some_and(|context| {
+                    step(&scope.scope, &scope.dates, context, case, &entry.name, entry.kind).passes
+                })
+        })
+        .collect();
+    let mut steps = 0;
+    let (whole, changed, removed) = match onto.base.ordinal(key) {
+        Some(ordinal) => {
+            let old: Vec<Entry> = onto
+                .base
+                .base_children(ordinal)
+                .into_iter()
+                .map(|(_, entry)| entry)
+                .collect();
+            let (changed, removed) = records::difference(old.iter(), &now, &mut steps);
+            (false, changed, removed)
+        }
+        None => (true, now.clone(), Vec::new()),
+    };
+    let header = Header {
+        outcome: Outcome::Unlisted,
+        ..folder.header.owned()
+    };
+    Some(Repl {
+        header,
+        whole,
+        changed,
+        removed,
+        total: now.len() as u32,
+        dates: Vec::new(),
+    })
+}
+
+/// The table the switch's list carries (SECTION-SCOPE 2.5), by the new tree derived over the new
+/// base and the tail in memory: an entry goes when both its stamps are at or below the new floor
+/// and, for a carried path, every folder above it is current in the new tree; a root whose way
+/// the new tree still owes is marked `marked`, a stamp above the floor.
+fn switch_dates(
+    io: &dyn Storage,
+    base: &Arc<Base>,
+    floor: u64,
+    scope: &StoredScope,
+    root: u64,
+    tail: &[Repl],
+    marked: u64,
+) -> Result<Dates, StoreError> {
+    let mut list = vec![0u8; HEADER];
+    let mut placed = Vec::with_capacity(tail.len());
+    for repl in tail {
+        placed.push(list.len() as u64);
+        list.extend(repl.encode());
+    }
+    let mut dry = Tables::new(0, base.clone(), floor);
+    let view = base.view(io)?;
+    for (at, repl) in placed.iter().zip(tail) {
+        if !dry.replay(&view, &list, repl, *at) {
+            return Err(StoreError::Missing);
+        }
+    }
+    let read = dry.over(view, &list).ok_or(StoreError::Missing)?;
+    let (tree, _) = current_tree(&read, root, &scope.scope, &scope.dates, &mut Work::default());
+    let folded_path = |names: &[Vec<u8>]| -> Vec<String> {
+        names
+            .iter()
+            .map(|name| folded(&String::from_utf8_lossy(name)))
+            .collect()
+    };
+    let named: HashSet<Vec<String>> = scope
+        .scope
+        .roots
+        .iter()
+        .map(|root| folded_path(&root.names))
+        .collect();
+    let mut out = Dates::default();
+    for entry in &scope.dates.entries {
+        let low = entry.since <= floor && entry.marked <= floor;
+        let carried = entry.since < entry.marked && !named.contains(&entry.path);
+        if !low || (carried && !tree.path_current(&read, &entry.path)) {
+            out.entries.push(entry.clone());
+        }
+    }
+    for &at in &tree.ways {
+        let path = folded_path(&scope.scope.roots[usize::from(at)].names);
+        match out.entries.iter_mut().find(|entry| entry.path == path) {
+            Some(entry) => entry.marked = marked,
+            None => {
+                let since = scope
+                    .dates
+                    .entries
+                    .iter()
+                    .find(|entry| entry.path == path)
+                    .map_or(0, |entry| entry.since);
+                out.entries.push(Dated {
+                    path,
+                    since,
+                    marked,
+                });
+            }
+        }
+    }
+    out.entries.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
 impl Index {
     /// Opens the data folder as process `owner` (design 6.1, at open): takes `LOCK` before
     /// anything else, reads each unit's `CURRENT` and the pair it names, deletes every other
@@ -386,7 +665,6 @@ impl Index {
         io.storage().lock(owner)?;
         let mut index = Index {
             bounds,
-            predicate: Predicate::new(&scope.roots, &scope.excluded),
             scope,
             units: BTreeMap::new(),
             shared: Rc::new(RefCell::new(Shared::default())),
@@ -400,7 +678,6 @@ impl Index {
             retries: BTreeMap::new(),
             memory: MemoryState::new(Rules::Windows),
             memory_wait_ms: 0,
-            owed: BTreeMap::new(),
             sick: BTreeSet::new(),
             withdrawn: Vec::new(),
             generation: 0,
@@ -463,7 +740,7 @@ impl Index {
             // makes them panic is withdrawn as a corrupt one is (its files deleted below), and
             // the unit starts again empty.
             let root = meta.root;
-            type Whole = (Tables, u64, Commit, StoredScope);
+            type Whole = (Tables, u64, Commit, StoredScope, StoredScope, Tree);
             let base = Arc::new(base);
             let store = io.stored();
             let decode = || -> Result<Option<Whole>, StoreError> {
@@ -472,33 +749,54 @@ impl Index {
                 let (records, end) = records::replay(&bytes);
                 let mut last = header.last.clone();
                 let mut stored: Option<StoredScope> = None;
+                // The effective `SCOPE` (SECTION-SCOPE 1.4): the one in force at the newest
+                // `REPL`, or at the newest `COMMIT` that differs from the one before but for its
+                // stamp counter, whichever is later; with neither, the first.
+                let mut effective: Option<StoredScope> = None;
                 for (at, record) in &records {
                     match record {
                         Record::Repl(repl) => {
                             if !tables.replay(&view, &bytes, repl, *at) {
                                 return Ok(None);
                             }
+                            effective = stored.clone();
                         }
-                        Record::Scope(scope) => stored = Some(scope.clone()),
-                        Record::Commit(commit) => last = commit.clone(),
+                        Record::Scope(scope) => {
+                            if effective.is_none() {
+                                effective = Some(scope.clone());
+                            }
+                            stored = Some(scope.clone());
+                        }
+                        Record::Commit(commit) => {
+                            let moved = Commit {
+                                stamps: last.stamps,
+                                ..commit.clone()
+                            } != last;
+                            if moved {
+                                effective = stored.clone();
+                            }
+                            last = commit.clone();
+                        }
                     }
                 }
                 // A list whose scope is not known, with no `SCOPE` before its last `COMMIT`, is
                 // withdrawn as a corrupt one is.
-                let Some(stored) = stored else {
+                let (Some(stored), Some(effective)) = (stored, effective) else {
                     return Ok(None);
                 };
-                {
+                // T0: one derivation under the effective scope, the unit's tree until the first
+                // publish (1.4).
+                let tree = {
                     let Some(read) = tables.over(view, &bytes) else {
                         return Ok(None);
                     };
                     let mut work = Work::default();
-                    let _ = current_tree(&read, root, &[], &mut work);
-                }
-                Ok(Some((tables, end, last, stored)))
+                    current_tree(&read, root, &effective.scope, &effective.dates, &mut work).0
+                };
+                Ok(Some((tables, end, last, stored, effective, tree)))
             };
             let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode));
-            let (tables, end, last, stored) = match decoded {
+            let (tables, end, last, stored, effective, tree) = match decoded {
                 Ok(Ok(Some(whole))) => whole,
                 Ok(Err(error)) => {
                     let_go(io, &base);
@@ -526,11 +824,13 @@ impl Index {
                     // every stamp its scope names.
                     counter: (last.stamps + 1)
                         .max(header.floor + 1)
-                        .max(stored.newest_stamp() + 1),
-                    tree: Arc::new(Tree::default()),
+                        .max(stored.newest_stamp() + 1)
+                        .max(effective.newest_stamp() + 1),
+                    tree: Arc::new(tree),
                     list_mapped: 0,
                     scope_len: stored.encode().len() as u64,
                     stored: Some(stored),
+                    scope: effective,
                     ragged: 0,
                 },
             );
@@ -570,9 +870,25 @@ impl Index {
                         list_mapped: 0,
                         stored: None,
                         scope_len: 0,
+                        scope: StoredScope::default(),
                         ragged: 0,
                     },
                 );
+            }
+        }
+        // 1.4 at open: the settings against each unit's effective scope. Where an effective
+        // `SCOPE` is not the last, or an append the store refused left one owed, it is written
+        // now.
+        index.rescope(io)?;
+        let owed: Vec<u32> = index
+            .units
+            .iter()
+            .filter(|(_, unit)| unit.made && unit.stored.as_ref() != Some(&unit.scope))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in owed {
+            if let Err(StoreError::Stopped) = index.append(io, id, &[], None) {
+                return Err(StoreError::Stopped);
             }
         }
         index.publish(io)
@@ -680,6 +996,7 @@ impl Index {
                             list_mapped: 0,
                             stored: None,
                             scope_len: 0,
+                            scope: StoredScope::default(),
                             ragged: 0,
                         },
                     );
@@ -687,235 +1004,113 @@ impl Index {
                 }
             }
         }
+        // A drive letter or a mount that changed is a change of scope (1.1), handed with the
+        // units it came with (1.4).
+        let rescoped = self.rescope(io)?;
         // A unit gone leaves the search set at once: membership is not a list write (8).
-        if changed {
+        if changed || rescoped {
             self.publish(io)?;
         }
         Ok(())
     }
 
-    /// The core's new settings: the predicate the next listings are judged by, and the roots
-    /// rows are spelled from (published at once).
+    /// The core's new settings (SECTION-SCOPE 1.4): each unit's scope compared with the one in
+    /// force, a table made and appended where it changed, then one publish.
     pub fn set_scope(&mut self, io: &mut dyn EngineIo, scope: Scope) -> Result<(), StoreError> {
         self.heal(io)?;
         if scope == self.scope {
             return Ok(());
         }
-        let opened: Vec<String> = self
-            .scope
-            .excluded
-            .iter()
-            .filter(|old| !scope.excluded.contains(old))
-            .map(|old| folded(old))
-            .collect();
-        self.predicate = Predicate::new(&scope.roots, &scope.excluded);
         self.scope = scope;
-        if !opened.is_empty() {
-            // The folders owed are those at or below a removed exclusion now, by key: one
-            // renamed out of it later is still owed, and its listing is written whole.
-            let ids: Vec<u32> = self.units.keys().copied().collect();
-            for id in ids {
-                let held = guarded(|| self.held_below(io.stored(), id, &opened))?;
-                let Some(keys) = held else {
-                    self.sick.insert(id);
-                    continue;
-                };
-                if !keys.is_empty() {
-                    self.owed.entry(id).or_default().extend(keys);
-                }
-            }
-            // A refused write leaves them owed: they go first in the unit's next append.
-            if let Err(StoreError::Stopped) = self.mark_owed(io) {
-                return Err(StoreError::Stopped);
-            }
-        }
+        self.rescope(io)?;
         self.publish(io)
     }
 
-    /// A removed (or narrowed) exclusion marks owed every folder the store holds at or below it
-    /// (revision 6 3.8): a header-only `unlisted` marker at its base place, or, for a folder only
-    /// records hold, an `unlisted` record with no content. When a listing names it again it is
-    /// unlisted, with no usable content, until its own listing comes, so nothing it held from
-    /// before the exclusion answers (design 4.2). A unit's markers leave `owed` once appended;
-    /// one the store refuses here goes with the unit's next append (`unit_batch`).
-    fn mark_owed(&mut self, io: &mut dyn EngineIo) -> Result<(), StoreError> {
-        let ids: Vec<u32> = self.owed.keys().copied().collect();
+    /// The compare of SECTION-SCOPE 1.4 for every unit: the settings resolved to it against the
+    /// scope in force. A unit with no list takes the new scope as it is. A unit with one where they
+    /// differ takes a stamp, makes its table from its published tree and the new scope (2.3) and
+    /// appends its `SCOPE` and a `COMMIT`; one the store refuses stays owed and goes first in the
+    /// unit's next append. A unit whose bytes do not decode is named sick. Answers whether any
+    /// unit's scope changed.
+    fn rescope(&mut self, io: &mut dyn EngineIo) -> Result<bool, StoreError> {
+        let mounts: Vec<(u32, String)> = self
+            .units
+            .values()
+            .map(|unit| (unit.meta.id, unit.meta.mount.clone()))
+            .collect();
+        let mounts: Vec<(u32, &str)> = mounts
+            .iter()
+            .map(|(id, mount)| (*id, mount.as_str()))
+            .collect();
+        let ids: Vec<u32> = self.units.keys().copied().collect();
+        let mut changed = false;
         for id in ids {
-            let Some(repls) = guarded(|| self.owed_markers(io.stored(), id))? else {
+            let Some(resolved) = resolve(&self.scope, &mounts, id) else {
+                continue;
+            };
+            let unit = self.units.get_mut(&id).expect("a known unit");
+            if !unit.made {
+                let fresh = in_force(&self.scope, &mounts, id, None);
+                changed |= fresh != unit.scope;
+                unit.scope = fresh;
+                continue;
+            }
+            if resolved == unit.scope.scope {
+                // Equal: which of the settings' roots each is may still have moved.
+                unit.scope.scope = resolved;
+                continue;
+            }
+            let stamp = self.take_stamp(id);
+            let unit = &self.units[&id];
+            let made = guarded(|| {
+                let tables = unit.tables.read(io.stored())?;
+                let old = &unit.scope;
+                let placed = |path: &[String]| {
+                    placed_at(&unit.tree, &tables, &old.scope, &old.dates, path)
+                };
+                Ok(dates_after(&old.scope, &resolved, &old.dates, &placed, stamp))
+            })?;
+            let Some(dates) = made else {
                 self.sick.insert(id);
                 continue;
             };
-            if !repls.is_empty() {
-                self.append(io, id, &repls, None)?;
-            }
-            self.owed.remove(&id);
-        }
-        Ok(())
-    }
-
-    /// The folders a unit's store holds at or below any of `opened` (folded paths), by the paths
-    /// it holds for them now, the unit's root aside.
-    fn held_below(
-        &self,
-        io: &dyn Storage,
-        id: u32,
-        opened: &[String],
-    ) -> Result<Vec<u64>, StoreError> {
-        let Some(unit) = self.units.get(&id) else {
-            return Ok(Vec::new());
-        };
-        if !unit.made {
-            return Ok(Vec::new());
-        }
-        let tables = unit.tables.read(io)?;
-        let base = &tables.base;
-        let mut keys: Vec<u64> = (0..base.folders()).map(|ordinal| base.folder_key(ordinal)).collect();
-        keys.extend(tables.folders.keys());
-        keys.sort_unstable();
-        keys.dedup();
-        Ok(keys
-            .into_iter()
-            .filter(|key| *key != unit.meta.root)
-            .filter(|key| {
-                tables.header(*key).is_some_and(|header| {
-                    let here = folded(&format!(
-                        "{}\\{}",
-                        unit.meta.mount,
-                        String::from_utf8_lossy(&header.path)
-                    ));
-                    opened.iter().any(|open| within(&here, open))
-                })
-            })
-            .collect())
-    }
-
-    /// The markers a unit owes for its removed exclusions, each stamped now: a header-only
-    /// `unlisted` marker at its base place for a base folder, an `unlisted` record with no
-    /// content for a folder only records hold.
-    fn owed_markers(&mut self, io: &dyn Storage, id: u32) -> Result<Vec<Repl>, StoreError> {
-        let Some(keys) = self.owed.get(&id).cloned() else {
-            return Ok(Vec::new());
-        };
-        let owed: Vec<(Header, Option<u32>)> = {
-            let Some(unit) = self.units.get(&id) else {
-                return Ok(Vec::new());
+            let unit = self.units.get_mut(&id).expect("a known unit");
+            unit.scope = StoredScope {
+                scope: resolved,
+                dates,
+                ..unit.scope.clone()
             };
-            let tables = unit.tables.read(io)?;
-            let base = &tables.base;
-            keys.iter()
-                .filter_map(|key| match base.ordinal(*key) {
-                    Some(ordinal) => Some((
-                        tables.base_header(ordinal),
-                        Some(base.child_count(ordinal) as u32),
-                    )),
-                    None => tables.folders.get(key).map(|folder| (folder.header.owned(), None)),
-                })
-                .collect()
-        };
-        if owed.is_empty() {
-            return Ok(Vec::new());
+            changed = true;
+            if let Err(StoreError::Stopped) = self.append(io, id, &[], None) {
+                return Err(StoreError::Stopped);
+            }
         }
-        let stamp = self.take_stamp(id);
-        Ok(owed
-            .into_iter()
-            .map(|(mut header, total)| {
-                header.outcome = records::Outcome::Unlisted;
-                header.stamp = stamp;
-                Repl {
-                    header,
-                    // A folder only records hold keeps no content.
-                    whole: total.is_none(),
-                    changed: Vec::new(),
-                    removed: Vec::new(),
-                    total: total.unwrap_or(0),
-                    dates: Vec::new(),
-                }
-            })
-            .collect())
-    }
-
-    /// Whether a unit still owes a marker for this folder.
-    fn owes(&self, id: u32, key: u64) -> bool {
-        self.owed.get(&id).is_some_and(|keys| keys.contains(&key))
+        Ok(changed)
     }
 
     pub fn scope(&self) -> &Scope {
         &self.scope
     }
 
-    /// A listing's children as its content keeps them: a folder child the scope excludes is
-    /// left out, or kept as a chain when a named root lies below it (design 3.8, 8). A folder
-    /// whose own path the scope excludes (a chain on a named root's path) keeps only its folder
-    /// children on the way to a named root, a named root itself included, as chains, and its
-    /// rule files: nothing else of it answers.
-    fn judged(&self, unit: &UnitMeta, header: &Header, entries: &[Entry]) -> Vec<Entry> {
-        let mut out: Vec<Entry> = Vec::with_capacity(entries.len());
-        let mut path = vec![unit.mount.clone()];
-        for name in header.names() {
-            path.push(String::from_utf8_lossy(&name).into_owned());
-        }
-        let roots: Vec<String> = self.scope.roots.iter().map(|root| folded(root)).collect();
-        let excluded_here = self
-            .predicate
-            .excludes_components(path.iter().map(String::as_str));
-        for entry in entries {
-            if out.last().is_some_and(|last: &Entry| last.name == entry.name) {
-                continue;
-            }
-            let mut entry = entry.clone();
-            if entry.kind == Kind::Link {
-                // A link is an entry, not a folder: an exclusion of its own path leaves it, and
-                // in an excluded folder it is left out, unless a named root lies below it, when
-                // it is the chain to that root.
-                if excluded_here {
-                    let name = String::from_utf8_lossy(&entry.name).into_owned();
-                    let mut whole = path.join("\\");
-                    whole.push('\\');
-                    whole.push_str(&name);
-                    let here = folded(&whole);
-                    if roots.iter().any(|root| within(root, &here) && root != &here) {
-                        entry.kind = Kind::Chain;
-                    } else {
-                        continue;
-                    }
-                }
-            } else if matches!(entry.kind, Kind::Folder | Kind::Partial | Kind::Chain) {
-                let name = String::from_utf8_lossy(&entry.name).into_owned();
-                let excluded = self.predicate.excludes_components(
-                    path.iter()
-                        .map(String::as_str)
-                        .chain(std::iter::once(name.as_str())),
-                );
-                if excluded || excluded_here {
-                    let mut whole = path.join("\\");
-                    whole.push('\\');
-                    whole.push_str(&name);
-                    let here = folded(&whole);
-                    let on_the_way = roots
-                        .iter()
-                        .any(|root| within(root, &here) && (excluded_here || root != &here));
-                    if on_the_way {
-                        entry.kind = Kind::Chain;
-                    } else {
-                        continue;
-                    }
-                }
-            } else if excluded_here && entry.kind != Kind::Rule {
-                continue;
-            }
-            out.push(entry);
-        }
-        out
+    /// The scope and table in force in a unit (SECTION-SCOPE 1.3).
+    pub fn unit_scope(&self, unit: u32) -> Option<StoredScope> {
+        self.units.get(&unit).map(|unit| unit.scope.clone())
     }
 
-    /// The scope a unit's next record is appended under, as its `SCOPE` says it.
+    /// Reserves `n` stamps of a unit and answers the first, 0 for a unit it does not know: a
+    /// follower that stamps its listings as it reads them takes them in that order.
+    pub fn reserve_stamps(&mut self, unit: u32, n: u64) -> u64 {
+        let Some(unit) = self.units.get_mut(&unit) else {
+            return 0;
+        };
+        let first = unit.counter;
+        unit.counter += n;
+        first
+    }
+
+    /// The scope a unit's next record is appended under: the one in force.
     fn scope_of(&self, id: u32) -> StoredScope {
-        let mounts: Vec<(u32, &str)> = self
-            .units
-            .values()
-            .map(|unit| (unit.meta.id, unit.meta.mount.as_str()))
-            .collect();
-        in_force(&self.scope, &mounts, id, self.units[&id].stored.as_ref())
+        self.units[&id].scope.clone()
     }
 
     /// Makes a unit's folder: its first base (its root alone), a list of its `SCOPE` alone, and
@@ -1011,71 +1206,63 @@ impl Index {
         if !self.units.contains_key(&id) {
             return Ok(false);
         }
-        let meta = self.units[&id].meta.clone();
-        let scope = self.scope_of(id);
-        // Markers a removed exclusion still owes go first in this unit's next append, stamped
-        // before its listings.
-        let Some(markers) = guarded(|| self.owed_markers(io.stored(), id))? else {
+        let mut listings = batch.listings;
+        // A folder's parent is stamped before it (2.4): stamps not handed are taken by path
+        // depth, in the batch's order at each depth.
+        let mut order: Vec<usize> = (0..listings.len())
+            .filter(|at| listings[*at].header.stamp == 0)
+            .collect();
+        order.sort_by_key(|at| listings[*at].header.names().len());
+        for at in order {
+            listings[at].header.stamp = self.take_stamp(id);
+        }
+        let unit = &self.units[&id];
+        let (scope, tree, root) = (&unit.scope, &unit.tree, unit.meta.root);
+        let mut steps = 0;
+        let prepared = guarded(|| {
+            let tables = unit.tables.read(io.stored())?;
+            let mut repls: Vec<Repl> = Vec::new();
+            let mut stamped: Vec<(u64, u64)> = Vec::new();
+            for listed in &listings {
+                let header = &listed.header;
+                let key = header.key;
+                let newer = header.stamp > tables.content_stamp(key);
+                let entries = match role_of(&tables, root, scope, &listings, header) {
+                    Some((Role::Shut, _)) => {
+                        repls.extend(shut_listing(&tables, tree, header));
+                        continue;
+                    }
+                    Some((Role::Way, context)) => {
+                        cut(scope, &context, header.case_sensitive, &listed.entries)
+                    }
+                    _ => distinct(&listed.entries),
+                };
+                let names = header.names();
+                let case = header.case_sensitive;
+                let named = |child: &[u8]| named_by_names(&scope.scope, &names, case, child);
+                match tables.prepare(header, &entries, &named, &mut steps) {
+                    Some(repl) => repls.push(repl),
+                    // The payment (3.2): an equal listing of a folder the last publish owed, or
+                    // did not hold current, is written, its header alone.
+                    None if newer && (tree.owes(key) || !tree.is_current(&tables.base, key)) => {
+                        repls.push(header_alone(header.clone(), entries.len() as u32));
+                    }
+                    None if newer => stamped.push((key, header.stamp)),
+                    None => {}
+                }
+            }
+            Ok((repls, stamped))
+        })?;
+        let Some((repls, stamped)) = prepared else {
             return self.withdraw(io, id);
         };
-        let mut repls: Vec<Repl> = Vec::new();
-        let mut stamped: Vec<(u64, u64)> = Vec::new();
-        for mut listed in batch.listings {
-            if listed.header.stamp == 0 {
-                listed.header.stamp = self.take_stamp(id);
-            }
-            let entries = self.judged(&meta, &listed.header, &listed.entries);
-            let owes = self.owes(id, listed.header.key);
-            let unit = &self.units[&id];
-            let names = listed.header.names();
-            let case = listed.header.case_sensitive;
-            let named = |child: &[u8]| named_by_names(&scope.scope, &names, case, child);
-            let mut steps = 0;
-            let prepared = guarded(|| {
-                let tables = unit.tables.read(io.stored())?;
-                let newer = listed.header.stamp > tables.content_stamp(listed.header.key);
-                let repl = if owes && (newer || !tables.known(listed.header.key)) {
-                    // A folder its marker will make unlisted is written whole, equal or not, so
-                    // the marker never outlives its own listing.
-                    steps += entries.len() as u64;
-                    let old = tables.content(listed.header.key);
-                    let dates = dated(old.as_deref(), &entries, &listed.header, &named);
-                    Some(Repl {
-                        total: entries.len() as u32,
-                        header: listed.header.clone(),
-                        whole: true,
-                        changed: entries,
-                        removed: Vec::new(),
-                        dates,
-                    })
-                } else {
-                    tables.prepare(&listed.header, &entries, &named, &mut steps)
-                };
-                Ok((repl, newer))
-            })?;
-            let Some((repl, newer)) = prepared else {
-                return self.withdraw(io, id);
-            };
-            self.counts.merge_steps += steps;
-            match repl {
-                Some(repl) => repls.push(repl),
-                None if newer => stamped.push((listed.header.key, listed.header.stamp)),
-                None => {}
-            }
-        }
-        // Equal listings move only their folders' content stamps (kept in the known set).
+        self.counts.merge_steps += steps;
         let unit = self.units.get_mut(&id).expect("a known unit");
         unit.tables.stamp(io.storage(), &stamped)?;
         if repls.is_empty() {
-            if let Some(cursor) = batch.cursor {
-                // Nothing to append: the cursor is committed with the next batch that appends.
-                let _ = cursor;
-            }
             return Ok(false);
         }
-        let all: Vec<Repl> = markers.into_iter().chain(repls).collect();
-        self.append(io, id, &all, batch.cursor)?;
-        self.owed.remove(&id);
+        self.append(io, id, &repls, batch.cursor)?;
         Ok(true)
     }
 
@@ -1338,57 +1525,78 @@ impl Index {
             self.job = None;
             return Ok(());
         };
+        let marked = self.take_stamp(id);
         let unit = &self.units[&id];
         let mut fresh = Tables::new(id, new_base.clone(), floor);
         let derived = guarded(|| {
-        let mut tail: Vec<Repl> = Vec::new();
-        let was = unit.tables.read(io.stored())?;
-        let new = fresh.read(io.stored())?;
-        let mut keys: Vec<u64> = was.folders.keys().collect();
-        keys.sort_unstable();
-        for key in keys {
-            let Some(folder) = was.folders.get(&key) else {
-                continue;
-            };
-            // Records written after L.
-            if folder.at < snapshot {
-                continue;
-            }
-            if !unit.tree.reaches(&was.base, key) {
-                // A folder the new base holds that the tree no longer reaches keeps an
-                // `unlisted` marker at its base place there, so wherever a listing names it
-                // next it is unlisted (4.2, 6.1); one the new base does not hold is left out.
-                if let Some(ordinal) = new.base.ordinal(key) {
-                    let mut header = new.base_header(ordinal);
-                    header.outcome = records::Outcome::Unlisted;
-                    header.stamp = folder.header.stamp;
-                    tail.push(Repl {
-                        header,
-                        whole: false,
-                        changed: Vec::new(),
-                        removed: Vec::new(),
-                        total: new.base.child_count(ordinal) as u32,
-                        dates: Vec::new(),
-                    });
+            let mut tail: Vec<Repl> = Vec::new();
+            let was = unit.tables.read(io.stored())?;
+            let new = fresh.read(io.stored())?;
+            let (tree, scope) = (&unit.tree, &unit.scope);
+            let mut keys: Vec<u64> = was.folders.keys().collect();
+            keys.sort_unstable();
+            for key in keys {
+                let Some(folder) = was.folders.get(&key) else {
+                    continue;
+                };
+                // Records written after L.
+                if folder.at < snapshot {
+                    continue;
                 }
-                continue;
+                if !tree.is_placed(&was.base, key) && !tree.owes(key) {
+                    // Unreached: a folder the new base holds keeps an `Unlisted` marker with its
+                    // own record's parent, name and path, so a climb by pointers follows its last
+                    // word (2.5); one the new base does not hold is left out.
+                    if let Some(ordinal) = new.base.ordinal(key) {
+                        let header = Header {
+                            outcome: Outcome::Unlisted,
+                            ..folder.header.owned()
+                        };
+                        tail.push(header_alone(header, new.base.child_count(ordinal) as u32));
+                    }
+                    continue;
+                }
+                if folder.header.stamp <= floor && !tree.is_current(&was.base, key) {
+                    // A listing in flight across the snapshot of a folder that was blind.
+                    tail.extend(unlisted_passing(&was, &new, tree, scope, key));
+                    continue;
+                }
+                // Its difference from the new base, every child dated above the new floor kept
+                // with its dates; one equal to the new base keeps its header alone where its
+                // stamp is above the floor.
+                match was.rebased(&new, floor, key) {
+                    Some(repl) => tail.push(repl),
+                    None if folder.header.stamp > floor => tail.push(header_alone(
+                        folder.header.owned(),
+                        was.content(key).map_or(0, |content| content.len()) as u32,
+                    )),
+                    None => {}
+                }
             }
-            // Its difference from the new base, every child dated above the new floor kept with
-            // its dates; one equal to the new base keeps its record, its header alone.
-            let repl = was.rebased(&new, floor, key).unwrap_or_else(|| Repl {
-                header: folder.header.owned(),
-                whole: false,
-                changed: Vec::new(),
-                removed: Vec::new(),
-                total: was.content(key).map_or(0, |content| content.len()) as u32,
-                dates: Vec::new(),
-            });
-            tail.push(repl);
-        }
-        Ok(tail)
+            Ok(tail)
         })?;
         let Some(tail) = derived else {
             return self.withdraw(io, id);
+        };
+        // The table the new list carries, by the new tree over the new base and the tail.
+        let unit = &self.units[&id];
+        let dates = guarded(|| {
+            switch_dates(
+                io.stored(),
+                &new_base,
+                floor,
+                &unit.scope,
+                unit.meta.root,
+                &tail,
+                marked,
+            )
+        })?;
+        let Some(dates) = dates else {
+            return self.withdraw(io, id);
+        };
+        let scope = StoredScope {
+            dates,
+            ..unit.scope.clone()
         };
         // A folder in neither the new base nor the tail (the tree did not place it at the
         // snapshot, or it no longer reaches it and the new base does not hold it) leaves the
@@ -1404,7 +1612,6 @@ impl Index {
             last: unit.commit(),
         };
         let commit = unit.commit();
-        let scope = self.scope_of(id);
         let written = self.write_list(io, &list, &header, &scope, &tail, commit)?;
         // Before `CURRENT` names it: the new pair's tables are built, and only swapped in after.
         let mapped = mapped_list(io, &list)?;
@@ -1458,6 +1665,7 @@ impl Index {
         unit.len = written.2;
         unit.list_mapped = written.2;
         unit.scope_len = scope.encode().len() as u64;
+        unit.scope = scope.clone();
         unit.stored = Some(scope);
         unit.ragged = 0;
         let mut gone = build::files_of(id, old.0);
@@ -1510,8 +1718,16 @@ impl Index {
     }
 
     fn step_rewrite(&mut self, io: &mut dyn EngineIo, id: u32, step: u32) -> Result<(), StoreError> {
-        let scope = self.scope_of(id);
         let unit = &self.units[&id];
+        // With nothing owed the rewrite clears every date with every stamp (2.5).
+        let scope = if unit.tree.owed.is_empty() {
+            StoredScope {
+                dates: Dates::default(),
+                ..self.scope_of(id)
+            }
+        } else {
+            self.scope_of(id)
+        };
         let k = unit.k + 1;
         let list = storage::list_name(id, unit.n, k);
         // Every folder with records the tree still reaches, rebased onto the same base (one
@@ -1523,7 +1739,7 @@ impl Index {
             keys.sort_unstable();
             let repls: Vec<Repl> = keys
                 .iter()
-                .filter_map(|key| tables.kept(&unit.tree, *key))
+                .filter_map(|key| tables.rewritten(&unit.tree, *key))
                 .collect();
             Ok(repls)
         })?;
@@ -1606,6 +1822,7 @@ impl Index {
                 unit.len = written.2;
                 unit.list_mapped = written.2;
                 unit.scope_len = scope.encode().len() as u64;
+                unit.scope = scope.clone();
                 unit.stored = Some(scope);
                 unit.ragged = 0;
                 let n = unit.n;
@@ -1663,166 +1880,26 @@ impl Index {
         Ok(())
     }
 
-    /// The keys of the folders that are named roots in a unit.
-    fn root_keys(&self, io: &dyn Storage, id: u32) -> Result<HashSet<u64>, StoreError> {
-        let Ok(roots) = self.locate_roots(io)? else {
-            return Err(StoreError::Missing);
-        };
-        Ok(roots
-            .into_iter()
-            .filter(|root| root.unit == id)
-            .map(|root| root.key)
-            .collect())
-    }
-
-    /// Each named root's folder (design 3.8): its unit by the longest mount path, then each name
-    /// looked up in the placed folder's content as that folder compares names (exactly in a
-    /// case-sensitive one). A root that is not a placed folder with usable content, or whose
-    /// listing was refused, answers nothing.
-    /// Each unit's named roots, as their names below the unit's root: a root's unit is the one
-    /// whose mount is the deepest that starts its path, as `locate_roots` finds it.
-    fn named_paths(&self) -> HashMap<u32, Vec<Vec<String>>> {
-        let mut out: HashMap<u32, Vec<Vec<String>>> = HashMap::new();
-        for written in written_roots(&self.scope) {
-            let text_path = written.replace('/', "\\");
-            let parts: Vec<&str> = text_path.split('\\').filter(|part| !part.is_empty()).collect();
-            let mut best: Option<(u32, usize)> = None;
-            for unit in self.units.values() {
-                let mount: Vec<&str> = unit
-                    .meta
-                    .mount
-                    .split(['\\', '/'])
-                    .filter(|part| !part.is_empty())
-                    .collect();
-                if mount.len() <= parts.len()
-                    && mount
-                        .iter()
-                        .zip(&parts)
-                        .all(|(one, two)| folded(one) == folded(two))
-                    && best.is_none_or(|(_, deepest)| mount.len() > deepest)
-                    && !mount.is_empty()
-                {
-                    best = Some((unit.meta.id, mount.len()));
-                }
-            }
-            if let Some((unit, skip)) = best {
-                out.entry(unit)
-                    .or_default()
-                    .push(parts[skip..].iter().map(|part| part.to_string()).collect());
-            }
-        }
-        out
-    }
-
-    /// Every named root's folder, or the unit whose bytes did not decode on the way to one.
-    fn locate_roots(&self, io: &dyn Storage) -> Result<Result<Vec<RootAt>, u32>, StoreError> {
-        let mut out = Vec::new();
-        for written in written_roots(&self.scope) {
-            let text_path = written.replace('/', "\\");
-            let parts: Vec<&str> = text_path.split('\\').filter(|part| !part.is_empty()).collect();
-            let mut best: Option<(&Unit, usize)> = None;
-            for unit in self.units.values() {
-                let mount: Vec<&str> = unit
-                    .meta
-                    .mount
-                    .split(['\\', '/'])
-                    .filter(|part| !part.is_empty())
-                    .collect();
-                if mount.len() <= parts.len()
-                    && mount
-                        .iter()
-                        .zip(&parts)
-                        .all(|(one, two)| folded(one) == folded(two))
-                    && best.is_none_or(|(_, deepest)| mount.len() > deepest)
-                    && !mount.is_empty()
-                {
-                    best = Some((unit, mount.len()));
-                }
-            }
-            let Some((unit, skip)) = best else {
-                continue;
-            };
-            match guarded(|| Self::root_key(io, unit, &parts[skip..]))? {
-                Some(Some(key)) => out.push(RootAt {
-                    unit: unit.meta.id,
-                    key,
-                    written,
-                }),
-                Some(None) => {}
-                None => return Ok(Err(unit.meta.id)),
-            }
-        }
-        Ok(Ok(out))
-    }
-
-    /// The folder a named root is, by its names below the unit's root, when it is one that
-    /// answers.
-    fn root_key(io: &dyn Storage, unit: &Unit, parts: &[&str]) -> Result<Option<u64>, StoreError> {
-            let tables = unit.tables.read(io)?;
-            let tree = &unit.tree;
-            let base = &tables.base;
-            let mut at = unit.meta.root;
-            let mut ok = true;
-            let mut last_kind = Kind::Folder;
-            for part in parts {
-                let case = tables.header(at).is_some_and(|header| header.case_sensitive);
-                let Some(content) = tables.content(at) else {
-                    ok = false;
-                    break;
-                };
-                let want = folded(part);
-                let found = content.iter().find(|entry| {
-                    entry.kind.placed()
-                        && text(&entry.name).is_some_and(|name| {
-                            if case {
-                                name == *part
-                            } else {
-                                folded(name) == want
-                            }
-                        })
-                        && tree
-                            .place_of(base, entry.key)
-                            .is_some_and(|(parent, name)| parent == at && name == entry.name)
-                });
-                match found {
-                    Some(entry) => {
-                        at = entry.key;
-                        last_kind = entry.kind;
-                    }
-                    None => {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-            // A root that is a link or a placeholder is never entered (revision 6 3.8).
-            if !ok || !matches!(last_kind, Kind::Folder | Kind::Chain) || !tree.usable(base, at) {
-                return Ok(None);
-            }
-            if tables
-                .header(at)
-                .is_some_and(|header| header.outcome != records::Outcome::Listed)
-            {
-                return Ok(None);
-            }
-            Ok(Some(at))
-    }
-
     /// Derives every unit's current tree and hands the search side a value naming each pair,
     /// mapped first (design 4.2).
     fn publish(&mut self, io: &mut dyn EngineIo) -> Result<(), StoreError> {
         let mut units = Vec::new();
         // A unit whose bytes do not decode is withdrawn, and the rest is worked out again.
-        let (next, roots) = loop {
-            let named = self.named_paths();
+        let next = loop {
             let mut next = self.shared.borrow().scan.begin();
             let mut sick = None;
             for unit in self.units.values_mut() {
                 let mut work = Work::default();
-                let paths = named.get(&unit.meta.id).map_or(&[][..], Vec::as_slice);
+                let scope = &unit.scope;
                 let derived = guarded(|| {
                     let tables = unit.tables.read(io.stored())?;
-                    let (tree, changes) = current_tree(&tables, unit.meta.root, paths, &mut work);
+                    let (tree, changes) = current_tree(
+                        &tables,
+                        unit.meta.root,
+                        &scope.scope,
+                        &scope.dates,
+                        &mut work,
+                    );
                     let pair = (unit.n, unit.k);
                     self.shared.borrow().scan.unit(
                         io.stored(),
@@ -1843,16 +1920,33 @@ impl Index {
                 self.counts.tree.folders += work.folders;
                 self.counts.tree.names += work.names;
             }
-            if sick.is_none() {
-                match self.locate_roots(io.stored())? {
-                    Ok(roots) => break (next, roots),
-                    Err(id) => sick = Some(id),
-                }
-            }
-            if let Some(id) = sick {
-                self.quarantine(io, id)?;
+            match sick {
+                None => break next,
+                Some(id) => self.quarantine(io, id)?,
             }
         };
+        // Each unit's answering roots in the settings' order: the first that enters an entry
+        // spells it (4.2).
+        let typed = self.scope.roots.len();
+        let mut roots: Vec<(u16, RootAt)> = Vec::new();
+        for unit in self.units.values() {
+            for &(written, key) in &unit.tree.roots {
+                let spelled = match (written as usize).checked_sub(typed) {
+                    None => self.scope.roots.get(written as usize).cloned(),
+                    Some(at) => self.scope.implicit.get(at).cloned(),
+                };
+                roots.push((
+                    written,
+                    RootAt {
+                        unit: unit.meta.id,
+                        key,
+                        written: spelled.unwrap_or_default(),
+                    },
+                ));
+            }
+        }
+        roots.sort_by_key(|(written, _)| *written);
+        let roots: Vec<RootAt> = roots.into_iter().map(|(_, root)| root).collect();
         for unit in self.units.values_mut() {
             let mut maps: Vec<MapId> = unit
                 .tables
@@ -1871,6 +1965,8 @@ impl Index {
                 tree: unit.tree.clone(),
                 maps,
                 list: unit.tables.list.map(|(map, _)| map),
+                scope: unit.scope.scope.clone(),
+                dates: unit.scope.dates.clone(),
             });
         }
         self.generation += 1;

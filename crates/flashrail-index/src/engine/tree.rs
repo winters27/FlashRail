@@ -1,60 +1,76 @@
-//! `current_tree` (design 4.2, F1-D63): what answers, derived from contents and each folder's
-//! own newest listing alone, never from positions, by one function run at every publish, at
-//! open and by the merge.
+//! `current_tree` (SECTION-SCOPE 2.2, 4): what answers, derived from contents, each folder's own
+//! newest listing, the dates its parent's listings put on its entry, and the unit's scope and
+//! table of dates, by one function run at every publish, at open, at a scope change and at the
+//! switch.
 //!
-//! - A folder's **pointer** is its newest record's parent and name, else its base parent and
-//!   base name.
-//! - A folder is **placed** at `p\name` when its pointer names a placed folder at `p` whose
-//!   usable content lists it with that key, that exact name and a placed kind; a unit's root is
-//!   placed at its root.
-//! - A placed folder's content is **usable** when its newest record's path is `p\name`, or,
-//!   with no record, when it is at its **base place** (its pointer is its base parent and base
-//!   name, that parent is at its base place, and its outcome is listed).
-//! - A folder is **unlisted** when usable content lists it and it is placed nowhere, or it is
-//!   placed with no usable content.
-//! - A base entry answers when its folder is at its base place and its **dead bit** is clear:
-//!   set when its folder's content removed or changed it, or when it is a folder placed
-//!   somewhere else.
-//! - A **change entry** is every entry of a placed folder's usable content that differs from
-//!   its base entry, or every entry when the folder is not at its base place; a child folder's
+//! - A folder's **pointer** is its newest record's parent and name, else its base parent and base
+//!   name. A folder is **placed** in `p` when its pointer names `p` and a name `p` compares equal
+//!   to its entry's, `p`'s content lists it with that key, and the walk enters it: from a placed
+//!   parent that is Full and current, every child whose role is not Shut; from any other, every
+//!   child that passes. The unit's root is placed at its root. A place takes the parent's
+//!   spelling (5.2).
+//! - A placed folder is **current** when it has content, its outcome is not `Unlisted`, its path
+//!   is its place's but for case, and its newest record's stamp (else the floor) is at least its
+//!   `since` (2.2). One that is not is **blind**.
+//! - A base folder's state byte: `HERE` at its base place, `CURRENT`, `ANSWERS` (Full and current
+//!   there), `CHECK` (one of its base entries is dead). A base entry answers when its kind
+//!   answers, its folder `ANSWERS` and, under `CHECK`, its dead bit is clear (4.1).
+//! - A **change entry** is an entry that shows, of a placed folder that is Full and current, where
+//!   it differs from its base entry or the folder is not at its base place; a child folder's
 //!   entry only when that folder is placed there or nowhere.
+//! - `owed` holds each blind folder, each folder a current folder lists that is placed nowhere,
+//!   and each current folder a named root's walk or a newer word below it waits on (3.1).
 //!
-//! A base folder at its base place with no record costs its state byte alone: the walk reads
-//! the base's folders in ordinal order (parents first) and the names of folders with records,
-//! never a base folder's children.
+//! A base folder on the fast path (a plain parent, and no date above the floor on the way) costs
+//! its state byte and one lookup of its entry's dates.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use super::base::BaseView;
 use flashrail_match::scope::folded;
 
-use super::records::{join_path, text, Entry, Kind, Outcome};
+use super::base::BaseView;
+use super::records::{join_path, split_path, text, Entry, Kind, Outcome};
 use super::scan::{Changed, Source};
-use super::tables::Read;
+use super::scope::{self, Context, Dates, Role, UnitScope};
+use super::tables::{ChildDates, Read};
 
-/// A base folder's state, one byte (design 4.2).
+/// A base folder's state, one byte (SECTION-SCOPE 4.1).
 pub const NOWHERE: u8 = 0;
-pub const AT_BASE: u8 = 1;
-pub const AT_BASE_WITH_RECORDS: u8 = 2;
+/// Placed at its base place.
+pub const HERE: u8 = 1;
+/// Full and current there: its base entries answer.
+pub const ANSWERS: u8 = 2;
+/// One of its base entries is dead.
+pub const CHECK: u8 = 4;
+/// Current there.
+pub const CURRENT: u8 = 8;
+/// On the walk's fast path: its context is plain and nothing on its way is dated above the floor.
+const PLAIN: u8 = 16;
 
-/// Where a placed folder is. A base folder at its base place with no record has none: its state
-/// byte and the base say it all.
+/// Where a placed folder is. A base folder at its base place with no record, whose parent's
+/// content gives it its base entry's kind, has none: its state byte and the base say it all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Place<'a> {
     /// Its parent's key, 0 for the root.
     pub parent: u64,
+    /// Its name as its parent spells it.
     pub name: &'a [u8],
-    /// The kind its parent's content gives it; a named root reached through a chain entry is
-    /// placed as a folder.
+    /// The kind its parent's content gives it.
     pub kind: Kind,
-    /// Whether its content is usable there.
-    pub usable: bool,
+    /// Whether it is current (2.2).
+    pub current: bool,
+    /// Whether its role is Full.
+    pub full: bool,
     /// Whether it is at its base place.
     pub at_base: bool,
+    /// Whether its content compares names exactly.
+    pub case: bool,
 }
 
-const USABLE: u8 = 1;
+const IS_CURRENT: u8 = 1;
 const AT_PLACE: u8 = 2;
+const IS_FULL: u8 = 4;
+const IS_CASE: u8 = 8;
 
 /// A placed folder as it is held: 24 bytes, its name in the arena (S1).
 #[derive(Clone, Copy, Debug)]
@@ -67,8 +83,9 @@ struct Placed {
     flags: u8,
 }
 
-/// Every placed folder but the base's at their base place with no record: while a tree is
-/// derived in the order they came, once sealed by key, each vector as long as what it holds.
+/// Every placed folder but the base's at their base place with no record and their base kind:
+/// while a tree is derived in the order they came, once sealed by key, each vector as long as what
+/// it holds.
 #[derive(Clone, Debug, Default)]
 pub struct Places {
     list: Vec<Placed>,
@@ -85,8 +102,10 @@ impl Places {
             parent: placed.parent,
             name: &self.names[from..from + usize::from(placed.len)],
             kind: Kind::from_byte(placed.kind).unwrap_or(Kind::Folder),
-            usable: placed.flags & USABLE != 0,
+            current: placed.flags & IS_CURRENT != 0,
+            full: placed.flags & IS_FULL != 0,
             at_base: placed.flags & AT_PLACE != 0,
+            case: placed.flags & IS_CASE != 0,
         }
     }
 
@@ -106,8 +125,10 @@ impl Places {
             name: self.names.len() as u32,
             len: place.name.len() as u16,
             kind: place.kind as u8,
-            flags: if place.usable { USABLE } else { 0 }
-                | if place.at_base { AT_PLACE } else { 0 },
+            flags: if place.current { IS_CURRENT } else { 0 }
+                | if place.at_base { AT_PLACE } else { 0 }
+                | if place.full { IS_FULL } else { 0 }
+                | if place.case { IS_CASE } else { 0 },
         };
         self.names.extend(place.name);
         match self.at.get(&key) {
@@ -139,18 +160,45 @@ impl Places {
     }
 }
 
+/// Why a folder is owed (SECTION-SCOPE 3.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Debt {
+    /// Placed and not current: a deep listing.
+    Blind,
+    /// A current folder lists it and it is placed nowhere: a deep listing.
+    Nowhere,
+    /// Placed and current, and a named root's walk or a newer word below waits on it: a listing
+    /// of it alone.
+    Look,
+}
+
 /// One unit's current tree.
 #[derive(Clone, Debug, Default)]
 pub struct Tree {
     pub root: u64,
-    /// Every placed folder but the base's at their base place with no record.
+    /// Every placed folder but the base's at their base place with no record and their base kind.
     pub placed: Places,
     /// One byte a base folder.
     pub state: Vec<u8>,
     /// One bit a base entry.
     pub dead: Vec<u64>,
+    /// Dead bits a rebuild lowers: entries changed, removed or placed elsewhere.
     pub dead_count: u64,
-    pub unlisted: Vec<u64>,
+    /// Dead bits of entries that do not show in a Full folder (the excluded folders' own, the
+    /// dropped system folders'): counted apart, since no rebuild lowers them.
+    pub shown_dead: u64,
+    /// The keys owed a listing (3.1), sorted, as long as what it holds.
+    pub owed: Vec<u64>,
+    /// Each named folder that is placed, by key, sorted.
+    pub named: Vec<u64>,
+    /// The named roots that answer (current, their newest listing `Listed`): which of the
+    /// settings' roots each is, and its folder's key, in the settings' order.
+    pub roots: Vec<(u16, u64)>,
+    /// The roots (their index in the unit's scope) whose walk owes a `look` on its way.
+    pub ways: Vec<u16>,
+    /// Base entries below base folders that are Shut, absent from a current parent or placed
+    /// elsewhere, and below everything under them in the base (4.1).
+    pub hidden: u64,
     /// How many entries answer from the list.
     pub changed: u64,
 }
@@ -171,6 +219,15 @@ impl Tree {
         }
     }
 
+    fn kill_shown(&mut self, rank: u32) {
+        let word = &mut self.dead[rank as usize / 64];
+        let bit = 1u64 << (rank % 64);
+        if *word & bit == 0 {
+            *word |= bit;
+            self.shown_dead += 1;
+        }
+    }
+
     pub fn state_of(&self, ordinal: u32) -> u8 {
         self.state.get(ordinal as usize).copied().unwrap_or(NOWHERE)
     }
@@ -181,7 +238,7 @@ impl Tree {
             return Some((place.parent, place.name.to_vec()));
         }
         let ordinal = base.ordinal(key)?;
-        if self.state_of(ordinal) == NOWHERE {
+        if self.state_of(ordinal) & HERE == 0 {
             return None;
         }
         match base.folder_parent(ordinal) {
@@ -194,30 +251,64 @@ impl Tree {
         self.place_of(base, key).is_some()
     }
 
-    /// Whether the tree still reaches a folder: placed, or unlisted (a usable content lists it
-    /// and it is placed nowhere). A folder with records it does not reach answers nothing and no
-    /// content lists it: a rewrite and a switch leave out a folder only the records held, with
-    /// its stamp, and write an `unlisted` marker at its base place for one the base holds, so a
-    /// later listing that names it again makes it unlisted, and it is listed again.
-    pub fn reaches(&self, base: &BaseView<'_>, key: u64) -> bool {
-        self.is_placed(base, key) || self.unlisted.binary_search(&key).is_ok()
-    }
-
-    /// Whether a placed folder is behind a link, a placeholder or a chain entry and is no named
-    /// root: placed only for its chains, on the way to a named root below it, and nothing else of
-    /// it answers (design 3.8, "reachable, never answering"; 4.2).
-    pub fn chains_only(&self, key: u64) -> bool {
-        self.placed.get(key).is_some_and(|place| on_the_way(place.kind))
-    }
-
-    /// Whether a placed folder's content is usable where it is.
-    pub fn usable(&self, base: &BaseView<'_>, key: u64) -> bool {
+    /// Whether a placed folder is current (2.2).
+    pub fn is_current(&self, base: &BaseView<'_>, key: u64) -> bool {
         match self.placed.get(key) {
-            Some(place) => place.usable,
+            Some(place) => place.current,
             None => base
                 .ordinal(key)
-                .is_some_and(|ordinal| self.state_of(ordinal) != NOWHERE),
+                .is_some_and(|ordinal| self.state_of(ordinal) & CURRENT != 0),
         }
+    }
+
+    /// The kind a placed folder's parent's content gives it.
+    pub fn kind_of(&self, base: &BaseView<'_>, key: u64) -> Option<Kind> {
+        if let Some(place) = self.placed.get(key) {
+            return Some(place.kind);
+        }
+        let ordinal = base.ordinal(key)?;
+        if self.state_of(ordinal) & HERE == 0 {
+            return None;
+        }
+        let rank = base.folder_entry(ordinal)?;
+        Some(base.entry(rank).kind)
+    }
+
+    /// Whether a folder's content compares names exactly.
+    pub fn case_of(&self, base: &BaseView<'_>, key: u64) -> bool {
+        match self.placed.get(key) {
+            Some(place) => place.case,
+            None => base
+                .ordinal(key)
+                .is_some_and(|ordinal| base.folder_facts(ordinal).1),
+        }
+    }
+
+    /// Whether a base entry answers (4.1): its kind answers, its folder `ANSWERS`, and where its
+    /// folder is `CHECK` its dead bit is clear.
+    pub fn answers(&self, base: &BaseView<'_>, rank: u32) -> bool {
+        let entry = base.entry(rank);
+        let state = self.state_of(entry.folder);
+        entry.kind.answers() && state & ANSWERS != 0 && (state & CHECK == 0 || !self.is_dead(rank))
+    }
+
+    /// Whether a folder is owed a listing.
+    pub fn owes(&self, key: u64) -> bool {
+        self.owed.binary_search(&key).is_ok()
+    }
+
+    /// Why a folder is owed, when it is.
+    pub fn debt(&self, base: &BaseView<'_>, key: u64) -> Option<Debt> {
+        if !self.owes(key) {
+            return None;
+        }
+        Some(if !self.is_placed(base, key) {
+            Debt::Nowhere
+        } else if self.is_current(base, key) {
+            Debt::Look
+        } else {
+            Debt::Blind
+        })
     }
 
     /// A placed folder's path, its names from the unit's root.
@@ -238,6 +329,61 @@ impl Tree {
         Some(names)
     }
 
+    /// The scope's context of a placed folder (4): `step` from the unit's root down its places,
+    /// each name with the kind its parent gives it, compared as its parent compares names.
+    pub fn context_of(
+        &self,
+        base: &BaseView<'_>,
+        scope: &UnitScope,
+        dates: &Dates,
+        key: u64,
+    ) -> Option<Context> {
+        let mut chain: Vec<(u64, Vec<u8>, u64)> = Vec::new();
+        let mut at = key;
+        while at != self.root {
+            let (parent, name) = self.place_of(base, at)?;
+            chain.push((parent, name, at));
+            at = parent;
+            if chain.len() > 4096 {
+                return None;
+            }
+        }
+        let mut context = scope::start(scope, dates);
+        for (parent, name, child) in chain.iter().rev() {
+            let kind = self.kind_of(base, *child)?;
+            let case = self.case_of(base, *parent);
+            context = scope::step(scope, dates, &context, case, name, kind).context;
+        }
+        Some(context)
+    }
+
+    /// Whether every folder above the one at `path` (folded names from the unit's root) is placed
+    /// and current: the unit's root and each folder on the way (2.5's clearing of a carried path).
+    pub fn path_current(&self, tables: &Read<'_>, path: &[String]) -> bool {
+        let base = &tables.base;
+        let mut at = self.root;
+        for upper in path.iter().take(path.len().saturating_sub(1)) {
+            if !self.is_current(base, at) {
+                return false;
+            }
+            let Some(content) = tables.content(at) else {
+                return false;
+            };
+            let found = content.into_iter().find(|entry| {
+                entry.kind.placed()
+                    && text(&entry.name).is_some_and(|name| folded(name) == *upper)
+                    && self
+                        .place_of(base, entry.key)
+                        .is_some_and(|(parent, name)| parent == at && name == entry.name)
+            });
+            match found {
+                Some(entry) => at = entry.key,
+                None => return false,
+            }
+        }
+        self.is_current(base, at)
+    }
+
     /// The private bytes of the publish: the folder state, the dead bits, and the place of each
     /// folder with records or not at its base place (design S1).
     pub fn private_bytes(&self) -> u64 {
@@ -256,70 +402,285 @@ pub struct Work {
     pub names: u64,
 }
 
-/// Whether a folder placed through an entry of this kind holds its chains alone.
-fn on_the_way(kind: Kind) -> bool {
-    matches!(kind, Kind::Link | Kind::Partial | Kind::Chain)
+/// Whether two names are one as a folder compares them: exactly when `case`, else folded.
+pub fn same_name(case: bool, one: &[u8], two: &[u8]) -> bool {
+    one == two
+        || (!case
+            && matches!((text(one), text(two)), (Some(one), Some(two)) if folded(one) == folded(two)))
 }
 
-/// What a folder on the way keeps of its content: its chains, and its rule files, which answer
-/// nothing.
-pub fn kept_on_the_way(kind: Kind) -> bool {
-    matches!(kind, Kind::Chain | Kind::Rule)
-}
-
-/// Whether the folder `name` in `parent` is one of the unit's named roots, its names below the
-/// unit's root matched as `locate_roots` matches them: exactly in a case-sensitive folder,
-/// folded elsewhere.
-fn is_named(
-    tree: &Tree,
-    tables: &Read<'_>,
-    base: &BaseView<'_>,
-    parent: u64,
-    name: &[u8],
-    named: &[Vec<String>],
-) -> bool {
-    if named.is_empty() {
-        return false;
+/// Whether a path a record holds is its place's, each name equal but for case (5.3).
+fn same_path(one: &[u8], two: &[u8]) -> bool {
+    if one == two {
+        return true;
     }
-    // Each name from the unit's root down, with the folder it is in.
-    let mut steps: Vec<(u64, Vec<u8>)> = vec![(parent, name.to_vec())];
-    let mut at = parent;
-    while at != tree.root {
-        let Some((up, own)) = tree.place_of(base, at) else {
-            return false;
-        };
-        steps.push((up, own));
-        at = up;
-        if steps.len() > 4096 {
-            return false;
+    let (one, two) = (split_path(one), split_path(two));
+    one.len() == two.len() && one.iter().zip(&two).all(|(one, two)| same_name(false, one, two))
+}
+
+const NONE: u32 = u32::MAX;
+
+/// What a folder off the fast path hands its children.
+#[derive(Clone, Copy, Debug)]
+struct Walk {
+    reach: u64,
+    full: u64,
+    /// Its context's index in `Rule::ctxs`, NONE when plain.
+    ctx: u32,
+    /// The table entries with names left below it (an index into `Rule::dated`), NONE for none.
+    dated: u32,
+    depth: u16,
+}
+
+impl Walk {
+    /// A plain folder's walk where its own was not kept (the fast path). Its depth is 1, never 0:
+    /// depth 0's context is the unit root's, with its roots, its exclusions and `top`, and a plain
+    /// context reads the same at every other depth.
+    const PLAIN: Walk = Walk {
+        reach: 0,
+        full: 0,
+        ctx: NONE,
+        dated: NONE,
+        depth: 1,
+    };
+
+    fn plain(&self) -> bool {
+        self.ctx == NONE && self.dated == NONE
+    }
+}
+
+/// What `step` and 2.2 make of a child.
+struct Child {
+    walk: Walk,
+    role: Role,
+    passes: bool,
+    /// The roots it is, by their index in the unit's scope.
+    named: Vec<usize>,
+    since: u64,
+    fast: bool,
+}
+
+/// The rule over one derivation: the scope and its table, the dates on entries, and the store of
+/// what each folder off the fast path hands its children.
+struct Rule<'a> {
+    scope: &'a UnitScope,
+    dates: &'a Dates,
+    stamps: ChildDates<'a>,
+    floor: u64,
+    ctxs: Vec<Context>,
+    dated: Vec<Vec<u32>>,
+    walks: HashMap<u64, Walk>,
+}
+
+impl<'a> Rule<'a> {
+    fn new(scope: &'a UnitScope, dates: &'a Dates, stamps: ChildDates<'a>, floor: u64) -> Self {
+        let start = scope::start(scope, dates);
+        Rule {
+            scope,
+            dates,
+            stamps,
+            floor,
+            ctxs: vec![start],
+            dated: Vec::new(),
+            walks: HashMap::new(),
         }
     }
-    steps.reverse();
-    named.iter().any(|parts| {
-        parts.len() == steps.len()
-            && parts.iter().zip(&steps).all(|(part, (above, own))| {
-                let Some(own) = text(own) else {
-                    return false;
-                };
-                if tables.header(*above).is_some_and(|header| header.case_sensitive) {
-                    own == part.as_str()
-                } else {
-                    folded(own) == folded(part)
+
+    /// The unit's root's walk: its table entry's date, every other entry a candidate below it.
+    fn root(&mut self) -> Walk {
+        let since = self
+            .dates
+            .entries
+            .iter()
+            .find(|dated| dated.path.is_empty())
+            .map_or(0, |dated| dated.since);
+        let all: Vec<u32> = (0..self.dates.entries.len() as u32)
+            .filter(|at| !self.dates.entries[*at as usize].path.is_empty())
+            .collect();
+        let dated = if all.is_empty() {
+            NONE
+        } else {
+            self.dated.push(all);
+            self.dated.len() as u32 - 1
+        };
+        Walk {
+            reach: 0,
+            full: since,
+            ctx: 0,
+            dated,
+            depth: 0,
+        }
+    }
+
+    /// The plain context at `depth`, by its fields (`Context::plain`): Full, not `top`, nothing
+    /// excluded, named or carried at or below it. It is the same whatever the unit's root is, so
+    /// a folder below a named root takes the fast path when the unit's root is no root. Depth 0
+    /// is the unit's root's own and never plain.
+    fn plain_at(&self, depth: u16) -> Context {
+        Context::plain(depth.max(1))
+    }
+
+    fn walk_of(&self, state: u8, key: u64) -> Walk {
+        if state & PLAIN != 0 {
+            return Walk::PLAIN;
+        }
+        self.walks.get(&key).copied().unwrap_or(Walk::PLAIN)
+    }
+
+    fn context(&mut self, walk: &Walk) -> Context {
+        if walk.ctx == NONE {
+            self.plain_at(walk.depth)
+        } else {
+            self.ctxs[walk.ctx as usize].clone()
+        }
+    }
+
+    /// Whether a folder's context leads to a named root below it.
+    fn leads(&self, walk: &Walk) -> bool {
+        walk.ctx != NONE && self.ctxs[walk.ctx as usize].leads().next().is_some()
+    }
+
+    /// 2.2 and 4 for the entry `name` of kind `kind` and key `key` of a folder whose walk is
+    /// `parent` and which compares names exactly when `case`.
+    fn child(&mut self, parent: &Walk, case: bool, name: &[u8], kind: Kind, key: u64) -> Child {
+        let (placed, entered) = if key == 0 {
+            (0, 0)
+        } else {
+            self.stamps.get(key).unwrap_or((0, 0))
+        };
+        if parent.plain() && parent.reach.max(parent.full).max(placed).max(entered) <= self.floor {
+            // A plain parent: a folder is Full and plain, anything else is never entered (and
+            // every kind that answers shows, which the change entries read as plain).
+            let role = if kind == Kind::Folder {
+                Role::Full
+            } else {
+                Role::Shut
+            };
+            return Child {
+                walk: Walk {
+                    depth: parent.depth + 1,
+                    ..Walk::PLAIN
+                },
+                role,
+                passes: false,
+                named: Vec::new(),
+                since: 0,
+                fast: true,
+            };
+        }
+        let parent_ctx = self.context(parent);
+        let judged = scope::step(self.scope, self.dates, &parent_ctx, case, name, kind);
+        let depth = parent.depth + 1;
+        let mut table: Option<(u64, u64)> = None;
+        let mut dated = NONE;
+        if parent.dated != NONE {
+            let upper = text(name).map(folded);
+            let mut below = Vec::new();
+            for &at in &self.dated[parent.dated as usize] {
+                let entry = &self.dates.entries[at as usize];
+                if upper.is_some() && entry.path.get(usize::from(parent.depth)) == upper.as_ref() {
+                    if entry.path.len() == usize::from(depth) {
+                        table = Some((entry.since, entry.marked));
+                    } else {
+                        below.push(at);
+                    }
                 }
-            })
-    })
+            }
+            if !below.is_empty() {
+                self.dated.push(below);
+                dated = self.dated.len() as u32 - 1;
+            }
+        }
+        let reach = parent.reach.max(placed);
+        let own = parent.full.max(entered);
+        let full = if !judged.named.is_empty() {
+            table.map_or(0, |(since, _)| since).max(entered)
+        } else {
+            match table {
+                Some((since, marked)) if own <= marked => since,
+                _ => own,
+            }
+        };
+        let since = reach.max(full);
+        // No context is kept for a Shut child: it is never entered.
+        let ctx = if judged.context.role == Role::Shut || judged.context == self.plain_at(depth) {
+            NONE
+        } else {
+            self.ctxs.push(judged.context.clone());
+            self.ctxs.len() as u32 - 1
+        };
+        Child {
+            walk: Walk {
+                reach,
+                full,
+                ctx,
+                dated,
+                depth,
+            },
+            role: judged.context.role,
+            passes: judged.passes,
+            named: judged.named.iter().collect(),
+            since,
+            fast: false,
+        }
+    }
 }
 
-/// The current tree of `tables` with `root` as the unit's root and `named` as its named roots'
-/// names below it, and its change entries, by their folders' keys and their names.
+/// The role and `since` the tree gives the folder at `path` (folded names from the unit's root),
+/// when it places one there: what a change of scope dates by (2.3's `T0`).
+pub fn placed_at(
+    tree: &Tree,
+    tables: &Read<'_>,
+    scope: &UnitScope,
+    dates: &Dates,
+    path: &[String],
+) -> Option<(Role, u64)> {
+    let base = &tables.base;
+    let mut rule = Rule::new(scope, dates, tables.dates, tables.floor);
+    let mut walk = rule.root();
+    let mut role = rule.ctxs[0].role;
+    let mut since = walk.reach.max(walk.full);
+    let mut at = tree.root;
+    if !tree.is_placed(base, at) {
+        return None;
+    }
+    for upper in path {
+        let case = tree.case_of(base, at);
+        let content = tables.content(at)?;
+        let entry = content.into_iter().find(|entry| {
+            entry.kind.placed()
+                && entry.key != 0
+                && text(&entry.name).is_some_and(|name| folded(name) == *upper)
+                && tree
+                    .place_of(base, entry.key)
+                    .is_some_and(|(parent, name)| parent == at && name == entry.name)
+        })?;
+        let child = rule.child(&walk, case, &entry.name, entry.kind, entry.key);
+        walk = child.walk;
+        role = child.role;
+        since = child.since;
+        at = entry.key;
+    }
+    Some((role, since))
+}
+
+/// The current tree of `tables` with `root` as the unit's root under `scope` and its table
+/// `dates`, and its change entries, by their folders' keys and their names.
 pub fn current_tree(
     tables: &Read<'_>,
     root: u64,
-    named: &[Vec<String>],
+    scope: &UnitScope,
+    dates: &Dates,
     work: &mut Work,
 ) -> (Tree, Vec<Changed>) {
     let base = &tables.base;
+    let floor = tables.floor;
     let folders = base.folders() as usize;
+    let mut rule = Rule::new(scope, dates, tables.dates, floor);
+    let root_walk = rule.root();
+    let root_role = rule.ctxs[0].role;
+    let root_since = root_walk.reach.max(root_walk.full);
+    rule.walks.insert(root, root_walk);
     let mut tree = Tree {
         root,
         placed: Places::default(),
@@ -327,144 +688,231 @@ pub fn current_tree(
         dead: vec![0; (base.entries() as usize).div_ceil(64)],
         ..Tree::default()
     };
+    let durable = |key: u64| {
+        tables
+            .folders
+            .get(&key)
+            .map_or(floor, |folder| folder.header.stamp)
+    };
     let mut queue: VecDeque<u64> = VecDeque::new();
-    let mut listed_nowhere: HashSet<u64> = HashSet::new();
+    // Folders a current folder lists that say they are elsewhere: that folder, and the name it
+    // lists them by.
+    let mut listed_nowhere: HashMap<u64, (u64, Vec<u8>)> = HashMap::new();
+    let mut owed: Vec<u64> = Vec::new();
+    // Placed folders whose context leads to a named root below them, for the way debts.
+    let mut leading: Vec<u64> = Vec::new();
+    // Base ordinals `step` shut from a placed parent, for the hidden entries.
+    let mut shut: Vec<u64> = vec![0; folders.div_ceil(64)];
 
     // 1. Base folders at their base place, parents first (ordinals run depth first).
     for ordinal in 0..folders as u32 {
         work.folders += 1;
         let key = base.folder_key(ordinal);
         let record = tables.folders.get(&key);
-        // The kind its parent's content gives it now: its parent's record's, else the base's.
-        let mut through = Kind::Folder;
-        let at_base = match base.folder_parent(ordinal) {
-            None => key == root,
-            Some((parent, name)) => {
-                let parent_key = base.folder_key(parent);
-                let kind = base
-                    .folder_entry(ordinal)
-                    .map_or(Kind::File, |rank| base.entry(rank).kind);
-                through = if tables.folders.contains_key(&parent_key) {
-                    tables.child(parent_key, name).map_or(kind, |entry| entry.kind)
-                } else {
-                    kind
-                };
-                // Its base parent is at its base place and lists it there: a parent with no
-                // record lists it in its base content by construction. Behind a link or a
-                // placeholder only a chain entry is on the way.
-                let listed = tree.state_of(parent) != NOWHERE
-                    && kind.placed()
-                    && (!tree.chains_only(parent_key) || through == Kind::Chain)
-                    && (!tables.folders.contains_key(&parent_key)
-                        || tables.lists(parent_key, name, key));
-                // A named root on a chain holds its content: it is placed as a folder.
-                if listed
-                    && through == Kind::Chain
-                    && is_named(&tree, tables, base, parent_key, name, named)
-                {
-                    through = Kind::Folder;
-                }
-                let pointed = tables
-                    .pointer(key)
-                    .is_some_and(|(at, own)| at == parent_key && own == name);
-                // Placed with its content, whatever its listing's outcome but `unlisted`: a
-                // refused folder or a placeholder holds no content but the chain entries on a
-                // named root's path below it.
-                let unlisted = tables.header_outcome(key) == Some(Outcome::Unlisted);
-                if listed && pointed && unlisted {
-                    // Written `unlisted` (the merge's, design 6.1): placed at its base place with
-                    // no usable content, so it stays unlisted after the switch and its deep
-                    // re-list goes on. Its own entry answers in its parent; its state byte stays
-                    // NOWHERE, so none of its base entries does.
-                    tree.placed.insert(
-                        key,
-                        Place {
-                            parent: parent_key,
-                            name,
-                            kind: through,
-                            usable: false,
-                            at_base: true,
-                        },
-                    );
-                    continue;
-                }
-                if listed && !pointed {
-                    // Its base parent's content lists it while it says it is somewhere else: it
-                    // is unlisted unless step 2 places it there.
-                    listed_nowhere.insert(key);
-                }
-                listed && pointed
+        let Some((parent, name)) = base.folder_parent(ordinal) else {
+            if key != root {
+                continue;
             }
-        };
-        if !at_base {
-            continue;
-        }
-        let (parent, name) = base
-            .folder_parent(ordinal)
-            .map_or((0, Vec::new()), |(parent, name)| {
-                (base.folder_key(parent), name.to_vec())
-            });
-        let Some(record) = record else {
-            tree.state[ordinal as usize] = AT_BASE;
-            if on_the_way(through) {
-                // Its place keeps the kind, so its chains alone are on the way (step 4 kills the
-                // rest of its base content).
+            // The unit's root, at its base place.
+            let (outcome, case) = match record {
+                Some(record) if !record.header.path.is_empty() => {
+                    (Outcome::Unlisted, record.header.case_sensitive)
+                }
+                Some(record) => (record.header.outcome, record.header.case_sensitive),
+                None => base.folder_facts(ordinal),
+            };
+            let current = outcome != Outcome::Unlisted && durable(key) >= root_since;
+            let mut state = HERE;
+            if current {
+                state |= CURRENT;
+                if root_role == Role::Full {
+                    state |= ANSWERS;
+                }
+            }
+            tree.state[ordinal as usize] = state;
+            // Placed with a record only, as every base folder at its base place: with none its
+            // state byte and the base answer for it, and its content is the base's alone (S1).
+            if record.is_some() {
                 tree.placed.insert(
                     key,
                     Place {
-                        parent,
-                        name: &name,
-                        kind: through,
-                        usable: true,
+                        parent: 0,
+                        name: &[],
+                        kind: Kind::Folder,
+                        current,
+                        full: root_role == Role::Full,
                         at_base: true,
+                        case,
                     },
                 );
+                queue.push_back(key);
+            }
+            if !current {
+                owed.push(key);
             }
             continue;
         };
-        tree.state[ordinal as usize] = AT_BASE_WITH_RECORDS;
-        // Its content is usable when its newest record was listed here.
-        let usable = record.header.path == tables.base_header(ordinal).path
-            && record.header.outcome != Outcome::Unlisted;
-        tree.placed.insert(
-            key,
-            Place {
-                parent,
-                name: &name,
-                kind: through,
-                usable,
-                at_base: true,
-            },
-        );
-        if usable {
+        let parent_state = tree.state_of(parent);
+        if parent_state & HERE == 0 {
+            continue;
+        }
+        let parent_key = base.folder_key(parent);
+        let base_kind = base
+            .folder_entry(ordinal)
+            .map_or(Kind::File, |rank| base.entry(rank).kind);
+        let parent_records = tables.folders.contains_key(&parent_key);
+        let through = if parent_records {
+            tables.child(parent_key, name).map_or(base_kind, |entry| entry.kind)
+        } else {
+            base_kind
+        };
+        // Its base parent lists it there: one with no record does by construction.
+        let listed =
+            base_kind.placed() && (!parent_records || tables.lists(parent_key, name, key));
+        if !listed {
+            continue;
+        }
+        let parent_walk = rule.walk_of(parent_state, parent_key);
+        let open = parent_state & ANSWERS != 0;
+        // A parent that is not Full and current enters what passes, and nothing passes below a
+        // plain context.
+        if !open && parent_walk.plain() {
+            continue;
+        }
+        let case = tree.case_of(base, parent_key);
+        let child = rule.child(&parent_walk, case, name, through, key);
+        if child.role == Role::Shut {
+            shut[ordinal as usize / 64] |= 1 << (ordinal % 64);
+        }
+        let entered = if open {
+            child.role != Role::Shut
+        } else {
+            child.passes
+        };
+        if !entered {
+            continue;
+        }
+        let pointed = tables
+            .pointer(key)
+            .is_some_and(|(at, own)| at == parent_key && same_name(case, &own, name));
+        if !pointed {
+            if parent_state & CURRENT != 0 {
+                listed_nowhere.insert(key, (parent_key, name.to_vec()));
+            }
+            continue;
+        }
+        let (outcome, path_ok, case_here) = match record {
+            None => {
+                let (outcome, case_here) = base.folder_facts(ordinal);
+                (outcome, true, case_here)
+            }
+            Some(record) => (
+                record.header.outcome,
+                same_path(record.header.path, &tables.base_header(ordinal).path),
+                record.header.case_sensitive,
+            ),
+        };
+        let current = outcome != Outcome::Unlisted && path_ok && durable(key) >= child.since;
+        let full = child.role == Role::Full;
+        let mut state = HERE;
+        if current {
+            state |= CURRENT;
+            if full {
+                state |= ANSWERS;
+            }
+        }
+        if child.fast {
+            state |= PLAIN;
+        } else {
+            rule.walks.insert(key, child.walk);
+        }
+        tree.state[ordinal as usize] = state;
+        if record.is_some() || through != base_kind {
+            tree.placed.insert(
+                key,
+                Place {
+                    parent: parent_key,
+                    name,
+                    kind: through,
+                    current,
+                    full,
+                    at_base: true,
+                    case: case_here,
+                },
+            );
+        }
+        if record.is_some() {
             queue.push_back(key);
+        }
+        if !current {
+            owed.push(key);
+        }
+        if !child.named.is_empty() {
+            tree.named.push(key);
+            if current && outcome == Outcome::Listed {
+                tree.roots
+                    .extend(child.named.iter().map(|at| (scope.roots[*at].written, key)));
+            }
+        }
+        if rule.leads(&child.walk) {
+            leading.push(key);
         }
     }
 
-    // 2. The rest, from every placed folder whose usable content is not the base's alone: a
-    // folder with records at its base place offers its changed names, any other placed folder
-    // with usable content the whole of its content.
+    // 2. The rest, from every placed folder whose content is not the base's alone: a folder with
+    // records at its base place offers its changed names, any other placed folder the whole of
+    // its content.
     if !tree.is_placed(base, root) {
         // The unit's root is not at its base place: its root changed, or the base is empty.
-        let usable = tables.folders.get(&root).is_some_and(|record| {
+        let record = tables.folders.get(&root);
+        let current = record.is_some_and(|record| {
             record.header.path.is_empty() && record.header.outcome != Outcome::Unlisted
-        });
+        }) && durable(root) >= root_since;
+        let case = record.is_some_and(|record| record.header.case_sensitive);
         tree.placed.insert(
             root,
             Place {
                 parent: 0,
                 name: &[],
                 kind: Kind::Folder,
-                usable,
+                current,
+                full: root_role == Role::Full,
                 at_base: false,
+                case,
             },
         );
-        if usable {
-            queue.push_back(root);
+        if !current {
+            owed.push(root);
+        }
+        queue.push_back(root);
+    }
+    // The unit's root as a named root, and as the first step of every root's way.
+    let root_current = tree.is_current(base, root);
+    let root_listed = tables.header_outcome(root) == Some(Outcome::Listed);
+    for path in &scope.roots {
+        if path.names.is_empty() {
+            tree.named.push(root);
+            if root_current && root_listed {
+                tree.roots.push((path.written, root));
+            }
         }
     }
+    if rule.leads(&root_walk) {
+        leading.push(root);
+    }
     while let Some(folder) = queue.pop_front() {
-        let at_base = tree.placed.get(folder).is_some_and(|place| place.at_base);
+        let Some(place) = tree.placed.get(folder) else {
+            continue;
+        };
+        let (at_base, current, case) = (place.at_base, place.current, place.case);
+        let open = current && place.full;
+        let walk = match base.ordinal(folder) {
+            Some(ordinal) if at_base => rule.walk_of(tree.state_of(ordinal), folder),
+            _ => rule.walks.get(&folder).copied().unwrap_or(Walk::PLAIN),
+        };
+        if !open && walk.plain() {
+            continue;
+        }
         let children: Vec<Entry> = if at_base {
             tables
                 .overlay(folder)
@@ -478,80 +926,212 @@ pub fn current_tree(
             .path(base, folder)
             .map(|names| join_path(&names))
             .unwrap_or_default();
-        let chains_only = tree.chains_only(folder);
-        for child in children {
+        for entry in children {
             work.names += 1;
-            if !child.kind.placed() || child.key == 0 || child.key == folder {
+            if !entry.kind.placed() || entry.key == 0 || entry.key == folder {
                 continue;
             }
-            if chains_only && child.kind != Kind::Chain {
+            if tree.is_placed(base, entry.key) {
                 continue;
             }
-            if tree.is_placed(base, child.key) {
+            let child = rule.child(&walk, case, &entry.name, entry.kind, entry.key);
+            let entered = if open {
+                child.role != Role::Shut
+            } else {
+                child.passes
+            };
+            if !entered {
                 continue;
             }
             let pointed = tables
-                .pointer(child.key)
-                .is_some_and(|(at, name)| at == folder && name == child.name);
+                .pointer(entry.key)
+                .is_some_and(|(at, name)| at == folder && same_name(case, &name, &entry.name));
             if !pointed {
-                listed_nowhere.insert(child.key);
+                if current {
+                    listed_nowhere.insert(entry.key, (folder, entry.name.clone()));
+                }
                 continue;
             }
             let mut child_path = path.clone();
             if !child_path.is_empty() {
                 child_path.push(b'\\');
             }
-            child_path.extend(&child.name);
-            let usable = tables.folders.get(&child.key).is_some_and(|record| {
-                record.header.path == child_path && record.header.outcome != Outcome::Unlisted
-            });
-            // A named root on a chain holds its content: it is placed as a folder.
-            let kind = if child.kind == Kind::Chain
-                && is_named(&tree, tables, base, folder, &child.name, named)
-            {
-                Kind::Folder
-            } else {
-                child.kind
-            };
+            child_path.extend(&entry.name);
+            let (has, outcome, path_ok, case_here) =
+                match (tables.folders.get(&entry.key), base.ordinal(entry.key)) {
+                    (Some(record), _) => (
+                        true,
+                        record.header.outcome,
+                        same_path(record.header.path, &child_path),
+                        record.header.case_sensitive,
+                    ),
+                    (None, Some(ordinal)) => {
+                        let (outcome, case_here) = base.folder_facts(ordinal);
+                        let path_ok = same_path(&tables.base_header(ordinal).path, &child_path);
+                        (true, outcome, path_ok, case_here)
+                    }
+                    (None, None) => (false, Outcome::Unlisted, false, false),
+                };
+            let current_here = has
+                && outcome != Outcome::Unlisted
+                && path_ok
+                && durable(entry.key) >= child.since;
+            let full = child.role == Role::Full;
+            rule.walks.insert(entry.key, child.walk);
             tree.placed.insert(
-                child.key,
+                entry.key,
                 Place {
                     parent: folder,
-                    name: &child.name,
-                    kind,
-                    usable,
+                    name: &entry.name,
+                    kind: entry.kind,
+                    current: current_here,
+                    full,
                     at_base: false,
+                    case: case_here,
                 },
             );
-            if usable {
-                queue.push_back(child.key);
+            if !current_here {
+                owed.push(entry.key);
             }
+            if !child.named.is_empty() {
+                tree.named.push(entry.key);
+                if current_here && outcome == Outcome::Listed {
+                    tree.roots.extend(
+                        child.named.iter().map(|at| (scope.roots[*at].written, entry.key)),
+                    );
+                }
+            }
+            if rule.leads(&child.walk) {
+                leading.push(entry.key);
+            }
+            queue.push_back(entry.key);
         }
     }
 
     tree.placed.seal();
 
-    // 3. Unlisted folders: placed with no usable content, or listed and placed nowhere.
+    // 3. What is owed (3.1): the blind (above), the folders placed nowhere, and the current
+    // folders a root's way or a newer word below waits on.
+    for key in listed_nowhere.keys() {
+        if !tree.is_placed(base, *key) {
+            owed.push(*key);
+        }
+    }
+    // A way: the walk of a root stops at a current folder that is older than the root's mark, or
+    // holds a probe of the next name.
+    for &folder in &leading {
+        if !tree.is_current(base, folder) {
+            continue;
+        }
+        let walk = rule.walks.get(&folder).copied().unwrap_or(Walk::PLAIN);
+        if walk.ctx == NONE {
+            continue;
+        }
+        let context = rule.ctxs[walk.ctx as usize].clone();
+        let case = tree.case_of(base, folder);
+        let content = tables.content(folder).unwrap_or_default();
+        for at in context.leads() {
+            let root_path = &scope.roots[at];
+            let Some(next) = root_path.names.get(usize::from(walk.depth)) else {
+                continue;
+            };
+            let goes_on = content.iter().any(|entry| {
+                entry.kind.placed()
+                    && same_name(case, &entry.name, next)
+                    && tree
+                        .place_of(base, entry.key)
+                        .is_some_and(|(parent, name)| parent == folder && name == entry.name)
+            });
+            if goes_on {
+                continue;
+            }
+            let upper: Vec<String> = root_path
+                .names
+                .iter()
+                .map(|name| folded(&String::from_utf8_lossy(name)))
+                .collect();
+            let marked = dates
+                .entries
+                .iter()
+                .find(|dated| dated.path == upper)
+                .map_or(0, |dated| dated.marked);
+            let probed = content
+                .iter()
+                .any(|entry| entry.kind == Kind::Probe && same_name(case, &entry.name, next));
+            if durable(folder) < marked || probed {
+                owed.push(folder);
+                tree.ways.push(at as u16);
+            }
+        }
+    }
+    // A disagreement: a blind or nowhere child whose newer record says it is elsewhere makes the
+    // listing of the folder that holds it the stale one; that folder's own record may say so of
+    // its parent in turn.
+    let mut asked: HashSet<u64> = owed.iter().copied().collect();
+    let mut climb: Vec<(u64, u64, Vec<u8>)> = Vec::new();
+    for (key, (lister, name)) in &listed_nowhere {
+        if !tree.is_placed(base, *key) {
+            climb.push((*key, *lister, name.clone()));
+        }
+    }
     for (key, place) in tree.placed.iter() {
-        if !place.usable {
-            tree.unlisted.push(key);
+        if !place.current && key != root {
+            climb.push((key, place.parent, place.name.to_vec()));
         }
     }
-    for key in listed_nowhere {
-        if !tree.is_placed(base, key) {
-            tree.unlisted.push(key);
+    let mut guard = 0u32;
+    while let Some((child, lister, name)) = climb.pop() {
+        guard += 1;
+        if guard > 1 << 20 {
+            break;
+        }
+        let Some(record) = tables.folders.get(&child) else {
+            continue;
+        };
+        if record.header.outcome == Outcome::Unlisted || record.header.stamp <= durable(lister) {
+            continue;
+        }
+        let mut here = tree
+            .path(base, lister)
+            .map(|names| join_path(&names))
+            .unwrap_or_default();
+        if !here.is_empty() {
+            here.push(b'\\');
+        }
+        here.extend(&name);
+        let case = tree.case_of(base, lister);
+        let agrees = record.header.parent == lister
+            && same_name(case, record.header.name, &name)
+            && same_path(record.header.path, &here);
+        if agrees || !asked.insert(lister) {
+            continue;
+        }
+        owed.push(lister);
+        if lister != root {
+            if let Some((parent, own)) = tree.place_of(base, lister) {
+                climb.push((lister, parent, own));
+            }
         }
     }
-    tree.unlisted.sort_unstable();
+    owed.sort_unstable();
+    owed.dedup();
+    owed.shrink_to_fit();
+    tree.owed = owed;
+    tree.named.sort_unstable();
+    tree.named.dedup();
+    tree.roots.sort_unstable();
+    tree.roots.dedup();
+    tree.ways.sort_unstable();
+    tree.ways.dedup();
 
-    // 4. Dead bits: what each base folder with records at its base place removed or changed,
-    // and every base folder entry whose folder is placed somewhere else.
+    // 4. Dead bits: what each base folder with records at its base place removed or changed, and
+    // every base folder entry whose folder is placed somewhere else.
     let mut kills = Vec::new();
     for folder in tables.folders.values() {
         let Some(ordinal) = folder.ordinal else {
             continue;
         };
-        if tree.state_of(ordinal) != AT_BASE_WITH_RECORDS {
+        if tree.state_of(ordinal) & HERE == 0 {
             continue;
         }
         kills.extend(tables.ranks(&folder));
@@ -566,27 +1146,8 @@ pub fn current_tree(
         let Some((parent, _)) = base.folder_parent(ordinal) else {
             continue;
         };
-        if tree.state_of(parent) != NOWHERE {
+        if tree.state_of(parent) & HERE != 0 {
             if let Some(rank) = base.folder_entry(ordinal) {
-                kills.push(rank);
-            }
-        }
-    }
-    // A folder on the way (behind a link, a placeholder or a chain, and no named root) at its
-    // base place: nothing of its base content answers but its chains and rule files, which
-    // answer nothing.
-    for (key, place) in tree.placed.iter() {
-        if !place.at_base || !on_the_way(place.kind) {
-            continue;
-        }
-        let Some(ordinal) = base.ordinal(key) else {
-            continue;
-        };
-        if tree.state_of(ordinal) == NOWHERE {
-            continue;
-        }
-        for (rank, entry) in base.base_children(ordinal) {
-            if !kept_on_the_way(entry.kind) {
                 kills.push(rank);
             }
         }
@@ -594,19 +1155,53 @@ pub fn current_tree(
     for rank in kills {
         tree.kill(rank);
     }
+    // A base entry that does not show in a Full, current folder (an excluded folder's own entry, a
+    // dropped system folder's): dead, counted apart.
+    let mut unshown = Vec::new();
+    for ordinal in 0..folders as u32 {
+        let state = tree.state_of(ordinal);
+        if state & ANSWERS == 0 || state & PLAIN != 0 {
+            continue;
+        }
+        let key = base.folder_key(ordinal);
+        let walk = rule.walk_of(state, key);
+        if walk.plain() {
+            continue;
+        }
+        let context = rule.context(&walk);
+        let case = tree.case_of(base, key);
+        for rank in base.children(ordinal) {
+            let entry = base.entry(rank);
+            if entry.kind.answers()
+                && !tree.is_dead(rank)
+                && !scope::step(scope, dates, &context, case, entry.name, entry.kind).shows
+            {
+                unshown.push(rank);
+            }
+        }
+    }
+    for rank in unshown {
+        tree.kill_shown(rank);
+    }
 
-    // 5. Change entries, none from a folder on the way.
-    let usable: Vec<(u64, bool)> = tree
+    // 5. Change entries: of each placed folder that is Full and current, its entries that show.
+    let open: Vec<(u64, bool)> = tree
         .placed
         .iter()
-        .filter(|(_, place)| place.usable && !on_the_way(place.kind))
+        .filter(|(_, place)| place.current && place.full)
         .map(|(key, place)| (key, place.at_base))
         .collect();
     let mut changes: Vec<Changed> = Vec::new();
     // The folders among them that are placed nowhere: where each is, its key, and how new what
     // holds it is.
     let mut unplaced: Vec<(usize, u64, (u64, u64))> = Vec::new();
-    for (folder, at_base) in usable {
+    for (folder, at_base) in open {
+        let walk = match base.ordinal(folder) {
+            Some(ordinal) if at_base => rule.walk_of(tree.state_of(ordinal), folder),
+            _ => rule.walks.get(&folder).copied().unwrap_or(Walk::PLAIN),
+        };
+        let context = (!walk.plain()).then(|| rule.context(&walk));
+        let case = tree.case_of(base, folder);
         let differs = tables.differs(folder);
         let ordinal = tables
             .folders
@@ -636,6 +1231,13 @@ pub fn current_tree(
         entries.sort_by(|a, b| a.0.cmp(b.0));
         for (name, kind, key, source) in entries {
             if !kind.answers() {
+                continue;
+            }
+            let shows = match &context {
+                Some(context) => scope::step(scope, dates, context, case, name, kind).shows,
+                None => true,
+            };
+            if !shows {
                 continue;
             }
             if kind.placed() {
@@ -692,6 +1294,47 @@ pub fn current_tree(
                     tree.kill(rank);
                 }
             }
+        }
+    }
+
+    // 7. CHECK: each base folder with a dead entry.
+    let mut checked = Vec::new();
+    for (at, word) in tree.dead.iter().enumerate() {
+        let mut bits = *word;
+        while bits != 0 {
+            let bit = bits.trailing_zeros();
+            bits &= bits - 1;
+            checked.push(base.entry((at * 64) as u32 + bit).folder);
+        }
+    }
+    for folder in checked {
+        if let Some(state) = tree.state.get_mut(folder as usize) {
+            *state |= CHECK;
+        }
+    }
+
+    // 8. Hidden entries (4.1): below each base folder that is Shut, absent from a current parent
+    // or placed elsewhere, and below everything under it in the base. What is only below a blind
+    // folder will come back and is not counted.
+    fn bit(set: &[u64], at: u32) -> bool {
+        set[at as usize / 64] >> (at % 64) & 1 != 0
+    }
+    let mut gone = vec![0u64; folders.div_ceil(64)];
+    for ordinal in 0..folders as u32 {
+        if tree.state_of(ordinal) & HERE != 0 {
+            continue;
+        }
+        let Some((parent, _)) = base.folder_parent(ordinal) else {
+            continue;
+        };
+        let parent_state = tree.state_of(parent);
+        let hidden = bit(&gone, parent)
+            || tree.placed.get(base.folder_key(ordinal)).is_some()
+            || (parent_state & HERE != 0
+                && (parent_state & CURRENT != 0 || bit(&shut, ordinal)));
+        if hidden {
+            gone[ordinal as usize / 64] |= 1 << (ordinal % 64);
+            tree.hidden += base.child_count(ordinal) as u64;
         }
     }
     tree.changed = changes.len() as u64;

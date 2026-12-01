@@ -5,6 +5,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use std::time::Instant;
 
 use flashrail_index::engine::build::{self, FolderContent, Live, Plan};
@@ -12,7 +13,9 @@ use flashrail_index::engine::index::{Bounds, Index, Listed, Scope, UnitBatch, Un
 use flashrail_index::engine::order;
 use flashrail_index::engine::publish::SCAN_ENTRY;
 use flashrail_index::engine::records::{self, Entry, Header, Kind, Outcome};
-use flashrail_index::engine::tree::{current_tree, Work};
+use flashrail_index::engine::scope::{Dates, RootPath, Trie, UnitScope};
+use flashrail_index::engine::tables::Tables;
+use flashrail_index::engine::tree::{current_tree, Work, ANSWERS};
 use flashrail_index::platform::fake::Fake;
 use flashrail_index::platform::{MapId, Storage, StoreError};
 
@@ -687,6 +690,53 @@ impl Live for Deep {
     }
 }
 
+/// The derivation where the unit's root is no root (`files.roots` narrowed below the drive):
+/// each child of the root named in its place, against the root named, over one base three levels
+/// of 60 deep (219,661 folders). Below a named root the fast path holds as below the unit's root
+/// (SECTION-SCOPE 4.2, spike 1). Medians of five derivations a scope are a bench line.
+#[test]
+#[ignore = "release, through build-slot"]
+fn derive_below_named_roots() {
+    let mut fake = Fake::new(16);
+    let mut deep = Deep { wide: 60 };
+    build::build(&mut fake.store, &plan(1, 1), &mut deep).expect("a build");
+    build::flush(&mut fake.store, 0, 1).expect("a flush");
+    let base = Arc::new(build::read(&fake.store, 0, 1, false).expect("the base reads"));
+    let tables = Tables::new(0, base, 1);
+    let read = tables.read(&fake.store).expect("a read");
+    let below = UnitScope {
+        roots: (0..60u16)
+            .map(|one| RootPath {
+                names: vec![format!("D{one:02}").into_bytes()],
+                clears: true,
+                written: one,
+            })
+            .collect(),
+        excluded: Trie::default(),
+        drop_system: false,
+    };
+    let median = |scope: &UnitScope| {
+        let mut took = Vec::new();
+        let mut answering = 0;
+        for _ in 0..5 {
+            let began = Instant::now();
+            let (tree, _) = current_tree(&read, 1, scope, &Dates::default(), &mut Work::default());
+            took.push(began.elapsed().as_secs_f64());
+            answering = tree.state.iter().filter(|state| **state & ANSWERS != 0).count();
+        }
+        took.sort_by(f64::total_cmp);
+        (took[2], answering)
+    };
+    let (rooted, at_root) = median(&UnitScope::whole());
+    let (named, below_root) = median(&below);
+    assert_eq!(below_root + 1, at_root, "the roots below answer another set of folders");
+    println!(
+        "BENCH derive_below_named_roots folders={} root named {rooted:.4} s, each child of the root named {named:.4} s ({:.2} times)",
+        deep.folders(),
+        named / rooted
+    );
+}
+
 /// A publish of one change over as many base folders as P0 has (679,481), the base three folders
 /// deep: each publish reads every base folder's state once. The open, the publishes' median and
 /// the base's read-back with its CRCs are bench lines.
@@ -831,7 +881,7 @@ fn publish_of_a_moved_subtree() {
         listed(2, 1, &["N".into()], inside),
     ];
     assert!(index.batch(&mut fake, vec![batch(moved)]).expect("the move"));
-    assert_eq!(index.tree(0).expect("a tree").unlisted.len(), 522);
+    assert_eq!(index.tree(0).expect("a tree").owed.len(), 522);
     let below: Vec<Listed> = (0..522)
         .map(|at| listed(at + 3, 2, &["N".into(), sub(at)], whole.clone()))
         .collect();
@@ -841,7 +891,7 @@ fn publish_of_a_moved_subtree() {
     let tree = index.tree(0).expect("a tree");
     let answering = tree.changed;
     assert_eq!(answering, 1 + 522 + 6 + 522 * 515, "the subtree does not answer whole");
-    assert!(tree.unlisted.is_empty(), "{} folders are unlisted", tree.unlisted.len());
+    assert!(tree.owed.is_empty(), "{} folders are owed", tree.owed.len());
     drop(tree);
     // A publish alone, with nothing new in it.
     let gone = UnitMeta {
@@ -1065,9 +1115,9 @@ fn private_by_rate() {
         let mut work = Work::default();
         let (mut tree, changes) = {
             let read = tables.read(&fake.store).expect("a read");
-            current_tree(&read, 1, &[], &mut work)
+            current_tree(&read, 1, &UnitScope::whole(), &Dates::default(), &mut work)
         };
-        let unlisted = tree.unlisted.len() as u64;
+        let unlisted = tree.owed.len() as u64;
         let with_changes = held() - before;
         drop(changes);
         let private = held() - before;

@@ -56,11 +56,12 @@ impl Index {
         unit.tree = Arc::new(Tree::default());
         unit.stored = None;
         unit.scope_len = 0;
+        // Its folders are listed again whole: no date of its old content stands.
+        unit.scope.dates = Default::default();
         unit.ragged = 0;
         let mut maps = old.base.maps();
         maps.extend(old.list.take());
         self.retired.push((maps, files));
-        self.owed.remove(&id);
         self.retries.remove(&id);
         self.withdrawn.push(id);
         self.counts.quarantined += 1;
