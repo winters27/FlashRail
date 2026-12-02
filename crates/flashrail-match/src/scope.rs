@@ -1,5 +1,6 @@
-//! What the file sources cover: the noise names, the system folders, today's exclusion rule
-//! (`Folded`) and the scope predicate the file index reads it by.
+//! What the file sources cover: the noise names, the system folders, the person's switches over
+//! what is skipped (`Skips`), today's exclusion rule (`Folded`) and the scope predicate the file
+//! index reads it by.
 //!
 //! [`NOISE`], [`SYSTEM`], [`folded`] and [`Folded`] are moved without change from
 //! `flashrail-core`'s `catalog.rs`. [`Predicate`] is the same rule read root-down one path
@@ -50,6 +51,42 @@ pub const NOISE: &[&str] = &[
     ".pnpm-store",
     ".cache",
 ];
+
+/// What the file sources skip besides the scope's exclusions, each kind a person's switch, every
+/// one on by default (D332): "Follow .gitignore and .ignore rules", "Skip common junk folders"
+/// and "Skip hidden files and folders". A kind switched off is walked as any other entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Skips {
+    /// What the rule files ignore is skipped. Off, no rule file filters anything, and `.git` and
+    /// `.jj` mark no repository.
+    pub rules: bool,
+    /// The junk names ([`junk_names`]) are skipped.
+    pub junk: bool,
+    /// Entries with the hidden attribute, and names that start with a dot, are skipped unless a
+    /// rule admits them. `.git` is one of them, and this switch alone decides it.
+    pub hidden: bool,
+}
+
+impl Default for Skips {
+    fn default() -> Self {
+        Skips {
+            rules: true,
+            junk: true,
+            hidden: true,
+        }
+    }
+}
+
+/// The file index's junk names, what "Skip common junk folders" skips: [`NOISE`] but `.git`, a
+/// dot folder the hidden switch alone decides (D332). Today's catalog keeps `NOISE` whole: its
+/// watcher (`worth_indexing`) drops the writes inside `.git` by that list alone.
+pub fn junk_names() -> Vec<String> {
+    NOISE
+        .iter()
+        .filter(|name| **name != ".git")
+        .map(|name| name.to_string())
+        .collect()
+}
 
 /// A scope's roots and excluded folders folded for comparison, as Windows compares names:
 /// without regard to case, `/` read as `\`, no trailing separator, and only at a whole name

@@ -25,6 +25,10 @@
 //! - **Refused folders** are asked once at each start of a unit (R7 5.1, K21).
 //! - **A rule change's deep listing** keeps its folder as a pending deep key in every `COMMIT`
 //!   until the unit's deep queue empties, and goes on after a stop (D329).
+//! - **The switches** (D332): a flip crawls every present unit whole, and a unit away when it
+//!   returns; each unit's `SCOPE` keeps the switches it was last crawled whole under, so a flip a
+//!   stop cut short is crawled at the next open. With the rules off nothing reads a rule file or
+//!   follows a repository or a global input.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -74,8 +78,8 @@ pub enum Woke {
 pub trait Platform: EngineIo + Volumes + Lister + ChangeSource {}
 impl<T: EngineIo + Volumes + Lister + ChangeSource> Platform for T {}
 
-/// What the follower filters by besides the scope (SECTION-SCOPE 3.2): the noise names, and
-/// where the global excludes are found.
+/// What the follower filters by besides the scope (SECTION-SCOPE 3.2): the noise names and the
+/// person's switches (D332), and where the global excludes are found.
 #[derive(Clone, Debug, Default)]
 pub struct Inputs {
     pub filters: Filters,
@@ -188,10 +192,7 @@ impl Engine {
         let derived = io.derive();
         let index = Index::open(io, owner, scope, bounds, metas_of(&derived))?;
         let mounts = mounts_of(&derived);
-        let global_read = {
-            let reader = OnDisk::new(&mut *io, &mounts);
-            GlobalRead::of(&inputs.env, &reader)
-        };
+        let global_read = global_of(io, &mounts, &inputs);
         let global = global_read.rules(&inputs.cwd);
         let mut engine = Engine {
             index,
@@ -306,10 +307,12 @@ impl Engine {
         }
     }
 
-    /// The core's new settings and noise names (SECTION-SCOPE 1.4, 3.5): the index compares and
-    /// publishes, and nothing is crawled for it but where the noise names changed or a unit was
-    /// last crawled whole under other versions, which crawls that unit whole (R7 5.3). What the
-    /// publish leaves Shut leaves the queues and the pending set (3.4), and its debts are asked.
+    /// The core's new settings, noise names and switches (SECTION-SCOPE 1.4, 3.5, D332): the index
+    /// compares and publishes, and nothing is crawled for it but where the noise names or a switch
+    /// changed, which crawls every present unit whole, or a unit was last crawled whole under other
+    /// versions or switches, which crawls that unit whole (R7 5.3). A flip of the rules lets go of
+    /// what they followed first (`rerule`). What the publish leaves Shut leaves the queues and the
+    /// pending set (3.4), and its debts are asked.
     pub fn apply_scope<P: Platform>(
         &mut self,
         io: &mut P,
@@ -317,7 +320,11 @@ impl Engine {
         filters: Filters,
     ) -> Result<(), StoreError> {
         let renoised = filters != self.inputs.filters;
+        let reruled = filters.skips.rules != self.inputs.filters.skips.rules;
         self.inputs.filters = filters;
+        if reruled {
+            self.rerule(io);
+        }
         self.index.set_scope(io, scope)?;
         let ids: Vec<UnitId> = self.units.keys().copied().collect();
         for id in ids {
@@ -471,10 +478,14 @@ impl Engine {
                         if was.journal == read.journal
                             && read.usn.saturating_sub(was.usn) >= HIDDEN_CURSOR_ADVANCE
                 );
-            let force = keep != durable || far;
-            // A compare crawl that ends with this batch: its `SCOPE` takes the versions in force.
-            if follow.crawl.comparing() && !comparing {
-                self.index.crawled_whole(id);
+            // A compare crawl that ends with this batch: its `SCOPE` takes the versions in force
+            // and the switches it was listed under (D332), and the batch is appended even when its
+            // listings change no row and its `COMMIT` keeps what the last one kept, so that
+            // `SCOPE` is durable (CHECK-DELTA-C5-3 C1).
+            let ends = follow.crawl.comparing() && !comparing;
+            let force = keep != durable || far || ends;
+            if ends {
+                self.index.crawled_whole(id, self.inputs.filters.skips);
             }
             let listings = std::mem::take(&mut chunk.outcome.listings);
             // A folder listed before its own parent in this chunk is placed after its listing: if
@@ -923,11 +934,11 @@ impl Engine {
 
     /// A present unit starts: its source resumes at its durable cursor and is armed. It is listed
     /// whole when it has no cursor, is a watch unit (a watch replays nothing), its last `COMMIT`
-    /// says a compare crawl ran, or it was last crawled whole under other versions (R7 5.3).
-    /// Otherwise each placed refused folder it holds is owed a listing of it alone, asked once at
-    /// each start (R7 5.1, K21), a rule change's deep listing its absence cut short goes on
-    /// (D329; after a stop the pending set lists it), and every repository the index holds is
-    /// followed from now (D330).
+    /// says a compare crawl ran, or it was last crawled whole under other versions or switches
+    /// (R7 5.3, D332). Otherwise each placed refused folder it holds is owed a listing of it
+    /// alone, asked once at each start (R7 5.1, K21), a rule change's deep listing its absence
+    /// cut short goes on (D329; after a stop the pending set lists it), and, the rules on, every
+    /// repository the index holds is followed from now (D330).
     fn arrive<P: Platform>(&mut self, io: &mut P, id: UnitId) -> Result<(), StoreError> {
         let cursor = self.index.cursor(id);
         let crawling = self
@@ -967,9 +978,12 @@ impl Engine {
                 told(&mut self.index, follow);
             }
             // The repositories the index holds: a listing would meet each only when something
-            // in it changes, so each is read once now (D330).
-            for (key, names) in repositories_of(&self.index, io.stored(), id)? {
-                self.seed(io, (id, key), &mount, &names);
+            // in it changes, so each is read once now (D330). With the rules off none is
+            // followed, and the base is not passed over for them (D332).
+            if self.inputs.filters.skips.rules {
+                for (key, names) in repositories_of(&self.index, io.stored(), id)? {
+                    self.seed(io, (id, key), &mount, &names);
+                }
             }
         }
         Ok(())
@@ -992,12 +1006,15 @@ impl Engine {
         }
     }
 
-    /// Whether a unit was last crawled whole under other versions than the scope's (R7 5.3).
+    /// Whether a unit was last crawled whole under other versions than the scope's (R7 5.3), or
+    /// other switches than the follower's (D332).
     fn stale_versions(&self, id: UnitId) -> bool {
         let scope = self.index.scope();
+        let skips = self.inputs.filters.skips;
         self.index.unit_scope(id).is_some_and(|stored| {
             stored.noise_version != scope.noise_version
                 || stored.defaults_version != scope.defaults_version
+                || stored.skips != skips
         })
     }
 
@@ -1335,6 +1352,31 @@ impl Engine {
         }
         true
     }
+
+    /// The rules switch flipped (D332): every repository and every folder a rule input lies in
+    /// is let go, the global inputs are read again (none with the rules off) and their folders
+    /// learned, and every unit's rule cache is made new. The compare crawl the flip starts meets
+    /// the repositories again by listing.
+    fn rerule<P: Platform>(&mut self, io: &mut P) {
+        self.repos.clear();
+        self.watched.clear();
+        self.global_read = global_of(io, &self.mounts, &self.inputs);
+        self.global = self.global_read.rules(&self.inputs.cwd);
+        self.learn_global(io);
+        for follow in self.units.values_mut() {
+            follow.cache = RuleCache::new(self.global.clone());
+        }
+    }
+}
+
+/// The global inputs as `inputs` has them read: none with the rules off (D332), which reads
+/// nothing.
+fn global_of<P: Platform>(io: &mut P, mounts: &[(UnitId, String)], inputs: &Inputs) -> GlobalRead {
+    if !inputs.filters.skips.rules {
+        return GlobalRead::default();
+    }
+    let reader = OnDisk::new(&mut *io, mounts);
+    GlobalRead::of(&inputs.env, &reader)
 }
 
 /// Starts a unit's compare crawl from its root: its deep queue goes with it, which ends a deep

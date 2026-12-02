@@ -42,7 +42,7 @@ use flashrail_match::reference::model::{
 };
 use flashrail_match::reference::names::Name;
 use flashrail_match::rules::Env;
-use flashrail_match::scope::{NOISE, SYSTEM};
+use flashrail_match::scope::{Skips, NOISE, SYSTEM};
 use ignore::gitignore::Gitignore;
 
 // ------------------------------------------------------------------ a small index
@@ -401,6 +401,11 @@ fn full_scope() -> StoredScope {
         }],
         noise_version: 3,
         defaults_version: 4,
+        skips: Skips {
+            rules: false,
+            junk: true,
+            hidden: false,
+        },
         digest_time: 5,
     }
 }
@@ -590,7 +595,7 @@ fn the_decoder_refuses() {
         .position(|bytes| bytes == b"BAD")
         .expect("the excluded name");
     edit("a SCOPE's minor", &scope, &|bytes| bytes[1] = 1);
-    edit("a SCOPE's flag", &scope, &|bytes| bytes[2] |= 4);
+    edit("a SCOPE's flag", &scope, &|bytes| bytes[2] |= 32);
     edit("a root's flag", &scope, &|bytes| bytes[21] |= 2);
     edit("a folded name", &scope, &|bytes| bytes[bad] = 0xFF);
     edit("a byte after a SCOPE", &scope, &|bytes| bytes.push(0));
@@ -4179,6 +4184,7 @@ impl Crawled {
         };
         let filters = Filters {
             noise: model.scope.noise.clone(),
+            skips: model.scope.skips,
         };
         Crawled {
             model,
@@ -5161,6 +5167,7 @@ fn world_open(fake: &mut Fake, chunk: u32) -> Engine {
     let inputs = Inputs {
         filters: Filters {
             noise: model.scope.noise.clone(),
+            skips: model.scope.skips,
         },
         env: model.scope.env.clone(),
         cwd: model.scope.cwd.clone(),
@@ -5678,6 +5685,7 @@ fn seeds_engine() -> (Model, Fake, Engine) {
     let inputs = Inputs {
         filters: Filters {
             noise: model.scope.noise.clone(),
+            skips: model.scope.skips,
         },
         env: model.scope.env.clone(),
         cwd: model.scope.cwd.clone(),
@@ -5925,4 +5933,391 @@ fn a_folder_the_filters_drop_is_not_crawled() {
         [2],
         "a folder the filters drop was listed below its parent"
     );
+}
+
+// ------------------------------------------------------------------ C5b3: the switches
+
+/// The scope `model` holds, as the index takes it.
+fn scope_of_model(model: &Model) -> Scope {
+    Scope {
+        roots: model.scope.roots.clone(),
+        implicit: Vec::new(),
+        excluded: model.scope.excluded.clone(),
+        drop_system: model.scope.system == SystemRule::Drop,
+        noise_version: model.scope.noise_version,
+        defaults_version: model.scope.defaults_version,
+    }
+}
+
+/// The noise names and switches `model` holds, as the follower filters by them.
+fn filters_of_model(model: &Model) -> Filters {
+    Filters {
+        noise: model.scope.noise.clone(),
+        skips: model.scope.skips,
+    }
+}
+
+/// An engine over `fake` under `model`'s scope, noise names, switches and rule inputs, chunks of
+/// `chunk` folders, not woken yet.
+fn open_as_model(fake: &mut Fake, model: &Model, chunk: u32) -> Engine {
+    let inputs = Inputs {
+        filters: filters_of_model(model),
+        env: model.scope.env.clone(),
+        cwd: model.scope.cwd.clone(),
+    };
+    let bounds = Bounds {
+        growth: 4096,
+        chunk_folders: chunk,
+        ..Bounds::FULL
+    };
+    Engine::open(fake, 1, scope_of_model(model), inputs, bounds).expect("open")
+}
+
+/// Stops the process under `engine` and opens another over the same store under `model`, chunks
+/// of 16 folders, not woken yet.
+fn reopened_as_model(fake: &mut Fake, engine: Engine, model: &Model) -> Engine {
+    drop(engine);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+    open_as_model(fake, model, 16)
+}
+
+/// The seeds' world with its switches at `skips` (D332): its model, its fake with the lister's
+/// calls logged from before the open, and an engine of it at rest, chunks of 16 folders.
+fn switched_world(skips: Skips) -> (Model, Fake, Engine) {
+    let mut model = seeds_world(None);
+    model.scope.skips = skips;
+    let mut fake = Fake::new(1);
+    common::world::fake_of(&model, &mut fake.disk);
+    fake.calls = Some(Vec::new());
+    let mut engine = open_as_model(&mut fake, &model, 16);
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "the seeds' world did not settle under {skips:?}"
+    );
+    (model, fake, engine)
+}
+
+/// The rows the model admits that do not answer, and those that answer that it does not.
+fn unlike_model(engine: &Engine, fake: &Fake, model: &Model) -> (Vec<Answer>, Vec<Answer>) {
+    let ours = answered(&engine.index, fake);
+    let theirs: BTreeSet<Answer> = model
+        .entries()
+        .into_iter()
+        .map(|row| (row.unit, row.path, row.is_dir, row.kib, row.time))
+        .collect();
+    let missing = theirs.difference(&ours).cloned().collect();
+    let extra = ours.difference(&theirs).cloned().collect();
+    (missing, extra)
+}
+
+/// The files read by name since the log began.
+fn reads(fake: &Fake) -> usize {
+    fake.calls
+        .as_ref()
+        .expect("the calls")
+        .iter()
+        .filter(|call| matches!(call, Called::Read { .. }))
+        .count()
+}
+
+/// Each switch off alone, and the row that tells it: a file a repository's exclude names, a file
+/// in a noise folder, a file in a hidden folder.
+fn each_switch_off() -> [(&'static str, Skips, &'static str); 3] {
+    let on = Skips::default();
+    [
+        (
+            "the rules",
+            Skips { rules: false, ..on },
+            "C:\\Users\\me\\Projects\\app\\src\\secret.key",
+        ),
+        (
+            "junk",
+            Skips { junk: false, ..on },
+            "C:\\Users\\me\\node_modules\\left-pad.js",
+        ),
+        (
+            "hidden",
+            Skips { hidden: false, ..on },
+            "C:\\Users\\me\\Private\\diary.txt",
+        ),
+    ]
+}
+
+/// Each switch off from the open answers what the model answers under it, and a row the switch
+/// on keeps out (D332): the rules off a file a repository's exclude names, junk off a file in
+/// `node_modules`, hidden off a file in a hidden folder; every switch off at once all three.
+/// `.git` follows the hidden switch alone: the rules off leave it hidden, hidden off alone shows
+/// what is in it. With the rules off neither the open nor the first crawl reads a rule file.
+#[test]
+fn each_switch_off_answers_what_the_model_answers() {
+    let git = "C:\\Users\\me\\Projects\\app\\.git\\HEAD";
+    let on: Vec<String> = seeds_world(None)
+        .entries()
+        .into_iter()
+        .map(|row| row.path)
+        .collect();
+    let mut runs: Vec<(&str, Skips, Vec<&str>)> = each_switch_off()
+        .into_iter()
+        .map(|(what, skips, telling)| (what, skips, vec![telling]))
+        .collect();
+    let every = Skips {
+        rules: false,
+        junk: false,
+        hidden: false,
+    };
+    let tellings = each_switch_off().map(|(_, _, telling)| telling).to_vec();
+    runs.push(("every switch", every, tellings));
+    for (what, skips, telling) in runs {
+        let (model, fake, engine) = switched_world(skips);
+        let rows = paths(&engine.index, &fake);
+        if !skips.rules && skips.hidden {
+            assert!(
+                !rows.iter().any(|row| row == git),
+                "{what} off: .git content answered while hidden is on"
+            );
+        }
+        let (missing, extra) = unlike_model(&engine, &fake, &model);
+        assert!(
+            missing.is_empty() && extra.is_empty(),
+            "{what} off: other rows than the model: missing {missing:?}, extra {extra:?}"
+        );
+        for path in telling {
+            assert!(
+                rows.iter().any(|row| row == path) && !on.iter().any(|row| row == path),
+                "{what} off did not answer {path}, which the switch on keeps out"
+            );
+        }
+        if !skips.hidden && skips.rules && skips.junk {
+            assert!(
+                rows.iter().any(|row| row == git) && !on.iter().any(|row| row == git),
+                "{what} off did not answer .git content"
+            );
+        }
+        if !skips.rules {
+            assert_eq!(
+                reads(&fake),
+                0,
+                "{what} off: the open or the first crawl read a rule file"
+            );
+        }
+    }
+}
+
+/// A flip of the rules off (D332) lets go of every repository at once, and from then nothing
+/// reads a rule file: not the flip (the global inputs), not the compare crawl it starts, not a
+/// record's listing, whose folders above it the new rule cache does not hold. A rule file's change
+/// then lists its folder alone.
+#[test]
+fn the_rules_off_read_no_rule_file() {
+    let (mut model, mut fake, mut engine) = switched_world(Skips::default());
+    assert!(
+        reads(&fake) > 0 && engine.repositories() > 0,
+        "the rules on read no rule file or followed no repository"
+    );
+    model.scope.skips.rules = false;
+    fake.calls = Some(Vec::new());
+    engine
+        .apply_scope(&mut fake, scope_of_model(&model), filters_of_model(&model))
+        .expect("a flip");
+    assert_eq!(
+        engine.repositories(),
+        0,
+        "a flip of the rules off left a repository followed"
+    );
+    let write = FsOp::Write {
+        unit: 0,
+        path: names_of("Users\\me\\Projects\\app\\src\\main.rs"),
+        kib: 5,
+    };
+    assert!(fake.disk.apply(&write, 1_800_000_000));
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "a flip of the rules off did not settle"
+    );
+    assert_eq!(reads(&fake), 0, "a rule file was read with the rules off");
+    assert!(
+        paths(&engine.index, &fake)
+            .contains(&"C:\\Users\\me\\Projects\\app\\src\\secret.key".to_string()),
+        "the rules off kept out what a repository's exclude names"
+    );
+    let app = fake
+        .disk
+        .node(0, &names_of("Users\\me\\Projects\\app"))
+        .expect("app")
+        .key;
+    fake.calls = Some(Vec::new());
+    let ignore = FsOp::Write {
+        unit: 0,
+        path: names_of("Users\\me\\Projects\\app\\.gitignore"),
+        kib: 7,
+    };
+    assert!(fake.disk.apply(&ignore, 1_800_000_001));
+    assert!(
+        rested_in(&mut engine, &mut fake, 64),
+        "a rule file's change did not settle"
+    );
+    assert_eq!(
+        listed(&fake),
+        [app],
+        "a rule file's change listed its folder deep with the rules off"
+    );
+}
+
+/// A flip a stop cut short is crawled at the next open (D332): the store holds nothing of the
+/// flip, and each unit's `SCOPE` still holds the switches it was last crawled whole under. Once
+/// that crawl ends the `SCOPE` holds the new ones, and the open after it crawls nothing, follows
+/// no repository and reads no rule file with the rules off. Turned on again, the rules read the
+/// global excludes and keep out what they and a repository's exclude name.
+#[test]
+fn a_flip_cut_short_by_a_stop_crawls_at_the_next_open() {
+    let secret = "C:\\Users\\me\\Projects\\app\\src\\secret.key".to_string();
+    let log = "C:\\Users\\me\\Projects\\app-wt\\build.log".to_string();
+    let (mut model, mut fake, mut engine) = switched_world(Skips::default());
+    model.scope.skips.rules = false;
+    engine
+        .apply_scope(&mut fake, scope_of_model(&model), filters_of_model(&model))
+        .expect("a flip");
+    let mut engine = reopened_as_model(&mut fake, engine, &model);
+    // The watch unit (E:) is listed whole at every start anyway.
+    for unit in 0..2 {
+        assert!(
+            engine.crawl(unit).is_some_and(CrawlState::comparing),
+            "unit {unit}: a flip a stop cut short was not crawled whole at the next open"
+        );
+    }
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "the crawl at the open did not settle"
+    );
+    assert!(
+        paths(&engine.index, &fake).contains(&secret),
+        "a flip a stop cut short did not reach the rows"
+    );
+    for unit in 0..3 {
+        assert_eq!(
+            engine.index.unit_scope(unit).expect("a unit").skips,
+            model.scope.skips,
+            "unit {unit}: the crawl at the open did not keep the switches in its SCOPE"
+        );
+    }
+    fake.calls = Some(Vec::new());
+    let mut engine = reopened_as_model(&mut fake, engine, &model);
+    for unit in 0..2 {
+        assert!(
+            engine.crawl(unit).is_some_and(CrawlState::is_idle),
+            "unit {unit}: an open after the flip's crawl crawled again"
+        );
+    }
+    assert_eq!(
+        engine.repositories(),
+        0,
+        "a start followed a repository with the rules off"
+    );
+    assert_eq!(reads(&fake), 0, "a start read a rule file with the rules off");
+    model.scope.skips.rules = true;
+    engine
+        .apply_scope(&mut fake, scope_of_model(&model), filters_of_model(&model))
+        .expect("a flip back");
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "a flip back did not settle"
+    );
+    let rows = paths(&engine.index, &fake);
+    assert!(
+        !rows.contains(&secret) && !rows.contains(&log),
+        "the rules on again did not keep out what an exclude and the global excludes name"
+    );
+    assert!(
+        engine.repositories() > 0,
+        "the rules on again followed no repository"
+    );
+}
+
+/// A flip of each switch while the follower runs crawls every present unit whole (D332): the rows
+/// are then the model's under it and not those with it on, each unit's `SCOPE` keeps the
+/// switches once its crawl ends, and the flip back answers as before.
+#[test]
+fn each_flip_crawls_every_unit_whole() {
+    let (mut model, mut fake, mut engine) = switched_world(Skips::default());
+    let on = answered(&engine.index, &fake);
+    for (what, off, _) in each_switch_off() {
+        model.scope.skips = off;
+        engine
+            .apply_scope(&mut fake, scope_of_model(&model), filters_of_model(&model))
+            .expect("a flip");
+        for unit in 0..3 {
+            assert!(
+                engine.crawl(unit).is_some_and(CrawlState::comparing),
+                "{what}: unit {unit} was not crawled whole at a flip"
+            );
+        }
+        assert!(
+            rested_in(&mut engine, &mut fake, 512),
+            "{what}: a flip did not settle"
+        );
+        let (missing, extra) = unlike_model(&engine, &fake, &model);
+        assert!(
+            missing.is_empty() && extra.is_empty(),
+            "{what} off by a flip: other rows than the model: missing {missing:?}, extra {extra:?}"
+        );
+        assert_ne!(
+            answered(&engine.index, &fake),
+            on,
+            "{what} off by a flip answered as with it on"
+        );
+        for unit in 0..3 {
+            assert_eq!(
+                engine.index.unit_scope(unit).expect("a unit").skips,
+                off,
+                "{what}: unit {unit}'s crawl whole did not keep the switches in its SCOPE"
+            );
+        }
+        model.scope.skips = Skips::default();
+        engine
+            .apply_scope(&mut fake, scope_of_model(&model), filters_of_model(&model))
+            .expect("a flip back");
+        assert!(
+            rested_in(&mut engine, &mut fake, 512),
+            "{what}: a flip back did not settle"
+        );
+        assert_eq!(
+            answered(&engine.index, &fake),
+            on,
+            "{what}: a flip back did not answer as before"
+        );
+    }
+}
+
+/// The compare crawl a version bump starts is kept across a stop once it ends, though it changed
+/// no row (CHECK-DELTA-C5-3 C1): its last batch is appended with the `SCOPE` that holds the new
+/// versions, and the next open reads them from that `SCOPE` and crawls nothing. `D:` lists whole
+/// in one chunk, so no `COMMIT` of its crawl differs from the one before it.
+#[test]
+fn a_version_bump_s_crawl_is_kept_across_a_stop() {
+    let (mut model, mut fake, mut engine) = switched_world(Skips::default());
+    model.scope.noise_version += 1;
+    model.scope.defaults_version += 1;
+    engine
+        .apply_scope(&mut fake, scope_of_model(&model), filters_of_model(&model))
+        .expect("a bump");
+    for unit in 0..3 {
+        assert!(
+            engine.crawl(unit).is_some_and(CrawlState::comparing),
+            "unit {unit}: a version bump did not crawl it whole"
+        );
+    }
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "a version bump's crawl did not settle"
+    );
+    let engine = reopened_as_model(&mut fake, engine, &model);
+    // The watch unit (E:) is listed whole at every start anyway.
+    for unit in 0..2 {
+        assert!(
+            engine.crawl(unit).is_some_and(CrawlState::is_idle),
+            "unit {unit}: an open after a version bump's crawl crawled again"
+        );
+    }
 }

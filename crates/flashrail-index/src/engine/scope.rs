@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use flashrail_match::scope::{folded, SYSTEM};
+use flashrail_match::scope::{folded, Skips, SYSTEM};
 
 use super::index::Scope;
 use super::records::{self, frame, Kind, Reader, KIND_SCOPE};
@@ -191,12 +191,19 @@ pub struct StoredScope {
     /// The versions the unit was last crawled whole under.
     pub noise_version: u32,
     pub defaults_version: u32,
+    /// The switches over what is skipped it was last crawled whole under (D332).
+    pub skips: Skips,
     /// When a changed digest began to wait for a rebuild, 0 for none.
     pub digest_time: u64,
 }
 
 const DROP_SYSTEM: u8 = 1;
 const ROOT_EXCLUDED: u8 = 2;
+/// A switch the unit was last crawled whole with off (D332), a flag each: a `SCOPE` with every
+/// switch on is the bytes it was before the switches.
+const RULES_OFF: u8 = 4;
+const JUNK_OFF: u8 = 8;
+const HIDDEN_OFF: u8 = 16;
 const CLEARS: u8 = 1;
 
 fn put_path<N: AsRef<[u8]>>(out: &mut Vec<u8>, names: &[N]) {
@@ -232,7 +239,10 @@ impl StoredScope {
         let mut body = vec![KIND_SCOPE, 0];
         body.push(
             if scope.drop_system { DROP_SYSTEM } else { 0 }
-                | if scope.excluded.root() { ROOT_EXCLUDED } else { 0 },
+                | if scope.excluded.root() { ROOT_EXCLUDED } else { 0 }
+                | if self.skips.rules { 0 } else { RULES_OFF }
+                | if self.skips.junk { 0 } else { JUNK_OFF }
+                | if self.skips.hidden { 0 } else { HIDDEN_OFF },
         );
         body.extend(self.noise_version.to_le_bytes());
         body.extend(self.defaults_version.to_le_bytes());
@@ -275,7 +285,8 @@ impl StoredScope {
             return None;
         }
         let flags = at.u8()?;
-        if flags & !(DROP_SYSTEM | ROOT_EXCLUDED) != 0 {
+        let known = DROP_SYSTEM | ROOT_EXCLUDED | RULES_OFF | JUNK_OFF | HIDDEN_OFF;
+        if flags & !known != 0 {
             return None;
         }
         let noise_version = at.u32()?;
@@ -329,6 +340,11 @@ impl StoredScope {
             purge,
             noise_version,
             defaults_version,
+            skips: Skips {
+                rules: flags & RULES_OFF == 0,
+                junk: flags & JUNK_OFF == 0,
+                hidden: flags & HIDDEN_OFF == 0,
+            },
             digest_time,
         })
     }

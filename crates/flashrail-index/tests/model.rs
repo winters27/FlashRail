@@ -25,7 +25,7 @@ use flashrail_index::platform::{
 };
 use flashrail_match::reference::generator::{world_for, Feedback, Platform};
 use flashrail_match::reference::generator::{Generator, OpKind, PointKind, WriteKind};
-use flashrail_match::reference::model::{Action, Kind as ModelKind, Node as ModelNode};
+use flashrail_match::reference::model::{Action, Kind as ModelKind, Node as ModelNode, Skip};
 use flashrail_match::reference::names::{lowercase_same, same_name, NameClass};
 
 fn units(text: &str) -> Vec<u16> {
@@ -1716,8 +1716,11 @@ fn generator_covers_every_op() {
         pair_steps * 4 >= steps,
         "a name pair stood in a folder at only {pair_steps} of {steps} steps"
     );
+    // A switch flips only for a generator that draws the switches (D332), which this one does
+    // not: `the_generator_draws_each_switch` holds that kind.
     let short: Vec<String> = OpKind::ALL
         .iter()
+        .filter(|kind| **kind != OpKind::SkipFlip)
         .filter(|kind| kinds.get(kind).copied().unwrap_or(0) < 100)
         .map(|kind| format!("{kind:?} {}", kinds.get(kind).copied().unwrap_or(0)))
         .chain(
@@ -1744,4 +1747,45 @@ fn generator_covers_every_op() {
         reused_bursts >= 1_000,
         "only {reused_bursts} bursts reused a name"
     );
+}
+
+/// A generator that draws the switches (D332, `Generator.skips`) sets each of them both ways, in
+/// 50 seeds of 200 steps, at least 100 times each, every count of a flip the model applied whole;
+/// one that does not draws none, so its seeds draw what they drew before the switches.
+#[test]
+fn the_generator_draws_each_switch() {
+    let mut flips: BTreeMap<(Skip, bool), u32> = BTreeMap::new();
+    for seed in 0..50 {
+        for draws in [true, false] {
+            let mut generator = Generator::new(seed);
+            generator.skips = draws;
+            let mut model = world_for(&generator);
+            for _ in 0..200 {
+                let step = generator.step(&model, &Feedback::default());
+                for op in &step.ops {
+                    for action in &op.actions {
+                        let applied = model.apply(action, step.now).is_ok();
+                        if let Action::Skip { which, on } = action {
+                            assert!(
+                                draws,
+                                "seed {seed}: a generator that draws no switch flipped {which:?}"
+                            );
+                            if applied {
+                                *flips.entry((*which, *on)).or_default() += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for which in Skip::ALL {
+        for on in [false, true] {
+            let count = flips.get(&(which, on)).copied().unwrap_or(0);
+            assert!(
+                count >= 100,
+                "{which:?} set {on} only {count} times in 50 seeds"
+            );
+        }
+    }
 }

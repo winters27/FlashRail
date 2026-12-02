@@ -15,9 +15,10 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use super::model::{Action, Kind, Model, Node, Rel, Scope, Source, SystemRule, Unit, UnitId};
+use super::model::{Action, Kind, Model, Node, Rel, Scope, Skip, Source, SystemRule, Unit, UnitId};
 use super::names::{Name, NameClass, PLAIN, UPCASE_PAIRS};
 use crate::rules::Env;
+use crate::scope::junk_names;
 
 /// A seeded xorshift; no crate.
 #[derive(Clone, Debug)]
@@ -184,10 +185,13 @@ pub enum OpKind {
     Crash,
     /// An in-page error inside a range the index registered for a mapped view (design 9).
     InPageError,
+    /// A switch over what is skipped set the other way (D332): drawn only by a generator whose
+    /// `skips` is set, and counted by `the_generator_draws_each_switch`.
+    SkipFlip,
 }
 
 impl OpKind {
-    pub const ALL: [OpKind; 64] = [
+    pub const ALL: [OpKind; 65] = [
         OpKind::CreateFile,
         OpKind::CreateFolder,
         OpKind::EditInPlace,
@@ -252,6 +256,7 @@ impl OpKind {
         OpKind::Rewrite,
         OpKind::Crash,
         OpKind::InPageError,
+        OpKind::SkipFlip,
     ];
 
     /// How often it is drawn, out of the sum.
@@ -264,7 +269,7 @@ impl OpKind {
             OpKind::ManyBusy => 1,
             // Each reaches every row: drawn often enough to occur, rarely enough to keep most
             // steps' reach narrow.
-            OpKind::NoiseBump | OpKind::DefaultsBump => 1,
+            OpKind::NoiseBump | OpKind::DefaultsBump | OpKind::SkipFlip => 1,
             // Each needs its source and destination folders still in place, which the other
             // operations often move away.
             OpKind::MoveIntoExcluded => 12,
@@ -507,6 +512,9 @@ pub struct Generator {
     /// Whether the wide folder is in the world from the start (the wide seed class, D223 (b)),
     /// rather than made by its own operation.
     pub wide_seeded: bool,
+    /// Whether it draws `OpKind::SkipFlip` (D332). Off, it draws from the same kinds and total as
+    /// before the switches, so a seed's operations are what they were.
+    pub skips: bool,
     now: u32,
     step: u64,
     made: u64,
@@ -779,6 +787,9 @@ pub fn world(wide: Option<u32>) -> Model {
     // The file index admits the system folders and ranks them last; only today's catalog
     // (`model_equals_today`) drops them.
     scope.system = SystemRule::Demote;
+    // The file index's junk names: `NOISE` but `.git`, which the hidden switch alone decides
+    // (D332). Today's catalog, which `model_equals_today` holds `Scope::today` to, keeps `NOISE`.
+    scope.noise = junk_names();
     Model::new(units, scope)
 }
 
@@ -848,6 +859,7 @@ impl Generator {
             // at every batch takes it at 64.
             wide: if seed % 2 == 0 { bounds.wide } else { 64 },
             wide_seeded: false,
+            skips: false,
             now: START,
             step: 0,
             made: 0,
@@ -1211,9 +1223,17 @@ impl Generator {
     }
 
     fn draw_kind(&mut self) -> OpKind {
-        let total: u32 = OpKind::ALL.iter().map(|kind| kind.weight()).sum();
+        // A switch flips only for a generator that draws the switches (D332); one that does not
+        // draws from the kinds and total it drew from before them.
+        let skips = self.skips;
+        let drawn = move |kind: &OpKind| skips || *kind != OpKind::SkipFlip;
+        let total: u32 = OpKind::ALL
+            .iter()
+            .filter(|kind| drawn(*kind))
+            .map(|kind| kind.weight())
+            .sum();
         let mut at = self.rng.below(total as usize) as u32;
-        for kind in OpKind::ALL {
+        for kind in OpKind::ALL.into_iter().filter(drawn) {
             if at < kind.weight() {
                 return kind;
             }
@@ -1985,6 +2005,13 @@ impl Generator {
                 }
             }
             OpKind::DefaultsBump => vec![Action::DefaultsBump],
+            OpKind::SkipFlip => {
+                let which = Skip::ALL[self.rng.below(Skip::ALL.len())];
+                vec![Action::Skip {
+                    which,
+                    on: !which.on(model.scope.skips),
+                }]
+            }
             OpKind::VolumeGone => {
                 // Not a unit already gone or due back: its window ends at its own return.
                 let away: Vec<UnitId> = self

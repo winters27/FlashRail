@@ -26,7 +26,7 @@ use crate::matcher::{
     ext_word_preferred, key, matches, matches_file, path_tail, word_starts, MatchClass,
 };
 use crate::rules::{self, Env, Reader};
-use crate::scope::{folded, Folded, SYSTEM};
+use crate::scope::{folded, Folded, Skips, SYSTEM};
 
 pub type UnitId = u32;
 
@@ -259,6 +259,8 @@ pub struct Scope {
     pub excluded: Vec<String>,
     /// `NOISE` at its version.
     pub noise: Vec<String>,
+    /// The person's switches over what is skipped (D332).
+    pub skips: Skips,
     pub noise_version: u32,
     pub defaults_version: u32,
     pub system: SystemRule,
@@ -281,6 +283,7 @@ impl Scope {
                 .iter()
                 .map(|name| name.to_string())
                 .collect(),
+            skips: Skips::default(),
             noise_version: 1,
             defaults_version: 1,
             system: SystemRule::Drop,
@@ -708,6 +711,35 @@ impl Model {
 
 // ------------------------------------------------------------------ changing it
 
+/// One of the person's switches over what is skipped (D332).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Skip {
+    /// "Follow .gitignore and .ignore rules".
+    Rules,
+    /// "Skip common junk folders": the names in `NOISE`.
+    Junk,
+    /// "Skip hidden files and folders": the hidden attribute and dot names.
+    Hidden,
+}
+
+impl Skip {
+    pub const ALL: [Skip; 3] = [Skip::Rules, Skip::Junk, Skip::Hidden];
+
+    /// Its switch in `skips`.
+    pub fn of(self, skips: &mut Skips) -> &mut bool {
+        match self {
+            Skip::Rules => &mut skips.rules,
+            Skip::Junk => &mut skips.junk,
+            Skip::Hidden => &mut skips.hidden,
+        }
+    }
+
+    /// Whether it is on in `skips`.
+    pub fn on(self, mut skips: Skips) -> bool {
+        *self.of(&mut skips)
+    }
+}
+
 /// One change to the disk or the scope, the vocabulary every operation of the generator is
 /// written in. Paths are exact names from the unit's root.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -798,6 +830,8 @@ pub enum Action {
     RemoveNoise(String),
     /// The default exclusions' version moves.
     DefaultsBump,
+    /// A switch over what is skipped set on or off (D332).
+    Skip { which: Skip, on: bool },
 }
 
 /// Why an action could not be applied; the disk is unchanged.
@@ -1096,6 +1130,13 @@ impl Model {
                 self.scope.noise_version += 1;
             }
             Action::DefaultsBump => self.scope.defaults_version += 1,
+            Action::Skip { which, on } => {
+                let switch = which.of(&mut self.scope.skips);
+                if *switch == *on {
+                    return Err(Refused("already so"));
+                }
+                *switch = *on;
+            }
         }
         Ok(())
     }
@@ -1589,14 +1630,19 @@ impl Walk<'_> {
             };
             let at = &here.written;
             let is_dir = child.walked_as_folder();
-            let verdict = self.matched(chain, &here, is_dir);
+            // Each kind is a switch over what is skipped (D332): off, walked as any other entry.
+            let verdict = if scope.skips.rules {
+                self.matched(chain, &here, is_dir)
+            } else {
+                Match::None
+            };
             if verdict.is_ignore() {
                 continue;
             }
-            if verdict.is_none() && (child.hidden || name.starts_with('.')) {
+            if scope.skips.hidden && verdict.is_none() && (child.hidden || name.starts_with('.')) {
                 continue;
             }
-            if scope.noise.iter().any(|noise| *noise == name) {
+            if scope.skips.junk && scope.noise.iter().any(|noise| *noise == name) {
                 continue;
             }
             if is_dir && self.left_out.excludes(at) {

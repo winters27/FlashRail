@@ -10,7 +10,10 @@
 //!   everywhere; `.gitignore` and a repository's exclude up to the nearest folder holding `.git`
 //!   or `.jj`, and only inside a repository; the global excludes inside any repository; then the
 //!   hidden and dot names unless a rule admits them; then `NOISE` by exact name. A rule-named
-//!   child they drop is kept as a `Rule` entry.
+//!   child they drop is kept as a `Rule` entry. Each of the three is a person's switch, on by
+//!   default (`Filters.skips`, D332): with the rules off no rule file is read, and a kind
+//!   switched off is kept as any other entry. The noise names are the junk names by default
+//!   (`junk_names`: `NOISE` but `.git`, which the hidden switch alone decides).
 //! - **Chunks** end at `Bounds.chunk_folders` listings or `Bounds.chunk_ms` after the first, by
 //!   `EngineIo::clock_now_ms`; a wake's own targets are always listed whole. A chunk is one
 //!   batch: `CrawlState::apply` once it lands, `rollback` when it does not.
@@ -30,7 +33,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flashrail_match::rules::{self, Env, Reader};
-use flashrail_match::scope::{folded, NOISE};
+use flashrail_match::scope::{folded, junk_names, Skips};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::Match;
 
@@ -43,18 +46,23 @@ use crate::platform::{
     Target, UnitId,
 };
 
-/// The follower's filters besides the rule files: `NOISE` as the core holds it now. Its version is
-/// the scope's (`Scope.noise_version`); a change of it crawls each unit whole.
+/// The follower's filters besides the rule files: the junk names as the core holds them now
+/// (`junk_names`, `NOISE` but `.git`, by default), and the person's switches over what is
+/// skipped (D332). The names' version is the scope's (`Scope.noise_version`); a change of the
+/// names or of a switch crawls each unit whole.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Filters {
     /// The noise names, each compared exactly, as the walk compares them.
     pub noise: Vec<String>,
+    /// Which kinds are skipped; with `rules` off no rule file is read.
+    pub skips: Skips,
 }
 
 impl Default for Filters {
     fn default() -> Self {
         Filters {
-            noise: NOISE.iter().map(|name| name.to_string()).collect(),
+            noise: junk_names(),
+            skips: Skips::default(),
         }
     }
 }
@@ -200,7 +208,8 @@ fn verdict(chain: &[Arc<Built>], global: &Gitignore, path: &Path, is_dir: bool) 
 
 /// Whether the follower's filters drop the entry `name` of the folder at `folder`, in the walk's
 /// order: a rule says ignore; or no rule speaks and it is hidden or its name starts with a dot; or
-/// its name is noise. A chain that holds no folder's rules says nothing.
+/// its name is noise. A chain that holds no folder's rules says nothing, and with the rules off
+/// `take` hands none. The hidden and noise kinds go only while their switch is on (D332).
 fn filtered(
     chain: &[Arc<Built>],
     global: &Gitignore,
@@ -218,10 +227,10 @@ fn filtered(
     if verdict.is_ignore() {
         return true;
     }
-    if verdict.is_none() && (hidden || name.starts_with('.')) {
+    if filters.skips.hidden && verdict.is_none() && (hidden || name.starts_with('.')) {
         return true;
     }
-    filters.noise.iter().any(|noise| noise == name)
+    filters.skips.junk && filters.noise.iter().any(|noise| noise == name)
 }
 
 /// Which of the names the walk reads in every folder `name` is, as its folder compares names: only
@@ -984,15 +993,23 @@ fn take<P: EngineIo + Lister>(
             *parent as u64 == carried.parent && *name == carried.name
         })
     });
+    // With the rules off (D332) no rule file is read, above the folder or in it.
+    let rules = filters.skips.rules;
     let (context, above) = match carried {
         Some(carried) => (carried.context, carried.chain),
-        None => match index.way_of(io.stored(), site.unit, &header)? {
-            Some((context, keys)) => {
-                let chain = chain_above(io, site, cache, &keys, &names);
-                (context, Rc::new(chain))
-            }
-            None => (walked(scope, &names), Rc::new(chain_by_path(io, site, &names))),
-        },
+        None => {
+            let way = index.way_of(io.stored(), site.unit, &header)?;
+            let chain = match &way {
+                _ if !rules => Vec::new(),
+                Some((_, keys)) => chain_above(io, site, cache, keys, &names),
+                None => chain_by_path(io, site, &names),
+            };
+            let context = match way {
+                Some((context, _)) => context,
+                None => walked(scope, &names),
+            };
+            (context, Rc::new(chain))
+        }
     };
     let path = path_of(site.mount, &names);
     let case = listing.case_sensitive;
@@ -1000,7 +1017,9 @@ fn take<P: EngineIo + Lister>(
     let empty = listing.children.is_empty();
     // A folder that lists nothing has rules that matter only when something below it is judged:
     // a named root's way.
-    let own = if !empty {
+    let own = if !rules {
+        None
+    } else if !empty {
         rules_listed(io, site, key, &path, &listing.children, case)
     } else if !leads.is_empty() {
         rules_read(io, site, &Target::Key(u128::from(key)), &path)
@@ -1015,8 +1034,9 @@ fn take<P: EngineIo + Lister>(
         let built = cache.matchers(key, own, &path);
         Rc::make_mut(&mut chain).push(built);
     }
-    // A record's listing whose rule files changed lists its folder deep.
-    let moved = !deep
+    // A record's listing whose rule files changed lists its folder deep, the rules on.
+    let moved = rules
+        && !deep
         && origin == Origin::Wake
         && rules_moved(index, io.stored(), site.unit, key, &listing.children, case)?;
     if moved {

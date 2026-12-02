@@ -7008,6 +7008,7 @@
         "a_due_rebuild_waits_for_power_space_and_its_unit",
         "a_failed_append_past_a_growth_leaks_no_mapping",
         "a_filter_taken_off_a_way_keeps_the_root",
+        "a_flip_cut_short_by_a_stop_crawls_at_the_next_open",
         "a_fold_carries_every_debt",
         "a_folder_moved_back_answers_nothing_stale",
         "a_folder_moved_below_a_new_repository_is_judged_by_its_rules",
@@ -7055,6 +7056,7 @@
         "a_table_write_failing_after_the_commit_keeps_the_index_whole",
         "a_tail_is_laid_over_the_new_base",
         "a_unit_starts_by_its_roots",
+        "a_version_bump_s_crawl_is_kept_across_a_stop",
         "a_watch_placeholder_s_row_takes_its_own_time",
         "a_watch_record_is_walked_by_its_path",
         "a_way_folder_keeps_a_rule_file_a_rule_admits",
@@ -7068,6 +7070,8 @@
         "an_owed_folder_is_asked_once_a_stretch",
         "batches_between_the_steps_of_a_rebuild_survive_it",
         "current_carries_when_its_unit_went",
+        "each_flip_crawls_every_unit_whole",
+        "each_switch_off_answers_what_the_model_answers",
         "exclusions_in_two_orders_are_equal_and_append_nothing",
         "hidden_entries_mark_a_rebuild",
         "kept_records_mark_a_rebuild_in_the_index",
@@ -7078,6 +7082,7 @@
         "table_writes_follow_the_changed_names",
         "the_decoder_refuses",
         "the_index_is_told_each_end_of_a_deep_listing",
+        "the_rules_off_read_no_rule_file",
         "the_scan_array_writes_what_came_and_what_left",
         "the_tables_hold_what_their_records_say",
         "the_tables_stay_in_memory_on_a_full_disk"
@@ -7154,7 +7159,8 @@
         "sabotage_store_never_holds",
         "sabotage_store_never_tears",
         "sabotage_subtree_delete_one_record",
-        "the_engine_reads_its_platform_through_one_trait"
+        "the_engine_reads_its_platform_through_one_trait",
+        "the_generator_draws_each_switch"
       ]
     },
     "flashrail-match/lib/flashrail_match": {

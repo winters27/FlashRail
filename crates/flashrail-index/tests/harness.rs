@@ -653,7 +653,10 @@ fn plain_reach(action: &Action, model: &Model) -> Vec<Reach> {
         Action::Present { unit, .. } => below(*unit, &[]),
         Action::AddRoot(root) | Action::RemoveRoot(root) => scoped(root),
         Action::AddExclusion(folder) | Action::RemoveExclusion(folder) => scoped(folder),
-        Action::AddNoise(_) | Action::RemoveNoise(_) | Action::DefaultsBump => vec![Reach::All],
+        Action::AddNoise(_)
+        | Action::RemoveNoise(_)
+        | Action::DefaultsBump
+        | Action::Skip { .. } => vec![Reach::All],
     }
 }
 
@@ -738,7 +741,8 @@ fn apply_op(model: &mut Model, disk: &mut Disk, keys: &mut KeyMap, op: &Op, at: 
             | Action::RemoveExclusion(_)
             | Action::AddNoise(_)
             | Action::RemoveNoise(_)
-            | Action::DefaultsBump => out.settings = true,
+            | Action::DefaultsBump
+            | Action::Skip { .. } => out.settings = true,
             _ => {}
         }
         reach.extend(rule_reach(action, model, &after, &inputs));
@@ -1351,6 +1355,7 @@ impl World {
                     | Action::AddNoise(_)
                     | Action::RemoveNoise(_)
                     | Action::DefaultsBump
+                    | Action::Skip { .. }
             )
         }) {
             *self.scope_now.borrow_mut() = self.model.scope.clone();
@@ -7067,9 +7072,13 @@ fn equals_model<I: IndexUnderTest>(
     // (card F1.1c, m9). An in-page error needs a range the index registered for a mapped view,
     // and the toy maps nothing, so it is held to this only for an index that registered one.
     let mapped = runs.iter().any(|run| run.registered > 0);
+    // A switch flips only in a run whose generator draws the switches (D332, `Generator.skips`),
+    // which no run here asks for yet; one that does is held to it as to any other kind.
+    let switched = stats.applied.contains_key(&OpKind::SkipFlip);
     let few: Vec<String> = OpKind::ALL
         .iter()
         .filter(|kind| mapped || **kind != OpKind::InPageError)
+        .filter(|kind| switched || **kind != OpKind::SkipFlip)
         .filter(|kind| stats.applied.get(kind).copied().unwrap_or(0) < 100)
         .map(|kind| format!("{kind:?} {}", stats.applied.get(kind).copied().unwrap_or(0)))
         .collect();
