@@ -16,6 +16,10 @@
 //!   batch: `CrawlState::apply` once it lands, `rollback` when it does not.
 //! - **The probe**: a folder on a named root's way that lists nothing opens the next name by
 //!   path.
+//! - **Repositories met**: each read of a folder's rule files tells the follower
+//!   (`RuleCache::take_met`) what a `.git` there gave (what its exclude was read through, and its
+//!   bytes) or that it holds none, so the follower follows the inputs no listing sees and lets go
+//!   of a repository whose `.git` went.
 //!
 //! Nothing here writes: the follower hands a chunk's listings to `Index::batch`.
 
@@ -89,6 +93,9 @@ pub struct Rules {
     gitignore: Option<Vec<u8>>,
     exclude: Option<Vec<u8>>,
     has_git: bool,
+    /// The paths its exclude is read through (`rules::exclude_chain`), empty where it holds no
+    /// `.git`: what the follower learns a repository by.
+    chain: Vec<PathBuf>,
 }
 
 impl Rules {
@@ -99,6 +106,7 @@ impl Rules {
         gitignore: Option<Vec<u8>>,
         exclude: Option<Vec<u8>>,
         has_git: bool,
+        chain: Vec<PathBuf>,
     ) -> Option<Arc<Rules>> {
         if ignore.is_none() && gitignore.is_none() && exclude.is_none() && !has_git {
             return None;
@@ -109,7 +117,23 @@ impl Rules {
             gitignore,
             exclude,
             has_git,
+            chain,
         }))
+    }
+
+    /// The folder's path, mount first, as it was read there.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The paths its exclude is read through; empty where it holds no `.git`.
+    pub fn chain(&self) -> &[PathBuf] {
+        &self.chain
+    }
+
+    /// Its exclude's bytes, when it has one.
+    pub fn exclude(&self) -> Option<&[u8]> {
+        self.exclude.as_deref()
     }
 }
 
@@ -234,7 +258,7 @@ impl<'a, P: Lister> OnDisk<'a, P> {
 
     /// The unit, the folder and the name a path names; `None` outside every unit, or at a unit's
     /// root or above it.
-    fn locate(&self, path: &Path) -> Option<(UnitId, Vec<Vec<u16>>, Vec<u16>)> {
+    pub fn locate(&self, path: &Path) -> Option<(UnitId, Vec<Vec<u16>>, Vec<u16>)> {
         let text = path.to_str()?.replace('/', "\\");
         let parts: Vec<&str> = text.split('\\').filter(|part| !part.is_empty()).collect();
         let mut best: Option<(UnitId, usize)> = None;
@@ -295,32 +319,63 @@ impl<P: Lister> Reader for OnDisk<'_, P> {
     }
 }
 
-/// The global excludes as the walk reads them (the model's `global_matcher`): the file the first
-/// git config to name `core.excludesFile` names, else `$XDG_CONFIG_HOME\git\ignore`, rooted at
-/// `cwd`; empty when there is none or it is no file.
-pub fn global_rules(env: &Env, cwd: &Path, reader: &impl Reader) -> Gitignore {
-    match rules::global(env, reader).excludes {
-        Some(path) => match reader.read(&path) {
-            Some(bytes) if reader.kind(&path) == Some(rules::Kind::File) => matcher(cwd, &bytes),
-            _ => Gitignore::empty(),
-        },
-        None => Gitignore::empty(),
+/// What the global excludes are built from (the model's `global_matcher`): the configs
+/// `rules::global` read and the file the first of them to name `core.excludesFile` names, else
+/// `$XDG_CONFIG_HOME\git\ignore`; and that file's bytes when it is a file. Two equal reads build
+/// the same excludes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GlobalRead {
+    pub inputs: rules::Global,
+    pub bytes: Option<Vec<u8>>,
+}
+
+impl GlobalRead {
+    pub fn of(env: &Env, reader: &impl Reader) -> Self {
+        let inputs = rules::global(env, reader);
+        let bytes = inputs.excludes.as_ref().and_then(|path| {
+            reader
+                .read(path)
+                .filter(|_| reader.kind(path) == Some(rules::Kind::File))
+        });
+        GlobalRead { inputs, bytes }
+    }
+
+    /// The excludes rooted at `cwd`; empty when there is no file.
+    pub fn rules(&self, cwd: &Path) -> Gitignore {
+        match &self.bytes {
+            Some(bytes) => matcher(cwd, bytes),
+            None => Gitignore::empty(),
+        }
     }
 }
 
-/// A repository's exclude (the model's): the last file of `rules::exclude_chain` when it is
-/// `info\exclude` and a file.
-fn exclude_of<P: Lister>(io: &mut P, site: &Site<'_>, folder: &Path) -> Option<Vec<u8>> {
-    let reader = OnDisk::new(&mut *io, site.mounts);
-    let chain = rules::exclude_chain(folder, &reader);
-    let last = chain
+/// The global excludes as the walk reads them (the model's `global_matcher`), rooted at `cwd`;
+/// empty when there is none or it is no file.
+pub fn global_rules(env: &Env, cwd: &Path, reader: &impl Reader) -> Gitignore {
+    GlobalRead::of(env, reader).rules(cwd)
+}
+
+/// A repository's exclude as the model reads it: the paths `rules::exclude_chain` names from
+/// `folder`, and the last one's bytes when it is `info\exclude` and a file.
+pub fn exclude_read(folder: &Path, reader: &impl Reader) -> (Vec<PathBuf>, Option<Vec<u8>>) {
+    let chain = rules::exclude_chain(folder, reader);
+    let bytes = chain
         .last()
-        .filter(|last| last.ends_with("info/exclude") || last.ends_with("info\\exclude"))?;
-    if reader.kind(last) == Some(rules::Kind::File) {
-        reader.read(last)
-    } else {
-        None
-    }
+        .filter(|last| last.ends_with("info/exclude") || last.ends_with("info\\exclude"))
+        .filter(|last| reader.kind(last) == Some(rules::Kind::File))
+        .and_then(|last| reader.read(last));
+    (chain, bytes)
+}
+
+/// A repository's exclude read through the platform's lister: what it is read through, and its
+/// bytes.
+fn exclude_of<P: Lister>(
+    io: &mut P,
+    site: &Site<'_>,
+    folder: &Path,
+) -> (Vec<PathBuf>, Option<Vec<u8>>) {
+    let reader = OnDisk::new(&mut *io, site.mounts);
+    exclude_read(folder, &reader)
 }
 
 /// A listed folder's rule files: each read by name where its listing holds one, the exclude through
@@ -353,12 +408,12 @@ fn rules_listed<P: Lister>(
     let ignore = file(".ignore");
     let gitignore = file(".gitignore");
     let has_git = found.contains_key(".git") || found.contains_key(".jj");
-    let exclude = if found.contains_key(".git") {
+    let (chain, exclude) = if found.contains_key(".git") {
         exclude_of(io, site, path)
     } else {
-        None
+        (Vec::new(), None)
     };
-    Rules::of(path.to_path_buf(), ignore, gitignore, exclude, has_git)
+    Rules::of(path.to_path_buf(), ignore, gitignore, exclude, has_git, chain)
 }
 
 /// A folder's rule files read by name, its listing not at hand (the model reads every folder above
@@ -383,12 +438,12 @@ fn rules_read<P: Lister>(
     let gitignore = file(io, ".gitignore");
     let git = there(io, ".git");
     let jj = there(io, ".jj");
-    let exclude = if git {
+    let (chain, exclude) = if git {
         exclude_of(io, site, path)
     } else {
-        None
+        (Vec::new(), None)
     };
-    Rules::of(path.to_path_buf(), ignore, gitignore, exclude, git || jj)
+    Rules::of(path.to_path_buf(), ignore, gitignore, exclude, git || jj, chain)
 }
 
 /// The rule files of the folders a unit's crawl has met, by key, `None` for one that holds none,
@@ -401,6 +456,10 @@ pub struct RuleCache {
     /// The matchers built since the last `settle`, by key.
     built: HashMap<u64, Arc<Built>>,
     dirs: HashMap<u64, Option<Arc<Rules>>>,
+    /// The folders whose rule files were read since the follower last took them (`take_met`),
+    /// each with its `Rules` when they hold a repository's exclude chain, else `None`: a
+    /// repository is met, or a folder is read with no `.git`.
+    met: Vec<(u64, Option<Arc<Rules>>)>,
 }
 
 /// Entries past which a rule cache forgets the folders that hold no rule file (about 2.2 MB of
@@ -417,6 +476,7 @@ impl RuleCache {
             global: Arc::new(global),
             built: HashMap::new(),
             dirs: HashMap::new(),
+            met: Vec::new(),
         }
     }
 
@@ -435,8 +495,10 @@ impl RuleCache {
         built
     }
 
-    /// Records a folder's rule files.
+    /// Records a folder's rule files, and tells the follower whether they hold a repository's.
     fn note(&mut self, key: u64, rules: Option<Arc<Rules>>) {
+        let repository = rules.as_ref().filter(|found| !found.chain.is_empty()).cloned();
+        self.met.push((key, repository));
         self.dirs.insert(key, rules);
         if self.dirs.len() > RULES_HELD {
             self.dirs.retain(|_, rules| rules.is_some());
@@ -470,6 +532,12 @@ impl RuleCache {
     /// How many folders it holds an entry of.
     pub fn held(&self) -> usize {
         self.dirs.len()
+    }
+
+    /// The folders whose rule files it read since the last call, in the order read, each with its
+    /// `Rules` when they hold a repository's exclude chain, else `None`.
+    pub fn take_met(&mut self) -> Vec<(u64, Option<Arc<Rules>>)> {
+        std::mem::take(&mut self.met)
     }
 
     /// How many folders' matchers it holds built.
@@ -587,6 +655,16 @@ impl CrawlState {
         self.comparing && (found || !self.compare.is_empty())
     }
 
+    /// Whether the deep queue holds a folder once `outcome`'s batch lands: what that batch's
+    /// `COMMIT` keeps a rule change's deep listing by (D329).
+    pub fn deep_after(&self, outcome: &ChunkOutcome) -> bool {
+        let found = outcome
+            .found
+            .iter()
+            .any(|(origin, _)| *origin != Origin::Compare);
+        found || !self.deep.is_empty()
+    }
+
     pub fn is_idle(&self) -> bool {
         self.deep.is_empty() && self.compare.is_empty()
     }
@@ -650,6 +728,8 @@ pub struct ChunkOutcome {
     pub gone: Vec<Target>,
     /// Whether a listing failed or was gone: the unit's root is checked before the batch (5.1).
     pub any_failed: bool,
+    /// Folders a wake's listing found a changed rule file in and listed deep (P14).
+    pub moved: Vec<u64>,
     /// What the chunk took from the queues, for `rollback`.
     popped: Vec<(Origin, u64)>,
     /// Folders found and not listed, for `apply`.
@@ -941,6 +1021,7 @@ fn take<P: EngineIo + Lister>(
         && rules_moved(index, io.stored(), site.unit, key, &listing.children, case)?;
     if moved {
         listed.insert(key, true);
+        out.moved.push(key);
     }
     let deep = deep || moved;
     let below = if origin == Origin::Compare {

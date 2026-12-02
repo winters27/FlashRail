@@ -17,27 +17,36 @@
 //! - **One timer** for every unit: at the end of each call, the earliest of the index's ask
 //!   (`Index::next_wake`) and a withdrawn unit's held re-crawl, else none.
 //! - `Index::set_deep` is told after every change of a unit's queues (D323).
+//! - **Rule inputs no listing sees** (C5a.9 findings 2 and 3): the folders a repository's exclude
+//!   is read through, learned by probe as the crawl meets the repository, and the folders the
+//!   global inputs lie in, learned at open. A record there reads them again: a repository whose
+//!   exclude reads otherwise is listed deep, and global inputs that read otherwise crawl every
+//!   unit whole (R7 5.3).
+//! - **Refused folders** are asked once at each start of a unit (R7 5.1, K21).
+//! - **A rule change's deep listing** keeps its folder as a pending deep key in every `COMMIT`
+//!   until the unit's deep queue empties, and goes on after a stop (D329).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use flashrail_match::rules::Env;
 use ignore::gitignore::Gitignore;
 
 use super::crawl::{
-    global_rules, step_chunk, ChunkOutcome, CrawlState, Filters, OnDisk, RuleCache, Site,
+    exclude_read, step_chunk, ChunkOutcome, CrawlState, Filters, GlobalRead, OnDisk, RuleCache,
+    Site,
 };
 use super::index::{guarded, Bounds, Index, Kept, Scope, UnitBatch, UnitMeta};
 use super::pending::PendingSet;
 use super::publish::Search;
-use super::records::{self, Entry, Kind, COMMIT_CRAWL};
+use super::records::{self, Entry, Kind, Outcome, COMMIT_CRAWL};
 use super::retry::REBUILD_BACKOFF_MS;
 use super::scope::{start, step, Context, Role, StoredScope};
 use super::tables::Read;
 use super::tree::{same_name, Debt, Tree};
 use crate::platform::{
-    Arm, Change, ChangeSource, Changed, Cursor, EngineIo, Lister, Reasons, SourceKind, Storage,
-    StoreError, Target, UnitId, UnitInfo, Volumes,
+    Arm, Change, ChangeSource, Changed, Cursor, EngineIo, Lister, Probed, Reasons, SourceKind,
+    Storage, StoreError, Target, UnitId, UnitInfo, Volumes,
 };
 
 /// Records read from a unit's change source in one wake.
@@ -96,6 +105,9 @@ struct Follow {
     /// Withdrawals in this process, and when a held re-crawl starts (C4A4 a2).
     withdrawals: u32,
     recrawl_at: Option<u64>,
+    /// Folders whose deep listing a rule change started, kept in each `COMMIT` as pending `deep`
+    /// keys until the unit's deep queue empties (D329).
+    deep_owed: BTreeSet<u64>,
 }
 
 /// What a unit's part of a wake listed.
@@ -126,14 +138,46 @@ pub struct Engine {
     mounts: Vec<(UnitId, String)>,
     inputs: Inputs,
     global: Gitignore,
+    /// What `global` was built from: what a record in a folder a global input lies in is compared
+    /// with.
+    global_read: GlobalRead,
+    /// Whether a record in this wake named a folder a global input lies in.
+    global_heard: bool,
+    /// The repositories the crawl met, by unit and key.
+    repos: HashMap<(UnitId, u64), Repo>,
+    /// The folders that hold a rule input no listing sees.
+    watched: Vec<Watched>,
     bounds: Bounds,
     shown: bool,
 }
 
+/// What a repository's exclude was last read through, and its bytes.
+struct Repo {
+    /// The repository's folder, mount first, as the crawl read it.
+    path: PathBuf,
+    chain: Vec<PathBuf>,
+    exclude: Option<Vec<u8>>,
+}
+
+/// A folder that holds a rule input no listing sees: its unit, its key (what a journal record
+/// names it by), its names below the unit's root (what a watch record names it by), and the
+/// repository whose exclude is read through it, `None` for a global input's.
+struct Watched {
+    unit: UnitId,
+    key: u64,
+    names: Vec<Vec<u16>>,
+    repo: Option<(UnitId, u64)>,
+    /// A folder between `.git` and a folder that holds an input (`.git`, `.git\worktrees`):
+    /// matched by a record that names it as its own folder alone (moved, renamed, deleted), never
+    /// as a parent, which every git command's writes in `.git` name (CHECK-DELTA-C5-3 m1).
+    own_only: bool,
+}
+
 impl Engine {
     /// Opens the index over the units derivation finds (SECTION-SCOPE 1.4), reads the global
-    /// excludes, and starts each present unit (`arrive`). Each unit's pending set comes back from
-    /// its last `COMMIT`, due now; what the first publish owes is asked.
+    /// excludes, starts each present unit (`arrive`), and learns by probe the folders the global
+    /// inputs lie in. Each unit's pending set comes back from its last `COMMIT`, due now; what the
+    /// first publish owes is asked.
     pub fn open<P: Platform>(
         io: &mut P,
         owner: u32,
@@ -144,16 +188,21 @@ impl Engine {
         let derived = io.derive();
         let index = Index::open(io, owner, scope, bounds, metas_of(&derived))?;
         let mounts = mounts_of(&derived);
-        let global = {
+        let global_read = {
             let reader = OnDisk::new(&mut *io, &mounts);
-            global_rules(&inputs.env, &inputs.cwd, &reader)
+            GlobalRead::of(&inputs.env, &reader)
         };
+        let global = global_read.rules(&inputs.cwd);
         let mut engine = Engine {
             index,
             units: BTreeMap::new(),
             mounts,
             inputs,
             global,
+            global_read,
+            global_heard: false,
+            repos: HashMap::new(),
+            watched: Vec::new(),
             bounds,
             shown: false,
         };
@@ -164,12 +213,16 @@ impl Engine {
             let mut follow = engine.follow(info);
             if let Some(kept) = engine.index.kept(id) {
                 follow.pending.restore_keys(&kept.pending, now);
+                // A deep listing a stop cut short runs again, kept until it ends (D329).
+                let deep = kept.pending.iter().filter(|(_, deep)| *deep);
+                follow.deep_owed.extend(deep.map(|(key, _)| *key));
             }
             engine.units.insert(id, follow);
             if present {
-                engine.arrive(io, id);
+                engine.arrive(io, id)?;
             }
         }
+        engine.learn_global(io);
         engine.sync_owed(io.stored())?;
         engine.arm_timer(io);
         Ok(engine)
@@ -306,7 +359,7 @@ impl Engine {
                 }
             }
             if present && !was {
-                self.arrive(io, id);
+                self.arrive(io, id)?;
             }
             if was && !present {
                 if let Some(follow) = self.units.get_mut(&id) {
@@ -317,6 +370,7 @@ impl Engine {
                     follow.read = None;
                     told(&mut self.index, follow);
                 }
+                self.forget_unit(id);
             }
         }
         self.sync_owed(io.stored())?;
@@ -363,6 +417,9 @@ impl Engine {
                 }
             }
         }
+        // What the listings met of repositories, before the batch: a deep listing it starts is
+        // kept by that batch's `COMMIT` (D329).
+        self.learn(io);
         // One batch for every unit (design 4.1): each `COMMIT` keeps what the unit's pending set
         // and crawl flag will be once it lands.
         let mut batches: Vec<UnitBatch> = Vec::new();
@@ -394,6 +451,10 @@ impl Engine {
             let comparing = over || follow.crawl.comparing_after(outcome);
             let keys = if over {
                 Vec::new()
+            } else if follow.crawl.deep_after(outcome) {
+                // A rule change's deep listing is kept until the unit's deep queue empties (D329).
+                let roots = follow.deep_owed.iter().chain(&outcome.moved).copied();
+                with_deep(pending.encode_keys(), roots)
             } else {
                 pending.encode_keys()
             };
@@ -458,6 +519,11 @@ impl Engine {
                 self.undo(io, chunks);
                 return Err(error);
             }
+        }
+        // A record named a folder a global input lies in: the inputs are read again, once every
+        // unit's batch has landed.
+        if std::mem::take(&mut self.global_heard) {
+            worked |= self.reglobal(io);
         }
         if lost {
             self.volumes_changed(io)?;
@@ -526,6 +592,11 @@ impl Engine {
             }
         };
         io.arm(id, mode);
+        // The rule inputs no listing sees, before the records are judged: a repository read
+        // otherwise is listed in this chunk.
+        let (repos, global) = self.heard(id, &records);
+        self.global_heard |= global;
+        self.reread(io, repos);
         let asks = self.judged(io, id, &records)?;
         let Some(follow) = self.units.get_mut(&id) else {
             return Ok(None);
@@ -703,6 +774,11 @@ impl Engine {
         follow.busy_paths.extend(chunk.outcome.busy_paths.iter().cloned());
         follow.owed.extend(parents.into_iter().map(|target| (target, false)));
         prune(&self.index, store, follow, false)?;
+        // A rule change's deep listing is kept until the unit's deep queue empties (D329).
+        follow.deep_owed.extend(chunk.outcome.moved.iter().copied());
+        if !follow.crawl.deep_running() {
+            follow.deep_owed.clear();
+        }
         told(&mut self.index, follow);
         Ok(())
     }
@@ -826,6 +902,7 @@ impl Engine {
     fn withdrawn(&mut self, now: u64) -> bool {
         let ids = self.index.take_withdrawn();
         for id in &ids {
+            self.forget_unit(*id);
             let Some(follow) = self.units.get_mut(id) else {
                 continue;
             };
@@ -847,7 +924,11 @@ impl Engine {
     /// A present unit starts: its source resumes at its durable cursor and is armed. It is listed
     /// whole when it has no cursor, is a watch unit (a watch replays nothing), its last `COMMIT`
     /// says a compare crawl ran, or it was last crawled whole under other versions (R7 5.3).
-    fn arrive<P: Platform>(&mut self, io: &mut P, id: UnitId) {
+    /// Otherwise each placed refused folder it holds is owed a listing of it alone, asked once at
+    /// each start (R7 5.1, K21), a rule change's deep listing its absence cut short goes on
+    /// (D329; after a stop the pending set lists it), and every repository the index holds is
+    /// followed from now (D330).
+    fn arrive<P: Platform>(&mut self, io: &mut P, id: UnitId) -> Result<(), StoreError> {
         let cursor = self.index.cursor(id);
         let crawling = self
             .index
@@ -856,7 +937,7 @@ impl Engine {
         let stale = self.stale_versions(id);
         let mode = self.mode();
         let Some(follow) = self.units.get_mut(&id) else {
-            return;
+            return Ok(());
         };
         io.resume(id, cursor);
         follow.read = cursor;
@@ -864,7 +945,34 @@ impl Engine {
         if cursor.is_none() || crawling || watch || stale {
             compare(&mut self.index, follow);
         }
+        let whole = follow.crawl.comparing();
+        let mount = follow.info.display.clone();
         io.arm(id, mode);
+        if !whole {
+            let refused = refused_of(&self.index, io.stored(), id)?;
+            if let Some(follow) = self.units.get_mut(&id) {
+                let asks = refused
+                    .into_iter()
+                    .map(|key| (Target::Key(u128::from(key)), false));
+                follow.owed.extend(asks);
+                let cut: Vec<u64> = follow
+                    .deep_owed
+                    .iter()
+                    .copied()
+                    .filter(|key| follow.pending.get(*key).is_none())
+                    .collect();
+                for key in cut {
+                    follow.crawl.push_deep(key);
+                }
+                told(&mut self.index, follow);
+            }
+            // The repositories the index holds: a listing would meet each only when something
+            // in it changes, so each is read once now (D330).
+            for (key, names) in repositories_of(&self.index, io.stored(), id)? {
+                self.seed(io, (id, key), &mount, &names);
+            }
+        }
+        Ok(())
     }
 
     fn follow(&self, info: UnitInfo) -> Follow {
@@ -880,6 +988,7 @@ impl Engine {
             busy_paths: Vec::new(),
             withdrawals: 0,
             recrawl_at: None,
+            deep_owed: BTreeSet::new(),
         }
     }
 
@@ -912,6 +1021,319 @@ impl Engine {
             .filter_map(|follow| follow.recrawl_at);
         let at = self.index.next_wake(now).into_iter().chain(held).min();
         io.set_retry_timer(at);
+    }
+
+    /// Which rule inputs no listing sees a unit's records may have changed (C5a.9 findings 2 and
+    /// 3): the repositories whose exclude is read through a folder a record names as its parent
+    /// or its own folder (by key on a journal unit, by path on a watch unit), or a folder between
+    /// `.git` and one as its own folder alone, each once, and whether one names a folder a global
+    /// input lies in.
+    fn heard(&self, id: UnitId, records: &[Changed]) -> (Vec<(UnitId, u64)>, bool) {
+        let mut repos: Vec<(UnitId, u64)> = Vec::new();
+        let mut global = false;
+        for record in records {
+            let own = record.own.as_ref().map(|own| (own, true));
+            for (target, is_own) in std::iter::once((&record.parent, false)).chain(own) {
+                let matched = self
+                    .watched
+                    .iter()
+                    .filter(|watched| watched.unit == id && (is_own || !watched.own_only));
+                for watched in matched {
+                    let named = match target {
+                        Target::Key(key) => *key as u64 == watched.key,
+                        Target::Path(names) => same_names(names, &watched.names),
+                    };
+                    if !named {
+                        continue;
+                    }
+                    match watched.repo {
+                        Some(repo) if !repos.contains(&repo) => repos.push(repo),
+                        Some(_) => {}
+                        None => global = true,
+                    }
+                }
+            }
+        }
+        (repos, global)
+    }
+
+    /// The repositories a record may have changed the exclude of are read again (R7 5.3): one
+    /// that reads otherwise forgets its rule files, which a wake's own listing inside it would
+    /// read first, and is listed deep.
+    fn reread<P: Platform>(&mut self, io: &mut P, repos: Vec<(UnitId, u64)>) {
+        for at in repos {
+            let Some(path) = self.repos.get(&at).map(|repo| repo.path.clone()) else {
+                continue;
+            };
+            let read = {
+                let reader = OnDisk::new(&mut *io, &self.mounts);
+                exclude_read(&path, &reader)
+            };
+            if read.0.is_empty() {
+                // No `.git` there now: no exclude to follow, and the folder's own listing reads
+                // its rules again (C5a's P14).
+                self.let_go(at);
+                continue;
+            }
+            if self.repo_read(io, at, path, read) {
+                self.deep(at, true);
+            }
+        }
+    }
+
+    /// Follows a repository the index holds at a unit's start (D330): its exclude read once at
+    /// its path, mount first, as a listing that met it would read it. A name that is not
+    /// Unicode spells no path, and that repository waits for a listing.
+    fn seed<P: Platform>(&mut self, io: &mut P, at: (UnitId, u64), mount: &str, names: &[Vec<u8>]) {
+        let mut path = PathBuf::from(format!("{mount}\\"));
+        for name in names {
+            let Some(text) = records::text(name) else {
+                return;
+            };
+            path.push(text);
+        }
+        let read = {
+            let reader = OnDisk::new(&mut *io, &self.mounts);
+            exclude_read(&path, &reader)
+        };
+        if read.0.is_empty() {
+            return;
+        }
+        if self.repo_read(io, at, path, read) {
+            self.deep(at, true);
+        }
+    }
+
+    /// Lets go of a unit's repositories and the folders their excludes are read through, as the
+    /// unit goes or is withdrawn: its next start or crawl learns them again. A global input's
+    /// folder stays: the inputs are learned at open and at their change alone.
+    fn forget_unit(&mut self, id: UnitId) {
+        self.repos.retain(|at, _| at.0 != id);
+        self.watched
+            .retain(|watched| watched.repo.is_none_or(|at| at.0 != id));
+    }
+
+    /// Lets go of a repository that holds no `.git` now, and of the folders its exclude was read
+    /// through; one not followed costs one lookup.
+    fn let_go(&mut self, at: (UnitId, u64)) {
+        if self.repos.remove(&at).is_some() {
+            self.watched.retain(|watched| watched.repo != Some(at));
+        }
+    }
+
+    /// How many repositories' excludes the follower follows.
+    pub fn repositories(&self) -> usize {
+        self.repos.len()
+    }
+
+    /// What each unit's listings met since the last batch (`RuleCache::take_met`): a repository
+    /// met for the first time is kept and the folders its exclude is read through are learned;
+    /// one whose exclude reads otherwise than it did is listed deep; a repository whose own
+    /// folder's rule files now hold no `.git` (renamed away, as Explorer's delete does) is let go
+    /// (D331 item 4).
+    fn learn<P: Platform>(&mut self, io: &mut P) {
+        let ids: Vec<UnitId> = self.units.keys().copied().collect();
+        for id in ids {
+            let Some(follow) = self.units.get_mut(&id) else {
+                continue;
+            };
+            let met = follow.cache.take_met();
+            for (key, rules) in met {
+                let Some(rules) = rules else {
+                    self.let_go((id, key));
+                    continue;
+                };
+                let read = (
+                    rules.chain().to_vec(),
+                    rules.exclude().map(|bytes| bytes.to_vec()),
+                );
+                if self.repo_read(io, (id, key), rules.path().to_path_buf(), read) {
+                    self.deep((id, key), false);
+                }
+            }
+        }
+    }
+
+    /// Keeps what a repository's exclude was read through and its bytes, with its folder's path;
+    /// when they are new or differ, the folders it is read through are learned again. Answers
+    /// whether a repository it knew reads otherwise now.
+    fn repo_read<P: Platform>(
+        &mut self,
+        io: &mut P,
+        at: (UnitId, u64),
+        path: PathBuf,
+        read: (Vec<PathBuf>, Option<Vec<u8>>),
+    ) -> bool {
+        let (chain, exclude) = read;
+        let known = self
+            .repos
+            .get(&at)
+            .map(|repo| repo.chain == chain && repo.exclude == exclude);
+        if known != Some(true) {
+            self.watch_repo(io, at, &path, &chain);
+        }
+        self.repos.insert(
+            at,
+            Repo {
+                path,
+                chain,
+                exclude,
+            },
+        );
+        known == Some(false)
+    }
+
+    /// Learns by probe the folders a repository's exclude is read through (`chain`), each once,
+    /// in place of those learned before, then the folders between `.git` and each of them, which a
+    /// record names only when one of them is moved, renamed or deleted (`own_only`). Its own
+    /// folder is not one: its records list it, and its listing reads the chain again.
+    fn watch_repo<P: Platform>(
+        &mut self,
+        io: &mut P,
+        at: (UnitId, u64),
+        path: &Path,
+        chain: &[PathBuf],
+    ) {
+        self.watched.retain(|watched| watched.repo != Some(at));
+        let own = OnDisk::new(&mut *io, &self.mounts)
+            .locate(path)
+            .map(|(unit, mut names, last)| {
+                names.push(last);
+                (unit, names)
+            });
+        let mut learned: Vec<Watched> = Vec::new();
+        for file in chain {
+            let Some((unit, names, _)) = OnDisk::new(&mut *io, &self.mounts).locate(file) else {
+                continue;
+            };
+            let mine = own
+                .as_ref()
+                .is_some_and(|(one, held)| *one == unit && same_names(held, &names));
+            let twice = learned
+                .iter()
+                .any(|one| one.unit == unit && same_names(&one.names, &names));
+            if mine || twice {
+                continue;
+            }
+            if let Some(key) = self.key_of(io, unit, &names) {
+                learned.push(Watched {
+                    unit,
+                    key,
+                    names,
+                    repo: Some(at),
+                    own_only: false,
+                });
+            }
+        }
+        // A folder between moved away takes a watched folder with it, and its records name it
+        // alone (CHECK-DELTA-C5-3 m1, seed 195).
+        let above: Vec<(UnitId, Vec<Vec<u16>>)> = learned
+            .iter()
+            .flat_map(|watched| between(watched.unit, &watched.names))
+            .collect();
+        for (unit, names) in above {
+            let twice = learned
+                .iter()
+                .any(|one| one.unit == unit && same_names(&one.names, &names));
+            if twice {
+                continue;
+            }
+            if let Some(key) = self.key_of(io, unit, &names) {
+                learned.push(Watched {
+                    unit,
+                    key,
+                    names,
+                    repo: Some(at),
+                    own_only: true,
+                });
+            }
+        }
+        self.watched.extend(learned);
+    }
+
+    /// Learns by probe the folders the global inputs lie in (each config `rules::global` read,
+    /// and the excludes file), in place of those learned before. One outside every unit is not
+    /// followed.
+    fn learn_global<P: Platform>(&mut self, io: &mut P) {
+        self.watched.retain(|watched| watched.repo.is_some());
+        let inputs = &self.global_read.inputs;
+        let files: Vec<PathBuf> = inputs
+            .configs
+            .iter()
+            .chain(&inputs.excludes)
+            .cloned()
+            .collect();
+        let mut learned: Vec<Watched> = Vec::new();
+        for file in &files {
+            let Some((unit, names, _)) = OnDisk::new(&mut *io, &self.mounts).locate(file) else {
+                continue;
+            };
+            if learned
+                .iter()
+                .any(|one| one.unit == unit && same_names(&one.names, &names))
+            {
+                continue;
+            }
+            if let Some(key) = self.key_of(io, unit, &names) {
+                learned.push(Watched {
+                    unit,
+                    key,
+                    names,
+                    repo: None,
+                    own_only: false,
+                });
+            }
+        }
+        self.watched.extend(learned);
+    }
+
+    /// The key of the folder at `names` below a unit's root: the root's own, else opened by
+    /// `Lister::probe`. `None` when it is not there.
+    fn key_of<P: Platform>(&self, io: &mut P, unit: UnitId, names: &[Vec<u16>]) -> Option<u64> {
+        let Some((last, above)) = names.split_last() else {
+            return self.units.get(&unit).map(|follow| follow.info.root as u64);
+        };
+        match io.probe(unit, &Target::Path(above.to_vec()), last) {
+            Probed::Opened { key, .. } => Some(key as u64),
+            _ => None,
+        }
+    }
+
+    /// Lists a repository deep in its unit, when present (R7 5.3), its rule files forgotten
+    /// first when `forget`; the listing is kept in each `COMMIT` until it ends (D329).
+    fn deep(&mut self, at: (UnitId, u64), forget: bool) {
+        let Some(follow) = self.units.get_mut(&at.0).filter(|follow| follow.info.present) else {
+            return;
+        };
+        if forget {
+            follow.cache.forget(at.1);
+        }
+        follow.crawl.push_deep(at.1);
+        follow.deep_owed.insert(at.1);
+        told(&mut self.index, follow);
+    }
+
+    /// A record named a folder a global input lies in: the inputs are read again. Only when they
+    /// read otherwise than what the global excludes were built from is the global built again,
+    /// the folders learned again, every unit's rule cache made new with it, and every unit
+    /// crawled whole (R7 5.3; an absent one when it returns). Answers whether they read
+    /// otherwise.
+    fn reglobal<P: Platform>(&mut self, io: &mut P) -> bool {
+        let read = {
+            let reader = OnDisk::new(&mut *io, &self.mounts);
+            GlobalRead::of(&self.inputs.env, &reader)
+        };
+        if read == self.global_read {
+            return false;
+        }
+        self.global = read.rules(&self.inputs.cwd);
+        self.global_read = read;
+        self.learn_global(io);
+        for follow in self.units.values_mut() {
+            follow.cache = RuleCache::new(self.global.clone());
+            compare(&mut self.index, follow);
+        }
+        true
     }
 }
 
@@ -1045,6 +1467,110 @@ fn mounts_of(derived: &[UnitInfo]) -> Vec<(UnitId, String)> {
         .iter()
         .map(|info| (info.id, info.display.clone()))
         .collect()
+}
+
+/// A pending set's keys (`(key, deep)`, in key order) with each of `roots` kept deep, in key order.
+fn with_deep(keys: Vec<(u64, bool)>, roots: impl Iterator<Item = u64>) -> Vec<(u64, bool)> {
+    let mut all: BTreeMap<u64, bool> = keys.into_iter().collect();
+    for root in roots {
+        all.insert(root, true);
+    }
+    all.into_iter().collect()
+}
+
+/// The folders between a folder and the `.git` folder its path passes through, that `.git`
+/// folder included, outermost first, each with its unit: moving or renaming one takes the folder
+/// with it. None when its path passes through no `.git` (a `gitdir:` elsewhere).
+fn between(unit: UnitId, names: &[Vec<u16>]) -> Vec<(UnitId, Vec<Vec<u16>>)> {
+    let git = names
+        .iter()
+        .position(|name| same_name(false, &records::wtf8(name), b".git"));
+    let Some(git) = git else {
+        return Vec::new();
+    };
+    (git + 1..names.len())
+        .map(|end| (unit, names[..end].to_vec()))
+        .collect()
+}
+
+/// Whether two paths below a unit's root name one folder, each name compared folded.
+fn same_names(one: &[Vec<u16>], two: &[Vec<u16>]) -> bool {
+    one.len() == two.len()
+        && one
+            .iter()
+            .zip(two)
+            .all(|(a, b)| same_name(false, &records::wtf8(a), &records::wtf8(b)))
+}
+
+/// The placed folders of a unit whose newest header says `Refused` (SECTION-SCOPE 3.2, R7 5.1): a
+/// folder with records by its newest record, every other by its base header, in key order.
+fn refused_of(index: &Index, store: &dyn Storage, id: UnitId) -> Result<Vec<u64>, StoreError> {
+    let (Some(tables), Some(tree)) = (index.tables(id), index.tree(id)) else {
+        return Ok(Vec::new());
+    };
+    let found = guarded(|| {
+        let read = tables.read(store)?;
+        let base = &read.base;
+        let mut out: Vec<u64> = read
+            .folders
+            .values()
+            .filter(|folder| folder.header.outcome == Outcome::Refused)
+            .map(|folder| folder.header.key)
+            .collect();
+        for ordinal in 0..base.folders() {
+            if base.folder_facts(ordinal).0 != Outcome::Refused {
+                continue;
+            }
+            let key = base.folder_key(ordinal);
+            if !read.folders.contains_key(&key) {
+                out.push(key);
+            }
+        }
+        out.retain(|key| tree.is_placed(base, *key));
+        out.sort_unstable();
+        Ok(out)
+    })?;
+    Ok(found.unwrap_or_default())
+}
+
+/// The placed folders of a unit whose content holds an entry named `.git` (a `Rule`, or a
+/// `Folder` or `File` a rule admits), each with its names below the unit's root, in key order: the
+/// repositories the index holds (D330). A folder with records by its newest content, every other
+/// by its base content.
+fn repositories_of(
+    index: &Index,
+    store: &dyn Storage,
+    id: UnitId,
+) -> Result<Vec<(u64, Vec<Vec<u8>>)>, StoreError> {
+    let (Some(tables), Some(tree)) = (index.tables(id), index.tree(id)) else {
+        return Ok(Vec::new());
+    };
+    let found = guarded(|| {
+        let read = tables.read(store)?;
+        let base = &read.base;
+        let git = |kind: Kind| matches!(kind, Kind::Rule | Kind::Folder | Kind::File);
+        let mut keys: Vec<u64> = read
+            .folders
+            .keys()
+            .filter(|key| read.child(*key, b".git").is_some_and(|entry| git(entry.kind)))
+            .collect();
+        let folders = base.folders();
+        for ordinal in 0..folders {
+            let Some(rank) = base.child(ordinal, b".git") else {
+                continue;
+            };
+            let key = base.folder_key(ordinal);
+            if git(base.entry(rank).kind) && !read.folders.contains_key(&key) {
+                keys.push(key);
+            }
+        }
+        keys.sort_unstable();
+        Ok(keys
+            .into_iter()
+            .filter_map(|key| tree.path(base, key).map(|names| (key, names)))
+            .collect::<Vec<(u64, Vec<Vec<u8>>)>>())
+    })?;
+    Ok(found.unwrap_or_default())
 }
 
 /// What 3.4's climb reads: a unit's tables, its published tree, and its scope and table.

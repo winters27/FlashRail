@@ -5117,6 +5117,457 @@ fn an_owed_folder_is_asked_once_a_stretch() {
     );
 }
 
+// ------------------------------------------------------------------ C5b2: the inputs no listing sees
+
+/// Wakes until a wake does nothing; `false` when `wakes` wakes did not get there or the store
+/// stopped.
+fn rested_in(engine: &mut Engine, fake: &mut Fake, wakes: u32) -> bool {
+    for _ in 0..wakes {
+        match engine.wake(fake) {
+            Woke::Idle => return true,
+            Woke::Worked => {}
+            Woke::Died => return false,
+        }
+    }
+    false
+}
+
+/// The seeds' world (`generator::world`) on the fake and an engine over it, crawled until it
+/// rests.
+fn world_engine(chunk: u32) -> (Fake, Engine) {
+    let model = seeds_world(None);
+    let mut fake = Fake::new(1);
+    common::world::fake_of(&model, &mut fake.disk);
+    let mut engine = world_open(&mut fake, chunk);
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "the seeds' world did not settle"
+    );
+    (fake, engine)
+}
+
+/// An engine over `fake` under the seeds' world's scope, with its rule inputs (its noise, `env`
+/// and `cwd`), chunks of `chunk` folders.
+fn world_open(fake: &mut Fake, chunk: u32) -> Engine {
+    let model = seeds_world(None);
+    let scope = Scope {
+        roots: model.scope.roots.clone(),
+        implicit: Vec::new(),
+        excluded: model.scope.excluded.clone(),
+        drop_system: model.scope.system == SystemRule::Drop,
+        noise_version: model.scope.noise_version,
+        defaults_version: model.scope.defaults_version,
+    };
+    let inputs = Inputs {
+        filters: Filters {
+            noise: model.scope.noise.clone(),
+        },
+        env: model.scope.env.clone(),
+        cwd: model.scope.cwd.clone(),
+    };
+    let bounds = Bounds {
+        growth: 4096,
+        chunk_folders: chunk,
+        ..Bounds::FULL
+    };
+    Engine::open(fake, 1, scope, inputs, bounds).expect("open")
+}
+
+/// A repository's exclude lies where no listing enters (`.git\info`), and a worktree reads it
+/// through its git folder's `commondir`: a record there reads it again, and only an exclude that
+/// reads otherwise lists the repository and the worktree deep, each kept in the `COMMIT` while
+/// its listing runs (D329). An exclude made where no folder was learned is read at the
+/// repository's next listing, which lists it deep (C5a.9 finding 2, R7 5.3). Chunks of one folder
+/// cut the deep listing over wakes.
+#[test]
+fn a_repository_s_exclude_changed_outside_any_listing_is_read_again() {
+    let (mut fake, mut engine) = world_engine(1);
+    let app = fake
+        .disk
+        .node(0, &names_of("Users\\me\\Projects\\app"))
+        .expect("app")
+        .key as u64;
+    let secret = "C:\\Users\\me\\Projects\\app\\src\\secret.key".to_string();
+    let worktree = "C:\\Users\\me\\Projects\\app-wt\\secret.txt".to_string();
+    assert!(
+        !paths(&engine.index, &fake).contains(&secret),
+        "the exclude did not hold at the start"
+    );
+    let exclude = names_of("Users\\me\\Projects\\app\\.git\\info\\exclude");
+    fake.calls = Some(Vec::new());
+    let touch = FsOp::Touch {
+        unit: 0,
+        path: exclude.clone(),
+    };
+    assert!(fake.disk.apply(&touch, 1_800_000_000));
+    let calm = rested_in(&mut engine, &mut fake, 64);
+    assert!(
+        calm && listed(&fake).is_empty(),
+        "an exclude that reads the same listed its repository: {:?}",
+        listed(&fake)
+    );
+    let emptied = FsOp::Content {
+        unit: 0,
+        path: exclude,
+        content: Vec::new(),
+    };
+    assert!(fake.disk.apply(&emptied, 1_800_000_001));
+    assert_eq!(engine.wake(&mut fake), Woke::Worked);
+    assert!(
+        engine
+            .index
+            .kept(0)
+            .expect("a unit")
+            .pending
+            .contains(&(app, true)),
+        "a repository's deep listing was not kept in its COMMIT"
+    );
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "an emptied exclude did not rest"
+    );
+    let rows = paths(&engine.index, &fake);
+    assert!(
+        rows.contains(&secret) && rows.contains(&worktree),
+        "a repository's exclude changed outside any listing was not read again"
+    );
+    // `info` goes, then comes back holding the exclude: no folder learned holds it now.
+    let info = names_of("Users\\me\\Projects\\app\\.git\\info");
+    let gone = FsOp::Delete {
+        unit: 0,
+        path: info.clone(),
+    };
+    assert!(fake.disk.apply(&gone, 1_800_000_002));
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "a deleted info folder did not rest"
+    );
+    made(&mut fake, "Users\\me\\Projects\\app\\.git\\info", true, 1_800_000_003);
+    let again = FsOp::Create {
+        unit: 0,
+        parent: info,
+        name: utf16("exclude"),
+        folder: false,
+        kib: 1,
+        hidden: false,
+        content: b"secret*\n".to_vec(),
+    };
+    assert!(fake.disk.apply(&again, 1_800_000_004));
+    let readme = FsOp::Touch {
+        unit: 0,
+        path: names_of("Users\\me\\Projects\\app\\README.md"),
+    };
+    assert!(fake.disk.apply(&readme, 1_800_000_005));
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "the repository's listing did not rest"
+    );
+    assert!(
+        !paths(&engine.index, &fake).contains(&secret),
+        "an exclude read at its repository's listing did not list it deep"
+    );
+}
+
+/// The global inputs lie where no listing enters (`.gitconfig` is a dot name, the excludes file
+/// is below `.config`): a record in their folder reads them again. Read the same, the record's
+/// own folder is listed and nothing else; read otherwise, the global is built again and every
+/// unit is crawled whole with it, so `build.log`, which the global excludes kept out of the
+/// worktree, answers (C5a.9 findings 2 and 3, R7 5.3).
+#[test]
+fn a_global_excludes_change_crawls_each_unit() {
+    let (mut fake, mut engine) = world_engine(16);
+    let log = "C:\\Users\\me\\Projects\\app-wt\\build.log".to_string();
+    assert!(
+        !paths(&engine.index, &fake).contains(&log),
+        "the global excludes did not hold at the start"
+    );
+    let home = fake.disk.node(0, &names_of("Users\\me")).expect("home").key;
+    fake.calls = Some(Vec::new());
+    let touch = FsOp::Touch {
+        unit: 0,
+        path: names_of("Users\\me\\.gitconfig"),
+    };
+    assert!(fake.disk.apply(&touch, 1_800_000_000));
+    let calm = rested_in(&mut engine, &mut fake, 64);
+    assert!(
+        calm && listed(&fake) == [home],
+        "a global input that reads the same crawled a unit: {:?}",
+        listed(&fake)
+    );
+    let emptied = FsOp::Content {
+        unit: 0,
+        path: names_of("Users\\me\\.config\\git\\ignore"),
+        content: Vec::new(),
+    };
+    assert!(fake.disk.apply(&emptied, 1_800_000_001));
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "an emptied global excludes file did not rest"
+    );
+    assert!(
+        paths(&engine.index, &fake).contains(&log),
+        "a global excludes change did not reach a unit's crawl"
+    );
+    for unit in 0..3 {
+        let root = fake.disk.unit(unit).expect("a unit").root.key;
+        assert!(
+            listed(&fake).contains(&root),
+            "unit {unit} was not crawled whole"
+        );
+    }
+}
+
+/// Stops the process under `engine` and opens another over the same store, chunks of `chunk`.
+fn reopened(fake: &mut Fake, engine: Engine, chunk: u32) -> Engine {
+    drop(engine);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+    engine_on(fake, scope(), chunk)
+}
+
+/// A refused folder is asked once at each open and rests (SECTION-SCOPE 3.2, R7 5.1, K21): one
+/// the base says is refused and one whose newest record says so, each listed once by the next
+/// open; one freed while nothing ran answers at the open after.
+#[test]
+fn a_refused_folder_is_asked_once_an_open() {
+    let mut fake = small(SourceKind::Journal);
+    let refuse = |path: &str, on: bool, record: bool| FsOp::Refused {
+        unit: 0,
+        path: names_of(path),
+        on,
+        record,
+    };
+    assert!(fake.disk.apply(&refuse("A", true, false), 1));
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    assert!(fake.disk.apply(&refuse("B", true, true), 2));
+    assert!(
+        rested(&mut engine, &mut fake),
+        "a refused folder's record did not settle"
+    );
+    {
+        let read = engine
+            .index
+            .tables(0)
+            .expect("tables")
+            .read(&fake.store)
+            .expect("a read");
+        let in_base = read.base.ordinal(2).is_some() && read.folders.get(&2).is_none();
+        let in_records = read
+            .folders
+            .get(&3)
+            .is_some_and(|folder| folder.header.outcome == Outcome::Refused);
+        assert!(
+            in_base && in_records,
+            "A was not refused in the base alone, or B not in a record"
+        );
+    }
+    fake.calls = Some(Vec::new());
+    let mut engine = reopened(&mut fake, engine, 16);
+    assert!(
+        rested(&mut engine, &mut fake),
+        "a refused folder kept the follower awake"
+    );
+    let mut asked = listed(&fake);
+    asked.sort_unstable();
+    assert_eq!(asked, [2, 3], "a refused folder was not asked once at open");
+    assert!(fake.disk.apply(&refuse("A", false, false), 3));
+    let mut engine = reopened(&mut fake, engine, 16);
+    assert!(rested(&mut engine, &mut fake), "a freed folder did not settle");
+    assert!(
+        paths(&engine.index, &fake).contains(&"C:\\A\\a.txt".to_string()),
+        "a refused folder freed while nothing ran did not answer at the next open"
+    );
+}
+
+/// `\G\.ignore` (`*.tmp`) and `\G\H\I\a.tmp`: keys 1 (the root), 2 (G), 3 (H) and 4 (I).
+fn ignored_tree() -> Fake {
+    let mut ignore = leaf(".ignore");
+    ignore.content = b"*.tmp\n".to_vec();
+    let tree = dir(
+        "",
+        1,
+        vec![dir(
+            "G",
+            2,
+            vec![ignore, dir("H", 3, vec![dir("I", 4, vec![leaf("a.tmp")])])],
+        )],
+    );
+    let mut fake = Fake::new(1);
+    fake.disk.add_unit(0, "C:", SourceKind::Journal, tree);
+    fake
+}
+
+/// A rule file changed lists its folder deep (C5a's P14), and that deep listing survives a stop:
+/// the folder stays a pending deep key in each `COMMIT` until the unit's deep queue empties, is
+/// listed deep again at the next open, and is kept there until its subtree is listed (D329 item
+/// 3). Chunks of one folder cut the listing short.
+#[test]
+fn a_rule_change_s_deep_listing_survives_a_stop() {
+    let mut fake = ignored_tree();
+    let mut engine = engine_on(&mut fake, scope(), 1);
+    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    let file = "C:\\G\\H\\I\\a.tmp".to_string();
+    assert!(
+        !paths(&engine.index, &fake).contains(&file),
+        "the ignore did not hold at the start"
+    );
+    let emptied = FsOp::Content {
+        unit: 0,
+        path: names_of("G\\.ignore"),
+        content: Vec::new(),
+    };
+    assert!(fake.disk.apply(&emptied, 10));
+    assert_eq!(engine.wake(&mut fake), Woke::Worked);
+    assert_eq!(
+        engine.index.kept(0).expect("a unit").pending,
+        [(2, true)],
+        "a rule change's deep listing was not kept in its COMMIT"
+    );
+    let mut engine = reopened(&mut fake, engine, 1);
+    assert_eq!(engine.wake(&mut fake), Woke::Worked);
+    assert_eq!(
+        engine.index.kept(0).expect("a unit").pending,
+        [(2, true)],
+        "a deep listing resumed at open was not kept until it ended"
+    );
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the resumed deep listing did not settle"
+    );
+    assert!(
+        paths(&engine.index, &fake).contains(&file),
+        "a rule change's deep listing did not survive a stop"
+    );
+    assert!(
+        engine.index.kept(0).expect("a unit").pending.is_empty(),
+        "a finished deep listing stayed in the COMMIT"
+    );
+}
+
+/// The repositories the index holds are followed from a start (D330): after a stop, an open with
+/// a cursor lists nothing, and an exclude emptied then is read again from its record. A
+/// repository whose re-read finds no `.git` is let go (its own folder held busy, so no listing of
+/// it reads that first), and so is each repository of a unit that goes (CHECK-DELTA-C5B C1, C3).
+#[test]
+fn a_repository_the_index_holds_is_followed_from_a_start() {
+    let (mut fake, engine) = world_engine(16);
+    assert_eq!(
+        engine.repositories(),
+        2,
+        "the crawl did not follow app and app-wt"
+    );
+    drop(engine);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+    let mut engine = world_open(&mut fake, 16);
+    assert_eq!(
+        engine.repositories(),
+        2,
+        "a start did not follow the repositories the index holds"
+    );
+    let emptied = FsOp::Content {
+        unit: 0,
+        path: names_of("Users\\me\\Projects\\app\\.git\\info\\exclude"),
+        content: Vec::new(),
+    };
+    assert!(fake.disk.apply(&emptied, 1_800_000_000));
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "an emptied exclude did not rest"
+    );
+    assert!(
+        paths(&engine.index, &fake)
+            .contains(&"C:\\Users\\me\\Projects\\app\\src\\secret.key".to_string()),
+        "an exclude emptied after a start was not read again"
+    );
+    fake.disk
+        .hold_busy(0, &names_of("Users\\me\\Projects\\app"), 1_000, false)
+        .expect("held");
+    let gone = FsOp::Delete {
+        unit: 0,
+        path: names_of("Users\\me\\Projects\\app\\.git"),
+    };
+    assert!(fake.disk.apply(&gone, 1_800_000_001));
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "a deleted .git did not rest"
+    );
+    assert_eq!(
+        engine.repositories(),
+        1,
+        "a repository with no .git was still followed"
+    );
+    assert!(fake.disk.apply(&FsOp::Present { unit: 0, on: false }, 1_800_000_002));
+    engine.volumes_changed(&mut fake).expect("the units");
+    assert_eq!(
+        engine.repositories(),
+        0,
+        "a unit gone left its repositories followed"
+    );
+}
+
+/// A repository whose `.git` is renamed away (Explorer's delete moves it to the Recycle Bin) is let
+/// go when a listing of its own folder reads its rule files with no `.git`, though no record lands
+/// in a folder its exclude is read through (D331 item 4, CHECK-DELTA-C5-FOLD m1). The worktree's
+/// `.git` file is renamed, so nothing but that listing can tell.
+#[test]
+fn a_repository_whose_git_is_renamed_away_is_let_go() {
+    let (mut fake, mut engine) = world_engine(16);
+    assert_eq!(
+        engine.repositories(),
+        2,
+        "the crawl did not follow app and app-wt"
+    );
+    let renamed = FsOp::Rename {
+        unit: 0,
+        from: names_of("Users\\me\\Projects\\app-wt\\.git"),
+        parent: names_of("Users\\me\\Projects\\app-wt"),
+        name: utf16(".git-old"),
+    };
+    assert!(fake.disk.apply(&renamed, 1_800_000_000));
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "a renamed .git did not rest"
+    );
+    assert_eq!(
+        engine.repositories(),
+        1,
+        "a repository whose own listing found no .git was still followed"
+    );
+}
+
+/// A folder between `.git` and a folder an exclude is read through, moved away, is heard by its
+/// own record (CHECK-DELTA-C5-3 m1, seed 195's shape): `app\.git\worktrees` moved to the Recycle
+/// Bin names only `worktrees` in `app\.git` and in `$Recycle.Bin`, neither watched, and the
+/// worktree, whose `commondir` went with it, reads no exclude now, so its `secret.txt` answers.
+#[test]
+fn a_worktree_s_exclude_is_read_again_when_a_folder_above_it_moves() {
+    let (mut fake, mut engine) = world_engine(16);
+    let secret = "C:\\Users\\me\\Projects\\app-wt\\secret.txt".to_string();
+    assert!(
+        !paths(&engine.index, &fake).contains(&secret),
+        "the worktree's exclude did not hold at the start"
+    );
+    let moved = FsOp::Rename {
+        unit: 0,
+        from: names_of("Users\\me\\Projects\\app\\.git\\worktrees"),
+        parent: names_of("$Recycle.Bin"),
+        name: utf16("worktrees"),
+    };
+    assert!(fake.disk.apply(&moved, 1_800_000_000));
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "a moved worktrees folder did not rest"
+    );
+    assert!(
+        paths(&engine.index, &fake).contains(&secret),
+        "a worktree whose git folder moved away kept its old exclude"
+    );
+}
+
 /// The time of the row at `path`, a folder's or a file's, when one answers.
 fn row_time(engine: &Engine, fake: &Fake, path: &str) -> Option<u32> {
     let rows = engine.index.search().rows(&fake.store);
