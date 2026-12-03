@@ -2081,6 +2081,105 @@ fn a_rebuild_writes_a_folder_two_folders_list_in_the_newer_alone() {
     assert_eq!(at(&index, &fake), ["C:\\Q\\C"], "C answers at two paths after the rebuild");
 }
 
+/// The rows named `C` that answer, sorted: a folder's, or a link's, which is no folder row.
+fn folders_c(index: &Index, fake: &Fake) -> Vec<String> {
+    let rows = index.search().rows(&fake.store);
+    let mut out: Vec<String> = rows
+        .iter()
+        .flat_map(|rows| rows.iter())
+        .filter(|row| row.path.ends_with("\\C"))
+        .map(|row| row.path.clone())
+        .collect();
+    out.sort();
+    out
+}
+
+/// Lists each folder the tree owes, as the follower asks it, but those named in `busy`.
+fn pay_debts(index: &mut Index, fake: &mut Fake, disk: &Disk, busy: &[u64]) {
+    let owed = index.tree(0).expect("a tree").owed.clone();
+    for key in owed {
+        if disk.folders.contains_key(&key) && !busy.contains(&key) {
+            batch(index, fake, vec![disk.listing(key)]);
+        }
+    }
+}
+
+/// A folder placed nowhere that two current folders list answers in the newer listing alone, and
+/// the older holder owes a listing: once the newer holder drops the folder, the older one's
+/// stale listing would answer it again (D340; seed 56: `Octo`, never entered, moved from
+/// `Documents` into `MobileSync` while `Documents` kept listing it). Here the folder is a link,
+/// never entered, and the stale holder is its base parent.
+#[test]
+fn a_stale_holder_of_a_folder_never_entered_is_asked() {
+    let mut fake = Fake::new(1);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "P", 2);
+    disk.mkdir(2, "C", 3);
+    disk.put(
+        2,
+        Entry {
+            kind: Kind::Link,
+            ..folder("C", 3)
+        },
+    );
+    disk.mkdir(1, "Q", 4);
+    let mut index = based_on(&mut fake, scope(), &disk);
+    // C moves from P into Q, and Q alone lists: P's base listing still holds it.
+    disk.mv(3, 4);
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(4)]));
+    assert_eq!(
+        folders_c(&index, &fake),
+        ["C:\\Q\\C"],
+        "C does not answer once, in Q, so the case shows nothing"
+    );
+    pay_debts(&mut index, &mut fake, &disk, &[]);
+    assert!(
+        !index.tree(0).expect("a tree").owes(2),
+        "P is still asked after it listed"
+    );
+    // C is deleted, and Q lists without it.
+    disk.remove(4, "C");
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(4)]));
+    assert_eq!(
+        folders_c(&index, &fake),
+        Vec::<String>::new(),
+        "a folder its newer holder dropped answers again in the stale one"
+    );
+}
+
+/// The same for a folder that is entered and owed (its own listing names another place) whose
+/// listing does not land: its holders' debt does not wait for it (D340).
+#[test]
+fn a_stale_holder_of_a_folder_owed_elsewhere_is_asked() {
+    let mut fake = Fake::new(1);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "P", 2);
+    disk.mkdir(2, "C", 3);
+    disk.mkdir(1, "Q", 4);
+    disk.mkdir(1, "R", 5);
+    let mut index = based_on(&mut fake, scope(), &disk);
+    // C moves into R and lists itself there, then into Q, which lists: P's base listing still
+    // holds it, and its pointer names R.
+    disk.mv(3, 5);
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(3)]));
+    disk.mv(3, 4);
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(4)]));
+    assert_eq!(
+        folders_c(&index, &fake),
+        ["C:\\Q\\C"],
+        "C does not answer once, in Q, so the case shows nothing"
+    );
+    // C's own listing answers busy.
+    pay_debts(&mut index, &mut fake, &disk, &[3]);
+    disk.remove(4, "C");
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(4)]));
+    assert_eq!(
+        folders_c(&index, &fake),
+        Vec::<String>::new(),
+        "a folder owed elsewhere that its newer holder dropped answers again in the stale one"
+    );
+}
+
 // ------------------------------------------------------------------ C4b: marks
 
 /// An index of unit 0 under `scope` and `bounds`.

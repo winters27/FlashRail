@@ -734,6 +734,9 @@ pub fn current_tree(
     // Current folders that list a folder the tree placed in another folder: that folder, and the
     // one the tree placed it in (D339).
     let mut held_twice: Vec<(u64, u64)> = Vec::new();
+    // Current folders that list a folder the tree did not place as it met it: that folder, and
+    // the one that lists it (D340).
+    let mut held_nowhere: Vec<(u64, u64)> = Vec::new();
     let mut owed: Vec<u64> = Vec::new();
     // Placed folders whose context leads to a named root below them, for the way debts.
     let mut leading: Vec<u64> = Vec::new();
@@ -994,12 +997,16 @@ pub fn current_tree(
                 if open && child.shows && moved {
                     listed_nowhere.insert(entry.key, (folder, entry.name.clone()));
                 }
+                if current {
+                    held_nowhere.push((entry.key, folder));
+                }
                 continue;
             }
             let pointed = pointed(entry.key);
             if !pointed {
                 if current {
                     listed_nowhere.insert(entry.key, (folder, entry.name.clone()));
+                    held_nowhere.push((entry.key, folder));
                 }
                 continue;
             }
@@ -1077,6 +1084,33 @@ pub fn current_tree(
         if tree.is_current(base, lister) && tree.is_current(base, parent) {
             owed.push(lister);
             owed.push(parent);
+        }
+    }
+    // A folder placed nowhere that more than one current folder lists (its base parent among them
+    // while it still lists it by its base name) answers in the newest listing alone (step 6), and
+    // a rebuild writes it there alone (`kept_of`). Every other holder owes a listing: its listing
+    // is stale, and would answer the folder again once the newest holder drops it (D340; seed 56:
+    // `Octo`, never entered, moved from `Documents` into `MobileSync`). Its next listing ends it.
+    let mut holders: HashMap<u64, Vec<(u64, u64)>> = HashMap::new();
+    for (key, holder) in held_nowhere {
+        if !tree.is_placed(base, key) {
+            holders
+                .entry(key)
+                .or_default()
+                .push((tables.content_stamp(holder), holder));
+        }
+    }
+    for (key, mut held) in holders {
+        let place = base.ordinal(key).and_then(|ordinal| base.folder_parent(ordinal));
+        if let Some((parent, name)) = place {
+            let parent = base.folder_key(parent);
+            let listed = tree.is_current(base, parent) && tables.lists(parent, name, key);
+            if listed && held.iter().all(|(_, at)| *at != parent) {
+                held.push((tables.content_stamp(parent), parent));
+            }
+        }
+        if let Some(newest) = held.iter().max().copied() {
+            owed.extend(held.iter().filter(|one| **one != newest).map(|(_, at)| *at));
         }
     }
     // A folder placed nowhere whose own listing names a current parent that does not list it,
