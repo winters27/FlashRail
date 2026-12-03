@@ -1105,6 +1105,8 @@ struct Stats {
     /// The last quiet step, and the most steps from one quiet step to the next (D227: 10).
     last_quiet: u64,
     widest_quiet_gap: u64,
+    /// Rows a quiet rest took by the link allowance (SECTION-SCOPE 3.6, `link_stale`).
+    links: u64,
 }
 
 /// The events waiting to be told to the index.
@@ -1174,6 +1176,16 @@ struct World {
     /// Picks queries at points.
     rng: flashrail_match::reference::generator::Rng,
     stats: Stats,
+    /// The wakes begun so far.
+    wakes: u64,
+    /// Each folder's last listing, by unit and fake key: the wake it was drained after.
+    listed: HashMap<(UnitId, u128), u64>,
+    /// Each write to a linked file: its unit, its link group, the path written through
+    /// (folded) and the wake it landed in or after (`linked_write`).
+    linked_writes: Vec<(UnitId, u64, String, u64)>,
+    /// The index rows the last quiet rest took by the link allowance: they stand between quiet
+    /// rests until their folder lists.
+    link_rows: HashSet<Row>,
 }
 
 impl World {
@@ -1369,6 +1381,11 @@ impl World {
     fn apply(&mut self, index: usize, op: &Op, disk: &mut Disk, at: u32) {
         self.order.push((self.step, index, self.in_burst));
         let began = Instant::now();
+        for action in &op.actions {
+            if let Some((unit, link, path)) = linked_write(&self.model, action) {
+                self.linked_writes.push((unit, link, path, self.wakes));
+            }
+        }
         let applied = apply_op(&mut self.model, disk, &mut self.keys, op, at);
         if let Some(disagreed) = applied.disagreed {
             self.fail(disagreed);
@@ -1471,6 +1488,7 @@ impl World {
         for row in rows {
             if !self.since_quiet.had(&self.model, row)
                 && !shows_its_stored_time(&self.shut_since, &self.since_quiet, &self.model, row)
+                && !self.link_rows.contains(row)
             {
                 let why = self.why(row);
                 self.failed_row.get_or_insert_with(|| row.clone());
@@ -1680,6 +1698,27 @@ impl World {
                     ));
                     return keyed;
                 }
+                // The link allowance (SECTION-SCOPE 3.6): a row whose file was written through a
+                // name nothing admits keeps its old size and time until its folder lists. The
+                // model's row is replaced by the index's for the comparison and the queries.
+                let allowed = link_stale(
+                    &self.model,
+                    &self.keys,
+                    &self.listed,
+                    &self.linked_writes,
+                    &rows,
+                    &model_rows,
+                );
+                self.stats.links += allowed.len() as u64;
+                self.link_rows = allowed.iter().map(|(_, row)| row.clone()).collect();
+                if !allowed.is_empty() {
+                    for (wanted, row) in allowed {
+                        if let Some(at) = model_rows.iter().position(|one| *one == wanted) {
+                            model_rows[at] = row;
+                        }
+                    }
+                    model_rows.sort();
+                }
                 if rows != model_rows {
                     let model_set: HashSet<&Row> = model_rows.iter().collect();
                     let index_set: HashSet<&Row> = rows.iter().collect();
@@ -1830,6 +1869,106 @@ fn shows_its_stored_time(
     row: &Row,
 ) -> bool {
     shut_since.contains(&(row.unit, folded(&row.path))) && versions.had_earlier(model, row)
+}
+
+/// A write to a linked file, before the model takes it (the link allowance, SECTION-SCOPE 3.6):
+/// its unit, its link group and the path it was written through, folded. `None` for any other
+/// action.
+fn linked_write(model: &Model, action: &Action) -> Option<(UnitId, u64, String)> {
+    let Action::Write { unit, path, .. } = action else {
+        return None;
+    };
+    let node = model.node(*unit, path)?;
+    if node.kind != Kind::File || node.link == 0 {
+        return None;
+    }
+    Some((*unit, node.link, folded(&path_text(model, *unit, path)?)))
+}
+
+/// Takes the fake's calls since the last time: each folder a listing read whole is noted as
+/// listed at `wake`, by unit and fake key.
+fn note_listings(
+    calls: &mut Option<Vec<Called>>,
+    wake: u64,
+    listed: &mut HashMap<(UnitId, u128), u64>,
+) {
+    for call in calls.as_mut().map(std::mem::take).unwrap_or_default() {
+        if let Called::List {
+            unit,
+            key: Some(key),
+            outcome: Outcome::Listed,
+            ..
+        } = call
+        {
+            listed.insert((unit, key), wake);
+        }
+    }
+}
+
+/// The link allowance (SECTION-SCOPE 3.6): a file written through a name in a folder nothing
+/// admits has its record dropped and no other name's folder asked, so another name's row keeps
+/// its old size and time until its folder lists. Each pair of a model row and the index row at
+/// its path that differs from it only by size and time, whose file a write reached through a
+/// name the model does not admit (`writes`: unit, link group, path folded, wake) at or after the
+/// wake its folder last listed in (`listed`, by fake key). Named by path and class, never a seed.
+fn link_stale(
+    model: &Model,
+    keys: &KeyMap,
+    listed: &HashMap<(UnitId, u128), u64>,
+    writes: &[(UnitId, u64, String, u64)],
+    rows: &[Row],
+    model_rows: &[Row],
+) -> Vec<(Row, Row)> {
+    if writes.is_empty() {
+        return Vec::new();
+    }
+    let index_set: HashSet<&Row> = rows.iter().collect();
+    let model_set: HashSet<&Row> = model_rows.iter().collect();
+    let admitted: HashSet<(UnitId, String)> = model_rows
+        .iter()
+        .map(|row| (row.unit, folded(&row.path)))
+        .collect();
+    let unmatched: HashMap<(UnitId, &str), &Row> = model_rows
+        .iter()
+        .filter(|row| !row.is_dir && !index_set.contains(row))
+        .map(|row| ((row.unit, row.path.as_str()), row))
+        .collect();
+    let mut out = Vec::new();
+    for row in rows.iter().filter(|row| !row.is_dir && !model_set.contains(row)) {
+        let Some(wanted) = unmatched.get(&(row.unit, row.path.as_str())) else {
+            continue;
+        };
+        if wanted.demoted != row.demoted {
+            continue;
+        }
+        let Some((unit, rel)) = model.locate(std::path::Path::new(&row.path)) else {
+            continue;
+        };
+        let Some(node) = model.node(unit, &rel) else {
+            continue;
+        };
+        if node.link == 0 {
+            continue;
+        }
+        let Some((_, above)) = rel.split_last() else {
+            continue;
+        };
+        let last = model
+            .node(unit, above)
+            .and_then(|folder| keys.fake.get(&(unit, folder.key)))
+            .and_then(|key| listed.get(&(unit, *key)))
+            .copied();
+        let stale = writes.iter().any(|(at, link, written, wake)| {
+            *at == unit
+                && *link == node.link
+                && !admitted.contains(&(unit, written.clone()))
+                && last.is_none_or(|last| last <= *wake)
+        });
+        if stale {
+            out.push(((*wanted).clone(), row.clone()));
+        }
+    }
+    out
 }
 
 /// The rule entries (`.git`, `.jj`, `.gitignore`, `.ignore`) in each folder above a row, in a
@@ -4935,10 +5074,16 @@ fn rest<I: IndexUnderTest>(
         }
         let applied_before = world.borrow().applied;
         let writes_before = fake.store.log.len();
+        world.borrow_mut().wakes += 1;
         let woke = {
             let _timer = Timer::new(3);
             index.wake(fake)
         };
+        {
+            let mut w = world.borrow_mut();
+            let wake = w.wakes;
+            note_listings(&mut fake.calls, wake, &mut w.listed);
+        }
         feedback.listings = feedback.listings.max(fake.listings);
         feedback.records = feedback.records.max(fake.records);
         if config.survey {
@@ -5059,6 +5204,9 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
     let model = world_for(&generator);
     let mut fake = Fake::new(seed);
     let keys = fake_of(&model, &mut fake.disk);
+    // Each folder's listings, for the link allowance (SECTION-SCOPE 3.6): drained after each
+    // wake by `note_listings`.
+    fake.calls = Some(Vec::new());
     fake.points.ignoring = config.ignoring.clone();
     fake.disk.holds_busy = config.holds_busy;
     fake.store.stops = config.stops;
@@ -5099,6 +5247,10 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
         search: Rc::new(RefCell::new(None)),
         rng: flashrail_match::reference::generator::Rng::new(seed ^ 0x5A5A),
         stats: Stats::default(),
+        wakes: 0,
+        listed: HashMap::new(),
+        linked_writes: Vec::new(),
+        link_rows: HashSet::new(),
     }));
     {
         // The world starts quiet.
@@ -6897,6 +7049,120 @@ fn a_watch_never_learned_is_probed_again() {
     );
 }
 
+/// A file written through a name in a folder nothing admits keeps its old size and time under
+/// its other names until their folder lists (SECTION-SCOPE 3.6): the link allowance takes such a
+/// row, and no longer once its folder has listed (C5c3.9 finding 2, seed 103: a hard link of a
+/// file in the excluded `Apple\MobileSync`).
+#[test]
+fn the_link_allowance_takes_a_write_through_a_dropped_name_until_its_folder_lists() {
+    fn rest(
+        index: &mut Real,
+        fake: &mut Fake,
+        wakes: &mut u64,
+        listed: &mut HashMap<(UnitId, u128), u64>,
+        after: &str,
+    ) {
+        for _ in 0..400 {
+            *wakes += 1;
+            let woke = index.wake(fake);
+            note_listings(&mut fake.calls, *wakes, listed);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    }
+    let generator = Generator::new(0);
+    let mut model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    let keys = fake_of(&model, &mut fake.disk);
+    fake.calls = Some(Vec::new());
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let mut wakes = 0;
+    let mut listed: HashMap<(UnitId, u128), u64> = HashMap::new();
+    rest(&mut index, &mut fake, &mut wakes, &mut listed, "the open");
+    let path = |names: &[&str]| -> Rel { names.iter().map(|name| Name::new(name)).collect() };
+    let act = |model: &mut Model, fake: &mut Fake, action: &Action, at: u32| {
+        model.apply(action, at).expect("the model takes it");
+        fake.disk
+            .apply(&fs_op(action, false).expect("a change to the disk"), at);
+    };
+    // A second name for `Documents\report final.docx` in the excluded `Apple\MobileSync`.
+    let link = Action::Link {
+        unit: 0,
+        from: path(&["Users", "me", "Documents", "report final.docx"]),
+        parent: path(&["Users", "me", "Apple", "MobileSync"]),
+        name: Name::new("r.docx"),
+    };
+    act(&mut model, &mut fake, &link, now + 10);
+    rest(&mut index, &mut fake, &mut wakes, &mut listed, "the link");
+    let write = Action::Write {
+        unit: 0,
+        path: path(&["Users", "me", "Apple", "MobileSync", "r.docx"]),
+        kib: 99,
+    };
+    let (unit, group, written) = linked_write(&model, &write).expect("a write to a linked file");
+    let writes = vec![(unit, group, written, wakes)];
+    act(&mut model, &mut fake, &write, now + 20);
+    rest(&mut index, &mut fake, &mut wakes, &mut listed, "the write");
+    let sorted = |mut rows: Vec<Row>| {
+        rows.sort();
+        rows
+    };
+    let rows = sorted(index.search().rows(&fake.store).expect("published"));
+    let model_rows = sorted(model.entries());
+    let report = "C:\\Users\\me\\Documents\\report final.docx";
+    let stale = rows
+        .iter()
+        .find(|row| row.path == report)
+        .expect("report final.docx answers")
+        .clone();
+    assert_eq!(
+        stale.kib, 40,
+        "report final.docx was not left at its old size, so the case shows nothing"
+    );
+    let allowed = link_stale(&model, &keys, &listed, &writes, &rows, &model_rows);
+    assert!(
+        allowed.len() == 1 && allowed[0].1 == stale && allowed[0].0.kib == 99,
+        "the allowance does not take the row written through a dropped name: {allowed:?}"
+    );
+    // The same write through a name the model admits asks its links: nothing is allowed.
+    let (unit, group, _, wake) = writes[0].clone();
+    let through = vec![(unit, group, folded(report), wake)];
+    assert!(
+        link_stale(&model, &keys, &listed, &through, &rows, &model_rows).is_empty(),
+        "the allowance takes a write through a name the model admits"
+    );
+    // `Documents` lists for a file made there.
+    let made = Action::Create {
+        unit: 0,
+        parent: path(&["Users", "me", "Documents"]),
+        name: Name::new("new.txt"),
+        kind: Kind::File,
+        kib: 1,
+        hidden: false,
+        content: Vec::new(),
+    };
+    act(&mut model, &mut fake, &made, now + 30);
+    rest(&mut index, &mut fake, &mut wakes, &mut listed, "the file made beside it");
+    let fresh = index
+        .search()
+        .rows(&fake.store)
+        .expect("published")
+        .into_iter()
+        .any(|row| row.path == report && row.kib == 99);
+    assert!(fresh, "report final.docx keeps its old size after its folder listed");
+    let allowed = link_stale(&model, &keys, &listed, &writes, &rows, &model_rows);
+    assert!(
+        allowed.is_empty(),
+        "the allowance stands after the row's folder listed: {allowed:?}"
+    );
+}
+
 /// The keys of the folders listed since the fake's log began, in order.
 fn listed_keys(fake: &Fake) -> Vec<FolderKey> {
     fake.calls
@@ -6972,6 +7238,7 @@ fn equals_model<I: IndexUnderTest>(
         stats.drawn += run.stats.drawn;
         stats.steps += run.stats.steps;
         stats.pairs += run.stats.pairs;
+        stats.links += run.stats.links;
         stats.most_busy = stats.most_busy.max(run.stats.most_busy);
         for (kind, count) in &run.stats.applied {
             *stats.applied.entry(*kind).or_default() += count;
@@ -7004,8 +7271,8 @@ fn equals_model<I: IndexUnderTest>(
         stats.rests, stats.queries, times[0], times[1], times[2], times[3], times[4]
     );
     println!(
-        "INDEX_EQUALS_MODEL quiet rests {} of {}; steps ending with a name pair {}; most folders busy at once {}",
-        stats.quiet, stats.steps, stats.pairs, stats.most_busy
+        "INDEX_EQUALS_MODEL quiet rests {} of {}; steps ending with a name pair {}; most folders busy at once {}; rows the link allowance took {}",
+        stats.quiet, stats.steps, stats.pairs, stats.most_busy, stats.links
     );
     println!(
         "INDEX_EQUALS_MODEL operations applied whole by kind {:?}",
