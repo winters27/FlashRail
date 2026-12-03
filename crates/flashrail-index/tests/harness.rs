@@ -7645,6 +7645,219 @@ fn a_watch_record_by_an_alias_lists_the_folder_itself() {
     );
 }
 
+/// A write below a folder that the same records turn from a link into a folder asks the folders
+/// of the file's other names: the content that judged the write's record still held the link
+/// (seed 27's class, its records read in one batch).
+#[test]
+fn a_write_below_a_link_the_same_records_undo_reaches_the_other_names() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let rest = |index: &mut Real, fake: &mut Fake, after: &str| {
+        for _ in 0..400 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    };
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let old = vec![units("Data"), units("Old")];
+    let sub = [old.clone(), vec![units("Sub")]].concat();
+    let kib_of = |index: &Real, fake: &Fake, path: &str| {
+        index
+            .search()
+            .rows(&fake.store)
+            .expect("published")
+            .iter()
+            .find(|row| row.path == path)
+            .map(|row| row.kib)
+    };
+    rest(&mut index, &mut fake, "the open");
+    // `a.txt` in `Old`, with a second name in `Media`; `b.txt` in `Old\Sub`, with a second name
+    // in `Other`, so that no one listing reaches both.
+    for (parent, name) in [(old.clone(), "Sub"), (Vec::new(), "Other")] {
+        fake.disk.apply(
+            &FsOp::Create {
+                unit: 1,
+                parent,
+                name: units(name),
+                folder: true,
+                kib: 0,
+                hidden: false,
+                content: Vec::new(),
+            },
+            now + 10,
+        );
+    }
+    fake.disk.apply(
+        &FsOp::Create {
+            unit: 1,
+            parent: sub.clone(),
+            name: units("b.txt"),
+            folder: false,
+            kib: 2,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now + 10,
+    );
+    for (from, name, to) in [(&old, "a", "Media"), (&sub, "b", "Other")] {
+        fake.disk.apply(
+            &FsOp::Link {
+                unit: 1,
+                from: [from.clone(), vec![units(&format!("{name}.txt"))]].concat(),
+                parent: vec![units(to)],
+                name: units(&format!("{name}-link.txt")),
+            },
+            now + 10,
+        );
+    }
+    rest(&mut index, &mut fake, "the second names");
+    fake.disk.apply(
+        &FsOp::Reparse {
+            unit: 1,
+            path: old.clone(),
+            on: true,
+        },
+        now + 15,
+    );
+    rest(&mut index, &mut fake, "the reparse point");
+    assert_eq!(
+        (
+            kib_of(&index, &fake, "D:\\Media\\a-link.txt"),
+            kib_of(&index, &fake, "D:\\Other\\b-link.txt")
+        ),
+        (Some(1), Some(2)),
+        "the second names do not answer as written"
+    );
+    // One batch of records: the reparse point removed, then a write through each name below it.
+    fake.disk.apply(
+        &FsOp::Reparse {
+            unit: 1,
+            path: old.clone(),
+            on: false,
+        },
+        now + 20,
+    );
+    let written = [
+        ([old, vec![units("a.txt")]].concat(), 77),
+        ([sub, vec![units("b.txt")]].concat(), 88),
+    ];
+    for (path, kib) in written {
+        fake.disk.apply(&FsOp::Write { unit: 1, path, kib }, now + 20);
+    }
+    rest(&mut index, &mut fake, "the writes");
+    assert_eq!(
+        kib_of(&index, &fake, "D:\\Media\\a-link.txt"),
+        Some(77),
+        "a file's other name keeps its old size after a write in a link the same records undid"
+    );
+    assert_eq!(
+        kib_of(&index, &fake, "D:\\Other\\b-link.txt"),
+        Some(88),
+        "a file's other name keeps its old size after a write below a link the same records undid"
+    );
+}
+
+/// A write below a folder held as a link, whose holder waits for the listing an earlier record
+/// asked, asks the folders of the file's other names: that listing judges the link again (seed
+/// 27: `D:\Octo_175\k0K177.rs` lost its reparse point, `Octo_175` waited for its listing, and the
+/// record of a write to `acS310.log` in it came alone).
+#[test]
+fn a_write_below_a_link_undone_while_its_holder_waits_reaches_the_other_names() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let rest = |index: &mut Real, fake: &mut Fake, after: &str| {
+        for _ in 0..400 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    };
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let data = vec![units("Data")];
+    let old = vec![units("Data"), units("Old")];
+    let kib = |index: &Real, fake: &Fake| {
+        index
+            .search()
+            .rows(&fake.store)
+            .expect("published")
+            .iter()
+            .find(|row| row.path == "D:\\Media\\a-link.txt")
+            .map(|row| row.kib)
+    };
+    rest(&mut index, &mut fake, "the open");
+    fake.disk.apply(
+        &FsOp::Link {
+            unit: 1,
+            from: [old.clone(), vec![units("a.txt")]].concat(),
+            parent: vec![units("Media")],
+            name: units("a-link.txt"),
+        },
+        now + 10,
+    );
+    fake.disk.apply(
+        &FsOp::Reparse {
+            unit: 1,
+            path: old.clone(),
+            on: true,
+        },
+        now + 15,
+    );
+    rest(&mut index, &mut fake, "the reparse point");
+    assert_eq!(kib(&index, &fake), Some(1), "the second name does not answer as written");
+    // The reparse point removed while `Data` answers busy: its listing waits.
+    assert!(
+        fake.disk.hold_busy(1, &data, u64::MAX, false).is_some(),
+        "D:\\Data is not held busy"
+    );
+    fake.disk.apply(
+        &FsOp::Reparse {
+            unit: 1,
+            path: old.clone(),
+            on: false,
+        },
+        now + 20,
+    );
+    rest(&mut index, &mut fake, "the reparse point removed");
+    fake.disk.apply(
+        &FsOp::Write {
+            unit: 1,
+            path: [old, vec![units("a.txt")]].concat(),
+            kib: 77,
+        },
+        now + 25,
+    );
+    rest(&mut index, &mut fake, "the write");
+    if let Some(unit) = fake.disk.unit_mut(1) {
+        unit.busy.clear();
+    }
+    index.summon(&mut fake);
+    rest(&mut index, &mut fake, "D:\\Data freed");
+    assert_eq!(
+        kib(&index, &fake),
+        Some(77),
+        "a file's other name keeps its old size after a write below a link its waiting holder undid"
+    );
+}
+
 /// A file written through a name in a folder nothing admits keeps its old size and time under
 /// its other names until their folder lists (SECTION-SCOPE 3.6): the link allowance takes such a
 /// row, and no longer once its folder has listed (C5c3.9 finding 2, seed 103: a hard link of a

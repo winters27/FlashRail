@@ -1889,6 +1889,31 @@ impl Look<'_, '_> {
         }
     }
 
+    /// Whether what the content says of `key` may change before its folder lists: `key`, or a
+    /// folder on its pointers up to the first placed one, is in `changed`, or that placed folder
+    /// is owed or waits for a listing, which judges again the kinds it holds below it.
+    fn changed_above(
+        &self,
+        key: u64,
+        changed: &HashSet<u64>,
+        queued: &dyn Fn(u64) -> bool,
+    ) -> bool {
+        let mut at = key;
+        for _ in 0..CLIMB_LIMIT {
+            if changed.contains(&at) {
+                return true;
+            }
+            if self.placed(at) {
+                return self.tree.owes(at) || queued(at);
+            }
+            let Some((parent, _)) = self.read.pointer(at) else {
+                return false;
+            };
+            at = parent;
+        }
+        false
+    }
+
     /// Whether the last publish leaves a pending or queued key Shut (3.4): the climb from its
     /// pointer's folder meets a placed folder whose steps down to it meet Shut. A placed key is
     /// not, nor one with no pointer; nor one the tree owes, which a current folder lists where
@@ -1974,6 +1999,20 @@ impl Look<'_, '_> {
     ) -> (Vec<(Target, bool)>, Vec<u128>) {
         let mut out: Vec<(Target, bool)> = Vec::new();
         let mut files: Vec<u128> = Vec::new();
+        // The folders a record of these changed in their own kind, attributes, access or place:
+        // the content that judges a record below one is older than the records (seed 27).
+        let reshaped = Reasons::BASIC
+            .with(Reasons::SECURITY)
+            .with(Reasons::CREATE)
+            .with(Reasons::RENAME_NEW);
+        let changed: HashSet<u64> = records
+            .iter()
+            .filter(|record| record.reasons.any(reshaped))
+            .filter_map(|record| match record.own {
+                Some(Target::Key(own)) => Some(own as u64),
+                _ => None,
+            })
+            .collect();
         for record in records {
             let reasons = record.reasons;
             // A set that holds `CREATE` or `RENAME_NEW` is deep whatever else it holds; `DELETE`
@@ -1992,6 +2031,14 @@ impl Look<'_, '_> {
                         // enumeration, no recall; its own time moves its entry (D331 item 1, D330).
                         if self.placeholder(parent) {
                             out.push((record.parent.clone(), false));
+                        }
+                        // A file written below a folder these records changed, or one a listing
+                        // still owed will judge again, may be admitted now: its other names'
+                        // folders are asked, as for a kept record.
+                        if reasons.any(Reasons::DATA)
+                            && self.changed_above(parent, &changed, queued)
+                        {
+                            files.extend(record.file);
                         }
                         continue;
                     }
