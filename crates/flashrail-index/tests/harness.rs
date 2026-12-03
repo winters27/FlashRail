@@ -1205,8 +1205,9 @@ struct World {
     /// Each folder's last listing, by unit and fake key: the wake it was drained after.
     listed: HashMap<(UnitId, u128), u64>,
     /// Each write to a linked file: its unit, its link group, the path written through
-    /// (folded) and the wake it landed in or after (`linked_write`).
-    linked_writes: Vec<(UnitId, u64, String, u64)>,
+    /// (folded), the wake it landed in or after (`linked_write`), and whether the model admitted
+    /// that path when the write landed (`admits_path`).
+    linked_writes: Vec<(UnitId, u64, String, u64, bool)>,
     /// The index rows the last quiet rest took by the link allowance: they stand between quiet
     /// rests until their folder lists.
     link_rows: HashSet<Row>,
@@ -1452,7 +1453,8 @@ impl World {
         let began = Instant::now();
         for action in &op.actions {
             if let Some((unit, link, path)) = linked_write(&self.model, action) {
-                self.linked_writes.push((unit, link, path, self.wakes));
+                let then = admits_path(&self.model, unit, &path);
+                self.linked_writes.push((unit, link, path, self.wakes, then));
             }
             for folder in folders_moved(&self.model, action) {
                 self.folder_moves.insert(folder, self.wakes);
@@ -2021,8 +2023,9 @@ fn hidden_by_scope(hidden: &[(UnitId, String)], row: &Row) -> bool {
 }
 
 /// A write to a linked file, before the model takes it (the link allowance, SECTION-SCOPE 3.6):
-/// its unit, its link group and the path it was written through, folded. `None` for any other
-/// action.
+/// its unit, its link group and the path it was written through, spelled and folded: a name with
+/// an unpaired surrogate, which the model never admits, is spelled too (`Model::spelled_path`).
+/// `None` for any other action.
 fn linked_write(model: &Model, action: &Action) -> Option<(UnitId, u64, String)> {
     let Action::Write { unit, path, .. } = action else {
         return None;
@@ -2031,7 +2034,16 @@ fn linked_write(model: &Model, action: &Action) -> Option<(UnitId, u64, String)>
     if node.kind != Kind::File || node.link == 0 {
         return None;
     }
-    Some((*unit, node.link, folded(&path_text(model, *unit, path)?)))
+    Some((*unit, node.link, folded(&model.spelled_path(*unit, path)?)))
+}
+
+/// Whether the model admits a row at `path` (folded) on `unit` now: read at a linked write, which
+/// is rare, so a walk of the unit is cheap enough.
+fn admits_path(model: &Model, unit: UnitId, path: &str) -> bool {
+    model
+        .entries_of(&BTreeSet::from([unit]))
+        .iter()
+        .any(|row| folded(&row.path) == path)
 }
 
 /// Takes the fake's calls since the last time: each folder a listing read whole is noted as
@@ -2135,13 +2147,16 @@ fn placeholder_stale(
 /// admits has its record dropped and no other name's folder asked, so another name's row keeps
 /// its old size and time until its folder lists. Each pair of a model row and the index row at
 /// its path that differs from it only by size and time, whose file a write reached through a
-/// name the model does not admit (`writes`: unit, link group, path folded, wake) at or after the
-/// wake its folder last listed in (`listed`, by fake key). Named by path and class, never a seed.
+/// name the model did not admit when the write landed, or does not admit now (`writes`: unit,
+/// link group, path folded, wake, admitted then), at or after the wake its folder last listed in
+/// (`listed`, by fake key). The index judges a record by what it keeps when it reads it, so a
+/// name below a refused folder when written has its record dropped even if a root added after
+/// lets it in (seed 230). Named by path and class, never a seed.
 fn link_stale(
     model: &Model,
     keys: &KeyMap,
     listed: &HashMap<(UnitId, u128), u64>,
-    writes: &[(UnitId, u64, String, u64)],
+    writes: &[(UnitId, u64, String, u64, bool)],
     rows: &[Row],
     model_rows: &[Row],
 ) -> Vec<(Row, Row)> {
@@ -2184,10 +2199,10 @@ fn link_stale(
             .and_then(|folder| keys.fake.get(&(unit, folder.key)))
             .and_then(|key| listed.get(&(unit, *key)))
             .copied();
-        let stale = writes.iter().any(|(at, link, written, wake)| {
+        let stale = writes.iter().any(|(at, link, written, wake, then)| {
             *at == unit
                 && *link == node.link
-                && !admitted.contains(&(unit, written.clone()))
+                && (!*then || !admitted.contains(&(unit, written.clone())))
                 && last.is_none_or(|last| last <= *wake)
         });
         if stale {
@@ -7486,7 +7501,7 @@ fn the_link_allowance_takes_a_write_through_a_dropped_name_until_its_folder_list
         kib: 99,
     };
     let (unit, group, written) = linked_write(&model, &write).expect("a write to a linked file");
-    let writes = vec![(unit, group, written, wakes)];
+    let writes = vec![(unit, group, written, wakes, false)];
     act(&mut model, &mut fake, &write, now + 20);
     rest(&mut index, &mut fake, &mut wakes, &mut listed, "the write");
     let sorted = |mut rows: Vec<Row>| {
@@ -7511,11 +7526,19 @@ fn the_link_allowance_takes_a_write_through_a_dropped_name_until_its_folder_list
         "the allowance does not take the row written through a dropped name: {allowed:?}"
     );
     // The same write through a name the model admits asks its links: nothing is allowed.
-    let (unit, group, _, wake) = writes[0].clone();
-    let through = vec![(unit, group, folded(report), wake)];
+    let (unit, group, _, wake, _) = writes[0].clone();
+    let through = vec![(unit, group, folded(report), wake, true)];
     assert!(
         link_stale(&model, &keys, &listed, &through, &rows, &model_rows).is_empty(),
         "the allowance takes a write through a name the model admits"
+    );
+    // The same name not admitted when the write landed had its record dropped then, though the
+    // model admits it now (seed 230: a name below a refused folder, let in by a root added after
+    // the write): the allowance takes the row.
+    let dropped = vec![(unit, group, folded(report), wake, false)];
+    assert!(
+        !link_stale(&model, &keys, &listed, &dropped, &rows, &model_rows).is_empty(),
+        "the allowance does not take a write through a name the model did not admit then"
     );
     // `Documents` lists for a file made there.
     let made = Action::Create {
@@ -8242,6 +8265,40 @@ fn a_first_publish_shows_a_hidden_row_again_only_within_a_path_the_scope_hid() {
     assert!(
         !hidden_by_scope(&sibling, &row),
         "a path whose name only begins the row's is held"
+    );
+}
+
+/// A write through a link name today's walk cannot spell (an unpaired surrogate, as the
+/// generator's `ha\u{d8xx}lf` names) is noted as a linked write through a name the model does not
+/// admit (seeds 11, 42, 97, 147, 206, 223, 249 and 272).
+#[test]
+fn a_write_through_a_link_name_with_an_unpaired_surrogate_is_noted() {
+    let generator = Generator::new(0);
+    let mut model = world_for(&generator);
+    let path = |names: &[&str]| -> Rel { names.iter().map(|name| Name::new(name)).collect() };
+    let mut odd: Vec<u16> = "ha".encode_utf16().collect();
+    odd.push(0xD940);
+    odd.extend("lf".encode_utf16());
+    let link = Action::Link {
+        unit: 0,
+        from: path(&["Users", "me", "Documents", "report final.docx"]),
+        parent: path(&["Users", "me", "Documents"]),
+        name: Name::from_units(odd.clone()),
+    };
+    model.apply(&link, 1).expect("the model takes it");
+    let mut through = path(&["Users", "me", "Documents"]);
+    through.push(Name::from_units(odd));
+    let write = Action::Write {
+        unit: 0,
+        path: through,
+        kib: 7,
+    };
+    let noted = linked_write(&model, &write);
+    assert!(
+        noted
+            .as_ref()
+            .is_some_and(|(_, _, written)| !admits_path(&model, 0, written)),
+        "a write through a link name with an unpaired surrogate is not noted as one through a name the model does not admit: {noted:?}"
     );
 }
 

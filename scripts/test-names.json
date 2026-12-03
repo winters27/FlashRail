@@ -7117,6 +7117,7 @@
         "a_roll_back_and_a_truncation_between_reads_are_crawled",
         "a_root_whose_probe_answered_busy_is_walked_once_it_frees",
         "a_watch_never_learned_is_probed_again",
+        "a_write_through_a_link_name_with_an_unpaired_surrogate_is_noted",
         "an_excluded_folder_the_index_forgot_is_not_listed_again",
         "an_exclusion_s_own_row_may_show_its_stored_time",
         "an_unlisted_folder_the_index_knows_is_listed_again",
