@@ -1120,6 +1120,9 @@ struct Stats {
     /// Rows the first publish after a stop lacked below a root removed with a skip switch
     /// turned off since the last publish (D318, `unread_after_rescope`).
     rescoped: u64,
+    /// Rows the first publish after a stop showed again within a path the scope hid since the
+    /// last rest (`hidden_by_scope`).
+    unhidden: u64,
 }
 
 /// The events waiting to be told to the index.
@@ -1174,6 +1177,10 @@ struct World {
     /// whether a skip switch turned off since then (`unread_after_rescope`).
     roots_left: Vec<(UnitId, String)>,
     skips_off: bool,
+    /// The exclusions added and the roots removed since the last rest, by unit and folded path:
+    /// the last publish before a stop may have hidden a row within one by scope alone
+    /// (`hidden_by_scope`).
+    hidden_since_rest: Vec<(UnitId, String)>,
     /// Events the index is told of before its next wake, each a call of its own: the settings
     /// changed, a unit came or went, the power changed (card F1.1c, C1).
     notify: Notify,
@@ -1420,6 +1427,17 @@ impl World {
             }
             if let Some(unit) = unit_of_path(&self.model, root) {
                 self.roots_left.push((unit, folded(root)));
+                self.hidden_since_rest
+                    .push((unit, folded(root.trim_end_matches('\\'))));
+            }
+        }
+        for path in &new.excluded {
+            if old.excluded.iter().any(|was| folded(was) == folded(path)) {
+                continue;
+            }
+            if let Some(unit) = unit_of_path(&self.model, path) {
+                self.hidden_since_rest
+                    .push((unit, folded(path.trim_end_matches('\\'))));
             }
         }
         let (was, now) = (old.skips, new.skips);
@@ -1692,11 +1710,15 @@ impl World {
             // A publish showed it, and the last one no longer did: its removal was published,
             // so it was durable.
             if self.shown_since_rest.contains(row) {
-                self.failed_row.get_or_insert_with(|| row.clone());
-                self.fail(format!(
-                    "the first publish after a stop shows a row the last publish had removed: {row:?}"
-                ));
-                return;
+                // Unless the last publish hid it by scope alone, its entry still stored.
+                if !hidden_by_scope(&self.hidden_since_rest, row) {
+                    self.failed_row.get_or_insert_with(|| row.clone());
+                    self.fail(format!(
+                        "the first publish after a stop shows a row the last publish had removed: {row:?}"
+                    ));
+                    return;
+                }
+                self.stats.unhidden += 1;
             }
             let parent = folded(row.path.rsplit_once('\\').map_or("", |(above, _)| above));
             if newest
@@ -1749,6 +1771,7 @@ impl World {
         let rows = search.rows(store);
         // What the index shows at the rest is the first publish of the next step's record.
         self.shown_since_rest = rows.iter().flatten().cloned().collect();
+        self.hidden_since_rest.clear();
         let mut model_rows: Vec<Row> = keyed.iter().map(|(row, _)| row.clone()).collect();
         model_rows.sort();
         if let Some(mut rows) = rows.clone() {
@@ -1982,6 +2005,19 @@ fn unread_after_rescope(roots_left: &[(UnitId, String)], skips_off: bool, row: &
         && roots_left
             .iter()
             .any(|(unit, root)| *unit == row.unit && within(&folded(&row.path), root))
+}
+
+/// Whether a row the first publish after a stop shows, which a publish since the last rest
+/// showed and the last publish before the stop did not, lies within a path the scope hid since
+/// that rest: an exclusion added or a root removed (seeds 7 and 136). That publish may have
+/// hidden the row by scope alone, its entry still stored; once the scope at the open admits the
+/// path again the stored entry shows, until the index reads the change that removed it. Its
+/// removal was never published as one. The next quiet rest holds the row exactly, so a row that
+/// outlives that read is red there.
+fn hidden_by_scope(hidden: &[(UnitId, String)], row: &Row) -> bool {
+    hidden
+        .iter()
+        .any(|(unit, path)| *unit == row.unit && within(&folded(&row.path), path))
 }
 
 /// A write to a linked file, before the model takes it (the link allowance, SECTION-SCOPE 3.6):
@@ -5442,6 +5478,7 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
         shown_since_rest: HashSet::new(),
         roots_left: Vec::new(),
         skips_off: false,
+        hidden_since_rest: Vec::new(),
         notify: Notify::default(),
         owed: None,
         held: HashMap::new(),
@@ -8169,6 +8206,45 @@ fn a_first_publish_reads_again_only_below_a_root_left_with_a_switch_off() {
     );
 }
 
+/// The first publish after a stop may show a row the last publish lacked only within a path the
+/// scope hid since the last rest (seed 7: `D:\Octo-263` excluded, moved away and let in again
+/// around a stop; its stored entry shows until the move is read).
+#[test]
+fn a_first_publish_shows_a_hidden_row_again_only_within_a_path_the_scope_hid() {
+    let row = Row {
+        unit: 1,
+        path: "D:\\Octo-263".to_string(),
+        is_dir: true,
+        kib: 0,
+        time: 1,
+        demoted: false,
+    };
+    let hid = vec![(1, folded("D:\\Octo-263"))];
+    assert!(
+        hidden_by_scope(&hid, &row),
+        "the hidden folder's own row is let go"
+    );
+    let below = Row {
+        path: "D:\\Octo-263\\notes.md".to_string(),
+        is_dir: false,
+        ..row.clone()
+    };
+    assert!(
+        hidden_by_scope(&hid, &below),
+        "a row below the hidden folder is let go"
+    );
+    let other_unit = vec![(0, folded("D:\\Octo-263"))];
+    assert!(
+        !hidden_by_scope(&other_unit, &row),
+        "a path hidden on another unit is held"
+    );
+    let sibling = vec![(1, folded("D:\\Octo"))];
+    assert!(
+        !hidden_by_scope(&sibling, &row),
+        "a path whose name only begins the row's is held"
+    );
+}
+
 /// The keys of the folders listed since the fake's log began, in order.
 fn listed_keys(fake: &Fake) -> Vec<FolderKey> {
     fake.calls
@@ -8248,6 +8324,7 @@ fn equals_model<I: IndexUnderTest>(
         stats.placeholders += run.stats.placeholders;
         stats.away += run.stats.away;
         stats.rescoped += run.stats.rescoped;
+        stats.unhidden += run.stats.unhidden;
         stats.most_busy = stats.most_busy.max(run.stats.most_busy);
         for (kind, count) in &run.stats.applied {
             *stats.applied.entry(*kind).or_default() += count;
@@ -8280,7 +8357,7 @@ fn equals_model<I: IndexUnderTest>(
         stats.rests, stats.queries, times[0], times[1], times[2], times[3], times[4]
     );
     println!(
-        "INDEX_EQUALS_MODEL quiet rests {} of {}; steps ending with a name pair {}; most folders busy at once {}; rows the link allowance took {}; rows the placeholder allowance took {}; allowances kept for units away {}; rows a first publish read again after a scope change {}",
+        "INDEX_EQUALS_MODEL quiet rests {} of {}; steps ending with a name pair {}; most folders busy at once {}; rows the link allowance took {}; rows the placeholder allowance took {}; allowances kept for units away {}; rows a first publish read again after a scope change {}; rows a first publish showed again within a path the scope hid {}",
         stats.quiet,
         stats.steps,
         stats.pairs,
@@ -8288,7 +8365,8 @@ fn equals_model<I: IndexUnderTest>(
         stats.links,
         stats.placeholders,
         stats.away,
-        stats.rescoped
+        stats.rescoped,
+        stats.unhidden
     );
     println!(
         "INDEX_EQUALS_MODEL operations applied whole by kind {:?}",
