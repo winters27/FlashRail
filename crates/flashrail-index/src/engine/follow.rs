@@ -10,7 +10,9 @@
 //!   queue holds is left to that listing, unmarked, unless it is on a root's way; a unit listed
 //!   whole asks nothing until its crawl ends.
 //! - **The pending set** holds the folders that answered busy or failing: tried again on wakes
-//!   that happen anyway, once a summon, kept with their `deep` bit in each `COMMIT`.
+//!   that happen anyway, once a summon, kept with their `deep` bit in each `COMMIT`. What the
+//!   last publish leaves Shut leaves it, but a folder the tree owes and a placeholder whose row
+//!   shows stay, whatever their pointer's place says.
 //! - **A batch that appends no `REPL`** writes a `COMMIT` alone only when the crawl flag or the
 //!   pending set changed, or the launcher is hidden and the journal ran `HIDDEN_CURSOR_ADVANCE`
 //!   past the durable cursor (STORAGE-M11).
@@ -1850,10 +1852,12 @@ impl Look<'_, '_> {
     }
 
     /// Whether the last publish leaves a pending or queued key Shut (3.4): the climb from its
-    /// pointer's folder meets a placed folder whose steps down to it meet Shut. A placed key, and
-    /// one with no pointer, is not.
+    /// pointer's folder meets a placed folder whose steps down to it meet Shut. A placed key is
+    /// not, nor one with no pointer; nor one the tree owes, which a current folder lists where
+    /// its pointer does not say (3.1); nor a placeholder whose row shows, whose listing alone
+    /// moves its row's time (D331 item 1).
     fn shut(&self, key: u64) -> bool {
-        if self.placed(key) {
+        if self.placed(key) || self.tree.owes(key) || self.placeholder(key) {
             return false;
         }
         let mut down: Vec<u64> = vec![key];

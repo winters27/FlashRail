@@ -7425,6 +7425,158 @@ fn the_placeholder_allowance_takes_a_placeholder_with_no_pointer_until_its_paren
     );
 }
 
+/// A placeholder whose child changed is listed alone (D331 item 1); one that answers busy stays
+/// pending, though its row is Shut to the walk, and lists once it frees, so its row's time
+/// moves (C5c6.9 class G, seeds 0 and 105: `MobileSync` and `D:\Wide` held busy, then forgotten
+/// by the pending set).
+#[test]
+fn a_busy_placeholder_is_listed_once_it_frees() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let rest = |index: &mut Real, fake: &mut Fake, after: &str| {
+        for _ in 0..400 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    };
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let time = |index: &Real, fake: &Fake| {
+        index
+            .search()
+            .rows(&fake.store)
+            .expect("published")
+            .iter()
+            .find(|row| row.path == "D:\\Data")
+            .map(|row| row.time)
+    };
+    rest(&mut index, &mut fake, "the open");
+    let data = vec![units("Data")];
+    fake.disk.apply(
+        &FsOp::Recall {
+            unit: 1,
+            path: data.clone(),
+            on: true,
+        },
+        now + 10,
+    );
+    rest(&mut index, &mut fake, "D:\\Data made a placeholder");
+    assert!(
+        fake.disk.hold_busy(1, &data, u64::MAX, false).is_some(),
+        "D:\\Data is not held busy"
+    );
+    fake.disk.apply(
+        &FsOp::Create {
+            unit: 1,
+            parent: data.clone(),
+            name: units("new.txt"),
+            folder: false,
+            kib: 1,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now + 20,
+    );
+    rest(&mut index, &mut fake, "a file made in the busy placeholder");
+    assert_ne!(
+        time(&index, &fake),
+        Some(now + 20),
+        "D:\\Data moved while busy, so the case shows nothing"
+    );
+    if let Some(unit) = fake.disk.unit_mut(1) {
+        unit.busy.clear();
+    }
+    index.summon(&mut fake);
+    rest(&mut index, &mut fake, "the placeholder freed");
+    assert_eq!(
+        time(&index, &fake),
+        Some(now + 20),
+        "D:\\Data keeps its old time after it freed"
+    );
+}
+
+/// A folder the tree owes, whose current parent lists it where its own pointer does not say,
+/// stays pending when its listing answers busy, though its pointer's place is Shut, and lists
+/// once it frees (C5c6.9 class E, seed 46: `E:\Long Folder Name` moved up out of the
+/// placeholder `E:\Stick`, held busy and listed by key, then forgotten by the pending set).
+#[test]
+fn a_busy_folder_the_tree_owes_is_listed_once_it_frees() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let rest = |index: &mut Real, fake: &mut Fake, after: &str| {
+        for _ in 0..400 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    };
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let answers = |index: &Real, fake: &Fake| {
+        index
+            .search()
+            .rows(&fake.store)
+            .expect("published")
+            .iter()
+            .any(|row| row.path == "D:\\Old\\a.txt")
+    };
+    rest(&mut index, &mut fake, "the open");
+    let data = vec![units("Data")];
+    let moved = vec![units("Old")];
+    fake.disk.apply(
+        &FsOp::Recall {
+            unit: 1,
+            path: data.clone(),
+            on: true,
+        },
+        now + 10,
+    );
+    fake.disk.apply(
+        &FsOp::Rename {
+            unit: 1,
+            from: [data, moved.clone()].concat(),
+            parent: Vec::new(),
+            name: units("Old"),
+        },
+        now + 10,
+    );
+    assert!(
+        fake.disk.hold_busy(1, &moved, u64::MAX, false).is_some(),
+        "D:\\Old is not held busy"
+    );
+    rest(&mut index, &mut fake, "the folder moved out of the placeholder");
+    assert!(
+        !answers(&index, &fake),
+        "a.txt answers while its folder is busy, so the case shows nothing"
+    );
+    if let Some(unit) = fake.disk.unit_mut(1) {
+        unit.busy.clear();
+    }
+    index.summon(&mut fake);
+    rest(&mut index, &mut fake, "the folder freed");
+    assert!(
+        answers(&index, &fake),
+        "D:\\Old\\a.txt is missing after its folder freed"
+    );
+}
+
 /// The keys of the folders listed since the fake's log began, in order.
 fn listed_keys(fake: &Fake) -> Vec<FolderKey> {
     fake.calls
