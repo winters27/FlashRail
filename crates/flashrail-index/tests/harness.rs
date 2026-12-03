@@ -6456,6 +6456,144 @@ fn a_graft_with_fewer_names_than_keys_hands_its_folder_without_a_panic() {
     );
 }
 
+/// A named root below a refused folder whose probe answers busy is held as the way it was, with
+/// no row: the folder lists nothing, so nothing below it answers, as when the probe opens it
+/// (C5c7.9 finding 5, seed 10: `C:\Users\me\AppData\Local` failing below the refused `AppData`
+/// answered the row its parent's last listing stored).
+#[test]
+fn a_busy_root_below_a_refused_folder_answers_no_row() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let mut scope = model.scope.clone();
+    scope.roots.push("D:\\Data\\Old".to_string());
+    let settings = Rc::new(RefCell::new(scope));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let rest = |index: &mut Real, fake: &mut Fake, after: &str| {
+        for _ in 0..400 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    };
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let answers = |index: &Real, fake: &Fake| {
+        index
+            .search()
+            .rows(&fake.store)
+            .expect("published")
+            .iter()
+            .any(|row| row.path == "D:\\Data\\Old")
+    };
+    rest(&mut index, &mut fake, "the open");
+    assert!(
+        answers(&index, &fake),
+        "D:\\Data\\Old does not answer before the refusal, so the case shows nothing"
+    );
+    let old = vec![units("Data"), units("Old")];
+    assert!(
+        fake.disk.hold_busy(1, &old, u64::MAX, true).is_some(),
+        "D:\\Data\\Old is not held failing"
+    );
+    fake.disk.apply(
+        &FsOp::Refused {
+            unit: 1,
+            path: vec![units("Data")],
+            on: true,
+            record: true,
+        },
+        now + 10,
+    );
+    rest(&mut index, &mut fake, "the refusal");
+    assert!(
+        !answers(&index, &fake),
+        "D:\\Data\\Old answers its stored row below its refused parent"
+    );
+}
+
+/// A named root below a refused folder whose probe answered busy is walked once it frees: the
+/// busy name's key is not known, so its parent stays pending, as a busy listing does (C5c7.9
+/// finding 5, seed 12: `C:\Users\me\Projects\app` was held busy when it was named a root below
+/// the link `Projects`, was never probed again, and its rows stayed missing).
+#[test]
+fn a_root_whose_probe_answered_busy_is_walked_once_it_frees() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let old = vec![units("Data"), units("Old")];
+    fake.disk.apply(
+        &FsOp::Create {
+            unit: 1,
+            parent: old.clone(),
+            name: units("a.txt"),
+            folder: false,
+            kib: 1,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now,
+    );
+    fake.disk.apply(
+        &FsOp::Refused {
+            unit: 1,
+            path: vec![units("Data")],
+            on: true,
+            record: false,
+        },
+        now,
+    );
+    assert!(
+        fake.disk.hold_busy(1, &old, u64::MAX, false).is_some(),
+        "D:\\Data\\Old is not held busy"
+    );
+    let mut scope = model.scope.clone();
+    scope.roots.push("D:\\Data\\Old".to_string());
+    let settings = Rc::new(RefCell::new(scope));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let rest = |index: &mut Real, fake: &mut Fake, after: &str| {
+        for _ in 0..400 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    };
+    let answers = |index: &Real, fake: &Fake| {
+        index
+            .search()
+            .rows(&fake.store)
+            .expect("published")
+            .iter()
+            .any(|row| row.path == "D:\\Data\\Old\\a.txt")
+    };
+    rest(&mut index, &mut fake, "the open");
+    assert!(
+        !answers(&index, &fake),
+        "D:\\Data\\Old\\a.txt answers while its root is busy, so the case shows nothing"
+    );
+    if let Some(unit) = fake.disk.unit_mut(1) {
+        unit.busy.clear();
+    }
+    index.summon(&mut fake);
+    rest(&mut index, &mut fake, "the root freed");
+    assert!(
+        answers(&index, &fake),
+        "D:\\Data\\Old\\a.txt is missing after its root freed"
+    );
+}
+
 /// A volume restored under the same journal id, as many records written as were rolled back,
 /// then a truncation, all between two reads: the follower takes it as a gap and crawls the unit,
 /// so a folder renamed in between answers at its new name only (design 5.1; V5 seeds 88 and

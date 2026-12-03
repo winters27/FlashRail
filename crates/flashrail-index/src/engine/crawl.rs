@@ -1176,8 +1176,24 @@ fn take<P: EngineIo + Lister>(
                 Probed::Gone(_) => {}
                 Probed::Refused => entries.push(probe_entry(next_name, 1)),
                 Probed::Busy | Probed::Failed(_) => {
+                    // The way goes on through what the folder held, as an open would give it: a
+                    // folder that lists nothing shows no row below it, so a held folder is a
+                    // `Chain`, its key kept and its facts dropped. The busy name's key is not
+                    // known, so the folder stays pending in its place and is listed again, with
+                    // this probe, once the name frees.
+                    out.busy.push((key, deep));
                     let had = held_entry(index, io.stored(), site.unit, key, next_name, case)?;
-                    entries.push(had.unwrap_or_else(|| probe_entry(next_name, 0)));
+                    entries.push(match had {
+                        Some(had) if had.kind.keyed() => Entry {
+                            kind: Kind::Chain,
+                            hidden: false,
+                            kib: 0,
+                            time: 0,
+                            ..had
+                        },
+                        Some(had) if had.kind == Kind::Probe => had,
+                        _ => probe_entry(next_name, 0),
+                    });
                 }
             }
         }
