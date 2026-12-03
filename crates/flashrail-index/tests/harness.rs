@@ -1214,6 +1214,11 @@ struct World {
     /// The wake each folder last had an action at or in it, by unit and model key
     /// (`folders_moved`).
     folder_moves: HashMap<(UnitId, u64), u64>,
+    /// The folders with an action at or in them since the last wake ended, by unit and model key.
+    moved_now: Vec<(UnitId, u64)>,
+    /// Each folder the index held no pointer for at the end of the wake its last action landed
+    /// in or before: that action's wake, as `folder_moves` holds it.
+    unpointed: HashMap<(UnitId, u64), u64>,
     /// The index rows the last quiet rest took by the placeholder allowance.
     placeholder_rows: HashSet<Row>,
 }
@@ -1458,6 +1463,7 @@ impl World {
             }
             for folder in folders_moved(&self.model, action) {
                 self.folder_moves.insert(folder, self.wakes);
+                self.moved_now.push(folder);
             }
         }
         let applied = apply_op(&mut self.model, disk, &mut self.keys, op, at);
@@ -1809,7 +1815,7 @@ impl World {
                 let placeholders = placeholder_stale(
                     &self.model,
                     &self.keys,
-                    (&self.listed, &self.folder_moves),
+                    (&self.listed, &self.folder_moves, &self.unpointed),
                     &points,
                     &rows,
                     &model_rows,
@@ -2086,19 +2092,25 @@ fn folders_moved(model: &Model, action: &Action) -> Vec<(UnitId, u64)> {
 /// (never listed as a folder, or forgotten by a rebuild, which keeps only placed folders) is no
 /// folder a record in it can climb to, so its row keeps the time its parent's last listing read
 /// until that parent lists again. Each pair of a model row and the index row at its path that
-/// differs from it only by time, whose folder the model holds as a placeholder, `points` says
-/// the index holds no pointer for (by fake key), and whose parent has not listed in a later
-/// wake than the last action at or in it (`seen`: each folder's last listing by fake key, and
-/// each folder's last action by model key). Named by path and class, never a seed.
+/// differs from it only by time, whose folder the model holds as a placeholder, the index holds
+/// no pointer for (by fake key) now (`points`) or held none for at the end of the wake its last
+/// action landed in or before (a later rebuild gives one back, seed 202), and whose parent has
+/// not listed in a later wake than that action (`seen`: each folder's last listing by fake key,
+/// each folder's last action by model key, and each folder found with no pointer after its last
+/// action, by model key). Named by path and class, never a seed.
 fn placeholder_stale(
     model: &Model,
     keys: &KeyMap,
-    seen: (&HashMap<(UnitId, u128), u64>, &HashMap<(UnitId, u64), u64>),
+    seen: (
+        &HashMap<(UnitId, u128), u64>,
+        &HashMap<(UnitId, u64), u64>,
+        &HashMap<(UnitId, u64), u64>,
+    ),
     points: &dyn Fn(UnitId, u128) -> bool,
     rows: &[Row],
     model_rows: &[Row],
 ) -> Vec<(Row, Row)> {
-    let (listed, moves) = seen;
+    let (listed, moves, unpointed) = seen;
     let index_set: HashSet<&Row> = rows.iter().collect();
     let model_set: HashSet<&Row> = model_rows.iter().collect();
     let unmatched: HashMap<(UnitId, &str), &Row> = model_rows
@@ -2126,12 +2138,12 @@ fn placeholder_stale(
         let Some(own) = keys.fake.get(&(unit, node.key)) else {
             continue;
         };
-        if points(unit, *own) {
-            continue;
-        }
         let Some(moved) = moves.get(&(unit, node.key)) else {
             continue;
         };
+        if points(unit, *own) && unpointed.get(&(unit, node.key)) != Some(moved) {
+            continue;
+        }
         let parent = model
             .node(unit, above)
             .and_then(|folder| keys.fake.get(&(unit, folder.key)))
@@ -5335,6 +5347,17 @@ fn rest<I: IndexUnderTest>(
             let mut w = world.borrow_mut();
             let wake = w.wakes;
             note_listings(&mut fake.calls, wake, &mut w.listed);
+            // The placeholder allowance's pointer, as the wake that read an action's records
+            // left it: a later rebuild may give the index one again (`placeholder_stale`).
+            for folder in std::mem::take(&mut w.moved_now) {
+                let (Some(&moved), Some(&own)) = (w.folder_moves.get(&folder), w.keys.fake.get(&folder))
+                else {
+                    continue;
+                };
+                if !index.points_to(&fake.store, folder.0, own) {
+                    w.unpointed.insert(folder, moved);
+                }
+            }
         }
         feedback.listings = feedback.listings.max(fake.listings);
         feedback.records = feedback.records.max(fake.records);
@@ -5507,6 +5530,8 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
         linked_writes: Vec::new(),
         link_rows: HashSet::new(),
         folder_moves: HashMap::new(),
+        moved_now: Vec::new(),
+        unpointed: HashMap::new(),
         placeholder_rows: HashSet::new(),
     }));
     {
@@ -7779,7 +7804,8 @@ fn the_placeholder_allowance_takes_a_placeholder_with_no_pointer_until_its_paren
         "D:\\Cloud was not left at its old time, so the case shows nothing"
     );
     let points = |unit: UnitId, key: u128| index.points_to(&fake.store, unit, key);
-    let seen = (&listed, &moves);
+    let mut unpointed: HashMap<(UnitId, u64), u64> = HashMap::new();
+    let seen = (&listed, &moves, &unpointed);
     let allowed = placeholder_stale(&model, &keys, seen, &points, &rows, &model_rows);
     assert!(
         allowed.len() == 1 && allowed[0].1 == stale && allowed[0].0.time == now + 20,
@@ -7792,6 +7818,16 @@ fn the_placeholder_allowance_takes_a_placeholder_with_no_pointer_until_its_paren
         placeholder_stale(&model, &keys, seen, &held, &rows, &model_rows).is_empty(),
         "the allowance takes a placeholder the index holds a pointer for"
     );
+    // One the index held no pointer for after the action in it, and holds one for now (a rebuild
+    // gave it back, seed 202), is taken: its record found nothing to climb to.
+    unpointed.insert((1, model_key), moves[&(1, model_key)]);
+    let seen = (&listed, &moves, &unpointed);
+    let allowed = placeholder_stale(&model, &keys, seen, &held, &rows, &model_rows);
+    assert!(
+        allowed.len() == 1 && allowed[0].1 == stale,
+        "the allowance does not take a placeholder the index held no pointer for after its last action: {allowed:?}"
+    );
+    unpointed.clear();
     // `D:\` lists for a file made there.
     let beside = Action::Create {
         unit: 1,
@@ -7812,7 +7848,7 @@ fn the_placeholder_allowance_takes_a_placeholder_with_no_pointer_until_its_paren
         .any(|row| row.path == "D:\\Cloud" && row.time == now + 20);
     assert!(fresh, "D:\\Cloud keeps its old time after its parent listed");
     let points = |unit: UnitId, key: u128| index.points_to(&fake.store, unit, key);
-    let seen = (&listed, &moves);
+    let seen = (&listed, &moves, &unpointed);
     let allowed = placeholder_stale(&model, &keys, seen, &points, &rows, &model_rows);
     assert!(
         allowed.is_empty(),
