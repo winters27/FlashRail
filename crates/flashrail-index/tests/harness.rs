@@ -7185,6 +7185,119 @@ fn a_repository_read_at_a_start_lists_deep_at_its_first_record() {
     );
 }
 
+/// The repository-follow cases' run: opens on `settings`, rests, stops and opens again, then
+/// writes `app`'s exclude through `git` (its `.git` as spelled on disk) and rests. Answers
+/// whether `app\src\secret.key`, hidden by the world's exclude, answered at the first rest and
+/// at the last.
+fn exclude_changed_after_a_start(fake: &mut Fake, settings: Scope, now: u32, git: &str) -> (bool, bool) {
+    let settings = Rc::new(RefCell::new(settings));
+    let rest = |index: &mut Real, fake: &mut Fake, after: &str| {
+        for _ in 0..400 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    };
+    let answers = |index: &Real, fake: &Fake| {
+        index
+            .search()
+            .rows(&fake.store)
+            .expect("published")
+            .iter()
+            .any(|row| row.path == "C:\\Users\\me\\Projects\\app\\src\\secret.key")
+    };
+    let mut index = Real::open(fake, 1, settings.clone(), Bounds::FULL, &()).expect("opens");
+    rest(&mut index, fake, "the open");
+    let first = answers(&index, fake);
+    drop(index);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+    let mut index = Real::open(fake, 1, settings, Bounds::FULL, &()).expect("opens again");
+    rest(&mut index, fake, "the start after the stop");
+    let path: Vec<Vec<u16>> = ["Users", "me", "Projects", "app", git, "info", "exclude"]
+        .iter()
+        .map(|name| name.encode_utf16().collect())
+        .collect();
+    fake.disk.apply(
+        &FsOp::Content {
+            unit: 0,
+            path,
+            content: b"*.tmp\n".to_vec(),
+        },
+        now + 10,
+    );
+    rest(&mut index, fake, "the exclude changed after the start");
+    (first, answers(&index, fake))
+}
+
+/// A repository whose `.git` the filters drop, kept as a `Chain` for a named root below it, is
+/// one the index holds: a start follows its exclude like any other's (D330, D338; seed 89:
+/// `app\.git` kept for a root below it with hidden entries skipped, a stop, then `app`'s exclude
+/// changed and never heard).
+#[test]
+fn a_repository_kept_as_a_chain_is_followed_from_a_start() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let mut scope = model.scope.clone();
+    scope.skips.hidden = true;
+    scope
+        .roots
+        .push("C:\\Users\\me\\Projects\\app\\.git\\worktrees\\wt".to_string());
+    let (first, last) = exclude_changed_after_a_start(&mut fake, scope, now, ".git");
+    assert!(
+        !first,
+        "secret.key answered though the repository's exclude hides it"
+    );
+    assert!(
+        last,
+        "secret.key stays hidden though app's exclude changed after the start, its .git a Chain"
+    );
+}
+
+/// A repository whose `.git` is spelled in another case, in a folder that compares names
+/// folded, is one the index holds (seed 39: `app\.GIT`, its exclude changed around a stop).
+#[test]
+fn a_repository_spelled_in_another_case_is_followed_from_a_start() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let app: Vec<Vec<u16>> = ["Users", "me", "Projects", "app"]
+        .iter()
+        .map(|name| name.encode_utf16().collect())
+        .collect();
+    let mut from = app.clone();
+    from.push(".git".encode_utf16().collect());
+    fake.disk.apply(
+        &FsOp::Rename {
+            unit: 0,
+            from,
+            parent: app,
+            name: ".GIT".encode_utf16().collect(),
+        },
+        now,
+    );
+    let (first, last) = exclude_changed_after_a_start(&mut fake, model.scope.clone(), now, ".GIT");
+    assert!(
+        !first,
+        "secret.key answered though the repository's exclude hides it"
+    );
+    assert!(
+        last,
+        "secret.key stays hidden though app's exclude changed after the start, its .git spelled .GIT"
+    );
+}
+
 /// Global inputs changed before a stop whose record no batch acted on: the open reads them as
 /// they are now, and each unit's `SCOPE` keeps the global excludes' fingerprint it was crawled
 /// whole under, so the unit is crawled whole (D334; C5c3.9 class D, seeds 55 and 79).

@@ -1718,10 +1718,12 @@ fn refused_of(index: &Index, store: &dyn Storage, id: UnitId) -> Result<Vec<u64>
     Ok(found.unwrap_or_default())
 }
 
-/// The placed folders of a unit whose content holds an entry named `.git` (a `Rule`, or a
-/// `Folder` or `File` a rule admits), each with its names below the unit's root, in key order: the
-/// repositories the index holds (D330). A folder with records by its newest content, every other
-/// by its base content.
+/// The placed folders of a unit whose content holds an entry named `.git` as the folder compares
+/// names, each with its names below the unit's root, in key order: the repositories the index
+/// holds (D330). An entry of any kind a listing reads as `.git` counts, as the listing's rule
+/// files read it (`crawl::rules_listed`): a `Rule`, a `Folder` or `File` a rule admits, and a
+/// `Chain` kept for a named root below it (seed 89); a `Probe` is no listing's. A folder with
+/// records by its newest content, every other by its base content.
 fn repositories_of(
     index: &Index,
     store: &dyn Storage,
@@ -1733,19 +1735,31 @@ fn repositories_of(
     let found = guarded(|| {
         let read = tables.read(store)?;
         let base = &read.base;
-        let git = |kind: Kind| matches!(kind, Kind::Rule | Kind::Folder | Kind::File);
+        let git = |kind: Kind| kind != Kind::Probe;
         let mut keys: Vec<u64> = read
             .folders
             .keys()
-            .filter(|key| read.child(*key, b".git").is_some_and(|entry| git(entry.kind)))
+            .filter(|key| {
+                let case = read
+                    .folders
+                    .get(key)
+                    .is_some_and(|folder| folder.header.case_sensitive);
+                git_spellings(case)
+                    .any(|name| read.child(*key, &name).is_some_and(|entry| git(entry.kind)))
+            })
             .collect();
         let folders = base.folders();
         for ordinal in 0..folders {
-            let Some(rank) = base.child(ordinal, b".git") else {
-                continue;
-            };
             let key = base.folder_key(ordinal);
-            if git(base.entry(rank).kind) && !read.folders.contains_key(&key) {
+            if read.folders.contains_key(&key) {
+                continue;
+            }
+            let case = base.folder_facts(ordinal).1;
+            let held = git_spellings(case).any(|name| {
+                base.child(ordinal, &name)
+                    .is_some_and(|rank| git(base.entry(rank).kind))
+            });
+            if held {
                 keys.push(key);
             }
         }
@@ -1756,6 +1770,21 @@ fn repositories_of(
             .collect::<Vec<(u64, Vec<Vec<u8>>)>>())
     })?;
     Ok(found.unwrap_or_default())
+}
+
+/// The spellings of `.git` a folder takes for it: `.git` alone where it compares names exactly,
+/// else each of its eight in upper and lower case, `.git` first (seed 39: `app\.GIT`).
+fn git_spellings(case: bool) -> impl Iterator<Item = [u8; 4]> {
+    let count: u8 = if case { 1 } else { 8 };
+    (0..count).map(|mask| {
+        let mut name = *b".git";
+        for (at, byte) in name[1..].iter_mut().enumerate() {
+            if mask & (1 << at) != 0 {
+                byte.make_ascii_uppercase();
+            }
+        }
+        name
+    })
 }
 
 /// What 3.4's climb reads: a unit's tables, its published tree, and its scope and table.
