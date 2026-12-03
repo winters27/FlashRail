@@ -195,6 +195,9 @@ pub struct StoredScope {
     pub skips: Skips,
     /// When a changed digest began to wait for a rebuild, 0 for none.
     pub digest_time: u64,
+    /// The fingerprint of the global excludes it was last crawled whole under (D334): the
+    /// `crc32` of their bytes, 0 for none.
+    pub global: u32,
 }
 
 const DROP_SYSTEM: u8 = 1;
@@ -204,6 +207,9 @@ const ROOT_EXCLUDED: u8 = 2;
 const RULES_OFF: u8 = 4;
 const JUNK_OFF: u8 = 8;
 const HIDDEN_OFF: u8 = 16;
+/// A global excludes fingerprint follows the digest's time (D334): a `SCOPE` crawled under none
+/// is the bytes it was before the fingerprint.
+const GLOBAL: u8 = 32;
 const CLEARS: u8 = 1;
 
 fn put_path<N: AsRef<[u8]>>(out: &mut Vec<u8>, names: &[N]) {
@@ -242,11 +248,15 @@ impl StoredScope {
                 | if scope.excluded.root() { ROOT_EXCLUDED } else { 0 }
                 | if self.skips.rules { 0 } else { RULES_OFF }
                 | if self.skips.junk { 0 } else { JUNK_OFF }
-                | if self.skips.hidden { 0 } else { HIDDEN_OFF },
+                | if self.skips.hidden { 0 } else { HIDDEN_OFF }
+                | if self.global == 0 { 0 } else { GLOBAL },
         );
         body.extend(self.noise_version.to_le_bytes());
         body.extend(self.defaults_version.to_le_bytes());
         body.extend(self.digest_time.to_le_bytes());
+        if self.global != 0 {
+            body.extend(self.global.to_le_bytes());
+        }
         body.extend((scope.roots.len() as u16).to_le_bytes());
         for root in &scope.roots {
             body.push(if root.clears { CLEARS } else { 0 });
@@ -285,13 +295,18 @@ impl StoredScope {
             return None;
         }
         let flags = at.u8()?;
-        let known = DROP_SYSTEM | ROOT_EXCLUDED | RULES_OFF | JUNK_OFF | HIDDEN_OFF;
+        let known = DROP_SYSTEM | ROOT_EXCLUDED | RULES_OFF | JUNK_OFF | HIDDEN_OFF | GLOBAL;
         if flags & !known != 0 {
             return None;
         }
         let noise_version = at.u32()?;
         let defaults_version = at.u32()?;
         let digest_time = at.u64()?;
+        let global = if flags & GLOBAL != 0 { at.u32()? } else { 0 };
+        // A fingerprint of 0 is written as none: one flagged and 0 is not what this writes.
+        if flags & GLOBAL != 0 && global == 0 {
+            return None;
+        }
         let mut roots = Vec::new();
         for _ in 0..at.u16()? {
             let root = at.u8()?;
@@ -346,6 +361,7 @@ impl StoredScope {
                 hidden: flags & HIDDEN_OFF == 0,
             },
             digest_time,
+            global,
         })
     }
 

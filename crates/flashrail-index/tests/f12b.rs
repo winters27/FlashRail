@@ -407,6 +407,7 @@ fn full_scope() -> StoredScope {
             hidden: false,
         },
         digest_time: 5,
+        global: 0x0BAD_F00D,
     }
 }
 
@@ -595,8 +596,9 @@ fn the_decoder_refuses() {
         .position(|bytes| bytes == b"BAD")
         .expect("the excluded name");
     edit("a SCOPE's minor", &scope, &|bytes| bytes[1] = 1);
-    edit("a SCOPE's flag", &scope, &|bytes| bytes[2] |= 32);
-    edit("a root's flag", &scope, &|bytes| bytes[21] |= 2);
+    edit("a SCOPE's flag", &scope, &|bytes| bytes[2] |= 64);
+    edit("a fingerprint of 0", &scope, &|bytes| bytes[19..23].fill(0));
+    edit("a root's flag", &scope, &|bytes| bytes[25] |= 2);
     edit("a folded name", &scope, &|bytes| bytes[bad] = 0xFF);
     edit("a byte after a SCOPE", &scope, &|bytes| bytes.push(0));
     for (what, bytes) in refused {

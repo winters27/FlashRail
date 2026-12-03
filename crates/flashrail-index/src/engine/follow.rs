@@ -23,7 +23,9 @@
 //!   whose lost records may have been there: a repository whose exclude reads otherwise is
 //!   listed deep, and global inputs that read otherwise crawl every unit whole (R7 5.3). A
 //!   repository read at a unit's start lists deep at its first record whatever it reads: its
-//!   exclude may have changed before the stop.
+//!   exclude may have changed before the stop. A probe that answers busy, refused or failed
+//!   keeps the key learned before; a folder never learned is probed again at each wake that
+//!   happens anyway, and its input read again once it opens (D334).
 //! - **Refused folders** are asked once at each start of a unit (R7 5.1, K21).
 //! - **A rule change's deep listing** keeps its folder as a pending deep key in every `COMMIT`
 //!   until the unit's deep queue empties, and goes on after a stop (D329).
@@ -31,6 +33,9 @@
 //!   returns; each unit's `SCOPE` keeps the switches it was last crawled whole under, so a flip a
 //!   stop cut short is crawled at the next open. With the rules off nothing reads a rule file or
 //!   follows a repository or a global input.
+//! - **The global excludes' fingerprint** (D334): each unit's `SCOPE` keeps the one it was last
+//!   crawled whole under, so global inputs changed before a stop crawl the unit at the next
+//!   open; their change is read before the wake's batch, which keeps the crawl flag it starts.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -153,6 +158,9 @@ pub struct Engine {
     repos: HashMap<(UnitId, u64), Repo>,
     /// The folders that hold a rule input no listing sees.
     watched: Vec<Watched>,
+    /// Such folders whose probe answered busy, refused or failed with no key learned before
+    /// (D334): probed again at each wake that happens anyway.
+    unlearned: Vec<Unlearned>,
     bounds: Bounds,
     shown: bool,
 }
@@ -183,6 +191,36 @@ struct Watched {
     own_only: bool,
 }
 
+/// A folder a rule input lies in, before its key is known: `Watched` but the key.
+struct Unlearned {
+    unit: UnitId,
+    names: Vec<Vec<u16>>,
+    repo: Option<(UnitId, u64)>,
+    own_only: bool,
+}
+
+impl Unlearned {
+    fn at(self, key: u64) -> Watched {
+        Watched {
+            unit: self.unit,
+            key,
+            names: self.names,
+            repo: self.repo,
+            own_only: self.own_only,
+        }
+    }
+}
+
+/// What a probe says of a folder a rule input lies in.
+enum Found {
+    /// Opened: its key.
+    Key(u64),
+    /// Not there.
+    Gone,
+    /// Busy, refused or failed: there, perhaps, its key not known now.
+    Unknown,
+}
+
 impl Engine {
     /// Opens the index over the units derivation finds (SECTION-SCOPE 1.4), reads the global
     /// excludes, starts each present unit (`arrive`), and learns by probe the folders the global
@@ -210,6 +248,7 @@ impl Engine {
             global_heard: false,
             repos: HashMap::new(),
             watched: Vec::new(),
+            unlearned: Vec::new(),
             bounds,
             shown: false,
         };
@@ -413,6 +452,8 @@ impl Engine {
         let now = io.clock_now_ms();
         let mut worked = self.withdrawn(now);
         worked |= self.sync_owed(io.stored())?;
+        // A folder a rule input lies in that no probe opened yet is probed again (D334).
+        self.relearn(io);
         io.begin_batch();
         let ids: Vec<UnitId> = self.units.keys().copied().collect();
         let mut chunks: Vec<(UnitId, Chunk)> = Vec::new();
@@ -433,6 +474,12 @@ impl Engine {
         // What the listings met of repositories, before the batch: a deep listing it starts is
         // kept by that batch's `COMMIT` (D329).
         self.learn(io);
+        // A record named a folder a global input lies in, or a gap may have lost one: the inputs
+        // are read again before the batch, so the batch that carries the cursor past the record
+        // keeps the crawl flag their change starts (D334).
+        if std::mem::take(&mut self.global_heard) {
+            worked |= self.reglobal(io);
+        }
         // One batch for every unit (design 4.1): each `COMMIT` keeps what the unit's pending set
         // and crawl flag will be once it lands.
         let mut batches: Vec<UnitBatch> = Vec::new();
@@ -491,7 +538,8 @@ impl Engine {
             let ends = follow.crawl.comparing() && !comparing;
             let force = keep != durable || far || ends;
             if ends {
-                self.index.crawled_whole(id, self.inputs.filters.skips);
+                let global = fingerprint(&self.global_read);
+                self.index.crawled_whole(id, self.inputs.filters.skips, global);
             }
             let listings = std::mem::take(&mut chunk.outcome.listings);
             // A folder listed before its own parent in this chunk is placed after its listing: if
@@ -536,11 +584,6 @@ impl Engine {
                 self.undo(io, chunks);
                 return Err(error);
             }
-        }
-        // A record named a folder a global input lies in: the inputs are read again, once every
-        // unit's batch has landed.
-        if std::mem::take(&mut self.global_heard) {
-            worked |= self.reglobal(io);
         }
         if lost {
             self.volumes_changed(io)?;
@@ -597,8 +640,8 @@ impl Engine {
                 Vec::new()
             }
             // History was lost: the source starts again at its end and the unit is listed whole,
-            // and the global inputs are read again once the batch lands, as a record in a folder
-            // they lie in would have them read: such a record may be among what was lost.
+            // and the global inputs are read again before the batch, as a record in a folder they
+            // lie in would have them read: such a record may be among what was lost.
             Change::Gap(_) => {
                 io.resume(id, None);
                 follow.read = None;
@@ -1015,15 +1058,18 @@ impl Engine {
         }
     }
 
-    /// Whether a unit was last crawled whole under other versions than the scope's (R7 5.3), or
-    /// other switches than the follower's (D332).
+    /// Whether a unit was last crawled whole under other versions than the scope's (R7 5.3),
+    /// other switches than the follower's (D332), or other global excludes than the follower
+    /// read (D334): those changed before a stop whose record no batch had acted on.
     fn stale_versions(&self, id: UnitId) -> bool {
         let scope = self.index.scope();
         let skips = self.inputs.filters.skips;
+        let global = fingerprint(&self.global_read);
         self.index.unit_scope(id).is_some_and(|stored| {
             stored.noise_version != scope.noise_version
                 || stored.defaults_version != scope.defaults_version
                 || stored.skips != skips
+                || stored.global != global
         })
     }
 
@@ -1138,6 +1184,8 @@ impl Engine {
         self.repos.retain(|at, _| at.0 != id);
         self.watched
             .retain(|watched| watched.repo.is_none_or(|at| at.0 != id));
+        self.unlearned
+            .retain(|wanted| wanted.repo.is_none_or(|at| at.0 != id));
     }
 
     /// Lets go of a repository that holds no `.git` now, and of the folders its exclude was read
@@ -1145,6 +1193,7 @@ impl Engine {
     fn let_go(&mut self, at: (UnitId, u64)) {
         if self.repos.remove(&at).is_some() {
             self.watched.retain(|watched| watched.repo != Some(at));
+            self.unlearned.retain(|wanted| wanted.repo != Some(at));
         }
     }
 
@@ -1226,7 +1275,11 @@ impl Engine {
         path: &Path,
         chain: &[PathBuf],
     ) {
-        self.watched.retain(|watched| watched.repo != Some(at));
+        let (before, others): (Vec<Watched>, Vec<Watched>) = std::mem::take(&mut self.watched)
+            .into_iter()
+            .partition(|watched| watched.repo == Some(at));
+        self.watched = others;
+        self.unlearned.retain(|wanted| wanted.repo != Some(at));
         let own = OnDisk::new(&mut *io, &self.mounts)
             .locate(path)
             .map(|(unit, mut names, last)| {
@@ -1234,6 +1287,8 @@ impl Engine {
                 (unit, names)
             });
         let mut learned: Vec<Watched> = Vec::new();
+        let mut probed: Vec<(UnitId, Vec<Vec<u16>>)> = Vec::new();
+        let mut there: Vec<(UnitId, Vec<Vec<u16>>)> = Vec::new();
         for file in chain {
             let Some((unit, names, _)) = OnDisk::new(&mut *io, &self.mounts).locate(file) else {
                 continue;
@@ -1241,44 +1296,44 @@ impl Engine {
             let mine = own
                 .as_ref()
                 .is_some_and(|(one, held)| *one == unit && same_names(held, &names));
-            let twice = learned
+            let twice = probed
                 .iter()
-                .any(|one| one.unit == unit && same_names(&one.names, &names));
+                .any(|(one, held)| *one == unit && same_names(held, &names));
             if mine || twice {
                 continue;
             }
-            if let Some(key) = self.key_of(io, unit, &names) {
-                learned.push(Watched {
-                    unit,
-                    key,
-                    names,
-                    repo: Some(at),
-                    own_only: false,
-                });
+            probed.push((unit, names.clone()));
+            let wanted = Unlearned {
+                unit,
+                names: names.clone(),
+                repo: Some(at),
+                own_only: false,
+            };
+            if self.learn_one(io, &before, wanted, &mut learned) {
+                there.push((unit, names));
             }
         }
         // A folder between moved away takes a watched folder with it, and its records name it
         // alone (CHECK-DELTA-C5-3 m1, seed 195).
-        let above: Vec<(UnitId, Vec<Vec<u16>>)> = learned
+        let above: Vec<(UnitId, Vec<Vec<u16>>)> = there
             .iter()
-            .flat_map(|watched| between(watched.unit, &watched.names))
+            .flat_map(|(unit, names)| between(*unit, names))
             .collect();
         for (unit, names) in above {
-            let twice = learned
+            let twice = probed
                 .iter()
-                .any(|one| one.unit == unit && same_names(&one.names, &names));
+                .any(|(one, held)| *one == unit && same_names(held, &names));
             if twice {
                 continue;
             }
-            if let Some(key) = self.key_of(io, unit, &names) {
-                learned.push(Watched {
-                    unit,
-                    key,
-                    names,
-                    repo: Some(at),
-                    own_only: true,
-                });
-            }
+            probed.push((unit, names.clone()));
+            let wanted = Unlearned {
+                unit,
+                names,
+                repo: Some(at),
+                own_only: true,
+            };
+            self.learn_one(io, &before, wanted, &mut learned);
         }
         self.watched.extend(learned);
     }
@@ -1287,7 +1342,11 @@ impl Engine {
     /// and the excludes file), in place of those learned before. One outside every unit is not
     /// followed.
     fn learn_global<P: Platform>(&mut self, io: &mut P) {
-        self.watched.retain(|watched| watched.repo.is_some());
+        let (others, before): (Vec<Watched>, Vec<Watched>) = std::mem::take(&mut self.watched)
+            .into_iter()
+            .partition(|watched| watched.repo.is_some());
+        self.watched = others;
+        self.unlearned.retain(|wanted| wanted.repo.is_some());
         let inputs = &self.global_read.inputs;
         let files: Vec<PathBuf> = inputs
             .configs
@@ -1296,38 +1355,98 @@ impl Engine {
             .cloned()
             .collect();
         let mut learned: Vec<Watched> = Vec::new();
+        let mut probed: Vec<(UnitId, Vec<Vec<u16>>)> = Vec::new();
         for file in &files {
             let Some((unit, names, _)) = OnDisk::new(&mut *io, &self.mounts).locate(file) else {
                 continue;
             };
-            if learned
+            if probed
                 .iter()
-                .any(|one| one.unit == unit && same_names(&one.names, &names))
+                .any(|(one, held)| *one == unit && same_names(held, &names))
             {
                 continue;
             }
-            if let Some(key) = self.key_of(io, unit, &names) {
-                learned.push(Watched {
-                    unit,
-                    key,
-                    names,
-                    repo: None,
-                    own_only: false,
-                });
-            }
+            probed.push((unit, names.clone()));
+            let wanted = Unlearned {
+                unit,
+                names,
+                repo: None,
+                own_only: false,
+            };
+            self.learn_one(io, &before, wanted, &mut learned);
         }
         self.watched.extend(learned);
     }
 
-    /// The key of the folder at `names` below a unit's root: the root's own, else opened by
-    /// `Lister::probe`. `None` when it is not there.
-    fn key_of<P: Platform>(&self, io: &mut P, unit: UnitId, names: &[Vec<u16>]) -> Option<u64> {
+    /// Learns one folder a rule input lies in, into `learned` (D334): one its probe opened by its
+    /// key now; one busy, refused or failed by the key learned before under the same names
+    /// (`before`), else it is probed again at each wake that happens anyway (`relearn`); one gone
+    /// not at all. Answers whether it may be there.
+    fn learn_one<P: Platform>(
+        &mut self,
+        io: &mut P,
+        before: &[Watched],
+        wanted: Unlearned,
+        learned: &mut Vec<Watched>,
+    ) -> bool {
+        match self.key_of(io, wanted.unit, &wanted.names) {
+            Found::Key(key) => {
+                learned.push(wanted.at(key));
+                true
+            }
+            Found::Gone => false,
+            Found::Unknown => {
+                let old = before
+                    .iter()
+                    .find(|one| one.unit == wanted.unit && same_names(&one.names, &wanted.names));
+                match old {
+                    Some(old) => learned.push(wanted.at(old.key)),
+                    None => self.unlearned.push(wanted),
+                }
+                true
+            }
+        }
+    }
+
+    /// The folders a rule input lies in that no probe has opened are probed again, at a wake
+    /// that happens anyway (D334): one that opens is learned, and its repository is read again,
+    /// or the global inputs are (`global_heard`), since a record there went unheard; one gone is
+    /// let go; one still busy, refused or failed waits for the next wake.
+    fn relearn<P: Platform>(&mut self, io: &mut P) {
+        if self.unlearned.is_empty() {
+            return;
+        }
+        let mut repos: Vec<(UnitId, u64)> = Vec::new();
+        for wanted in std::mem::take(&mut self.unlearned) {
+            match self.key_of(io, wanted.unit, &wanted.names) {
+                Found::Key(key) => {
+                    match wanted.repo {
+                        Some(at) if !repos.contains(&at) => repos.push(at),
+                        Some(_) => {}
+                        None => self.global_heard = true,
+                    }
+                    self.watched.push(wanted.at(key));
+                }
+                Found::Gone => {}
+                Found::Unknown => self.unlearned.push(wanted),
+            }
+        }
+        self.reread(io, repos);
+    }
+
+    /// What a probe says of the folder at `names` below a unit's root: the root's own key, else
+    /// what `Lister::probe` answers.
+    fn key_of<P: Platform>(&self, io: &mut P, unit: UnitId, names: &[Vec<u16>]) -> Found {
         let Some((last, above)) = names.split_last() else {
-            return self.units.get(&unit).map(|follow| follow.info.root as u64);
+            return match self.units.get(&unit) {
+                Some(follow) => Found::Key(follow.info.root as u64),
+                None => Found::Gone,
+            };
         };
         match io.probe(unit, &Target::Path(above.to_vec()), last) {
-            Probed::Opened { key, .. } => Some(key as u64),
-            _ => None,
+            Probed::Opened { key, .. } => Found::Key(key as u64),
+            Probed::Gone(_) => Found::Gone,
+            Probed::Refused | Probed::Busy | Probed::Failed(_) => Found::Unknown,
         }
     }
 
@@ -1375,6 +1494,7 @@ impl Engine {
     fn rerule<P: Platform>(&mut self, io: &mut P) {
         self.repos.clear();
         self.watched.clear();
+        self.unlearned.clear();
         self.global_read = global_of(io, &self.mounts, &self.inputs);
         self.global = self.global_read.rules(&self.inputs.cwd);
         self.learn_global(io);
@@ -1392,6 +1512,12 @@ fn global_of<P: Platform>(io: &mut P, mounts: &[(UnitId, String)], inputs: &Inpu
     }
     let reader = OnDisk::new(&mut *io, mounts);
     GlobalRead::of(&inputs.env, &reader)
+}
+
+/// What a unit's `SCOPE` keeps of the global excludes it was crawled whole under (D334): the
+/// `crc32` of their bytes, 0 for none (the rules off read none).
+fn fingerprint(read: &GlobalRead) -> u32 {
+    read.bytes.as_deref().map_or(0, records::crc32)
 }
 
 /// Starts a unit's compare crawl from its root: its deep queue goes with it, which ends a deep

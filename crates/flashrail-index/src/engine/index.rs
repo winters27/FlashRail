@@ -867,14 +867,15 @@ impl Index {
                     continue;
                 }
             };
-            // What the unit was last crawled whole under (the versions and the switches) is the
-            // newest `SCOPE`'s, whatever scope is in force: the batch that ends a compare crawl
-            // may append that `SCOPE` with a `COMMIT` equal to the one before, which moves no
-            // effective scope (D332, CHECK-DELTA-C5-3 C1).
+            // What the unit was last crawled whole under (the versions, the switches and the
+            // global excludes' fingerprint) is the newest `SCOPE`'s, whatever scope is in force:
+            // the batch that ends a compare crawl may append that `SCOPE` with a `COMMIT` equal
+            // to the one before, which moves no effective scope (D332, D334, CHECK-DELTA-C5-3 C1).
             let effective = StoredScope {
                 noise_version: stored.noise_version,
                 defaults_version: stored.defaults_version,
                 skips: stored.skips,
+                global: stored.global,
                 ..effective
             };
             currents.push(current);
@@ -1236,15 +1237,22 @@ impl Index {
         self.units.get(&unit).map(|unit| unit.kept.clone())
     }
 
-    /// A unit's compare crawl listed it whole: its `SCOPE` takes the versions in force and the
-    /// follower's switches `skips` (D332), with the next append (SECTION-SCOPE 1.3: what it was
-    /// last crawled whole under).
-    pub fn crawled_whole(&mut self, unit: u32, skips: flashrail_match::scope::Skips) {
+    /// A unit's compare crawl listed it whole: its `SCOPE` takes the versions in force, the
+    /// follower's switches `skips` (D332) and the fingerprint of the global excludes it listed
+    /// under, `global` (D334), with the next append (SECTION-SCOPE 1.3: what it was last crawled
+    /// whole under).
+    pub fn crawled_whole(
+        &mut self,
+        unit: u32,
+        skips: flashrail_match::scope::Skips,
+        global: u32,
+    ) {
         let (noise, defaults) = (self.scope.noise_version, self.scope.defaults_version);
         if let Some(unit) = self.units.get_mut(&unit) {
             unit.scope.noise_version = noise;
             unit.scope.defaults_version = defaults;
             unit.scope.skips = skips;
+            unit.scope.global = global;
         }
     }
 

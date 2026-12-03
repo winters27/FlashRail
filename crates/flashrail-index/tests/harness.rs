@@ -6638,6 +6638,265 @@ fn a_repository_read_at_a_start_lists_deep_at_its_first_record() {
     );
 }
 
+/// Global inputs changed before a stop whose record no batch acted on: the open reads them as
+/// they are now, and each unit's `SCOPE` keeps the global excludes' fingerprint it was crawled
+/// whole under, so the unit is crawled whole (D334; C5c3.9 class D, seeds 55 and 79).
+#[test]
+fn global_inputs_changed_before_a_stop_crawl_at_the_start() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index = Real::open(&mut fake, 1, settings.clone(), Bounds::FULL, &()).expect("opens");
+    let rest = |index: &mut Real, fake: &mut Fake, after: &str| {
+        for _ in 0..400 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    };
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let answers = |index: &Real, fake: &Fake| {
+        index
+            .search()
+            .rows(&fake.store)
+            .expect("published")
+            .iter()
+            .any(|row| row.path == "C:\\Users\\me\\Projects\\app\\README.md")
+    };
+    rest(&mut index, &mut fake, "the open");
+    assert!(answers(&index, &fake), "README.md did not answer at the start");
+    fake.disk.apply(
+        &FsOp::Content {
+            unit: 0,
+            path: vec![
+                units("Users"),
+                units("me"),
+                units(".config"),
+                units("git"),
+                units("ignore"),
+            ],
+            content: b"*.log\n*.md\n".to_vec(),
+        },
+        now + 10,
+    );
+    // Killed before any wake read the change's record.
+    drop(index);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens again");
+    rest(&mut index, &mut fake, "the start after the stop");
+    assert!(
+        !answers(&index, &fake),
+        "README.md answers though the global excludes changed before the stop hide it"
+    );
+}
+
+/// A global input's change is read before the wake's batch is built, so the batch that carries
+/// the cursor past its record keeps the crawl flag the change starts (D334).
+#[test]
+fn the_batch_past_a_global_input_s_record_keeps_the_crawl_flag() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    for _ in 0..400 {
+        let woke = index.wake(&mut fake);
+        let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+        if woke != Woke::Worked && !news {
+            break;
+        }
+    }
+    let crawling = |index: &Real| {
+        index
+            .engine
+            .index
+            .kept(0)
+            .is_some_and(|kept| kept.flags & flashrail_index::engine::records::COMMIT_CRAWL != 0)
+    };
+    assert!(!crawling(&index), "C: is still crawled at the start's rest");
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    fake.disk.apply(
+        &FsOp::Content {
+            unit: 0,
+            path: vec![
+                units("Users"),
+                units("me"),
+                units(".config"),
+                units("git"),
+                units("ignore"),
+            ],
+            content: b"*.log\n*.md\n".to_vec(),
+        },
+        now + 10,
+    );
+    // The one wake that reads the change's record.
+    index.wake(&mut fake);
+    assert!(
+        crawling(&index),
+        "the COMMIT past the global excludes' record keeps no crawl flag"
+    );
+}
+
+/// A probe that answers busy keeps the folder a rule input lies in as it was learned: its later
+/// edits are still heard (D334; C5c3.9 class D, seed 52: `app\.git\info` held busy when the
+/// repository was read again, and `app`'s exclude stopped being followed).
+#[test]
+fn a_busy_probe_keeps_a_learned_watch() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let rest = |index: &mut Real, fake: &mut Fake, after: &str| {
+        for _ in 0..400 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    };
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let info = vec![
+        units("Users"),
+        units("me"),
+        units("Projects"),
+        units("app"),
+        units(".git"),
+        units("info"),
+    ];
+    let exclude = [info.clone(), vec![units("exclude")]].concat();
+    let answers = |index: &Real, fake: &Fake| {
+        index
+            .search()
+            .rows(&fake.store)
+            .expect("published")
+            .iter()
+            .any(|row| row.path == "C:\\Users\\me\\Projects\\app\\src\\main.rs")
+    };
+    rest(&mut index, &mut fake, "the open");
+    assert!(answers(&index, &fake), "main.rs did not answer at the start");
+    assert!(
+        fake.disk.hold_busy(0, &info, u64::MAX, false).is_some(),
+        "app\\.git\\info is not held busy"
+    );
+    fake.disk.apply(
+        &FsOp::Content {
+            unit: 0,
+            path: exclude.clone(),
+            content: b"secret*\n*.bak\n".to_vec(),
+        },
+        now + 10,
+    );
+    rest(&mut index, &mut fake, "the exclude edited while its folder is busy");
+    if let Some(unit) = fake.disk.unit_mut(0) {
+        unit.busy.clear();
+    }
+    fake.disk.apply(
+        &FsOp::Content {
+            unit: 0,
+            path: exclude,
+            content: b"secret*\nmain.rs\n".to_vec(),
+        },
+        now + 20,
+    );
+    rest(&mut index, &mut fake, "the exclude edited again");
+    assert!(
+        !answers(&index, &fake),
+        "main.rs answers though the exclude edited after a busy probe hides it"
+    );
+}
+
+/// A folder a rule input lies in whose probe answered busy with nothing learned before is
+/// probed again at each wake that happens anyway, and followed once it opens (D334; C5c3.9
+/// class D, seed 96: `app\.git\info` busy at a start's read of the repository).
+#[test]
+fn a_watch_never_learned_is_probed_again() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index = Real::open(&mut fake, 1, settings.clone(), Bounds::FULL, &()).expect("opens");
+    let rest = |index: &mut Real, fake: &mut Fake, after: &str| {
+        for _ in 0..400 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    };
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let info = vec![
+        units("Users"),
+        units("me"),
+        units("Projects"),
+        units("app"),
+        units(".git"),
+        units("info"),
+    ];
+    let answers = |index: &Real, fake: &Fake| {
+        index
+            .search()
+            .rows(&fake.store)
+            .expect("published")
+            .iter()
+            .any(|row| row.path == "C:\\Users\\me\\Projects\\app\\src\\main.rs")
+    };
+    rest(&mut index, &mut fake, "the open");
+    assert!(answers(&index, &fake), "main.rs did not answer at the start");
+    drop(index);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+    assert!(
+        fake.disk.hold_busy(0, &info, u64::MAX, false).is_some(),
+        "app\\.git\\info is not held busy"
+    );
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens again");
+    rest(&mut index, &mut fake, "the start with the folder busy");
+    // Edited while no watch hears it.
+    fake.disk.apply(
+        &FsOp::Content {
+            unit: 0,
+            path: [info, vec![units("exclude")]].concat(),
+            content: b"secret*\nmain.rs\n".to_vec(),
+        },
+        now + 20,
+    );
+    rest(&mut index, &mut fake, "the exclude edited while its folder is busy");
+    if let Some(unit) = fake.disk.unit_mut(0) {
+        unit.busy.clear();
+    }
+    // The wake that happens anyway (a summon) once the folder frees.
+    index.summon(&mut fake);
+    rest(&mut index, &mut fake, "the summon");
+    assert!(
+        !answers(&index, &fake),
+        "main.rs answers though the exclude edited while its folder was busy hides it"
+    );
+}
+
 /// The keys of the folders listed since the fake's log began, in order.
 fn listed_keys(fake: &Fake) -> Vec<FolderKey> {
     fake.calls
@@ -7083,8 +7342,12 @@ fn in_step_points_reach_the_index() {
         let mut alone = Config::of(flaw);
         alone.ignoring = all_points_but(Some(point));
         red_through(20, &alone, "at a quiet rest");
-        // Since roots are added anywhere, seed 19 reaches `NoStamp` with every point applied at
-        // once (C5c1.9 finding 12): its point is shown to reach it, not to be all that does.
+        // `NoStamp` reddens with every point applied at once too (seed 19 step 7): the toy lists
+        // a folder more than once a wake, and its compare crawl's held listing copies the
+        // folder's rules from before the wake, which `NoStamp` appends however old (measured
+        // over this case's runs: 15,789 held listings older than a later one of the same folder
+        // in the same wake, 219 of them differing, 204 in their rule files alone). Its point is
+        // shown to reach it, not to be all that does; the green leg stays dropped (D334).
         if flaw == Flaw::NoStamp {
             continue;
         }
