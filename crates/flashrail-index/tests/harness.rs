@@ -1117,6 +1117,9 @@ struct Stats {
     placeholders: u64,
     /// Allowed rows and paths a quiet rest kept for a unit away at it (D335, `kept_while_away`).
     away: u64,
+    /// Rows the first publish after a stop lacked below a root removed with a skip switch
+    /// turned off since the last publish (D318, `unread_after_rescope`).
+    rescoped: u64,
 }
 
 /// The events waiting to be told to the index.
@@ -1167,6 +1170,10 @@ struct World {
     /// the last publish before a stop no longer showed had its removal published (card F1.1c,
     /// C2).
     shown_since_rest: HashSet<Row>,
+    /// The roots removed since the last publish the harness saw, by unit and folded path, and
+    /// whether a skip switch turned off since then (`unread_after_rescope`).
+    roots_left: Vec<(UnitId, String)>,
+    skips_off: bool,
     /// Events the index is told of before its next wake, each a call of its own: the settings
     /// changed, a unit came or went, the power changed (card F1.1c, C1).
     notify: Notify,
@@ -1402,6 +1409,25 @@ impl World {
         }
     }
 
+    /// Notes, before the settings the index reads move to the model's scope, the roots this
+    /// change removed and whether it turned a skip switch off (`unread_after_rescope`).
+    fn note_rescope(&mut self) {
+        let old = self.scope_now.borrow().clone();
+        let new = &self.model.scope;
+        for root in &old.roots {
+            if new.roots.iter().any(|kept| folded(kept) == folded(root)) {
+                continue;
+            }
+            if let Some(unit) = unit_of_path(&self.model, root) {
+                self.roots_left.push((unit, folded(root)));
+            }
+        }
+        let (was, now) = (old.skips, new.skips);
+        if (was.rules && !now.rules) || (was.junk && !now.junk) || (was.hidden && !now.hidden) {
+            self.skips_off = true;
+        }
+    }
+
     /// Applies one operation's changes to the model and the fake: the same verdict from both.
     fn apply(&mut self, index: usize, op: &Op, disk: &mut Disk, at: u32) {
         self.order.push((self.step, index, self.in_burst));
@@ -1437,6 +1463,7 @@ impl World {
                     | Action::Skip { .. }
             )
         }) {
+            self.note_rescope();
             *self.scope_now.borrow_mut() = self.model.scope.clone();
             let added = self.excluded_now();
             self.shut_since.extend(added);
@@ -1573,6 +1600,8 @@ impl World {
     /// Rows a publish showed: kept until the next rest for the crash check (card F1.1c, C2).
     fn shown(&mut self, rows: &[Row]) {
         self.shown_since_rest.extend(rows.iter().cloned());
+        self.roots_left.clear();
+        self.skips_off = false;
     }
 
     /// An in-step check of what the index answers now.
@@ -1621,6 +1650,11 @@ impl World {
                 .get(row)
                 .is_some_and(|presence| presence.single() && presence.present)
             {
+                // A row the scope moved under since that publish is read again first (D318).
+                if unread_after_rescope(&self.roots_left, self.skips_off, row) {
+                    self.stats.rescoped += 1;
+                    continue;
+                }
                 self.failed_row.get_or_insert_with(|| row.clone());
                 self.fail(format!(
                     "the first publish after a stop lost a row the index had published, admitted without a gap since: {row:?}"
@@ -1935,6 +1969,19 @@ fn kept_while_away<T: Clone>(
         .filter(|one| away.contains(&unit(one)))
         .cloned()
         .collect()
+}
+
+/// Whether the first publish after a stop may lack a row the last publish showed because the
+/// scope moved under it since (D318 by analogy): a root above the row was removed and a skip
+/// switch turned off, so the model admits the row now through a folder the index last listed
+/// under the stricter switch, as a `Chain` entry. Such a folder shows nothing below it until it
+/// is read again, as a removed exclusion shows nothing until it is read; the next quiet rest
+/// holds the row exactly, so a loss that outlives the read is red there.
+fn unread_after_rescope(roots_left: &[(UnitId, String)], skips_off: bool, row: &Row) -> bool {
+    skips_off
+        && roots_left
+            .iter()
+            .any(|(unit, root)| *unit == row.unit && within(&folded(&row.path), root))
 }
 
 /// A write to a linked file, before the model takes it (the link allowance, SECTION-SCOPE 3.6):
@@ -5393,6 +5440,8 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
         stopped_rows: None,
         bounds: generator.bounds,
         shown_since_rest: HashSet::new(),
+        roots_left: Vec::new(),
+        skips_off: false,
         notify: Notify::default(),
         owed: None,
         held: HashMap::new(),
@@ -8090,6 +8139,36 @@ fn a_folder_hidden_under_a_busy_parent_shows_one_version() {
     );
 }
 
+/// The first publish after a stop may lack a row below a root removed since the last publish
+/// only when a skip switch turned off too (seeds 16, 72 and 166: `AppData` and `target`, junk
+/// names the index last listed as `Chain` entries, admit their content once the junk switch is
+/// off and the root above goes, and show it once they are read again).
+#[test]
+fn a_first_publish_reads_again_only_below_a_root_left_with_a_switch_off() {
+    let row = Row {
+        unit: 0,
+        path: "C:\\Users\\me\\AppData\\Local\\work\\draft.md".to_string(),
+        is_dir: false,
+        kib: 2,
+        time: 1,
+        demoted: false,
+    };
+    let left = vec![(0, folded("C:\\Users\\me\\AppData\\Local\\work"))];
+    assert!(
+        unread_after_rescope(&left, true, &row),
+        "a row below a root left with a switch turned off is held to the last publish"
+    );
+    assert!(
+        !unread_after_rescope(&left, false, &row),
+        "a row below a root left with every switch as it was is let go"
+    );
+    let other = vec![(0, folded("C:\\Users\\me\\Documents"))];
+    assert!(
+        !unread_after_rescope(&other, true, &row),
+        "a row below no root left is let go"
+    );
+}
+
 /// The keys of the folders listed since the fake's log began, in order.
 fn listed_keys(fake: &Fake) -> Vec<FolderKey> {
     fake.calls
@@ -8168,6 +8247,7 @@ fn equals_model<I: IndexUnderTest>(
         stats.links += run.stats.links;
         stats.placeholders += run.stats.placeholders;
         stats.away += run.stats.away;
+        stats.rescoped += run.stats.rescoped;
         stats.most_busy = stats.most_busy.max(run.stats.most_busy);
         for (kind, count) in &run.stats.applied {
             *stats.applied.entry(*kind).or_default() += count;
@@ -8200,14 +8280,15 @@ fn equals_model<I: IndexUnderTest>(
         stats.rests, stats.queries, times[0], times[1], times[2], times[3], times[4]
     );
     println!(
-        "INDEX_EQUALS_MODEL quiet rests {} of {}; steps ending with a name pair {}; most folders busy at once {}; rows the link allowance took {}; rows the placeholder allowance took {}; allowances kept for units away {}",
+        "INDEX_EQUALS_MODEL quiet rests {} of {}; steps ending with a name pair {}; most folders busy at once {}; rows the link allowance took {}; rows the placeholder allowance took {}; allowances kept for units away {}; rows a first publish read again after a scope change {}",
         stats.quiet,
         stats.steps,
         stats.pairs,
         stats.most_busy,
         stats.links,
         stats.placeholders,
-        stats.away
+        stats.away,
+        stats.rescoped
     );
     println!(
         "INDEX_EQUALS_MODEL operations applied whole by kind {:?}",
