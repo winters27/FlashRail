@@ -203,6 +203,12 @@ trait IndexUnderTest: Sized {
     fn store_check(&self, _store: &dyn Storage) -> Result<(), String> {
         Ok(())
     }
+    /// Whether the index holds a pointer, its own word on where a folder is, for the folder of
+    /// fake key `key`: the placeholder allowance takes only a placeholder it holds none for
+    /// (D331). An index that does not say holds one for every folder, and is allowed nothing.
+    fn points_to(&self, _store: &dyn Storage, _unit: UnitId, _key: u128) -> bool {
+        true
+    }
 }
 
 /// An index that claims nothing about how it answers: every rest asks it every query.
@@ -1107,6 +1113,8 @@ struct Stats {
     widest_quiet_gap: u64,
     /// Rows a quiet rest took by the link allowance (SECTION-SCOPE 3.6, `link_stale`).
     links: u64,
+    /// Rows a quiet rest took by the placeholder allowance (D331, `placeholder_stale`).
+    placeholders: u64,
 }
 
 /// The events waiting to be told to the index.
@@ -1186,6 +1194,11 @@ struct World {
     /// The index rows the last quiet rest took by the link allowance: they stand between quiet
     /// rests until their folder lists.
     link_rows: HashSet<Row>,
+    /// The wake each folder last had an action at or in it, by unit and model key
+    /// (`folders_moved`).
+    folder_moves: HashMap<(UnitId, u64), u64>,
+    /// The index rows the last quiet rest took by the placeholder allowance.
+    placeholder_rows: HashSet<Row>,
 }
 
 impl World {
@@ -1385,6 +1398,9 @@ impl World {
             if let Some((unit, link, path)) = linked_write(&self.model, action) {
                 self.linked_writes.push((unit, link, path, self.wakes));
             }
+            for folder in folders_moved(&self.model, action) {
+                self.folder_moves.insert(folder, self.wakes);
+            }
         }
         let applied = apply_op(&mut self.model, disk, &mut self.keys, op, at);
         if let Some(disagreed) = applied.disagreed {
@@ -1489,6 +1505,7 @@ impl World {
             if !self.since_quiet.had(&self.model, row)
                 && !shows_its_stored_time(&self.shut_since, &self.since_quiet, &self.model, row)
                 && !self.link_rows.contains(row)
+                && !self.placeholder_rows.contains(row)
             {
                 let why = self.why(row);
                 self.failed_row.get_or_insert_with(|| row.clone());
@@ -1701,7 +1718,7 @@ impl World {
                 // The link allowance (SECTION-SCOPE 3.6): a row whose file was written through a
                 // name nothing admits keeps its old size and time until its folder lists. The
                 // model's row is replaced by the index's for the comparison and the queries.
-                let allowed = link_stale(
+                let mut allowed = link_stale(
                     &self.model,
                     &self.keys,
                     &self.listed,
@@ -1711,6 +1728,20 @@ impl World {
                 );
                 self.stats.links += allowed.len() as u64;
                 self.link_rows = allowed.iter().map(|(_, row)| row.clone()).collect();
+                // The placeholder allowance (D331): a placeholder the index holds no pointer for
+                // keeps its row's time until its parent's next listing.
+                let points = |unit: UnitId, key: u128| index.points_to(store, unit, key);
+                let placeholders = placeholder_stale(
+                    &self.model,
+                    &self.keys,
+                    (&self.listed, &self.folder_moves),
+                    &points,
+                    &rows,
+                    &model_rows,
+                );
+                self.stats.placeholders += placeholders.len() as u64;
+                self.placeholder_rows = placeholders.iter().map(|(_, row)| row.clone()).collect();
+                allowed.extend(placeholders);
                 if !allowed.is_empty() {
                     for (wanted, row) in allowed {
                         if let Some(at) = model_rows.iter().position(|one| *one == wanted) {
@@ -1903,6 +1934,83 @@ fn note_listings(
             listed.insert((unit, key), wake);
         }
     }
+}
+
+/// The folders whose own time an action may move, before the model takes it, by unit and model
+/// key: each folder that holds a path the action names, and the path itself when a folder.
+fn folders_moved(model: &Model, action: &Action) -> Vec<(UnitId, u64)> {
+    let mut out = Vec::new();
+    for (unit, rel) in action_paths(action) {
+        let above = &rel[..rel.len().saturating_sub(1)];
+        for at in [above, rel.as_slice()] {
+            let folder = model.node(unit, at).filter(|node| node.kind == Kind::Folder);
+            if let Some(node) = folder {
+                out.push((unit, node.key));
+            }
+        }
+    }
+    out
+}
+
+/// The placeholder allowance (D331's addition): a placeholder the index holds no pointer for
+/// (never listed as a folder, or forgotten by a rebuild, which keeps only placed folders) is no
+/// folder a record in it can climb to, so its row keeps the time its parent's last listing read
+/// until that parent lists again. Each pair of a model row and the index row at its path that
+/// differs from it only by time, whose folder the model holds as a placeholder, `points` says
+/// the index holds no pointer for (by fake key), and whose parent has not listed in a later
+/// wake than the last action at or in it (`seen`: each folder's last listing by fake key, and
+/// each folder's last action by model key). Named by path and class, never a seed.
+fn placeholder_stale(
+    model: &Model,
+    keys: &KeyMap,
+    seen: (&HashMap<(UnitId, u128), u64>, &HashMap<(UnitId, u64), u64>),
+    points: &dyn Fn(UnitId, u128) -> bool,
+    rows: &[Row],
+    model_rows: &[Row],
+) -> Vec<(Row, Row)> {
+    let (listed, moves) = seen;
+    let index_set: HashSet<&Row> = rows.iter().collect();
+    let model_set: HashSet<&Row> = model_rows.iter().collect();
+    let unmatched: HashMap<(UnitId, &str), &Row> = model_rows
+        .iter()
+        .filter(|row| row.is_dir && !index_set.contains(row))
+        .map(|row| ((row.unit, row.path.as_str()), row))
+        .collect();
+    let mut out = Vec::new();
+    for row in rows.iter().filter(|row| row.is_dir && !model_set.contains(row)) {
+        let Some(wanted) = unmatched.get(&(row.unit, row.path.as_str())) else {
+            continue;
+        };
+        if wanted.demoted != row.demoted || wanted.kib != row.kib {
+            continue;
+        }
+        let Some((unit, rel)) = model.locate(std::path::Path::new(&row.path)) else {
+            continue;
+        };
+        let (Some(node), Some((_, above))) = (model.node(unit, &rel), rel.split_last()) else {
+            continue;
+        };
+        if !node.recall {
+            continue;
+        }
+        let Some(own) = keys.fake.get(&(unit, node.key)) else {
+            continue;
+        };
+        if points(unit, *own) {
+            continue;
+        }
+        let Some(moved) = moves.get(&(unit, node.key)) else {
+            continue;
+        };
+        let parent = model
+            .node(unit, above)
+            .and_then(|folder| keys.fake.get(&(unit, folder.key)))
+            .and_then(|key| listed.get(&(unit, *key)));
+        if parent.is_none_or(|last| last <= moved) {
+            out.push(((*wanted).clone(), row.clone()));
+        }
+    }
+    out
 }
 
 /// The link allowance (SECTION-SCOPE 3.6): a file written through a name in a folder nothing
@@ -4702,6 +4810,17 @@ impl IndexUnderTest for Real {
         index.search().liveness(store)
     }
 
+    fn points_to(&self, store: &dyn Storage, unit: UnitId, key: u128) -> bool {
+        let Some(tables) = self.engine.index.tables(unit) else {
+            return false;
+        };
+        // A store that does not read says nothing: no allowance.
+        match tables.read(store) {
+            Ok(read) => read.pointer(key as u64).is_some(),
+            Err(_) => true,
+        }
+    }
+
     fn explain(&self, store: &dyn Storage, row: &Row) -> String {
         let index = &self.engine.index;
         let mount = self.mounts.get(&row.unit).cloned().unwrap_or_default();
@@ -5251,6 +5370,8 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
         listed: HashMap::new(),
         linked_writes: Vec::new(),
         link_rows: HashSet::new(),
+        folder_moves: HashMap::new(),
+        placeholder_rows: HashSet::new(),
     }));
     {
         // The world starts quiet.
@@ -7163,6 +7284,147 @@ fn the_link_allowance_takes_a_write_through_a_dropped_name_until_its_folder_list
     );
 }
 
+/// A placeholder the index holds no pointer for is no folder a record in it can climb to: its
+/// row keeps the time its parent's last listing read until that parent lists again (D331's
+/// addition). The placeholder allowance takes such a row, not one the index holds a pointer
+/// for, and not once the parent has listed since (C5c5.9 class G, seed 29: `D:\Wide`, which
+/// the index held no header of, a folder made in it).
+#[test]
+fn the_placeholder_allowance_takes_a_placeholder_with_no_pointer_until_its_parent_lists() {
+    fn rest(
+        index: &mut Real,
+        fake: &mut Fake,
+        wakes: &mut u64,
+        listed: &mut HashMap<(UnitId, u128), u64>,
+        after: &str,
+    ) {
+        for _ in 0..400 {
+            *wakes += 1;
+            let woke = index.wake(fake);
+            note_listings(&mut fake.calls, *wakes, listed);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    }
+    let generator = Generator::new(0);
+    let mut model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    let mut keys = fake_of(&model, &mut fake.disk);
+    fake.calls = Some(Vec::new());
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let mut wakes = 0;
+    let mut listed: HashMap<(UnitId, u128), u64> = HashMap::new();
+    let mut moves: HashMap<(UnitId, u64), u64> = HashMap::new();
+    rest(&mut index, &mut fake, &mut wakes, &mut listed, "the open");
+    let path = |names: &[&str]| -> Rel { names.iter().map(|name| Name::new(name)).collect() };
+    let act = |model: &mut Model, fake: &mut Fake, action: &Action, at: u32, wake: u64| {
+        let moved = folders_moved(model, action);
+        model.apply(action, at).expect("the model takes it");
+        fake.disk
+            .apply(&fs_op(action, false).expect("a change to the disk"), at);
+        moved.into_iter().map(move |folder| (folder, wake))
+    };
+    // `D:\Cloud`, made a placeholder before any record of it is read, and its records lost: the
+    // compare crawl the gap starts meets it as a placeholder and never lists it.
+    let cloud = Action::Create {
+        unit: 1,
+        parent: Vec::new(),
+        name: Name::new("Cloud"),
+        kind: Kind::Folder,
+        kib: 0,
+        hidden: false,
+        content: Vec::new(),
+    };
+    moves.extend(act(&mut model, &mut fake, &cloud, now + 10, wakes));
+    let dehydrate = Action::Recall {
+        unit: 1,
+        path: path(&["Cloud"]),
+        on: true,
+    };
+    moves.extend(act(&mut model, &mut fake, &dehydrate, now + 10, wakes));
+    let model_key = model.node(1, &path(&["Cloud"])).expect("Cloud in the model").key;
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let fake_key = fake.disk.node(1, &[units("Cloud")]).expect("Cloud on the disk").key;
+    keys.pair(1, model_key, fake_key);
+    if let Some(unit) = fake.disk.unit_mut(1) {
+        unit.journal.truncate();
+    }
+    rest(&mut index, &mut fake, &mut wakes, &mut listed, "the gap");
+    let inside = Action::Create {
+        unit: 1,
+        parent: path(&["Cloud"]),
+        name: Name::new("a.txt"),
+        kind: Kind::File,
+        kib: 1,
+        hidden: false,
+        content: Vec::new(),
+    };
+    moves.extend(act(&mut model, &mut fake, &inside, now + 20, wakes));
+    rest(&mut index, &mut fake, &mut wakes, &mut listed, "the file made inside it");
+    let sorted = |mut rows: Vec<Row>| {
+        rows.sort();
+        rows
+    };
+    let rows = sorted(index.search().rows(&fake.store).expect("published"));
+    let model_rows = sorted(model.entries());
+    let stale = rows
+        .iter()
+        .find(|row| row.path == "D:\\Cloud")
+        .expect("D:\\Cloud answers")
+        .clone();
+    assert_eq!(
+        stale.time,
+        now + 10,
+        "D:\\Cloud was not left at its old time, so the case shows nothing"
+    );
+    let points = |unit: UnitId, key: u128| index.points_to(&fake.store, unit, key);
+    let seen = (&listed, &moves);
+    let allowed = placeholder_stale(&model, &keys, seen, &points, &rows, &model_rows);
+    assert!(
+        allowed.len() == 1 && allowed[0].1 == stale && allowed[0].0.time == now + 20,
+        "the allowance does not take the placeholder the index holds no pointer for: {allowed:?}"
+    );
+    // One the index holds a pointer for is listed alone by its records (D331 item 1): nothing is
+    // allowed.
+    let held = |_: UnitId, _: u128| true;
+    assert!(
+        placeholder_stale(&model, &keys, seen, &held, &rows, &model_rows).is_empty(),
+        "the allowance takes a placeholder the index holds a pointer for"
+    );
+    // `D:\` lists for a file made there.
+    let beside = Action::Create {
+        unit: 1,
+        parent: Vec::new(),
+        name: Name::new("b.txt"),
+        kind: Kind::File,
+        kib: 1,
+        hidden: false,
+        content: Vec::new(),
+    };
+    moves.extend(act(&mut model, &mut fake, &beside, now + 30, wakes));
+    rest(&mut index, &mut fake, &mut wakes, &mut listed, "the file made beside it");
+    let fresh = index
+        .search()
+        .rows(&fake.store)
+        .expect("published")
+        .into_iter()
+        .any(|row| row.path == "D:\\Cloud" && row.time == now + 20);
+    assert!(fresh, "D:\\Cloud keeps its old time after its parent listed");
+    let points = |unit: UnitId, key: u128| index.points_to(&fake.store, unit, key);
+    let seen = (&listed, &moves);
+    let allowed = placeholder_stale(&model, &keys, seen, &points, &rows, &model_rows);
+    assert!(
+        allowed.is_empty(),
+        "the allowance stands after the placeholder's parent listed: {allowed:?}"
+    );
+}
+
 /// The keys of the folders listed since the fake's log began, in order.
 fn listed_keys(fake: &Fake) -> Vec<FolderKey> {
     fake.calls
@@ -7239,6 +7501,7 @@ fn equals_model<I: IndexUnderTest>(
         stats.steps += run.stats.steps;
         stats.pairs += run.stats.pairs;
         stats.links += run.stats.links;
+        stats.placeholders += run.stats.placeholders;
         stats.most_busy = stats.most_busy.max(run.stats.most_busy);
         for (kind, count) in &run.stats.applied {
             *stats.applied.entry(*kind).or_default() += count;
@@ -7271,8 +7534,8 @@ fn equals_model<I: IndexUnderTest>(
         stats.rests, stats.queries, times[0], times[1], times[2], times[3], times[4]
     );
     println!(
-        "INDEX_EQUALS_MODEL quiet rests {} of {}; steps ending with a name pair {}; most folders busy at once {}; rows the link allowance took {}",
-        stats.quiet, stats.steps, stats.pairs, stats.most_busy, stats.links
+        "INDEX_EQUALS_MODEL quiet rests {} of {}; steps ending with a name pair {}; most folders busy at once {}; rows the link allowance took {}; rows the placeholder allowance took {}",
+        stats.quiet, stats.steps, stats.pairs, stats.most_busy, stats.links, stats.placeholders
     );
     println!(
         "INDEX_EQUALS_MODEL operations applied whole by kind {:?}",
