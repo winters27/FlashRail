@@ -840,6 +840,14 @@ fn chunk<P: EngineIo + Lister>(
             carried: None,
         })
         .collect();
+    // A watch record that names a folder by an 8.3 alias is listed by the long name its parent's
+    // listing in this chunk reports for it (design 5.2): its parent is asked first, by depth.
+    // Each alias those listings report, by the parent's path, only while such a record is asked.
+    let alias_asked = wake.iter().any(|item| match &item.target {
+        Target::Path(names) => names.last().is_some_and(|last| last.contains(&u16::from(b'~'))),
+        Target::Key(_) => false,
+    });
+    let mut aliases: Vec<(Vec<Vec<u16>>, Vec<u16>, Vec<u16>)> = Vec::new();
     let mut stack: Vec<Item> = Vec::new();
     // Each folder listed in this chunk, and whether deep: one listed deep is not listed again.
     let mut listed: HashMap<u64, bool> = HashMap::new();
@@ -883,8 +891,15 @@ fn chunk<P: EngineIo + Lister>(
             first = Some(io.clock_now_ms());
         }
         count += 1;
+        let item = expanded(&aliases, item);
         let stamp = index.take_stamp(site.unit);
         let listing = io.list(site.unit, &item.target);
+        if alias_asked {
+            aliases.extend(listing.children.iter().filter_map(|child| {
+                let short = child.short.as_ref()?;
+                Some((listing.path.clone(), short.clone(), child.name.clone()))
+            }));
+        }
         io.reach(Point::CrawlListingThenAppend);
         take(
             io,
@@ -907,6 +922,32 @@ fn chunk<P: EngineIo + Lister>(
         }
     }
     Ok(())
+}
+
+/// An item whose path ends in an alias a listing of its parent reported: the same item by the
+/// long name (design 5.2). Names are compared folded, as a watch spells them.
+fn expanded(aliases: &[(Vec<Vec<u16>>, Vec<u16>, Vec<u16>)], item: Item) -> Item {
+    let Target::Path(names) = &item.target else {
+        return item;
+    };
+    let Some((last, above)) = names.split_last() else {
+        return item;
+    };
+    let same = |one: &[u16], two: &[u16]| {
+        same_name(false, &records::wtf8(one), &records::wtf8(two))
+    };
+    let found = aliases.iter().find(|(parent, short, _)| {
+        same(short, last)
+            && parent.len() == above.len()
+            && parent.iter().zip(above).all(|(one, two)| same(one, two))
+    });
+    match found {
+        Some((parent, _, name)) => Item {
+            target: Target::Path([parent.as_slice(), std::slice::from_ref(name)].concat()),
+            ..item
+        },
+        None => item,
+    }
 }
 
 /// One listing of a chunk: what it hands the batch, and, when deep, its children to list next.

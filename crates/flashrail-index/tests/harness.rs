@@ -7582,6 +7582,69 @@ fn a_watch_never_learned_is_probed_again() {
     );
 }
 
+/// A watch record of a folder's own change that names the folder by its 8.3 alias lists the
+/// folder itself: its parent's listing does not show a refusal (seed 280: `E:\Rs-.d OA24`
+/// refused, its record named `RS-~1.DOA`, and its files kept answering).
+#[test]
+fn a_watch_record_by_an_alias_lists_the_folder_itself() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let rest = |index: &mut Real, fake: &mut Fake, after: &str| {
+        for _ in 0..400 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    };
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let folder = vec![units("Stick"), units("Long Folder Name")];
+    let answers = |index: &Real, fake: &Fake| {
+        index
+            .search()
+            .rows(&fake.store)
+            .expect("published")
+            .iter()
+            .any(|row| row.path == "E:\\Stick\\Long Folder Name\\a b c.txt")
+    };
+    rest(&mut index, &mut fake, "the open");
+    assert!(answers(&index, &fake), "a b c.txt did not answer at the start");
+    let alias = fake
+        .disk
+        .node(2, &folder)
+        .and_then(|node| node.short.clone())
+        .expect("Long Folder Name has an alias");
+    // The refusal, and the watch's record of it by the alias alone.
+    fake.disk.apply(
+        &FsOp::Refused {
+            unit: 2,
+            path: folder.clone(),
+            on: true,
+            record: false,
+        },
+        now + 10,
+    );
+    let by_alias = vec![units("Stick"), alias];
+    fake.disk.unit_mut(2).expect("E:").watch.push(
+        by_alias,
+        flashrail_index::platform::fake::watch::WatchAction::Modified,
+        true,
+    );
+    rest(&mut index, &mut fake, "the refusal");
+    assert!(
+        !answers(&index, &fake),
+        "a file of a folder refused answers after a watch record named it by its alias"
+    );
+}
+
 /// A file written through a name in a folder nothing admits keeps its old size and time under
 /// its other names until their folder lists (SECTION-SCOPE 3.6): the link allowance takes such a
 /// row, and no longer once its folder has listed (C5c3.9 finding 2, seed 103: a hard link of a

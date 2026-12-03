@@ -2030,6 +2030,12 @@ impl Look<'_, '_> {
                             }
                         }
                         None if deep => out.push((Target::Path(own.clone()), true)),
+                        // A folder's own change named by an 8.3 alias its parent does not hold:
+                        // its parent's listing does not show what changed (its refusal, its
+                        // attributes), so it is listed alone, by the path the open expands.
+                        None if last.contains(&u16::from(b'~')) => {
+                            out.push((Target::Path(own.clone()), false));
+                        }
                         None => {}
                     }
                 }
