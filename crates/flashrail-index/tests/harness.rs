@@ -1115,6 +1115,8 @@ struct Stats {
     links: u64,
     /// Rows a quiet rest took by the placeholder allowance (D331, `placeholder_stale`).
     placeholders: u64,
+    /// Allowed rows and paths a quiet rest kept for a unit away at it (D335, `kept_while_away`).
+    away: u64,
 }
 
 /// The events waiting to be told to the index.
@@ -1344,6 +1346,16 @@ impl World {
                 let unit = unit_of_path(&self.model, path)?;
                 Some((unit, folded(path.trim_end_matches('\\'))))
             })
+            .collect()
+    }
+
+    /// The units away now.
+    fn away_now(&self) -> HashSet<UnitId> {
+        self.model
+            .units
+            .iter()
+            .filter(|unit| !unit.present)
+            .map(|unit| unit.id)
             .collect()
     }
 
@@ -1727,7 +1739,11 @@ impl World {
                     &model_rows,
                 );
                 self.stats.links += allowed.len() as u64;
-                self.link_rows = allowed.iter().map(|(_, row)| row.clone()).collect();
+                // A unit away now keeps the rows the rests before allowed it (D335).
+                let away = self.away_now();
+                let kept = kept_while_away(&self.link_rows, &away, |row| row.unit);
+                self.stats.away += kept.len() as u64;
+                self.link_rows = allowed.iter().map(|(_, row)| row.clone()).chain(kept).collect();
                 // The placeholder allowance (D331): a placeholder the index holds no pointer for
                 // keeps its row's time until its parent's next listing.
                 let points = |unit: UnitId, key: u128| index.points_to(store, unit, key);
@@ -1740,7 +1756,13 @@ impl World {
                     &model_rows,
                 );
                 self.stats.placeholders += placeholders.len() as u64;
-                self.placeholder_rows = placeholders.iter().map(|(_, row)| row.clone()).collect();
+                let kept = kept_while_away(&self.placeholder_rows, &away, |row| row.unit);
+                self.stats.away += kept.len() as u64;
+                self.placeholder_rows = placeholders
+                    .iter()
+                    .map(|(_, row)| row.clone())
+                    .chain(kept)
+                    .collect();
                 allowed.extend(placeholders);
                 if !allowed.is_empty() {
                     for (wanted, row) in allowed {
@@ -1870,15 +1892,12 @@ impl World {
                 .widest_quiet_gap
                 .max(step - self.stats.last_quiet);
             self.stats.last_quiet = step;
-            let away: HashSet<UnitId> = self
-                .model
-                .units
-                .iter()
-                .filter(|unit| !unit.present)
-                .map(|unit| unit.id)
-                .collect();
+            let away = self.away_now();
             self.since_quiet.restart(&away);
+            let kept = kept_while_away(&self.shut_since, &away, |(unit, _)| *unit);
+            self.stats.away += kept.len() as u64;
             self.shut_since = self.excluded_now();
+            self.shut_since.extend(kept);
             // A unit away answers its store's rows when it comes back: nothing of it is closed.
             self.closed = self.closed_now();
             self.closed.retain(|(unit, _, _)| !away.contains(unit));
@@ -1900,6 +1919,22 @@ fn shows_its_stored_time(
     row: &Row,
 ) -> bool {
     shut_since.contains(&(row.unit, folded(&row.path))) && versions.had_earlier(model, row)
+}
+
+/// What a quiet rest keeps of an allowance the rests before it took, for the units away at it
+/// (D335). A unit away answers what its store held when it comes back, so its rows keep each
+/// allowance from the last quiet rest at which it was present until the next one, which holds
+/// them to the model exactly: a wrong row that outlives the return crawl is red there.
+fn kept_while_away<T: Clone>(
+    before: &HashSet<T>,
+    away: &HashSet<UnitId>,
+    unit: impl Fn(&T) -> UnitId,
+) -> Vec<T> {
+    before
+        .iter()
+        .filter(|one| away.contains(&unit(one)))
+        .cloned()
+        .collect()
 }
 
 /// A write to a linked file, before the model takes it (the link allowance, SECTION-SCOPE 3.6):
@@ -7673,6 +7708,33 @@ fn a_placeholder_moved_elsewhere_is_listed_alone() {
     );
 }
 
+/// A quiet rest keeps an allowance the rests before it took only for the units away at it
+/// (D335): a unit present there is held to the model exactly, so a wrong row that outlives its
+/// return crawl is red at the first quiet rest after it (seeds 101 and 225: `D:` and `E:` away
+/// at the last quiet rest, then a stored row read on their return).
+#[test]
+fn a_quiet_rest_keeps_allowances_only_for_units_away() {
+    let row = |unit: UnitId, path: &str| Row {
+        unit,
+        path: path.to_string(),
+        is_dir: true,
+        kib: 0,
+        time: 1,
+        demoted: false,
+    };
+    let before: HashSet<Row> = [row(1, "D:\\Data"), row(2, "E:\\Stick")].into_iter().collect();
+    let away: HashSet<UnitId> = [2].into_iter().collect();
+    assert_eq!(
+        kept_while_away(&before, &away, |row| row.unit),
+        vec![row(2, "E:\\Stick")],
+        "a quiet rest keeps another unit's rows than the one away at it"
+    );
+    assert!(
+        kept_while_away(&before, &HashSet::new(), |row| row.unit).is_empty(),
+        "a quiet rest at which every unit is present keeps an allowance"
+    );
+}
+
 /// The keys of the folders listed since the fake's log began, in order.
 fn listed_keys(fake: &Fake) -> Vec<FolderKey> {
     fake.calls
@@ -7750,6 +7812,7 @@ fn equals_model<I: IndexUnderTest>(
         stats.pairs += run.stats.pairs;
         stats.links += run.stats.links;
         stats.placeholders += run.stats.placeholders;
+        stats.away += run.stats.away;
         stats.most_busy = stats.most_busy.max(run.stats.most_busy);
         for (kind, count) in &run.stats.applied {
             *stats.applied.entry(*kind).or_default() += count;
@@ -7782,8 +7845,14 @@ fn equals_model<I: IndexUnderTest>(
         stats.rests, stats.queries, times[0], times[1], times[2], times[3], times[4]
     );
     println!(
-        "INDEX_EQUALS_MODEL quiet rests {} of {}; steps ending with a name pair {}; most folders busy at once {}; rows the link allowance took {}; rows the placeholder allowance took {}",
-        stats.quiet, stats.steps, stats.pairs, stats.most_busy, stats.links, stats.placeholders
+        "INDEX_EQUALS_MODEL quiet rests {} of {}; steps ending with a name pair {}; most folders busy at once {}; rows the link allowance took {}; rows the placeholder allowance took {}; allowances kept for units away {}",
+        stats.quiet,
+        stats.steps,
+        stats.pairs,
+        stats.most_busy,
+        stats.links,
+        stats.placeholders,
+        stats.away
     );
     println!(
         "INDEX_EQUALS_MODEL operations applied whole by kind {:?}",
