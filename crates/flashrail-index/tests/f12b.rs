@@ -1946,6 +1946,100 @@ fn a_root_s_way_and_a_newer_word_below_are_asked_alone() {
     assert_eq!(tree.debt(&read.base, 2), Some(Debt::Look));
 }
 
+/// A folder has one parent: one that two current folders list, the tree placing it in one, owes
+/// a listing of each, since one of the two is stale (D339; seed 211: `Taxes` moved from
+/// `Documents` into `MobileSync` while busy, its move's records lost in a journal gap). The tree
+/// meets the second holder after the place (the pointer names the old parent) or before it (the
+/// pointer names the new one); both owe.
+#[test]
+fn a_folder_two_current_folders_list_owes_each_a_listing() {
+    let mut fake = Fake::new(1);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "P", 2);
+    disk.mkdir(2, "C", 3);
+    disk.put(3, file("c.txt", 1));
+    disk.mkdir(1, "Q", 4);
+    let mut index = based_on(&mut fake, scope(), &disk);
+    // C moves from P into Q. Q alone lists: C's pointer still names P, which still lists it.
+    disk.mv(3, 4);
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(4)]));
+    {
+        let tree = index.tree(0).expect("a tree");
+        let tables = index.tables(0).expect("tables");
+        let read = tables.read(&fake.store).expect("a read");
+        assert_eq!(
+            (tree.debt(&read.base, 2), tree.debt(&read.base, 4)),
+            (Some(Debt::Look), Some(Debt::Look)),
+            "P and Q, which both list C placed in P, are not each asked alone"
+        );
+    }
+    // P lists without C, and C lists itself: C is held once, in Q, and nothing is owed.
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(2), disk.listing(3)]));
+    let tree = index.tree(0).expect("a tree");
+    assert!(
+        !tree.owes(2) && !tree.owes(4),
+        "a folder is still asked once C is held once"
+    );
+    assert_eq!(paths(&index, &fake), ["C:\\Q\\C\\c.txt"]);
+
+    // The other order: C lists itself and Q lists, so C's pointer names Q, while P keeps its
+    // base listing of C.
+    let mut fake = Fake::new(2);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "P", 2);
+    disk.mkdir(2, "C", 3);
+    disk.put(3, file("c.txt", 1));
+    disk.mkdir(1, "Q", 4);
+    let mut index = based_on(&mut fake, scope(), &disk);
+    disk.mv(3, 4);
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(4), disk.listing(3)]));
+    let tree = index.tree(0).expect("a tree");
+    let tables = index.tables(0).expect("tables");
+    let read = tables.read(&fake.store).expect("a read");
+    assert_eq!(
+        (tree.debt(&read.base, 2), tree.debt(&read.base, 4)),
+        (Some(Debt::Look), Some(Debt::Look)),
+        "P and Q, which both list C placed in Q, are not each asked alone"
+    );
+}
+
+/// A folder placed nowhere whose own listing names a current parent that does not list it, and
+/// is newer than that parent's listing, owes the parent a listing: the parent's is the stale one
+/// (seed 211: a rebuild kept `Taxes` in the folder its pointer named and dropped it from the
+/// newer listing that held it, and `Taxes`'s own listing then named the folder that had dropped
+/// it).
+#[test]
+fn a_folder_s_own_word_asks_the_parent_that_does_not_list_it() {
+    let mut fake = Fake::new(1);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "P", 2);
+    disk.mkdir(2, "C", 3);
+    disk.put(3, file("c.txt", 1));
+    disk.mkdir(1, "Q", 4);
+    let mut index = based_on(&mut fake, scope(), &disk);
+    // C moves from P into Q. P lists and C lists itself; Q does not, so nothing lists C.
+    disk.mv(3, 4);
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(2), disk.listing(3)]));
+    {
+        let tree = index.tree(0).expect("a tree");
+        let tables = index.tables(0).expect("tables");
+        let read = tables.read(&fake.store).expect("a read");
+        assert!(!tree.owes(2), "P is asked though it listed after C left it");
+        assert_eq!(
+            tree.debt(&read.base, 4),
+            Some(Debt::Look),
+            "Q, which C's own newer listing names, is not asked alone"
+        );
+    }
+    // Q lists, placing C anew, and C lists again under it.
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(4), disk.listing(3)]));
+    assert!(
+        !index.tree(0).expect("a tree").owes(4),
+        "Q is still asked after it listed"
+    );
+    assert_eq!(paths(&index, &fake), ["C:\\Q\\C\\c.txt"]);
+}
+
 // ------------------------------------------------------------------ C4b: marks
 
 /// An index of unit 0 under `scope` and `bounds`.

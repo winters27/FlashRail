@@ -731,6 +731,9 @@ pub fn current_tree(
     // Folders a current folder lists that say they are elsewhere: that folder, and the name it
     // lists them by.
     let mut listed_nowhere: HashMap<u64, (u64, Vec<u8>)> = HashMap::new();
+    // Current folders that list a folder the tree placed in another folder: that folder, and the
+    // one the tree placed it in (D339).
+    let mut held_twice: Vec<(u64, u64)> = Vec::new();
     let mut owed: Vec<u64> = Vec::new();
     // Placed folders whose context leads to a named root below them, for the way debts.
     let mut leading: Vec<u64> = Vec::new();
@@ -964,7 +967,10 @@ pub fn current_tree(
             if !entry.kind.placed() || entry.key == 0 || entry.key == folder {
                 continue;
             }
-            if tree.is_placed(base, entry.key) {
+            if let Some((parent, _)) = tree.place_of(base, entry.key) {
+                if current && parent != folder {
+                    held_twice.push((folder, parent));
+                }
                 continue;
             }
             let child = rule.child(&walk, case, &entry.name, entry.kind, entry.key);
@@ -1057,9 +1063,37 @@ pub fn current_tree(
 
     // 3. What is owed (3.1): the blind (above), the folders placed nowhere, and the current
     // folders a root's way or a newer word below waits on.
-    for key in listed_nowhere.keys() {
-        if !tree.is_placed(base, *key) {
-            owed.push(*key);
+    for (key, (lister, _)) in &listed_nowhere {
+        match tree.place_of(base, *key) {
+            None => owed.push(*key),
+            Some((parent, _)) if parent != *lister => held_twice.push((*lister, parent)),
+            Some(_) => {}
+        }
+    }
+    // A folder has one parent: one that two current folders list, the tree placing it in one,
+    // owes a listing of each (D339). Moved while its old parent's records were lost (a busy
+    // folder, a journal gap), the stale one lists it until it lists again.
+    for (lister, parent) in held_twice {
+        if tree.is_current(base, lister) && tree.is_current(base, parent) {
+            owed.push(lister);
+            owed.push(parent);
+        }
+    }
+    // A folder placed nowhere whose own listing names a current parent that does not list it,
+    // and is newer than that parent's listing, owes the parent a listing: the parent's is the
+    // stale one (seed 211: a rebuild wrote `Taxes` in the old parent alone, and the newer
+    // listing that held it lost it). A listing of the parent newer than the record ends it.
+    for folder in tables.folders.values() {
+        let header = &folder.header;
+        let (key, parent) = (header.key, header.parent);
+        if key == root || header.outcome == Outcome::Unlisted || tree.is_placed(base, key) {
+            continue;
+        }
+        if tree.is_current(base, parent)
+            && header.stamp > durable(parent)
+            && !tables.lists(parent, header.name, key)
+        {
+            owed.push(parent);
         }
     }
     // A way: the walk of a root stops at a current folder that is older than the root's mark, or
