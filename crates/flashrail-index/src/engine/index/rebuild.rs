@@ -1,7 +1,7 @@
 //! The rebuild (design 6.1): begun at `L`, built a step at a time over tables of its own with
 //! batches between, flushed, read back, and handed to the switch.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::super::base::{Base, Mapping};
@@ -32,6 +32,8 @@ pub(super) struct Building {
     list: Mapping,
     at: u64,
     upto: u64,
+    /// The folders the build writes in one holder alone (`kept_of`), once the snapshot is in.
+    kept: Option<HashMap<u64, u64>>,
 }
 
 impl Building {
@@ -159,6 +161,7 @@ impl Index {
             list,
             at: HEADER as u64,
             upto: snapshot,
+            kept: None,
         });
         self.job = Some(Job::Rebuild {
             unit: id,
@@ -246,6 +249,7 @@ impl Index {
             tables: &building.tables,
             tree: &building.tree,
             scope: &building.scope,
+            kept: &mut building.kept,
         };
         let job = &mut building.job;
         let memory = &self.memory;

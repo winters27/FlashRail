@@ -12,7 +12,7 @@
 //! records a `COMMIT` follows.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -295,6 +295,8 @@ struct LiveTree<'a> {
     tables: &'a Tables,
     tree: &'a Tree,
     scope: &'a StoredScope,
+    /// `kept_of` the tables and the tree, worked out at the build's first read.
+    kept: &'a mut Option<HashMap<u64, u64>>,
 }
 
 impl Live for LiveTree<'_> {
@@ -303,8 +305,54 @@ impl Live for LiveTree<'_> {
         io: &dyn Storage,
         key: u64,
     ) -> Result<Option<FolderContent>, StoreError> {
-        Ok(self.live(&self.tables.read(io)?, key))
+        let tables = self.tables.read(io)?;
+        if self.kept.is_none() {
+            *self.kept = Some(kept_of(&tables, self.tree));
+        }
+        Ok(self.live(&tables, key))
     }
+}
+
+/// Each folder the tree places nowhere that more than one current folder lists, with the one
+/// whose content is newest (the higher key on a tie): a folder has one parent, so the build
+/// writes it there alone, as a publish answers it there alone (`current_tree`'s step 6; seed 56:
+/// an excluded `Octo` moved from `Documents` into `MobileSync`, and a rebuild before `Documents`
+/// listed again wrote it in both). Only a folder with records lists a key away from its base
+/// place, so those are walked, each key's base place beside them.
+fn kept_of(tables: &Read<'_>, tree: &Tree) -> HashMap<u64, u64> {
+    let base = &tables.base;
+    let mut holders: HashMap<u64, Vec<(u64, u64)>> = HashMap::new();
+    for folder in tables.folders.values() {
+        let key = folder.header.key;
+        if !tree.is_current(base, key) {
+            continue;
+        }
+        for entry in tables.content(key).unwrap_or_default() {
+            if entry.kind.placed() && !tree.is_placed(base, entry.key) {
+                holders
+                    .entry(entry.key)
+                    .or_default()
+                    .push((tables.content_stamp(key), key));
+            }
+        }
+    }
+    let mut kept = HashMap::new();
+    for (key, mut held) in holders {
+        let place = base.ordinal(key).and_then(|ordinal| base.folder_parent(ordinal));
+        if let Some((parent, name)) = place {
+            let parent = base.folder_key(parent);
+            let listed = tree.is_current(base, parent) && tables.lists(parent, name, key);
+            if listed && held.iter().all(|(_, at)| *at != parent) {
+                held.push((tables.content_stamp(parent), parent));
+            }
+        }
+        if held.len() > 1 {
+            if let Some((_, at)) = held.into_iter().max() {
+                kept.insert(key, at);
+            }
+        }
+    }
+    kept
 }
 
 impl LiveTree<'_> {
@@ -318,10 +366,14 @@ impl LiveTree<'_> {
         }
         let here = |entry: &Entry| {
             !entry.kind.placed()
-                || self
-                    .tree
-                    .place_of(base, entry.key)
-                    .is_none_or(|(parent, name)| parent == key && name == entry.name)
+                || match self.tree.place_of(base, entry.key) {
+                    Some((parent, name)) => parent == key && name == entry.name,
+                    None => self
+                        .kept
+                        .as_ref()
+                        .and_then(|kept| kept.get(&entry.key))
+                        .is_none_or(|at| *at == key),
+                }
         };
         let content = tables.content(key).unwrap_or_default();
         if self.tree.is_current(base, key) {

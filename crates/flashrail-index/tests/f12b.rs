@@ -2040,6 +2040,47 @@ fn a_folder_s_own_word_asks_the_parent_that_does_not_list_it() {
     assert_eq!(paths(&index, &fake), ["C:\\Q\\C\\c.txt"]);
 }
 
+/// A folder placed nowhere that two current folders list answers once, in the newer listing,
+/// and a rebuild writes it there alone: a folder has one parent, and a base that held it twice
+/// answered it at two paths (seed 56: `Octo` moved from `Documents` into `MobileSync`, and a
+/// rebuild began before `Documents` listed again).
+#[test]
+fn a_rebuild_writes_a_folder_two_folders_list_in_the_newer_alone() {
+    let mut fake = Fake::new(1);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "P", 2);
+    disk.mkdir(2, "C", 3);
+    disk.mkdir(1, "Q", 4);
+    disk.mkdir(1, "R", 5);
+    let mut index = based_on(&mut fake, scope(), &disk);
+    // C moves into R and lists itself there, so its pointer names R, which does not list it;
+    // then it moves into Q, which lists. P keeps its base listing of C: C is placed nowhere.
+    disk.mv(3, 5);
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(3)]));
+    disk.mv(3, 4);
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(4)]));
+    let at = |index: &Index, fake: &Fake| -> Vec<String> {
+        let rows = index.search().rows(&fake.store);
+        let mut out: Vec<String> = rows
+            .iter()
+            .flat_map(|rows| rows.iter())
+            .filter(|row| row.is_dir && row.path.ends_with("\\C"))
+            .map(|row| row.path.clone())
+            .collect();
+        out.sort();
+        out
+    };
+    assert_eq!(
+        at(&index, &fake),
+        ["C:\\Q\\C"],
+        "C does not answer once, in Q, before the rebuild, so the case shows nothing"
+    );
+    index.start(true);
+    settle(&mut index, &mut fake);
+    assert_eq!(index.pair(0).expect("a pair").0, 2, "the rebuild did not install");
+    assert_eq!(at(&index, &fake), ["C:\\Q\\C"], "C answers at two paths after the rebuild");
+}
+
 // ------------------------------------------------------------------ C4b: marks
 
 /// An index of unit 0 under `scope` and `bounds`.
