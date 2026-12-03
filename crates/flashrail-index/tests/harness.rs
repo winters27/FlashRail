@@ -39,27 +39,20 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use common::world::{fake_of, fs_op, names, KeyMap};
-use flashrail_index::engine::index::{
-    Bounds as EngineBounds, Index, Listed, Scope as EngineScope, UnitBatch, UnitMeta,
-};
+use flashrail_index::engine::crawl::Filters;
+use flashrail_index::engine::follow::{Engine, Inputs, Woke as EngineWoke};
+use flashrail_index::engine::index::{Bounds as EngineBounds, Scope as EngineScope};
 use flashrail_index::engine::publish::{Row as EngineRow, Search as EngineSearch};
-use flashrail_index::engine::records::{
-    self, Entry, Kind as EntryKind, Outcome as EngineOutcome,
-};
 use flashrail_index::engine::storage;
-use flashrail_index::engine::scope::{
-    start as scope_start, step as scope_step, Role as ScopeRole, StoredScope,
-};
-use flashrail_index::engine::tables::Read as EngineRead;
-use flashrail_index::engine::tree::Debt;
 use flashrail_index::platform::fake::faults::FakeFaults;
+use flashrail_index::platform::fake::lister::Called;
 use flashrail_index::platform::fake::points::Point as FakePoint;
 use flashrail_index::platform::fake::store::{FakeStore, StopHook, StopKind, WriteKind as StoreKind};
 use flashrail_index::platform::fake::volume::{Disk, FakeNode, FsOp};
 use flashrail_index::platform::fake::Fake;
 use flashrail_index::platform::{
     Arm, Change, ChangeSource, ChildKind, Cursor, Fingerprint, FolderKey, Lister, Outcome,
-    Points as _, PowerSource, SourceKind, Storage, StoreError, Target, UnitId, Volumes,
+    Points as _, PowerSource, Probed, SourceKind, Storage, StoreError, Target, UnitId, Volumes,
 };
 use flashrail_match::reference::generator::{
     world_for, Bounds, Feedback, Generator, Held, Op, OpKind, Platform, Point, Stop, WriteKind,
@@ -150,6 +143,8 @@ trait Search {
 trait IndexUnderTest: Sized {
     /// What a variant of the index is made with (the toy's flaw).
     type Config: Clone;
+    /// Whether its seeds draw the person's switches (D332, `Generator.skips`).
+    const SWITCHES: bool = false;
 
     /// Opens the index on the fake's store as process `owner`, with the settings the core holds
     /// (changed in place by the harness, read by the index when it wakes) and the seed's bounds
@@ -215,6 +210,7 @@ struct Opaque<I>(I);
 
 impl<I: IndexUnderTest> IndexUnderTest for Opaque<I> {
     type Config = I::Config;
+    const SWITCHES: bool = I::SWITCHES;
 
     fn open(
         fake: &mut Fake,
@@ -1969,8 +1965,6 @@ struct Known {
     partial: bool,
     /// Where the folder itself said it is: its parent's key and its name (design 4.2).
     parent: Option<(FolderKey, Vec<u16>)>,
-    /// The path its listing reported (the follower stub hands it to the real index).
-    path: Vec<Vec<u16>>,
     /// While the folder will not list: the children it answered when it stopped. The design
     /// stores what its filters and scope admitted at the last listing (5.1); the toy keeps every
     /// entry and judges at its walk, so without this a rule input that went away would admit
@@ -2042,10 +2036,6 @@ struct Toy {
     /// version change), or the units of removed exclusions and added roots.
     recrawl_all: bool,
     recrawl: BTreeSet<UnitId>,
-    /// The folders the index holds unlisted that this wake deep re-lists (design 4.2, D25).
-    relists: Vec<(UnitId, FolderKey)>,
-    /// The current folders a named root's walk waits on, each listed alone (SECTION-SCOPE 3.1).
-    alone: Vec<(UnitId, FolderKey)>,
     /// Each named root below a unit's root: its unit, its exact path and the key of every
     /// folder on the way.
     grafts: Vec<(UnitId, Vec<Vec<u16>>, Vec<FolderKey>)>,
@@ -2073,9 +2063,6 @@ struct Toy {
     saver: bool,
     /// The seed's bounds: a list rewrite falls due past `rewrite_floor` bytes (design 4.1).
     bounds: Bounds,
-    /// The follower stub of card F1.2: it lists and admits as the toy does and stores nothing;
-    /// the real index beside it takes its listings, writes, publishes and answers.
-    follower: bool,
     /// Whether this process made its listing scratch.
     scratch_made: bool,
 }
@@ -2366,7 +2353,6 @@ fn decode_kept(text: &str) -> Kept {
                         rules: BTreeMap::new(),
                         stamp: parts[6].parse().unwrap_or(0),
                         parent,
-                        path: Vec::new(),
                         answered: None,
                         marks: Vec::new(),
                     },
@@ -2661,26 +2647,6 @@ impl Toy {
         Ok(toy)
     }
 
-    /// The follower stub (card F1.2): it lists and admits as the toy does, keeps what it listed
-    /// in memory only, and writes nothing; it resumes each unit's change source at the real
-    /// index's durable cursor, so its first wake crawls from what the index holds.
-    fn open_follower(
-        fake: &mut Fake,
-        settings: Rc<RefCell<Scope>>,
-        bounds: Bounds,
-        cursors: BTreeMap<UnitId, Cursor>,
-    ) -> Self {
-        let mut toy = Self::blank(fake, Flaw::None, settings, bounds);
-        toy.follower = true;
-        toy.cursors = cursors.clone();
-        toy.committed_cursors = cursors;
-        for unit in fake.derive() {
-            toy.present.insert(unit.id, unit.present);
-            fake.resume(unit.id, toy.cursors.get(&unit.id).copied());
-        }
-        toy
-    }
-
     fn blank(fake: &mut Fake, flaw: Flaw, settings: Rc<RefCell<Scope>>, bounds: Bounds) -> Self {
         let answering = Rc::new(RefCell::new(Answering::default()));
         let search = Rc::new(ToySearch {
@@ -2725,8 +2691,6 @@ impl Toy {
             rescope: false,
             recrawl_all: false,
             recrawl: BTreeSet::new(),
-            relists: Vec::new(),
-            alone: Vec::new(),
             grafts: Vec::new(),
             published_log: Vec::new(),
             last_tree: None,
@@ -2740,7 +2704,6 @@ impl Toy {
             job_blocked: false,
             saver: fake.power.saver(),
             bounds,
-            follower: false,
             scratch_made: false,
         }
     }
@@ -2861,10 +2824,6 @@ impl Toy {
 
     /// Publishes rows: the search side maps the pair they came from, then answers from them.
     fn publish(&mut self, fake: &mut Fake, mut rows: Vec<Row>, why: &str) {
-        if self.follower {
-            // The real index publishes.
-            return;
-        }
         match self.flaw {
             Flaw::PreviousStep => rows = std::mem::replace(&mut self.previous, rows),
             Flaw::WrongFacts => {
@@ -3064,8 +3023,7 @@ impl Toy {
                 continue;
             }
             let name = Name::from_units(child.name.clone());
-            // A folder carries the fake's key, so the model's identities name the real folder
-            // (the follower stub reads them).
+            // A folder carries the fake's key, so the model's identities name the real folder.
             let mut node = match child.kind {
                 ChildKind::File => Node::file(name, child.kib, child.time),
                 _ => Node::folder(name, child.key.unwrap_or(0) as u64, child.time),
@@ -3420,7 +3378,6 @@ impl Toy {
                         rules,
                         stamp,
                         parent: listing.parent,
-                        path: listing.path.clone(),
                         answered: None,
                         marks,
                     },
@@ -3480,7 +3437,6 @@ impl Toy {
                                 // Older than any listing.
                                 stamp: 0,
                                 parent: listing.parent,
-                                path: listing.path.clone(),
                                 answered: None,
                                 marks,
                             },
@@ -3510,8 +3466,8 @@ impl Toy {
     /// file open while it does.
     fn crawl(&mut self, fake: &mut Fake, which: &BTreeSet<UnitId>) {
         // A process that could not make its listing scratch at its open (a full disk) makes it
-        // at a crawl. The follower stub writes nothing.
-        if !self.follower && !self.scratch_made {
+        // at a crawl.
+        if !self.scratch_made {
             let scratch = toy_scratch(&fake.store);
             fake.store.site = "open: scratch";
             self.scratch_made = fake.store.create(&scratch, true).is_ok();
@@ -3739,7 +3695,6 @@ impl Toy {
                             rules,
                             stamp,
                             parent: listing.parent,
-                            path: listing.path.clone(),
                             // A listing: what it admits is set at the walk that follows.
                             answered: None,
                             marks,
@@ -3765,9 +3720,8 @@ impl Toy {
         let may_retry = self.flaw != Flaw::RetriesOnSummon || std::mem::take(&mut self.summoned);
         let retrying =
             (may_retry && (!self.stale.is_empty() || self.uncommitted)) || self.known.is_empty();
-        // The toy lists a retried folder's unit whole; the follower stub retries the folder
-        // alone (below).
-        let retry_units: Vec<UnitId> = if may_retry && !self.follower {
+        // The toy lists a retried folder's unit whole.
+        let retry_units: Vec<UnitId> = if may_retry {
             self.stale.iter().map(|(unit, _)| *unit).collect()
         } else {
             Vec::new()
@@ -3854,88 +3808,6 @@ impl Toy {
                 dirty.extend(units.iter().copied());
             }
             dirty.extend(std::mem::take(&mut self.recrawl));
-        }
-        // The follower stub retries each folder that would not list by itself, as a follower
-        // does, never its whole unit. Once it lists, what is below it is listed again, deep:
-        // a change made below it while it would not list may have reached no listing (design
-        // 4.2, 5.1). A unit listed whole below needs no retry.
-        if self.follower && may_retry {
-            let retries: Vec<(UnitId, FolderKey)> = self
-                .stale
-                .iter()
-                .copied()
-                .filter(|(unit, _)| !dirty.contains(unit))
-                .collect();
-            for (unit, key) in retries {
-                if !self.present.get(&unit).copied().unwrap_or(false) {
-                    continue;
-                }
-                let (ok, below) = self.list_one(fake, unit, key);
-                let mut failed = !ok;
-                let mut queue = if self.stale.contains(&(unit, key)) {
-                    Vec::new()
-                } else {
-                    below
-                };
-                let mut seen = BTreeSet::from([key]);
-                while let Some(at) = queue.pop() {
-                    if !seen.insert(at) {
-                        continue;
-                    }
-                    let (ok, folders) = self.list_one(fake, unit, at);
-                    failed |= !ok;
-                    queue.extend(folders);
-                }
-                // A failed listing checks the unit's root first (design 5.1).
-                if failed && !fake.root_alive(unit) {
-                    self.present.insert(unit, false);
-                }
-            }
-        }
-        // The follower stub deep re-lists each folder the index holds unlisted, as a follower
-        // does (design 4.2, D25): the folder, then what is below it. One that will not list is
-        // retried as any other. A unit listed whole below needs none.
-        for (unit, key) in std::mem::take(&mut self.relists) {
-            if !self.follower
-                || dirty.contains(&unit)
-                || !self.present.get(&unit).copied().unwrap_or(false)
-            {
-                continue;
-            }
-            work = true;
-            let (ok, below) = self.list_one(fake, unit, key);
-            let mut failed = !ok;
-            let mut queue = if self.stale.contains(&(unit, key)) {
-                Vec::new()
-            } else {
-                below
-            };
-            let mut seen = BTreeSet::from([key]);
-            while let Some(at) = queue.pop() {
-                if !seen.insert(at) {
-                    continue;
-                }
-                let (ok, folders) = self.list_one(fake, unit, at);
-                failed |= !ok;
-                queue.extend(folders);
-            }
-            if failed && !fake.root_alive(unit) {
-                self.present.insert(unit, false);
-            }
-        }
-        // A folder a named root's walk waits on is listed alone (SECTION-SCOPE 3.1's `look`).
-        for (unit, key) in std::mem::take(&mut self.alone) {
-            if !self.follower
-                || dirty.contains(&unit)
-                || !self.present.get(&unit).copied().unwrap_or(false)
-            {
-                continue;
-            }
-            work = true;
-            let (ok, _) = self.list_one(fake, unit, key);
-            if !ok && !fake.root_alive(unit) {
-                self.present.insert(unit, false);
-            }
         }
         if work && self.flaw != Flaw::ListsBeforeRecords && !dirty.is_empty() {
             let _timer = Timer::new(10);
@@ -4277,10 +4149,6 @@ impl Toy {
     /// Appends one record of the batch in sectors and flushes it; the publish follows only a
     /// flushed commit.
     fn commit(&mut self, fake: &mut Fake, rows: &[Row]) -> Result<(), StoreError> {
-        if self.follower {
-            // The real index appends what the stub hands it after the wake.
-            return Ok(());
-        }
         let kept = Kept {
             known: self.known.clone(),
             stale: self.stale.clone(),
@@ -4422,60 +4290,24 @@ impl Toy {
 
 // ------------------------------------------------------------------ the real index (card F1.2)
 
-/// The engine's index under the harness, with its follower stubbed (card F1.2): the toy in
-/// follower mode reads the change sources, re-lists every folder of a unit whose records or
-/// events said so, and judges what the scope admits through the model's own walk over its
-/// listings, as the toy does; it stores nothing. After each of its wakes the stub hands the
-/// index every folder it holds listed, each child kept as the walk admits it (a row's file or
-/// folder), as a rule file the scope reads, or as a chain folder on a named root's path. The
-/// exclusions are left to the index: the stub's walk runs with none, and the index's scope
-/// predicate drops each excluded folder from its parent's content. Everything else (the change
-/// list and its records, `current_tree`, the publish, the base and its build, `CURRENT`,
-/// `LOCK`, the rebuild, the switch and the rewrite, the search side) is the engine's.
+/// The engine's index under the harness, with its follower (`follow::Engine`): it reads the
+/// change sources, lists, judges, appends, publishes, rebuilds, switches and rewrites, and the
+/// harness reaches it only through the calls the core makes.
 struct Real {
-    engine: Index,
-    stub: Toy,
-    /// The core's settings, and the stub's copy of them without the exclusions.
+    engine: Engine,
+    /// The core's settings.
     settings: Rc<RefCell<Scope>>,
-    stripped: Rc<RefCell<Scope>>,
     search: Rc<RealSearch>,
-    /// A batch the store refused, owed at a wake that happens anyway.
-    uncommitted: bool,
-    /// The settings changed since the last wake.
-    rescoped: bool,
-    /// The model's identities the stub's last tree admits, with the tree they came from.
-    admitted: Option<(Model, HashSet<Ident>)>,
-    bounds: EngineBounds,
-    /// What the last hand-over judged by: the admitted identities and the chain folders. When
-    /// either changes every folder is handed again; otherwise only those listed since.
-    handed_by: Option<(HashSet<Ident>, HashSet<(UnitId, FolderKey)>)>,
-    /// Each folder's listing stamp when it was last handed.
-    handed: HashMap<(UnitId, FolderKey), u64>,
-    /// The listing each folder was last handed from, in a batch the index took: what the index
-    /// holds of it. A change of what is admitted leaves it, as it leaves the index.
-    given: HashMap<(UnitId, FolderKey), Given>,
-    /// What the batch being handed gives, taken into `given` once the index has taken it.
-    giving: Vec<((UnitId, FolderKey), Given)>,
-    /// The folders whose listings the last batch handed, its owed `unlisted` ones aside.
-    handed_last: Vec<(UnitId, FolderKey)>,
-    /// The header each folder was last handed with: a folder the stub's crawl no longer reaches
-    /// is forgotten, as the toy forgets it, and handed once more as `unlisted` with nothing in
-    /// it, so the index never answers it from a listing of another time.
-    headers: HashMap<(UnitId, FolderKey), records::Header>,
-    /// Forgotten folders' listings a refused batch still owes.
-    owed: Vec<(UnitId, Listed)>,
-    /// The folders the index held unlisted at the last wake, each queued for its deep re-list
-    /// then: one still unlisted is not queued again.
-    queued: BTreeSet<(UnitId, FolderKey)>,
-    /// Each folder's listing stamp of the toy's, and the index's stamp it took for it.
-    engine_stamps: HashMap<(UnitId, FolderKey), (u64, u64)>,
+    /// Each unit's mount as derivation last named it, for a failure's report.
+    mounts: BTreeMap<UnitId, String>,
 }
 
-/// A listing the follower stub handed the index: where it said the folder is, and its children.
-struct Given {
-    parent: Option<(FolderKey, Vec<u16>)>,
-    path: Vec<Vec<u16>>,
-    children: Vec<flashrail_index::platform::Child>,
+/// Each unit's display mount, as derivation names it now.
+fn mounts_now(fake: &mut Fake) -> BTreeMap<UnitId, String> {
+    fake.derive()
+        .into_iter()
+        .map(|unit| (unit.id, unit.display))
+        .collect()
 }
 
 /// The real index's search side, answering in the model's row type.
@@ -4530,10 +4362,11 @@ fn engine_scope(scope: &Scope) -> EngineScope {
     }
 }
 
-fn stripped(scope: &Scope) -> Scope {
-    Scope {
-        excluded: Vec::new(),
-        ..scope.clone()
+/// The noise names and switches the core hands the follower beside the scope.
+fn engine_filters(scope: &Scope) -> Filters {
+    Filters {
+        noise: scope.noise.clone(),
+        skips: scope.skips,
     }
 }
 
@@ -4558,407 +4391,9 @@ fn engine_bounds(bounds: Bounds) -> EngineBounds {
     }
 }
 
-fn wtf8_path(names: &[Vec<u16>]) -> Vec<Vec<u8>> {
-    names.iter().map(|name| records::wtf8(name)).collect()
-}
-
-/// Whether a file's name is one the scope's rules read.
-fn is_rule_file(name: &[u16]) -> bool {
-    let text = String::from_utf16_lossy(name);
-    RULE_FILES.iter().any(|rule| rule.eq_ignore_ascii_case(&text))
-}
-
-impl Real {
-    fn metas(&self) -> Vec<UnitMeta> {
-        self.stub
-            .roots
-            .iter()
-            .map(|(unit, root)| UnitMeta {
-                id: *unit,
-                mount: self
-                    .stub
-                    .mounts
-                    .get(unit)
-                    .map(|(mount, _)| mount.clone())
-                    .unwrap_or_default(),
-                root: *root as u64,
-                present: self.stub.present.get(unit).copied().unwrap_or(false),
-            })
-            .collect()
-    }
-
-    /// The identities the stub's last tree admits.
-    fn admitted(&mut self) -> HashSet<Ident> {
-        let Some((tree, _)) = &self.stub.last_tree else {
-            return HashSet::new();
-        };
-        if let Some((was, idents)) = &self.admitted {
-            if was == tree {
-                return idents.clone();
-            }
-        }
-        let idents: HashSet<Ident> = tree
-            .entries_keyed()
-            .into_iter()
-            .map(|(_, ident)| ident)
-            .collect();
-        self.admitted = Some((tree.clone(), idents.clone()));
-        idents
-    }
-
-    /// Whether the index's scope shuts a folder (SECTION-SCOPE 4: the walk of its path from the
-    /// unit's root meets a Shut step, each name a folder): a follower never lists one.
-    fn excluded_alone(&self) -> Box<dyn Fn(UnitId, &[Vec<u16>]) -> bool> {
-        let scopes: BTreeMap<UnitId, StoredScope> = self
-            .stub
-            .roots
-            .keys()
-            .filter_map(|unit| Some((*unit, self.engine.unit_scope(*unit)?)))
-            .collect();
-        Box::new(move |unit: UnitId, path: &[Vec<u16>]| -> bool {
-            let Some(stored) = scopes.get(&unit) else {
-                return false;
-            };
-            let mut context = scope_start(&stored.scope, &stored.dates);
-            if context.role == ScopeRole::Shut {
-                return true;
-            }
-            for name in path {
-                let name = records::wtf8(name);
-                let judged = scope_step(
-                    &stored.scope,
-                    &stored.dates,
-                    &context,
-                    false,
-                    &name,
-                    EntryKind::Folder,
-                );
-                if judged.context.role == ScopeRole::Shut {
-                    return true;
-                }
-                context = judged.context;
-            }
-            false
-        })
-    }
-
-    /// The folders the index owes that the stub knows and may list (a unit's root, or one the
-    /// index's scope does not shut): deep for a blind folder or one placed nowhere, alone for a
-    /// current one a named root's walk waits on (SECTION-SCOPE 3.1).
-    #[allow(clippy::type_complexity)]
-    fn unlisted(
-        &self,
-        store: &dyn Storage,
-    ) -> (BTreeSet<(UnitId, FolderKey)>, BTreeSet<(UnitId, FolderKey)>) {
-        let excluded_alone = self.excluded_alone();
-        let mut deep = BTreeSet::new();
-        let mut alone = BTreeSet::new();
-        for (&unit, &root) in &self.stub.roots {
-            let (Some(tree), Some(tables)) = (self.engine.tree(unit), self.engine.tables(unit))
-            else {
-                continue;
-            };
-            let Ok(read) = tables.read(store) else {
-                continue;
-            };
-            for &key in &tree.owed {
-                let folder = FolderKey::from(key);
-                let Some(known) = self.stub.known.get(&(unit, folder)) else {
-                    continue;
-                };
-                if folder != root && excluded_alone(unit, &known.path) {
-                    continue;
-                }
-                match tree.debt(&read.base, key) {
-                    Some(Debt::Look) => {
-                        alone.insert((unit, folder));
-                    }
-                    Some(_) => {
-                        deep.insert((unit, folder));
-                    }
-                    None => {}
-                }
-            }
-        }
-        (deep, alone)
-    }
-
-    /// Every folder the stub holds listed, placed in its tree and admitted, on a named root's
-    /// path, or a unit's root, as the index takes it. A store that does not read stopped.
-    fn batches(&mut self, store: &dyn Storage) -> Result<Vec<UnitBatch>, StoreError> {
-        let idents = self.admitted();
-        let placed = self.stub.placed.borrow().clone();
-        let chains: HashSet<(UnitId, FolderKey)> = self
-            .stub
-            .grafts
-            .iter()
-            .flat_map(|(unit, _, keys)| keys.iter().map(move |key| (*unit, *key)))
-            .collect();
-        let mut by_unit: BTreeMap<UnitId, Vec<Listed>> = BTreeMap::new();
-        self.giving.clear();
-        let judged_by = (idents.clone(), chains.clone());
-        let all = self.handed_by.as_ref() != Some(&judged_by) || self.uncommitted;
-        if all {
-            self.handed.clear();
-        }
-        self.handed_by = Some(judged_by);
-        let excluded_alone = self.excluded_alone();
-        let mut keys: Vec<&(UnitId, FolderKey)> = self.stub.known.keys().collect();
-        keys.sort();
-        // Each unit's tables, read once.
-        let mut reads: BTreeMap<UnitId, EngineRead<'_>> = BTreeMap::new();
-        for (unit, _) in keys.iter().copied() {
-            if reads.contains_key(unit) {
-                continue;
-            }
-            if let Some(tables) = self.engine.tables(*unit) {
-                reads.insert(*unit, tables.read(store)?);
-            }
-        }
-        for &(unit, key) in keys {
-            // One never listed in this process (its stamp 0: only its rule files were read) is
-            // not handed.
-            let stamp = self.stub.known[&(unit, key)].stamp;
-            let stale = self.stub.stale.contains(&(unit, key));
-            if stale && stamp == 0 {
-                continue;
-            }
-            // Whether the index knows it: a rebuild drops a folder its tree did not place, and a
-            // follower lists a folder the index does not know.
-            let tables = reads.get(&unit);
-            let index_knows = tables
-                .is_none_or(|tables| tables.known(key as u64));
-            // One the index does not know is listed again only while its tree reaches it:
-            // placed, or a usable content lists it (the unlisted rule, design 4.2). A folder
-            // placed nowhere that no content lists is never listed (5.1).
-            let index_reaches = match (self.engine.tree(unit), tables) {
-                (Some(tree), Some(tables)) => {
-                    tree.is_placed(&tables.base, key as u64) || tree.owes(key as u64)
-                }
-                _ => true,
-            };
-            let relist = !index_knows && index_reaches;
-            if stale {
-                // A folder that will not list is handed its last good listing only while the
-                // index does not hold that listing, and then even where the stub's tree no
-                // longer fills the folder: the index places it by the listing's own word on
-                // where it was (design 4.2), as if a follower had handed it on reading it.
-                let held = self.given.get(&(unit, key)).is_some_and(|given| {
-                    let known = &self.stub.known[&(unit, key)];
-                    given.children == known.children
-                        && given.parent == known.parent
-                        && given.path == known.path
-                });
-                if held && !relist {
-                    continue;
-                }
-            } else {
-                if !placed.contains_key(&(unit, key)) {
-                    continue;
-                }
-                // Handed at this stamp already, unless the index no longer knows it and its
-                // tree reaches it.
-                if self.handed.get(&(unit, key)) == Some(&stamp) && !relist {
-                    continue;
-                }
-            }
-            if self.stub.roots.get(&unit) != Some(&key)
-                && excluded_alone(unit, &self.stub.known[&(unit, key)].path)
-            {
-                continue;
-            }
-            self.handed.insert((unit, key), stamp);
-            if self.stub.present.get(&unit) != Some(&true) {
-                continue;
-            }
-            let root = self.stub.roots.get(&unit).copied();
-            let wanted = root == Some(key)
-                || idents.contains(&(key as u64, Vec::new()))
-                || chains.contains(&(unit, key));
-            if !wanted {
-                continue;
-            }
-            let known = &self.stub.known[&(unit, key)];
-            let mut entries = Vec::new();
-            for child in &known.children {
-                let kind = match child.kind {
-                    ChildKind::File => {
-                        if idents.contains(&(key as u64, child.name.clone())) {
-                            EntryKind::File
-                        } else if is_rule_file(&child.name) {
-                            EntryKind::Rule
-                        } else {
-                            continue;
-                        }
-                    }
-                    ChildKind::Folder | ChildKind::Link | ChildKind::Partial => {
-                        let Some(child_key) = child.key else {
-                            continue;
-                        };
-                        if idents.contains(&(child_key as u64, Vec::new())) {
-                            match child.kind {
-                                ChildKind::Folder => EntryKind::Folder,
-                                ChildKind::Link => EntryKind::Link,
-                                _ => EntryKind::Partial,
-                            }
-                        } else if child.kind == ChildKind::Folder
-                            && chains.contains(&(unit, child_key))
-                        {
-                            EntryKind::Chain
-                        } else {
-                            continue;
-                        }
-                    }
-                };
-                entries.push(Entry {
-                    name: records::wtf8(&child.name),
-                    kind,
-                    hidden: child.hidden,
-                    kib: if kind == EntryKind::File { child.kib } else { 0 },
-                    time: child.time,
-                    key: child.key.map_or(0, |key| key as u64),
-                });
-            }
-            // A named root below a folder that lists nothing (refused, a placeholder, a link)
-            // is reached by its path: the next folder on it is a chain entry there.
-            for (graft_unit, names, graft_keys) in &self.stub.grafts {
-                if *graft_unit != unit {
-                    continue;
-                }
-                for depth in 0..graft_keys.len() {
-                    let above = if depth == 0 { root } else { Some(graft_keys[depth - 1]) };
-                    if above != Some(key) {
-                        continue;
-                    }
-                    let Some(name) = names.get(depth) else {
-                        break;
-                    };
-                    let name = records::wtf8(name);
-                    if !entries.iter().any(|entry| entry.name == name) {
-                        entries.push(Entry {
-                            name,
-                            kind: EntryKind::Chain,
-                            hidden: false,
-                            kib: 0,
-                            time: 0,
-                            key: graft_keys[depth] as u64,
-                        });
-                    }
-                }
-            }
-            entries.sort_by(|a, b| a.name.cmp(&b.name));
-            let (parent, name) = match (&known.parent, root == Some(key)) {
-                (_, true) | (None, _) => (0, Vec::new()),
-                (Some((parent, name)), false) => (*parent as u64, records::wtf8(name)),
-            };
-            let outcome = if known.refused {
-                EngineOutcome::Refused
-            } else if known.partial {
-                EngineOutcome::Partial
-            } else {
-                EngineOutcome::Listed
-            };
-            let path = if root == Some(key) {
-                Vec::new()
-            } else {
-                wtf8_path(&known.path)
-            };
-            // The index's stamp the stub took for this listing when it read it; 0 for one read in
-            // another process, which the index stamps now.
-            let taken = self
-                .engine_stamps
-                .get(&(unit, key))
-                .filter(|(toy, _)| *toy == known.stamp)
-                .map_or(0, |(_, stamp)| *stamp);
-            let header = records::Header {
-                key: key as u64,
-                parent,
-                name,
-                path: records::join_path(&path),
-                time: 0,
-                hidden: false,
-                outcome,
-                case_sensitive: known.case_sensitive,
-                stamp: taken,
-            };
-            self.headers.insert((unit, key), header.clone());
-            self.giving.push((
-                (unit, key),
-                Given {
-                    parent: known.parent.clone(),
-                    path: known.path.clone(),
-                    children: known.children.clone(),
-                },
-            ));
-            by_unit
-                .entry(unit)
-                .or_default()
-                .push(Listed { header, entries });
-        }
-        self.handed_last = self.giving.iter().map(|(folder, _)| *folder).collect();
-        // Folders the stub's crawl no longer reaches, in a unit it holds present.
-        let forgotten: Vec<(UnitId, FolderKey)> = self
-            .headers
-            .keys()
-            .filter(|(unit, key)| {
-                self.stub.present.get(unit) == Some(&true)
-                    && !self.stub.known.contains_key(&(*unit, *key))
-            })
-            .copied()
-            .collect();
-        for (unit, key) in forgotten {
-            let mut header = self.headers.remove(&(unit, key)).expect("handed");
-            header.outcome = EngineOutcome::Unlisted;
-            self.handed.remove(&(unit, key));
-            self.given.remove(&(unit, key));
-            self.owed.push((
-                unit,
-                Listed {
-                    header,
-                    entries: Vec::new(),
-                },
-            ));
-        }
-        // Owed until a batch takes them, unless listed again since.
-        let known = &self.stub.known;
-        self.owed
-            .retain(|(unit, listed)| !known.contains_key(&(*unit, listed.header.key as u128)));
-        for (unit, listed) in &self.owed {
-            by_unit.entry(*unit).or_default().push(listed.clone());
-        }
-        Ok(by_unit
-            .into_iter()
-            .map(|(unit, listings)| UnitBatch {
-                unit,
-                listings,
-                cursor: self.stub.cursors.get(&unit).copied(),
-            })
-            .collect())
-    }
-
-    /// The batch the index failed to append: its follower goes back to the durable cursors and
-    /// does it again at a wake that happens anyway (design 4.1).
-    fn roll_back(&mut self, fake: &mut Fake) {
-        self.uncommitted = true;
-        self.stub.uncommitted = true;
-        let mut committed = BTreeMap::new();
-        for unit in self.engine.units() {
-            if let Some(cursor) = self.engine.cursor(unit) {
-                committed.insert(unit, cursor);
-            }
-        }
-        for (unit, cursor) in &self.stub.cursors.clone() {
-            let back = committed.get(unit).copied();
-            if back != Some(*cursor) {
-                fake.resume(*unit, back);
-            }
-        }
-        self.stub.cursors = committed;
-    }
-}
-
 impl IndexUnderTest for Real {
     type Config = ();
+    const SWITCHES: bool = true;
 
     fn open(
         fake: &mut Fake,
@@ -4967,174 +4402,61 @@ impl IndexUnderTest for Real {
         bounds: Bounds,
         _config: &(),
     ) -> Result<Self, StoreError> {
-        let units = fake.derive();
-        let metas = units
-            .iter()
-            .map(|unit| UnitMeta {
-                id: unit.id,
-                mount: unit.display.clone(),
-                root: unit.root as u64,
-                present: unit.present,
-            })
-            .collect();
-        let bounds = engine_bounds(bounds);
         // The settings are read before the open, whose publish reaches a point where the harness
         // may change them.
-        let scope = engine_scope(&settings.borrow());
-        let stripped_scope = Rc::new(RefCell::new(stripped(&settings.borrow())));
-        let engine = Index::open(fake, owner, scope, bounds, metas)?;
-        let mut cursors = BTreeMap::new();
-        for unit in &units {
-            if let Some(cursor) = engine.cursor(unit.id) {
-                cursors.insert(unit.id, cursor);
-            }
-        }
-        let mut stub = Toy::open_follower(fake, stripped_scope.clone(), Bounds::FULL, cursors);
-        for unit in units {
-            stub.roots.insert(unit.id, unit.root);
-            stub.mounts
-                .insert(unit.id, (unit.display.clone(), unit.source));
-        }
+        let (scope, inputs) = {
+            let settings = settings.borrow();
+            let inputs = Inputs {
+                filters: engine_filters(&settings),
+                env: settings.env.clone(),
+                cwd: settings.cwd.clone(),
+            };
+            (engine_scope(&settings), inputs)
+        };
+        let engine = Engine::open(fake, owner, scope, inputs, engine_bounds(bounds))?;
         let search = Rc::new(RealSearch {
             inner: engine.search(),
             settings: settings.clone(),
         });
         Ok(Real {
             engine,
-            stub,
             settings,
-            stripped: stripped_scope,
             search,
-            uncommitted: false,
-            rescoped: false,
-            admitted: None,
-            bounds,
-            handed_by: None,
-            handed: HashMap::new(),
-            given: HashMap::new(),
-            giving: Vec::new(),
-            handed_last: Vec::new(),
-            headers: HashMap::new(),
-            owed: Vec::new(),
-            queued: BTreeSet::new(),
-            engine_stamps: HashMap::new(),
+            mounts: mounts_now(fake),
         })
     }
 
     fn wake(&mut self, fake: &mut Fake) -> Woke {
-        if fake.store.stopped {
-            return Woke::Died;
-        }
-        if std::mem::take(&mut self.rescoped) {
-            let scope = engine_scope(&self.settings.borrow());
-            if self.engine.set_scope(fake, scope).is_err() {
-                return Woke::Died;
-            }
-        }
-        // Every folder the index owes is listed, queued at the wake that finds it, as a follower
-        // queues it at the publish that finds it (D25): deep, or alone for a root's way.
-        let (deep, alone) = self.unlisted(&fake.store);
-        self.stub.relists = deep.difference(&self.queued).copied().collect();
-        self.stub.alone = alone.difference(&self.queued).copied().collect();
-        self.queued = deep.union(&alone).copied().collect();
-        let toy_start = self.stub.stamp;
-        let stub = self.stub.wake_inner(fake);
-        if fake.store.stopped {
-            return Woke::Died;
-        }
-        // A unit the index withdrew is handed whole again, as a follower crawls it.
-        for unit in self.engine.take_withdrawn() {
-            self.handed.retain(|(at, _), _| *at != unit);
-            self.given.retain(|(at, _), _| *at != unit);
-        }
-        let metas = self.metas();
-        if self.engine.set_units(fake, metas).is_err() {
-            return if fake.store.stopped {
-                Woke::Died
-            } else {
-                Woke::Idle
-            };
-        }
-        // Each listing the stub read in this wake takes a stamp of the index's, in the order it
-        // was read (SECTION-SCOPE 10.3's first edit): one handed again keeps it.
-        let took = self.stub.stamp - toy_start;
-        if took > 0 {
-            let units: Vec<UnitId> = self.stub.roots.keys().copied().collect();
-            for unit in units {
-                let first = self.engine.reserve_stamps(unit, took);
-                if first == 0 {
-                    continue;
-                }
-                for (&(at, key), known) in &self.stub.known {
-                    if at == unit && known.stamp > toy_start {
-                        let stamp = first + known.stamp - toy_start - 1;
-                        self.engine_stamps.insert((at, key), (known.stamp, stamp));
-                    }
-                }
-            }
-        }
-        let Ok(batches) = self.batches(&fake.store) else {
-            return Woke::Died;
-        };
-        let appended = match self.engine.batch(fake, batches) {
-            Ok(appended) => {
-                self.uncommitted = false;
-                self.stub.uncommitted = false;
-                self.owed.clear();
-                for (folder, given) in std::mem::take(&mut self.giving) {
-                    self.given.insert(folder, given);
-                }
-                appended
-            }
-            Err(StoreError::Stopped) => return Woke::Died,
-            Err(_) => {
-                // A refused batch may have left any of its units' listings out.
-                self.giving.clear();
-                if fake.store.stopped {
-                    return Woke::Died;
-                }
-                self.roll_back(fake);
-                return Woke::Idle;
-            }
-        };
-        let stepped = self.engine.wants_a_step();
-        if let Err(StoreError::Stopped) = self.engine.step(fake) {
-            return Woke::Died;
-        }
-        if fake.store.stopped {
-            return Woke::Died;
-        }
-        if stub == Woke::Worked || appended || stepped {
-            Woke::Worked
-        } else {
-            Woke::Idle
+        match self.engine.wake(fake) {
+            EngineWoke::Idle => Woke::Idle,
+            EngineWoke::Worked => Woke::Worked,
+            EngineWoke::Died => Woke::Died,
         }
     }
 
     fn summon(&mut self, fake: &mut Fake) {
-        self.stub.summon(fake);
-        // A wake that happens anyway: a refused step and a waiting switch try again.
-        let _ = self.engine.retry(fake);
+        let _ = self.engine.summon(fake);
     }
 
-    fn hide(&mut self, _fake: &mut Fake) {
-        self.engine.hide();
+    fn hide(&mut self, fake: &mut Fake) {
+        self.engine.hide(fake);
     }
 
     fn settings_changed(&mut self, fake: &mut Fake) {
-        *self.stripped.borrow_mut() = stripped(&self.settings.borrow());
-        self.stub.settings_changed(fake);
-        self.rescoped = true;
-        // The index judges every listing by the new predicate: each is handed again.
-        self.handed_by = None;
+        let (scope, filters) = {
+            let settings = self.settings.borrow();
+            (engine_scope(&settings), engine_filters(&settings))
+        };
+        let _ = self.engine.apply_scope(fake, scope, filters);
     }
 
     fn volumes_changed(&mut self, fake: &mut Fake) {
-        self.stub.volumes_changed(fake);
+        let _ = self.engine.volumes_changed(fake);
+        self.mounts = mounts_now(fake);
     }
 
     fn power_changed(&mut self, fake: &mut Fake) {
-        self.stub.power_changed(fake);
+        let _ = self.engine.power_changed(fake);
     }
 
     fn search(&self) -> Rc<dyn Search> {
@@ -5142,7 +4464,7 @@ impl IndexUnderTest for Real {
     }
 
     fn start(&mut self, job: Job) {
-        self.engine.start(matches!(job, Job::Rebuild(_)));
+        self.engine.index.start(matches!(job, Job::Rebuild(_)));
     }
 
     fn abandon(&mut self, fake: &mut Fake) {
@@ -5151,17 +4473,13 @@ impl IndexUnderTest for Real {
 
     fn file(&self, role: Held) -> Option<String> {
         // The files of the unit a job runs, or would run, on.
-        let unit = self.engine.job_unit()?;
-        let (n, k, _) = self.engine.pair(unit)?;
+        let unit = self.engine.index.job_unit()?;
+        let (n, k, _) = self.engine.index.pair(unit)?;
         Some(match role {
             Held::Current => storage::current_name(unit),
             Held::List => storage::list_name(unit, n, k),
             Held::OldBase => flashrail_index::engine::base::file_name(unit, n, "nodes.bin"),
         })
-    }
-
-    fn next_deadline(&self, fake: &Fake) -> Option<u64> {
-        self.engine.wants_a_step().then_some(fake.clock.millis)
     }
 
     fn job_steps(&self) -> JobSteps {
@@ -5173,29 +4491,25 @@ impl IndexUnderTest for Real {
     }
 
     fn settled(&self) -> bool {
-        self.engine.settled() && !self.uncommitted && !self.stub.uncommitted
+        self.engine.settled()
     }
 
     fn store_check(&self, store: &dyn Storage) -> Result<(), String> {
         // Nothing here damages a byte: a unit withdrawn is the engine's own panic.
-        if self.engine.counts.quarantined > 0 {
+        let index = &self.engine.index;
+        if index.counts.quarantined > 0 {
             return Err("a unit was withdrawn with nothing damaged".into());
         }
-        let failed = |unit: &u32| self.engine.retry_state(*unit).failures > 0;
-        if self.engine.units().iter().any(failed) {
+        let failed = |unit: &u32| index.retry_state(*unit).failures > 0;
+        if index.units().iter().any(failed) {
             return Err("a build failed with nothing damaged".into());
         }
-        self.engine.search().liveness(store)
+        index.search().liveness(store)
     }
 
     fn explain(&self, store: &dyn Storage, row: &Row) -> String {
-        let _ = self.bounds;
-        let mount = self
-            .stub
-            .mounts
-            .get(&row.unit)
-            .map(|(mount, _)| mount.clone())
-            .unwrap_or_default();
+        let index = &self.engine.index;
+        let mount = self.mounts.get(&row.unit).cloned().unwrap_or_default();
         let names: Vec<Vec<u8>> = row
             .path
             .strip_prefix(&mount)
@@ -5204,14 +4518,22 @@ impl IndexUnderTest for Real {
             .filter(|part| !part.is_empty())
             .map(|part| part.as_bytes().to_vec())
             .collect();
+        let mut follow = String::new();
+        for unit in index.units() {
+            let crawl = format!("{:?}", self.engine.crawl(unit));
+            let crawl: String = crawl.chars().take(700).collect();
+            follow.push_str(&format!(
+                "\n    unit {unit}: pending {:?}; crawl {crawl}",
+                self.engine.pending(unit).map(|pending| pending.len())
+            ));
+        }
         format!(
-            "the real index: job {:?} waiting {} blocked {:?} uncommitted {}; along the path {}\n  its stub: {}",
-            self.engine.job(),
-            self.engine.waiting(),
-            self.engine.blocked(),
-            self.uncommitted,
-            self.engine.describe(store, row.unit, &names),
-            self.stub.explain(store, row)
+            "the real index: job {:?} waiting {} blocked {:?} settled {}; along the path {}{follow}",
+            index.job(),
+            index.waiting(),
+            index.blocked(),
+            self.engine.settled(),
+            index.describe(store, row.unit, &names),
         )
     }
 }
@@ -5312,6 +4634,8 @@ struct Run {
     /// The lists and bases jobs made in steps that drew no job, and of them the rewrites' lists.
     rewrites: usize,
     bound_rewrites: usize,
+    /// Whether its generator drew the person's switches.
+    switches: bool,
 }
 
 /// The lists and bases jobs made in a stretch of the store's log, by their names: a rewrite's
@@ -5659,12 +4983,20 @@ fn settle<I: IndexUnderTest>(
     None
 }
 
-/// Runs one seed for `steps` steps.
-fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> Run {
-    let mut generator = match config.wide {
+/// The seed's generator: the wide class's when `wide` names a folder size, and drawing the
+/// person's switches (D332) for an index whose runs draw them.
+fn generator_of<I: IndexUnderTest>(seed: u64, wide: Option<u32>) -> Generator {
+    let mut generator = match wide {
         Some(entries) => Generator::wide_class(seed, entries),
         None => Generator::new(seed),
     };
+    generator.skips = I::SWITCHES;
+    generator
+}
+
+/// Runs one seed for `steps` steps.
+fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> Run {
+    let mut generator = generator_of::<I>(seed, config.wide);
     let model = world_for(&generator);
     let mut fake = Fake::new(seed);
     let keys = fake_of(&model, &mut fake.disk);
@@ -5730,7 +5062,10 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
             }));
         fake.store.before_stop = StopHook(Some(hook));
     }
-    let mut out = Run::default();
+    let mut out = Run {
+        switches: generator.skips,
+        ..Run::default()
+    };
     // Some seeds stop at the very first open's writes, so they are crash points too.
     if seed % 3 == 1 {
         let kinds = [
@@ -6208,6 +5543,7 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
 /// alone, the operations applied in the order the run applied them, with no index at all.
 fn windows_without_an_index(seed: u64, ran: &Run) -> (Vec<(u64, Vec<Window>)>, Vec<(u64, Event)>) {
     let mut generator = Generator::new(seed);
+    generator.skips = ran.switches;
     let mut model = world_for(&generator);
     let mut disk = Disk::new(seed);
     let mut keys = fake_of(&model, &mut disk);
@@ -6470,10 +5806,10 @@ fn seed_range(default: std::ops::Range<u64>) -> std::ops::Range<u64> {
         .unwrap_or(default)
 }
 
-/// Card F1.2's real index, its follower stubbed (S8): 0 differences at every quiet rest, 0
-/// breaches between them, on 100 seeds of 200 steps.
+/// Card F1.2's real index on its follower (S8): 0 differences at every quiet rest, 0 breaches
+/// between them, on 100 seeds of 200 steps, the person's switches drawn.
 #[test]
-#[ignore = "C4b2a: red with the follower stub until C5; C5 un-ignores it"]
+#[ignore = "C5c1: red by the classes of C5c1.9 until the part that fixes the last of them"]
 fn index_equals_model_real() {
     let steps = std::env::var("FLASHRAIL_STEPS")
         .ok()
@@ -6497,10 +5833,9 @@ fn index_equals_model_real_long() {
 }
 
 /// A folder that left the tree, changed there and came back to its old place while busy
-/// answers none of the content it had before it left: the follower stub hands a busy folder's
-/// last good listing whenever the index does not hold it, even where the stub's own tree no
-/// longer fills the folder, and the index places it by that listing's word on where it was
-/// (seed 302 of `index_equals_model_real_long`, step 93).
+/// answers none of the content it had before it left: a name with an unpaired surrogate is no
+/// name the follower keeps, and the folder's own listing, once it frees, places it by its word
+/// on where it is (seed 302 of `index_equals_model_real_long`, step 93).
 #[test]
 fn a_busy_folder_back_in_its_old_place_answers_no_old_content() {
     let generator = Generator::new(0);
@@ -6582,8 +5917,8 @@ fn a_busy_folder_back_in_its_old_place_answers_no_old_content() {
 }
 
 /// A folder the index holds unlisted is deep re-listed even when nothing on disk changed and the
-/// stub handed its listing already, as a follower re-lists every unlisted folder (design 4.2,
-/// D25; seeds 205 and 382 of V5). Here an exclusion only the index knew of comes and goes, so
+/// follower listed it already, as a follower re-lists every unlisted folder (design 4.2, D25;
+/// seeds 205 and 382 of V5). Here an exclusion only the index knew of comes and goes, so
 /// its markers leave `D:\Data\Old` unlisted with no record or crawl to list it again.
 #[test]
 fn an_unlisted_folder_the_index_knows_is_listed_again() {
@@ -6617,20 +5952,21 @@ fn an_unlisted_folder_the_index_knows_is_listed_again() {
     rest(&mut index, &mut fake);
     let before = below(&index, &fake);
     assert!(!before.is_empty(), "nothing answers below D:\\Data\\Old at the start");
+    let filters = engine_filters(&index.settings.borrow());
     let mut excluded = engine_scope(&index.settings.borrow());
     excluded.excluded.push("D:\\Data\\Old".to_string());
     index
         .engine
-        .set_scope(&mut fake, excluded)
+        .apply_scope(&mut fake, excluded, filters.clone())
         .expect("the exclusion is set");
     rest(&mut index, &mut fake);
     let scope = engine_scope(&index.settings.borrow());
     index
         .engine
-        .set_scope(&mut fake, scope)
+        .apply_scope(&mut fake, scope, filters)
         .expect("the exclusion is removed");
     rest(&mut index, &mut fake);
-    let unlisted = index.engine.tree(1).expect("unit 1").owed.clone();
+    let unlisted = index.engine.index.tree(1).expect("unit 1").owed.clone();
     assert_eq!(
         below(&index, &fake),
         before,
@@ -6638,10 +5974,10 @@ fn an_unlisted_folder_the_index_knows_is_listed_again() {
     );
 }
 
-/// A named root's walk whose folders report a path of another length than the walk (one moved
-/// while the walk read it) leaves a graft with fewer names than keys: the hand-over reads each
-/// name where it has one and stops there, and never indexes past them (V5 part 2's panic at
-/// `names[depth]`).
+/// A named root's walk whose folder reports a path of another length than the walk (one moved
+/// while the walk read it) takes it as gone, with no panic and no row below it: the probe of a
+/// named root below a refused folder reports one name for two (V5 part 2's panic at
+/// `names[depth]`, the follower stub's graft; on the engine, the probe's own place check).
 #[test]
 fn a_graft_with_fewer_names_than_keys_hands_its_folder_without_a_panic() {
     let generator = Generator::new(0);
@@ -6650,7 +5986,9 @@ fn a_graft_with_fewer_names_than_keys_hands_its_folder_without_a_panic() {
     fake_of(&model, &mut fake.disk);
     let now = generator.now();
     fake.clock.millis = u64::from(now) * 1000;
-    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut scope = model.scope.clone();
+    scope.roots.push("D:\\Data\\Old".to_string());
+    let settings = Rc::new(RefCell::new(scope));
     let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
     let rest = |index: &mut Real, fake: &mut Fake, after: &str| {
         for _ in 0..400 {
@@ -6664,33 +6002,39 @@ fn a_graft_with_fewer_names_than_keys_hands_its_folder_without_a_panic() {
     };
     let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
     rest(&mut index, &mut fake, "the open");
-    // D:\Data fails to list, so its retry, which crawls nothing else, lists it next.
-    let until = fake.disk.step + 1;
-    let data = fake
-        .disk
-        .hold_busy(1, &[units("Data")], until, true)
-        .expect("D:\\Data is not held failing");
-    fake.disk.apply(
-        &FsOp::Write {
-            unit: 1,
-            path: vec![units("Data"), units("records.csv")],
-            kib: 77,
-        },
-        now + 10,
-    );
-    rest(&mut index, &mut fake, "the write");
-    let below = fake
+    let old = fake
         .disk
         .node(1, &[units("Data"), units("Old")])
         .map(|node| node.key)
         .expect("D:\\Data\\Old");
-    // The walk's leaf reported a shorter path: one name for two keys.
-    index.stub.grafts.push((1, vec![units("Data")], vec![data, below]));
-    fake.disk.step = until;
-    rest(&mut index, &mut fake, "the retry");
+    // D:\Data refuses its listing, so the named root below it is reached by a probe of its
+    // name, and that probe reports one name where the walk asked for two.
+    fake.elsewhere.insert((1, old), vec![units("Old")]);
+    fake.calls = Some(Vec::new());
+    fake.disk.apply(
+        &FsOp::Refused {
+            unit: 1,
+            path: vec![units("Data")],
+            on: true,
+            record: true,
+        },
+        now + 10,
+    );
+    rest(&mut index, &mut fake, "the refusal");
+    let probed = fake.calls.as_ref().expect("the calls").iter().any(|call| {
+        matches!(call, Called::Probe { name, answer: Probed::Opened { .. }, .. } if *name == units("Old"))
+    });
+    assert!(probed, "the walk to D:\\Data\\Old did not probe it below its refused parent");
+    let below: Vec<Row> = index
+        .search()
+        .rows(&fake.store)
+        .expect("published")
+        .into_iter()
+        .filter(|row| row.path.starts_with("D:\\Data\\Old\\"))
+        .collect();
     assert!(
-        index.handed_last.contains(&(1, data)) || index.given.contains_key(&(1, data)),
-        "the retry did not hand D:\\Data"
+        below.is_empty(),
+        "a probe that reported another place answered the root below it: {below:?}"
     );
 }
 
@@ -6769,7 +6113,7 @@ fn a_roll_back_and_a_truncation_between_reads_are_crawled() {
 
 /// A folder the scope excludes is in no content of the index's tree, so a rewrite leaves its
 /// records out and the index no longer knows it. A follower never lists an excluded folder, nor
-/// one placed nowhere that no content lists (design 4.2, 5.1), so the stub never hands it, a
+/// one placed nowhere that no content lists (design 4.2, 5.1), so the follower never lists it, a
 /// wide excluded folder is not appended at every wake and left out at every rewrite, and the
 /// index comes to rest (seed 0 of `index_equals_model_real`, step 56).
 #[test]
@@ -6798,6 +6142,7 @@ fn an_excluded_folder_the_index_forgot_is_not_listed_again() {
     settings.borrow_mut().excluded.push("D:\\Wide".to_string());
     index.settings_changed(&mut fake);
     rest(&mut index, &mut fake, "the exclusion");
+    fake.calls = Some(Vec::new());
     // Made inside the exclusion, its listing past the rewrite floor (4 KB).
     fake.disk.apply(
         &FsOp::Create {
@@ -6831,9 +6176,12 @@ fn an_excluded_folder_the_index_forgot_is_not_listed_again() {
         .node(1, &[units("Wide")])
         .map(|node| node.key)
         .expect("D:\\Wide was made");
+    // A record in a folder the index never placed lists it once to learn where it is (3.4's
+    // row 5); that listing places it below the exclusion, and no record there lists it again.
+    let wide_listings = listed_keys(&fake).iter().filter(|key| **key == wide).count();
     assert!(
-        !index.headers.contains_key(&(1, wide)),
-        "the stub handed the excluded folder D:\\Wide"
+        wide_listings <= 1,
+        "the follower listed the excluded folder D:\\Wide {wide_listings} times"
     );
     let inside: Vec<Row> = index
         .search()
@@ -6845,11 +6193,11 @@ fn an_excluded_folder_the_index_forgot_is_not_listed_again() {
     assert!(inside.is_empty(), "the excluded folder answers: {inside:?}");
 }
 
-/// A folder that will not list is retried by itself at the wakes that follow, as a follower
-/// retries it: while it fails the stub hands nothing again, and once it lists, its own listing
-/// and what lies below it, nothing else. A whole unit listed again at every retry hands every
-/// folder at a new stamp, and a listing the index leaves out each time is appended at every
-/// wake (seeds 2 and 16 of `index_equals_model_real`).
+/// A folder that will not list is retried by itself at the wakes that happen anyway, as a
+/// follower retries it: once it lists, its own listing and what lies below it, nothing else. A
+/// whole unit listed again at every retry hands every folder at a new stamp, and a listing the
+/// index leaves out each time is appended at every wake (seeds 2 and 16 of
+/// `index_equals_model_real`).
 #[test]
 fn a_failing_folder_s_retry_lists_that_folder_alone() {
     let generator = Generator::new(0);
@@ -6886,35 +6234,116 @@ fn a_failing_folder_s_retry_lists_that_folder_alone() {
         now + 10,
     );
     rest(&mut index, &mut fake, "the write");
-    assert!(index.stub.stale.contains(&(1, data)), "D:\\Data did not fail to list");
-    for retry in 0..3 {
-        index.handed_last.clear();
-        index.wake(&mut fake);
-        assert!(
-            index.handed_last.is_empty(),
-            "retry {retry} while D:\\Data fails handed {:?}",
-            index.handed_last
-        );
-    }
-    fake.disk.step = until;
-    index.handed_last.clear();
-    index.wake(&mut fake);
     assert!(
-        index.handed_last.contains(&(1, data)),
-        "the retry that listed D:\\Data did not hand it: {:?}",
-        index.handed_last
+        index
+            .engine
+            .pending(1)
+            .is_some_and(|pending| pending.get(data as u64).is_some()),
+        "D:\\Data did not fail to list"
     );
-    let placed = index.stub.placed.borrow();
-    let elsewhere: Vec<&String> = index
-        .handed_last
+    // Freed: the summon's wake retries it, and lists what lies below it, nothing else.
+    fake.calls = Some(Vec::new());
+    fake.disk.step = until;
+    index.summon(&mut fake);
+    rest(&mut index, &mut fake, "the retry");
+    let listed = listed_keys(&fake);
+    assert!(
+        listed.contains(&data),
+        "the retry did not list D:\\Data: {listed:?}"
+    );
+    let elsewhere: Vec<Vec<Vec<u16>>> = listed
         .iter()
-        .filter_map(|folder| placed.get(folder))
-        .filter(|path| *path != "D:\\Data" && !path.starts_with("D:\\Data\\"))
+        .filter_map(|key| fake.path_of_key(1, *key))
+        .filter(|path| path.first() != Some(&units("Data")))
         .collect();
     assert!(
         elsewhere.is_empty(),
-        "the retry that listed D:\\Data handed folders outside it: {elsewhere:?}"
+        "the retry that listed D:\\Data listed folders outside it: {elsewhere:?}"
     );
+}
+
+/// A name with an unpaired surrogate is no name the follower keeps, as neither the model's walk
+/// nor the publish's walk spells one: a folder so named, a file inside it and a file so named
+/// beside it leave nothing in the store that the design's liveness answers and the walk hides
+/// (C5c1's discovery pass, 55 of 100 seeds).
+#[test]
+fn a_name_no_walk_spells_is_not_stored() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let rest = |index: &mut Real, fake: &mut Fake, after: &str| {
+        for _ in 0..400 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    };
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    rest(&mut index, &mut fake, "the open");
+    let odd: Vec<u16> = units("ha").into_iter().chain([0xD922]).chain(units("lf")).collect();
+    let made = [
+        (Vec::new(), odd.clone(), true),
+        (vec![odd.clone()], units("inside.txt"), false),
+        (Vec::new(), [odd.clone(), units(".txt")].concat(), false),
+    ];
+    for (parent, name, folder) in made {
+        fake.disk.apply(
+            &FsOp::Create {
+                unit: 1,
+                parent: [vec![units("Data")], parent].concat(),
+                name,
+                folder,
+                kib: if folder { 0 } else { 1 },
+                hidden: false,
+                content: Vec::new(),
+            },
+            now + 10,
+        );
+    }
+    rest(&mut index, &mut fake, "the made names");
+    assert_eq!(
+        index.store_check(&fake.store),
+        Ok(()),
+        "a name no walk spells was stored"
+    );
+}
+
+/// The real index's seeds draw the person's switches (D332) and the toy's do not: the toy keeps
+/// its own nodes out of the model's walk only by hiding them (C5b3.9 finding 3). The wrappers
+/// draw as the index they wrap.
+#[test]
+fn only_the_real_index_s_seeds_draw_the_switches() {
+    for wide in [None, Some(512)] {
+        assert!(
+            generator_of::<Real>(0, wide).skips && generator_of::<Bounded<Real>>(0, wide).skips,
+            "the real index's seeds do not draw the switches"
+        );
+        assert!(
+            !generator_of::<Toy>(0, wide).skips && !generator_of::<Opaque<Toy>>(0, wide).skips,
+            "the toy's seeds draw the switches"
+        );
+    }
+}
+
+/// The keys of the folders listed since the fake's log began, in order.
+fn listed_keys(fake: &Fake) -> Vec<FolderKey> {
+    fake.calls
+        .as_ref()
+        .expect("the calls")
+        .iter()
+        .filter_map(|call| match call {
+            Called::List { key, .. } => *key,
+            _ => None,
+        })
+        .collect()
 }
 
 /// The wide seed class (D223 (b)) against the real index: folders of 65,536, 131,072 and 71,172
@@ -7072,8 +6501,8 @@ fn equals_model<I: IndexUnderTest>(
     // (card F1.1c, m9). An in-page error needs a range the index registered for a mapped view,
     // and the toy maps nothing, so it is held to this only for an index that registered one.
     let mapped = runs.iter().any(|run| run.registered > 0);
-    // A switch flips only in a run whose generator draws the switches (D332, `Generator.skips`),
-    // which no run here asks for yet; one that does is held to it as to any other kind.
+    // A switch flips only in a run whose generator draws the switches (D332, `Generator.skips`,
+    // the real index's runs); one that does is held to it as to any other kind.
     let switched = stats.applied.contains_key(&OpKind::SkipFlip);
     let few: Vec<String> = OpKind::ALL
         .iter()
@@ -7207,6 +6636,7 @@ struct Bounded<I>(I);
 
 impl<I: IndexUnderTest> IndexUnderTest for Bounded<I> {
     type Config = I::Config;
+    const SWITCHES: bool = I::SWITCHES;
 
     fn open(
         fake: &mut Fake,
@@ -7306,7 +6736,9 @@ fn harness_catches_each_tightened_rule() {
             Config::of(Flaw::OpensSilent),
             "the index opened without publishing its durable state",
         ),
-        (restarts_only, "the first publish after a stop lost a row"),
+        // Since roots are added anywhere, a row the base held and a commit removed can come back
+        // in the first publish before one it lost is found: either is that publish's check.
+        (restarts_only, "the first publish after a stop"),
         (
             Config::of(Flaw::WrongDemoted),
             "a row the model never had since the last quiet rest",
@@ -7346,6 +6778,11 @@ fn in_step_points_reach_the_index() {
         let mut alone = Config::of(flaw);
         alone.ignoring = all_points_but(Some(point));
         red_through(20, &alone, "at a quiet rest");
+        // Since roots are added anywhere, seed 19 reaches `NoStamp` with every point applied at
+        // once (C5c1.9 finding 12): its point is shown to reach it, not to be all that does.
+        if flaw == Flaw::NoStamp {
+            continue;
+        }
         let mut none = Config::of(flaw);
         none.ignoring = all_points_but(None);
         green_over_20(&none, "with every point applied at once");

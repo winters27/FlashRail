@@ -1789,3 +1789,47 @@ fn the_generator_draws_each_switch() {
         }
     }
 }
+
+/// A root is added anywhere (SECTION-SCOPE 9): directly below an exclusion at least 200 times in
+/// 50 seeds (measured 288; `random_folder` alone gives 101, so the generator's own draw of such a
+/// folder is what passes), and inside admitted content, a folder the model answers, at least 20
+/// (measured 719).
+#[test]
+fn the_generator_adds_roots_anywhere() {
+    let folded = flashrail_match::scope::folded;
+    let (mut below, mut inside) = (0u32, 0u32);
+    for seed in 0..50 {
+        let mut generator = Generator::new(seed);
+        let mut model = world_for(&generator);
+        for _ in 0..200 {
+            let step = generator.step(&model, &Feedback::default());
+            for op in &step.ops {
+                for action in &op.actions {
+                    if let Action::AddRoot(root) = action {
+                        let parent = root.rsplit_once('\\').map_or("", |(above, _)| above);
+                        let excluded = &model.scope.excluded;
+                        if excluded.iter().any(|path| folded(path) == folded(parent)) {
+                            below += 1;
+                        } else if model
+                            .entries()
+                            .iter()
+                            .any(|row| row.is_dir && folded(&row.path) == folded(root))
+                        {
+                            inside += 1;
+                        }
+                    }
+                    let _ = model.apply(action, step.now);
+                }
+            }
+        }
+    }
+    println!("ROOTS below an exclusion {below}, inside admitted content {inside}");
+    assert!(
+        inside >= 20,
+        "a root inside admitted content was added {inside} times in 50 seeds"
+    );
+    assert!(
+        below >= 200,
+        "a root directly below an exclusion was added {below} times in 50 seeds"
+    );
+}

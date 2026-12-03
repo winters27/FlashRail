@@ -1065,7 +1065,8 @@ fn take<P: EngineIo + Lister>(
         };
         let spelled = records::wtf8(&child.name);
         let is_dir = matches!(child.kind, ChildKind::Folder | ChildKind::Partial);
-        let dropped = records::text(&spelled).is_some_and(|text| {
+        // A name neither walk spells (an unpaired surrogate) is no row: dropped as a filtered one.
+        let dropped = records::text(&spelled).is_none_or(|text| {
             filtered(&chain, &cache.global, filters, &path, text, is_dir, child.hidden)
         });
         if dropped && keyed.is_some() && !kept_for_a_way(scope, &context, case, &spelled) {

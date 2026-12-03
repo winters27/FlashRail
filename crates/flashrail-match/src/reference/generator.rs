@@ -1222,6 +1222,21 @@ impl Generator {
             .or_else(|| self.random_entry(model, true, None))
     }
 
+    /// A folder directly below one of the scope's exclusions, at random.
+    fn below_an_exclusion(&mut self, model: &Model) -> Option<(UnitId, Rel)> {
+        let excluded = self.rng.pick(&model.scope.excluded)?.clone();
+        let (unit, mut path) = model.locate(std::path::Path::new(&excluded))?;
+        let folders: Vec<Name> = model
+            .node(unit, &path)?
+            .children
+            .iter()
+            .filter(|child| child.kind == Kind::Folder)
+            .map(|child| child.name.clone())
+            .collect();
+        path.push(self.rng.pick(&folders)?.clone());
+        Some((unit, path))
+    }
+
     fn draw_kind(&mut self) -> OpKind {
         // A switch flips only for a generator that draws the switches (D332); one that does not
         // draws from the kinds and total it drew from before them.
@@ -1970,16 +1985,22 @@ impl Generator {
                 vec![Action::RemoveExclusion(pick)]
             }
             OpKind::RootAdd => {
-                let (unit, path, _) = self.random_folder(model, local)?;
+                // Any folder (SECTION-SCOPE 9): inside admitted content, below a noise or dot
+                // name, or, a third of the time, one directly below an exclusion.
+                let near = self.rng.below(3) == 0;
+                let picked = if near {
+                    self.below_an_exclusion(model)
+                } else {
+                    None
+                };
+                let (unit, path) = match picked {
+                    Some(found) => found,
+                    None => {
+                        let (unit, path, _) = self.random_folder(model, local)?;
+                        (unit, path)
+                    }
+                };
                 if path.is_empty() {
-                    return None;
-                }
-                // Only a folder the other roots' walks do not reach: a sub-root.
-                let under = path.iter().any(|part| {
-                    let text = part.lossy();
-                    model.scope.noise.iter().any(|noise| *noise == text) || text.starts_with('.')
-                });
-                if !under {
                     return None;
                 }
                 vec![Action::AddRoot(written(model, unit, &path)?)]

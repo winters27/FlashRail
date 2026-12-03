@@ -7099,6 +7099,7 @@
         "a_busy_folder_back_in_its_old_place_answers_no_old_content",
         "a_failing_folder_s_retry_lists_that_folder_alone",
         "a_graft_with_fewer_names_than_keys_hands_its_folder_without_a_panic",
+        "a_name_no_walk_spells_is_not_stored",
         "a_real_index_is_asked_every_query",
         "a_roll_back_and_a_truncation_between_reads_are_crawled",
         "an_excluded_folder_the_index_forgot_is_not_listed_again",
@@ -7110,6 +7111,7 @@
         "harness_catches_each_window_breach",
         "in_step_points_reach_the_index",
         "index_equals_model",
+        "only_the_real_index_s_seeds_draw_the_switches",
         "retries_ride_only_summons",
         "sabotage_crashes_skip_renames",
         "windows_come_from_the_model"
@@ -7160,6 +7162,7 @@
         "sabotage_store_never_tears",
         "sabotage_subtree_delete_one_record",
         "the_engine_reads_its_platform_through_one_trait",
+        "the_generator_adds_roots_anywhere",
         "the_generator_draws_each_switch"
       ]
     },
