@@ -7099,9 +7099,11 @@
       "run": [
         "a_busy_folder_back_in_its_old_place_answers_no_old_content",
         "a_failing_folder_s_retry_lists_that_folder_alone",
+        "a_gap_reads_the_global_inputs_again",
         "a_graft_with_fewer_names_than_keys_hands_its_folder_without_a_panic",
         "a_name_no_walk_spells_is_not_stored",
         "a_real_index_is_asked_every_query",
+        "a_repository_read_at_a_start_lists_deep_at_its_first_record",
         "a_roll_back_and_a_truncation_between_reads_are_crawled",
         "an_excluded_folder_the_index_forgot_is_not_listed_again",
         "an_exclusion_s_own_row_may_show_its_stored_time",

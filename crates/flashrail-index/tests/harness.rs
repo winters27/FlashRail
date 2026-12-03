@@ -6501,6 +6501,143 @@ fn an_exclusion_s_own_row_may_show_its_stored_time() {
     );
 }
 
+/// A gap loses what a unit's journal recorded, and a record in a folder a global input lies in
+/// may be among it: the follower reads the global inputs again at a gap (C5c2.9 class D, seed 0:
+/// `.gitconfig` named an excludes file not yet made, the journal was cut, the file was made, and
+/// `app\README.md` still answered at the quiet rest).
+#[test]
+fn a_gap_reads_the_global_inputs_again() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let rest = |index: &mut Real, fake: &mut Fake, after: &str| {
+        for _ in 0..400 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    };
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let answers = |index: &Real, fake: &Fake| {
+        index
+            .search()
+            .rows(&fake.store)
+            .expect("published")
+            .iter()
+            .any(|row| row.path == "C:\\Users\\me\\Projects\\app\\README.md")
+    };
+    rest(&mut index, &mut fake, "the open");
+    assert!(answers(&index, &fake), "README.md did not answer at the start");
+    fake.disk.apply(
+        &FsOp::Content {
+            unit: 0,
+            path: vec![units("Users"), units("me"), units(".gitconfig")],
+            content: b"[core]\n\texcludesFile = ~/Documents/global-excludes\n".to_vec(),
+        },
+        now + 10,
+    );
+    rest(&mut index, &mut fake, "the config named a missing excludes file");
+    assert!(
+        answers(&index, &fake),
+        "README.md left while the excludes file was missing"
+    );
+    if let Some(unit) = fake.disk.unit_mut(0) {
+        unit.journal.truncate();
+    }
+    fake.disk.apply(
+        &FsOp::Create {
+            unit: 0,
+            parent: vec![units("Users"), units("me"), units("Documents")],
+            name: units("global-excludes"),
+            folder: false,
+            kib: 1,
+            hidden: false,
+            content: b"*.md\n".to_vec(),
+        },
+        now + 20,
+    );
+    rest(&mut index, &mut fake, "the excludes file made past a gap");
+    assert!(
+        !answers(&index, &fake),
+        "README.md answers though the global excludes made past a gap hide it"
+    );
+}
+
+/// A repository the follower reads at a start (D330) may have had its exclude changed before the
+/// stop, the change's record not yet read: its first record lists it deep whatever its exclude
+/// reads (C5c2.9 class D, seed 3: `info\exclude` rewritten, the process killed, and
+/// `app\src\secret.key` never answered again).
+#[test]
+fn a_repository_read_at_a_start_lists_deep_at_its_first_record() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index = Real::open(&mut fake, 1, settings.clone(), Bounds::FULL, &()).expect("opens");
+    let rest = |index: &mut Real, fake: &mut Fake, after: &str| {
+        for _ in 0..400 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    };
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let answers = |index: &Real, fake: &Fake| {
+        index
+            .search()
+            .rows(&fake.store)
+            .expect("published")
+            .iter()
+            .any(|row| row.path == "C:\\Users\\me\\Projects\\app\\src\\secret.key")
+    };
+    rest(&mut index, &mut fake, "the open");
+    assert!(
+        !answers(&index, &fake),
+        "secret.key answered though the repository's exclude hides it"
+    );
+    fake.disk.apply(
+        &FsOp::Content {
+            unit: 0,
+            path: vec![
+                units("Users"),
+                units("me"),
+                units("Projects"),
+                units("app"),
+                units(".git"),
+                units("info"),
+                units("exclude"),
+            ],
+            content: b"*.tmp\n".to_vec(),
+        },
+        now + 10,
+    );
+    // Killed before any wake read the change's record.
+    drop(index);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens again");
+    rest(&mut index, &mut fake, "the start after the stop");
+    assert!(
+        answers(&index, &fake),
+        "secret.key stays hidden though the exclude changed before the stop"
+    );
+}
+
 /// The keys of the folders listed since the fake's log began, in order.
 fn listed_keys(fake: &Fake) -> Vec<FolderKey> {
     fake.calls

@@ -19,9 +19,11 @@
 //! - `Index::set_deep` is told after every change of a unit's queues (D323).
 //! - **Rule inputs no listing sees** (C5a.9 findings 2 and 3): the folders a repository's exclude
 //!   is read through, learned by probe as the crawl meets the repository, and the folders the
-//!   global inputs lie in, learned at open. A record there reads them again: a repository whose
-//!   exclude reads otherwise is listed deep, and global inputs that read otherwise crawl every
-//!   unit whole (R7 5.3).
+//!   global inputs lie in, learned at open. A record there reads them again, and so does a gap,
+//!   whose lost records may have been there: a repository whose exclude reads otherwise is
+//!   listed deep, and global inputs that read otherwise crawl every unit whole (R7 5.3). A
+//!   repository read at a unit's start lists deep at its first record whatever it reads: its
+//!   exclude may have changed before the stop.
 //! - **Refused folders** are asked once at each start of a unit (R7 5.1, K21).
 //! - **A rule change's deep listing** keeps its folder as a pending deep key in every `COMMIT`
 //!   until the unit's deep queue empties, and goes on after a stop (D329).
@@ -161,6 +163,10 @@ struct Repo {
     path: PathBuf,
     chain: Vec<PathBuf>,
     exclude: Option<Vec<u8>>,
+    /// Read at a unit's start (D330) and by no record since: what the index listed may have been
+    /// read through an older exclude, whose change's record the stop left unread, so a record
+    /// there lists the repository deep whatever it reads.
+    seeded: bool,
 }
 
 /// A folder that holds a rule input no listing sees: its unit, its key (what a journal record
@@ -590,11 +596,14 @@ impl Engine {
                 heard = false;
                 Vec::new()
             }
-            // History was lost: the source starts again at its end and the unit is listed whole.
+            // History was lost: the source starts again at its end and the unit is listed whole,
+            // and the global inputs are read again once the batch lands, as a record in a folder
+            // they lie in would have them read: such a record may be among what was lost.
             Change::Gap(_) => {
                 io.resume(id, None);
                 follow.read = None;
                 compare(&mut self.index, follow);
+                self.global_heard = true;
                 Vec::new()
             }
             Change::Unavailable(_) => {
@@ -1075,8 +1084,8 @@ impl Engine {
     }
 
     /// The repositories a record may have changed the exclude of are read again (R7 5.3): one
-    /// that reads otherwise forgets its rule files, which a wake's own listing inside it would
-    /// read first, and is listed deep.
+    /// that reads otherwise, or was read at a start and by no record since (`seeded`), forgets
+    /// its rule files, which a wake's own listing inside it would read first, and is listed deep.
     fn reread<P: Platform>(&mut self, io: &mut P, repos: Vec<(UnitId, u64)>) {
         for at in repos {
             let Some(path) = self.repos.get(&at).map(|repo| repo.path.clone()) else {
@@ -1092,7 +1101,8 @@ impl Engine {
                 self.let_go(at);
                 continue;
             }
-            if self.repo_read(io, at, path, read) {
+            let seeded = self.repos.get(&at).is_some_and(|repo| repo.seeded);
+            if self.repo_read(io, at, path, read, false) || seeded {
                 self.deep(at, true);
             }
         }
@@ -1116,7 +1126,7 @@ impl Engine {
         if read.0.is_empty() {
             return;
         }
-        if self.repo_read(io, at, path, read) {
+        if self.repo_read(io, at, path, read, true) {
             self.deep(at, true);
         }
     }
@@ -1164,22 +1174,26 @@ impl Engine {
                     rules.chain().to_vec(),
                     rules.exclude().map(|bytes| bytes.to_vec()),
                 );
-                if self.repo_read(io, (id, key), rules.path().to_path_buf(), read) {
+                // A listing that meets a seeded repository keeps it seeded: one of its folder alone
+                // lists no row below it again.
+                let seeded = self.repos.get(&(id, key)).is_some_and(|repo| repo.seeded);
+                if self.repo_read(io, (id, key), rules.path().to_path_buf(), read, seeded) {
                     self.deep((id, key), false);
                 }
             }
         }
     }
 
-    /// Keeps what a repository's exclude was read through and its bytes, with its folder's path;
-    /// when they are new or differ, the folders it is read through are learned again. Answers
-    /// whether a repository it knew reads otherwise now.
+    /// Keeps what a repository's exclude was read through and its bytes, with its folder's path
+    /// and whether it is `seeded`; when they are new or differ, the folders it is read through
+    /// are learned again. Answers whether a repository it knew reads otherwise now.
     fn repo_read<P: Platform>(
         &mut self,
         io: &mut P,
         at: (UnitId, u64),
         path: PathBuf,
         read: (Vec<PathBuf>, Option<Vec<u8>>),
+        seeded: bool,
     ) -> bool {
         let (chain, exclude) = read;
         let known = self
@@ -1195,6 +1209,7 @@ impl Engine {
                 path,
                 chain,
                 exclude,
+                seeded,
             },
         );
         known == Some(false)
