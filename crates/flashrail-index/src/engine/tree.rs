@@ -19,7 +19,9 @@
 //!   it differs from its base entry or the folder is not at its base place; a child folder's
 //!   entry only when that folder is placed there or nowhere.
 //! - `owed` holds each blind folder, each folder a current folder lists that is placed nowhere,
-//!   and each current folder a named root's walk or a newer word below it waits on (3.1).
+//!   each placeholder whose row shows in a Full, current folder while its pointer names another
+//!   place (listed alone, D335), and each current folder a named root's walk or a newer word
+//!   below it waits on (3.1).
 //!
 //! A base folder on the fast path (a plain parent, and no date above the floor on the way) costs
 //! its state byte and one lookup of its entry's dates.
@@ -454,6 +456,8 @@ struct Child {
     walk: Walk,
     role: Role,
     passes: bool,
+    /// Whether its row shows in a Full parent.
+    shows: bool,
     /// The roots it is, by their index in the unit's scope.
     named: Vec<usize>,
     since: u64,
@@ -563,6 +567,7 @@ impl<'a> Rule<'a> {
                 },
                 role,
                 passes: false,
+                shows: kind.answers(),
                 named: Vec::new(),
                 since: 0,
                 fast: true,
@@ -619,6 +624,7 @@ impl<'a> Rule<'a> {
             },
             role: judged.context.role,
             passes: judged.passes,
+            shows: judged.shows,
             named: judged.named.iter().collect(),
             since,
             fast: false,
@@ -967,12 +973,24 @@ pub fn current_tree(
             } else {
                 child.passes
             };
+            let pointed = |key: u64| {
+                tables
+                    .pointer(key)
+                    .is_some_and(|(at, name)| at == folder && same_name(case, &name, &entry.name))
+            };
             if !entered {
+                // A placeholder whose row shows here, whose pointer names another place, is owed
+                // a listing of itself alone: its own word gives the pointer this place, and the
+                // records in it are kept from then on (D335).
+                let moved = entry.kind == Kind::Partial
+                    && tables.pointer(entry.key).is_some()
+                    && !pointed(entry.key);
+                if open && child.shows && moved {
+                    listed_nowhere.insert(entry.key, (folder, entry.name.clone()));
+                }
                 continue;
             }
-            let pointed = tables
-                .pointer(entry.key)
-                .is_some_and(|(at, name)| at == folder && same_name(case, &name, &entry.name));
+            let pointed = pointed(entry.key);
             if !pointed {
                 if current {
                     listed_nowhere.insert(entry.key, (folder, entry.name.clone()));

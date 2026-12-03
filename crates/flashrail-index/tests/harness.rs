@@ -7577,6 +7577,102 @@ fn a_busy_folder_the_tree_owes_is_listed_once_it_frees() {
     );
 }
 
+/// A placeholder moved into another folder keeps its pointer at the parent it left; the new
+/// parent's listing shows its row, so it is owed a listing of itself alone, which gives its
+/// pointer the new place, and a record in it then moves its row's time (C5c7.9 finding 2, seed
+/// 156: `D:\~.1bfSBmk37.pdf\SSOO46` kept the time it had when it moved).
+#[test]
+fn a_placeholder_moved_elsewhere_is_listed_alone() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let rest = |index: &mut Real, fake: &mut Fake, after: &str| {
+        for _ in 0..400 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    };
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let time = |index: &Real, fake: &Fake| {
+        index
+            .search()
+            .rows(&fake.store)
+            .expect("published")
+            .iter()
+            .find(|row| row.path == "D:\\Box\\Data")
+            .map(|row| row.time)
+    };
+    rest(&mut index, &mut fake, "the open");
+    let data = vec![units("Data")];
+    fake.disk.apply(
+        &FsOp::Create {
+            unit: 1,
+            parent: Vec::new(),
+            name: units("Box"),
+            folder: true,
+            kib: 0,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now + 10,
+    );
+    fake.disk.apply(
+        &FsOp::Recall {
+            unit: 1,
+            path: data.clone(),
+            on: true,
+        },
+        now + 10,
+    );
+    rest(&mut index, &mut fake, "D:\\Data made a placeholder");
+    fake.disk.apply(
+        &FsOp::Rename {
+            unit: 1,
+            from: data,
+            parent: vec![units("Box")],
+            name: units("Data"),
+        },
+        now + 20,
+    );
+    // The move's records are lost, so only the crawl that follows sees `D:\Box` list it: the
+    // move's own record would ask the folder by its key.
+    if let Some(unit) = fake.disk.unit_mut(1) {
+        unit.journal.recreate();
+    }
+    rest(&mut index, &mut fake, "the placeholder moved into D:\\Box");
+    assert!(
+        time(&index, &fake).is_some_and(|time| time != now + 30),
+        "D:\\Box\\Data does not answer before the file is made, so the case shows nothing"
+    );
+    fake.disk.apply(
+        &FsOp::Create {
+            unit: 1,
+            parent: vec![units("Box"), units("Data")],
+            name: units("new.txt"),
+            folder: false,
+            kib: 1,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now + 30,
+    );
+    rest(&mut index, &mut fake, "a file made in the moved placeholder");
+    assert_eq!(
+        time(&index, &fake),
+        Some(now + 30),
+        "D:\\Box\\Data keeps the time it had when it moved"
+    );
+}
+
 /// The keys of the folders listed since the fake's log began, in order.
 fn listed_keys(fake: &Fake) -> Vec<FolderKey> {
     fake.calls
