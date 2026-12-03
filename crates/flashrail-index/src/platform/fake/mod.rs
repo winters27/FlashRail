@@ -26,7 +26,7 @@ pub mod store;
 pub mod volume;
 pub mod watch;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use crate::platform::{
@@ -52,6 +52,10 @@ pub struct Fake {
     /// then: the read a real index keeps waiting there wakes it, not the older cursor it resumes
     /// to retry a refused commit, and it dies with the unit's root handle when the unit goes.
     reached: HashMap<UnitId, (Cursor, u32)>,
+    /// The units whose reads went back to an older cursor (a refused commit's retry): parked, so
+    /// nothing in their source wakes the index until it reads them again at a wake that happens
+    /// anyway (design 4.1). F1.4's sources keep the same rule.
+    parked: HashSet<UnitId>,
     /// Listings and record reads since the index began its batch.
     pub listings: u32,
     pub records: u32,
@@ -90,6 +94,7 @@ impl Fake {
             faults: faults::FakeFaults::default(),
             cursors: HashMap::new(),
             reached: HashMap::new(),
+            parked: HashSet::new(),
             listings: 0,
             records: 0,
             calls: None,
@@ -172,6 +177,7 @@ impl Fake {
             fake.watch.disarm();
         }
         self.reached.clear();
+        self.parked.clear();
         self.faults.process_ended();
     }
 
@@ -190,14 +196,15 @@ impl Fake {
     /// Whether the unit's change source has something for the index now: a record past where
     /// its reads reached, a gap a read from there would meet, or a watch's records or overflow.
     /// This is what wakes an index on a real machine (card F1.1c, C1). An index that resumed an
-    /// older cursor to retry a refused commit is not woken by the records it read already: it
-    /// retries at a wake that happens anyway. A unit the index has not read since it last came
-    /// back wakes nothing: its read went with the old root handle.
+    /// older cursor to retry a refused commit is not woken by its source at all, not even by the
+    /// records past the ones it read: it retries at a wake that happens anyway, and its next read
+    /// unparks it. A unit the index has not read since it last came back wakes nothing: its read
+    /// went with the old root handle.
     pub fn has_news(&self, unit: UnitId) -> bool {
         let Some(fake) = self.disk.unit(unit) else {
             return false;
         };
-        if !fake.present {
+        if !fake.present || self.parked.contains(&unit) {
             return false;
         }
         match fake.source {
@@ -311,13 +318,18 @@ impl ChangeSource for Fake {
         let generation = fake.generation;
         self.cursors.insert(unit, start);
         // Resuming at the journal's end, or a process's first resume, starts the reads there;
-        // an older cursor resumed to retry a refused commit leaves them where they reached.
+        // an older cursor resumed to retry a refused commit leaves them where they reached. Records
+        // past that reach mean the reads stopped short of the source's end, with no read waiting
+        // there: the unit is parked until its next read.
         if cursor.is_none() || !self.reached.contains_key(&unit) {
             self.reached.insert(unit, (start, generation));
+        } else if self.has_news(unit) {
+            self.parked.insert(unit);
         }
     }
 
     fn step(&mut self, unit: UnitId, budget: usize) -> Change {
+        self.parked.remove(&unit);
         self.observe();
         let Some(fake) = self.disk.unit_mut(unit) else {
             return Change::Unavailable(2);

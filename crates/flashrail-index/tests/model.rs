@@ -1833,3 +1833,51 @@ fn the_generator_adds_roots_anywhere() {
         "a root directly below an exclusion was added {below} times in 50 seeds"
     );
 }
+
+/// A resume to an older cursor, a refused commit's retry, parks the unit: nothing in its source
+/// wakes the index, not even the records past the ones it read, until it reads again at a wake
+/// that happens anyway (design 4.1; C5c1.9 finding 2: under a full disk, the follower read the
+/// same 256 records at every wake otherwise). F1.4's sources keep the same rule.
+#[test]
+fn fake_a_resume_to_an_older_cursor_parks_the_unit() {
+    let mut fake = two_folders(SourceKind::Journal);
+    fake.resume(0, None);
+    let durable = {
+        let journal = &fake.disk.unit(0).expect("unit 0").journal;
+        Cursor {
+            journal: journal.id,
+            usn: journal.next,
+            fingerprint: journal.records.back().map(|record| record.fingerprint()),
+        }
+    };
+    for at in 0..4 {
+        create(&mut fake, "F", &format!("n{at}"), false);
+    }
+    assert!(
+        matches!(fake.step(0, 2), Change::Records { .. }),
+        "records to read"
+    );
+    assert!(fake.has_news(0), "records past the read did not wake the index");
+    fake.resume(0, Some(durable));
+    assert!(
+        !fake.has_news(0),
+        "a resume to an older cursor left the unit's records waking the index"
+    );
+    assert!(
+        matches!(fake.step(0, 2), Change::Records { .. }),
+        "the records again from the older cursor"
+    );
+    assert!(
+        fake.has_news(0),
+        "the unit's next read did not unpark it: the records past it wake nothing"
+    );
+    // Read to its end, a resume to the older cursor leaves the read waiting at the end: a new
+    // record wakes the index as any record does.
+    while matches!(fake.step(0, 100), Change::Records { .. }) {}
+    fake.resume(0, Some(durable));
+    create(&mut fake, "F", "later", false);
+    assert!(
+        fake.has_news(0),
+        "a unit read to its end and resumed at an older cursor was parked: a new record did not wake it"
+    );
+}

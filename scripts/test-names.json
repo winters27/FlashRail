@@ -7090,6 +7090,7 @@
     },
     "flashrail-index/test/harness": {
       "ignored": [
+        "discovery_real",
         "index_equals_model_real",
         "index_equals_model_real_long",
         "index_equals_model_real_wide",
@@ -7103,6 +7104,7 @@
         "a_real_index_is_asked_every_query",
         "a_roll_back_and_a_truncation_between_reads_are_crawled",
         "an_excluded_folder_the_index_forgot_is_not_listed_again",
+        "an_exclusion_s_own_row_may_show_its_stored_time",
         "an_unlisted_folder_the_index_knows_is_listed_again",
         "bounds_reach_the_index",
         "crash_points_reach_every_write",
@@ -7120,6 +7122,7 @@
     "flashrail-index/test/model": {
       "ignored": [],
       "run": [
+        "fake_a_resume_to_an_older_cursor_parks_the_unit",
         "fake_aliases_are_per_folder",
         "fake_busy_holds_only_a_folder_that_is_there",
         "fake_calls_are_logged_and_no_batch_clears_them",

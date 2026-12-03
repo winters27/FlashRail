@@ -884,6 +884,8 @@ struct Versions {
     files: HashSet<(UnitId, u64, String, bool, u32, u32)>,
     /// Every named root since the last quiet rest, for the `demoted` bit.
     roots: Demotions,
+    /// Every time each folder had in the run, kept across quiet rests (D318's stored time).
+    ever: HashMap<(UnitId, u64), HashSet<u32>>,
 }
 
 /// Where the walk from each named root would set `demoted` (a system folder's name right
@@ -968,6 +970,10 @@ impl Versions {
                         .insert(child.key);
                     self.folders
                         .insert((unit, child.key, child.walked_as_folder(), child.time));
+                    self.ever
+                        .entry((unit, child.key))
+                        .or_default()
+                        .insert(child.time);
                 } else {
                     let kib = if child.reparse { 0 } else { child.kib };
                     self.files.insert((
@@ -1031,6 +1037,22 @@ impl Versions {
     fn key_of(&self, model: &Model, row: &Row) -> Option<u64> {
         let keys = self.keys_at(model, row);
         (keys.len() == 1).then(|| *keys.iter().next().expect("one"))
+    }
+
+    /// Whether `row` is a folder's own row at a time its folder had at any version of the run, at
+    /// a place it had since the last quiet rest, with the place's `demoted` bit.
+    fn had_earlier(&self, model: &Model, row: &Row) -> bool {
+        row.is_dir
+            && row.kib == 0
+            && self
+                .roots
+                .bits(&row.path, &folded(&row.path))
+                .contains(&row.demoted)
+            && self.keys_at(model, row).iter().any(|key| {
+                self.ever
+                    .get(&(row.unit, *key))
+                    .is_some_and(|times| times.contains(&row.time))
+            })
     }
 
     /// Whether the model had `row` at some version, as [`Versions`] says.
@@ -1106,6 +1128,9 @@ struct World {
     /// The paths excluded or refused at every version since the last quiet rest (folded): no
     /// row answers from below them.
     closed: Vec<Closed>,
+    /// The excluded paths (folded) at the last quiet rest and every one added since: each such
+    /// folder's own row may show the time its parent's last listing read until it lists (D318).
+    shut_since: HashSet<(UnitId, String)>,
     /// The first failure, with what led to it.
     failure: Option<String>,
     /// The step's operations, for a failure's report.
@@ -1284,6 +1309,19 @@ impl World {
         out
     }
 
+    /// The excluded paths now, each with its unit, folded.
+    fn excluded_now(&self) -> HashSet<(UnitId, String)> {
+        self.model
+            .scope
+            .excluded
+            .iter()
+            .filter_map(|path| {
+                let unit = unit_of_path(&self.model, path)?;
+                Some((unit, folded(path.trim_end_matches('\\'))))
+            })
+            .collect()
+    }
+
     /// Keeps only the paths closed at every version since the last quiet rest.
     fn narrow_closed(&mut self) {
         let now = self.closed_now();
@@ -1355,6 +1393,8 @@ impl World {
             )
         }) {
             *self.scope_now.borrow_mut() = self.model.scope.clone();
+            let added = self.excluded_now();
+            self.shut_since.extend(added);
         }
         let reaches: Vec<Reach> = applied
             .events
@@ -1429,7 +1469,9 @@ impl World {
             return false;
         }
         for row in rows {
-            if !self.since_quiet.had(&self.model, row) {
+            if !self.since_quiet.had(&self.model, row)
+                && !shows_its_stored_time(&self.shut_since, &self.since_quiet, &self.model, row)
+            {
                 let why = self.why(row);
                 self.failed_row.get_or_insert_with(|| row.clone());
                 self.fail(format!(
@@ -1766,6 +1808,7 @@ impl World {
                 .map(|unit| unit.id)
                 .collect();
             self.since_quiet.restart(&away);
+            self.shut_since = self.excluded_now();
             // A unit away answers its store's rows when it comes back: nothing of it is closed.
             self.closed = self.closed_now();
             self.closed.retain(|(unit, _, _)| !away.contains(unit));
@@ -1774,6 +1817,19 @@ impl World {
         }
         self.take_entries();
     }
+}
+
+/// Whether `row` is the own row of a folder an exclusion covered at the last quiet rest or since
+/// (`shut_since`), at a time that folder had at an earlier version of the run: the time its
+/// parent's last listing read, which D318 shows until the folder lists. Between quiet rests
+/// only; a quiet rest holds it to the model exactly (D330).
+fn shows_its_stored_time(
+    shut_since: &HashSet<(UnitId, String)>,
+    versions: &Versions,
+    model: &Model,
+    row: &Row,
+) -> bool {
+    shut_since.contains(&(row.unit, folded(&row.path))) && versions.had_earlier(model, row)
 }
 
 /// The rule entries (`.git`, `.jj`, `.gitignore`, `.ignore`) in each folder above a row, in a
@@ -4997,6 +5053,9 @@ fn generator_of<I: IndexUnderTest>(seed: u64, wide: Option<u32>) -> Generator {
 /// Runs one seed for `steps` steps.
 fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> Run {
     let mut generator = generator_of::<I>(seed, config.wide);
+    let trace: Option<Vec<String>> = std::env::var("FLASHRAIL_TRACE")
+        .ok()
+        .map(|text| text.split('|').map(str::to_string).collect());
     let model = world_for(&generator);
     let mut fake = Fake::new(seed);
     let keys = fake_of(&model, &mut fake.disk);
@@ -5020,6 +5079,7 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
         keys,
         since_quiet: Versions::default(),
         closed: Vec::new(),
+        shut_since: HashSet::new(),
         failure: None,
         log: Vec::new(),
         history_log: Vec::new(),
@@ -5045,6 +5105,7 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
         let mut w = world.borrow_mut();
         w.take_entries();
         w.closed = w.closed_now();
+        w.shut_since = w.excluded_now();
     }
     {
         let world = world.clone();
@@ -5160,6 +5221,12 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
                     )
                 })
                 .collect();
+            // A discovery pass's trace (`discovery_real`): each operation naming a traced part.
+            if let Some(traced) = &trace {
+                for line in w.log.iter().filter(|line| traced.iter().any(|part| line.contains(part))) {
+                    println!("TRACE seed {seed} step {} quiet {}: {line}", step.number, step.quiet);
+                }
+            }
             w.event(Event::Step(step.number));
             if step.quiet {
                 w.event(Event::QuietStep);
@@ -5832,6 +5899,49 @@ fn index_equals_model_real_long() {
     equals_model::<Real>(seeds, 1_000, &Config::of(()), "index_equals_model_real_long");
 }
 
+/// A discovery pass (Plan_Traps: never one seed at a time): every seed of `FLASHRAIL_SEEDS` on the
+/// real index, `FLASHRAIL_STEPS` steps (200 by default), each red's first line printed and, with
+/// `FLASHRAIL_REDS` naming a folder, written whole to `seed-<n>.txt` there; it never fails on a
+/// red. With `FLASHRAIL_TRACE` set, `run` prints each operation whose text holds one of its
+/// `|`-separated parts.
+#[test]
+#[ignore = "a discovery pass: release, through build-slot, FLASHRAIL_SEEDS=from..to"]
+fn discovery_real() {
+    let steps = std::env::var("FLASHRAIL_STEPS")
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(200);
+    let seeds = seed_range(0..100);
+    let folder = std::env::var("FLASHRAIL_REDS").ok();
+    let began = Instant::now();
+    let runs = {
+        let _machine = MACHINE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        seeds_from::<Real>(seeds.clone(), steps, &Config::of(()))
+    };
+    let mut red = 0;
+    for (at, run) in runs.iter().enumerate() {
+        let Some(failure) = &run.failure else {
+            continue;
+        };
+        red += 1;
+        let seed = seeds.start + at as u64;
+        if let Some(folder) = &folder {
+            let written = std::fs::create_dir_all(folder)
+                .and_then(|()| std::fs::write(format!("{folder}/seed-{seed}.txt"), failure));
+            assert!(written.is_ok(), "the red of seed {seed} was not written: {written:?}");
+        }
+        println!("RED {seed}: {}", failure.lines().next().unwrap_or(""));
+    }
+    let busiest = BUSIEST.with(std::cell::Cell::get);
+    let generator = TIMES.with(|times| times.borrow()[4]);
+    println!(
+        "DISCOVERY seeds {seeds:?} steps {steps}: {red} red; wall {:.1} s, busiest thread {busiest:.1} s, generator {generator:.1} s",
+        began.elapsed().as_secs_f64()
+    );
+}
+
 /// A folder that left the tree, changed there and came back to its old place while busy
 /// answers none of the content it had before it left: a name with an unpaired surrogate is no
 /// name the follower keeps, and the folder's own listing, once it frees, places it by its word
@@ -6331,6 +6441,64 @@ fn only_the_real_index_s_seeds_draw_the_switches() {
             "the toy's seeds draw the switches"
         );
     }
+}
+
+/// D318 between quiet rests: the own row of a folder an exclusion covered may show the time its
+/// parent's last listing read, an earlier version of that folder, until it lists; a folder no
+/// exclusion covered may not, nor may a time the folder never had (C5c1.9 class C, seed 21:
+/// `MobileSync` answered at its first time the moment its exclusion went).
+#[test]
+fn an_exclusion_s_own_row_may_show_its_stored_time() {
+    let generator = Generator::new(0);
+    let mut model = world_for(&generator);
+    let mut versions = Versions::default();
+    let take = |versions: &mut Versions, model: &Model| {
+        for unit in &model.units {
+            versions.take(&unit.root, unit.id, &unit.mount, &|_, _| true, &|_, _| true);
+        }
+    };
+    take(&mut versions, &model);
+    let sync = "C:\\Users\\me\\Apple\\MobileSync";
+    let (unit, path) = model
+        .locate(std::path::Path::new(sync))
+        .expect("the excluded folder");
+    let old = model.node(unit, &path).expect("MobileSync").time;
+    let made = Action::Create {
+        unit,
+        parent: path.clone(),
+        name: Name::new("made.txt"),
+        kind: Kind::File,
+        kib: 1,
+        hidden: false,
+        content: Vec::new(),
+    };
+    model.apply(&made, old + 100).expect("a file made in it");
+    take(&mut versions, &model);
+    let stored = Row {
+        unit,
+        path: sync.to_string(),
+        is_dir: true,
+        kib: 0,
+        time: old,
+        demoted: false,
+    };
+    let shut: HashSet<(UnitId, String)> = HashSet::from([(unit, folded(sync))]);
+    assert!(
+        shows_its_stored_time(&shut, &versions, &model, &stored),
+        "an exclusion's own row at its stored time did not pass"
+    );
+    assert!(
+        !shows_its_stored_time(&HashSet::new(), &versions, &model, &stored),
+        "a folder no exclusion covered passed at an old time"
+    );
+    let never = Row {
+        time: old - 1,
+        ..stored
+    };
+    assert!(
+        !shows_its_stored_time(&shut, &versions, &model, &never),
+        "a time the folder never had passed"
+    );
 }
 
 /// The keys of the folders listed since the fake's log began, in order.
