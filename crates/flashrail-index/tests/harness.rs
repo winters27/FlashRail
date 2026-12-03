@@ -7873,6 +7873,223 @@ fn a_quiet_rest_keeps_allowances_only_for_units_away() {
     );
 }
 
+/// A folder's own listing moves the time of its entry in its parent (D330), and only the time:
+/// one whose kind changed while its parent was busy hands no time, so its row stays the version
+/// its parent's entry holds until the parent lists, never one version's kind with another's
+/// time (C5c10.9 finding 2, seed 129: `C:\Users\me\Projects`, a link on a root's way that
+/// became a placeholder while `me` was busy, answered as a link with its new time).
+#[test]
+fn a_folder_whose_kind_changed_under_a_busy_parent_shows_one_version() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let boxed = vec![units("Box")];
+    let inner = vec![units("Box"), units("In")];
+    for (parent, name) in [(Vec::new(), "Box"), (boxed.clone(), "In"), (inner.clone(), "Sub")] {
+        fake.disk.apply(
+            &FsOp::Create {
+                unit: 1,
+                parent,
+                name: units(name),
+                folder: true,
+                kib: 0,
+                hidden: false,
+                content: Vec::new(),
+            },
+            now,
+        );
+    }
+    // A named root below the link puts it on a root's way, where a record in it is kept.
+    let mut scope = model.scope.clone();
+    scope.roots.push("D:\\Box\\In\\Sub".to_string());
+    let settings = Rc::new(RefCell::new(scope));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let rest = |index: &mut Real, fake: &mut Fake, after: &str| {
+        for _ in 0..400 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    };
+    let row = |index: &Real, fake: &Fake| {
+        index
+            .search()
+            .rows(&fake.store)
+            .expect("published")
+            .iter()
+            .find(|row| row.path == "D:\\Box\\In")
+            .map(|row| (row.is_dir, row.time))
+    };
+    rest(&mut index, &mut fake, "the open");
+    for op in [
+        FsOp::Recall {
+            unit: 1,
+            path: inner.clone(),
+            on: true,
+        },
+        FsOp::Reparse {
+            unit: 1,
+            path: inner.clone(),
+            on: true,
+        },
+    ] {
+        fake.disk.apply(&op, now + 10);
+    }
+    rest(&mut index, &mut fake, "D:\\Box\\In made a link");
+    assert_eq!(
+        row(&index, &fake),
+        Some((false, now)),
+        "D:\\Box\\In is not a link before its parent is held, so the case shows nothing"
+    );
+    assert!(
+        fake.disk.hold_busy(1, &boxed, u64::MAX, false).is_some(),
+        "D:\\Box is not held busy"
+    );
+    fake.disk.apply(
+        &FsOp::Reparse {
+            unit: 1,
+            path: inner.clone(),
+            on: false,
+        },
+        now + 20,
+    );
+    fake.disk.apply(
+        &FsOp::Create {
+            unit: 1,
+            parent: inner,
+            name: units("new.txt"),
+            folder: false,
+            kib: 1,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now + 20,
+    );
+    rest(&mut index, &mut fake, "the link made a placeholder under its busy parent");
+    let held = row(&index, &fake);
+    assert!(
+        held == Some((false, now)) || held == Some((true, now + 20)),
+        "D:\\Box\\In mixes one version's kind with another's time: {held:?}"
+    );
+    if let Some(unit) = fake.disk.unit_mut(1) {
+        unit.busy.clear();
+    }
+    index.summon(&mut fake);
+    rest(&mut index, &mut fake, "the parent freed");
+    assert_eq!(
+        row(&index, &fake),
+        Some((true, now + 20)),
+        "D:\\Box\\In is not the placeholder it became once its parent freed"
+    );
+}
+
+/// A folder made hidden while its parent was busy hands no time either: the hidden bit is its
+/// entry's like its kind, so a newer time on the entry that still shows would be a row of no
+/// version; once the parent lists, the folder leaves (D332's "Skip hidden files and folders").
+#[test]
+fn a_folder_hidden_under_a_busy_parent_shows_one_version() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let mut scope = model.scope.clone();
+    scope.skips.hidden = true;
+    let settings = Rc::new(RefCell::new(scope));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let rest = |index: &mut Real, fake: &mut Fake, after: &str| {
+        for _ in 0..400 {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    };
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let row = |index: &Real, fake: &Fake| {
+        index
+            .search()
+            .rows(&fake.store)
+            .expect("published")
+            .iter()
+            .find(|row| row.path == "D:\\Box\\In")
+            .map(|row| (row.is_dir, row.time))
+    };
+    rest(&mut index, &mut fake, "the open");
+    let boxed = vec![units("Box")];
+    let inner = vec![units("Box"), units("In")];
+    for (parent, name) in [(Vec::new(), "Box"), (boxed.clone(), "In")] {
+        fake.disk.apply(
+            &FsOp::Create {
+                unit: 1,
+                parent,
+                name: units(name),
+                folder: true,
+                kib: 0,
+                hidden: false,
+                content: Vec::new(),
+            },
+            now + 10,
+        );
+    }
+    rest(&mut index, &mut fake, "D:\\Box\\In made");
+    assert_eq!(
+        row(&index, &fake),
+        Some((true, now + 10)),
+        "D:\\Box\\In does not answer before its parent is held, so the case shows nothing"
+    );
+    assert!(
+        fake.disk.hold_busy(1, &boxed, u64::MAX, false).is_some(),
+        "D:\\Box is not held busy"
+    );
+    fake.disk.apply(
+        &FsOp::Hidden {
+            unit: 1,
+            path: inner.clone(),
+            on: true,
+        },
+        now + 20,
+    );
+    fake.disk.apply(
+        &FsOp::Create {
+            unit: 1,
+            parent: inner,
+            name: units("new.txt"),
+            folder: false,
+            kib: 1,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now + 20,
+    );
+    rest(&mut index, &mut fake, "the folder made hidden under its busy parent");
+    let held = row(&index, &fake);
+    assert!(
+        held.is_none() || held == Some((true, now + 10)),
+        "D:\\Box\\In shows its new time though it is hidden: {held:?}"
+    );
+    if let Some(unit) = fake.disk.unit_mut(1) {
+        unit.busy.clear();
+    }
+    index.summon(&mut fake);
+    rest(&mut index, &mut fake, "the parent freed");
+    assert_eq!(
+        row(&index, &fake),
+        None,
+        "D:\\Box\\In still answers once its parent freed, though it is hidden"
+    );
+}
+
 /// The keys of the folders listed since the fake's log began, in order.
 fn listed_keys(fake: &Fake) -> Vec<FolderKey> {
     fake.calls

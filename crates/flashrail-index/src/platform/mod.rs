@@ -124,6 +124,11 @@ pub struct Listing {
     /// `FileBasicInfo` call): what its entry in its parent's content shows (D330). 0 when the
     /// listing did not reach the folder.
     pub time: u32,
+    /// What the folder is and whether it is hidden, from the attributes the same call reads:
+    /// what its entry in its parent's content shows beside the time. `None` and `false` when the
+    /// listing did not reach the folder.
+    pub kind: Option<ChildKind>,
+    pub hidden: bool,
 }
 
 pub trait Lister {

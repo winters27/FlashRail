@@ -1493,7 +1493,8 @@ impl Index {
             // differs from the entry its current parent holds for it, and the parent is not
             // listed in this batch, that entry takes the listing's time: a record of the parent
             // under its own newest header, so its stamp and its currency do not move. A time of 0
-            // is none (a listing built by hand); an entry that does not show keeps its own.
+            // is none (a listing built by hand, or one whose folder's kind or hidden bit is not
+            // its entry's, `crawl::own_differs`); an entry that does not show keeps its own.
             let in_batch: HashSet<u64> = listings.iter().map(|listed| listed.header.key).collect();
             let mut moved: BTreeMap<u64, Vec<Entry>> = BTreeMap::new();
             for listed in &listings {

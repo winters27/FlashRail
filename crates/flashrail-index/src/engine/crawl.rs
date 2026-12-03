@@ -974,7 +974,7 @@ fn take<P: EngineIo + Lister>(
         _ => (0, Vec::new()),
     };
     let spelled: Vec<Vec<u8>> = names.iter().map(|name| records::wtf8(name)).collect();
-    let header = Header {
+    let mut header = Header {
         key,
         parent,
         name: own_name,
@@ -985,6 +985,13 @@ fn take<P: EngineIo + Lister>(
         case_sensitive: listing.case_sensitive,
         stamp,
     };
+    // The batch moves only the time of the folder's entry in its parent (D330). Where the folder
+    // is now another kind, or hidden otherwise, than that entry holds, the record that changed it
+    // asks the parent's listing, which moves all of them: this listing hands no time, so the row
+    // stays one version of the folder until then (seed 129).
+    if own_differs(index, io.stored(), site.unit, &header, &listing)? {
+        header.time = 0;
+    }
 
     // Its context and the rules above it: as its parent's listing in this chunk handed them, else
     // as the batch would judge it, else by its path alone.
@@ -1339,6 +1346,36 @@ fn held_entry(
         content
             .into_iter()
             .find(|entry| same_name(case, &entry.name, name))
+    }))
+}
+
+/// Whether the entry a folder's parent holds for it is of another kind, or hidden otherwise, than
+/// the folder's own attributes say: an entry the batch's D330 move would give the listing's time
+/// and keep the rest of.
+fn own_differs(
+    index: &Index,
+    io: &dyn Storage,
+    unit: u32,
+    header: &Header,
+    listing: &Listing,
+) -> Result<bool, StoreError> {
+    if header.parent == 0 {
+        return Ok(false);
+    }
+    let Some(tables) = index.tables(unit) else {
+        return Ok(false);
+    };
+    let held = guarded(|| Ok(tables.read(io)?.child(header.parent, &header.name)))?.flatten();
+    Ok(held.is_some_and(|entry| {
+        matches!(entry.kind, Kind::Folder | Kind::Link | Kind::Partial)
+            && entry.key == header.key
+            && (entry.hidden != listing.hidden
+                || listing.kind
+                    != Some(match entry.kind {
+                        Kind::Link => ChildKind::Link,
+                        Kind::Partial => ChildKind::Partial,
+                        _ => ChildKind::Folder,
+                    }))
     }))
 }
 
