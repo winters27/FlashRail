@@ -7003,6 +7003,7 @@
         "a_crawl_s_stamps_end_with_its_switch",
         "a_critical_reading_mid_build_abandons_it_and_waits",
         "a_debt_moved_below_a_sibling_is_asked_again",
+        "a_debt_placed_by_a_later_chunk_is_asked_again",
         "a_debt_renamed_in_its_own_wake_is_paid",
         "a_digest_mark_starts_at_the_quiet",
         "a_due_rebuild_waits_for_power_space_and_its_unit",

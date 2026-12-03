@@ -6020,6 +6020,49 @@ fn a_debt_moved_below_a_sibling_is_asked_again() {
     );
 }
 
+/// A debt renamed in a busy folder is listed in one chunk and placed by its parent's listing in a
+/// later one, once the parent frees: owed all along (the parent's old listing holds its old
+/// name), it leaves the asked set then, is asked again and paid (seed 44: `$R13Taxe` renamed
+/// `~d20.md` in `$Recycle.Bin` while that folder was busy).
+#[test]
+fn a_debt_placed_by_a_later_chunk_is_asked_again() {
+    let mut fake = small(SourceKind::Journal);
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    engine
+        .apply_scope(&mut fake, excluding(&["C:\\E\\D"]), Filters::default())
+        .expect("a scope");
+    assert!(rested(&mut engine, &mut fake), "an exclusion did not settle");
+    engine
+        .apply_scope(&mut fake, scope(), Filters::default())
+        .expect("a scope");
+    assert!(
+        engine.index.tree(0).expect("a tree").owes(5),
+        "a folder back from an exclusion was not owed"
+    );
+    made(&mut fake, "E\\D\\new.txt", false, 30);
+    fake.disk.hold_busy(0, &names_of("E"), 1_000, false).expect("held");
+    let renamed = FsOp::Rename {
+        unit: 0,
+        from: names_of("E\\D"),
+        parent: names_of("E"),
+        name: utf16("D2"),
+    };
+    assert!(fake.disk.apply(&renamed, 31));
+    assert!(rested(&mut engine, &mut fake), "a debt renamed in a busy folder did not settle");
+    fake.disk.step = 1_000;
+    engine.summon(&mut fake).expect("a summon");
+    assert!(rested(&mut engine, &mut fake), "a freed folder did not settle");
+    assert!(
+        !engine.index.tree(0).expect("a tree").owes(5),
+        "a debt its freed parent placed anew stayed owed"
+    );
+    assert!(
+        paths(&engine.index, &fake).contains(&"C:\\E\\D2\\new.txt".to_string()),
+        "a debt placed by a later chunk did not answer"
+    );
+}
+
 /// A unit at rest keeps its rule cache's entries, those of folders that hold no rule file too:
 /// the same record three times, its folder's listing reads no rule file by name in the second
 /// and third rounds (CHECK-DELTA-C5B B2).

@@ -545,17 +545,26 @@ impl Engine {
             }
             let listings = std::mem::take(&mut chunk.outcome.listings);
             // A folder listed before its own parent in this chunk is placed after its listing: if
-            // it stays owed, its stretch begins again (D331 item 3's second guard).
+            // it stays owed, its stretch begins again (D331 item 3's second guard). So does an
+            // asked folder a listing in this chunk names, its own listing in an earlier chunk: the
+            // parent's listing may place it anew, after its own (seed 44: `~d20.md` listed while
+            // `$Recycle.Bin` was busy, whose listing a chunk later placed it under its new name).
             let at: HashMap<u64, usize> = listings
                 .iter()
                 .enumerate()
                 .map(|(n, listed)| (listed.header.key, n))
                 .collect();
+            let named = listings
+                .iter()
+                .flat_map(|listed| &listed.entries)
+                .filter(|entry| entry.kind.placed() && follow.asked.contains(&entry.key))
+                .map(|entry| entry.key);
             let early: Vec<u64> = listings
                 .iter()
                 .enumerate()
                 .filter(|(n, listed)| at.get(&listed.header.parent).is_some_and(|parent| parent > n))
                 .map(|(_, listed)| listed.header.key)
+                .chain(named)
                 .collect();
             if !listings.is_empty() || force {
                 batches.push(UnitBatch {
