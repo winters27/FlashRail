@@ -1506,6 +1506,15 @@ impl Index {
         for at in order {
             listings[at].header.stamp = self.take_stamp(id);
         }
+        // A folder listed more than once in a batch is what its newest listing says: each is
+        // prepared against the content before the batch, so an older one's change would outlive
+        // a newer one that undoes it (seed 153).
+        let mut newest: HashMap<u64, u64> = HashMap::new();
+        for listed in &listings {
+            let stamp = newest.entry(listed.header.key).or_insert(listed.header.stamp);
+            *stamp = (*stamp).max(listed.header.stamp);
+        }
+        listings.retain(|listed| newest[&listed.header.key] == listed.header.stamp);
         let unit = &self.units[&id];
         let (scope, tree, root) = (&unit.scope, &unit.tree, unit.meta.root);
         let mut steps = 0;

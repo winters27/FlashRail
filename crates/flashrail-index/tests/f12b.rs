@@ -2180,6 +2180,43 @@ fn a_stale_holder_of_a_folder_owed_elsewhere_is_asked() {
     );
 }
 
+/// A folder listed twice in one batch is what its newer listing says: each listing is prepared
+/// against the content before the batch, so a change the older one made outlived a newer one
+/// that undoes it (seed 153: `D:\~7AkbB162.txt\B1dR184.log` listed under the rules its parent's
+/// cache held from before an `.ignore` was written there, then again under the new rules, in one
+/// batch, and a file the new rules hide kept answering).
+#[test]
+fn a_folder_listed_twice_in_a_batch_is_its_newer_listing() {
+    let mut fake = Fake::new(1);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "P", 2);
+    disk.put(2, file("a.txt", 1));
+    let mut index = based_on(&mut fake, scope(), &disk);
+    // The older listing holds a file the newer one does not.
+    disk.put(2, file("b~c.txt", 1));
+    let older = disk.listing(2);
+    disk.remove(2, "b~c.txt");
+    let newer = disk.listing(2);
+    // The newer listing is the content the index holds, so the batch may change nothing.
+    batch(&mut index, &mut fake, vec![older, newer]);
+    assert_eq!(
+        paths(&index, &fake),
+        ["C:\\P\\a.txt"],
+        "a file the older listing of a batch added outlived the newer listing"
+    );
+    // The older listing lacks a file the newer one holds.
+    disk.remove(2, "a.txt");
+    let older = disk.listing(2);
+    disk.put(2, file("a.txt", 1));
+    let newer = disk.listing(2);
+    batch(&mut index, &mut fake, vec![older, newer]);
+    assert_eq!(
+        paths(&index, &fake),
+        ["C:\\P\\a.txt"],
+        "a file the older listing of a batch removed stayed gone after the newer listing"
+    );
+}
+
 // ------------------------------------------------------------------ C4b: marks
 
 /// An index of unit 0 under `scope` and `bounds`.

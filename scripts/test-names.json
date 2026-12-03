@@ -7011,6 +7011,7 @@
         "a_filter_taken_off_a_way_keeps_the_root",
         "a_flip_cut_short_by_a_stop_crawls_at_the_next_open",
         "a_fold_carries_every_debt",
+        "a_folder_listed_twice_in_a_batch_is_its_newer_listing",
         "a_folder_moved_back_answers_nothing_stale",
         "a_folder_moved_below_a_new_repository_is_judged_by_its_rules",
         "a_folder_on_a_way_that_lists_nothing_probes_its_next_name",
