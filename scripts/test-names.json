@@ -7098,7 +7098,6 @@
     "flashrail-index/test/harness": {
       "ignored": [
         "discovery_real",
-        "index_equals_model_real",
         "index_equals_model_real_long",
         "index_equals_model_real_wide",
         "index_equals_model_wide"
@@ -7141,6 +7140,7 @@
         "harness_catches_each_window_breach",
         "in_step_points_reach_the_index",
         "index_equals_model",
+        "index_equals_model_real",
         "only_the_real_index_s_seeds_draw_the_switches",
         "retries_ride_only_summons",
         "sabotage_crashes_skip_renames",

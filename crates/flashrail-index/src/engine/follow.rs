@@ -58,8 +58,8 @@ use super::scope::{start, step, Context, Role, StoredScope};
 use super::tables::Read;
 use super::tree::{same_name, Debt, Tree};
 use crate::platform::{
-    Arm, Change, ChangeSource, Changed, Cursor, EngineIo, Lister, Probed, Reasons, SourceKind,
-    Storage, StoreError, Target, UnitId, UnitInfo, Volumes,
+    Arm, Change, ChangeSource, Changed, Cursor, EngineIo, Lister, Point, Probed, Reasons,
+    SourceKind, Storage, StoreError, Target, UnitId, UnitInfo, Volumes,
 };
 
 /// Records read from a unit's change source in one wake.
@@ -751,6 +751,12 @@ impl Engine {
             told(&mut self.index, follow);
             *lost = true;
             return Ok(None);
+        }
+        // A watch unit's listings done, where an arm after them would come (design 11.2, an
+        // operation between list and arm): the watch was armed before any listing, so an
+        // operation that lands here has a record.
+        if follow.info.source == SourceKind::Watch {
+            io.reach(Point::ListThenArm);
         }
         Ok(Some(Chunk {
             wake,

@@ -6326,7 +6326,6 @@ fn seed_range(default: std::ops::Range<u64>) -> std::ops::Range<u64> {
 /// Card F1.2's real index on its follower (S8): 0 differences at every quiet rest, 0 breaches
 /// between them, on 100 seeds of 200 steps, the person's switches drawn.
 #[test]
-#[ignore = "C5c1: red by the classes of C5c1.9 until the part that fixes the last of them"]
 fn index_equals_model_real() {
     let steps = std::env::var("FLASHRAIL_STEPS")
         .ok()
