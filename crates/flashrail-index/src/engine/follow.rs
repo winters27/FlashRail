@@ -485,7 +485,10 @@ impl Engine {
         // One batch for every unit (design 4.1): each `COMMIT` keeps what the unit's pending set
         // and crawl flag will be once it lands.
         let mut batches: Vec<UnitBatch> = Vec::new();
-        let mut kept: BTreeMap<UnitId, (Kept, bool)> = BTreeMap::new();
+        let mut kept: BTreeMap<
+            UnitId,
+            (Kept, bool, Option<(flashrail_match::scope::Skips, u32)>),
+        > = BTreeMap::new();
         let mut after: BTreeMap<UnitId, (PendingSet, bool, Vec<u64>)> = BTreeMap::new();
         for (id, chunk) in &mut chunks {
             let id = *id;
@@ -536,13 +539,11 @@ impl Engine {
             // A compare crawl that ends with this batch: its `SCOPE` takes the versions in force
             // and the switches it was listed under (D332), and the batch is appended even when its
             // listings change no row and its `COMMIT` keeps what the last one kept, so that
-            // `SCOPE` is durable (CHECK-DELTA-C5-3 C1).
+            // `SCOPE` is durable (CHECK-DELTA-C5-3 C1). They take effect only once the batch
+            // flushes, never on a refused write (D342, seed 459).
             let ends = follow.crawl.comparing() && !comparing;
             let force = keep != durable || far || ends;
-            if ends {
-                let global = fingerprint(&self.global_read);
-                self.index.crawled_whole(id, self.inputs.filters.skips, global);
-            }
+            let crawled = ends.then(|| (self.inputs.filters.skips, fingerprint(&self.global_read)));
             let listings = std::mem::take(&mut chunk.outcome.listings);
             // A folder listed before its own parent in this chunk is placed after its listing: if
             // it stays owed, its stretch begins again (D331 item 3's second guard). So does an
@@ -579,7 +580,7 @@ impl Engine {
                     listings,
                     cursor: follow.read,
                 });
-                kept.insert(id, (keep, force));
+                kept.insert(id, (keep, force, crawled));
             }
             after.insert(id, (pending, overflowed, early));
         }

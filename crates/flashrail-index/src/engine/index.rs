@@ -1026,7 +1026,7 @@ impl Index {
             .map(|(id, _)| *id)
             .collect();
         for id in owed {
-            if let Err(StoreError::Stopped) = index.append(io, id, &[], None, None) {
+            if let Err(StoreError::Stopped) = index.append(io, id, &[], None, None, None) {
                 return Err(StoreError::Stopped);
             }
         }
@@ -1255,7 +1255,7 @@ impl Index {
             };
             unit.scope_changed_ms = now;
             changed = true;
-            if let Err(StoreError::Stopped) = self.append(io, id, &[], None, None) {
+            if let Err(StoreError::Stopped) = self.append(io, id, &[], None, None, None) {
                 return Err(StoreError::Stopped);
             }
         }
@@ -1287,25 +1287,6 @@ impl Index {
     /// What a unit's last durable `COMMIT` kept besides its cursor (SECTION-SCOPE 1.3).
     pub fn kept(&self, unit: u32) -> Option<Kept> {
         self.units.get(&unit).map(|unit| unit.kept.clone())
-    }
-
-    /// A unit's compare crawl listed it whole: its `SCOPE` takes the versions in force, the
-    /// follower's switches `skips` (D332) and the fingerprint of the global excludes it listed
-    /// under, `global` (D334), with the next append (SECTION-SCOPE 1.3: what it was last crawled
-    /// whole under).
-    pub fn crawled_whole(
-        &mut self,
-        unit: u32,
-        skips: flashrail_match::scope::Skips,
-        global: u32,
-    ) {
-        let (noise, defaults) = (self.scope.noise_version, self.scope.defaults_version);
-        if let Some(unit) = self.units.get_mut(&unit) {
-            unit.scope.noise_version = noise;
-            unit.scope.defaults_version = defaults;
-            unit.scope.skips = skips;
-            unit.scope.global = global;
-        }
     }
 
     /// When the index asks to be woken, for every unit at once (SECTION-SCOPE 6.2, C4A4 b6): now
@@ -1438,14 +1419,16 @@ impl Index {
         self.batch_kept(io, batches, &BTreeMap::new())
     }
 
-    /// [`Index::batch`], with what each unit's `COMMIT` keeps (`kept`, by unit) and whether that
-    /// `COMMIT` is written when the unit's listings append no `REPL`. A unit not in `kept` repeats
-    /// what its last kept.
+    /// [`Index::batch`], with what each unit's `COMMIT` keeps (`kept`, by unit), whether that
+    /// `COMMIT` is written when the unit's listings append no `REPL`, and when its compare crawl
+    /// ends with this batch, the switches (D332) and global-excludes fingerprint (D334) it was
+    /// listed under (applied to the unit's scope only once the flush lands, D342). A unit not in
+    /// `kept` repeats what its last kept.
     pub fn batch_kept(
         &mut self,
         io: &mut dyn EngineIo,
         batches: Vec<UnitBatch>,
-        kept: &BTreeMap<u32, (Kept, bool)>,
+        kept: &BTreeMap<u32, (Kept, bool, Option<(flashrail_match::scope::Skips, u32)>)>,
     ) -> Result<bool, StoreError> {
         self.heal(io)?;
         let mut changed = false;
@@ -1490,7 +1473,7 @@ impl Index {
         &mut self,
         io: &mut dyn EngineIo,
         batch: UnitBatch,
-        kept: Option<&(Kept, bool)>,
+        kept: Option<&(Kept, bool, Option<(flashrail_match::scope::Skips, u32)>)>,
     ) -> Result<bool, StoreError> {
         let id = batch.unit;
         if !self.units.contains_key(&id) {
@@ -1604,18 +1587,28 @@ impl Index {
         let unit = self.units.get_mut(&id).expect("a known unit");
         unit.tables.stamp(io.storage(), &stamped)?;
         // A batch that appends no `REPL` writes a `COMMIT` alone only when its follower says so.
-        let forced = kept.is_some_and(|(_, force)| *force);
+        let forced = kept.is_some_and(|(_, force, _)| *force);
         if repls.is_empty() && !forced {
             return Ok(false);
         }
-        self.append(io, id, &repls, batch.cursor, kept.map(|(kept, _)| kept))?;
+        self.append(
+            io,
+            id,
+            &repls,
+            batch.cursor,
+            kept.map(|(kept, _, _)| kept),
+            kept.and_then(|(_, _, crawled)| *crawled),
+        )?;
         Ok(!repls.is_empty())
     }
 
     /// Appends `repls` to a unit's list, an owed `SCOPE` first, then one `COMMIT` carrying
     /// `cursor` (else the unit's last) and `kept` (else what its last kept: a scope-only append
     /// repeats it, SECTION-SCOPE 1.3) and one flush, and applies them to its tables (design 4.1).
-    /// The tables' room and the list's mapping are there before anything is written.
+    /// When `crawled` is set (the batch ends a compare crawl), its versions, switches and global
+    /// fingerprint go into the `SCOPE` written here and take effect in `unit.scope` only after the
+    /// flush succeeds (D342). The tables' room and the list's mapping are there before anything is
+    /// written.
     fn append(
         &mut self,
         io: &mut dyn EngineIo,
@@ -1623,9 +1616,16 @@ impl Index {
         repls: &[Repl],
         cursor: Option<Cursor>,
         kept: Option<&Kept>,
+        crawled: Option<(flashrail_match::scope::Skips, u32)>,
     ) -> Result<(), StoreError> {
         self.make(io, id)?;
-        let scope = self.scope_of(id);
+        let mut scope = self.scope_of(id);
+        if let Some((skips, global)) = crawled {
+            scope.noise_version = self.scope.noise_version;
+            scope.defaults_version = self.scope.defaults_version;
+            scope.skips = skips;
+            scope.global = global;
+        }
         let unit = self.units.get_mut(&id).expect("a known unit");
         unit.tables.reserve_for(io.storage(), repls)?;
         let list = unit.list();
@@ -1680,6 +1680,12 @@ impl Index {
         unit.end = end;
         unit.cursor = cursor;
         unit.kept = kept;
+        if crawled.is_some() {
+            unit.scope.noise_version = scope.noise_version;
+            unit.scope.defaults_version = scope.defaults_version;
+            unit.scope.skips = scope.skips;
+            unit.scope.global = scope.global;
+        }
         if owed {
             unit.scope_len = opening.len() as u64;
             unit.stored = Some(scope);

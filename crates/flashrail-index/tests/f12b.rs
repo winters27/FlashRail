@@ -6637,3 +6637,68 @@ fn a_version_bump_s_crawl_is_kept_across_a_stop() {
         );
     }
 }
+
+/// A compare crawl whose ending batch fails (disk full) must not mark the unit crawled under the
+/// new switches: a scope-only append before a stop would otherwise flush those switches with no
+/// crawl flag, and the next open would leave older filtered entries in place (D342, seed 459).
+#[test]
+fn a_failed_crawl_end_does_not_mark_the_unit_crawled() {
+    let mut model = seeds_world(None);
+    let mut fake = Fake::new(1);
+    common::world::fake_of(&model, &mut fake.disk);
+    // One chunk covers every folder on every unit so one wake reaches `ends == true` on unit 0
+    // (which hits `fail_flush` inside `append`) and unit 1 (which `batch_kept` never reaches).
+    let mut engine = open_as_model(&mut fake, &model, 256);
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "the seeds' world did not settle"
+    );
+    model.scope.skips.hidden = false;
+    engine
+        .apply_scope(&mut fake, scope_of_model(&model), filters_of_model(&model))
+        .expect("hidden off");
+    for unit in 0..2 {
+        assert!(
+            engine.crawl(unit).is_some_and(CrawlState::comparing),
+            "unit {unit} did not start a compare crawl"
+        );
+    }
+    let before = [engine.index.pair(0), engine.index.pair(1)];
+    fake.store.fail_flush = true;
+    // One wake runs unit 0 and unit 1's compare crawls to their end (`ends == true`), then fails
+    // on unit 0's flush (stopping before unit 1). Neither unit may move its crawled switches.
+    let _ = engine.wake(&mut fake);
+    for unit in 0..2 {
+        assert_eq!(
+            engine.index.pair(unit),
+            before[unit as usize],
+            "unit {unit} committed despite the refused flush"
+        );
+        assert!(
+            engine.index.unit_scope(unit).expect("unit").skips.hidden,
+            "a refused batch moved unit {unit}'s crawled switches in memory"
+        );
+    }
+    // Scope changes append each unit's `SCOPE` before a stop without running the crawl.
+    model.scope.excluded.push("C:\\NotThere".into());
+    model.scope.excluded.push("D:\\NotThere".into());
+    engine
+        .apply_scope(&mut fake, scope_of_model(&model), filters_of_model(&model))
+        .expect("unrelated exclusions");
+    let mut engine = reopened_as_model(&mut fake, engine, &model);
+    for unit in 0..2 {
+        assert!(
+            engine.crawl(unit).is_some_and(CrawlState::comparing),
+            "unit {unit} did not re-crawl after a stop following a refused crawl end"
+        );
+    }
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "reopened engine did not settle"
+    );
+    let (missing, extra) = unlike_model(&engine, &fake, &model);
+    assert!(
+        missing.is_empty() && extra.is_empty(),
+        "rows differ after reopen: missing {missing:?}, extra {extra:?}"
+    );
+}

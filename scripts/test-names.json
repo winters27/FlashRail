@@ -7008,6 +7008,7 @@
         "a_digest_mark_starts_at_the_quiet",
         "a_due_rebuild_waits_for_power_space_and_its_unit",
         "a_failed_append_past_a_growth_leaks_no_mapping",
+        "a_failed_crawl_end_does_not_mark_the_unit_crawled",
         "a_filter_taken_off_a_way_keeps_the_root",
         "a_flip_cut_short_by_a_stop_crawls_at_the_next_open",
         "a_fold_carries_every_debt",
