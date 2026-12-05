@@ -6851,6 +6851,118 @@ fn a_folder_owed_while_pending_waits_for_its_retry() {
     );
 }
 
+/// A rule file written in a placeholder on a named root's way hides what it names below the
+/// root: the placeholder's listing alone reads its rule files by name, and a change there lists
+/// it deep, as a folder's listing whose rule-named children changed does (C5c21.9 finding 1).
+#[test]
+fn a_rule_file_written_in_a_placeholder_reaches_a_root_below_it() {
+    assert!(
+        !answers_after_a_placeholder_rule_file(None),
+        "a file a placeholder's new rule file hides answers below a root under it"
+    );
+}
+
+/// The same for a rule file the placeholder held already, whose content changes.
+#[test]
+fn a_rule_file_changed_in_a_placeholder_reaches_a_root_below_it() {
+    assert!(
+        !answers_after_a_placeholder_rule_file(Some(b"*.nothing\n")),
+        "a file a placeholder's changed rule file hides answers below a root under it"
+    );
+}
+
+/// `D:\Data\Old` named a root below the placeholder `D:\Data`, `D:\Data\Old\b~c.txt` in it, and
+/// `D:\Data\.ignore` holding `before` if given; after a rest, the `.ignore` written to hold
+/// `*~*`. Whether `b~c.txt` answers at the next rest.
+fn answers_after_a_placeholder_rule_file(before: Option<&[u8]>) -> bool {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let data = vec![units("Data")];
+    let old = vec![units("Data"), units("Old")];
+    fake.disk.apply(
+        &FsOp::Create {
+            unit: 1,
+            parent: old.clone(),
+            name: units("b~c.txt"),
+            folder: false,
+            kib: 1,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now,
+    );
+    if let Some(content) = before {
+        fake.disk.apply(
+            &FsOp::Create {
+                unit: 1,
+                parent: data.clone(),
+                name: units(".ignore"),
+                folder: false,
+                kib: 1,
+                hidden: false,
+                content: content.to_vec(),
+            },
+            now,
+        );
+    }
+    fake.disk.apply(
+        &FsOp::Recall {
+            unit: 1,
+            path: data.clone(),
+            on: true,
+        },
+        now,
+    );
+    let mut scope = model.scope.clone();
+    scope.roots.push("D:\\Data\\Old".to_string());
+    let settings = Rc::new(RefCell::new(scope));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let rests = |index: &mut Real, fake: &mut Fake| {
+        (0..400).any(|_| {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            woke != Woke::Worked && !news
+        })
+    };
+    let answers = |index: &Real, fake: &Fake| {
+        index
+            .search()
+            .rows(&fake.store)
+            .expect("published")
+            .iter()
+            .any(|row| row.path == "D:\\Data\\Old\\b~c.txt")
+    };
+    assert!(rests(&mut index, &mut fake), "the index never came to rest after the open");
+    assert!(
+        answers(&index, &fake),
+        "D:\\Data\\Old\\b~c.txt does not answer before the rule file, so the case shows nothing"
+    );
+    let write = match before {
+        Some(_) => FsOp::Content {
+            unit: 1,
+            path: [data, vec![units(".ignore")]].concat(),
+            content: b"*~*\n".to_vec(),
+        },
+        None => FsOp::Create {
+            unit: 1,
+            parent: data,
+            name: units(".ignore"),
+            folder: false,
+            kib: 1,
+            hidden: false,
+            content: b"*~*\n".to_vec(),
+        },
+    };
+    fake.disk.apply(&write, now + 10);
+    assert!(rests(&mut index, &mut fake), "the index never came to rest after the rule file");
+    answers(&index, &fake)
+}
+
 /// A job drawn between wakes asks for a wake for its first step, as the end of the wake in which
 /// the engine starts its own arms the timer (seeds 916 and 919 of the wider pass: a rewrite and
 /// a rebuild drawn in a step whose records woke nothing, then a quiet rest with the job owed).

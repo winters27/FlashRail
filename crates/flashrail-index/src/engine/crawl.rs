@@ -1074,6 +1074,15 @@ fn take<P: EngineIo + Lister>(
     } else {
         None
     };
+    // A folder that lists nothing reads its rule files by name, so no rule-named child shows
+    // that they changed: the rules the cache held of it before this listing stand in for its
+    // content (C5c21.9 finding 1: an `.ignore` written in a placeholder on a named root's way).
+    let by_name = rules && empty && !leads.is_empty();
+    let read_moved = by_name
+        && match cache.dirs.get(&key) {
+            Some(was) => *was != own,
+            None => own.is_some(),
+        };
     if !empty || !leads.is_empty() {
         cache.note(key, own.clone());
     }
@@ -1086,7 +1095,8 @@ fn take<P: EngineIo + Lister>(
     let moved = rules
         && !deep
         && origin == Origin::Wake
-        && rules_moved(index, io.stored(), site.unit, key, &listing.children, case)?;
+        && (read_moved
+            || rules_moved(index, io.stored(), site.unit, key, &listing.children, case)?);
     if moved {
         listed.insert(key, true);
         out.moved.push(key);

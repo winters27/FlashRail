@@ -7128,6 +7128,8 @@
         "a_repository_spelled_in_another_case_is_followed_from_a_start",
         "a_roll_back_and_a_truncation_between_reads_are_crawled",
         "a_root_whose_probe_answered_busy_is_walked_once_it_frees",
+        "a_rule_file_changed_in_a_placeholder_reaches_a_root_below_it",
+        "a_rule_file_written_in_a_placeholder_reaches_a_root_below_it",
         "a_watch_never_learned_is_probed_again",
         "a_watch_record_by_an_alias_lists_the_folder_itself",
         "a_write_below_a_link_the_same_records_undo_reaches_the_other_names",
