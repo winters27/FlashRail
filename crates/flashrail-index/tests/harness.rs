@@ -6735,6 +6735,129 @@ fn a_root_whose_probe_answered_busy_is_walked_once_it_frees() {
     );
 }
 
+/// A gone folder that a listing's busy probe hands back, as the entry its folder held under that
+/// name, is asked once a stretch, not at every wake: that listing names nothing new, and its
+/// folder is listed again once the name frees (seed 157: `E:\1tsx356.rs` refused,
+/// `~BbA~O.Q323.LOG` below it deleted, made again and held failing; the old folder, owed because
+/// its own word named another name, answered gone at each wake, its refused parent's listing
+/// handed its key back, and the index never rested).
+#[test]
+fn a_gone_folder_a_refused_folder_s_busy_probe_hands_back_is_asked_once_a_stretch() {
+    assert!(
+        rests_with_a_gone_folder_handed_back(false),
+        "the index never came to rest while a refused folder's busy probe handed back a gone folder"
+    );
+}
+
+/// The same below a link, which lists nothing either and probes the way to a named root below it.
+#[test]
+fn a_gone_folder_a_link_s_busy_probe_hands_back_is_asked_once_a_stretch() {
+    assert!(
+        rests_with_a_gone_folder_handed_back(true),
+        "the index never came to rest while a link's busy probe handed back a gone folder"
+    );
+}
+
+/// `D:\Data\Old` named a root; Old renamed and renamed back while busy, so its own word names
+/// another name; then, between two wakes, `Data` refused or made a link, `Old` deleted and made
+/// again, the new folder failing. Whether the index then rests within 400 wakes.
+fn rests_with_a_gone_folder_handed_back(link: bool) -> bool {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let mut scope = model.scope.clone();
+    scope.roots.push("D:\\Data\\Old".to_string());
+    let settings = Rc::new(RefCell::new(scope));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    // Whether the index rests within 400 wakes.
+    let rests = |index: &mut Real, fake: &mut Fake| {
+        (0..400).any(|_| {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            woke != Woke::Worked && !news
+        })
+    };
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let data = vec![units("Data")];
+    let old = vec![units("Data"), units("Old")];
+    assert!(rests(&mut index, &mut fake), "the index never came to rest after the open");
+    // Old renamed Y, then back to Old while busy: Data's listing holds it as Old, and its own
+    // word, from its last listing, still names Y.
+    let y = vec![units("Data"), units("Y")];
+    fake.disk.apply(
+        &FsOp::Rename {
+            unit: 1,
+            from: old.clone(),
+            parent: data.clone(),
+            name: units("Y"),
+        },
+        now + 10,
+    );
+    assert!(rests(&mut index, &mut fake), "the index never came to rest after the rename");
+    assert!(
+        fake.disk.hold_busy(1, &y, u64::MAX, false).is_some(),
+        "D:\\Data\\Y is not held busy"
+    );
+    fake.disk.apply(
+        &FsOp::Rename {
+            unit: 1,
+            from: y,
+            parent: data.clone(),
+            name: units("Old"),
+        },
+        now + 15,
+    );
+    assert!(rests(&mut index, &mut fake), "the index never came to rest after the rename back");
+    if let Some(unit) = fake.disk.unit_mut(1) {
+        unit.busy.clear();
+    }
+    // Between two wakes: Data refused or made a link, Old deleted and made again, the new folder
+    // failing. Data lists nothing, its probe of the name answers failing and hands back the old
+    // folder's key, which the tree owes (its own word names Y) and which answers gone.
+    let lists_nothing = if link {
+        FsOp::Reparse {
+            unit: 1,
+            path: data.clone(),
+            on: true,
+        }
+    } else {
+        FsOp::Refused {
+            unit: 1,
+            path: data.clone(),
+            on: true,
+            record: true,
+        }
+    };
+    fake.disk.apply(&lists_nothing, now + 20);
+    fake.disk.apply(
+        &FsOp::Delete {
+            unit: 1,
+            path: old.clone(),
+        },
+        now + 20,
+    );
+    fake.disk.apply(
+        &FsOp::Create {
+            unit: 1,
+            parent: data,
+            name: units("Old"),
+            folder: true,
+            kib: 0,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now + 20,
+    );
+    assert!(
+        fake.disk.hold_busy(1, &old, u64::MAX, true).is_some(),
+        "D:\\Data\\Old is not held failing"
+    );
+    rests(&mut index, &mut fake)
+}
+
 /// A volume restored under the same journal id, as many records written as were rolled back,
 /// then a truncation, all between two reads: the follower takes it as a gap and crawls the unit,
 /// so a folder renamed in between answers at its new name only (design 5.1; V5 seeds 88 and

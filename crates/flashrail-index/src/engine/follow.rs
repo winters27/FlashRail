@@ -549,13 +549,20 @@ impl Engine {
             // asked folder a listing in this chunk names, its own listing in an earlier chunk: the
             // parent's listing may place it anew, after its own (seed 44: `~d20.md` listed while
             // `$Recycle.Bin` was busy, whose listing a chunk later placed it under its new name).
+            // A listing whose probe on a named root's way answered busy or failing names nothing
+            // new: it hands back what its folder held under that name, and its folder is listed
+            // again once the name frees (seed 157: a gone folder it handed back was asked again at
+            // every wake).
             let at: HashMap<u64, usize> = listings
                 .iter()
                 .enumerate()
                 .map(|(n, listed)| (listed.header.key, n))
                 .collect();
+            let probed_busy: HashSet<u64> =
+                chunk.outcome.busy.iter().map(|(key, _)| *key).collect();
             let named = listings
                 .iter()
+                .filter(|listed| !probed_busy.contains(&listed.header.key))
                 .flat_map(|listed| &listed.entries)
                 .filter(|entry| entry.kind.placed() && follow.asked.contains(&entry.key))
                 .map(|entry| entry.key);

@@ -7114,6 +7114,8 @@
         "a_folder_hidden_under_a_busy_parent_shows_one_version",
         "a_folder_whose_kind_changed_under_a_busy_parent_shows_one_version",
         "a_gap_reads_the_global_inputs_again",
+        "a_gone_folder_a_link_s_busy_probe_hands_back_is_asked_once_a_stretch",
+        "a_gone_folder_a_refused_folder_s_busy_probe_hands_back_is_asked_once_a_stretch",
         "a_graft_with_fewer_names_than_keys_hands_its_folder_without_a_panic",
         "a_name_no_walk_spells_is_not_stored",
         "a_placeholder_moved_elsewhere_is_listed_alone",
