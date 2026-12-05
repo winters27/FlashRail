@@ -966,6 +966,9 @@ impl Engine {
             for (key, ask) in found.unwrap_or_default() {
                 match ask {
                     Ask::Wait => {}
+                    // A folder the pending set holds is listed again by its retry, once its busy
+                    // name may have freed: a listing now reads the same busy name (seed 675).
+                    Ask::Alone if follow.pending.get(key).is_some() => {}
                     Ask::Deep => {
                         follow.crawl.push_deep(key);
                         follow.asked.insert(key);

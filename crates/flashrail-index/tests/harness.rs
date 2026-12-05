@@ -6771,6 +6771,86 @@ fn a_gone_folder_a_link_s_busy_probe_hands_back_is_asked_once_a_stretch() {
     );
 }
 
+/// A folder the tree owes a listing of alone while the pending set holds it waits for the
+/// pending set's retry: a listing before then reads the same busy name (seed 675: the refused
+/// `D:\LONG348...`'s probe of `r1377.bak` answered busy and handed back the key its content
+/// held there, a folder since moved to `D:\`; each holder's listing owed the other one, at every
+/// wake, and the index never rested).
+#[test]
+fn a_folder_owed_while_pending_waits_for_its_retry() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let mut scope = model.scope.clone();
+    scope.roots.push("D:\\Data\\Old".to_string());
+    let settings = Rc::new(RefCell::new(scope));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let rests = |index: &mut Real, fake: &mut Fake| {
+        (0..400).any(|_| {
+            let woke = index.wake(fake);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            woke != Woke::Worked && !news
+        })
+    };
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let data = vec![units("Data")];
+    let old = vec![units("Data"), units("Old")];
+    assert!(rests(&mut index, &mut fake), "the index never came to rest after the open");
+    // Between two wakes: Data refused, Old made a placeholder and moved to D:\ as Moved, and a new
+    // Old made in Data and held busy. Data's probe of Old answers busy and hands back the moved
+    // folder's key, which D:\'s listing holds as the placeholder D:\Moved: a folder the walk
+    // does not enter, listed by two folders, each owed while the other's listing is the newer.
+    fake.disk.apply(
+        &FsOp::Refused {
+            unit: 1,
+            path: data.clone(),
+            on: true,
+            record: true,
+        },
+        now + 10,
+    );
+    fake.disk.apply(
+        &FsOp::Recall {
+            unit: 1,
+            path: old.clone(),
+            on: true,
+        },
+        now + 10,
+    );
+    fake.disk.apply(
+        &FsOp::Rename {
+            unit: 1,
+            from: old.clone(),
+            parent: Vec::new(),
+            name: units("Moved"),
+        },
+        now + 10,
+    );
+    fake.disk.apply(
+        &FsOp::Create {
+            unit: 1,
+            parent: data,
+            name: units("Old"),
+            folder: true,
+            kib: 0,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now + 10,
+    );
+    assert!(
+        fake.disk.hold_busy(1, &old, u64::MAX, false).is_some(),
+        "D:\\Data\\Old is not held busy"
+    );
+    assert!(
+        rests(&mut index, &mut fake),
+        "the index never came to rest while a busy probe's holder and a moved folder's new parent owed each other"
+    );
+}
+
 /// A job drawn between wakes asks for a wake for its first step, as the end of the wake in which
 /// the engine starts its own arms the timer (seeds 916 and 919 of the wider pass: a rewrite and
 /// a rebuild drawn in a step whose records woke nothing, then a quiet rest with the job owed).
