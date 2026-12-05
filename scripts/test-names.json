@@ -6993,6 +6993,7 @@
         "a_carried_path_is_entered_from_any_placed_parent",
         "a_case_rename_keeps_a_busy_folder_s_rows",
         "a_changed_rule_file_lists_its_folder_deep",
+        "a_child_listed_earlier_in_a_chunk_relists_when_an_ancestor_changes_rules",
         "a_chunk_ends_at_its_bounds_and_puts_back_what_it_took",
         "a_commit_carries_its_pending_set",
         "a_corrupt_base_is_withdrawn_wherever_it_is_read",

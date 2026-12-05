@@ -849,8 +849,12 @@ fn chunk<P: EngineIo + Lister>(
     });
     let mut aliases: Vec<(Vec<Vec<u16>>, Vec<u16>, Vec<u16>)> = Vec::new();
     let mut stack: Vec<Item> = Vec::new();
-    // Each folder listed in this chunk, and whether deep: one listed deep is not listed again.
-    let mut listed: HashMap<u64, bool> = HashMap::new();
+    // Each folder listed in this chunk, whether deep, and the `rules_gen` it was judged under:
+    // one listed deep under the current rules is not listed again, but any folder whose cached
+    // rules change later in the same chunk bumps `rules_gen` so descendants listed earlier in the
+    // chunk are judged again under the new rules (D342, seed 464).
+    let mut listed: HashMap<u64, (bool, u64)> = HashMap::new();
+    let mut rules_gen: u64 = 0;
     let mut first: Option<u64> = None;
     let mut count: u32 = 0;
     loop {
@@ -883,7 +887,10 @@ fn chunk<P: EngineIo + Lister>(
         }
         if let Target::Key(key) = &item.target {
             let key = *key as u64;
-            if listed.get(&key).is_some_and(|was| *was || !item.deep) {
+            if listed
+                .get(&key)
+                .is_some_and(|&(was, gen)| gen == rules_gen && (was || !item.deep))
+            {
                 continue;
             }
         }
@@ -913,6 +920,7 @@ fn chunk<P: EngineIo + Lister>(
             stamp,
             &mut stack,
             &mut listed,
+            &mut rules_gen,
             out,
         )?;
     }
@@ -963,7 +971,8 @@ fn take<P: EngineIo + Lister>(
     listing: Listing,
     stamp: u64,
     stack: &mut Vec<Item>,
-    listed: &mut HashMap<u64, bool>,
+    listed: &mut HashMap<u64, (bool, u64)>,
+    rules_gen: &mut u64,
     out: &mut ChunkOutcome,
 ) -> Result<(), StoreError> {
     let Item {
@@ -1004,8 +1013,11 @@ fn take<P: EngineIo + Lister>(
         out.refused.push(key);
     }
     out.resolved.push(key);
-    let earlier = listed.get(&key).copied().unwrap_or(false);
-    listed.insert(key, deep || earlier);
+    let earlier = listed
+        .get(&key)
+        .filter(|(_, gen)| *gen == *rules_gen)
+        .is_some_and(|(was, _)| *was);
+    listed.insert(key, (deep || earlier, *rules_gen));
 
     // The folder's own word on where it is; the unit's root has none.
     let root = key == site.root;
@@ -1083,8 +1095,19 @@ fn take<P: EngineIo + Lister>(
             Some(was) => *was != own,
             None => own.is_some(),
         };
+    let cache_moved = rules
+        && (!empty || !leads.is_empty())
+        && match cache.dirs.get(&key) {
+            Some(was) => *was != own,
+            None => own.is_some(),
+        };
     if !empty || !leads.is_empty() {
         cache.note(key, own.clone());
+    }
+    if cache_moved {
+        *rules_gen += 1;
+        out.skipped.clear();
+        listed.insert(key, (deep || earlier, *rules_gen));
     }
     let mut chain = above;
     if let Some(own) = &own {
@@ -1098,7 +1121,7 @@ fn take<P: EngineIo + Lister>(
         && (read_moved
             || rules_moved(index, io.stored(), site.unit, key, &listing.children, case)?);
     if moved {
-        listed.insert(key, true);
+        listed.insert(key, (true, *rules_gen));
         out.moved.push(key);
     }
     let deep = deep || moved;

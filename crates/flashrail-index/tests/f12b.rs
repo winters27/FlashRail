@@ -6702,3 +6702,73 @@ fn a_failed_crawl_end_does_not_mark_the_unit_crawled() {
         "rows differ after reopen: missing {missing:?}, extra {extra:?}"
     );
 }
+
+/// A folder listed deep from a wake record earlier in a chunk must be listed again when an
+/// ancestor's rule file changes later in the same chunk (D342, seed 464).
+#[test]
+fn a_child_listed_earlier_in_a_chunk_relists_when_an_ancestor_changes_rules() {
+    let mut model = seeds_world(None);
+    let mut fake = Fake::new(1);
+    common::world::fake_of(&model, &mut fake.disk);
+    let mut engine = open_as_model(&mut fake, &model, 256);
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "the seeds' world did not settle"
+    );
+    let keep = FsOp::Create {
+        unit: 0,
+        parent: names_of("Users\\me\\Projects\\app\\src"),
+        name: utf16("keep.keep"),
+        folder: false,
+        kib: 1,
+        hidden: false,
+        content: Vec::new(),
+    };
+    assert!(fake.disk.apply(&keep, 1_800_000_000));
+    assert!(rested_in(&mut engine, &mut fake, 64), "keep.keep did not settle");
+    let keep_path = "C:\\Users\\me\\Projects\\app\\src\\keep.keep".to_string();
+    assert!(
+        paths(&engine.index, &fake).contains(&keep_path),
+        "keep.keep did not answer before the ancestor rule"
+    );
+    // Start a compare crawl on unit 0, write an ancestor `.ignore` without a wake record so
+    // `Compare` discovers it, and emit a wake rule change on `src` so `Wake` lists `src` deep
+    // earlier in the exact same chunk under the stale cached rules.
+    model.scope.skips.hidden = false;
+    engine
+        .apply_scope(&mut fake, scope_of_model(&model), filters_of_model(&model))
+        .expect("start compare");
+    let ancestor = FsOp::Create {
+        unit: 0,
+        parent: names_of("Users\\me"),
+        name: utf16(".ignore"),
+        folder: false,
+        kib: 1,
+        hidden: false,
+        content: b"*.keep\n".to_vec(),
+    };
+    assert!(fake.disk.apply(&ancestor, 1_800_000_001));
+    fake.disk
+        .unit_mut(0)
+        .expect("unit 0")
+        .journal
+        .roll_back(1);
+    let child_rule = FsOp::Create {
+        unit: 0,
+        parent: names_of("Users\\me\\Projects\\app\\src"),
+        name: utf16(".ignore"),
+        folder: false,
+        kib: 1,
+        hidden: false,
+        content: b"unrelated\n".to_vec(),
+    };
+    assert!(fake.disk.apply(&child_rule, 1_800_000_002));
+    assert!(
+        rested_in(&mut engine, &mut fake, 64),
+        "chunk with wake child and compare ancestor did not rest"
+    );
+    assert!(
+        !paths(&engine.index, &fake).contains(&keep_path),
+        "keep.keep stayed indexed after its ancestor's .ignore changed later in the same chunk"
+    );
+}
