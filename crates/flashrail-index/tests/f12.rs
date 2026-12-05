@@ -1231,6 +1231,71 @@ fn a_folder_renamed_out_of_an_exclusion_keeps_its_content_when_markers_wait() {
     assert_eq!(rows(&index, &fake), world.rows(), "X's own listing after the open");
 }
 
+/// A flushed exclusion and its removal stand across a stop even when no `REPL` or moved `COMMIT`
+/// landed while the exclusion was in force: the reopened index keeps the folder hidden under
+/// D318 until it lists again (D342, seeds 576 and 639).
+#[test]
+fn a_flushed_exclusion_and_its_removal_hold_across_a_stop_without_a_record() {
+    // Seed 639 shape: excluded, modified while excluded (no record written), un-excluded and
+    // flushed, then stopped before X lists again.
+    let mut fake = Fake::new(35);
+    let mut world = World::new();
+    let x = world.mkdir(ROOT, "X");
+    world.put(x, file("stale.txt", 1, 1));
+    let mut index = open_tight(&mut fake, 1).expect("open");
+    batch(&mut index, &mut fake, world.all()).expect("initial batch");
+    rebuild(&mut index, &mut fake);
+    let excluding = Scope {
+        excluded: vec!["C:\\X".into()],
+        ..scope()
+    };
+    index.set_scope(&mut fake, excluding.clone()).expect("exclude X");
+    world.remove(x, "stale.txt");
+    world.put(x, file("fresh.txt", 1, 2));
+    index.set_scope(&mut fake, scope()).expect("un-exclude X");
+    drop(index);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    let mut index = open_tight(&mut fake, 1).expect("reopen after remove");
+    let stale: Vec<Row> = rows(&index, &fake)
+        .into_iter()
+        .filter(|row| row.path.starts_with("C:\\X\\"))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "seed 639 shape: stale rows answered after a stop following a flushed un-exclusion: {stale:?}"
+    );
+    batch(&mut index, &mut fake, vec![world.listing(x)]).expect("X lists");
+    assert_eq!(rows(&index, &fake), world.rows(), "after X lists (seed 639 shape)");
+
+    // Seed 576 shape: excluded and flushed with no record written, stopped while excluded, and
+    // reopened under the non-excluding scope so rescope must see the exclusion and date X.
+    let mut fake = Fake::new(36);
+    let mut world = World::new();
+    let x = world.mkdir(ROOT, "X");
+    world.put(x, file("stale.txt", 1, 1));
+    let mut index = open_tight(&mut fake, 1).expect("open");
+    batch(&mut index, &mut fake, world.all()).expect("initial batch");
+    rebuild(&mut index, &mut fake);
+    index.set_scope(&mut fake, excluding).expect("exclude X");
+    world.remove(x, "stale.txt");
+    world.put(x, file("fresh.txt", 1, 2));
+    drop(index);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    let mut index = open_tight(&mut fake, 1).expect("reopen without exclusion");
+    let stale: Vec<Row> = rows(&index, &fake)
+        .into_iter()
+        .filter(|row| row.path.starts_with("C:\\X\\"))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "seed 576 shape: stale rows answered after a stop across a flushed exclusion: {stale:?}"
+    );
+    batch(&mut index, &mut fake, vec![world.listing(x)]).expect("X lists");
+    assert_eq!(rows(&index, &fake), world.rows(), "after X lists (seed 576 shape)");
+}
+
 fn back_from_an_exclusion(full: bool) {
     let mut fake = Fake::new(31);
     let mut world = World::new();

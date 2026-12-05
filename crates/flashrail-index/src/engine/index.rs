@@ -848,7 +848,7 @@ impl Index {
             // makes them panic is withdrawn as a corrupt one is (its files deleted below), and
             // the unit starts again empty.
             let root = meta.root;
-            type Whole = (Tables, u64, Commit, StoredScope, StoredScope, Tree, u64);
+            type Whole = (Tables, u64, Commit, StoredScope, Tree, u64);
             let base = Arc::new(base);
             let store = io.stored();
             let decode = || -> Result<Option<Whole>, StoreError> {
@@ -856,11 +856,10 @@ impl Index {
                 let mut tables = Tables::new(id, base.clone(), header.floor);
                 let (records, end) = records::replay(&bytes);
                 let mut last = header.last.clone();
+                // The newest durable `SCOPE` before the last valid `COMMIT` stands across a stop
+                // even with no intervening `REPL` or moved `COMMIT`: SECTION-SCOPE 1.4's undone
+                // rule is superseded under D318 (D342, seeds 576 and 639).
                 let mut stored: Option<StoredScope> = None;
-                // The effective `SCOPE` (SECTION-SCOPE 1.4): the one in force at the newest
-                // `REPL`, or at the newest `COMMIT` that differs from the one before but for its
-                // stamp counter, whichever is later; with neither, the first.
-                let mut effective: Option<StoredScope> = None;
                 let mut alone = 0u64;
                 for (at, record) in &records {
                     match record {
@@ -868,47 +867,36 @@ impl Index {
                             if !tables.replay(&view, &bytes, repl, *at) {
                                 return Ok(None);
                             }
-                            effective = stored.clone();
                             if header_only(repl) {
                                 alone += 1;
                             }
                         }
                         Record::Scope(scope) => {
-                            if effective.is_none() {
-                                effective = Some(scope.clone());
-                            }
                             stored = Some(scope.clone());
                         }
                         Record::Commit(commit) => {
-                            let moved = Commit {
-                                stamps: last.stamps,
-                                ..commit.clone()
-                            } != last;
-                            if moved {
-                                effective = stored.clone();
-                            }
                             last = commit.clone();
                         }
                     }
                 }
                 // A list whose scope is not known, with no `SCOPE` before its last `COMMIT`, is
                 // withdrawn as a corrupt one is.
-                let (Some(stored), Some(effective)) = (stored, effective) else {
+                let Some(stored) = stored else {
                     return Ok(None);
                 };
-                // T0: one derivation under the effective scope, the unit's tree until the first
-                // publish (1.4).
+                // T0: one derivation under the newest durable scope, the unit's tree until the
+                // first publish.
                 let tree = {
                     let Some(read) = tables.over(view, &bytes) else {
                         return Ok(None);
                     };
                     let mut work = Work::default();
-                    current_tree(&read, root, &effective.scope, &effective.dates, &mut work).0
+                    current_tree(&read, root, &stored.scope, &stored.dates, &mut work).0
                 };
-                Ok(Some((tables, end, last, stored, effective, tree, alone)))
+                Ok(Some((tables, end, last, stored, tree, alone)))
             };
             let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode));
-            let (tables, end, last, stored, effective, tree, alone) = match decoded {
+            let (tables, end, last, stored, tree, alone) = match decoded {
                 Ok(Ok(Some(whole))) => whole,
                 Ok(Err(error)) => {
                     let_go(io, &base);
@@ -918,17 +906,6 @@ impl Index {
                     let_go(io, &base);
                     continue;
                 }
-            };
-            // What the unit was last crawled whole under (the versions, the switches and the
-            // global excludes' fingerprint) is the newest `SCOPE`'s, whatever scope is in force:
-            // the batch that ends a compare crawl may append that `SCOPE` with a `COMMIT` equal
-            // to the one before, which moves no effective scope (D332, D334, CHECK-DELTA-C5-3 C1).
-            let effective = StoredScope {
-                noise_version: stored.noise_version,
-                defaults_version: stored.defaults_version,
-                skips: stored.skips,
-                global: stored.global,
-                ..effective
             };
             currents.push(current);
             index.units.insert(
@@ -947,13 +924,12 @@ impl Index {
                     // every stamp its scope names.
                     counter: (last.stamps + 1)
                         .max(header.floor + 1)
-                        .max(stored.newest_stamp() + 1)
-                        .max(effective.newest_stamp() + 1),
+                        .max(stored.newest_stamp() + 1),
                     tree: Arc::new(tree),
                     list_mapped: 0,
                     scope_len: stored.encode().len() as u64,
+                    scope: stored.clone(),
                     stored: Some(stored),
-                    scope: effective,
                     header_only: alone,
                     kept: Kept {
                         flags: last.flags,
