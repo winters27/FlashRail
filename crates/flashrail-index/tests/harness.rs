@@ -1216,8 +1216,9 @@ struct World {
     folder_moves: HashMap<(UnitId, u64), u64>,
     /// The folders with an action at or in them since the last wake ended, by unit and model key.
     moved_now: Vec<(UnitId, u64)>,
-    /// Each folder the index held no pointer for at the end of the wake its last action landed
-    /// in or before: that action's wake, as `folder_moves` holds it.
+    /// Each folder the index held no pointer for at the start or the end of a wake, from its last
+    /// action to the end of the first wake that began after it: that action's wake, as
+    /// `folder_moves` holds it.
     unpointed: HashMap<(UnitId, u64), u64>,
     /// The index rows the last quiet rest took by the placeholder allowance.
     placeholder_rows: HashSet<Row>,
@@ -2093,11 +2094,12 @@ fn folders_moved(model: &Model, action: &Action) -> Vec<(UnitId, u64)> {
 /// folder a record in it can climb to, so its row keeps the time its parent's last listing read
 /// until that parent lists again. Each pair of a model row and the index row at its path that
 /// differs from it only by time, whose folder the model holds as a placeholder, the index holds
-/// no pointer for (by fake key) now (`points`) or held none for at the end of the wake its last
-/// action landed in or before (a later rebuild gives one back, seed 202), and whose parent has
-/// not listed in a later wake than that action (`seen`: each folder's last listing by fake key,
-/// each folder's last action by model key, and each folder found with no pointer after its last
-/// action, by model key). Named by path and class, never a seed.
+/// no pointer for (by fake key) now (`points`) or held none for at the start or the end of a wake
+/// from its last action to the end of the first wake that began after it (a later rebuild gives
+/// one back, seed 202; a listing in the wake that read the action's records gives one, seed 24),
+/// and whose parent has not listed in a later wake than that action (`seen`: each folder's last
+/// listing by fake key, each folder's last action by model key, and each folder found with no
+/// pointer after its last action, by model key). Named by path and class, never a seed.
 fn placeholder_stale(
     model: &Model,
     keys: &KeyMap,
@@ -5338,6 +5340,20 @@ fn rest<I: IndexUnderTest>(
         }
         let applied_before = world.borrow().applied;
         let writes_before = fake.store.log.len();
+        {
+            // The placeholder allowance's pointer as the wake that reads an action's records
+            // finds it: an action between wakes is read by the next one (`placeholder_stale`).
+            let mut w = world.borrow_mut();
+            for folder in w.moved_now.clone() {
+                let (Some(&moved), Some(&own)) = (w.folder_moves.get(&folder), w.keys.fake.get(&folder))
+                else {
+                    continue;
+                };
+                if !index.points_to(&fake.store, folder.0, own) {
+                    w.unpointed.insert(folder, moved);
+                }
+            }
+        }
         world.borrow_mut().wakes += 1;
         let woke = {
             let _timer = Timer::new(3);
