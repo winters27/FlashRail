@@ -7108,6 +7108,7 @@
         "a_busy_placeholder_is_listed_once_it_frees",
         "a_busy_probe_keeps_a_learned_watch",
         "a_busy_root_below_a_refused_folder_answers_no_row",
+        "a_drawn_job_asks_for_a_wake",
         "a_failing_folder_s_retry_lists_that_folder_alone",
         "a_first_publish_reads_again_only_below_a_root_left_with_a_switch_off",
         "a_first_publish_shows_a_hidden_row_again_only_within_a_path_the_scope_hid",

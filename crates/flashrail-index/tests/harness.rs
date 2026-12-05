@@ -4750,6 +4750,9 @@ struct Real {
     search: Rc<RealSearch>,
     /// Each unit's mount as derivation last named it, for a failure's report.
     mounts: BTreeMap<UnitId, String>,
+    /// Whether a drawn job was started since the last wake (`start`): the engine starts its own
+    /// inside a wake, whose end arms the timer for its first step.
+    started: bool,
 }
 
 /// Each unit's display mount, as derivation names it now.
@@ -4873,10 +4876,12 @@ impl IndexUnderTest for Real {
             settings,
             search,
             mounts: mounts_now(fake),
+            started: false,
         })
     }
 
     fn wake(&mut self, fake: &mut Fake) -> Woke {
+        self.started = false;
         match self.engine.wake(fake) {
             EngineWoke::Idle => Woke::Idle,
             EngineWoke::Worked => Woke::Worked,
@@ -4915,6 +4920,14 @@ impl IndexUnderTest for Real {
 
     fn start(&mut self, job: Job) {
         self.engine.index.start(matches!(job, Job::Rebuild(_)));
+        self.started = true;
+    }
+
+    /// The engine's timer, and now while a job drawn since the last wake can take its first
+    /// step: the timer the end of the wake that started it would have armed (`next_wake`).
+    fn next_deadline(&self, fake: &Fake) -> Option<u64> {
+        let first = self.started && self.engine.index.wants_a_step();
+        first.then_some(fake.clock.millis).into_iter().chain(fake.clock.timer).min()
     }
 
     fn abandon(&mut self, fake: &mut Fake) {
@@ -6755,6 +6768,37 @@ fn a_gone_folder_a_link_s_busy_probe_hands_back_is_asked_once_a_stretch() {
     assert!(
         rests_with_a_gone_folder_handed_back(true),
         "the index never came to rest while a link's busy probe handed back a gone folder"
+    );
+}
+
+/// A job drawn between wakes asks for a wake for its first step, as the end of the wake in which
+/// the engine starts its own arms the timer (seeds 916 and 919 of the wider pass: a rewrite and
+/// a rebuild drawn in a step whose records woke nothing, then a quiet rest with the job owed).
+#[test]
+fn a_drawn_job_asks_for_a_wake() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    fake_of(&model, &mut fake.disk);
+    fake.clock.millis = u64::from(generator.now()) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let rests = (0..400).any(|_| {
+        let woke = index.wake(&mut fake);
+        let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+        woke != Woke::Worked && !news
+    });
+    assert!(rests, "the index never came to rest after the open");
+    assert_eq!(
+        index.next_deadline(&fake),
+        None,
+        "the index asks for a wake at rest, so the case shows nothing"
+    );
+    index.start(Job::Rewrite(0));
+    assert_eq!(
+        index.next_deadline(&fake),
+        Some(fake.clock.millis),
+        "a drawn rewrite asks for no wake for its first step"
     );
 }
 
