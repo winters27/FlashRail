@@ -8719,3 +8719,567 @@ fn a_folder_back_from_an_exclusion_answers_nothing_stale_with_the_real_follower(
         "new.txt did not answer after Sub freed"
     );
 }
+
+// ------------------------------------------------------------------ C5d3: E-cases (K12, K20)
+
+/// K12: a record is dropped only where its return is dated: 10,000 records below an excluded
+/// folder with a sibling file in its parent cause 0 lister calls below; renaming in place to an
+/// excluded name causes 0 calls below after; moving into a filtered folder causes 0 opens of it;
+/// a change below a blind folder is kept; a pointer cycle terminates; and D21's placed folder
+/// moved into an excluded place below a held parent leaves at once and keeps edits below it
+/// dated across a stop on return (SECTION-SCOPE 3.4, 9, D16, D17, D21).
+#[test]
+fn a_record_is_dropped_only_where_its_return_is_dated() {
+    // 1. D17: 10,000 records below an excluded folder the store holds, each batch paired with a
+    // sibling file in its parent -> 0 calls below E.
+    {
+        let mut fake = Fake::new(1);
+        fake.disk.add_unit(
+            0,
+            "C:",
+            SourceKind::Journal,
+            dir(
+                "",
+                1,
+                vec![dir(
+                    "Me",
+                    2,
+                    vec![
+                        leaf("keep.txt"),
+                        dir("E", 3, vec![dir("Sub", 4, vec![leaf("x.txt")])]),
+                    ],
+                )],
+            ),
+        );
+        let mut engine = engine_on(&mut fake, scope(), 16);
+        assert!(rested_in(&mut engine, &mut fake, 128), "D17 initial");
+        engine
+            .apply_scope(&mut fake, excluding(&["C:\\Me\\E"]), Filters::default())
+            .expect("exclude Me\\E");
+        assert!(rested_in(&mut engine, &mut fake, 64), "D17 exclude");
+
+        fake.calls = Some(Vec::new());
+        let mut t = 1_800_000_000u32;
+        for _batch in 0..10 {
+            assert!(fake.disk.apply(
+                &FsOp::Touch {
+                    unit: 0,
+                    path: names_of("Me\\keep.txt"),
+                },
+                t,
+            ));
+            t += 1;
+            for _ in 0..1_000 {
+                assert!(fake.disk.apply(
+                    &FsOp::Touch {
+                        unit: 0,
+                        path: names_of("Me\\E\\Sub\\x.txt"),
+                    },
+                    t,
+                ));
+                t += 1;
+            }
+            assert!(rested_in(&mut engine, &mut fake, 64), "D17 batch rest");
+        }
+        let calls = listed(&fake);
+        assert!(
+            !calls.iter().any(|&k| k == 3 || k == 4),
+            "D17: excluded subtree listed during 10,000 records with sibling in parent: {calls:?}"
+        );
+    }
+
+    // 2. Rename in place to an excluded name -> 0 calls below it after.
+    {
+        let mut fake = Fake::new(2);
+        fake.disk.add_unit(
+            0,
+            "C:",
+            SourceKind::Journal,
+            dir(
+                "",
+                1,
+                vec![dir(
+                    "Me",
+                    2,
+                    vec![dir("Open", 3, vec![dir("Sub", 4, vec![leaf("a.txt")])])],
+                )],
+            ),
+        );
+        let mut engine = engine_on(&mut fake, excluding(&["C:\\Me\\Excl"]), 16);
+        assert!(rested_in(&mut engine, &mut fake, 128), "rename-in-place initial");
+        assert_eq!(paths(&engine.index, &fake), ["C:\\Me\\Open\\Sub\\a.txt"]);
+        assert!(fake.disk.apply(
+            &FsOp::Rename {
+                unit: 0,
+                from: names_of("Me\\Open"),
+                parent: names_of("Me"),
+                name: w("Excl"),
+            },
+            1_800_000_000,
+        ));
+        assert!(rested_in(&mut engine, &mut fake, 128), "rename to Excl rest");
+        assert!(paths(&engine.index, &fake).is_empty());
+        fake.calls = Some(Vec::new());
+        for i in 0..5u32 {
+            assert!(fake.disk.apply(
+                &FsOp::Touch {
+                    unit: 0,
+                    path: names_of("Me\\Excl\\Sub\\a.txt"),
+                },
+                1_800_000_010 + i,
+            ));
+        }
+        assert!(rested_in(&mut engine, &mut fake, 64), "post-rename touch rest");
+        let calls = listed(&fake);
+        assert!(
+            !calls.iter().any(|&k| k == 3 || k == 4),
+            "folder renamed to excluded name was listed afterwards: {calls:?}"
+        );
+    }
+
+    // 3. D16: move into a filtered (hidden, never-listed) folder -> 0 opens of it.
+    {
+        let mut fake = Fake::new(3);
+        let mut recycle = dir("Recycle", 10, vec![dir("S", 11, vec![])]);
+        recycle.hidden = true;
+        fake.disk.add_unit(
+            0,
+            "C:",
+            SourceKind::Journal,
+            dir(
+                "",
+                1,
+                vec![
+                    dir("Docs", 2, vec![dir("F", 3, vec![leaf("secret.txt")])]),
+                    recycle,
+                ],
+            ),
+        );
+        let mut engine = engine_on(&mut fake, scope(), 16);
+        assert!(rested_in(&mut engine, &mut fake, 128), "D16 initial");
+        assert_eq!(paths(&engine.index, &fake), ["C:\\Docs\\F\\secret.txt"]);
+        fake.calls = Some(Vec::new());
+        assert!(fake.disk.apply(
+            &FsOp::Rename {
+                unit: 0,
+                from: names_of("Docs\\F"),
+                parent: names_of("Recycle\\S"),
+                name: w("F"),
+            },
+            1_800_000_000,
+        ));
+        assert!(rested_in(&mut engine, &mut fake, 128), "D16 move rest");
+        assert!(paths(&engine.index, &fake).is_empty());
+        assert!(fake.disk.apply(
+            &FsOp::Touch {
+                unit: 0,
+                path: names_of("Recycle\\S\\F\\secret.txt"),
+            },
+            1_800_000_010,
+        ));
+        assert!(rested_in(&mut engine, &mut fake, 64), "D16 touch rest");
+        let calls = listed(&fake);
+        assert!(
+            !calls.iter().any(|&k| k == 3 || k == 10 || k == 11),
+            "D16: folder moved into filtered Recycle was listed: {calls:?}"
+        );
+    }
+
+    // 4. Change below a blind folder is kept (row 4).
+    {
+        let mut fake = Fake::new(4);
+        fake.disk.add_unit(
+            0,
+            "C:",
+            SourceKind::Journal,
+            dir(
+                "",
+                1,
+                vec![dir("E", 2, vec![dir("Sub", 3, vec![leaf("a.txt")])])],
+            ),
+        );
+        let mut engine = engine_on(&mut fake, scope(), 16);
+        assert!(rested_in(&mut engine, &mut fake, 128), "blind initial");
+        engine
+            .apply_scope(&mut fake, excluding(&["C:\\E"]), Filters::default())
+            .expect("exclude E");
+        assert!(rested_in(&mut engine, &mut fake, 64), "blind exclude");
+        assert!(
+            fake.disk
+                .hold_busy(0, &names_of("E"), u64::MAX, false)
+                .is_some(),
+            "E held"
+        );
+        engine
+            .apply_scope(&mut fake, scope(), Filters::default())
+            .expect("unexclude E");
+        assert!(rested_in(&mut engine, &mut fake, 64), "blind unexclude");
+        // Now E is blind and busy; edit Sub.
+        assert!(fake.disk.apply(
+            &FsOp::Delete {
+                unit: 0,
+                path: names_of("E\\Sub\\a.txt"),
+            },
+            1_800_000_000,
+        ));
+        assert!(fake.disk.apply(
+            &FsOp::Create {
+                unit: 0,
+                parent: names_of("E\\Sub"),
+                name: w("b.txt"),
+                folder: false,
+                kib: 1,
+                hidden: false,
+                content: Vec::new(),
+            },
+            1_800_000_001,
+        ));
+        assert!(rested_in(&mut engine, &mut fake, 128), "edit below blind rest");
+        fake.disk.unit_mut(0).expect("C:").busy.clear();
+        engine.summon(&mut fake).expect("summon");
+        assert!(rested_in(&mut engine, &mut fake, 128), "free blind E rest");
+        assert_eq!(
+            paths(&engine.index, &fake),
+            ["C:\\E\\Sub\\b.txt"],
+            "change below blind E was dropped"
+        );
+    }
+
+    // 5. Pointer cycle ends cleanly: A -> B -> A formed while B stays busy.
+    {
+        let mut fake = Fake::new(5);
+        fake.disk.add_unit(
+            0,
+            "C:",
+            SourceKind::Journal,
+            dir(
+                "",
+                1,
+                vec![dir("A", 2, vec![dir("B", 3, vec![leaf("x.txt")])])],
+            ),
+        );
+        let mut engine = engine_on(&mut fake, scope(), 16);
+        assert!(rested_in(&mut engine, &mut fake, 128), "cycle initial");
+        assert!(
+            fake.disk
+                .hold_busy(0, &names_of("A\\B"), u64::MAX, false)
+                .is_some(),
+            "B held"
+        );
+        assert!(fake.disk.apply(
+            &FsOp::Rename {
+                unit: 0,
+                from: names_of("A\\B"),
+                parent: vec![],
+                name: w("B"),
+            },
+            1_800_000_000,
+        ));
+        assert!(fake.disk.apply(
+            &FsOp::Rename {
+                unit: 0,
+                from: names_of("A"),
+                parent: names_of("B"),
+                name: w("A"),
+            },
+            1_800_000_001,
+        ));
+        assert!(rested_in(&mut engine, &mut fake, 128), "cycle swap rest");
+        // Now A's stored pointer is B, while B's stale pointer is still A -> touch below A.
+        assert!(fake.disk.apply(
+            &FsOp::Create {
+                unit: 0,
+                parent: names_of("B\\A"),
+                name: w("in_cycle.txt"),
+                folder: false,
+                kib: 1,
+                hidden: false,
+                content: Vec::new(),
+            },
+            1_800_000_002,
+        ));
+        assert!(rested_in(&mut engine, &mut fake, 128), "cycle record did not end");
+        fake.disk.unit_mut(0).expect("C:").busy.clear();
+        engine.summon(&mut fake).expect("summon");
+        assert!(rested_in(&mut engine, &mut fake, 128), "cycle free rest");
+        assert_eq!(
+            paths(&engine.index, &fake),
+            ["C:\\B\\A\\in_cycle.txt", "C:\\B\\x.txt"],
+            "pointer cycle lost rows after B freed"
+        );
+    }
+
+    // 6. D21: placed folder D moved into excluded E\K below held parent E leaves at once; edit
+    // below D in M while excluded is written header-only Unlisted, so on return with M held and
+    // a stop between D's durable listing and M's, stale m.txt must NOT answer.
+    {
+        let mut fake = Fake::new(6);
+        fake.disk.add_unit(
+            0,
+            "C:",
+            SourceKind::Journal,
+            dir(
+                "",
+                1,
+                vec![dir(
+                    "E",
+                    2,
+                    vec![dir("D", 3, vec![dir("M", 4, vec![leaf("m.txt")])])],
+                )],
+            ),
+        );
+        let s = excluding(&["C:\\E\\K"]);
+        let mut engine = engine_on(&mut fake, s.clone(), 16);
+        assert!(rested_in(&mut engine, &mut fake, 128), "D21 initial");
+        assert_eq!(paths(&engine.index, &fake), ["C:\\E\\D\\M\\m.txt"]);
+
+        assert!(
+            fake.disk
+                .hold_busy(0, &names_of("E"), u64::MAX, false)
+                .is_some(),
+            "E held"
+        );
+        assert!(fake.disk.apply(
+            &FsOp::Rename {
+                unit: 0,
+                from: names_of("E\\D"),
+                parent: names_of("E"),
+                name: w("K"),
+            },
+            1_800_000_000,
+        ));
+        assert!(rested_in(&mut engine, &mut fake, 128), "D21 rename to K rest");
+        assert!(
+            paths(&engine.index, &fake).is_empty(),
+            "D21: placed folder moved to excluded E\\K did not leave at once: {:?}",
+            paths(&engine.index, &fake)
+        );
+
+        // Edit M while D is at excluded E\K (nowhere) and E stays busy.
+        assert!(fake.disk.apply(
+            &FsOp::Delete {
+                unit: 0,
+                path: names_of("E\\K\\M\\m.txt"),
+            },
+            1_800_000_010,
+        ));
+        assert!(fake.disk.apply(
+            &FsOp::Create {
+                unit: 0,
+                parent: names_of("E\\K\\M"),
+                name: w("m2.txt"),
+                folder: false,
+                kib: 1,
+                hidden: false,
+                content: Vec::new(),
+            },
+            1_800_000_011,
+        ));
+        assert!(rested_in(&mut engine, &mut fake, 128), "D21 edit M while excluded rest");
+
+        // Hold M busy, rename E\K back to E\D -> D lists durable, M stays busy.
+        assert!(
+            fake.disk
+                .hold_busy(0, &names_of("E\\K\\M"), u64::MAX, false)
+                .is_some(),
+            "M held"
+        );
+        assert!(fake.disk.apply(
+            &FsOp::Rename {
+                unit: 0,
+                from: names_of("E\\K"),
+                parent: names_of("E"),
+                name: w("D"),
+            },
+            1_800_000_020,
+        ));
+        assert!(rested_in(&mut engine, &mut fake, 128), "D21 return with M held rest");
+
+        // Stop and reopen with M still held: M must be blind (not current with stale m.txt).
+        drop(engine);
+        fake.store.stop(StopKind::Kill);
+        fake.store.reopen();
+        fake.process_ended();
+        let mut engine = engine_on(&mut fake, s, 16);
+        assert!(
+            !paths(&engine.index, &fake).iter().any(|p| p == "C:\\E\\D\\M\\m.txt"),
+            "D21: stale m.txt answered across stop after return from excluded E\\K: {:?}",
+            paths(&engine.index, &fake)
+        );
+
+        // Free M and E -> m2.txt answers and m.txt does not.
+        fake.disk.unit_mut(0).expect("C:").busy.clear();
+        engine.summon(&mut fake).expect("summon");
+        assert!(rested_in(&mut engine, &mut fake, 128), "D21 free rest");
+        assert_eq!(
+            paths(&engine.index, &fake),
+            ["C:\\E\\D\\M\\m2.txt"],
+            "D21: m2.txt did not answer after M freed"
+        );
+    }
+}
+
+/// K20: a root removed below a blind folder keeps its rows across a rewrite, across a rebuild and
+/// switch (D14), across an edit in the window, and across a stop at every write (SECTION-SCOPE 9,
+/// D-b, D14).
+#[test]
+fn a_root_removed_below_a_blind_folder_keeps_its_rows() {
+    use flashrail_index::platform::fake::store::WriteKind;
+
+    let setup_blind_e = || {
+        let mut fake = Fake::new(1);
+        fake.disk.add_unit(
+            0,
+            "C:",
+            SourceKind::Journal,
+            dir(
+                "",
+                1,
+                vec![dir("E", 2, vec![dir("R", 3, vec![leaf("r.txt")])])],
+            ),
+        );
+        let excl_with_root = Scope {
+            roots: vec!["C:\\".into(), "C:\\E\\R".into()],
+            excluded: vec!["C:\\E".into()],
+            ..scope()
+        };
+        let open_with_root = Scope {
+            roots: vec!["C:\\".into(), "C:\\E\\R".into()],
+            ..scope()
+        };
+        let mut engine = engine_on(&mut fake, excl_with_root, 16);
+        assert!(rested_in(&mut engine, &mut fake, 128), "K20 initial");
+        engine.index.start(true);
+        assert!(rested_in(&mut engine, &mut fake, 128), "K20 base");
+        assert_eq!(paths(&engine.index, &fake), ["C:\\E\\R\\r.txt"]);
+
+        // Hold E busy and remove the exclusion on E: E is now blind and busy, R stays answering.
+        assert!(
+            fake.disk
+                .hold_busy(0, &names_of("E"), u64::MAX, false)
+                .is_some(),
+            "E held"
+        );
+        engine
+            .apply_scope(&mut fake, open_with_root.clone(), Filters::default())
+            .expect("unexclude E while busy");
+        assert!(rested_in(&mut engine, &mut fake, 64), "K20 unexclude rest");
+        assert_eq!(paths(&engine.index, &fake), ["C:\\E\\R\\r.txt"]);
+        (fake, engine, open_with_root)
+    };
+
+    // 1. Main D-b + D14 flow: remove root C:\E\R while E is blind -> rows stay immediately,
+    // across a rewrite, across a rebuild + switch, and across an edit in R while E stays blind.
+    {
+        let (mut fake, mut engine, _open_with_root) = setup_blind_e();
+        engine
+            .apply_scope(&mut fake, scope(), Filters::default())
+            .expect("remove root C:\\E\\R");
+        assert_eq!(
+            paths(&engine.index, &fake),
+            ["C:\\E\\R\\r.txt"],
+            "D-b: R's rows disappeared immediately when root removed below blind E"
+        );
+        assert!(rested_in(&mut engine, &mut fake, 64), "D-b rest");
+        assert_eq!(paths(&engine.index, &fake), ["C:\\E\\R\\r.txt"]);
+
+        // Rewrite between.
+        engine.index.start(false);
+        assert!(rested_in(&mut engine, &mut fake, 128), "D-b rewrite rest");
+        assert_eq!(
+            paths(&engine.index, &fake),
+            ["C:\\E\\R\\r.txt"],
+            "D-b: R's rows lost across rewrite while E stayed blind"
+        );
+
+        // Rebuild, then switch (D14).
+        let before_gen = engine.index.pair(0).expect("pair").0;
+        engine.index.start(true);
+        assert!(rested_in(&mut engine, &mut fake, 128), "D14 rebuild rest");
+        assert!(
+            engine.index.pair(0).expect("pair").0 > before_gen,
+            "D14: rebuild did not switch to a new base"
+        );
+        assert_eq!(
+            paths(&engine.index, &fake),
+            ["C:\\E\\R\\r.txt"],
+            "D14: R's carried entry was dropped at the switch while E stayed blind"
+        );
+
+        // Edit in the window while E stays blind -> R is placed and keeps the edit.
+        assert!(fake.disk.apply(
+            &FsOp::Create {
+                unit: 0,
+                parent: names_of("E\\R"),
+                name: w("r2.txt"),
+                folder: false,
+                kib: 1,
+                hidden: false,
+                content: Vec::new(),
+            },
+            1_800_000_000,
+        ));
+        assert!(rested_in(&mut engine, &mut fake, 128), "D-b edit in window rest");
+        assert_eq!(
+            paths(&engine.index, &fake),
+            ["C:\\E\\R\\r.txt", "C:\\E\\R\\r2.txt"],
+            "D-b: edit in R while E stayed blind did not answer"
+        );
+
+        // Free E -> everything stays fresh.
+        fake.disk.unit_mut(0).expect("C:").busy.clear();
+        engine.summon(&mut fake).expect("summon");
+        assert!(rested_in(&mut engine, &mut fake, 128), "D-b free E rest");
+        assert_eq!(
+            paths(&engine.index, &fake),
+            ["C:\\E\\R\\r.txt", "C:\\E\\R\\r2.txt"]
+        );
+    }
+
+    // 2. Stop (Kill and PowerLoss) at every Write and Flush of removing root C:\E\R.
+    {
+        let (mut base_fake, base_engine, open_with_root) = setup_blind_e();
+        drop(base_engine);
+        base_fake.store.stop(StopKind::Kill);
+        base_fake.store.reopen();
+        base_fake.process_ended();
+        for stop_kind in [StopKind::Kill, StopKind::PowerLoss] {
+            for write_kind in [WriteKind::Write, WriteKind::Flush] {
+                let mut reached = 0u32;
+                for at in 0..16u32 {
+                    let mut fake = Fake::new(2);
+                    fake.disk = base_fake.disk.clone();
+                    fake.store = base_fake.store.clone();
+                    let mut engine = engine_on(&mut fake, open_with_root.clone(), 16);
+                    assert!(rested_in(&mut engine, &mut fake, 64), "K20 stop baseline");
+                    fake.store.stop_at = Some((write_kind, at, stop_kind));
+                    let _ = engine.apply_scope(&mut fake, scope(), Filters::default());
+                    let stopped = fake.store.stopped;
+                    drop(engine);
+                    if !stopped {
+                        break;
+                    }
+                    reached += 1;
+                    fake.store.reopen();
+                    fake.process_ended();
+                    let mut engine = engine_on(&mut fake, scope(), 16);
+                    assert_eq!(
+                        paths(&engine.index, &fake),
+                        ["C:\\E\\R\\r.txt"],
+                        "K20 {stop_kind:?}/{write_kind:?}@{at}: R's rows lost on reopen"
+                    );
+                    assert!(rested_in(&mut engine, &mut fake, 64), "K20 reopen rest");
+                    assert_eq!(
+                        paths(&engine.index, &fake),
+                        ["C:\\E\\R\\r.txt"],
+                        "K20 {stop_kind:?}/{write_kind:?}@{at}: R's rows lost after rest"
+                    );
+                }
+                assert!(
+                    reached > 0,
+                    "K20 {stop_kind:?}/{write_kind:?}: stop_at never fired"
+                );
+            }
+        }
+    }
+}
