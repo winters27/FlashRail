@@ -6778,7 +6778,7 @@ fn a_child_listed_earlier_in_a_chunk_relists_when_an_ancestor_changes_rules() {
 /// summon with unlearned folders must arm the retry timer so `relearn` runs (D342, seed 631).
 #[test]
 fn an_unlearned_rule_folder_found_gone_rereads_its_repository() {
-    let mut model = seeds_world(None);
+    let model = seeds_world(None);
     let mut fake = Fake::new(1);
     common::world::fake_of(&model, &mut fake.disk);
     let mut engine = open_as_model(&mut fake, &model, 16);
@@ -6843,5 +6843,70 @@ fn an_unlearned_rule_folder_found_gone_rereads_its_repository() {
     assert!(
         paths(&engine.index, &fake).contains(&main_path),
         "main.rs stayed hidden after relearn found app\\.git\\info gone"
+    );
+}
+
+/// A watch record naming a child by its 8.3 alias under a placeholder on a named root's way
+/// cannot expand from the placeholder's empty listing, so the placeholder's probed named-root
+/// children must be listed directly (D342, seed 788).
+#[test]
+fn an_83_alias_watch_record_under_a_placeholder_lists_its_probed_named_root() {
+    let mut model = seeds_world(None);
+    model.scope.roots.push("E:\\Stick\\Long Folder Name".into());
+    let mut fake = Fake::new(1);
+    common::world::fake_of(&model, &mut fake.disk);
+    let mut engine = open_as_model(&mut fake, &model, 16);
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "the seeds' world did not settle"
+    );
+    let file_path = "E:\\Stick\\Long Folder Name\\a b c.txt".to_string();
+    assert!(
+        paths(&engine.index, &fake).contains(&file_path),
+        "a b c.txt did not answer at the start"
+    );
+    assert!(fake.disk.apply(
+        &FsOp::Recall {
+            unit: 2,
+            path: names_of("Stick"),
+            on: true,
+        },
+        1_800_000_000,
+    ));
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "placeholder recall did not settle"
+    );
+    assert!(
+        paths(&engine.index, &fake).contains(&file_path),
+        "a b c.txt stopped answering under the placeholder named root"
+    );
+    let folder = names_of("Stick\\Long Folder Name");
+    let alias = fake
+        .disk
+        .node(2, &folder)
+        .and_then(|node| node.short.clone())
+        .expect("Long Folder Name has an 8.3 alias");
+    assert!(fake.disk.apply(
+        &FsOp::Refused {
+            unit: 2,
+            path: folder,
+            on: true,
+            record: false,
+        },
+        1_800_000_001,
+    ));
+    fake.disk.unit_mut(2).expect("E:").watch.push(
+        vec![utf16("Stick"), alias],
+        flashrail_index::platform::fake::watch::WatchAction::Modified,
+        true,
+    );
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "alias watch record under placeholder did not settle"
+    );
+    assert!(
+        !paths(&engine.index, &fake).contains(&file_path),
+        "a b c.txt kept answering after its named root became refused under an 8.3 alias record"
     );
 }

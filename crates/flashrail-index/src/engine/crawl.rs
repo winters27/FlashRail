@@ -843,10 +843,33 @@ fn chunk<P: EngineIo + Lister>(
     // A watch record that names a folder by an 8.3 alias is listed by the long name its parent's
     // listing in this chunk reports for it (design 5.2): its parent is asked first, by depth.
     // Each alias those listings report, by the parent's path, only while such a record is asked.
-    let alias_asked = wake.iter().any(|item| match &item.target {
-        Target::Path(names) => names.last().is_some_and(|last| last.contains(&u16::from(b'~'))),
-        Target::Key(_) => false,
-    });
+    // When that parent lists empty (a placeholder, link, or refused folder) on a named root's
+    // way, no `Child::short` is reported, so its probed children are listed under the alias
+    // wake's `deep` flag (D342, seed 788).
+    let mut alias_parents: Vec<(Vec<Vec<u16>>, bool)> = Vec::new();
+    for item in &wake {
+        if let Target::Path(names) = &item.target {
+            if let Some((last, above)) = names.split_last() {
+                if last.contains(&u16::from(b'~')) {
+                    let same_parent = |one: &[Vec<u16>], two: &[Vec<u16>]| {
+                        one.len() == two.len()
+                            && one.iter().zip(two).all(|(a, b)| {
+                                same_name(false, &records::wtf8(a), &records::wtf8(b))
+                            })
+                    };
+                    if let Some((_, deep)) = alias_parents
+                        .iter_mut()
+                        .find(|(parent, _)| same_parent(parent, above))
+                    {
+                        *deep |= item.deep;
+                    } else {
+                        alias_parents.push((above.to_vec(), item.deep));
+                    }
+                }
+            }
+        }
+    }
+    let alias_asked = !alias_parents.is_empty();
     let mut aliases: Vec<(Vec<Vec<u16>>, Vec<u16>, Vec<u16>)> = Vec::new();
     let mut stack: Vec<Item> = Vec::new();
     // Each folder listed in this chunk, whether deep, and the `rules_gen` it was judged under:
@@ -915,6 +938,7 @@ fn chunk<P: EngineIo + Lister>(
             &scope,
             cache,
             filters,
+            &alias_parents,
             item,
             listing,
             stamp,
@@ -967,6 +991,7 @@ fn take<P: EngineIo + Lister>(
     scope: &StoredScope,
     cache: &mut RuleCache,
     filters: &Filters,
+    alias_parents: &[(Vec<Vec<u16>>, bool)],
     item: Item,
     listing: Listing,
     stamp: u64,
@@ -1197,6 +1222,15 @@ fn take<P: EngineIo + Lister>(
 
     // The probe (3.2): a folder on a root's way that lists nothing opens each next name once.
     if empty && !leads.is_empty() {
+        let alias_deep = alias_parents
+            .iter()
+            .find(|(parent, _)| {
+                parent.len() == names.len()
+                    && parent.iter().zip(&names).all(|(a, b)| {
+                        same_name(false, &records::wtf8(a), &records::wtf8(b))
+                    })
+            })
+            .map(|(_, deep)| *deep);
         let depth = names.len();
         let mut asked: Vec<&[u8]> = Vec::new();
         for at in leads {
@@ -1236,14 +1270,14 @@ fn take<P: EngineIo + Lister>(
                         time: 0,
                         key: found,
                     });
-                    if deep && found != key {
+                    if (deep || alias_deep.is_some()) && found != key {
                         let judged =
                             step(&scope.scope, &scope.dates, &context, case, &spelled, Kind::Chain);
                         if judged.context.role != Role::Shut {
                             next.push(Item {
                                 target: Target::Key(u128::from(found)),
-                                origin: below,
-                                deep: true,
+                                origin: if deep { below } else { Origin::Wake },
+                                deep: deep || alias_deep.unwrap_or(false),
                                 carried: Some(Carried {
                                     parent: key,
                                     name: last.clone(),
