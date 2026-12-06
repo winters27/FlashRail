@@ -198,6 +198,9 @@ pub struct StoredScope {
     /// The fingerprint of the global excludes it was last crawled whole under (D334): the
     /// `crc32` of their bytes, 0 for none.
     pub global: u32,
+    /// The exclude-chain fingerprint of each known repository on this unit, by folder key
+    /// (D329 item 2). Written only when non-empty.
+    pub repos: BTreeMap<u64, u32>,
 }
 
 const DROP_SYSTEM: u8 = 1;
@@ -210,6 +213,8 @@ const HIDDEN_OFF: u8 = 16;
 /// A global excludes fingerprint follows the digest's time (D334): a `SCOPE` crawled under none
 /// is the bytes it was before the fingerprint.
 const GLOBAL: u8 = 32;
+/// Per-repository exclude digests follow `purge` (D329 item 2): omitted when empty.
+const REPOS: u8 = 64;
 const CLEARS: u8 = 1;
 
 fn put_path<N: AsRef<[u8]>>(out: &mut Vec<u8>, names: &[N]) {
@@ -249,7 +254,8 @@ impl StoredScope {
                 | if self.skips.rules { 0 } else { RULES_OFF }
                 | if self.skips.junk { 0 } else { JUNK_OFF }
                 | if self.skips.hidden { 0 } else { HIDDEN_OFF }
-                | if self.global == 0 { 0 } else { GLOBAL },
+                | if self.global == 0 { 0 } else { GLOBAL }
+                | if self.repos.is_empty() { 0 } else { REPOS },
         );
         body.extend(self.noise_version.to_le_bytes());
         body.extend(self.defaults_version.to_le_bytes());
@@ -284,6 +290,13 @@ impl StoredScope {
             body.extend(purge.time.to_le_bytes());
             put_path(&mut body, &purge.path);
         }
+        if !self.repos.is_empty() {
+            body.extend((self.repos.len() as u32).to_le_bytes());
+            for (&key, &digest) in &self.repos {
+                body.extend(key.to_le_bytes());
+                body.extend(digest.to_le_bytes());
+            }
+        }
         frame(&body)
     }
 
@@ -295,7 +308,8 @@ impl StoredScope {
             return None;
         }
         let flags = at.u8()?;
-        let known = DROP_SYSTEM | ROOT_EXCLUDED | RULES_OFF | JUNK_OFF | HIDDEN_OFF | GLOBAL;
+        let known =
+            DROP_SYSTEM | ROOT_EXCLUDED | RULES_OFF | JUNK_OFF | HIDDEN_OFF | GLOBAL | REPOS;
         if flags & !known != 0 {
             return None;
         }
@@ -342,6 +356,23 @@ impl StoredScope {
                 path: folded_path(&mut at)?,
             });
         }
+        let mut repos = BTreeMap::new();
+        if flags & REPOS != 0 {
+            let count = at.u32()?;
+            if count == 0 {
+                return None;
+            }
+            let mut prev: Option<u64> = None;
+            for _ in 0..count {
+                let key = at.u64()?;
+                let digest = at.u32()?;
+                if prev.is_some_and(|was| key <= was) {
+                    return None;
+                }
+                prev = Some(key);
+                repos.insert(key, digest);
+            }
+        }
         if at.at != body.len() {
             return None;
         }
@@ -362,6 +393,7 @@ impl StoredScope {
             },
             digest_time,
             global,
+            repos,
         })
     }
 

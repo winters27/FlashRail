@@ -79,9 +79,17 @@ impl Index {
             1 => return self.step_build(io, id, next(2)),
             2 => {
                 let n = self.units[&id].n + 1;
-                build::flush(io.storage(), id, n)?;
-                self.job = next(3);
-                io.reach(Point::InsideRebuild(3));
+                match build::flush(io.storage(), id, n) {
+                    Ok(()) => {
+                        self.job = next(3);
+                        io.reach(Point::InsideRebuild(3));
+                    }
+                    Err(StoreError::Stopped) => return Err(StoreError::Stopped),
+                    Err(error) => {
+                        self.end_rebuild(io, id, End::Store)?;
+                        return Err(error);
+                    }
+                }
             }
             3 => {
                 let n = self.units[&id].n + 1;

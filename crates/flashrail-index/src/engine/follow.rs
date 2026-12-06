@@ -488,7 +488,12 @@ impl Engine {
         let mut batches: Vec<UnitBatch> = Vec::new();
         let mut kept: BTreeMap<
             UnitId,
-            (Kept, bool, Option<(flashrail_match::scope::Skips, u32)>),
+            (
+                Kept,
+                bool,
+                Option<(flashrail_match::scope::Skips, u32)>,
+                Option<BTreeMap<u64, u32>>,
+            ),
         > = BTreeMap::new();
         let mut after: BTreeMap<UnitId, (PendingSet, bool, Vec<u64>)> = BTreeMap::new();
         for (id, chunk) in &mut chunks {
@@ -558,7 +563,26 @@ impl Engine {
             // `SCOPE` is durable (CHECK-DELTA-C5-3 C1). They take effect only once the batch
             // flushes, never on a refused write (D342, seed 459).
             let ends = follow.crawl.comparing() && !comparing;
-            let force = keep != durable || far || ends;
+            let deep_after = follow.crawl.deep_after(outcome);
+            let repos = if !comparing && !deep_after {
+                let current_repos: BTreeMap<u64, u32> = self
+                    .repos
+                    .iter()
+                    .filter(|((unit, _), _)| *unit == id)
+                    .map(|((_, key), repo)| {
+                        (*key, repo_fingerprint(&repo.chain, repo.exclude.as_deref()))
+                    })
+                    .collect();
+                let stored_repos = self
+                    .index
+                    .unit_scope(id)
+                    .map(|s| s.repos)
+                    .unwrap_or_default();
+                (current_repos != stored_repos).then_some(current_repos)
+            } else {
+                None
+            };
+            let force = keep != durable || far || ends || repos.is_some();
             let crawled = ends.then(|| (self.inputs.filters.skips, fingerprint(&self.global_read)));
             let listings = std::mem::take(&mut chunk.outcome.listings);
             // A folder listed before its own parent in this chunk is placed after its listing: if
@@ -596,7 +620,7 @@ impl Engine {
                     listings,
                     cursor: follow.read,
                 });
-                kept.insert(id, (keep, force, crawled));
+                kept.insert(id, (keep, force, crawled, repos));
             }
             after.insert(id, (pending, overflowed, early));
         }
@@ -1213,10 +1237,19 @@ impl Engine {
             let reader = OnDisk::new(&mut *io, &self.mounts);
             exclude_read(&path, &reader)
         };
+        let stored = self
+            .index
+            .unit_scope(at.0)
+            .and_then(|scope| scope.repos.get(&at.1).copied());
         if read.0.is_empty() {
+            if stored.is_some() {
+                self.deep(at, true);
+            }
             return;
         }
-        if self.repo_read(io, at, path, read, true) {
+        let digest = repo_fingerprint(&read.0, read.1.as_deref());
+        let changed = self.repo_read(io, at, path, read, true);
+        if changed || stored != Some(digest) {
             self.deep(at, true);
         }
     }
@@ -1568,6 +1601,24 @@ fn global_of<P: Platform>(io: &mut P, mounts: &[(UnitId, String)], inputs: &Inpu
 /// `crc32` of their bytes, 0 for none (the rules off read none).
 fn fingerprint(read: &GlobalRead) -> u32 {
     read.bytes.as_deref().map_or(0, records::crc32)
+}
+
+/// The durable digest of a repository's exclude chain and exclude bytes (D329 item 2).
+fn repo_fingerprint(chain: &[PathBuf], exclude: Option<&[u8]>) -> u32 {
+    let mut bytes = Vec::new();
+    for path in chain {
+        let text = path.to_string_lossy();
+        bytes.extend((text.len() as u32).to_le_bytes());
+        bytes.extend(text.as_bytes());
+    }
+    match exclude {
+        Some(data) => {
+            bytes.push(1);
+            bytes.extend(data);
+        }
+        None => bytes.push(0),
+    }
+    records::crc32(&bytes)
 }
 
 /// Starts a unit's compare crawl from its root: its deep queue goes with it, which ends a deep

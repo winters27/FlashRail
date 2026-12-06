@@ -408,6 +408,7 @@ fn full_scope() -> StoredScope {
         },
         digest_time: 5,
         global: 0x0BAD_F00D,
+        repos: std::collections::BTreeMap::from([(7, 0x1234_5678)]),
     }
 }
 
@@ -596,8 +597,13 @@ fn the_decoder_refuses() {
         .position(|bytes| bytes == b"BAD")
         .expect("the excluded name");
     edit("a SCOPE's minor", &scope, &|bytes| bytes[1] = 1);
-    edit("a SCOPE's flag", &scope, &|bytes| bytes[2] |= 64);
+    edit("a SCOPE's flag", &scope, &|bytes| bytes[2] |= 128);
     edit("a fingerprint of 0", &scope, &|bytes| bytes[19..23].fill(0));
+    edit("a REPOS count of 0", &scope, &|bytes| {
+        let len = bytes.len();
+        bytes.truncate(len - 16);
+        bytes.extend(0u32.to_le_bytes());
+    });
     edit("a root's flag", &scope, &|bytes| bytes[25] |= 2);
     edit("a folded name", &scope, &|bytes| bytes[bad] = 0xFF);
     edit("a byte after a SCOPE", &scope, &|bytes| bytes.push(0));
@@ -9282,4 +9288,356 @@ fn a_root_removed_below_a_blind_folder_keeps_its_rows() {
             }
         }
     }
+}
+
+// ------------------------------------------------------------------ C6: digests, absent sweep, C4A4 b3/a3/b8
+
+/// D329 item 2: a repository's `.git\info\exclude` changed while closed with no change-source
+/// record re-lists only that repository at open (not sibling folders); an unchanged repository
+/// costs zero listings at open.
+#[test]
+fn a_repository_exclude_changed_while_closed_relists_only_that_repository() {
+    let mut fake = Fake::new(1);
+    let mut exclude = leaf("exclude");
+    exclude.content = b"*.secret\n".to_vec();
+    fake.disk.add_unit(
+        0,
+        "C:",
+        SourceKind::Journal,
+        dir(
+            "",
+            1,
+            vec![
+                dir(
+                    "Repo",
+                    2,
+                    vec![
+                        dir(".git", 3, vec![dir("info", 4, vec![exclude])]),
+                        leaf("keep.rs"),
+                        leaf("hidden.secret"),
+                    ],
+                ),
+                dir("Other", 5, vec![leaf("sibling.txt")]),
+            ],
+        ),
+    );
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested_in(&mut engine, &mut fake, 128), "initial rest");
+    assert_eq!(
+        paths(&engine.index, &fake),
+        ["C:\\Other\\sibling.txt", "C:\\Repo\\keep.rs"],
+        "hidden.secret was not ignored initially"
+    );
+    let stored_repos = &engine.index.unit_scope(0).expect("scope").repos;
+    assert!(
+        stored_repos.contains_key(&2),
+        "repository digest was not persisted in SCOPE: {stored_repos:?}"
+    );
+
+    // Reopen with nothing changed -> zero listings on Repo or Other.
+    drop(engine);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+    fake.calls = Some(Vec::new());
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested_in(&mut engine, &mut fake, 64), "unchanged reopen");
+    assert!(
+        listed(&fake).is_empty(),
+        "unchanged repository listed on reopen: {:?}",
+        listed(&fake)
+    );
+
+    // Close and edit .git\info\exclude directly on disk (no journal record), then reopen:
+    // only Repo (2) is re-listed via its durable digest mismatch, NOT Other (5).
+    drop(engine);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+    let repo_node = fake
+        .disk
+        .unit_mut(0)
+        .expect("C:")
+        .root
+        .children
+        .iter_mut()
+        .find(|n| n.key == 2)
+        .expect("Repo");
+    let git_node = repo_node
+        .children
+        .iter_mut()
+        .find(|n| n.key == 3)
+        .expect(".git");
+    let info_node = git_node
+        .children
+        .iter_mut()
+        .find(|n| n.key == 4)
+        .expect("info");
+    info_node.children[0].content = b"*.other\n".to_vec();
+    fake.calls = Some(Vec::new());
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested_in(&mut engine, &mut fake, 128), "changed reopen");
+    assert_eq!(
+        paths(&engine.index, &fake),
+        [
+            "C:\\Other\\sibling.txt",
+            "C:\\Repo\\hidden.secret",
+            "C:\\Repo\\keep.rs",
+        ],
+        "hidden.secret stayed missing after offline exclude change"
+    );
+    let calls = listed(&fake);
+    assert!(calls.contains(&2), "Repo was not re-listed: {calls:?}");
+    assert!(
+        !calls.contains(&5),
+        "unrelated sibling folder Other was listed: {calls:?}"
+    );
+}
+
+/// C6 (P23): `Current.absent_since` records when a unit went absent, clears when it returns within
+/// 30 days, and sweeps the unit's stored files at open once absent for 30 days.
+#[test]
+fn an_absent_unit_keeps_its_time_and_is_swept_after_thirty_days() {
+    use flashrail_index::engine::index::ABSENT_SWEEP_MS;
+
+    let mut fake = Fake::new(1);
+    fake.clock.millis = 1_700_000_000_000;
+    fake.disk.add_unit(0, "C:", SourceKind::Journal, dir("", 1, vec![leaf("c.txt")]));
+    fake.disk.add_unit(1, "D:", SourceKind::Journal, dir("", 1, vec![leaf("d.txt")]));
+    let both = Scope {
+        roots: vec!["C:\\".into(), "D:\\".into()],
+        ..scope()
+    };
+    let mut engine = engine_on(&mut fake, both.clone(), 16);
+    assert!(rested_in(&mut engine, &mut fake, 128), "initial two-unit rest");
+    assert_eq!(
+        storage::read_current(&fake.store, 1).expect("D: CURRENT").absent_since,
+        0
+    );
+
+    // D: goes absent -> absent_since recorded in CURRENT.
+    fake.clock.millis += 10_000;
+    let went_at = fake.clock.millis;
+    assert!(fake.disk.apply(&FsOp::Present { unit: 1, on: false }, 1_800_000_000));
+    engine.volumes_changed(&mut fake).expect("D: absent");
+    assert_eq!(
+        storage::read_current(&fake.store, 1).expect("D: CURRENT").absent_since,
+        went_at,
+        "absent_since was not persisted when D: went absent"
+    );
+
+    // Reopen 29 days later with D: still absent -> NOT swept, absent_since preserved.
+    drop(engine);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+    fake.clock.millis = went_at + ABSENT_SWEEP_MS - 1_000;
+    let mut engine = engine_on(&mut fake, both.clone(), 16);
+    assert!(
+        storage::read_current(&fake.store, 1).is_some(),
+        "D: was swept before 30 days"
+    );
+    assert_eq!(
+        storage::read_current(&fake.store, 1).expect("D: CURRENT").absent_since,
+        went_at
+    );
+
+    // D: returns before 30 days -> absent_since clears back to 0 and d.txt answers.
+    assert!(fake.disk.apply(&FsOp::Present { unit: 1, on: true }, 1_800_000_010));
+    engine.volumes_changed(&mut fake).expect("D: back");
+    assert_eq!(
+        storage::read_current(&fake.store, 1).expect("D: CURRENT").absent_since,
+        0,
+        "absent_since did not clear when D: returned"
+    );
+    assert!(
+        paths(&engine.index, &fake).contains(&"D:\\d.txt".to_string()),
+        "D:\\d.txt did not answer after returning before 30 days"
+    );
+
+    // D: goes absent again, then 30 days pass -> swept whole at open (CURRENT and files gone).
+    fake.clock.millis += 5_000;
+    let second_went = fake.clock.millis;
+    assert!(fake.disk.apply(&FsOp::Present { unit: 1, on: false }, 1_800_000_020));
+    engine.volumes_changed(&mut fake).expect("D: absent again");
+    drop(engine);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+    fake.clock.millis = second_went + ABSENT_SWEEP_MS;
+    let engine = engine_on(&mut fake, both, 16);
+    assert!(
+        storage::read_current(&fake.store, 1).is_none(),
+        "D: CURRENT was not swept after 30 days absent"
+    );
+    assert!(
+        !fake
+            .store
+            .files()
+            .iter()
+            .any(|file| storage::unit_of(file) == Some(1)),
+        "D: files remained after 30-day sweep: {:?}",
+        fake.store.files()
+    );
+    assert_eq!(paths(&engine.index, &fake), ["C:\\c.txt"]);
+}
+
+/// C4A4 b3: a flush that fails at a rebuild's step 2 (e.g. a base file removed externally) ends
+/// the rebuild with `End::Store`, frees the job slot, and lets a later rebuild succeed.
+#[test]
+fn a_rebuild_whose_step_two_flush_fails_frees_the_job_slot() {
+    let mut fake = Fake::new(1);
+    let mut index = first(&mut fake, scope());
+    settle(&mut index, &mut fake);
+    let base_gen = index.pair(0).expect("pair").0;
+    // Start a rebuild and step until step 2 (flush).
+    index.start(true);
+    step_to(&mut index, &mut fake, 2);
+    // Remove one of the newly built base files so `build::flush` returns `StoreError::Missing`.
+    let built_n = base_gen + 1;
+    fake.store
+        .delete(&base::file_name(0, built_n, "header.bin"))
+        .expect("remove new base header");
+    let err = index.step(&mut fake).expect_err("step 2 flush should fail");
+    assert_eq!(err, StoreError::Missing);
+    assert!(
+        index.job().is_none(),
+        "step 2 flush failure left the rebuild holding the job slot: {:?}",
+        index.job()
+    );
+    // A subsequent rebuild can now start and install cleanly.
+    index.start(true);
+    settle(&mut index, &mut fake);
+    assert!(
+        index.pair(0).expect("pair").0 > base_gen,
+        "a later rebuild could not install after step 2 failure"
+    );
+}
+
+/// C4A4 a3: base bytes that go bad between `append`'s `prepare` and `apply` are caught by
+/// `guarded` (triggering reload/withdraw) instead of panicking.
+#[test]
+fn a_faulting_apply_in_append_withdraws_instead_of_panicking() {
+    use flashrail_index::platform::{EngineIo, MappingFaults, MemoryProbe, Point, Points, Reading};
+    use std::time::Duration;
+
+    struct CorruptOnCommit<'a> {
+        inner: &'a mut Fake,
+        base_n: u64,
+        fired: bool,
+    }
+
+    impl Points for CorruptOnCommit<'_> {
+        fn reach(&mut self, point: Point) {
+            self.inner.reach(point);
+            if point == Point::BeforeCommit && !self.fired {
+                self.fired = true;
+                for name in ["nodes.bin", "fents.bin", "kidx.bin", "kids.bin"] {
+                    let file = base::file_name(0, self.base_n, name);
+                    if let Some(len) = self.inner.store.bytes(&file).map(|b| b.len()) {
+                        let _ = self.inner.store.write(&file, 0, &vec![0xEE; len]);
+                    }
+                }
+            }
+        }
+        fn begin_batch(&mut self) {
+            self.inner.begin_batch();
+        }
+    }
+
+    impl EngineIo for CorruptOnCommit<'_> {
+        fn storage(&mut self) -> &mut dyn Storage {
+            self.inner.storage()
+        }
+        fn stored(&self) -> &dyn Storage {
+            self.inner.stored()
+        }
+        fn storage_and_faults(&mut self) -> (&mut dyn Storage, Option<&mut dyn MappingFaults>) {
+            self.inner.storage_and_faults()
+        }
+        fn storage_and_memory(&mut self) -> (&mut dyn Storage, &dyn MemoryProbe) {
+            self.inner.storage_and_memory()
+        }
+        fn clock_now_ms(&self) -> u64 {
+            self.inner.clock_now_ms()
+        }
+        fn set_retry_timer(&mut self, at_ms: Option<u64>) {
+            self.inner.set_retry_timer(at_ms);
+        }
+        fn memory_reading(&self) -> Reading {
+            self.inner.memory_reading()
+        }
+        fn power_saver(&self) -> bool {
+            self.inner.power_saver()
+        }
+        fn idle_for(&mut self) -> Duration {
+            self.inner.idle_for()
+        }
+        fn full_screen(&mut self) -> bool {
+            self.inner.full_screen()
+        }
+    }
+
+    let mut fake = Fake::new(1);
+    let mut index = two_units(&mut fake);
+    let base_n = index.pair(0).expect("pair").0;
+    let other = paths_of(&index, &fake, "D:\\");
+    let mut wrapper = CorruptOnCommit {
+        inner: &mut fake,
+        base_n,
+        fired: false,
+    };
+    // Must NOT panic; guarded `apply` catches the fault and withdraws unit 0 cleanly.
+    let res = index.batch(&mut wrapper, changed_batch(0));
+    assert!(wrapper.fired, "Point::BeforeCommit never fired");
+    assert_eq!(res, Err(StoreError::Missing));
+    assert_eq!(index.counts.quarantined, 1);
+    assert_eq!(index.take_withdrawn(), [0]);
+    assert_eq!(paths(&index, &fake), other);
+}
+
+/// C4A4 b8: a bound-due rebuild that is held (e.g. battery saver) skips `live_bytes` in `due()`
+/// instead of paying it on every batch and summon.
+#[test]
+fn a_held_due_rebuild_skips_live_bytes() {
+    let mut fake = Fake::new(1);
+    let bounds = Bounds {
+        cap: 2,
+        growth: 4096,
+        ..Bounds::FULL
+    };
+    let meta = UnitMeta {
+        id: 0,
+        mount: "C:".into(),
+        root: 1,
+        present: true,
+    };
+    let mut index = Index::open(&mut fake, 1, scope(), bounds, vec![meta]).expect("open");
+    assert!(batch(&mut index, &mut fake, vec![root(), d(&["a.txt", "b.txt"])]));
+    settle(&mut index, &mut fake);
+    // Hold rebuilds with battery saver while pushing changed entries over `Bounds.cap` (2).
+    fake.power.set(true);
+    assert!(batch(
+        &mut index,
+        &mut fake,
+        vec![d(&["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"])]
+    ));
+    assert!(index.job().is_none(), "held rebuild should not have started");
+    let before = index.counts.live_checks;
+    for _ in 0..5 {
+        index.retry(&mut fake).expect("retry");
+    }
+    assert_eq!(
+        index.counts.live_checks, before,
+        "held bound-due rebuild paid live_bytes on retry"
+    );
+    assert!(batch(
+        &mut index,
+        &mut fake,
+        vec![d(&["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"])]
+    ));
+    assert_eq!(
+        index.counts.live_checks, before,
+        "held bound-due rebuild paid live_bytes on batch"
+    );
 }

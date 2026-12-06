@@ -99,6 +99,8 @@ const MARK_QUIET_MS: u64 = 60_000;
 const MARK_IDLE: Duration = Duration::from_secs(5 * 60);
 /// A hidden or kept mark this old starts without the idle (6.2).
 const MARK_WAIT_MS: u64 = 24 * 60 * 60 * 1_000;
+/// An absent unit stored this long is swept at open (R7 6.1, C6).
+pub const ABSENT_SWEEP_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 
 /// What the scope says the index needs: the named roots and exclusions as written (the
 /// predicate, and the spellings rows show), what the system folders do, and the versions a base
@@ -189,6 +191,8 @@ pub struct Counts {
     pub reloads: u64,
     /// Units withdrawn because their bytes did not decode.
     pub quarantined: u64,
+    /// `live_bytes` scans run by `due()` (C4A4 b8).
+    pub live_checks: u64,
 }
 
 struct Unit {
@@ -229,6 +233,8 @@ struct Unit {
     ragged: u64,
     /// What its last durable `COMMIT` kept besides its cursor (SECTION-SCOPE 1.3).
     kept: Kept,
+    /// Milliseconds since the epoch when the unit went absent, 0 while present (C6).
+    absent_since: u64,
 }
 
 impl Unit {
@@ -805,11 +811,22 @@ impl Index {
         let index = self;
         let files = io.stored().files();
         let stored: HashSet<u32> = files.iter().filter_map(|file| storage::unit_of(file)).collect();
+        let now = io.clock_now_ms();
         let mut currents = Vec::new();
         for id in stored {
-            let Some(current) = storage::read_current(io.stored(), id) else {
+            let Some(mut current) = storage::read_current(io.stored(), id) else {
                 continue;
             };
+            let present = metas.iter().any(|meta| meta.id == id && meta.present);
+            // An absent unit whose stored `absent_since` is at least 30 days old is swept
+            // whole by `storage::unnamed` below (R7 6.1, C6).
+            if !present
+                && current.absent_since > 0
+                && now >= current.absent_since
+                && now - current.absent_since >= ABSENT_SWEEP_MS
+            {
+                continue;
+            }
             // Lengths and the header's CRC only: the files' CRCs were checked at the base's
             // first open, before `CURRENT` named it (design 3.3).
             let opened = {
@@ -907,6 +924,24 @@ impl Index {
                     continue;
                 }
             };
+            let wanted_absent = if meta.present {
+                0
+            } else if current.absent_since > 0 {
+                current.absent_since
+            } else {
+                now
+            };
+            if wanted_absent != current.absent_since {
+                current.absent_since = wanted_absent;
+                match storage::install(io.storage(), current, index.replace) {
+                    Ok(()) => {}
+                    Err(StoreError::Stopped) => {
+                        let_go(io, &base);
+                        return Err(StoreError::Stopped);
+                    }
+                    Err(_) => {}
+                }
+            }
             currents.push(current);
             index.units.insert(
                 id,
@@ -936,6 +971,7 @@ impl Index {
                         since: last.since,
                         pending: last.pending.clone(),
                     },
+                    absent_since: current.absent_since,
                     paying: false,
                     scope_changed_ms: 0,
                     hidden_since: None,
@@ -982,6 +1018,7 @@ impl Index {
                         scope: StoredScope::default(),
                         header_only: 0,
                         kept: Kept::default(),
+                        absent_since: 0,
                         paying: false,
                         scope_changed_ms: 0,
                         hidden_since: None,
@@ -1002,7 +1039,7 @@ impl Index {
             .map(|(id, _)| *id)
             .collect();
         for id in owed {
-            if let Err(StoreError::Stopped) = index.append(io, id, &[], None, None, None) {
+            if let Err(StoreError::Stopped) = index.append(io, id, &[], None, None, None, None) {
                 return Err(StoreError::Stopped);
             }
         }
@@ -1084,13 +1121,35 @@ impl Index {
     /// Derivation's word: units arriving, going, or new.
     pub fn set_units(&mut self, io: &mut dyn EngineIo, metas: Vec<UnitMeta>) -> Result<(), StoreError> {
         self.heal(io)?;
+        let now = io.clock_now_ms();
         let mut changed = false;
+        let mut mark_current: Vec<Current> = Vec::new();
         for meta in metas {
             match self.units.get_mut(&meta.id) {
                 Some(unit) => {
+                    let was_present = unit.meta.present;
                     if unit.meta != meta {
-                        unit.meta = meta;
+                        unit.meta = meta.clone();
                         changed = true;
+                    }
+                    if unit.made {
+                        if was_present && !meta.present && unit.absent_since == 0 && now > 0 {
+                            unit.absent_since = now;
+                            mark_current.push(Current {
+                                unit: meta.id,
+                                base: unit.n,
+                                list: unit.k,
+                                absent_since: now,
+                            });
+                        } else if !was_present && meta.present && unit.absent_since != 0 {
+                            unit.absent_since = 0;
+                            mark_current.push(Current {
+                                unit: meta.id,
+                                base: unit.n,
+                                list: unit.k,
+                                absent_since: 0,
+                            });
+                        }
                     }
                 }
                 None => {
@@ -1114,6 +1173,7 @@ impl Index {
                             scope: StoredScope::default(),
                             header_only: 0,
                             kept: Kept::default(),
+                            absent_since: 0,
                             paying: false,
                             scope_changed_ms: 0,
                             hidden_since: None,
@@ -1123,6 +1183,13 @@ impl Index {
                     );
                     changed = true;
                 }
+            }
+        }
+        for current in mark_current {
+            match storage::install(io.storage(), current, self.replace) {
+                Ok(()) => {}
+                Err(StoreError::Stopped) => return Err(StoreError::Stopped),
+                Err(_) => {}
             }
         }
         // A drive letter or a mount that changed is a change of scope (1.1), handed with the
@@ -1231,7 +1298,7 @@ impl Index {
             };
             unit.scope_changed_ms = now;
             changed = true;
-            if let Err(StoreError::Stopped) = self.append(io, id, &[], None, None, None) {
+            if let Err(StoreError::Stopped) = self.append(io, id, &[], None, None, None, None) {
                 return Err(StoreError::Stopped);
             }
         }
@@ -1350,7 +1417,7 @@ impl Index {
         }
         let scope = self.scope_of(id);
         let unit = &self.units[&id];
-        let (root, commit, n) = (unit.meta.root, unit.commit(), unit.n);
+        let (root, commit, n, present) = (unit.meta.root, unit.commit(), unit.n, unit.meta.present);
         let list = storage::list_name(id, n, 0);
         self.deletes.forgive(&build::files_of(id, n));
         self.deletes.forgive(std::slice::from_ref(&list));
@@ -1364,18 +1431,24 @@ impl Index {
             last: commit.clone(),
         };
         let (_, end, len) = self.write_list(io, &list, &header, &scope, &[], commit)?;
+        let absent_since = if present {
+            0
+        } else {
+            io.clock_now_ms()
+        };
         storage::install(
             io.storage(),
             Current {
                 unit: id,
                 base: n,
                 list: 0,
-                absent_since: 0,
+                absent_since,
             },
             Replace::Handle,
         )?;
         let unit = self.units.get_mut(&id).expect("a known unit");
         unit.made = true;
+        unit.absent_since = absent_since;
         unit.end = end;
         unit.len = len;
         unit.scope_len = scope.encode().len() as u64;
@@ -1404,7 +1477,15 @@ impl Index {
         &mut self,
         io: &mut dyn EngineIo,
         batches: Vec<UnitBatch>,
-        kept: &BTreeMap<u32, (Kept, bool, Option<(flashrail_match::scope::Skips, u32)>)>,
+        kept: &BTreeMap<
+            u32,
+            (
+                Kept,
+                bool,
+                Option<(flashrail_match::scope::Skips, u32)>,
+                Option<BTreeMap<u64, u32>>,
+            ),
+        >,
     ) -> Result<bool, StoreError> {
         self.heal(io)?;
         let mut changed = false;
@@ -1449,7 +1530,12 @@ impl Index {
         &mut self,
         io: &mut dyn EngineIo,
         batch: UnitBatch,
-        kept: Option<&(Kept, bool, Option<(flashrail_match::scope::Skips, u32)>)>,
+        kept: Option<&(
+            Kept,
+            bool,
+            Option<(flashrail_match::scope::Skips, u32)>,
+            Option<BTreeMap<u64, u32>>,
+        )>,
     ) -> Result<bool, StoreError> {
         let id = batch.unit;
         if !self.units.contains_key(&id) {
@@ -1563,7 +1649,7 @@ impl Index {
         let unit = self.units.get_mut(&id).expect("a known unit");
         unit.tables.stamp(io.storage(), &stamped)?;
         // A batch that appends no `REPL` writes a `COMMIT` alone only when its follower says so.
-        let forced = kept.is_some_and(|(_, force, _)| *force);
+        let forced = kept.is_some_and(|(_, force, _, _)| *force);
         if repls.is_empty() && !forced {
             return Ok(false);
         }
@@ -1572,8 +1658,9 @@ impl Index {
             id,
             &repls,
             batch.cursor,
-            kept.map(|(kept, _, _)| kept),
-            kept.and_then(|(_, _, crawled)| *crawled),
+            kept.map(|(kept, _, _, _)| kept),
+            kept.and_then(|(_, _, crawled, _)| *crawled),
+            kept.and_then(|(_, _, _, repos)| repos.as_ref()),
         )?;
         Ok(!repls.is_empty())
     }
@@ -1583,8 +1670,10 @@ impl Index {
     /// repeats it, SECTION-SCOPE 1.3) and one flush, and applies them to its tables (design 4.1).
     /// When `crawled` is set (the batch ends a compare crawl), its versions, switches and global
     /// fingerprint go into the `SCOPE` written here and take effect in `unit.scope` only after the
-    /// flush succeeds (D342). The tables' room and the list's mapping are there before anything is
+    /// flush succeeds (D342); likewise `repos` carries updated per-repository exclude digests
+    /// (D329 item 2). The tables' room and the list's mapping are there before anything is
     /// written.
+    #[allow(clippy::too_many_arguments)]
     fn append(
         &mut self,
         io: &mut dyn EngineIo,
@@ -1593,6 +1682,7 @@ impl Index {
         cursor: Option<Cursor>,
         kept: Option<&Kept>,
         crawled: Option<(flashrail_match::scope::Skips, u32)>,
+        repos: Option<&BTreeMap<u64, u32>>,
     ) -> Result<(), StoreError> {
         self.make(io, id)?;
         let mut scope = self.scope_of(id);
@@ -1601,6 +1691,9 @@ impl Index {
             scope.defaults_version = self.scope.defaults_version;
             scope.skips = skips;
             scope.global = global;
+        }
+        if let Some(repos) = repos {
+            scope.repos = repos.clone();
         }
         let unit = self.units.get_mut(&id).expect("a known unit");
         unit.tables.reserve_for(io.storage(), repls)?;
@@ -1662,6 +1755,9 @@ impl Index {
             unit.scope.skips = scope.skips;
             unit.scope.global = scope.global;
         }
+        if let Some(repos) = repos {
+            unit.scope.repos = repos.clone();
+        }
         if owed {
             unit.scope_len = opening.len() as u64;
             unit.stored = Some(scope);
@@ -1676,10 +1772,10 @@ impl Index {
             .zip(repls)
             .map(|((offset, _), repl)| (*offset, repl))
             .collect();
-        match unit.tables.apply(io.storage(), &placed) {
-            Ok(()) => Ok(()),
+        match guarded(|| unit.tables.apply(io.storage(), &placed)) {
+            Ok(Some(())) => Ok(()),
             Err(StoreError::Stopped) => Err(StoreError::Stopped),
-            Err(_) => match guarded(|| self.reload(io, id)) {
+            Ok(None) | Err(_) => match guarded(|| self.reload(io, id)) {
                 Ok(Some(())) => Ok(()),
                 Err(StoreError::Stopped) => Err(StoreError::Stopped),
                 Ok(None) | Err(_) => self.withdraw(io, id),
@@ -1746,9 +1842,13 @@ impl Index {
             if !unit.made {
                 continue;
             }
-            if self.bound_due(id) && self.may_begin(io, id) {
-                self.marked_job = false;
-                return Ok(Some(rebuild(id)));
+            if self.bound_due(id) {
+                if self.may_begin(io, id) {
+                    self.marked_job = false;
+                    return Ok(Some(rebuild(id)));
+                }
+                // A held due rebuild skips `live_bytes` (C4A4 b8).
+                continue;
             }
             // A mark has read memory Calm itself: it asks the rest alone, and its rebuild never
             // arms the timer (6.2).
@@ -1762,6 +1862,7 @@ impl Index {
             if unit.paying {
                 continue;
             }
+            self.counts.live_checks += 1;
             let read = guarded(|| Ok(unit.tables.read(io.stored())?.live_bytes(&unit.tree)))?;
             let Some(live) = read else {
                 self.sick.insert(id);
@@ -2023,6 +2124,7 @@ impl Index {
             forget(io, &[mapped]);
             return Err(error);
         }
+        let absent_since = self.units[&id].absent_since;
         io.reach(Point::InsideSwitch(0));
         match storage::install(
             io.storage(),
@@ -2030,7 +2132,7 @@ impl Index {
                 unit: id,
                 base: n,
                 list: 0,
-                absent_since: 0,
+                absent_since,
             },
             self.replace,
         ) {
@@ -2184,14 +2286,14 @@ impl Index {
                     return Err(error);
                 }
                 io.reach(Point::InsideRewrite(1));
-                let n = self.units[&id].n;
+                let (n, absent_since) = (self.units[&id].n, self.units[&id].absent_since);
                 match storage::install(
                     io.storage(),
                     Current {
                         unit: id,
                         base: n,
                         list: k,
-                        absent_since: 0,
+                        absent_since,
                     },
                     self.replace,
                 ) {
