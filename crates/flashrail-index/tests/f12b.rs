@@ -7629,3 +7629,1093 @@ fn an_added_exclusion_stops_its_rows_with_no_listing() {
         listed(&fake)
     );
 }
+
+// ------------------------------------------------------------------ C5d2: E-cases (K1, K2, K9, K10 hide-unhide, K11, E36)
+
+fn w(name: &str) -> Vec<u16> {
+    name.encode_utf16().collect()
+}
+
+/// K1: a nested root stays answering through every scope change (Way, ordinary, link, placeholder,
+/// refused between), and across a rewrite, a rebuild, and a reopen (SECTION-SCOPE 9, 10).
+#[test]
+fn a_nested_root_stays_through_every_scope_change() {
+    let mut fake = Fake::new(1);
+    let mut lnk = dir("Lnk", 20, vec![dir("R3", 21, vec![leaf("r3.txt")])]);
+    lnk.reparse = true;
+    let mut hold = dir("Hold", 30, vec![dir("R4", 31, vec![leaf("r4.txt")])]);
+    hold.recall = true;
+    let mut deny = dir("Deny", 40, vec![dir("R5", 41, vec![leaf("r5.txt")])]);
+    deny.refused = true;
+    fake.disk.add_unit(
+        0,
+        "C:",
+        SourceKind::Journal,
+        dir(
+            "",
+            1,
+            vec![
+                dir(
+                    "Excl",
+                    2,
+                    vec![
+                        leaf("excl.txt"),
+                        dir(
+                            "Way",
+                            3,
+                            vec![leaf("way.txt"), dir("R1", 4, vec![leaf("r1.txt")])],
+                        ),
+                    ],
+                ),
+                dir(
+                    "Top",
+                    10,
+                    vec![
+                        leaf("top.txt"),
+                        dir(
+                            "Mid",
+                            11,
+                            vec![leaf("mid.txt"), dir("R2", 12, vec![leaf("r2.txt")])],
+                        ),
+                    ],
+                ),
+                lnk,
+                hold,
+                deny,
+                dir("Other", 50, vec![leaf("other.txt")]),
+            ],
+        ),
+    );
+    let base_scope = Scope {
+        roots: vec![
+            "C:\\".into(),
+            "C:\\Excl\\Way\\R1".into(),
+            "C:\\Top\\Mid\\R2".into(),
+            "C:\\Lnk\\R3".into(),
+            "C:\\Hold\\R4".into(),
+            "C:\\Deny\\R5".into(),
+        ],
+        excluded: vec!["C:\\Excl".into()],
+        ..scope()
+    };
+    let expected_roots = [
+        "C:\\Excl\\Way\\R1\\r1.txt",
+        "C:\\Top\\Mid\\R2\\r2.txt",
+        "C:\\Lnk\\R3\\r3.txt",
+        "C:\\Hold\\R4\\r4.txt",
+        "C:\\Deny\\R5\\r5.txt",
+    ];
+    let check_roots = |index: &Index, fake: &Fake, phase: &str| {
+        let got = paths(index, fake);
+        for want in expected_roots {
+            assert!(
+                got.iter().any(|p| p == want),
+                "{phase}: nested root row {want} missing from {got:?}"
+            );
+        }
+        assert!(
+            !got.iter().any(|p| p == "C:\\Excl\\excl.txt" || p == "C:\\Excl\\Way\\way.txt"),
+            "{phase}: excluded sibling leaked into {got:?}"
+        );
+    };
+
+    let mut engine = engine_on(&mut fake, base_scope.clone(), 16);
+    assert!(rested_in(&mut engine, &mut fake, 128), "open did not rest");
+    check_roots(&engine.index, &fake, "initial");
+
+    // Scope change 1: add and remove an unrelated exclusion.
+    let mut with_other = base_scope.clone();
+    with_other.excluded.push("C:\\Other".into());
+    engine
+        .apply_scope(&mut fake, with_other, Filters::default())
+        .expect("exclude Other");
+    check_roots(&engine.index, &fake, "exclude Other");
+    assert!(rested_in(&mut engine, &mut fake, 64), "exclude Other rest");
+    engine
+        .apply_scope(&mut fake, base_scope.clone(), Filters::default())
+        .expect("unexclude Other");
+    check_roots(&engine.index, &fake, "unexclude Other");
+    assert!(rested_in(&mut engine, &mut fake, 64), "unexclude Other rest");
+
+    // Scope change 2 (the ordinary form): exclude Top, then unexclude Top while Top stays busy
+    // (blind) so Mid must pass as an ordinary folder leading to named root R2.
+    let mut excl_top = base_scope.clone();
+    excl_top.excluded.push("C:\\Top".into());
+    engine
+        .apply_scope(&mut fake, excl_top, Filters::default())
+        .expect("exclude Top");
+    check_roots(&engine.index, &fake, "exclude Top");
+    assert!(rested_in(&mut engine, &mut fake, 64), "exclude Top rest");
+    assert!(
+        fake.disk
+            .hold_busy(0, &names_of("Top"), u64::MAX, false)
+            .is_some(),
+        "Top was not held busy"
+    );
+    engine
+        .apply_scope(&mut fake, base_scope.clone(), Filters::default())
+        .expect("unexclude Top while busy");
+    check_roots(&engine.index, &fake, "unexclude Top while Top blind");
+    assert!(rested_in(&mut engine, &mut fake, 64), "unexclude Top rest");
+    check_roots(&engine.index, &fake, "settled with Top blind");
+
+    // Rewrite, rebuild, and reopen while Top stays busy and blind.
+    engine.index.start(false);
+    assert!(rested_in(&mut engine, &mut fake, 128), "rewrite did not rest");
+    check_roots(&engine.index, &fake, "after rewrite");
+    engine.index.start(true);
+    assert!(rested_in(&mut engine, &mut fake, 128), "rebuild did not rest");
+    check_roots(&engine.index, &fake, "after rebuild");
+
+    drop(engine);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+    let mut engine = engine_on(&mut fake, base_scope, 16);
+    check_roots(&engine.index, &fake, "reopen first publish");
+    assert!(rested_in(&mut engine, &mut fake, 128), "reopen did not rest");
+    check_roots(&engine.index, &fake, "reopen settled");
+
+    // Free Top -> ordinary rows under Top and Mid answer again too.
+    fake.disk.unit_mut(0).expect("C:").busy.clear();
+    engine.summon(&mut fake).expect("summon");
+    assert!(rested_in(&mut engine, &mut fake, 128), "free Top did not rest");
+    check_roots(&engine.index, &fake, "after Top freed");
+    let got = paths(&engine.index, &fake);
+    assert!(
+        got.iter().any(|p| p == "C:\\Top\\top.txt")
+            && got.iter().any(|p| p == "C:\\Top\\Mid\\mid.txt"),
+        "ordinary rows below Top did not return after Top freed: {got:?}"
+    );
+}
+
+/// K2: a scope change across two units survives a kill or power loss at every write, survives disk
+/// full, applies to an absent unit, and under D342 keeps a flushed exclusion across a stop so an
+/// undo around a stop re-lists edits made while stopped (SECTION-SCOPE 1.4, D342).
+#[test]
+fn a_scope_change_survives_a_stop_at_every_write() {
+    let make_two_units = || {
+        let mut fake = Fake::new(1);
+        fake.disk.add_unit(
+            0,
+            "C:",
+            SourceKind::Journal,
+            dir("", 1, vec![dir("E", 2, vec![leaf("c.txt")]), leaf("c_top.txt")]),
+        );
+        fake.disk.add_unit(
+            1,
+            "D:",
+            SourceKind::Journal,
+            dir("", 1, vec![dir("E", 2, vec![leaf("d.txt")]), leaf("d_top.txt")]),
+        );
+        let open_scope = Scope {
+            roots: vec!["C:\\".into(), "D:\\".into()],
+            ..scope()
+        };
+        let mut engine = engine_on(&mut fake, open_scope.clone(), 16);
+        assert!(rested_in(&mut engine, &mut fake, 128), "initial two-unit crawl");
+        drop(engine);
+        fake.store.stop(StopKind::Kill);
+        fake.store.reopen();
+        fake.process_ended();
+        (fake, open_scope)
+    };
+
+    let (base_fake, open_scope) = make_two_units();
+    let excl_scope = Scope {
+        roots: vec!["C:\\".into(), "D:\\".into()],
+        excluded: vec!["C:\\E".into(), "D:\\E".into()],
+        ..scope()
+    };
+
+    // Stop (Kill and PowerLoss) at every Write and Flush of applying the two-unit exclusion.
+    use flashrail_index::platform::fake::store::WriteKind;
+    for stop_kind in [StopKind::Kill, StopKind::PowerLoss] {
+        for write_kind in [WriteKind::Write, WriteKind::Flush] {
+            let mut reached = 0u32;
+            for at in 0..32u32 {
+                let mut fake = Fake::new(1);
+                fake.disk = base_fake.disk.clone();
+                fake.store = base_fake.store.clone();
+                let mut engine = engine_on(&mut fake, open_scope.clone(), 16);
+                assert!(rested_in(&mut engine, &mut fake, 64), "reopen baseline");
+                fake.store.stop_at = Some((write_kind, at, stop_kind));
+                let _ = engine.apply_scope(&mut fake, excl_scope.clone(), Filters::default());
+                let stopped = fake.store.stopped;
+                drop(engine);
+                if !stopped {
+                    break;
+                }
+                reached += 1;
+                fake.store.reopen();
+                fake.process_ended();
+                let mut engine = engine_on(&mut fake, excl_scope.clone(), 16);
+                let first = paths(&engine.index, &fake);
+                assert!(
+                    !first.iter().any(|p| p == "C:\\E\\c.txt" || p == "D:\\E\\d.txt"),
+                    "{stop_kind:?}/{write_kind:?}@{at}: excluded row answered on reopen: {first:?}"
+                );
+                assert!(rested_in(&mut engine, &mut fake, 128), "reopen rest");
+                assert_eq!(
+                    paths(&engine.index, &fake),
+                    ["C:\\c_top.txt", "D:\\d_top.txt"],
+                    "{stop_kind:?}/{write_kind:?}@{at}: wrong settled rows"
+                );
+            }
+            assert!(
+                reached > 0,
+                "{stop_kind:?}/{write_kind:?}: stop_at never fired during apply_scope"
+            );
+        }
+    }
+
+    // Disk full throughout (growth 1 so every append must grow and fails with Full): old scope
+    // stands durable, nothing judged by the new scope.
+    {
+        let mut fake = Fake::new(2);
+        fake.disk.add_unit(
+            0,
+            "C:",
+            SourceKind::Journal,
+            dir("", 1, vec![dir("E", 2, vec![leaf("c.txt")]), leaf("c_top.txt")]),
+        );
+        fake.disk.add_unit(
+            1,
+            "D:",
+            SourceKind::Journal,
+            dir("", 1, vec![dir("E", 2, vec![leaf("d.txt")]), leaf("d_top.txt")]),
+        );
+        let bounds = Bounds {
+            growth: 1,
+            chunk_folders: 16,
+            ..Bounds::FULL
+        };
+        let mut engine =
+            Engine::open(&mut fake, 1, open_scope.clone(), Inputs::default(), bounds).expect("open");
+        assert!(rested_in(&mut engine, &mut fake, 128), "full baseline");
+        fake.store.full = true;
+        let _ = engine.apply_scope(&mut fake, excl_scope.clone(), Filters::default());
+        drop(engine);
+        fake.store.full = false;
+        fake.store.stop(StopKind::Kill);
+        fake.store.reopen();
+        fake.process_ended();
+        let engine = engine_on(&mut fake, open_scope.clone(), 16);
+        let got = paths(&engine.index, &fake);
+        assert!(
+            got.iter().any(|p| p == "C:\\E\\c.txt") && got.iter().any(|p| p == "D:\\E\\d.txt"),
+            "disk-full scope change damaged durable old scope: {got:?}"
+        );
+    }
+
+    // Absent unit: exclusion applied while D: is absent still holds when D: returns after a stop.
+    {
+        let mut fake = Fake::new(3);
+        fake.disk = base_fake.disk.clone();
+        fake.store = base_fake.store.clone();
+        let mut engine = engine_on(&mut fake, open_scope.clone(), 16);
+        assert!(rested_in(&mut engine, &mut fake, 64), "absent baseline");
+        assert!(fake.disk.apply(&FsOp::Present { unit: 1, on: false }, 1_800_000_000));
+        engine.volumes_changed(&mut fake).expect("D: absent");
+        engine
+            .apply_scope(&mut fake, excl_scope.clone(), Filters::default())
+            .expect("exclude while D: absent");
+        assert!(rested_in(&mut engine, &mut fake, 64), "exclude absent rest");
+        drop(engine);
+        fake.store.stop(StopKind::Kill);
+        fake.store.reopen();
+        fake.process_ended();
+        assert!(fake.disk.apply(&FsOp::Present { unit: 1, on: true }, 1_800_000_010));
+        let engine = engine_on(&mut fake, excl_scope.clone(), 16);
+        assert!(
+            !paths(&engine.index, &fake).iter().any(|p| p == "D:\\E\\d.txt"),
+            "D:\\E\\d.txt leaked on return after exclusion while absent"
+        );
+    }
+
+    // D342: exclusion added and flushed, stopped, edited while stopped, and undone before reopen.
+    // While C:\E is busy on reopen, stale c.txt must not answer; once freed, c2.txt answers.
+    {
+        let mut fake = Fake::new(4);
+        fake.disk = base_fake.disk.clone();
+        fake.store = base_fake.store.clone();
+        let mut engine = engine_on(&mut fake, open_scope.clone(), 16);
+        assert!(rested_in(&mut engine, &mut fake, 64), "d342 baseline");
+        engine
+            .apply_scope(&mut fake, excl_scope, Filters::default())
+            .expect("flush exclusion");
+        drop(engine);
+        fake.store.stop(StopKind::Kill);
+        fake.store.reopen();
+        fake.process_ended();
+        assert!(fake.disk.apply(
+            &FsOp::Delete {
+                unit: 0,
+                path: names_of("E\\c.txt"),
+            },
+            1_800_000_020,
+        ));
+        assert!(fake.disk.apply(
+            &FsOp::Create {
+                unit: 0,
+                parent: names_of("E"),
+                name: w("c2.txt"),
+                folder: false,
+                kib: 1,
+                hidden: false,
+                content: Vec::new(),
+            },
+            1_800_000_021,
+        ));
+        assert!(
+            fake.disk
+                .hold_busy(0, &names_of("E"), u64::MAX, false)
+                .is_some(),
+            "E held busy"
+        );
+        let mut engine = engine_on(&mut fake, open_scope, 16);
+        assert!(
+            !paths(&engine.index, &fake).iter().any(|p| p == "C:\\E\\c.txt"),
+            "D342: stale pre-exclusion c.txt answered after undo across a stop"
+        );
+        fake.disk.unit_mut(0).expect("C:").busy.clear();
+        engine.summon(&mut fake).expect("summon");
+        assert!(rested_in(&mut engine, &mut fake, 128), "d342 free rest");
+        let got = paths(&engine.index, &fake);
+        assert!(
+            got.iter().any(|p| p == "C:\\E\\c2.txt") && !got.iter().any(|p| p == "C:\\E\\c.txt"),
+            "D342: c2.txt did not replace c.txt after undo across a stop: {got:?}"
+        );
+    }
+}
+
+/// K9: every kind of debt is paid once per stretch: equal listings, a missing root, a busy parent,
+/// a 3-level deep pass listing each folder once, a way key below a busy blind folder, and a key
+/// skipped while its unit was absent being asked after (SECTION-SCOPE 3.2, 9).
+#[test]
+fn a_debt_is_paid_once() {
+    // 1. Equal listing + 3-level deep pass: each folder of L1 -> L2 -> L3 is listed once.
+    {
+        let mut fake = Fake::new(1);
+        fake.disk.add_unit(
+            0,
+            "C:",
+            SourceKind::Journal,
+            dir(
+                "",
+                1,
+                vec![dir(
+                    "L1",
+                    2,
+                    vec![dir("L2", 3, vec![dir("L3", 4, vec![leaf("leaf.txt")])])],
+                )],
+            ),
+        );
+        let mut engine = engine_on(&mut fake, scope(), 16);
+        assert!(rested_in(&mut engine, &mut fake, 128), "initial rest");
+        engine
+            .apply_scope(&mut fake, excluding(&["C:\\L1"]), Filters::default())
+            .expect("exclude L1");
+        assert!(rested_in(&mut engine, &mut fake, 64), "exclude rest");
+        fake.calls = Some(Vec::new());
+        engine
+            .apply_scope(&mut fake, scope(), Filters::default())
+            .expect("unexclude L1");
+        assert!(rested_in(&mut engine, &mut fake, 128), "unexclude rest");
+        let calls = listed(&fake);
+        for key in [2u128, 3, 4] {
+            let count = calls.iter().filter(|&&k| k == key).count();
+            assert_eq!(
+                count, 1,
+                "3-level deep pass listed folder {key} {count} times instead of once: {calls:?}"
+            );
+        }
+        // Another wake lists nothing more.
+        fake.calls = Some(Vec::new());
+        assert!(rested_in(&mut engine, &mut fake, 16), "extra wake");
+        assert!(
+            listed(&fake).is_empty(),
+            "equal-listing debt re-queued on next wake: {:?}",
+            listed(&fake)
+        );
+    }
+
+    // 2. Missing root settles and does not spin.
+    {
+        let mut fake = small(SourceKind::Journal);
+        let missing = Scope {
+            roots: vec!["C:\\".into(), "C:\\DoesNotExist\\Deep".into()],
+            ..scope()
+        };
+        let mut engine = engine_on(&mut fake, missing, 16);
+        assert!(rested_in(&mut engine, &mut fake, 128), "missing root did not rest");
+        fake.calls = Some(Vec::new());
+        assert!(rested_in(&mut engine, &mut fake, 16), "missing root woke");
+        assert!(
+            listed(&fake).is_empty(),
+            "missing root kept listing: {:?}",
+            listed(&fake)
+        );
+    }
+
+    // 3. Busy parent: an unlisted child whose parent stays busy settles in at most 2 listings.
+    {
+        let mut fake = Fake::new(3);
+        fake.disk.add_unit(
+            0,
+            "C:",
+            SourceKind::Journal,
+            dir(
+                "",
+                1,
+                vec![dir("Busy", 2, vec![dir("Child", 3, vec![leaf("c.txt")])])],
+            ),
+        );
+        let mut engine = engine_on(&mut fake, scope(), 16);
+        assert!(rested_in(&mut engine, &mut fake, 128), "busy baseline");
+        assert!(
+            fake.disk
+                .hold_busy(0, &names_of("Busy"), u64::MAX, false)
+                .is_some(),
+            "Busy held"
+        );
+        fake.calls = Some(Vec::new());
+        assert!(fake.disk.apply(
+            &FsOp::Rename {
+                unit: 0,
+                from: names_of("Busy\\Child"),
+                parent: names_of("Busy"),
+                name: w("Child2"),
+            },
+            1_800_000_000,
+        ));
+        assert!(
+            rested_in(&mut engine, &mut fake, 128),
+            "unlisted child under busy parent did not settle"
+        );
+        let child_lists = listed(&fake)
+            .into_iter()
+            .filter(|&k| k == 3)
+            .count();
+        assert!(
+            child_lists <= 2,
+            "Child listed {child_lists} times while Busy stayed busy"
+        );
+    }
+
+    // 4. Way key below a busy blind folder is still asked and paid while its parent stays busy.
+    {
+        let mut fake = Fake::new(4);
+        fake.disk.add_unit(
+            0,
+            "C:",
+            SourceKind::Journal,
+            dir(
+                "",
+                1,
+                vec![dir("E", 2, vec![dir("R", 3, vec![leaf("r.txt")])])],
+            ),
+        );
+        let s = Scope {
+            roots: vec!["C:\\".into(), "C:\\E\\R".into()],
+            excluded: vec!["C:\\E".into()],
+            ..scope()
+        };
+        let mut engine = engine_on(&mut fake, s, 16);
+        assert!(rested_in(&mut engine, &mut fake, 128), "way baseline");
+        assert!(
+            fake.disk
+                .hold_busy(0, &names_of("E"), u64::MAX, false)
+                .is_some(),
+            "E held busy"
+        );
+        // Remove exclusion on E (E becomes blind & queued busy) AND modify R: R is on a way below E
+        // and must still be asked even though E is queued above it.
+        assert!(fake.disk.apply(
+            &FsOp::Create {
+                unit: 0,
+                parent: names_of("E\\R"),
+                name: w("r2.txt"),
+                folder: false,
+                kib: 1,
+                hidden: false,
+                content: Vec::new(),
+            },
+            1_800_000_010,
+        ));
+        engine
+            .apply_scope(
+                &mut fake,
+                Scope {
+                    roots: vec!["C:\\".into(), "C:\\E\\R".into()],
+                    ..scope()
+                },
+                Filters::default(),
+            )
+            .expect("unexclude E");
+        assert!(rested_in(&mut engine, &mut fake, 128), "way below busy E rest");
+        assert!(
+            paths(&engine.index, &fake).iter().any(|p| p == "C:\\E\\R\\r2.txt"),
+            "way key R below busy blind E was not asked: {:?}",
+            paths(&engine.index, &fake)
+        );
+    }
+
+    // 5. Class B's guard: a key skipped because its unit was absent is not marked asked, so it is
+    // asked as soon as the unit returns.
+    {
+        let mut fake = Fake::new(5);
+        fake.disk.add_unit(0, "C:", SourceKind::Journal, dir("", 1, vec![leaf("c.txt")]));
+        fake.disk.add_unit(
+            1,
+            "D:",
+            SourceKind::Journal,
+            dir("", 1, vec![dir("Sub", 2, vec![leaf("x.txt")])]),
+        );
+        let both = Scope {
+            roots: vec!["C:\\".into(), "D:\\".into()],
+            ..scope()
+        };
+        let excl_d = Scope {
+            roots: vec!["C:\\".into(), "D:\\".into()],
+            excluded: vec!["D:\\Sub".into()],
+            ..scope()
+        };
+        let mut engine = engine_on(&mut fake, both.clone(), 16);
+        assert!(rested_in(&mut engine, &mut fake, 128), "class B baseline");
+        engine
+            .apply_scope(&mut fake, excl_d, Filters::default())
+            .expect("exclude D:\\Sub");
+        assert!(rested_in(&mut engine, &mut fake, 64), "exclude D:\\Sub rest");
+        // Unit 1 goes absent, then D:\Sub is unexcluded while absent -> debt skipped, not asked.
+        assert!(fake.disk.apply(&FsOp::Present { unit: 1, on: false }, 1_800_000_000));
+        engine.volumes_changed(&mut fake).expect("D: absent");
+        engine
+            .apply_scope(&mut fake, both, Filters::default())
+            .expect("unexclude D:\\Sub while absent");
+        assert!(rested_in(&mut engine, &mut fake, 32), "unexclude while absent rest");
+        // Unit 1 returns -> D:\Sub must now be asked and x.txt must answer.
+        assert!(fake.disk.apply(&FsOp::Present { unit: 1, on: true }, 1_800_000_010));
+        engine.volumes_changed(&mut fake).expect("D: back");
+        assert!(rested_in(&mut engine, &mut fake, 128), "D: return rest");
+        assert!(
+            paths(&engine.index, &fake).iter().any(|p| p == "D:\\Sub\\x.txt"),
+            "key skipped while D: was absent was marked asked and never listed on return: {:?}",
+            paths(&engine.index, &fake)
+        );
+    }
+}
+
+/// K10's last form: hide a folder, edit inside it, unhide while a subfolder is busy, install a
+/// rewrite before the deep relist finishes, suffer power loss, reopen and verify the subfolder's
+/// debt survived and its edit answers (SECTION-SCOPE 9, 10.1).
+#[test]
+fn unhide_rewrite_crash_before_deep_relist() {
+    let mut fake = Fake::new(1);
+    fake.disk.add_unit(
+        0,
+        "C:",
+        SourceKind::Journal,
+        dir(
+            "",
+            1,
+            vec![dir("H", 2, vec![dir("Sub", 3, vec![leaf("x.txt")])])],
+        ),
+    );
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested_in(&mut engine, &mut fake, 128), "initial rest");
+    engine.index.start(true);
+    assert!(rested_in(&mut engine, &mut fake, 128), "base build rest");
+    assert_eq!(paths(&engine.index, &fake), ["C:\\H\\Sub\\x.txt"]);
+
+    // Hide H -> H and Sub drop out.
+    assert!(fake.disk.apply(
+        &FsOp::Hidden {
+            unit: 0,
+            path: names_of("H"),
+            on: true,
+        },
+        1_800_000_000,
+    ));
+    assert!(rested_in(&mut engine, &mut fake, 128), "hide rest");
+    assert!(
+        paths(&engine.index, &fake).is_empty(),
+        "hidden subtree still answered"
+    );
+
+    // Edit inside Sub while H is hidden, hold Sub busy, and unhide H.
+    assert!(fake.disk.apply(
+        &FsOp::Delete {
+            unit: 0,
+            path: names_of("H\\Sub\\x.txt"),
+        },
+        1_800_000_010,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Create {
+            unit: 0,
+            parent: names_of("H\\Sub"),
+            name: w("y.txt"),
+            folder: false,
+            kib: 1,
+            hidden: false,
+            content: Vec::new(),
+        },
+        1_800_000_011,
+    ));
+    assert!(
+        fake.disk
+            .hold_busy(0, &names_of("H\\Sub"), u64::MAX, false)
+            .is_some(),
+        "Sub held busy"
+    );
+    assert!(fake.disk.apply(
+        &FsOp::Hidden {
+            unit: 0,
+            path: names_of("H"),
+            on: false,
+        },
+        1_800_000_012,
+    ));
+    assert!(rested_in(&mut engine, &mut fake, 128), "unhide while Sub busy rest");
+    assert!(
+        !paths(&engine.index, &fake).iter().any(|p| p == "C:\\H\\Sub\\x.txt"),
+        "stale x.txt answered before Sub relisted"
+    );
+    assert!(
+        engine.index.tree(0).expect("tree").owes(3),
+        "Sub was not owed after H unhid"
+    );
+
+    // Rewrite before Sub relists, then power loss.
+    engine.index.start(false);
+    assert!(rested_in(&mut engine, &mut fake, 128), "rewrite rest");
+    drop(engine);
+    fake.store.stop(StopKind::PowerLoss);
+    fake.store.reopen();
+    fake.process_ended();
+
+    // Reopen: Sub must still be owed (no stale x.txt), and freeing Sub must answer y.txt.
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(
+        !paths(&engine.index, &fake).iter().any(|p| p == "C:\\H\\Sub\\x.txt"),
+        "stale x.txt answered after rewrite + power loss"
+    );
+    assert!(
+        engine.index.tree(0).expect("tree").owes(3),
+        "Sub's debt was lost across rewrite + power loss"
+    );
+    fake.disk.unit_mut(0).expect("C:").busy.clear();
+    engine.summon(&mut fake).expect("summon");
+    assert!(rested_in(&mut engine, &mut fake, 128), "free Sub rest");
+    assert_eq!(
+        paths(&engine.index, &fake),
+        ["C:\\H\\Sub\\y.txt"],
+        "y.txt missing after unhide -> rewrite -> power loss -> free"
+    );
+}
+
+/// K11: an added root is found by its debts alone across noise, link, refused, a stale renamed way
+/// (D9), and a non-existent root (one listing, two opens) (SECTION-SCOPE 9, D9).
+#[test]
+fn an_added_root_is_found_by_its_debts_alone() {
+    // 1. Noise, link, and refused prefixes.
+    {
+        let mut fake = Fake::new(1);
+        let mut lnk = dir("Lnk", 20, vec![dir("Keep", 21, vec![leaf("b.txt")])]);
+        lnk.reparse = true;
+        let mut deny = dir("Deny", 30, vec![dir("Keep", 31, vec![leaf("c.txt")])]);
+        deny.refused = true;
+        fake.disk.add_unit(
+            0,
+            "C:",
+            SourceKind::Journal,
+            dir(
+                "",
+                1,
+                vec![
+                    dir(
+                        "AppData",
+                        10,
+                        vec![
+                            leaf("noise.txt"),
+                            dir("Keep", 11, vec![leaf("a.txt")]),
+                        ],
+                    ),
+                    lnk,
+                    deny,
+                ],
+            ),
+        );
+        let filters = Filters {
+            noise: vec!["AppData".into()],
+            skips: Skips::default(),
+        };
+        let inputs = Inputs {
+            filters: filters.clone(),
+            ..Inputs::default()
+        };
+        let bounds = Bounds {
+            growth: 4096,
+            chunk_folders: 16,
+            ..Bounds::FULL
+        };
+        let mut engine = Engine::open(&mut fake, 1, scope(), inputs, bounds).expect("open");
+        assert!(rested_in(&mut engine, &mut fake, 128), "initial rest");
+        let before = paths(&engine.index, &fake);
+        assert!(
+            !before.iter().any(|p| p.ends_with(".txt")),
+            "filtered/link/refused files answered before adding roots: {before:?}"
+        );
+        let added = Scope {
+            roots: vec![
+                "C:\\".into(),
+                "C:\\AppData\\Keep".into(),
+                "C:\\Lnk\\Keep".into(),
+                "C:\\Deny\\Keep".into(),
+            ],
+            ..scope()
+        };
+        engine
+            .apply_scope(&mut fake, added, filters)
+            .expect("add roots");
+        assert!(rested_in(&mut engine, &mut fake, 128), "added roots rest");
+        let got = paths(&engine.index, &fake);
+        let files: Vec<&String> = got.iter().filter(|p| p.ends_with(".txt")).collect();
+        assert_eq!(
+            files,
+            [
+                "C:\\AppData\\Keep\\a.txt",
+                "C:\\Deny\\Keep\\c.txt",
+                "C:\\Lnk\\Keep\\b.txt",
+            ],
+            "added roots under noise/link/refused did not answer cleanly: {got:?}"
+        );
+    }
+
+    // 2. D9: stale renamed way while E is excluded and initially busy.
+    {
+        let mut fake = Fake::new(2);
+        fake.disk.add_unit(
+            0,
+            "C:",
+            SourceKind::Journal,
+            dir(
+                "",
+                1,
+                vec![dir(
+                    "E",
+                    2,
+                    vec![dir("D", 3, vec![dir("R", 4, vec![leaf("old.txt")])])],
+                )],
+            ),
+        );
+        let mut engine = engine_on(&mut fake, scope(), 16);
+        assert!(rested_in(&mut engine, &mut fake, 128), "D9 initial");
+        engine.index.start(true);
+        assert!(rested_in(&mut engine, &mut fake, 128), "D9 base");
+        engine
+            .apply_scope(&mut fake, excluding(&["C:\\E"]), Filters::default())
+            .expect("exclude E");
+        assert!(rested_in(&mut engine, &mut fake, 64), "D9 exclude E");
+
+        // Rename D -> D2 and create a fresh D\R\new.txt while E is excluded.
+        assert!(fake.disk.apply(
+            &FsOp::Rename {
+                unit: 0,
+                from: names_of("E\\D"),
+                parent: names_of("E"),
+                name: w("D2"),
+            },
+            1_800_000_000,
+        ));
+        assert!(fake.disk.apply(
+            &FsOp::Create {
+                unit: 0,
+                parent: names_of("E"),
+                name: w("D"),
+                folder: true,
+                kib: 0,
+                hidden: false,
+                content: Vec::new(),
+            },
+            1_800_000_001,
+        ));
+        assert!(fake.disk.apply(
+            &FsOp::Create {
+                unit: 0,
+                parent: names_of("E\\D"),
+                name: w("R"),
+                folder: true,
+                kib: 0,
+                hidden: false,
+                content: Vec::new(),
+            },
+            1_800_000_002,
+        ));
+        assert!(fake.disk.apply(
+            &FsOp::Create {
+                unit: 0,
+                parent: names_of("E\\D\\R"),
+                name: w("new.txt"),
+                folder: false,
+                kib: 1,
+                hidden: false,
+                content: Vec::new(),
+            },
+            1_800_000_003,
+        ));
+
+        // Hold E busy, add root C:\E\D\R: old R (now at E\D2\R) must NEVER answer.
+        assert!(
+            fake.disk
+                .hold_busy(0, &names_of("E"), u64::MAX, false)
+                .is_some(),
+            "E held busy"
+        );
+        let with_root = Scope {
+            roots: vec!["C:\\".into(), "C:\\E\\D\\R".into()],
+            excluded: vec!["C:\\E".into()],
+            ..scope()
+        };
+        engine
+            .apply_scope(&mut fake, with_root, Filters::default())
+            .expect("add D9 root");
+        assert!(rested_in(&mut engine, &mut fake, 128), "D9 busy rest");
+        assert!(
+            !paths(&engine.index, &fake).iter().any(|p| p.contains("old.txt")),
+            "D9: stale old.txt answered from renamed way: {:?}",
+            paths(&engine.index, &fake)
+        );
+
+        // Free E -> new D\R\new.txt answers, old.txt stays absent.
+        fake.disk.unit_mut(0).expect("C:").busy.clear();
+        engine.summon(&mut fake).expect("summon");
+        assert!(rested_in(&mut engine, &mut fake, 128), "D9 free rest");
+        assert_eq!(
+            paths(&engine.index, &fake),
+            ["C:\\E\\D\\R\\new.txt"],
+            "D9: new root did not answer after E freed"
+        );
+    }
+
+    // 3. A root that does not exist: at most one listing of C:\ when added, zero on a second open.
+    {
+        let mut fake = small(SourceKind::Journal);
+        let mut engine = engine_on(&mut fake, scope(), 16);
+        assert!(rested_in(&mut engine, &mut fake, 128), "nonexistent baseline");
+        let ghost = Scope {
+            roots: vec!["C:\\".into(), "C:\\NoSuch\\Root".into()],
+            ..scope()
+        };
+        fake.calls = Some(Vec::new());
+        engine
+            .apply_scope(&mut fake, ghost.clone(), Filters::default())
+            .expect("add nonexistent root");
+        assert!(rested_in(&mut engine, &mut fake, 128), "nonexistent rest");
+        let lists = listed(&fake);
+        assert!(
+            lists.len() <= 1,
+            "nonexistent root caused more than one listing: {lists:?}"
+        );
+        drop(engine);
+        fake.store.stop(StopKind::Kill);
+        fake.store.reopen();
+        fake.process_ended();
+        fake.calls = Some(Vec::new());
+        let mut engine = engine_on(&mut fake, ghost, 16);
+        assert!(rested_in(&mut engine, &mut fake, 64), "second open rest");
+        assert!(
+            listed(&fake).is_empty(),
+            "nonexistent root listed again on second open: {:?}",
+            listed(&fake)
+        );
+    }
+}
+
+/// E36: an unhidden folder lists each folder of its subtree at most once by key, and a move back
+/// out of a hidden folder likewise lists each folder at most once and drops stale rows
+/// (SECTION-SCOPE 10.1).
+#[test]
+fn unhidden_folder_is_listed() {
+    let mut fake = Fake::new(1);
+    let mut vault = dir("Vault", 10, vec![]);
+    vault.hidden = true;
+    fake.disk.add_unit(
+        0,
+        "C:",
+        SourceKind::Journal,
+        dir(
+            "",
+            1,
+            vec![
+                dir(
+                    "H",
+                    2,
+                    vec![dir("Mid", 3, vec![dir("Deep", 4, vec![leaf("a.txt")])])],
+                ),
+                vault,
+            ],
+        ),
+    );
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested_in(&mut engine, &mut fake, 128), "initial rest");
+    assert_eq!(paths(&engine.index, &fake), ["C:\\H\\Mid\\Deep\\a.txt"]);
+
+    // Hide H, then unhide H: each folder in H's subtree is listed once by key.
+    assert!(fake.disk.apply(
+        &FsOp::Hidden {
+            unit: 0,
+            path: names_of("H"),
+            on: true,
+        },
+        1_800_000_000,
+    ));
+    assert!(rested_in(&mut engine, &mut fake, 128), "hide rest");
+    assert!(paths(&engine.index, &fake).is_empty());
+
+    fake.calls = Some(Vec::new());
+    assert!(fake.disk.apply(
+        &FsOp::Hidden {
+            unit: 0,
+            path: names_of("H"),
+            on: false,
+        },
+        1_800_000_010,
+    ));
+    assert!(rested_in(&mut engine, &mut fake, 128), "unhide rest");
+    assert_eq!(paths(&engine.index, &fake), ["C:\\H\\Mid\\Deep\\a.txt"]);
+    let calls = listed(&fake);
+    for key in [2u128, 3, 4] {
+        let count = calls.iter().filter(|&&k| k == key).count();
+        assert_eq!(
+            count, 1,
+            "unhide listed folder {key} {count} times instead of once: {calls:?}"
+        );
+    }
+
+    // Move-back form: move H into hidden Vault, edit Deep, move H back to C:\H.
+    assert!(fake.disk.apply(
+        &FsOp::Rename {
+            unit: 0,
+            from: names_of("H"),
+            parent: names_of("Vault"),
+            name: w("H"),
+        },
+        1_800_000_020,
+    ));
+    assert!(rested_in(&mut engine, &mut fake, 128), "move into Vault rest");
+    assert!(paths(&engine.index, &fake).is_empty());
+    assert!(fake.disk.apply(
+        &FsOp::Delete {
+            unit: 0,
+            path: names_of("Vault\\H\\Mid\\Deep\\a.txt"),
+        },
+        1_800_000_021,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Create {
+            unit: 0,
+            parent: names_of("Vault\\H\\Mid\\Deep"),
+            name: w("b.txt"),
+            folder: false,
+            kib: 1,
+            hidden: false,
+            content: Vec::new(),
+        },
+        1_800_000_022,
+    ));
+    fake.calls = Some(Vec::new());
+    assert!(fake.disk.apply(
+        &FsOp::Rename {
+            unit: 0,
+            from: names_of("Vault\\H"),
+            parent: vec![],
+            name: w("H"),
+        },
+        1_800_000_023,
+    ));
+    assert!(rested_in(&mut engine, &mut fake, 128), "move back rest");
+    assert_eq!(paths(&engine.index, &fake), ["C:\\H\\Mid\\Deep\\b.txt"]);
+    let calls = listed(&fake);
+    for key in [2u128, 3, 4] {
+        let count = calls.iter().filter(|&&k| k == key).count();
+        assert!(
+            count <= 1,
+            "move-back listed folder {key} {count} times (> 1): {calls:?}"
+        );
+    }
+}
+
+/// E36: a folder coming back from an exclusion answers nothing stale with the real follower while
+/// its subfolder stays busy, and answers the new content once freed (SECTION-SCOPE 10.1, D318).
+#[test]
+fn a_folder_back_from_an_exclusion_answers_nothing_stale_with_the_real_follower() {
+    let mut fake = Fake::new(1);
+    fake.disk.add_unit(
+        0,
+        "C:",
+        SourceKind::Journal,
+        dir(
+            "",
+            1,
+            vec![dir("E", 2, vec![dir("Sub", 3, vec![leaf("old.txt")])])],
+        ),
+    );
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested_in(&mut engine, &mut fake, 128), "initial rest");
+    engine.index.start(true);
+    assert!(rested_in(&mut engine, &mut fake, 128), "base rest");
+    assert_eq!(paths(&engine.index, &fake), ["C:\\E\\Sub\\old.txt"]);
+
+    engine
+        .apply_scope(&mut fake, excluding(&["C:\\E"]), Filters::default())
+        .expect("exclude E");
+    assert!(rested_in(&mut engine, &mut fake, 64), "exclude rest");
+    assert!(paths(&engine.index, &fake).is_empty());
+
+    assert!(fake.disk.apply(
+        &FsOp::Delete {
+            unit: 0,
+            path: names_of("E\\Sub\\old.txt"),
+        },
+        1_800_000_000,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Create {
+            unit: 0,
+            parent: names_of("E\\Sub"),
+            name: w("new.txt"),
+            folder: false,
+            kib: 1,
+            hidden: false,
+            content: Vec::new(),
+        },
+        1_800_000_001,
+    ));
+    assert!(
+        fake.disk
+            .hold_busy(0, &names_of("E\\Sub"), u64::MAX, false)
+            .is_some(),
+        "Sub held busy"
+    );
+
+    engine
+        .apply_scope(&mut fake, scope(), Filters::default())
+        .expect("unexclude E");
+    assert!(rested_in(&mut engine, &mut fake, 128), "unexclude while Sub busy");
+    assert!(
+        !paths(&engine.index, &fake).iter().any(|p| p == "C:\\E\\Sub\\old.txt"),
+        "stale old.txt answered while Sub stayed busy: {:?}",
+        paths(&engine.index, &fake)
+    );
+
+    fake.disk.unit_mut(0).expect("C:").busy.clear();
+    engine.summon(&mut fake).expect("summon");
+    assert!(rested_in(&mut engine, &mut fake, 128), "free Sub rest");
+    assert_eq!(
+        paths(&engine.index, &fake),
+        ["C:\\E\\Sub\\new.txt"],
+        "new.txt did not answer after Sub freed"
+    );
+}

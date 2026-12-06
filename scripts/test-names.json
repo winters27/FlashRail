@@ -7004,6 +7004,7 @@
         "a_crawl_reads_the_rules_above_a_folder_it_lists_cold",
         "a_crawl_s_stamps_end_with_its_switch",
         "a_critical_reading_mid_build_abandons_it_and_waits",
+        "a_debt_is_paid_once",
         "a_debt_moved_below_a_sibling_is_asked_again",
         "a_debt_placed_by_a_later_chunk_is_asked_again",
         "a_debt_renamed_in_its_own_wake_is_paid",
@@ -7014,6 +7015,7 @@
         "a_filter_taken_off_a_way_keeps_the_root",
         "a_flip_cut_short_by_a_stop_crawls_at_the_next_open",
         "a_fold_carries_every_debt",
+        "a_folder_back_from_an_exclusion_answers_nothing_stale_with_the_real_follower",
         "a_folder_listed_twice_in_a_batch_is_its_newer_listing",
         "a_folder_moved_back_answers_nothing_stale",
         "a_folder_moved_below_a_new_repository_is_judged_by_its_rules",
@@ -7029,6 +7031,7 @@
         "a_listing_that_walks_to_shut_is_written_unlisted",
         "a_mapped_base_reads_as_its_files",
         "a_marked_rebuild_abandoned_for_memory_arms_no_timer",
+        "a_nested_root_stays_through_every_scope_change",
         "a_paid_region_folds_while_it_pays",
         "a_panic_in_a_build_ends_it",
         "a_pending_folder_waits_longer_and_keeps_its_debt",
@@ -7057,6 +7060,7 @@
         "a_scan_write_that_fails_fails_no_publish",
         "a_scope_change_dates_what_it_touches",
         "a_scope_change_s_marks_start_at_the_quiet",
+        "a_scope_change_survives_a_stop_at_every_write",
         "a_scope_comes_back_whole_and_the_counter_passes_its_stamps",
         "a_scope_damaged_in_mid_list_leaves_the_state_before_it",
         "a_scope_goes_before_the_records_made_under_it",
@@ -7080,6 +7084,7 @@
         "an_83_alias_watch_record_under_a_placeholder_lists_its_probed_named_root",
         "an_abandon_keeps_another_unit_s_earlier_timer",
         "an_added_exclusion_stops_its_rows_with_no_listing",
+        "an_added_root_is_found_by_its_debts_alone",
         "an_error_inside_a_chunk_puts_back_what_it_took",
         "an_exclusion_inside_a_folder_mount_holds",
         "an_implicit_root_clears_no_exclusion",
@@ -7105,7 +7110,9 @@
         "the_rules_off_read_no_rule_file",
         "the_scan_array_writes_what_came_and_what_left",
         "the_tables_hold_what_their_records_say",
-        "the_tables_stay_in_memory_on_a_full_disk"
+        "the_tables_stay_in_memory_on_a_full_disk",
+        "unhidden_folder_is_listed",
+        "unhide_rewrite_crash_before_deep_relist"
       ]
     },
     "flashrail-index/test/harness": {
