@@ -1967,7 +1967,7 @@ impl Index {
         let base = &unit.tables.base;
         let roots_hash = if let Ok(view) = base.view(io.stored()) {
             base::roots_hash(unit.tree.roots.iter().map(|&(_, key)| {
-                let entered = super::publish::root_entered(
+                let (entered, _) = super::publish::root_entered(
                     &view,
                     &unit.tree,
                     &unit.scope.scope,
@@ -2572,15 +2572,17 @@ impl Index {
             maps.extend(unit.tables.list.map(|(map, _)| map));
             let base = &unit.tables.base;
             let view = base.view(io.stored()).ok();
+            let mut any_blind_root = false;
             let roots_hash = view.as_ref().map(|v| {
                 base::roots_hash(unit.tree.roots.iter().map(|&(_, key)| {
-                    let entered = super::publish::root_entered(
+                    let (entered, via_blind) = super::publish::root_entered(
                         v,
                         &unit.tree,
                         &unit.scope.scope,
                         &unit.scope.dates,
                         key,
                     );
+                    any_blind_root |= via_blind;
                     (key, entered)
                 }))
             });
@@ -2588,7 +2590,8 @@ impl Index {
                 && base.header.noise_version == self.scope.noise_version
                 && base.header.defaults_version == self.scope.defaults_version
                 && base.header.system_hash == system_hash
-                && roots_hash == Some(base.header.roots_hash);
+                && roots_hash == Some(base.header.roots_hash)
+                && !any_blind_root;
             if strict {
                 if let Some(view) = view {
                     let mount = unit.meta.mount.trim_end_matches(['\\', '/']);

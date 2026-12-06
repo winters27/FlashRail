@@ -335,28 +335,33 @@ pub fn demoted_of(fr: Option<FirstRoot>, drop_system: bool, entry_name: &[u8]) -
     }
 }
 
-/// Whether a named root `key` is entered as an ordinary folder by its parent's walk
-/// (SECTION-F13B 6.2, 6.3 part 2).
+/// Returns `(entered, via_blind)` for a named root `key`:
+/// - `entered`: whether an enclosing active root reaches `key` via an all-ordinary `Kind::Folder`
+///   chain (matching `build.rs`'s `entered_roots` for `roots_hash`, independent of transient
+///   parent blindness so rebuild marks never livelock).
+/// - `via_blind`: whether that chain crossed a blind/non-current parent (forcing `unit.strict =
+///   false` at publish so loose order honors the Seed 82 blind-parent rule without triggering a
+///   rebuild).
 pub(super) fn root_entered(
     base: &BaseView<'_>,
     tree: &Tree,
     scope: &UnitScope,
     dates: &Dates,
     key: u64,
-) -> bool {
+) -> (bool, bool) {
     if key == tree.root {
-        return false;
+        return (false, false);
     }
     let mut chain: Vec<(u64, &[u8], u64, Kind)> = Vec::new();
     let mut at = key;
     while at != tree.root {
         let Some((parent, name, kind)) = tree.place_and_kind(base, at) else {
-            return false;
+            return (false, false);
         };
         chain.push((parent, name, at, kind));
         at = parent;
         if chain.len() > 4096 {
-            return false;
+            return (false, false);
         }
     }
     let mut ctx = super::scope::start(scope, dates);
@@ -368,18 +373,23 @@ pub(super) fn root_entered(
         }
         let case = tree.case_of(base, parent);
         let judged = step(scope, dates, &ctx, case, name, kind);
-        if !judged.ordinary {
+        let entered_here = has_outer && kind == Kind::Folder && judged.ordinary;
+        if child == key {
+            return (entered_here, entered_here && saw_blind);
+        }
+        if !entered_here {
             has_outer = false;
             saw_blind = false;
-        } else if child == key {
-            return has_outer && !saw_blind;
-        } else if tree.roots.iter().any(|&(_, k)| k == child) {
+        }
+        // A named root along the chain starts a fresh outer root even when its own entry was not
+        // entered as ordinary (e.g. a root below an excluded folder), matching `build.rs`.
+        if tree.roots.iter().any(|&(_, k)| k == child) {
             has_outer = true;
             saw_blind = false;
         }
         ctx = judged.context;
     }
-    false
+    (false, false)
 }
 
 /// Cached per-folder descent result for [`anchor`].
