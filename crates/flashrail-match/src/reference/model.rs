@@ -344,6 +344,22 @@ fn win_join(base: &Path, name: &str) -> PathBuf {
     PathBuf::from(out)
 }
 
+/// Normalizes Windows `\` separators to `/` for `ignore::gitignore` on non-Windows hosts.
+#[cfg(windows)]
+fn ignore_path(path: &Path) -> std::borrow::Cow<'_, Path> {
+    std::borrow::Cow::Borrowed(path)
+}
+
+#[cfg(not(windows))]
+fn ignore_path(path: &Path) -> std::borrow::Cow<'_, Path> {
+    let s = path.to_string_lossy();
+    if s.contains('\\') {
+        std::borrow::Cow::Owned(PathBuf::from(s.replace('\\', "/")))
+    } else {
+        std::borrow::Cow::Borrowed(path)
+    }
+}
+
 impl Model {
     pub fn new(units: Vec<Unit>, scope: Scope) -> Self {
         let mut model = Self {
@@ -551,7 +567,7 @@ impl Model {
                     break;
                 };
                 at = &at.children[index];
-                canon.push(text);
+                canon = win_join(&canon, &text);
                 nodes.push((at, canon.clone()));
             }
             // A named root that is a link or a placeholder is never entered either (design
@@ -1556,7 +1572,8 @@ impl Matchers {
             built
                 .entry((root.to_path_buf(), bytes.to_vec()))
                 .or_insert_with(|| {
-                    let mut builder = GitignoreBuilder::new(root);
+                    let root_norm = ignore_path(root);
+                    let mut builder = GitignoreBuilder::new(root_norm.as_ref());
                     // As `GitignoreBuilder::add` reads a file: `BufRead::lines`, a BOM taken off
                     // the first line, a line that is not UTF-8 ending the read.
                     let mut first = true;
@@ -1594,11 +1611,13 @@ impl Walk<'_> {
         let any_git = chain.iter().any(|dir| dir.has_git);
         let (mut m_ignore, mut m_gi, mut m_ex) = (Match::None, Match::None, Match::None);
         let mut saw_git = false;
+        let canon_norm = ignore_path(&place.canon);
+        let written_norm = ignore_path(&place.written);
         for dir in chain.iter().rev() {
             let path: &Path = if dir.absolute {
-                &place.canon
+                canon_norm.as_ref()
             } else {
-                &place.written
+                written_norm.as_ref()
             };
             if m_ignore.is_none() {
                 if let Some(matcher) = &dir.ignore {
@@ -1618,7 +1637,7 @@ impl Walk<'_> {
             saw_git = saw_git || dir.has_git;
         }
         let m_global = if any_git {
-            self.global.matched(&place.written, is_dir).map(|_| ())
+            self.global.matched(written_norm.as_ref(), is_dir).map(|_| ())
         } else {
             Match::None
         };

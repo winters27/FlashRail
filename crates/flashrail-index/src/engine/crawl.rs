@@ -69,10 +69,27 @@ impl Default for Filters {
 
 // ------------------------------------------------------------------ the rule files
 
+/// Normalizes Windows `\` separators to `/` for `ignore::gitignore` on non-Windows hosts.
+#[cfg(windows)]
+fn ignore_path(path: &Path) -> std::borrow::Cow<'_, Path> {
+    std::borrow::Cow::Borrowed(path)
+}
+
+#[cfg(not(windows))]
+fn ignore_path(path: &Path) -> std::borrow::Cow<'_, Path> {
+    let s = path.to_string_lossy();
+    if s.contains('\\') {
+        std::borrow::Cow::Owned(PathBuf::from(s.replace('\\', "/")))
+    } else {
+        std::borrow::Cow::Borrowed(path)
+    }
+}
+
 /// A rule file's matcher rooted at `root`, as `GitignoreBuilder::add` reads a file: line by line,
 /// a BOM taken off the first, a line that is not UTF-8 ending the read.
 fn matcher(root: &Path, bytes: &[u8]) -> Gitignore {
-    let mut builder = GitignoreBuilder::new(root);
+    let root_norm = ignore_path(root);
+    let mut builder = GitignoreBuilder::new(root_norm.as_ref());
     let mut first = true;
     for raw in bytes.split(|&byte| byte == b'\n') {
         let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
@@ -177,6 +194,8 @@ impl Built {
 /// repository's exclude only up to the nearest folder holding `.git` or `.jj`, and only inside a
 /// repository; the global excludes inside any repository.
 fn verdict(chain: &[Arc<Built>], global: &Gitignore, path: &Path, is_dir: bool) -> Match<()> {
+    let path_norm = ignore_path(path);
+    let path = path_norm.as_ref();
     let any_git = chain.iter().any(|dir| dir.has_git);
     let (mut m_ignore, mut m_gi, mut m_ex) = (Match::None, Match::None, Match::None);
     let mut saw_git = false;
