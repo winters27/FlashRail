@@ -3067,9 +3067,10 @@ impl IndexUnderTest for Toy {
     }
 
     fn explain(&self, _store: &dyn Storage, row: &Row) -> String {
-        let folder = std::path::Path::new(&row.path)
-            .parent()
-            .map(|parent| parent.to_path_buf())
+        let folder = row
+            .path
+            .rsplit_once(['\\', '/'])
+            .map(|(dir, _)| std::path::PathBuf::from(dir))
             .unwrap_or_default();
         let tree = self.tree();
         let along = tree

@@ -1231,13 +1231,17 @@ impl Engine {
     /// its path, mount first, as a listing that met it would read it. A name that is not
     /// Unicode spells no path, and that repository waits for a listing.
     fn seed<P: Platform>(&mut self, io: &mut P, at: (UnitId, u64), mount: &str, names: &[Vec<u8>]) {
-        let mut path = PathBuf::from(format!("{mount}\\"));
+        let mut s = format!("{mount}\\");
         for name in names {
             let Some(text) = records::text(name) else {
                 return;
             };
-            path.push(text);
+            if !s.ends_with('\\') {
+                s.push('\\');
+            }
+            s.push_str(text);
         }
+        let path = PathBuf::from(s);
         let read = {
             let reader = OnDisk::new(&mut *io, &self.mounts);
             exclude_read(&path, &reader)

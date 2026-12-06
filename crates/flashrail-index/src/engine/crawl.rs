@@ -69,6 +69,18 @@ impl Default for Filters {
 
 // ------------------------------------------------------------------ the rule files
 
+/// Joins a Windows path component with `\`, avoiding mixed separators on non-Windows hosts.
+fn win_join(folder: &Path, name: &str) -> PathBuf {
+    let s = folder.to_string_lossy();
+    let mut out = String::with_capacity(s.len() + 1 + name.len());
+    out.push_str(&s);
+    if !out.ends_with('\\') && !out.ends_with('/') {
+        out.push('\\');
+    }
+    out.push_str(name);
+    PathBuf::from(out)
+}
+
 /// Normalizes Windows `\` separators to `/` for `ignore::gitignore` on non-Windows hosts.
 #[cfg(windows)]
 fn ignore_path(path: &Path) -> std::borrow::Cow<'_, Path> {
@@ -241,7 +253,7 @@ fn filtered(
     let verdict = if chain.is_empty() {
         Match::None
     } else {
-        verdict(chain, global, &folder.join(name), is_dir)
+        verdict(chain, global, &win_join(folder, name), is_dir)
     };
     if verdict.is_ignore() {
         return true;
@@ -1347,11 +1359,14 @@ fn kept_for_a_way(scope: &StoredScope, parent: &Context, case: bool, name: &[u8]
 
 /// A folder's path, mount first, as the model spells a walk's places: `C:\`, then each name.
 fn path_of(mount: &str, names: &[Vec<u16>]) -> PathBuf {
-    let mut path = PathBuf::from(format!("{mount}\\"));
+    let mut path = format!("{mount}\\");
     for name in names {
-        path.push(String::from_utf16_lossy(name));
+        if !path.ends_with('\\') {
+            path.push('\\');
+        }
+        path.push_str(&String::from_utf16_lossy(name));
     }
-    path
+    PathBuf::from(path)
 }
 
 /// The rules above a folder, from the unit's root down, `above` the folders' keys and `names` the

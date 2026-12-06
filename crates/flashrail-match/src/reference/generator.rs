@@ -1959,15 +1959,12 @@ impl Generator {
                         }]
                     }
                     _ => {
-                        let parent = model.locate(std::path::Path::new(target).parent()?)?.1;
-                        let file = std::path::Path::new(target)
-                            .file_name()?
-                            .to_str()?
-                            .to_string();
+                        let (dir, file) = target.rsplit_once('\\')?;
+                        let parent = model.locate(std::path::Path::new(dir))?.1;
                         vec![Action::Create {
                             unit: 0,
                             parent,
-                            name: name(&file),
+                            name: name(file),
                             kind: Kind::File,
                             kib: 1,
                             hidden: false,
