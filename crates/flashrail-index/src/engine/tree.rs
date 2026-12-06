@@ -1226,6 +1226,64 @@ pub fn current_tree(
             }
         }
     }
+    // A placeholder or link whose path is dated (an exclusion removed, or a root's scope moved)
+    // is never entered by step 1 or 2, so its parent's entry for it (its own time, kind, or
+    // presence) may predate the exclusion while records on it were dropped (D342, seed 990).
+    // When its parent is open and older than the child's date, the parent owes a listing alone.
+    for dated in &dates.entries {
+        let Some((last, above)) = dated.path.split_last() else {
+            continue;
+        };
+        if !tree.is_placed(base, root) {
+            continue;
+        }
+        let mut walk_rule = Rule::new(scope, dates, tables.dates, floor);
+        let mut walk = walk_rule.root();
+        let mut role = walk_rule.ctxs[0].role;
+        let mut at = root;
+        let mut ok = true;
+        for upper in above {
+            let case = tree.case_of(base, at);
+            let Some(content) = tables.content(at) else {
+                ok = false;
+                break;
+            };
+            let found = content.into_iter().find(|entry| {
+                entry.kind.placed()
+                    && entry.key != 0
+                    && text(&entry.name).is_some_and(|name| folded(name) == *upper)
+                    && tree
+                        .place_of(base, entry.key)
+                        .is_some_and(|(parent, name)| parent == at && name == entry.name)
+            });
+            let Some(entry) = found else {
+                ok = false;
+                break;
+            };
+            let child = walk_rule.child(&walk, case, &entry.name, entry.kind, entry.key);
+            walk = child.walk;
+            role = child.role;
+            at = entry.key;
+        }
+        if !ok || role != Role::Full || !tree.is_current(base, at) {
+            continue;
+        }
+        let case = tree.case_of(base, at);
+        let Some(content) = tables.content(at) else {
+            continue;
+        };
+        for entry in content {
+            if !matches!(entry.kind, Kind::Partial | Kind::Link)
+                || !text(&entry.name).is_some_and(|name| folded(name) == *last)
+            {
+                continue;
+            }
+            let child = walk_rule.child(&walk, case, &entry.name, entry.kind, entry.key);
+            if child.shows && child.role == Role::Shut && durable(at) < child.since {
+                owed.push(at);
+            }
+        }
+    }
     owed.sort_unstable();
     owed.dedup();
     owed.shrink_to_fit();

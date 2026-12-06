@@ -6910,3 +6910,105 @@ fn an_83_alias_watch_record_under_a_placeholder_lists_its_probed_named_root() {
         "a b c.txt kept answering after its named root became refused under an 8.3 alias record"
     );
 }
+
+/// A placeholder (or link) whose exclusion is removed is never entered by `current_tree`, so its
+/// open parent must owe a listing alone to pick up changes (time, kind, deletion) whose records
+/// were dropped while it was excluded, without recalling or touching the placeholder (D342,
+/// seed 990).
+#[test]
+fn a_placeholder_back_from_an_exclusion_updates_its_time_from_its_parent() {
+    let mut model = seeds_world(None);
+    let mut fake = Fake::new(1);
+    common::world::fake_of(&model, &mut fake.disk);
+    let mut engine = open_as_model(&mut fake, &model, 16);
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "the seeds' world did not settle"
+    );
+    let cloud = names_of("Cloud");
+    assert!(fake.disk.apply(
+        &FsOp::Create {
+            unit: 1,
+            parent: Vec::new(),
+            name: utf16("Cloud"),
+            folder: true,
+            kib: 0,
+            hidden: false,
+            content: Vec::new(),
+        },
+        1_800_000_000,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Recall {
+            unit: 1,
+            path: cloud.clone(),
+            on: true,
+        },
+        1_800_000_001,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Refused {
+            unit: 1,
+            path: cloud.clone(),
+            on: true,
+            record: true,
+        },
+        1_800_000_002,
+    ));
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "placeholder + refused setup did not settle"
+    );
+    let time_of_cloud = |engine: &Engine, fake: &Fake| {
+        answered(&engine.index, fake)
+            .into_iter()
+            .find(|(unit, path, ..)| *unit == 1 && path == "D:\\Cloud")
+            .map(|(_, _, _, _, time)| time)
+    };
+    let before = time_of_cloud(&engine, &fake).expect("D:\\Cloud answers before exclusion");
+    // Exclude D:\Cloud, create a file inside it (moving its disk time while its record is dropped),
+    // then remove the exclusion.
+    model.scope.excluded.push("D:\\Cloud".into());
+    engine
+        .apply_scope(&mut fake, scope_of_model(&model), filters_of_model(&model))
+        .expect("exclude Cloud");
+    assert!(
+        rested_in(&mut engine, &mut fake, 64),
+        "exclusion did not settle"
+    );
+    assert!(
+        time_of_cloud(&engine, &fake).is_none(),
+        "D:\\Cloud still answered while excluded"
+    );
+    let new_time = 1_800_000_999u32;
+    assert!(fake.disk.apply(
+        &FsOp::Create {
+            unit: 1,
+            parent: cloud,
+            name: utf16("inside.txt"),
+            folder: false,
+            kib: 1,
+            hidden: false,
+            content: Vec::new(),
+        },
+        new_time,
+    ));
+    assert!(
+        rested_in(&mut engine, &mut fake, 64),
+        "create inside excluded placeholder did not settle"
+    );
+    model.scope.excluded.pop();
+    engine
+        .apply_scope(&mut fake, scope_of_model(&model), filters_of_model(&model))
+        .expect("un-exclude Cloud");
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "un-excluded placeholder did not settle"
+    );
+    let after = time_of_cloud(&engine, &fake).expect("D:\\Cloud answers after un-exclusion");
+    assert_ne!(before, new_time);
+    assert_eq!(
+        after, new_time,
+        "D:\\Cloud kept its stale pre-exclusion time {after} instead of {new_time}"
+    );
+}
