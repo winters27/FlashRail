@@ -332,6 +332,18 @@ pub type Rel = Vec<Name>;
 /// (design 3.2), so a file renamed is another entry.
 pub type Ident = (u64, Vec<u16>);
 
+/// Joins a Windows path component with `\`, matching Windows `Path::join` on every host OS.
+fn win_join(base: &Path, name: &str) -> PathBuf {
+    let s = base.to_string_lossy();
+    let mut out = String::with_capacity(s.len() + 1 + name.len());
+    out.push_str(&s);
+    if !out.ends_with('\\') && !out.ends_with('/') {
+        out.push('\\');
+    }
+    out.push_str(name);
+    PathBuf::from(out)
+}
+
 impl Model {
     pub fn new(units: Vec<Unit>, scope: Scope) -> Self {
         let mut model = Self {
@@ -588,7 +600,7 @@ impl Model {
                 let Some(name) = child.name.to_str() else {
                     continue;
                 };
-                let at = path.join(&name);
+                let at = win_join(path, &name);
                 let is_dir = child.walked_as_folder();
                 if let Some(text) = at.to_str() {
                     let time = (i64::from(child.time) + i64::from(time_bias))
@@ -1630,8 +1642,8 @@ impl Walk<'_> {
                 continue;
             };
             let here = Place {
-                written: place.written.join(&name),
-                canon: place.canon.join(&name),
+                written: win_join(&place.written, &name),
+                canon: win_join(&place.canon, &name),
             };
             let at = &here.written;
             let is_dir = child.walked_as_folder();

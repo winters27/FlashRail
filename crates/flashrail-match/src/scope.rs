@@ -171,6 +171,11 @@ pub fn upcase(unit: u16) -> u16 {
 
 #[cfg(not(windows))]
 pub fn upcase(unit: u16) -> u16 {
+    // NTFS `$UpCase` / `RtlUpcaseUnicodeChar` leaves these BMP units unchanged where Unicode's
+    // general `to_uppercase()` maps them (matches `reference::names::NTFS_PAIRS`).
+    if matches!(unit, 0x0131 | 0x017F | 0x01C5 | 0x03C2 | 0x10D0 | 0xA7B5) {
+        return unit;
+    }
     char::from_u32(u32::from(unit))
         .and_then(|one| {
             let mut upper = one.to_uppercase();
