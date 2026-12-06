@@ -3486,3 +3486,432 @@ mod h1 {
         }
     }
 }
+
+// =========================================================================
+// H2 tests: several words (SECTION-F13B 2.1, 2.2, 2.3, 3.4, 6.1, 10)
+// =========================================================================
+mod h2 {
+    use flashrail_index::engine::index::{
+        Bounds, ForceRoute, Index, Listed, Scope, SearchBounds, UnitBatch, UnitMeta,
+    };
+    use flashrail_index::engine::publish::{self, Row};
+    use flashrail_index::engine::records::{Entry, Header as RecHeader, Kind, Outcome};
+    use flashrail_index::engine::search::several::spread_folder_bits;
+    use flashrail_index::platform::fake::Fake;
+    use flashrail_match::matcher::path_tail;
+
+    fn file(name: &str, kib: u32, time: u32) -> Entry {
+        Entry {
+            name: name.as_bytes().to_vec(),
+            kind: Kind::File,
+            hidden: false,
+            kib,
+            time,
+            key: 0,
+        }
+    }
+
+    fn dir(name: &str, key: u64, time: u32) -> Entry {
+        Entry {
+            name: name.as_bytes().to_vec(),
+            kind: Kind::Folder,
+            hidden: false,
+            kib: 0,
+            time,
+            key,
+        }
+    }
+
+    fn listed(key: u64, parent: u64, name: &str, path: &str, mut entries: Vec<Entry>) -> Listed {
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        Listed {
+            header: RecHeader {
+                key,
+                parent,
+                name: name.as_bytes().to_vec(),
+                path: path.as_bytes().to_vec(),
+                time: 100,
+                hidden: false,
+                outcome: Outcome::Listed,
+                case_sensitive: false,
+                stamp: 0,
+            },
+            entries,
+        }
+    }
+
+    fn rebuild_all(index: &mut Index, fake: &mut Fake) {
+        for _ in 0..index.units().len() {
+            index.start(true);
+            let mut guard = 0;
+            while !index.settled() {
+                assert!(guard < 400);
+                index.step(fake).expect("step");
+                guard += 1;
+            }
+        }
+    }
+
+    fn oracle(
+        index: &Index,
+        fake: &Fake,
+        query: &str,
+        limit: usize,
+        only_in: &[String],
+        now: u32,
+        bucket: bool,
+    ) -> Vec<Row> {
+        let rows = index.search().rows(&fake.store).expect("rows");
+        publish::answer(&rows, query, limit, only_in, now, 0, bucket)
+    }
+
+    /// SECTION-F13B 10: two classes, a tail in a root's own path (folder mount), a drive mount,
+    /// a word twice (`0 0`), odd whitespace, `rock n roll`, `foo bar` on `bar\'foo`, nine words
+    /// (> 8 bit sets), capped word (`folder_terms: 2`), and joining-mark words (`a .` on `a\-`
+    /// and `-\a`).
+    #[test]
+    fn several_words_by_hand() {
+        let mut fake = Fake::new(201);
+        let scope = Scope {
+            roots: vec!["C:\\".into(), "D:\\RootWork\\ProjLeaf".into()],
+            implicit: vec![],
+            excluded: vec![],
+            drop_system: false,
+            noise_version: 1,
+            defaults_version: 1,
+        };
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            scope,
+            Bounds::FULL,
+            vec![
+                UnitMeta {
+                    id: 0,
+                    mount: "C:".into(),
+                    root: 1,
+                    present: true,
+                    time_bias: 0,
+                },
+                UnitMeta {
+                    id: 1,
+                    mount: "D:\\RootWork\\ProjLeaf".into(),
+                    root: 1,
+                    present: true,
+                    time_bias: 0,
+                },
+            ],
+        )
+        .expect("open");
+
+        index
+            .batch(
+                &mut fake,
+                vec![
+                    UnitBatch {
+                        unit: 0,
+                        listings: vec![
+                            listed(
+                                1,
+                                0,
+                                "",
+                                "",
+                                vec![
+                                    dir("bar", 2, 100),
+                                    dir("a", 3, 100),
+                                    dir("-", 4, 100),
+                                    dir("alpha", 5, 100),
+                                    dir("k1", 10, 100),
+                                    dir("k2", 11, 100),
+                                    dir("k3", 12, 100),
+                                    dir("k4", 13, 100),
+                                    dir("k5", 14, 100),
+                                    dir("k6", 15, 100),
+                                    dir("k7", 16, 100),
+                                    dir("k8", 17, 100),
+                                    dir("k9", 18, 100),
+                                    file("Rock 'n' Roll", 1, 100),
+                                    file("0", 1, 100),
+                                    file("0 0", 1, 100),
+                                    file("alpha_beta_gamma.rs", 1, 100),
+                                    file("ab_cd.txt", 1, 100),
+                                ],
+                            ),
+                            listed(2, 1, "bar", "bar", vec![file("'foo", 1, 100)]),
+                            listed(3, 1, "a", "a", vec![file("-", 1, 100)]),
+                            listed(4, 1, "-", "-", vec![file("a", 1, 100)]),
+                            listed(
+                                5,
+                                1,
+                                "alpha",
+                                "alpha",
+                                vec![
+                                    file("beta_item.txt", 1, 100),
+                                    file("b_i_x.txt", 1, 100),
+                                    file("bxxxe.txt", 1, 100),
+                                ],
+                            ),
+                            listed(10, 1, "k1", "k1", vec![file("k2_k3_k4_k5_k6_k7_k8_k9.txt", 1, 100)]),
+                            listed(11, 1, "k2", "k2", vec![file("x.txt", 1, 100)]),
+                            listed(12, 1, "k3", "k3", vec![file("x.txt", 1, 100)]),
+                            listed(13, 1, "k4", "k4", vec![file("x.txt", 1, 100)]),
+                            listed(14, 1, "k5", "k5", vec![file("x.txt", 1, 100)]),
+                            listed(15, 1, "k6", "k6", vec![file("x.txt", 1, 100)]),
+                            listed(16, 1, "k7", "k7", vec![file("x.txt", 1, 100)]),
+                            listed(17, 1, "k8", "k8", vec![file("x.txt", 1, 100)]),
+                            listed(18, 1, "k9", "k9", vec![file("x.txt", 1, 100)]),
+                        ],
+                        cursor: None,
+                    },
+                    UnitBatch {
+                        unit: 1,
+                        listings: vec![
+                            listed(
+                                1,
+                                0,
+                                "",
+                                "",
+                                vec![
+                                    dir("child", 2, 100),
+                                    file("direct.rs", 1, 100),
+                                ],
+                            ),
+                            listed(2, 1, "child", "child", vec![file("nested.rs", 1, 100)]),
+                        ],
+                        cursor: None,
+                    },
+                ],
+            )
+            .expect("batch");
+        rebuild_all(&mut index, &mut fake);
+
+        let queries = [
+            "alpha beta",
+            "alpha bi",
+            "alpha be",
+            "rootwork direct",
+            "projleaf direct",
+            "projleaf nested",
+            "rootwork nested",
+            "0 0",
+            "  alpha   beta  ",
+            "rock n roll",
+            "foo bar",
+            "a .",
+            "k x",
+            "k1 k2 k3 k4 k5 k6 k7 k8 k9",
+        ];
+
+        for mode in [
+            SearchBounds::FULL,
+            SearchBounds {
+                force: ForceRoute::Routes,
+                ..SearchBounds::FULL
+            },
+            SearchBounds {
+                force: ForceRoute::Pass,
+                ..SearchBounds::FULL
+            },
+            // Cap 2: forces capped words (`folder_terms: 2`, `bit_sets: 2`) -> capped words must
+            // stay in `open_mask` (NEVER treated as clear and NEVER driving!).
+            SearchBounds {
+                folder_terms: 2,
+                bit_sets: 2,
+                route_share: 2,
+                ..SearchBounds::FULL
+            },
+        ] {
+            index.shared().borrow_mut().search_bounds = mode;
+            for q in queries {
+                for bucket in [false, true] {
+                    let got = index
+                        .search()
+                        .query_work(&fake.store, q, &[], 50, 1000, 0, bucket)
+                        .0;
+                    let want = oracle(&index, &fake, q, 50, &[], 1000, bucket);
+                    assert_eq!(got, want, "mode={mode:?} q={q:?} bucket={bucket}");
+                }
+            }
+        }
+
+        // Verify hand expectations explicitly!
+        index.shared().borrow_mut().search_bounds = SearchBounds::FULL;
+        let rock = index.search().query_work(&fake.store, "rock n roll", &[], 20, 1000, 0, false).0;
+        assert_eq!(rock.iter().map(|r| r.name()).collect::<Vec<_>>(), vec!["Rock 'n' Roll"]);
+
+        let foobar = index.search().query_work(&fake.store, "foo bar", &[], 20, 1000, 0, false).0;
+        assert_eq!(foobar.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), vec!["C:\\bar\\'foo"]);
+
+        let marks = index.search().query_work(&fake.store, "a .", &[], 20, 1000, 0, false).0;
+        assert_eq!(marks.len(), 2, "`a .` must find both `C:\\a\\-` and `C:\\-\\a`");
+
+        let root_direct = index.search().query_work(&fake.store, "rootwork direct", &[], 20, 1000, 0, false).0;
+        assert_eq!(root_direct.len(), 1, "2nd-to-last mount component matches direct child");
+
+        let proj_nested = index.search().query_work(&fake.store, "projleaf nested", &[], 20, 1000, 0, false).0;
+        assert_eq!(proj_nested.len(), 1, "last mount component spreads to child folder");
+
+        let root_nested = index.search().query_work(&fake.store, "rootwork nested", &[], 20, 1000, 0, false).0;
+        assert!(root_nested.is_empty(), "2nd-to-last mount component does NOT reach grandchild");
+
+        let nine = index.search().query_work(&fake.store, "k1 k2 k3 k4 k5 k6 k7 k8 k9", &[], 20, 1000, 0, false).0;
+        assert_eq!(nine.len(), 1, "nine-word query past 8 bit sets must still find match");
+    }
+
+    /// SECTION-F13B 10: `spread_folder_bits` reaches exactly 2 levels (own folder + direct child
+    /// folder) and NEVER cascades to grandchild folders, verified against `path_tail`.
+    #[test]
+    fn tail_bits_reach_two_levels() {
+        let mut fake = Fake::new(202);
+        let scope = Scope {
+            roots: vec!["C:\\".into()],
+            implicit: vec![],
+            excluded: vec![],
+            drop_system: false,
+            noise_version: 1,
+            defaults_version: 1,
+        };
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            scope,
+            Bounds::FULL,
+            vec![UnitMeta {
+                id: 0,
+                mount: "C:".into(),
+                root: 1,
+                present: true,
+                time_bias: 0,
+            }],
+        )
+        .expect("open");
+
+        // Chain: C:\target -> child -> grand -> great (depths 1, 2, 3, 4).
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![
+                        listed(1, 0, "", "", vec![dir("target", 2, 100)]),
+                        listed(2, 1, "target", "target", vec![dir("child", 3, 100), file("f1.txt", 1, 100)]),
+                        listed(3, 2, "child", "target\\child", vec![dir("grand", 4, 100), file("f2.txt", 1, 100)]),
+                        listed(4, 3, "grand", "target\\child\\grand", vec![dir("great", 5, 100), file("f3.txt", 1, 100)]),
+                        listed(5, 4, "great", "target\\child\\grand\\great", vec![file("f4.txt", 1, 100)]),
+                    ],
+                    cursor: None,
+                }],
+            )
+            .expect("batch");
+        rebuild_all(&mut index, &mut fake);
+
+        let mapped = index.shared().borrow().mapped.clone().expect("mapped");
+        let base = mapped.units[0].base.view(&fake.store).expect("view");
+        let target_ord = base.ordinal(2).expect("target");
+        let mut bits = vec![0u64; (base.folders() as usize).div_ceil(64).max(1)];
+        bits[(target_ord as usize) >> 6] |= 1u64 << (target_ord & 63);
+        spread_folder_bits(&base, &mut bits);
+
+        for (key, sample_path) in [
+            (2u64, "C:\\target\\f1.txt"),
+            (3, "C:\\target\\child\\f2.txt"),
+            (4, "C:\\target\\child\\grand\\f3.txt"),
+            (5, "C:\\target\\child\\grand\\great\\f4.txt"),
+        ] {
+            let ord = base.ordinal(key).expect("ord");
+            let got_bit = (bits[(ord as usize) >> 6] >> (ord & 63)) & 1 != 0;
+            let want_bit = path_tail(sample_path).contains(&"target");
+            assert_eq!(
+                got_bit, want_bit,
+                "folder key {key} ({sample_path}): bit={got_bit} vs path_tail={want_bit}"
+            );
+        }
+    }
+
+    /// SECTION-F13B 10: M6 for several dense words (`0 r`): pass stops early when `ext_open` is
+    /// false and stays open to find preferred extensions when `ext_open` is true.
+    #[test]
+    fn several_dense_words_stop() {
+        let mut fake = Fake::new(203);
+        let bounds = Bounds {
+            search: SearchBounds {
+                dense: 20,
+                seed_cap: 15,
+                route_share: 8,
+                ..SearchBounds::FULL
+            },
+            ..Bounds::FULL
+        };
+        let scope = Scope {
+            roots: vec!["C:\\".into()],
+            implicit: vec![],
+            excluded: vec![],
+            drop_system: false,
+            noise_version: 1,
+            defaults_version: 1,
+        };
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            scope,
+            bounds,
+            vec![UnitMeta {
+                id: 0,
+                mount: "C:".into(),
+                root: 1,
+                present: true,
+                time_bias: 0,
+            }],
+        )
+        .expect("open");
+
+        let mut entries = Vec::new();
+        for i in 0..30u32 {
+            entries.push(file(&format!("0_r{i:02}"), 1, 100 + i));
+        }
+        for i in 0..300u32 {
+            entries.push(file(&format!("0_report_long_{i:03}.dat"), 1, 200 + i));
+        }
+        // Also 25 `.q` files (> seed_cap 15) so `0 q` has `ext_open == true`!
+        for i in 0..30u32 {
+            entries.push(file(&format!("0_q{i:02}"), 1, 300 + i));
+        }
+        for i in 0..25u32 {
+            entries.push(file(&format!("0_very_long_preferred_{i:02}.q"), 1, 400 + i));
+        }
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![listed(1, 0, "", "", entries)],
+                    cursor: None,
+                }],
+            )
+            .expect("batch");
+        rebuild_all(&mut index, &mut fake);
+
+        // `0 r`: `ext_open == false` -> pass stops early after finding 20 short `0_rXX`!
+        let (got_r, work_r) = index
+            .search()
+            .query_work(&fake.store, "0 r", &[], 20, 1000, 0, false);
+        let want_r = oracle(&index, &fake, "0 r", 20, &[], 1000, false);
+        assert_eq!(got_r, want_r);
+        assert!(
+            work_r.pass_entries < 120,
+            "`0 r` with ext_open=false must stop early in pass, read {}",
+            work_r.pass_entries
+        );
+
+        // `0 q`: `ext_open == true` (> 15 `.q` files) -> pass MUST reach the longer `.q` files!
+        let (got_q, _) = index
+            .search()
+            .query_work(&fake.store, "0 q", &[], 20, 1000, 0, false);
+        let want_q = oracle(&index, &fake, "0 q", 20, &[], 1000, false);
+        assert_eq!(got_q, want_q);
+        assert!(
+            got_q.iter().all(|r| r.name().ends_with(".q")),
+            "`0 q` with ext_open=true must prefer `.q` files"
+        );
+    }
+}

@@ -732,6 +732,15 @@ impl<'a> BaseView<'a> {
         self.files[at]
     }
 
+    /// Fast 4-byte lookup of an entry's parent folder ordinal from `nodes.bin` alone (no touch of
+    /// `facts.bin` or `names.bin`).
+    #[inline]
+    pub fn entry_folder(&self, rank: u32) -> u32 {
+        let nodes = self.file(0);
+        let at = rank as usize * NODE;
+        u32::from_le_bytes(nodes[at..at + 4].try_into().expect("four"))
+    }
+
     pub fn entry(&self, rank: u32) -> EntryRef<'a> {
         let nodes = self.file(0);
         let at = rank as usize * NODE;

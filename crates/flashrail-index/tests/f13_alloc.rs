@@ -191,6 +191,12 @@ fn t_alloc() {
         ("dm:today", &[]),
         ("report", &only),
         ("ext:txt", &only),
+        // H2 several-words shapes at limit 200:
+        ("folder report", &[]),
+        ("folder entry rs", &[]),
+        ("r e", &[]),
+        ("report entry", &only),
+        ("folder report entry rs txt png log md json", &[]),
     ];
 
     for &(q, oi) in cases {

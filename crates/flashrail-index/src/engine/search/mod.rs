@@ -6,6 +6,7 @@
 //! model.
 
 pub mod one;
+pub mod several;
 pub mod sides;
 pub mod top;
 
@@ -23,6 +24,7 @@ use super::terms::TermsError;
 use crate::platform::{Storage, StoreError};
 
 use one::{judging, search_strict_one};
+use several::search_strict_several;
 use top::{PublishedPaths, Top};
 
 /// Returned when a query's `stop` hook cancels it early (SECTION-F13B 6.7).
@@ -60,6 +62,7 @@ pub(super) struct UnitWork {
     pub ran_pass_or_side: bool,
     pub ran_stage_before_pass: bool,
     pub m11_fallback_allowance: u64,
+    pub max_form_terms: u64,
 }
 
 impl UnitWork {
@@ -99,6 +102,12 @@ impl UnitWork {
             "3.4 change bound exceeded: change_read={} > unit_changes={}",
             self.change_read,
             self.unit_changes
+        );
+        assert!(
+            self.max_form_terms <= u64::from(bounds.folder_terms) + 1,
+            "3.4 folder_terms bound exceeded: max_form_terms={} > {}",
+            self.max_form_terms,
+            u64::from(bounds.folder_terms) + 1
         );
     }
 }
@@ -184,7 +193,7 @@ where
         let attempt = guarded(|| -> Result<Result<Vec<Row>, QueryErr>, StoreError> {
             let paths = PublishedPaths::new(value, store, slots, Some(&under));
             let mut top = Top::new(limit);
-            let handled_by_h1 = fq.words.len() <= 1 && filters.paths().is_empty();
+            let no_path = filters.paths().is_empty();
             let mut walked_judge: Option<super::publish::WalkJudge> = None;
 
             for unit in value.units.iter().filter(|u| u.present) {
@@ -195,7 +204,7 @@ where
                     return Ok(Err(QueryErr::Stopped));
                 }
                 under.set(Some((unit.unit, unit.n, unit.k)));
-                if unit.strict && handled_by_h1 {
+                if unit.strict && no_path && fq.words.len() <= 1 {
                     match search_strict_one(
                         value,
                         unit,
@@ -203,6 +212,28 @@ where
                         slots,
                         rank_order,
                         time_order,
+                        &paths,
+                        &fq,
+                        &filters,
+                        only_in,
+                        bucket,
+                        bounds,
+                        &under,
+                        stop,
+                        judge_word,
+                        &mut top,
+                        &mut work,
+                    ) {
+                        Ok(()) => {}
+                        Err(e) => return Ok(Err(e)),
+                    }
+                } else if unit.strict && no_path && fq.words.len() <= 64 {
+                    match search_strict_several(
+                        value,
+                        unit,
+                        store,
+                        slots,
+                        rank_order,
                         &paths,
                         &fq,
                         &filters,

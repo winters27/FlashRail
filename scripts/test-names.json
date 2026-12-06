@@ -7152,6 +7152,9 @@
         "h1::the_list_stops_by_key_across_units",
         "h1::two_volumes_tie_by_path",
         "h1::type_only_is_newest_first",
+        "h2::several_dense_words_stop",
+        "h2::several_words_by_hand",
+        "h2::tail_bits_reach_two_levels",
         "n1::a_renamed_folder_re_anchors",
         "n1::an_anchor_is_a_lower_bound",
         "n1::an_old_answer_withdraws_no_new_pair",
@@ -7163,6 +7166,12 @@
       "run": [
         "t_alloc"
       ]
+    },
+    "flashrail-index/test/f13_scale": {
+      "ignored": [
+        "h2_several_words_p0"
+      ],
+      "run": []
     },
     "flashrail-index/test/harness": {
       "ignored": [
