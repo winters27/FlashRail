@@ -523,9 +523,11 @@ struct Frame {
     items: Vec<(usize, bool)>,
     at: usize,
     /// Index in `plan.roots` of the current first root governing this frame, whether this frame
-    /// itself is that first root (so depth-1 children test `SYSTEM`), and whether its entries
-    /// inherit demotion.
+    /// was actually entered from above at build time (used for `entered_roots` and nested named
+    /// roots), whether this frame itself is that first root (so depth-1 children test `SYSTEM`),
+    /// and whether its entries inherit demotion.
     root_idx: Option<usize>,
+    entered_here: bool,
     at_root: bool,
     demoted: bool,
     sub_start: u32,
@@ -544,6 +546,7 @@ fn frame(
     key: u64,
     content: Option<FolderContent>,
     root_idx: Option<usize>,
+    entered_here: bool,
     at_root: bool,
     demoted: bool,
     sub_start: u32,
@@ -563,6 +566,7 @@ fn frame(
         items,
         at: 0,
         root_idx,
+        entered_here,
         at_root,
         demoted,
         sub_start,
@@ -1007,6 +1011,7 @@ fn start(
         root_content,
         root_idx,
         root_idx.is_some(),
+        root_idx.is_some(),
         false,
         0,
     )];
@@ -1164,23 +1169,31 @@ fn walk_step(
             rec.extend(be32(entry_prank));
             rec.extend(be32(ordinal));
             fent_pranks.push(io, &rec)?;
-            let entered = kind == Kind::Folder && live.enters(io, top.key, &entry.name, kind)?;
-            let parent_root = if entered { top.root_idx } else { None };
+            let step_entered = top.entered_here
+                && kind == Kind::Folder
+                && live.enters(io, top.key, &entry.name, kind)?;
+            let parent_root = if step_entered { top.root_idx } else { None };
             let own_root = plan.roots.iter().position(|&k| k == key);
-            if entered && own_root.is_some() {
+            if step_entered && own_root.is_some() {
                 entered_roots.insert(key);
             }
-            let (child_root, child_at_root, child_demoted) = match (own_root, parent_root) {
-                (Some(own), None) => (Some(own), true, false),
-                (Some(own), Some(par)) if own < par => (Some(own), true, false),
-                (_, Some(par)) => (Some(par), false, demoted),
-                (None, None) => (None, false, false),
-            };
+            let (child_root, child_entered, child_at_root, child_demoted) =
+                match (own_root, parent_root) {
+                    (Some(own), None) => (Some(own), true, true, false),
+                    (Some(own), Some(par)) if own < par => (Some(own), true, true, false),
+                    (_, Some(par)) => (Some(par), true, false, demoted),
+                    // A non-root folder not entered at build time (e.g. `Kind::Chain`
+                    // `$Recycle.Bin`) keeps its outer root's `demoted` so if it becomes
+                    // `Kind::Folder` later without changing `roots_hash` or `scope.digest`, its
+                    // base children already carry the right `F_DEMOTED` bit (Seed 54).
+                    (None, None) => (top.root_idx, false, false, demoted),
+                };
             let child = frame(
                 ordinal,
                 key,
                 content,
                 child_root,
+                child_entered,
                 child_at_root,
                 child_demoted,
                 next_prank,

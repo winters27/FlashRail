@@ -4577,4 +4577,326 @@ mod h4 {
             assert_eq!(got, want, "case3 q={q:?} oi={oi:?}");
         }
     }
+
+    /// Seed 54 regression: a depth-1 `SYSTEM` folder (`$Recycle.Bin`) built as `Kind::Chain`
+    /// (not entered at build time) must still mark its non-root base descendants `F_DEMOTED = 1`,
+    /// so when it later becomes `Kind::Folder` without changing `roots_hash` or `scope.digest`,
+    /// strict search serves those base descendants with `demoted: true`.
+    #[test]
+    fn chain_system_folder_keeps_demotion_when_reopened() {
+        let mut fake = Fake::new(154);
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            Scope {
+                // `Ghost` keeps `$Recycle.Bin` (`Kind::Chain`) and `R184` alive as a `Way` at
+                // build time while `roots_hash` holds only `C:\` (exact Seed 54 shape).
+                roots: vec!["C:\\".into(), "C:\\$Recycle.Bin\\R184\\Ghost".into()],
+                implicit: vec![],
+                excluded: vec![],
+                drop_system: false,
+                noise_version: 1,
+                defaults_version: 1,
+            },
+            Bounds::FULL,
+            vec![UnitMeta {
+                id: 0,
+                mount: "C:".into(),
+                root: 1,
+                present: true,
+                time_bias: 0,
+            }],
+        )
+        .expect("open");
+
+        let mut chain_bin = dir("$Recycle.Bin", 2, 100);
+        chain_bin.kind = flashrail_index::engine::records::Kind::Chain;
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![
+                        listed(1, 0, "", "", vec![chain_bin, file("top.txt", 1, 100)]),
+                        listed(2, 1, "$Recycle.Bin", "$Recycle.Bin", vec![dir("R184", 3, 100)]),
+                        listed(
+                            3,
+                            2,
+                            "R184",
+                            "$Recycle.Bin\\R184",
+                            vec![file("item.txt", 1, 100)],
+                        ),
+                    ],
+                    cursor: None,
+                }],
+            )
+            .expect("base batch");
+        rebuild_all(&mut index, &mut fake);
+
+        // Now `$Recycle.Bin` becomes `Kind::Folder` in folder 1, then `$Recycle.Bin` is re-listed
+        // in the next batch with `R184` unchanged (no rebuild; `R184` and `item.txt` stay base
+        // entries and `unit.strict` remains true).
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![listed(
+                        1,
+                        0,
+                        "",
+                        "",
+                        vec![dir("$Recycle.Bin", 2, 200), file("top.txt", 1, 100)],
+                    )],
+                    cursor: None,
+                }],
+            )
+            .expect("reopen bin in root");
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![
+                        listed(
+                            2,
+                            1,
+                            "$Recycle.Bin",
+                            "$Recycle.Bin",
+                            vec![dir("R184", 3, 100)],
+                        ),
+                        listed(
+                            3,
+                            2,
+                            "R184",
+                            "$Recycle.Bin\\R184",
+                            vec![file("item.txt", 1, 100)],
+                        ),
+                    ],
+                    cursor: None,
+                }],
+            )
+            .expect("relist bin and R184");
+        assert!(
+            index.shared().borrow().mapped.as_ref().expect("m").units[0].strict,
+            "unit must remain strict when only `$Recycle.Bin`'s kind changes in the list"
+        );
+        for q in ["R184", "item", "R184 item", "path:recycle"] {
+            let got = index
+                .search()
+                .query_work(&fake.store, q, &[], 20, 1000, 0, false)
+                .0;
+            let want = oracle(&index, &fake, q, 20, &[], 1000, false);
+            assert_eq!(got, want, "Seed 54 strict mismatch for {q:?}");
+            assert!(
+                !got.is_empty() && got.iter().all(|r| r.demoted),
+                "Seed 54: every `$Recycle.Bin` descendant must be demoted for {q:?}: {got:?}"
+            );
+        }
+    }
+
+    /// Seed 63 regression: folder names ending in whitespace (`"SpaceDir "`) must NOT have their
+    /// trailing space stripped by `settled()` before checking `only_in` or `path:` across strict
+    /// base, strict change list, and loose order.
+    #[test]
+    fn trailing_space_folder_not_trimmed_by_only_in_or_path() {
+        let mut fake = Fake::new(163);
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            Scope {
+                roots: vec!["C:\\".into()],
+                implicit: vec![],
+                excluded: vec![],
+                drop_system: false,
+                noise_version: 1,
+                defaults_version: 1,
+            },
+            Bounds::FULL,
+            vec![UnitMeta {
+                id: 0,
+                mount: "C:".into(),
+                root: 1,
+                present: true,
+                time_bias: 0,
+            }],
+        )
+        .expect("open");
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![
+                        listed(1, 0, "", "", vec![dir("SpaceDir ", 2, 100)]),
+                        listed(
+                            2,
+                            1,
+                            "SpaceDir ",
+                            "SpaceDir ",
+                            vec![file("base_selvin.txt", 1, 100)],
+                        ),
+                    ],
+                    cursor: None,
+                }],
+            )
+            .expect("base batch");
+        rebuild_all(&mut index, &mut fake);
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![listed(
+                        2,
+                        1,
+                        "SpaceDir ",
+                        "SpaceDir ",
+                        vec![
+                            file("base_selvin.txt", 1, 100),
+                            file("change_selvin.txt", 1, 200),
+                        ],
+                    )],
+                    cursor: None,
+                }],
+            )
+            .expect("change batch");
+
+        let only_trimmed = vec!["C:\\SpaceDir ".to_string()];
+        let check_all = |index: &Index, fake: &Fake, tag: &str| {
+            for &(q, oi) in &[
+                ("selvin", only_trimmed.as_slice()),
+                ("selvin txt", only_trimmed.as_slice()),
+                ("path:spacedir", only_trimmed.as_slice()),
+                ("ext:txt", only_trimmed.as_slice()),
+                ("selvin path:spacedir\\", &[][..]),
+                ("path:spacedir\\", &[][..]),
+            ] {
+                let got = index
+                    .search()
+                    .query_work(&fake.store, q, oi, 20, 1000, 0, false)
+                    .0;
+                let want = oracle(index, fake, q, 20, oi, 1000, false);
+                assert_eq!(got, want, "Seed 63 ({tag}) mismatch for q={q:?} oi={oi:?}");
+                assert!(
+                    got.is_empty(),
+                    "Seed 63 ({tag}): trailing-space folder must not match {q:?} oi={oi:?}: {got:?}"
+                );
+            }
+        };
+        check_all(&index, &fake, "strict");
+
+        let mut loose_scope = index.scope().clone();
+        loose_scope.roots = vec!["c:\\".into()];
+        index.set_scope(&mut fake, loose_scope).expect("set_scope");
+        assert!(!index.shared().borrow().mapped.as_ref().expect("m").units[0].strict);
+        check_all(&index, &fake, "loose");
+    }
+
+    /// Seed 82 regression: an outer root (`C:\`) walking through a blind/non-current parent
+    /// (`$Recycle.Bin`, stale base `Kind::Folder` after exclusion removal) must not claim an
+    /// active current named root (`C:\$Recycle.Bin\.git`) as ordinary with `demoted: true`.
+    #[test]
+    fn blind_parent_does_not_hijack_current_named_root() {
+        let mut fake = Fake::new(182);
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            Scope {
+                roots: vec!["C:\\".into()],
+                implicit: vec![],
+                excluded: vec![],
+                drop_system: false,
+                noise_version: 1,
+                defaults_version: 1,
+            },
+            Bounds::FULL,
+            vec![UnitMeta {
+                id: 0,
+                mount: "C:".into(),
+                root: 1,
+                present: true,
+                time_bias: 0,
+            }],
+        )
+        .expect("open");
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![
+                        listed(1, 0, "", "", vec![dir("$Recycle.Bin", 2, 100)]),
+                        listed(2, 1, "$Recycle.Bin", "$Recycle.Bin", vec![dir(".git", 3, 100)]),
+                        listed(
+                            3,
+                            2,
+                            ".git",
+                            "$Recycle.Bin\\.git",
+                            vec![file("kept.txt", 1, 100)],
+                        ),
+                    ],
+                    cursor: None,
+                }],
+            )
+            .expect("base batch");
+        rebuild_all(&mut index, &mut fake);
+
+        // Exclude `$Recycle.Bin`, then add nested named root `C:\$Recycle.Bin\.git` and list `.git`
+        // so `.git` is current (ahead of its `dates_after` `since`).
+        let mut s1 = index.scope().clone();
+        s1.excluded = vec!["C:\\$Recycle.Bin".into()];
+        index.set_scope(&mut fake, s1).expect("exclude bin");
+        let mut s2 = index.scope().clone();
+        s2.roots = vec!["C:\\".into(), "C:\\$Recycle.Bin\\.git".into()];
+        index.set_scope(&mut fake, s2).expect("add .git root");
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![listed(
+                        3,
+                        2,
+                        ".git",
+                        "$Recycle.Bin\\.git",
+                        vec![file("kept.txt", 1, 200)],
+                    )],
+                    cursor: None,
+                }],
+            )
+            .expect("list .git under named root");
+
+        // Remove `$Recycle.Bin` exclusion without re-listing `$Recycle.Bin`: `dates_after` makes
+        // `$Recycle.Bin` blind (`!is_current`), while `.git` stays current!
+        let mut s3 = index.scope().clone();
+        s3.excluded.clear();
+        index.set_scope(&mut fake, s3).expect("unexclude bin");
+
+        let mapped = index.shared().borrow().mapped.clone().expect("mapped");
+        let u0 = &mapped.units[0];
+        let bv = u0.base.view(&fake.store).expect("view");
+        assert!(
+            !u0.tree.is_current(&bv, 2),
+            "$Recycle.Bin must be blind after exclusion removal without re-list"
+        );
+        assert!(u0.tree.is_current(&bv, 3), ".git named root must stay current");
+
+        let rows = index.search().rows(&fake.store).expect("rows");
+        let kept_row = rows
+            .iter()
+            .find(|r| r.path == "C:\\$Recycle.Bin\\.git\\kept.txt")
+            .expect("kept.txt must answer under named root .git");
+        assert!(
+            !kept_row.demoted,
+            "blind `$Recycle.Bin` must not let `C:\\` hijack named root `.git` as demoted: {kept_row:?}"
+        );
+        let got = index
+            .search()
+            .query_work(&fake.store, "kept", &[], 20, 1000, 0, false)
+            .0;
+        let want = oracle(&index, &fake, "kept", 20, &[], 1000, false);
+        assert_eq!(got, want, "Seed 82 search must match publish::rows");
+        assert!(!got[0].demoted);
+    }
 }

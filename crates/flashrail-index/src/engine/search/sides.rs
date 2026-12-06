@@ -7,7 +7,7 @@ use std::collections::BinaryHeap;
 use flashrail_match::filters::{has_extension, Between, FileKind, Filters};
 
 use super::super::base::{BaseView, SUB};
-use super::super::publish::settled;
+use super::super::publish::{settled, settled_folder};
 use super::super::records::text;
 use super::super::terms::{Cursor, Dict, TermsError};
 use super::super::tree::{Tree, ANSWERS, HERE};
@@ -239,7 +239,7 @@ impl OnlyIn {
         if settled_prefixes.is_empty() {
             return OnlyIn::default();
         }
-        let mount_settled = settled(mount);
+        let mount_settled = settled_folder(mount);
         let mount_prefix = format!("{mount_settled}\\");
         let mut ordinals: Vec<u32> = Vec::new();
         for pfx in &settled_prefixes {

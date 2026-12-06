@@ -262,23 +262,37 @@ pub fn first_root(
             .find(|(_, k)| *k == key)
             .map(|(w, _)| *w)
     };
-    let mut active: Vec<FirstRoot> = Vec::new();
+    let mut active: Vec<(FirstRoot, bool)> = Vec::new();
     if let Some(written) = root_written(tree.root) {
-        active.push(FirstRoot {
-            written,
-            root_key: tree.root,
-            below_system: None,
-        });
+        active.push((
+            FirstRoot {
+                written,
+                root_key: tree.root,
+                below_system: None,
+            },
+            false,
+        ));
     }
     let mut ctx = super::scope::start(scope, dates);
     for &(parent, name, child, kind) in chain.iter().rev() {
+        let parent_blind = !tree.is_current(base, parent);
+        if parent_blind {
+            for (_, saw_blind) in &mut active {
+                *saw_blind = true;
+            }
+        }
         let case = tree.case_of(base, parent);
         let judged = step(scope, dates, &ctx, case, name, kind);
         if !judged.ordinary {
             active.clear();
         } else {
+            // An outer root crossing a blind parent cannot trust its stale `kind` to claim an
+            // active named root ahead of that root's own walk (Seed 82).
+            if root_written(child).is_some() {
+                active.retain(|&(_, saw_blind)| !saw_blind);
+            }
             let is_sys = text(name).is_some_and(|n| SYSTEM.contains(&n));
-            for fr in &mut active {
+            for (fr, _) in &mut active {
                 if fr.below_system.is_none() {
                     fr.below_system = Some(is_sys);
                 }
@@ -286,15 +300,19 @@ pub fn first_root(
         }
         ctx = judged.context;
         if let Some(written) = root_written(child) {
-            active.push(FirstRoot {
-                written,
-                root_key: child,
-                below_system: None,
-            });
+            active.push((
+                FirstRoot {
+                    written,
+                    root_key: child,
+                    below_system: None,
+                },
+                false,
+            ));
         }
     }
     active
         .into_iter()
+        .map(|(fr, _)| fr)
         .filter(|fr| !(scope.drop_system && fr.below_system == Some(true)))
         .min_by_key(|fr| fr.written)
 }
@@ -342,14 +360,26 @@ pub(super) fn root_entered(
         }
     }
     let mut ctx = super::scope::start(scope, dates);
-    let mut last_ordinary = false;
-    for &(parent, name, _, kind) in chain.iter().rev() {
+    let mut has_outer = tree.roots.iter().any(|&(_, k)| k == tree.root);
+    let mut saw_blind = false;
+    for &(parent, name, child, kind) in chain.iter().rev() {
+        if has_outer && !tree.is_current(base, parent) {
+            saw_blind = true;
+        }
         let case = tree.case_of(base, parent);
         let judged = step(scope, dates, &ctx, case, name, kind);
-        last_ordinary = judged.ordinary;
+        if !judged.ordinary {
+            has_outer = false;
+            saw_blind = false;
+        } else if child == key {
+            return has_outer && !saw_blind;
+        } else if tree.roots.iter().any(|&(_, k)| k == child) {
+            has_outer = true;
+            saw_blind = false;
+        }
         ctx = judged.context;
     }
-    last_ordinary
+    false
 }
 
 /// Cached per-folder descent result for [`anchor`].
@@ -886,6 +916,7 @@ struct Context {
     path: String,
     depth: u32,
     demoted: bool,
+    saw_blind: bool,
     /// The scope's context of the folder.
     rule: Rule,
 }
@@ -926,6 +957,7 @@ fn visit(
                 path: root.written.trim_end_matches(['\\', '/']).to_string(),
                 depth: 0,
                 demoted: false,
+                saw_blind: false,
                 rule,
             }),
         );
@@ -948,6 +980,12 @@ fn visit(
             while let Some((folder, parent, name)) = chain.pop() {
                 let above = contexts.get(&parent).cloned().flatten();
                 let entered = above.and_then(|above| {
+                    let saw_blind = above.saw_blind || !tree.is_current(base, parent);
+                    // An outer root crossing a blind parent cannot trust its stale `kind` to claim
+                    // an active named root ahead of that root's own walk (Seed 82).
+                    if saw_blind && tree.roots.iter().any(|&(_, k)| k == folder) {
+                        return None;
+                    }
                     // Entered by `ordinary`, never by a kind (4.2).
                     let kind = tree.kind_of(base, folder)?;
                     let case = tree.case_of(base, parent);
@@ -961,6 +999,7 @@ fn visit(
                         path: format!("{}\\{name}", above.path),
                         depth: above.depth + 1,
                         demoted: above.demoted || system,
+                        saw_blind,
                         rule: judged.context,
                     })
                 });
@@ -1075,6 +1114,15 @@ fn first_roots_first(by_root: Vec<Vec<Row>>) -> Vec<Row> {
 /// Today's `catalog::settled`.
 pub fn settled(path: &str) -> String {
     path.trim()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
+/// Settles a folder prefix before appending `\child`: trims leading whitespace and trailing `\`
+/// without stripping trailing whitespace from the folder's final component (Seed 63).
+pub fn settled_folder(path: &str) -> String {
+    path.trim_start()
         .replace('/', "\\")
         .trim_end_matches('\\')
         .to_lowercase()

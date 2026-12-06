@@ -13,7 +13,7 @@ use flashrail_match::prepared::{FileQuery, Word};
 use super::super::base::BaseView;
 use super::super::index::{ForceRoute, SearchBounds};
 use super::super::order;
-use super::super::publish::{demoted_of, first_root, settled, Published, UnitView};
+use super::super::publish::{demoted_of, first_root, settled_folder, Published, UnitView};
 use super::super::records::{text, Kind};
 use super::super::scan::{self, sort_word, UNANCHORED};
 use super::super::terms::{Cursor, Dict};
@@ -112,7 +112,7 @@ impl FolderCache {
                 self.buf.push_str(&String::from_utf8_lossy(&p));
             }
         }
-        let s = settled(&self.buf);
+        let s = settled_folder(&self.buf);
         let ok = only_in.contains_folder_path(&s);
         self.slots[idx] = FolderCacheSlot {
             key: folder,
@@ -731,7 +731,7 @@ where
                         fp.push('\\');
                         fp.push_str(&String::from_utf8_lossy(p));
                     }
-                    last_folder_settled = super::super::publish::settled(&fp);
+                    last_folder_settled = settled_folder(&fp);
                 }
                 let full_settled = if name.is_ascii()
                     && !name.contains('/')

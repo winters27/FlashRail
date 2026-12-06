@@ -17,7 +17,7 @@ use flashrail_match::filters::Filters;
 use super::super::base::{BaseView, SUB};
 use super::super::index::{ForceRoute, SearchBounds};
 use super::super::order;
-use super::super::publish::{demoted_of, first_root, settled, Published, UnitView};
+use super::super::publish::{demoted_of, first_root, settled, settled_folder, Published, UnitView};
 use super::super::records::{text, Kind};
 use super::super::scan::{self, UNANCHORED};
 use super::super::terms::Dict;
@@ -454,7 +454,7 @@ impl LazyPathPred {
                 sets_used: 0,
             };
         }
-        let mount_lower = settled(mount);
+        let mount_lower = settled_folder(mount);
         let mut marks = Vec::new();
         let mut extra = Vec::new();
         let mut sets_used = 0usize;
@@ -750,7 +750,7 @@ impl PathFolderCache {
             self.buf.push('\\');
             self.buf.push_str(&String::from_utf8_lossy(part));
         }
-        let s = settled(&self.buf);
+        let s = settled_folder(&self.buf);
         let only_in_ok = !only_in.active || only_in.contains_folder_path(&s);
         let flags = if only_in_ok { FLAG_ONLY_IN } else { 0 };
 
@@ -1625,7 +1625,7 @@ pub(super) fn search_strict_path(
     }
     let newest = filters.sorts_newest_first();
     let only_in = OnlyIn::resolve(only_in_raw, &unit.mount, &base, &unit.tree);
-    let mount_lower = settled(&unit.mount);
+    let mount_lower = settled_folder(&unit.mount);
 
     let skip_base =
         base.entries() == 0 || (only_in.active && only_in.intervals.is_empty());

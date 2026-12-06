@@ -28,7 +28,7 @@ use flashrail_match::scope::SYSTEM;
 use super::super::base::{BaseView, SUB};
 use super::super::index::{ForceRoute, SearchBounds};
 use super::super::order;
-use super::super::publish::{settled, Published, Row, UnitView};
+use super::super::publish::{settled, settled_folder, Published, Row, UnitView};
 use super::super::records::{text, Kind};
 use super::super::scan;
 use super::super::scope::{step, Context as Rule};
@@ -161,8 +161,18 @@ impl LooseFolderCache {
             let mut path = root.written.clone();
             let mut depth = 0u32;
             let mut demoted = false;
+            let mut saw_blind = false;
             let mut ok = true;
             for &(step_key, step_parent, ref step_name) in chain[..steps].iter().rev() {
+                if !unit.tree.is_current(base, step_parent) {
+                    saw_blind = true;
+                }
+                // An outer root crossing a blind parent cannot trust its stale `kind` to claim an
+                // active named root ahead of that root's own walk (Seed 82).
+                if saw_blind && unit.tree.roots.iter().any(|&(_, k)| k == step_key) {
+                    ok = false;
+                    break;
+                }
                 let Some(kind) = unit.tree.kind_of(base, step_key) else {
                     ok = false;
                     break;
@@ -195,7 +205,7 @@ impl LooseFolderCache {
             let only_in_ok = if only_in_prefixes.is_empty() {
                 true
             } else {
-                let s = settled(&path);
+                let s = settled_folder(&path);
                 only_in_prefixes.iter().any(|pfx| {
                     let trimmed = pfx.trim_end_matches('\\');
                     s == trimmed || s.starts_with(pfx.as_str())
@@ -2341,7 +2351,7 @@ where
             continue;
         };
         let written = r.written.trim_end_matches(['\\', '/']).to_string();
-        let written_lower = settled(&written);
+        let written_lower = settled_folder(&written);
         let base_ord = base.ordinal(r.key);
         roots.push(LooseRoot {
             idx: idx as u16,
