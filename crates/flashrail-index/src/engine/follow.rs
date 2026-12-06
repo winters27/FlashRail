@@ -1913,9 +1913,10 @@ fn same_names(one: &[Vec<u16>], two: &[Vec<u16>]) -> bool {
             .all(|(a, b)| same_name(false, &records::wtf8(a), &records::wtf8(b)))
 }
 
-/// The placed folders of a unit whose newest header says `Refused` (SECTION-SCOPE 3.2, R7 5.1),
-/// plus placed folders on a named root's way holding a refused `Probe` (`kib == 1`, D329 item 1,
-/// K21): a folder with records by its newest record, every other by its base header, in key order.
+/// The placed folders of a unit whose newest header says `Refused` (SECTION-SCOPE 3.2, R7 5.1) or
+/// `case_sensitive == true` (NTFS `CaseFlagClear` emits no journal record, V5 seed 194), plus
+/// placed folders on a named root's way holding a refused `Probe` (`kib == 1`, D329 item 1, K21):
+/// a folder with records by its newest record, every other by its base header, in key order.
 fn refused_of(index: &Index, store: &dyn Storage, id: UnitId) -> Result<Vec<u64>, StoreError> {
     let (Some(tables), Some(tree), Some(scope)) =
         (index.tables(id), index.tree(id), index.unit_scope(id))
@@ -1928,11 +1929,14 @@ fn refused_of(index: &Index, store: &dyn Storage, id: UnitId) -> Result<Vec<u64>
         let mut out: Vec<u64> = read
             .folders
             .values()
-            .filter(|folder| folder.header.outcome == Outcome::Refused)
+            .filter(|folder| {
+                folder.header.outcome == Outcome::Refused || folder.header.case_sensitive
+            })
             .map(|folder| folder.header.key)
             .collect();
         for ordinal in 0..base.folders() {
-            if base.folder_facts(ordinal).0 != Outcome::Refused {
+            let (outcome, case_sensitive) = base.folder_facts(ordinal);
+            if outcome != Outcome::Refused && !case_sensitive {
                 continue;
             }
             let key = base.folder_key(ordinal);

@@ -5940,6 +5940,66 @@ fn a_refused_folder_is_asked_once_an_open() {
     );
 }
 
+/// A non-refused `case_sensitive` folder whose flag clears without emitting a journal record
+/// (`CaseFlagClear`, V5 seed 194) is asked at the next open so case-folded named roots below it
+/// answer, and is not asked again once its stored flag is false.
+#[test]
+fn a_case_sensitive_folder_cleared_without_a_record_is_asked_at_open() {
+    let mut fake = small(SourceKind::Journal);
+    made(&mut fake, "A\\sub", true, 1);
+    made(&mut fake, "A\\sub\\hello.txt", false, 1);
+    let set_case = |on: bool| FsOp::CaseSensitive {
+        unit: 0,
+        path: names_of("A"),
+        on,
+    };
+    assert!(fake.disk.apply(&set_case(true), 1));
+    let mut sc = scope();
+    sc.excluded.push("C:\\A".into());
+    sc.roots.push("C:\\A\\SUB".into());
+    let mut engine = engine_on(&mut fake, sc.clone(), 16);
+    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    assert!(
+        !paths(&engine.index, &fake).contains(&"C:\\A\\SUB\\hello.txt".to_string()),
+        "precondition: C:\\A\\SUB\\hello.txt must not answer while A is case-sensitive"
+    );
+    // Clear `case_sensitive` on `A` without emitting any journal record.
+    assert!(fake.disk.apply(&set_case(false), 2));
+    fake.calls = Some(Vec::new());
+    drop(engine);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+    let mut engine = engine_on(&mut fake, sc.clone(), 16);
+    assert!(
+        rested(&mut engine, &mut fake),
+        "reopen after recordless CaseFlagClear did not settle"
+    );
+    assert!(
+        listed(&fake).contains(&2),
+        "case_sensitive folder A was not asked at open: {:?}",
+        listed(&fake)
+    );
+    let answered = paths(&engine.index, &fake);
+    assert!(
+        answered.contains(&"C:\\A\\SUB\\hello.txt".to_string()),
+        "named root C:\\A\\SUB did not answer after recordless CaseFlagClear and reopen: {answered:?}"
+    );
+    // A second reopen must not ask `A` again now that its stored flag is false.
+    fake.calls = Some(Vec::new());
+    drop(engine);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+    let mut engine = engine_on(&mut fake, sc, 16);
+    assert!(rested(&mut engine, &mut fake), "second reopen did not settle");
+    assert!(
+        !listed(&fake).contains(&2),
+        "A should not be asked at open once case_sensitive is false: {:?}",
+        listed(&fake)
+    );
+}
+
 /// `\G\.ignore` (`*.tmp`) and `\G\H\I\a.tmp`: keys 1 (the root), 2 (G), 3 (H) and 4 (I).
 fn ignored_tree() -> Fake {
     let mut ignore = leaf(".ignore");

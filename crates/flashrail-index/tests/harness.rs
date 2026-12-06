@@ -804,19 +804,25 @@ fn apply_op(model: &mut Model, disk: &mut Disk, keys: &mut KeyMap, op: &Op, at: 
                 });
             }
         }
-        if let Action::Refused {
-            unit,
-            path,
-            on: false,
-        } = action
-        {
-            if !record {
-                if let Some(folder) = model.spelled_path(*unit, path) {
-                    out.events.push(Event::Regained {
-                        unit: *unit,
-                        folder,
-                    });
-                }
+        let regained = match action {
+            Action::Refused {
+                unit,
+                path,
+                on: false,
+            } => (!record).then_some((*unit, path)),
+            // NTFS `CaseFlagClear` emits zero journal records (`volume.rs`), so like a recordless
+            // `Refused { on: false }` a case-folded path below `path` is regained at the next
+            // open (V5 seed 194).
+            Action::CaseSensitive {
+                unit,
+                path,
+                on: false,
+            } => Some((*unit, path)),
+            _ => None,
+        };
+        if let Some((unit, path)) = regained {
+            if let Some(folder) = model.spelled_path(unit, path) {
+                out.events.push(Event::Regained { unit, folder });
             }
         }
         reach.sort();
@@ -5992,15 +5998,19 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
                     }
                 }
             }
-            if op
+            let recordless_refused = op
                 .actions
                 .iter()
                 .any(|action| matches!(action, Action::Refused { on: false, .. }))
                 && !op
                     .platform
                     .iter()
-                    .any(|platform| matches!(platform, Platform::SecurityRecord { .. }))
-            {
+                    .any(|platform| matches!(platform, Platform::SecurityRecord { .. }));
+            let recordless_case_clear = op
+                .actions
+                .iter()
+                .any(|action| matches!(action, Action::CaseSensitive { on: false, .. }));
+            if recordless_refused || recordless_case_clear {
                 restart_next = true;
             }
         }
