@@ -314,6 +314,10 @@ pub struct TermsBuilt {
     pub run_bytes: u64,
 }
 
+/// Maximum number of runs merged simultaneously so private merge memory stays O(1) even at
+/// 20M+ entries under Pressure (1 MB runs -> thousands of runs).
+const MAX_MERGE_FANIN: usize = 64;
+
 /// Fixed-memory inverted term run builder over [`Storage`].
 pub struct TermRuns {
     run_bytes: usize,
@@ -584,15 +588,121 @@ impl TermRuns {
         })
     }
 
+    fn merge_batch_to_run(
+        &mut self,
+        io: &mut dyn Storage,
+        batch: &[String],
+        write_cap: usize,
+    ) -> Result<String, StoreError> {
+        let merged_name = format!("{}-m-{}.tmp", self.scratch, self.made);
+        self.made += 1;
+        let giant_name = format!("{}-giant.tmp", self.scratch);
+        let chunk = (self.run_bytes / batch.len().max(1)).clamp(4096, 16 * 1024);
+        let mut maps: Vec<MapId> = Vec::with_capacity(batch.len());
+        let result = (|| -> Result<u64, StoreError> {
+            for name in batch {
+                maps.push(io.map(name, true)?);
+            }
+            let mut readers: Vec<RunCursor> = Vec::with_capacity(maps.len());
+            let mut heap: BinaryHeap<Reverse<(Vec<u8>, u32, usize)>> =
+                BinaryHeap::with_capacity(maps.len());
+            for (idx, &map) in maps.iter().enumerate() {
+                let mut cur = RunCursor {
+                    map,
+                    pos: 0,
+                    buf: Vec::new(),
+                    at: 0,
+                    chunk,
+                    done: false,
+                    term: Vec::new(),
+                    id: 0,
+                    left: 0,
+                    live: true,
+                };
+                cur.advance(io)?;
+                if cur.live {
+                    heap.push(Reverse((cur.term.clone(), cur.id, idx)));
+                }
+                readers.push(cur);
+            }
+            let mut out = Out::create(io, merged_name.clone(), write_cap)?;
+            let mut emitter = TermEmitter::new(giant_name.clone(), write_cap);
+            let mut cur_term: Vec<u8> = Vec::new();
+            while let Some(Reverse((term, id, idx))) = heap.pop() {
+                if term != cur_term {
+                    if !cur_term.is_empty() {
+                        emitter.flush_run_term(io, &mut out, &cur_term)?;
+                    }
+                    cur_term = term;
+                }
+                emitter.push_id(io, id)?;
+                readers[idx].advance(io)?;
+                if readers[idx].live {
+                    heap.push(Reverse((readers[idx].term.clone(), readers[idx].id, idx)));
+                }
+            }
+            if !cur_term.is_empty() {
+                emitter.flush_run_term(io, &mut out, &cur_term)?;
+            }
+            let (written, _) = out.finish(io)?;
+            Ok(written)
+        })();
+        for map in maps {
+            io.unmap(map);
+        }
+        let mut stopped = false;
+        for name in batch {
+            if let Err(StoreError::Stopped) = io.close(name) {
+                stopped = true;
+            }
+        }
+        if let Err(StoreError::Stopped) = io.close(&giant_name) {
+            stopped = true;
+        }
+        match result {
+            Ok(written) => {
+                if stopped {
+                    let _ = io.close(&merged_name);
+                    return Err(StoreError::Stopped);
+                }
+                self.stats.0 += 1;
+                self.stats.1 += written;
+                Ok(merged_name)
+            }
+            Err(err) => {
+                if let Err(StoreError::Stopped) = io.close(&merged_name) {
+                    return Err(StoreError::Stopped);
+                }
+                if stopped {
+                    return Err(StoreError::Stopped);
+                }
+                Err(err)
+            }
+        }
+    }
+
     fn finish_disk(
-        self,
+        mut self,
         io: &mut dyn Storage,
         fst_file: &str,
         post_file: &str,
         write_cap: usize,
         on_term: &mut impl FnMut(&[u8], u32, u64) -> Result<(), StoreError>,
     ) -> Result<TermsBuilt, StoreError> {
-        let chunk = (self.run_bytes / self.runs.len().max(1)).clamp(4096, 64 * 1024);
+        // Multi-pass bounded fan-in so merge RAM stays O(1) even with thousands of 1 MB runs.
+        while self.runs.len() > MAX_MERGE_FANIN {
+            let batch: Vec<String> = self.runs.drain(..MAX_MERGE_FANIN).collect();
+            match self.merge_batch_to_run(io, &batch, write_cap) {
+                Ok(merged) => self.runs.push(merged),
+                Err(err) => {
+                    if let Err(StoreError::Stopped) = self.abort(io) {
+                        return Err(StoreError::Stopped);
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        let chunk = (self.run_bytes / self.runs.len().max(1)).clamp(4096, 16 * 1024);
         let mut maps: Vec<(String, MapId)> = Vec::with_capacity(self.runs.len());
         let giant_name = format!("{}-giant.tmp", self.scratch);
         let result = (|| -> Result<TermsBuilt, StoreError> {
@@ -938,5 +1048,56 @@ impl TermEmitter {
         }
         self.ids.clear();
         Ok((count, start))
+    }
+
+    /// Writes one merged term in intermediate run format (`[len: u16][term][count: u32][deltas]`).
+    fn flush_run_term(
+        &mut self,
+        io: &mut dyn Storage,
+        run_out: &mut Out,
+        term: &[u8],
+    ) -> Result<(), StoreError> {
+        let len = u16::try_from(term.len()).map_err(|_| StoreError::Missing)?;
+        run_out.put(io, &len.to_le_bytes())?;
+        run_out.put(io, term)?;
+        if let Some(out) = self.giant_out.take() {
+            let count = self.giant_count;
+            let (delta_len, _) = out.finish(io)?;
+            run_out.put(io, &count.to_le_bytes())?;
+            let map = io.map(&self.giant_name, true)?;
+            let copy_res = (|| -> Result<(), StoreError> {
+                let mut pos = 0u64;
+                while pos < delta_len {
+                    let want = ((delta_len - pos) as usize).min(64 * 1024);
+                    let chunk = io.view_at(map, pos, want)?;
+                    if chunk.is_empty() {
+                        return Err(StoreError::Missing);
+                    }
+                    run_out.put(io, &chunk)?;
+                    pos += chunk.len() as u64;
+                }
+                Ok(())
+            })();
+            io.unmap(map);
+            let close_res = io.close(&self.giant_name);
+            copy_res?;
+            if let Err(StoreError::Stopped) = close_res {
+                return Err(StoreError::Stopped);
+            }
+            self.giant_count = 0;
+            self.giant_prev = 0;
+            return Ok(());
+        }
+        let count = self.ids.len() as u32;
+        run_out.put(io, &count.to_le_bytes())?;
+        let mut prev = 0u32;
+        for &id in &self.ids {
+            self.var.clear();
+            put_varint(&mut self.var, u64::from(id - prev));
+            run_out.put(io, &self.var)?;
+            prev = id;
+        }
+        self.ids.clear();
+        Ok(())
     }
 }

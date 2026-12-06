@@ -64,6 +64,7 @@ impl Index {
         unit.kept = Kept::default();
         unit.hidden_since = None;
         unit.kept_since = None;
+        unit.hash_since = None;
         unit.ragged = 0;
         let mut maps = old.base.maps();
         maps.extend(old.list.take());

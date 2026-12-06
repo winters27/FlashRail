@@ -284,3 +284,995 @@ fn a_dictionary_of_too_many_terms_is_refused() {
     assert_eq!(trunc.try_next(&[5u8, 1u8]).expect("first"), Some(1));
     assert_eq!(trunc.try_next(&[5u8, 1u8]).err(), Some(TermsError::CorruptPost));
 }
+
+// ------------------------------------------------------------------ B1 tests
+
+mod b1 {
+    use std::collections::{BTreeMap, HashMap};
+
+    use flashrail_index::engine::base::{
+        self, Base, MAX_STORED_SETS, STORED_SET_CAP,
+    };
+    use flashrail_index::engine::build::{self, BuildJob, FolderContent, Live, Plan, Progress};
+    use flashrail_index::engine::index::{Bounds, Index, Listed, Scope, UnitBatch, UnitMeta};
+    use flashrail_index::engine::memory::State;
+    use flashrail_index::engine::records::{
+        self, crc32, Commit, Entry, Header as RecHeader, Kind, ListHeader, Outcome,
+    };
+    use flashrail_index::engine::storage::{self, Current, Replace};
+    use flashrail_index::engine::terms::{Cursor, Dict};
+    use flashrail_index::platform::fake::store::FakeStore;
+    use flashrail_index::platform::fake::Fake;
+    use flashrail_index::platform::{MapId, Storage, StoreError};
+
+    struct MapLive {
+        folders: HashMap<u64, (Outcome, Vec<Entry>)>,
+    }
+
+    impl MapLive {
+        fn new() -> Self {
+            MapLive {
+                folders: HashMap::new(),
+            }
+        }
+        fn put(&mut self, key: u64, outcome: Outcome, mut entries: Vec<Entry>) {
+            entries.sort_by(|a, b| a.name.cmp(&b.name));
+            self.folders.insert(key, (outcome, entries));
+        }
+    }
+
+    impl Live for MapLive {
+        fn content(
+            &mut self,
+            _io: &dyn Storage,
+            key: u64,
+        ) -> Result<Option<FolderContent>, StoreError> {
+            Ok(self.folders.get(&key).map(|(outcome, entries)| FolderContent {
+                outcome: *outcome,
+                case_sensitive: false,
+                entries: entries.clone(),
+            }))
+        }
+    }
+
+    fn file(name: &str, kib: u32, time: u32) -> Entry {
+        Entry {
+            name: name.as_bytes().to_vec(),
+            kind: Kind::File,
+            hidden: false,
+            kib,
+            time,
+            key: 0,
+        }
+    }
+
+    fn dir(name: &str, key: u64) -> Entry {
+        Entry {
+            name: name.as_bytes().to_vec(),
+            kind: Kind::Folder,
+            hidden: false,
+            kib: 0,
+            time: 100,
+            key,
+        }
+    }
+
+    fn listed(key: u64, parent: u64, path_parts: &[&str], outcome: Outcome, mut entries: Vec<Entry>) -> Listed {
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        let names: Vec<Vec<u8>> = path_parts.iter().map(|s| s.as_bytes().to_vec()).collect();
+        Listed {
+            header: RecHeader {
+                key,
+                parent,
+                name: names.last().cloned().unwrap_or_default(),
+                path: records::join_path(&names),
+                time: 100,
+                hidden: false,
+                outcome,
+                case_sensitive: false,
+                stamp: 0,
+            },
+            entries,
+        }
+    }
+
+    fn run_all_steps(index: &mut Index, fake: &mut Fake) {
+        for _ in 0..512 {
+            if !index.wants_a_step() {
+                break;
+            }
+            index.step(fake).expect("step");
+        }
+    }
+
+    fn unit_strict(index: &Index, unit_id: u32) -> bool {
+        let shared = index.shared();
+        let shared = shared.borrow();
+        let mapped = shared.mapped.as_ref().expect("mapped publish");
+        mapped
+            .units
+            .iter()
+            .find(|u| u.unit == unit_id)
+            .expect("unit in publish")
+            .strict
+    }
+
+    fn base_plan(roots: Vec<u64>, run_bytes: usize) -> Plan {
+        Plan {
+            unit: 0,
+            n: 1,
+            root: 1,
+            roots,
+            demote_system: true,
+            system_hash: base::system_hash(),
+            noise_version: 1,
+            defaults_version: 1,
+            digest: 42,
+            run_bytes,
+            attempt: 0,
+            mem_check_bytes: 4096,
+        }
+    }
+
+    /// Stored post-spread folder bit sets in `pfx.bin` equal a direct walk of `terms.fst` +
+    /// reverse-ordinal spread, reaching two levels (own folder + child folder) and never three.
+    /// Also checks `pfx.bin` `s_postings` / `f_terms`, `size.bin`, `maxmarks`, and `x`/`d`
+    /// time-order postings.
+    #[test]
+    fn stored_sets_equal_the_walk() {
+        let mut live = MapLive::new();
+        let mut root_kids = Vec::new();
+        let mut next_key = 2u64;
+
+        // 4,150 folders under prefix `a` (`a0000`..`a4149`), passing `STORED_SET_CAP` (4,096)
+        // for 1-byte prefix `a`. The first 20 also have a child folder (`child_k`) and a
+        // grandchild folder (`grand_k`) so we verify two-level spread and no three-level cascade.
+        let mut special_child_keys = Vec::new();
+        let mut special_grand_keys = Vec::new();
+        for i in 0u32..4_150 {
+            let k = next_key;
+            next_key += 1;
+            let name = format!("a{i:04}");
+            root_kids.push(dir(&name, k));
+            if i < 20 {
+                let ck = next_key;
+                next_key += 1;
+                let gk = next_key;
+                next_key += 1;
+                special_child_keys.push((k, ck));
+                special_grand_keys.push(gk);
+                live.put(
+                    k,
+                    Outcome::Listed,
+                    vec![
+                        file(&format!("f-{i}.txt"), 10 + i, 1000 + i),
+                        dir(&format!("sub{i}"), ck),
+                    ],
+                );
+                live.put(
+                    ck,
+                    Outcome::Listed,
+                    vec![
+                        file(&format!("mid.{i}.log"), 5 + i, 2000 + i),
+                        dir(&format!("deep{i}"), gk),
+                    ],
+                );
+                live.put(
+                    gk,
+                    Outcome::Listed,
+                    vec![file(&format!("leaf'{i}.rs"), 1 + i, 3000 + i)],
+                );
+            } else {
+                live.put(k, Outcome::Listed, vec![file("x.bin", i % 50, 500 + i)]);
+            }
+        }
+        // Add a folder whose name joins to nothing (`---`) and a link with an extension.
+        let dash_key = next_key;
+        root_kids.push(dir("---", dash_key));
+        live.put(
+            dash_key,
+            Outcome::Listed,
+            vec![
+                Entry {
+                    name: b"shortcut.lnk".to_vec(),
+                    kind: Kind::Link,
+                    hidden: false,
+                    kib: 99,
+                    time: 9_999,
+                    key: next_key + 1,
+                },
+                Entry {
+                    name: b"cloud-dir".to_vec(),
+                    kind: Kind::Partial,
+                    hidden: false,
+                    kib: 0,
+                    time: 8_888,
+                    key: next_key + 2,
+                },
+            ],
+        );
+        live.put(1, Outcome::Listed, root_kids);
+
+        let mut store = FakeStore::new(7);
+        let (header, _) = build::build(&mut store, &base_plan(vec![1], 64 * 1024), &mut live)
+            .expect("build base v3");
+        let base = build::read(&store, 0, 1, true).expect("read base v3");
+        assert_eq!(base.header, header);
+        let view = base.view(&store).expect("view");
+        let pfx = view.pfx().expect("valid pfx.bin");
+
+        // Prefix `a` has > 4,096 `f` terms so it MUST have a stored set.
+        let a_entry = pfx.get(b"a").expect("prefix 'a' in pfx.bin");
+        assert!(
+            a_entry.f_terms > STORED_SET_CAP,
+            "expected > {STORED_SET_CAP} f terms for 'a', got {}",
+            a_entry.f_terms
+        );
+        assert!(a_entry.set_idx.is_some(), "prefix 'a' must have a stored set");
+        assert!(pfx.set_count() >= 1 && pfx.set_count() <= MAX_STORED_SETS);
+
+        // Independently walk `terms.fst` for every stored set and compare byte-for-byte.
+        let dict = Dict::open(view.terms_bytes(), view.header.terms).expect("open dict");
+        let folders = view.folders() as usize;
+        let bit_bytes = folders.div_ceil(64).max(1) * 8;
+        for idx in 0..pfx.set_count() {
+            let (prefix, stored_bits) = pfx.stored_set(idx).expect("stored set");
+            let mut walked = vec![0u8; bit_bytes];
+            let mut query = vec![b'f'];
+            query.extend_from_slice(prefix);
+            dict.for_each_prefix(&query, |_, off| {
+                let mut cur = Cursor::open(view.post_bytes(), off)?;
+                while let Some(ord) = cur.try_next(view.post_bytes())? {
+                    let o = ord as usize;
+                    walked[o / 8] |= 1 << (o % 8);
+                }
+                Ok(true)
+            })
+            .expect("walk f prefix");
+            // Reverse-ordinal spread (one level: own -> child, never grandchild).
+            for ord in (1..folders).rev() {
+                if let Some((par, _)) = view.folder_parent(ord as u32) {
+                    let p = par as usize;
+                    if (walked[p / 8] >> (p % 8)) & 1 != 0 {
+                        walked[ord / 8] |= 1 << (ord % 8);
+                    }
+                }
+            }
+            assert_eq!(
+                stored_bits,
+                walked.as_slice(),
+                "stored set #{idx} for prefix {prefix:?} differs from walked+spread set"
+            );
+        }
+
+        // Verify spread semantics explicitly on `a`: own folder set, child set, grandchild clear!
+        let a_bits = pfx.stored_set_for(b"a").expect("stored set for 'a'");
+        let bit_is_set = |ord: u32| (a_bits[ord as usize / 8] >> (ord as usize % 8)) & 1 != 0;
+        for &(own_key, child_key) in &special_child_keys {
+            let own_ord = view.ordinal(own_key).expect("own ord");
+            let child_ord = view.ordinal(child_key).expect("child ord");
+            assert!(bit_is_set(own_ord), "own folder must be set");
+            assert!(
+                bit_is_set(child_ord),
+                "child folder must be set by reverse spread (fails if spread is dropped)"
+            );
+        }
+        for &grand_key in &special_grand_keys {
+            let grand_ord = view.ordinal(grand_key).expect("grand ord");
+            assert!(
+                !bit_is_set(grand_ord),
+                "grandchild folder must NOT be set (spread reaches 2 levels, not 3)"
+            );
+        }
+
+        // Verify `pfx.bin` `s_postings` and `f_terms` match a full walk of `terms.fst`.
+        let mut expected_s: BTreeMap<Vec<u8>, u64> = BTreeMap::new();
+        let mut expected_f: BTreeMap<Vec<u8>, u32> = BTreeMap::new();
+        dict.for_each_prefix(b"s", |term, off| {
+            let count = Cursor::count(view.post_bytes(), off)? as u64;
+            if term.len() >= 2 {
+                *expected_s.entry(term[1..2].to_vec()).or_default() += count;
+            }
+            if term.len() >= 3 {
+                *expected_s.entry(term[1..3].to_vec()).or_default() += count;
+            }
+            Ok(true)
+        })
+        .expect("walk s");
+        dict.for_each_prefix(b"f", |term, _| {
+            if term.len() >= 2 {
+                *expected_f.entry(term[1..2].to_vec()).or_default() += 1;
+            }
+            if term.len() >= 3 {
+                *expected_f.entry(term[1..3].to_vec()).or_default() += 1;
+            }
+            Ok(true)
+        })
+        .expect("walk f");
+        for (p, s_cnt) in &expected_s {
+            let e = pfx.get(p).expect("s prefix in pfx.bin");
+            assert_eq!(e.s_postings, *s_cnt, "s_postings mismatch for {p:?}");
+        }
+        for (p, f_cnt) in &expected_f {
+            let e = pfx.get(p).expect("f prefix in pfx.bin");
+            assert_eq!(e.f_terms, *f_cnt, "f_terms mismatch for {p:?}");
+        }
+
+        // Verify `size.bin` equals all non-folder answering entries sorted by `(kib, rank)`.
+        let mut expected_sizes: Vec<(u32, u32)> = (0..view.entries())
+            .filter_map(|rank| {
+                let e = view.entry(rank);
+                if e.kind.answers() && !matches!(e.kind, Kind::Folder | Kind::Partial) {
+                    let kib = if e.kind == Kind::File { e.kib } else { 0 };
+                    Some((kib, rank))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        expected_sizes.sort_unstable();
+        assert_eq!(view.size_count() as usize, expected_sizes.len());
+        for (i, &(_, rank)) in expected_sizes.iter().enumerate() {
+            assert_eq!(view.size_rank(i as u32), rank, "size.bin rank at {i}");
+        }
+
+        // Verify `header.maxmarks` per bucket.
+        let mut expected_marks = vec![0u32; 512];
+        for b in 0..512usize {
+            let (from, to) = (view.bucket_start(b), view.bucket_start(b + 1));
+            for rank in from..to {
+                let name = String::from_utf8_lossy(view.entry(rank).name);
+                expected_marks[b] = expected_marks[b].max(base::joining_marks(&name));
+            }
+            assert_eq!(view.maxmarks(b), expected_marks[b], "maxmarks bucket {b}");
+        }
+
+        // Verify `d` postings include `Partial` and `x` postings include `Link` in time order.
+        let d_off = dict.get(b"d").expect("d term present");
+        let mut d_cur = Cursor::open(view.post_bytes(), d_off).expect("d cur");
+        let mut d_tpos = Vec::new();
+        d_cur.collect_into(view.post_bytes(), &mut d_tpos).expect("d collect");
+        let expected_d: Vec<u32> = (0..view.entries())
+            .filter(|&tpos| {
+                let r = view.time_rank(tpos);
+                matches!(view.entry(r).kind, Kind::Folder | Kind::Partial)
+            })
+            .collect();
+        assert_eq!(d_tpos, expected_d, "d postings must be all Folder|Partial in time order");
+
+        let lnk_off = dict.get(b"xlnk").expect("xlnk term present for Link");
+        let mut lnk_cur = Cursor::open(view.post_bytes(), lnk_off).expect("xlnk cur");
+        let mut lnk_tpos = Vec::new();
+        lnk_cur
+            .collect_into(view.post_bytes(), &mut lnk_tpos)
+            .expect("xlnk collect");
+        assert_eq!(lnk_tpos.len(), 1);
+        assert_eq!(view.entry(view.time_rank(lnk_tpos[0])).name, b"shortcut.lnk");
+    }
+
+    /// 6.4 nested-root demotion: outer before inner keeps everything demoted; inner before outer
+    /// undemotes the inner subtree while demoting `Windows` directly below it; when the first root
+    /// is locked (Refused) at L it is absent from `Plan.roots`, and once unlocked the unit is
+    /// loose until rebuilt, then strict.
+    #[test]
+    fn nested_roots_demote_by_the_first() {
+        let meta = || UnitMeta {
+            id: 0,
+            mount: "C:".into(),
+            root: 1,
+            present: true,
+        };
+        let build_scenario = |roots: Vec<String>, steam_refused: bool| {
+            let mut fake = Fake::new(21);
+            let scope = Scope {
+                roots,
+                implicit: Vec::new(),
+                excluded: Vec::new(),
+                drop_system: false,
+                noise_version: 1,
+                defaults_version: 1,
+            };
+            let mut index =
+                Index::open(&mut fake, 1, scope, Bounds::FULL, vec![meta()]).expect("open");
+            let mut listings = vec![
+                listed(1, 0, &[], Outcome::Listed, vec![dir("Program Files", 2)]),
+                listed(
+                    2,
+                    1,
+                    &["Program Files"],
+                    Outcome::Listed,
+                    vec![dir("Steam", 3)],
+                ),
+            ];
+            if steam_refused {
+                listings.push(listed(
+                    3,
+                    2,
+                    &["Program Files", "Steam"],
+                    Outcome::Refused,
+                    vec![],
+                ));
+            } else {
+                listings.push(listed(
+                    3,
+                    2,
+                    &["Program Files", "Steam"],
+                    Outcome::Listed,
+                    vec![file("app.exe", 4, 500), dir("Windows", 4)],
+                ));
+                listings.push(listed(
+                    4,
+                    3,
+                    &["Program Files", "Steam", "Windows"],
+                    Outcome::Listed,
+                    vec![file("inner.txt", 1, 600)],
+                ));
+            }
+            index
+                .batch(
+                    &mut fake,
+                    vec![UnitBatch {
+                        unit: 0,
+                        listings,
+                        cursor: None,
+                    }],
+                )
+                .expect("batch");
+            index.start(true);
+            run_all_steps(&mut index, &mut fake);
+            assert!(index.settled(), "rebuild did not settle");
+            (index, fake)
+        };
+
+        let base_demoted = |index: &Index, fake: &Fake| -> HashMap<String, bool> {
+            let base = index.tables(0).expect("tables").base.clone();
+            let view = base.view(&fake.store).expect("view");
+            let mut out = HashMap::new();
+            for rank in 0..view.entries() {
+                let e = view.entry(rank);
+                out.insert(String::from_utf8_lossy(e.name).into_owned(), e.demoted());
+            }
+            out
+        };
+
+        // Case 1: outer `C:\` before inner `C:\Program Files\Steam` -> Steam is demoted throughout.
+        let (index1, fake1) = build_scenario(
+            vec!["C:\\".into(), "C:\\Program Files\\Steam".into()],
+            false,
+        );
+        assert!(unit_strict(&index1, 0), "outer-first base should be strict");
+        let dem1 = base_demoted(&index1, &fake1);
+        assert_eq!(dem1["Program Files"], true);
+        assert_eq!(dem1["Steam"], true);
+        assert_eq!(dem1["app.exe"], true, "outer root governs Steam");
+        assert_eq!(dem1["Windows"], true);
+        assert_eq!(dem1["inner.txt"], true);
+        // Matches search walk rows (same demotion as model).
+        let rows1 = index1
+            .search()
+            .query(&fake1.store, "app.exe", &[], 20, 1_800_000_000, 0, true);
+        assert_eq!(rows1.len(), 1);
+        assert!(rows1[0].demoted);
+
+        // Case 2: inner `C:\Program Files\Steam` before outer `C:\` -> Steam takes over!
+        let (index2, fake2) = build_scenario(
+            vec!["C:\\Program Files\\Steam".into(), "C:\\".into()],
+            false,
+        );
+        assert!(unit_strict(&index2, 0), "inner-first base should be strict");
+        let dem2 = base_demoted(&index2, &fake2);
+        assert_eq!(dem2["Program Files"], true);
+        assert_eq!(dem2["Steam"], true, "Steam's own row is yielded by C:\\");
+        assert_eq!(dem2["app.exe"], false, "inner root takes over for its children");
+        assert_eq!(dem2["Windows"], true, "Windows directly under inner root is demoted");
+        assert_eq!(dem2["inner.txt"], true, "inside inner root's Windows is demoted");
+        let rows2 = index2
+            .search()
+            .query(&fake2.store, "app.exe", &[], 20, 1_800_000_000, 0, true);
+        assert_eq!(rows2.len(), 1);
+        assert!(!rows2[0].demoted);
+        let rows2_win = index2
+            .search()
+            .query(&fake2.store, "inner.txt", &[], 20, 1_800_000_000, 0, true);
+        assert_eq!(rows2_win.len(), 1);
+        assert!(rows2_win[0].demoted);
+
+        // Case 3: first root `C:\Program Files\Steam` is Refused at L -> absent from `Plan.roots`;
+        // once it unlocks and answers, `roots_hash` differs -> loose until rebuilt, then strict.
+        let (mut index3, mut fake3) = build_scenario(
+            vec!["C:\\Program Files\\Steam".into(), "C:\\".into()],
+            true,
+        );
+        assert!(unit_strict(&index3, 0), "locked at L, base matches answering roots [C:\\]");
+        let unlocked = vec![
+            listed(
+                3,
+                2,
+                &["Program Files", "Steam"],
+                Outcome::Listed,
+                vec![file("app.exe", 4, 500), dir("Windows", 4)],
+            ),
+            listed(
+                4,
+                3,
+                &["Program Files", "Steam", "Windows"],
+                Outcome::Listed,
+                vec![file("inner.txt", 1, 600)],
+            ),
+        ];
+        index3
+            .batch(
+                &mut fake3,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: unlocked,
+                    cursor: None,
+                }],
+            )
+            .expect("unlock batch");
+        assert!(
+            !unit_strict(&index3, 0),
+            "unlocked first root changes answering roots_hash -> must be loose"
+        );
+        index3.start(true);
+        run_all_steps(&mut index3, &mut fake3);
+        assert!(index3.settled());
+        assert!(
+            unit_strict(&index3, 0),
+            "after rebuild with unlocked root, unit must be strict again"
+        );
+        let dem3 = base_demoted(&index3, &fake3);
+        assert_eq!(dem3["app.exe"], false);
+        assert_eq!(dem3["inner.txt"], true);
+    }
+
+    /// A version 2 base header does not decode at open: the unit is withdrawn and can be crawled
+    /// fresh into a version 3 base.
+    #[test]
+    fn a_version_2_base_is_withdrawn() {
+        let mut fake = Fake::new(31);
+        // Build a synthetic v2 header with valid CRC32 (magic "FRBS", version 2, v2 layout).
+        let mut v2 = Vec::new();
+        v2.extend(b"FRBS");
+        v2.extend(2u32.to_le_bytes());
+        v2.extend(0u32.to_le_bytes()); // unit
+        v2.extend(0u32.to_le_bytes()); // entries
+        v2.extend(1u32.to_le_bytes()); // folders
+        v2.extend(1u64.to_le_bytes()); // root
+        v2.extend(1u32.to_le_bytes()); // noise_version
+        v2.extend(1u32.to_le_bytes()); // defaults_version
+        v2.extend(0u64.to_le_bytes()); // digest
+        v2.extend(0u32.to_le_bytes()); // tdemoted
+        for _ in 0..513 {
+            v2.extend(0u32.to_le_bytes());
+        }
+        for _ in 0..13 {
+            v2.extend(0u64.to_le_bytes());
+        }
+        for _ in 0..13 {
+            v2.extend(0u32.to_le_bytes());
+        }
+        let crc = crc32(&v2);
+        v2.extend(crc.to_le_bytes());
+
+        // Write v2 header, empty list, and CURRENT pointing to (base 1, list 0).
+        let hdr_path = base::file_name(0, 1, "header.bin");
+        fake.store.create(&hdr_path, false).expect("create v2 header");
+        fake.store.write(&hdr_path, 0, &v2).expect("write v2 header");
+        fake.store.flush(&hdr_path).expect("flush v2 header");
+
+        let list_path = storage::list_name(0, 1, 0);
+        let list_hdr = ListHeader {
+            unit: 0,
+            base: 1,
+            list: 0,
+            floor: 1,
+            last: Commit::default(),
+        };
+        fake.store.create(&list_path, false).expect("create list");
+        fake.store
+            .write(&list_path, 0, &list_hdr.encode())
+            .expect("write list header");
+        fake.store.flush(&list_path).expect("flush list");
+
+        storage::install(
+            &mut fake.store,
+            Current {
+                unit: 0,
+                base: 1,
+                list: 0,
+                absent_since: 0,
+            },
+            Replace::Handle,
+        )
+        .expect("install CURRENT");
+
+        let scope = Scope {
+            roots: vec!["C:\\".into()],
+            implicit: Vec::new(),
+            excluded: Vec::new(),
+            drop_system: false,
+            noise_version: 1,
+            defaults_version: 1,
+        };
+        let meta = UnitMeta {
+            id: 0,
+            mount: "C:".into(),
+            root: 1,
+            present: true,
+        };
+        assert!(base::Header::decode(&v2).is_none(), "v2 header must not decode");
+        let mut index =
+            Index::open(&mut fake, 1, scope, Bounds::FULL, vec![meta]).expect("open");
+        assert_eq!(
+            index.pair(0).map(|p| p.0),
+            Some(0),
+            "v2 base 1 must be withdrawn at open so the unit starts at empty base 0 and crawls"
+        );
+        assert_eq!(index.tables(0).expect("t").base.entries(), 0);
+
+        // Crawling fresh and rebuilding installs a working v3 base.
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![listed(
+                        1,
+                        0,
+                        &[],
+                        Outcome::Listed,
+                        vec![file("hello.txt", 2, 100)],
+                    )],
+                    cursor: None,
+                }],
+            )
+            .expect("fresh batch");
+        index.start(true);
+        run_all_steps(&mut index, &mut fake);
+        assert!(index.settled());
+        assert!(unit_strict(&index, 0));
+    }
+
+    /// A root deleted and recreated with a new key, or a base built with a different `SYSTEM`
+    /// hash, moves a header hash while the scope digest is unchanged: the unit becomes loose,
+    /// gets marked for a rebuild, and is strict again after the rebuild.
+    #[test]
+    fn a_moved_roots_hash_marks_a_rebuild() {
+        let meta = || UnitMeta {
+            id: 0,
+            mount: "C:".into(),
+            root: 1,
+            present: true,
+        };
+        let scope = || Scope {
+            roots: vec!["C:\\Work".into()],
+            implicit: Vec::new(),
+            excluded: Vec::new(),
+            drop_system: false,
+            noise_version: 1,
+            defaults_version: 1,
+        };
+
+        // Subcase A: `C:\Work` deleted and recreated with a new folder key (10 -> 20).
+        let mut fake = Fake::new(41);
+        fake.clock.advance(10_000);
+        let mut index =
+            Index::open(&mut fake, 1, scope(), Bounds::FULL, vec![meta()]).expect("open");
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![
+                        listed(1, 0, &[], Outcome::Listed, vec![dir("Work", 10)]),
+                        listed(10, 1, &["Work"], Outcome::Listed, vec![file("a.txt", 1, 200)]),
+                    ],
+                    cursor: None,
+                }],
+            )
+            .expect("initial batch");
+        index.start(true);
+        run_all_steps(&mut index, &mut fake);
+        assert!(index.settled());
+        assert!(unit_strict(&index, 0), "base matches key 10");
+        let old_digest = index.tables(0).expect("t").base.header.digest;
+        let old_roots_hash = index.tables(0).expect("t").base.header.roots_hash;
+
+        // Replace `C:\Work` with key 20 (same settings -> digest unchanged, roots_hash moved!).
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![
+                        listed(1, 0, &[], Outcome::Listed, vec![dir("Work", 20)]),
+                        listed(20, 1, &["Work"], Outcome::Listed, vec![file("b.txt", 1, 300)]),
+                    ],
+                    cursor: None,
+                }],
+            )
+            .expect("recreate Work with key 20");
+        assert!(
+            !unit_strict(&index, 0),
+            "recreated root key moved roots_hash -> must be loose"
+        );
+        assert_eq!(
+            index.tables(0).expect("t").base.header.digest,
+            old_digest,
+            "scope digest did not change"
+        );
+        // Advance past 60 s quiet window and 5 min idle so the derived hash mark starts a rebuild.
+        fake.clock.advance(6 * 60 * 1_000);
+        fake.person.last_input_ms = 0;
+        index.retry(&mut fake).expect("wake starts marked rebuild");
+        assert!(
+            index.wants_a_step(),
+            "moved roots_hash alone must mark and start a rebuild"
+        );
+        run_all_steps(&mut index, &mut fake);
+        assert!(index.settled());
+        assert!(unit_strict(&index, 0), "strict again after rebuild");
+        assert_ne!(
+            index.tables(0).expect("t").base.header.roots_hash,
+            old_roots_hash
+        );
+
+        // Subcase B: `SYSTEM` hash changed (simulated by building a base with a different
+        // `system_hash`, matching an app update that edited `SYSTEM`).
+        let mut fake2 = Fake::new(42);
+        let mut live = MapLive::new();
+        live.put(1, Outcome::Listed, vec![dir("Work", 10)]);
+        live.put(10, Outcome::Listed, vec![file("a.txt", 1, 200)]);
+        // Compute the unit's exact scope digest by opening a scratch index once, or build directly
+        // with `old_digest` (identical scope!).
+        let mut p = base_plan(vec![10], 64 * 1024);
+        p.digest = old_digest;
+        p.system_hash = base::system_hash() ^ 0x55AA;
+        build::build(&mut fake2.store, &p, &mut live).expect("build base with old system_hash");
+        build::flush(&mut fake2.store, 0, 1).expect("flush");
+        let list_path = storage::list_name(0, 1, 0);
+        let list_hdr = ListHeader {
+            unit: 0,
+            base: 1,
+            list: 0,
+            floor: 1,
+            last: Commit::default(),
+        };
+        fake2.store.create(&list_path, false).expect("list");
+        fake2
+            .store
+            .write(&list_path, 0, &list_hdr.encode())
+            .expect("list hdr");
+        // Append matching SCOPE + COMMIT so `open` accepts the list without rescope digest move.
+        let mut stored_scope = flashrail_index::engine::scope::StoredScope::default();
+        stored_scope.noise_version = 1;
+        stored_scope.defaults_version = 1;
+        stored_scope.scope = index.tables(0).expect("t").base.header.digest
+            .eq(&old_digest)
+            .then(|| {
+                let shared = index.shared();
+                let shared = shared.borrow();
+                shared.mapped.as_ref().unwrap().units[0].scope.clone()
+            })
+            .unwrap();
+        let scope_bytes = stored_scope.encode();
+        let commit_bytes = Commit {
+            cursor: None,
+            stamps: 1,
+            flags: 0,
+            since: 0,
+            pending: Vec::new(),
+        }
+        .encode();
+        let off = list_hdr.encode().len() as u64;
+        fake2.store.write(&list_path, off, &scope_bytes).expect("scope");
+        fake2
+            .store
+            .write(&list_path, off + scope_bytes.len() as u64, &commit_bytes)
+            .expect("commit");
+        fake2.store.flush(&list_path).expect("flush list");
+        storage::install(
+            &mut fake2.store,
+            Current {
+                unit: 0,
+                base: 1,
+                list: 0,
+                absent_since: 0,
+            },
+            Replace::Handle,
+        )
+        .expect("install");
+
+        fake2.clock.advance(6 * 60 * 1_000);
+        fake2.person.last_input_ms = 0;
+        let mut index2 =
+            Index::open(&mut fake2, 1, scope(), Bounds::FULL, vec![meta()]).expect("open 2");
+        assert_eq!(index2.pair(0).map(|p| p.0), Some(1), "v3 base opens");
+        assert!(
+            !unit_strict(&index2, 0),
+            "different system_hash -> must be loose even with matching digest and roots_hash"
+        );
+        index2.retry(&mut fake2).expect("wake starts system_hash rebuild");
+        assert!(
+            index2.wants_a_step(),
+            "different system_hash alone must mark and start a rebuild"
+        );
+        run_all_steps(&mut index2, &mut fake2);
+        assert!(index2.settled());
+        assert!(unit_strict(&index2, 0), "strict after system_hash rebuild");
+        assert_eq!(
+            index2.tables(0).expect("t").base.header.system_hash,
+            base::system_hash()
+        );
+    }
+
+    /// Interrupting a build inside the term phase (both by `State::Critical` and by `StoreError::Full`)
+    /// leaves no open mappings and no scratch files behind.
+    #[test]
+    fn an_interrupted_term_phase_leaves_nothing() {
+        let mut live = MapLive::new();
+        let mut root_kids = Vec::new();
+        for i in 0u32..300 {
+            root_kids.push(file(&format!("alpha-beta-{i:04}.txt"), 10 + i, 1000 + i));
+        }
+        live.put(1, Outcome::Listed, root_kids);
+
+        let holds_nothing = |store: &FakeStore| {
+            store.maps_held() == 0 && !store.files().iter().any(|f| f.contains("\\build-"))
+        };
+
+        // 1. Abandon via `State::Critical` inside `Phase::Terms` (after `kidx.bin` exists, before
+        //    `header.bin`).
+        let mut hit_terms_critical = false;
+        for at in 0u32..200 {
+            let mut store = FakeStore::new(51);
+            let mut job = BuildJob::new(base_plan(vec![1], 4096));
+            let mut asked = 0u32;
+            let ended = loop {
+                let mut memory = || {
+                    asked += 1;
+                    if asked > at {
+                        State::Critical
+                    } else {
+                        State::Calm
+                    }
+                };
+                match job.step(&mut store, &mut live, &mut memory, 100).expect("step") {
+                    Progress::Working => {}
+                    Progress::Abandoned => break true,
+                    Progress::Done(..) => break false,
+                }
+            };
+            assert!(holds_nothing(&store), "critical at {at} leaked scratch or map");
+            if ended
+                && store.exists(&base::file_name(0, 1, "kidx.bin"))
+                && !store.exists(&base::file_name(0, 1, "header.bin"))
+            {
+                hit_terms_critical = true;
+            }
+            if !ended {
+                break;
+            }
+        }
+        assert!(hit_terms_critical, "never interrupted inside Phase::Terms");
+
+        // 2. Fail via `StoreError::Full` during `Phase::Terms` (write failure during term runs /
+        //    terms.fst / post.bin / pfx.bin).
+        let mut hit_terms_full = false;
+        for nth in 1u32..400 {
+            let mut store = FakeStore::new(52);
+            store.fail_write = Some(nth);
+            let res = build::build(&mut store, &base_plan(vec![1], 4096), &mut live);
+            assert!(holds_nothing(&store), "full at write {nth} leaked scratch or map");
+            match res {
+                Ok(_) => break,
+                Err(_) => {
+                    if store.exists(&base::file_name(0, 1, "kidx.bin"))
+                        && !store.exists(&base::file_name(0, 1, "header.bin"))
+                    {
+                        hit_terms_full = true;
+                    }
+                }
+            }
+        }
+        assert!(hit_terms_full, "never triggered StoreError::Full during Phase::Terms");
+    }
+
+    /// Opening an installed base (`crcs = false`) maps its files and reads zero bytes from
+    /// `terms.fst`, `post.bin`, `size.bin` or `pfx.bin` (SECTION-F13B 10).
+    #[test]
+    fn an_open_reads_no_term() {
+        struct WatchStore {
+            inner: FakeStore,
+            reads: std::cell::RefCell<Vec<String>>,
+        }
+        impl Storage for WatchStore {
+            fn create(&mut self, file: &str, d: bool) -> Result<(), StoreError> {
+                self.inner.create(file, d)
+            }
+            fn write(&mut self, file: &str, off: u64, bytes: &[u8]) -> Result<(), StoreError> {
+                self.inner.write(file, off, bytes)
+            }
+            fn set_len(&mut self, file: &str, len: u64) -> Result<(), StoreError> {
+                self.inner.set_len(file, len)
+            }
+            fn flush(&mut self, file: &str) -> Result<(), StoreError> {
+                self.inner.flush(file)
+            }
+            fn close(&mut self, file: &str) -> Result<(), StoreError> {
+                self.inner.close(file)
+            }
+            fn map(&mut self, file: &str, d: bool) -> Result<MapId, StoreError> {
+                self.inner.map(file, d)
+            }
+            fn view(&self, map: MapId) -> Result<Vec<u8>, StoreError> {
+                self.reads.borrow_mut().push(format!("view:{map}"));
+                self.inner.view(map)
+            }
+            fn mapped(&self, map: MapId) -> Result<&[u8], StoreError> {
+                self.inner.mapped(map)
+            }
+            fn view_at(&self, map: MapId, off: u64, len: usize) -> Result<Vec<u8>, StoreError> {
+                self.reads.borrow_mut().push(format!("view_at:{map}:{off}:{len}"));
+                self.inner.view_at(map, off, len)
+            }
+            fn unmap(&mut self, map: MapId) {
+                self.inner.unmap(map)
+            }
+            fn allocated(&self, file: &str) -> Result<u64, StoreError> {
+                self.inner.allocated(file)
+            }
+            fn replace(&mut self, from: &str, to: &str) -> Result<(), StoreError> {
+                self.inner.replace(from, to)
+            }
+            fn replace_by_move(&mut self, from: &str, to: &str) -> Result<(), StoreError> {
+                self.inner.replace_by_move(from, to)
+            }
+            fn delete(&mut self, file: &str) -> Result<(), StoreError> {
+                self.inner.delete(file)
+            }
+            fn read(&self, file: &str) -> Result<Vec<u8>, StoreError> {
+                self.reads.borrow_mut().push(file.to_string());
+                self.inner.read(file)
+            }
+            fn exists(&self, file: &str) -> bool {
+                self.inner.exists(file)
+            }
+            fn files(&self) -> Vec<String> {
+                self.inner.files()
+            }
+            fn lock(&mut self, owner: u32) -> Result<(), StoreError> {
+                self.inner.lock(owner)
+            }
+            fn free_space(&self) -> u64 {
+                self.inner.free_space()
+            }
+        }
+
+        let mut live = MapLive::new();
+        live.put(
+            1,
+            Outcome::Listed,
+            vec![file("alpha.rs", 5, 100), file("beta.txt", 9, 200)],
+        );
+        let mut store = WatchStore {
+            inner: FakeStore::new(61),
+            reads: std::cell::RefCell::new(Vec::new()),
+        };
+        build::build(&mut store, &base_plan(vec![1], 64 * 1024), &mut live).expect("build");
+        store.reads.borrow_mut().clear();
+
+        let opened = Base::open_mapped(&mut store, None, 0, 1, false)
+            .expect("open")
+            .expect("base valid");
+        assert_eq!(opened.checked, 0, "installed base open must not check CRCs");
+        let reads = store.reads.borrow().clone();
+        assert_eq!(
+            reads,
+            vec![base::file_name(0, 1, "header.bin")],
+            "open_mapped(crcs=false) must only read header.bin, never terms.fst/post.bin/size.bin/pfx.bin"
+        );
+        base::unmap(&opened.maps(), &mut store, None);
+    }
+}

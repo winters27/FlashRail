@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+use flashrail_index::engine::base;
 use flashrail_index::engine::build::{self, FolderContent, Live, Plan};
 use flashrail_index::engine::records::{Entry, Kind, Outcome};
 use flashrail_index::platform::{MapId, Storage, StoreError};
@@ -263,8 +264,9 @@ fn peak_of(entries: u64, run_bytes: usize) -> (f64, u32, f64) {
         unit: 0,
         n: 1,
         root: 1,
-        roots: [1].into_iter().collect(),
+        roots: vec![1],
         demote_system: true,
+        system_hash: base::system_hash(),
         noise_version: 1,
         defaults_version: 1,
         digest: 0,

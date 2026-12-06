@@ -15,17 +15,19 @@
 //! | `fents.bin` | per folder ordinal: its own entry's rank (none for the root) | 4 |
 //! | `fkeys.bin` | (key, ordinal) sorted by key | 12 |
 //! | `kids.bin`, `kidx.bin` | per folder ordinal, its path keys in byte order: an entry's rank, or (top bit) a child folder's ordinal for its subtree; and where each folder's keys start | 4 an entry and 4 a folder, and 4 a folder |
+//! | `terms.fst`, `post.bin` | FST term dictionary (`s`, `w`, `i`, `p`, `n`, `f`, `x`, `d`) and varint-delta postings | ~43 an entry |
+//! | `size.bin` | non-folder answering ranks sorted by `(kib, rank)` | ~3.7 an entry |
+//! | `pfx.bin` | 1- and 2-byte prefix `s` posting counts, `f` term counts, and up to 8 stored post-spread folder bit sets | ~70 KB at P0 |
 //!
 //! Folder ordinals run in depth-first order, so a folder's parent always has a smaller one, and
-//! ordinal 0 is the unit's root. The term postings H routes on (`terms`, `post.bin`) and the
-//! pre-order and size files of revision 6 3.3 belong to card F1.3, which adds them.
+//! ordinal 0 is the unit's root.
 
 use super::order;
 use super::records::{crc32, Kind, Outcome, Reader};
 use crate::platform::{MapId, MappingFaults, RangeId, Storage, StoreError};
 
 /// The base's files, in the order the header lists them.
-pub const FILES: [&str; 13] = [
+pub const FILES: [&str; 17] = [
     "nodes.bin",
     "facts.bin",
     "names.bin",
@@ -39,6 +41,10 @@ pub const FILES: [&str; 13] = [
     "fkeys.bin",
     "kids.bin",
     "kidx.bin",
+    "terms.fst",
+    "post.bin",
+    "size.bin",
+    "pfx.bin",
 ];
 
 pub const NODE: usize = 12;
@@ -49,9 +55,19 @@ pub const F_HIDDEN: u8 = 1;
 pub const F_DEMOTED: u8 = 2;
 pub const F_CASE: u8 = 4;
 
+/// A one- or two-byte prefix whose `f` terms exceed this gets a stored post-spread folder bit set
+/// in `pfx.bin` (SECTION-F13B 2.1).
+pub const STORED_SET_CAP: u32 = 4_096;
+/// At most this many stored sets live in `pfx.bin` (the prefixes with the most `f` terms first).
+pub const MAX_STORED_SETS: usize = 8;
+
 const MAGIC: &[u8; 4] = b"FRBS";
-/// The header's version: the only one read.
-const VERSION: u32 = 2;
+/// The header's version: the only one read (F1.3b B1).
+const VERSION: u32 = 3;
+const PFX_MAGIC: &[u8; 4] = b"FRPX";
+const PFX_VERSION: u32 = 1;
+const PFX_HEADER: usize = 20;
+const PFX_ENTRY: usize = 16;
 
 /// The base folder of `unit`'s base `n`.
 pub fn folder_name(unit: u32, n: u64) -> String {
@@ -73,17 +89,25 @@ pub struct Header {
     pub defaults_version: u32,
     /// The digest of the unit's scope at the snapshot it was built from.
     pub digest: u64,
+    /// Hash of the answering roots' keys in settings order at build time (SECTION-F13B 6.4).
+    pub roots_hash: u64,
+    /// Hash of the compiled-in `SYSTEM` list at build time (SECTION-F13B 6.4).
+    pub system_hash: u64,
+    /// Exact number of dictionary terms in `terms.fst` (SECTION-F13B 6.9).
+    pub terms: u64,
     /// The first rank of each of the 512 buckets, and the end.
     pub buckets: Vec<u32>,
+    /// Maximum joining-mark count of any entry in each of the 512 buckets.
+    pub maxmarks: Vec<u32>,
     /// The first time-order position of a demoted entry.
     pub tdemoted: u32,
-    pub lengths: [u64; 13],
-    pub crcs: [u32; 13],
+    pub lengths: [u64; 17],
+    pub crcs: [u32; 17],
 }
 
 impl Header {
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(2304);
+        let mut out = Vec::with_capacity(4400);
         out.extend(MAGIC);
         out.extend(VERSION.to_le_bytes());
         out.extend(self.unit.to_le_bytes());
@@ -93,9 +117,15 @@ impl Header {
         out.extend(self.noise_version.to_le_bytes());
         out.extend(self.defaults_version.to_le_bytes());
         out.extend(self.digest.to_le_bytes());
+        out.extend(self.roots_hash.to_le_bytes());
+        out.extend(self.system_hash.to_le_bytes());
+        out.extend(self.terms.to_le_bytes());
         out.extend(self.tdemoted.to_le_bytes());
         for start in &self.buckets {
             out.extend(start.to_le_bytes());
+        }
+        for marks in &self.maxmarks {
+            out.extend(marks.to_le_bytes());
         }
         for len in &self.lengths {
             out.extend(len.to_le_bytes());
@@ -127,18 +157,28 @@ impl Header {
         let noise_version = at.u32()?;
         let defaults_version = at.u32()?;
         let digest = at.u64()?;
+        let roots_hash = at.u64()?;
+        let system_hash = at.u64()?;
+        let terms = at.u64()?;
         let tdemoted = at.u32()?;
         let mut buckets = Vec::with_capacity(513);
         for _ in 0..513 {
             buckets.push(at.u32()?);
         }
-        let mut lengths = [0u64; 13];
+        let mut maxmarks = Vec::with_capacity(512);
+        for _ in 0..512 {
+            maxmarks.push(at.u32()?);
+        }
+        let mut lengths = [0u64; 17];
         for len in &mut lengths {
             *len = at.u64()?;
         }
-        let mut crcs = [0u32; 13];
+        let mut crcs = [0u32; 17];
         for one in &mut crcs {
             *one = at.u32()?;
+        }
+        if at.at != body.len() {
+            return None;
         }
         Some(Header {
             unit,
@@ -148,7 +188,11 @@ impl Header {
             noise_version,
             defaults_version,
             digest,
+            roots_hash,
+            system_hash,
+            terms,
             buckets,
+            maxmarks,
             tdemoted,
             lengths,
             crcs,
@@ -159,7 +203,7 @@ impl Header {
 impl Header {
     /// Whether `files` are the files this header tells of: each one's length, its size for so
     /// many entries and folders, and with `crcs` its CRC. The bytes whose CRCs were checked.
-    fn fits(&self, files: &[&[u8]; 13], crcs: bool) -> Option<u64> {
+    fn fits(&self, files: &[&[u8]; 17], crcs: bool) -> Option<u64> {
         for (at, file) in files.iter().enumerate() {
             if file.len() as u64 != self.lengths[at] || (crcs && crc32(file) != self.crcs[at]) {
                 return None;
@@ -167,6 +211,7 @@ impl Header {
         }
         let entries = self.entries as usize;
         let folders = self.folders as usize;
+        let size_ok = files[15].len() % 4 == 0 && files[15].len() / 4 <= entries;
         let sizes = [
             entries * NODE,
             entries * 8,
@@ -181,59 +226,254 @@ impl Header {
             folders * 12,
             files[11].len(),
             (folders + 1) * 4,
+            files[13].len(),
+            files[14].len(),
+            files[15].len(),
+            files[16].len(),
         ];
         let right = files
             .iter()
             .zip(sizes)
             .all(|(file, size)| file.len() == size);
-        if !right || self.buckets.len() != 513 || folders == 0 {
+        if !right
+            || !size_ok
+            || self.buckets.len() != 513
+            || self.maxmarks.len() != 512
+            || folders == 0
+        {
             return None;
         }
         Some(if crcs { self.lengths.iter().sum() } else { 0 })
     }
 }
 
-/// The pre-check columns of a name: 64-bit masks of its lowercase characters anywhere (each
-/// character of the lowercase string and each character's own first lowercase, as the judge can
-/// meet them), at the start of a word, and of adjacent pairs. A query's characters outside the
-/// joining marks must all be in the first, whatever its match class.
-pub fn signature(name: &str) -> (u64, u64, u64) {
-    let bit = |c: char| 1u64 << ((u32::from(c).wrapping_mul(0x9E37_79B1) >> 26) & 63);
-    let mut all = 0u64;
-    for c in name.to_lowercase().chars() {
-        all |= bit(c);
+/// Hash of a unit's answering roots' keys in settings order (SECTION-F13B 1, 6.4).
+pub fn roots_hash(keys: impl IntoIterator<Item = u64>) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut count = 0u64;
+    for key in keys {
+        count += 1;
+        for b in key.to_le_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
     }
-    let lower: Vec<char> = name
-        .chars()
-        .map(|c| c.to_lowercase().next().unwrap_or(c))
-        .collect();
-    for &c in &lower {
-        all |= bit(c);
+    for b in count.to_le_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
     }
-    let mut words = 0u64;
-    for c in flashrail_match::matcher::word_starts(name) {
-        words |= bit(c);
-    }
-    let mut near = 0u64;
-    for pair in lower.windows(2) {
-        near |= 1u64
-            << ((u32::from(pair[0])
-                .wrapping_mul(31)
-                .wrapping_add(u32::from(pair[1]))
-                .wrapping_mul(0x9E37_79B1)
-                >> 26)
-                & 63);
-    }
-    (all, words, near)
+    h
 }
 
-/// The mask of the characters a query must find in a name, the joining marks aside.
-pub fn needle_mask(needle: &[char]) -> u64 {
-    let bit = |c: char| 1u64 << ((u32::from(c).wrapping_mul(0x9E37_79B1) >> 26) & 63);
-    needle
-        .iter()
-        .filter(|c| !matches!(c, '-' | '.' | '\'' | '\u{2019}'))
-        .fold(0, |mask, &c| mask | bit(c))
+/// Hash of the compiled-in `SYSTEM` folder list (SECTION-F13B 1, 6.4).
+pub fn system_hash() -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let list = flashrail_match::scope::SYSTEM;
+    for b in (list.len() as u64).to_le_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    for name in list {
+        for b in (name.len() as u64).to_le_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        for &b in name.as_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
+}
+
+/// Number of joining marks (`-`, `.`, `'`, U+2019) in a name.
+pub fn joining_marks(name: &str) -> u32 {
+    name.chars()
+        .filter(|c| matches!(c, '-' | '.' | '\'' | '\u{2019}'))
+        .count() as u32
+}
+
+/// The pre-check columns of a name (P2 `flashrail_match::derive::signature`): three 64-bit masks.
+pub fn signature(name: &str) -> (u64, u64, u64) {
+    flashrail_match::derive::signature(name)
+}
+
+/// The frozen P0 synthetic file size in KiB (`ex.rs` `kib_of`, checksum `b541527989fe52f8`,
+/// SECTION-F13B 8.2 / M15).
+pub fn kib_of(name: &str, mtime: u32) -> u32 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for part in [name.as_bytes(), &mtime.to_le_bytes()] {
+        for &b in part {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h ^= h >> 29;
+    let pick = (h % 10_000) as u32;
+    let in_band = (h >> 20) as u32;
+    let (lo, hi) = match pick {
+        0..=3_499 => (0, 4),
+        3_500..=6_999 => (4, 64),
+        7_000..=8_999 => (64, 1_024),
+        9_000..=9_799 => (1_024, 10_240),
+        9_800..=9_979 => (10_240, 102_400),
+        9_980..=9_998 => (102_400, 1_048_576),
+        _ => (1_048_576, 8_388_608),
+    };
+    lo + in_band % (hi - lo)
+}
+
+/// One entry of `pfx.bin` for a one- or two-byte prefix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PfxEntry {
+    pub s_postings: u64,
+    pub f_terms: u32,
+    pub set_idx: Option<u8>,
+}
+
+/// Zero-copy view over `pfx.bin`: sorted 1- and 2-byte prefix counts and up to 8 stored
+/// post-spread folder bit sets (SECTION-F13B 2.1).
+#[derive(Clone, Copy, Debug)]
+pub struct PfxView<'a> {
+    bytes: &'a [u8],
+    prefix_count: usize,
+    set_count: usize,
+    bit_bytes: usize,
+}
+
+impl<'a> PfxView<'a> {
+    pub fn open(bytes: &'a [u8]) -> Option<Self> {
+        if bytes.len() < PFX_HEADER || &bytes[..4] != PFX_MAGIC {
+            return None;
+        }
+        let version = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
+        if version != PFX_VERSION {
+            return None;
+        }
+        let prefix_count = u32::from_le_bytes(bytes[8..12].try_into().ok()?) as usize;
+        let set_count = u32::from_le_bytes(bytes[12..16].try_into().ok()?) as usize;
+        let bit_bytes = u32::from_le_bytes(bytes[16..20].try_into().ok()?) as usize;
+        if set_count > MAX_STORED_SETS {
+            return None;
+        }
+        let table_bytes = prefix_count.checked_mul(PFX_ENTRY)?;
+        let set_stride = 4usize.checked_add(bit_bytes)?;
+        let sets_bytes = set_count.checked_mul(set_stride)?;
+        let expected = PFX_HEADER.checked_add(table_bytes)?.checked_add(sets_bytes)?;
+        if bytes.len() != expected {
+            return None;
+        }
+        Some(PfxView {
+            bytes,
+            prefix_count,
+            set_count,
+            bit_bytes,
+        })
+    }
+
+    pub fn prefix_count(&self) -> usize {
+        self.prefix_count
+    }
+
+    pub fn set_count(&self) -> usize {
+        self.set_count
+    }
+
+    pub fn bit_bytes(&self) -> usize {
+        self.bit_bytes
+    }
+
+    /// Looks up a 1- or 2-byte prefix in the sorted table.
+    pub fn get(&self, prefix: &[u8]) -> Option<PfxEntry> {
+        let key: [u8; 3] = match prefix {
+            [b0] => [1, *b0, 0],
+            [b0, b1] => [2, *b0, *b1],
+            _ => return None,
+        };
+        let (mut lo, mut hi) = (0usize, self.prefix_count);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let off = PFX_HEADER + mid * PFX_ENTRY;
+            let cur = [self.bytes[off], self.bytes[off + 1], self.bytes[off + 2]];
+            match cur.cmp(&key) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => {
+                    let set_raw = self.bytes[off + 3];
+                    let set_idx = (set_raw != 0xFF && usize::from(set_raw) < self.set_count)
+                        .then_some(set_raw);
+                    let f_terms = u32::from_le_bytes(
+                        self.bytes[off + 4..off + 8].try_into().expect("four"),
+                    );
+                    let s_postings = u64::from_le_bytes(
+                        self.bytes[off + 8..off + 16].try_into().expect("eight"),
+                    );
+                    return Some(PfxEntry {
+                        s_postings,
+                        f_terms,
+                        set_idx,
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    /// Returns the `(prefix_bytes, bits)` of stored set `idx`.
+    pub fn stored_set(&self, idx: usize) -> Option<(&'a [u8], &'a [u8])> {
+        if idx >= self.set_count {
+            return None;
+        }
+        let sets_start = PFX_HEADER + self.prefix_count * PFX_ENTRY;
+        let off = sets_start + idx * (4 + self.bit_bytes);
+        let len = usize::from(self.bytes[off]);
+        if !(1..=2).contains(&len) {
+            return None;
+        }
+        let pfx = &self.bytes[off + 1..off + 1 + len];
+        let bits = &self.bytes[off + 4..off + 4 + self.bit_bytes];
+        Some((pfx, bits))
+    }
+
+    /// Returns the stored post-spread bit set for a 1- or 2-byte prefix, if one is stored.
+    pub fn stored_set_for(&self, prefix: &[u8]) -> Option<&'a [u8]> {
+        let entry = self.get(prefix)?;
+        let idx = usize::from(entry.set_idx?);
+        self.stored_set(idx).map(|(_, bits)| bits)
+    }
+
+    /// Encodes `pfx.bin` from sorted `(key, s_postings, f_terms, set_idx)` rows and stored sets.
+    pub fn encode(
+        folders: u32,
+        entries: &[([u8; 3], u64, u32, u8)],
+        sets: &[([u8; 3], Vec<u8>)],
+    ) -> Vec<u8> {
+        let bit_bytes = (folders as usize).div_ceil(64).max(1) * 8;
+        let total = PFX_HEADER + entries.len() * PFX_ENTRY + sets.len() * (4 + bit_bytes);
+        let mut out = Vec::with_capacity(total);
+        out.extend(PFX_MAGIC);
+        out.extend(PFX_VERSION.to_le_bytes());
+        out.extend((entries.len() as u32).to_le_bytes());
+        out.extend((sets.len() as u32).to_le_bytes());
+        out.extend((bit_bytes as u32).to_le_bytes());
+        for &(key, s_postings, f_terms, set_idx) in entries {
+            out.push(key[0]);
+            out.push(key[1]);
+            out.push(key[2]);
+            out.push(set_idx);
+            out.extend(f_terms.to_le_bytes());
+            out.extend(s_postings.to_le_bytes());
+        }
+        for (key, bits) in sets {
+            debug_assert_eq!(bits.len(), bit_bytes);
+            out.push(key[0]);
+            out.push(key[1]);
+            out.push(key[2]);
+            out.push(0);
+            out.extend_from_slice(bits);
+        }
+        out
+    }
 }
 
 /// The hash `ext:` compares: after the last dot, not a leading one, ASCII case folded; 0 for
@@ -296,7 +536,7 @@ enum Files {
     /// In memory: a unit's base of its root alone, and one read whole.
     Held(Vec<Vec<u8>>),
     /// Mapped, but the empty ones: a file of length 0 is not mapped.
-    Mapped([Option<Mapping>; 13]),
+    Mapped([Option<Mapping>; 17]),
 }
 
 /// A base: its header, and its files, read through a [`BaseView`]. Immutable once built, so the
@@ -316,7 +556,7 @@ pub struct Base {
 #[derive(Clone, Copy, Debug)]
 pub struct BaseView<'a> {
     pub header: &'a Header,
-    files: [&'a [u8]; 13],
+    files: [&'a [u8]; 17],
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> u32 {
@@ -339,7 +579,7 @@ impl Base {
         if files.len() != FILES.len() {
             return None;
         }
-        let held: [&[u8]; 13] = std::array::from_fn(|at| files[at].as_slice());
+        let held: [&[u8]; 17] = std::array::from_fn(|at| files[at].as_slice());
         let checked = header.fits(&held, crcs)?;
         Some(Base {
             n,
@@ -366,7 +606,7 @@ impl Base {
         let Some(header) = header else {
             return Ok(None);
         };
-        let mut maps: [Option<Mapping>; 13] = [None; 13];
+        let mut maps: [Option<Mapping>; 17] = [None; 17];
         let mut mapped = Ok(true);
         for (at, name) in FILES.iter().enumerate() {
             let file = file_name(unit, n, name);
@@ -444,7 +684,7 @@ impl Base {
 
     /// Its files, read where they are. A stopped store and a mapping that is gone answer no view.
     pub fn view<'a>(&'a self, io: &'a dyn Storage) -> Result<BaseView<'a>, StoreError> {
-        let mut files: [&'a [u8]; 13] = [&[]; 13];
+        let mut files: [&'a [u8]; 17] = [&[]; 17];
         match &self.files {
             Files::Held(held) => {
                 for (slot, file) in files.iter_mut().zip(held) {
@@ -655,5 +895,40 @@ impl<'a> BaseView<'a> {
     /// The first rank of bucket `at` (0 to 512).
     pub fn bucket_start(&self, at: usize) -> u32 {
         self.header.buckets[at]
+    }
+
+    /// Maximum joining-mark count of any entry in bucket `at` (0 to 511).
+    pub fn maxmarks(&self, at: usize) -> u32 {
+        self.header.maxmarks[at]
+    }
+
+    /// Raw bytes of `terms.fst`.
+    pub fn terms_bytes(&self) -> &'a [u8] {
+        self.file(13)
+    }
+
+    /// Raw bytes of `post.bin`.
+    pub fn post_bytes(&self) -> &'a [u8] {
+        self.file(14)
+    }
+
+    /// Number of entries in `size.bin` (non-folder answering entries sorted by `(kib, rank)`).
+    pub fn size_count(&self) -> u32 {
+        (self.file(15).len() / 4) as u32
+    }
+
+    /// Rank at size-order position `at`.
+    pub fn size_rank(&self, at: u32) -> u32 {
+        u32_at(self.file(15), at as usize)
+    }
+
+    /// Raw bytes of `pfx.bin`.
+    pub fn pfx_bytes(&self) -> &'a [u8] {
+        self.file(16)
+    }
+
+    /// Decoded zero-copy view of `pfx.bin`.
+    pub fn pfx(&self) -> Option<PfxView<'a>> {
+        PfxView::open(self.file(16))
     }
 }

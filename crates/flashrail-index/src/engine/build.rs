@@ -13,12 +13,16 @@
 //! rank pass, the time and folder pass, the rank joins, the keys and the header, one step each.
 //! [`build`] runs one to its end.
 
-use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 
-use super::base::{self, Header, F_CASE, F_DEMOTED, F_HIDDEN, FILES, NO_ENTRY, SUB};
+use super::base::{
+    self, Header, PfxView, F_CASE, F_DEMOTED, F_HIDDEN, FILES, MAX_STORED_SETS, NO_ENTRY,
+    STORED_SET_CAP, SUB,
+};
 use super::memory::State;
 use super::order;
 use super::records::{text, Entry, Kind, Outcome};
+use super::terms::{get_varint, TermRuns};
 use crate::platform::{MapId, Storage, StoreError};
 
 /// A placed folder's content as the build writes it: its outcome, its case-sensitive bit and its
@@ -48,10 +52,14 @@ pub struct Plan {
     pub unit: u32,
     pub n: u64,
     pub root: u64,
-    /// The keys of the folders that are named roots in this unit: their children at depth one
-    /// named in `SYSTEM` are demoted.
-    pub roots: HashSet<u64>,
+    /// The keys of the answering named roots in this unit in settings order (typed roots first,
+    /// then implicit; SECTION-F13B 6.4). An inner root takes over demotion only when its index is
+    /// smaller than the governing outer root's, or when no root reached it.
+    pub roots: Vec<u64>,
     pub demote_system: bool,
+    /// Hash of the `SYSTEM` folder list recorded in the base header (defaults to
+    /// [`base::system_hash`]).
+    pub system_hash: u64,
     pub noise_version: u32,
     pub defaults_version: u32,
     /// The digest of the unit's scope at the snapshot.
@@ -279,8 +287,11 @@ impl Sorter {
         Ok(())
     }
 
-    /// The records in order. With no run on disk, straight from memory.
+    /// The records in order. With no run on disk, straight from memory. When more than
+    /// `MAX_MERGE_FANIN` runs were spilled, reduces them in bounded 64-way passes so private
+    /// merge memory stays O(1) even at 20M+ entries under Pressure.
     fn finish(mut self, io: &mut dyn Storage) -> Result<Merge, StoreError> {
+        const MAX_MERGE_FANIN: usize = 64;
         if self.runs.is_empty() {
             self.sort();
             return Ok(Merge::Memory {
@@ -293,7 +304,50 @@ impl Sorter {
         self.spill(io)?;
         self.buf = Vec::new();
         self.index = Vec::new();
-        let chunk = (self.run_bytes / self.runs.len().max(1)).clamp(4096, 64 * 1024);
+        let write_cap = self.run_bytes.clamp(4096, 256 * 1024);
+        while self.runs.len() > MAX_MERGE_FANIN {
+            let batch: Vec<String> = self.runs.drain(..MAX_MERGE_FANIN).collect();
+            let chunk = (self.run_bytes / batch.len()).clamp(4096, 16 * 1024);
+            let mut readers = Vec::with_capacity(batch.len());
+            let mut heap = BinaryHeap::with_capacity(batch.len());
+            for (at, name) in batch.iter().enumerate() {
+                let map = io.map(name, true)?;
+                let mut reader = RunReader {
+                    name: name.clone(),
+                    map,
+                    pos: 0,
+                    buf: Vec::new(),
+                    at: 0,
+                    chunk,
+                    done: false,
+                };
+                if let Some(record) = reader.next(io, self.width)? {
+                    heap.push(std::cmp::Reverse((record, at)));
+                }
+                readers.push(reader);
+            }
+            let merged_name = format!("{}-m-{}.tmp", self.scratch, self.made);
+            self.made += 1;
+            let mut out = Out::create(io, merged_name.clone(), write_cap)?;
+            while let Some(std::cmp::Reverse((record, run))) = heap.pop() {
+                if self.width == 0 {
+                    out.put(io, &(record.len() as u32).to_le_bytes())?;
+                }
+                out.put(io, &record)?;
+                if let Some(next) = readers[run].next(io, self.width)? {
+                    heap.push(std::cmp::Reverse((next, run)));
+                }
+            }
+            let (written, _) = out.finish(io)?;
+            for reader in readers {
+                io.unmap(reader.map);
+                io.close(&reader.name)?;
+            }
+            self.stats.0 += 1;
+            self.stats.1 += written;
+            self.runs.push(merged_name);
+        }
+        let chunk = (self.run_bytes / self.runs.len().max(1)).clamp(4096, 16 * 1024);
         let mut runs = Vec::new();
         for name in &self.runs {
             let map = io.map(name, true)?;
@@ -455,10 +509,11 @@ struct Frame {
     entries: Vec<Entry>,
     items: Vec<(usize, bool)>,
     at: usize,
-    /// Whether a named root is at or above it through admitted folders, whether it is one, and
-    /// whether its entries inherit demotion.
-    under: bool,
-    is_root: bool,
+    /// Index in `plan.roots` of the current first root governing this frame, whether this frame
+    /// itself is that first root (so depth-1 children test `SYSTEM`), and whether its entries
+    /// inherit demotion.
+    root_idx: Option<usize>,
+    at_root: bool,
     demoted: bool,
     sub_start: u32,
     /// Its path keys' values as the walk met them: an entry's prank (patched to its rank later)
@@ -475,8 +530,8 @@ fn frame(
     ordinal: u32,
     key: u64,
     content: Option<FolderContent>,
-    under: bool,
-    is_root: bool,
+    root_idx: Option<usize>,
+    at_root: bool,
     demoted: bool,
     sub_start: u32,
 ) -> Frame {
@@ -494,8 +549,8 @@ fn frame(
         entries,
         items,
         at: 0,
-        under,
-        is_root,
+        root_idx,
+        at_root,
         demoted,
         sub_start,
         kids: Vec::new(),
@@ -657,8 +712,10 @@ enum Phase {
     Walk(Walk),
     Ranks,
     Times,
+    Sizes,
     Joins,
     Keys,
+    Terms,
     Header,
     Ended,
 }
@@ -672,6 +729,7 @@ struct Walk {
     kid_pranks: Sorter,
     fent_pranks: Sorter,
     kids_raw: Out,
+    fpar_raw: Out,
     kids_total: u32,
     next_prank: u32,
     next_ordinal: u32,
@@ -690,8 +748,11 @@ struct Carry {
     entries: u32,
     folder_count: u32,
     kids_len: u64,
+    fpar_len: u64,
     not_demoted: u32,
+    terms_count: u64,
     buckets: Vec<u32>,
+    maxmarks: Vec<u32>,
     ranks: Option<Sorter>,
     folders: Option<Sorter>,
     fkeys: Option<Sorter>,
@@ -699,6 +760,7 @@ struct Carry {
     kid_pranks: Option<Sorter>,
     fent_pranks: Option<Sorter>,
     times: Option<Sorter>,
+    sizes: Option<Sorter>,
     rank_of_prank: Option<Sorter>,
     kid_ranks: Option<Sorter>,
 }
@@ -711,8 +773,8 @@ fn held(slot: &mut Option<Sorter>) -> Sorter {
 #[derive(Default)]
 struct Made {
     built: Built,
-    lengths: [u64; 13],
-    crcs: [u32; 13],
+    lengths: [u64; 17],
+    crcs: [u32; 17],
 }
 
 /// The memory state as a step reads it.
@@ -824,15 +886,23 @@ impl BuildJob {
             ),
             Phase::Times => {
                 time_pass(io, plan, carry, made)?;
-                (Phase::Joins, true)
+                (Phase::Sizes, true)
             }
+            Phase::Sizes => (
+                Phase::Joins,
+                size_pass(io, plan, &mut watch, carry, made)?,
+            ),
             Phase::Joins => {
                 join_pass(io, plan, carry, made)?;
                 (Phase::Keys, true)
             }
             Phase::Keys => (
-                Phase::Header,
+                Phase::Terms,
                 keys_pass(io, plan, &mut watch, carry, made)?,
+            ),
+            Phase::Terms => (
+                Phase::Header,
+                terms_pass(io, plan, &mut watch, carry, made)?,
             ),
             Phase::Header | Phase::Ended => {
                 let header = write_header(io, plan, carry, made)?;
@@ -913,13 +983,15 @@ fn start(
     let kid_pranks = Sorter::new(4 + 4, run, scratch("kidpranks"));
     let fent_pranks = Sorter::new(4 + 4, run, scratch("fentpranks"));
     let kids_raw = Out::create(io, scratch("kids.tmp"), cap)?;
+    let fpar_raw = Out::create(io, scratch("fpar.tmp"), cap)?;
     let root_content = live.content(io, plan.root)?;
+    let root_idx = plan.roots.iter().position(|&k| k == plan.root);
     let stack = vec![frame(
         0,
         plan.root,
         root_content,
-        plan.roots.contains(&plan.root),
-        plan.roots.contains(&plan.root),
+        root_idx,
+        root_idx.is_some(),
         false,
         0,
     )];
@@ -931,6 +1003,7 @@ fn start(
         kid_pranks,
         fent_pranks,
         kids_raw,
+        fpar_raw,
         kids_total: 0,
         next_prank: 0,
         next_ordinal: 1,
@@ -957,6 +1030,7 @@ fn walk_step(
         mut kid_pranks,
         mut fent_pranks,
         mut kids_raw,
+        mut fpar_raw,
         mut kids_total,
         mut next_prank,
         mut next_ordinal,
@@ -977,6 +1051,7 @@ fn walk_step(
                 kid_pranks,
                 fent_pranks,
                 kids_raw,
+                fpar_raw,
                 kids_total,
                 next_prank,
                 next_ordinal,
@@ -1023,7 +1098,7 @@ fn walk_step(
             let prank = next_prank;
             next_prank += 1;
             let name_text = text(&entry.name);
-            let system = top.is_root
+            let system = top.at_root
                 && plan.demote_system
                 && name_text.is_some_and(|name| flashrail_match::scope::SYSTEM.contains(&name));
             let demoted = top.demoted || system;
@@ -1059,6 +1134,7 @@ fn walk_step(
             let ordinal = next_ordinal;
             next_ordinal += 1;
             top.kids.push(SUB | ordinal);
+            fpar_raw.put(io, &top.ordinal.to_le_bytes())?;
             let entry = &top.entries[index];
             let key = entry.key;
             let kind = entry.kind;
@@ -1070,16 +1146,21 @@ fn walk_step(
             rec.extend(be32(entry_prank));
             rec.extend(be32(ordinal));
             fent_pranks.push(io, &rec)?;
-            let is_root = plan.roots.contains(&key);
-            let under = is_root || (top.under && kind == Kind::Folder);
-            let inherits = kind == Kind::Folder && top.under && !is_root;
+            let parent_root = if kind == Kind::Folder { top.root_idx } else { None };
+            let own_root = plan.roots.iter().position(|&k| k == key);
+            let (child_root, child_at_root, child_demoted) = match (own_root, parent_root) {
+                (Some(own), None) => (Some(own), true, false),
+                (Some(own), Some(par)) if own < par => (Some(own), true, false),
+                (_, Some(par)) => (Some(par), false, demoted),
+                (None, None) => (None, false, false),
+            };
             let child = frame(
                 ordinal,
                 key,
                 content,
-                under,
-                is_root,
-                inherits && demoted,
+                child_root,
+                child_at_root,
+                child_demoted,
                 next_prank,
             );
             stack.push(child);
@@ -1088,6 +1169,7 @@ fn walk_step(
     carry.entries = next_prank;
     carry.folder_count = next_ordinal;
     carry.kids_len = kids_raw.finish(io)?.0;
+    carry.fpar_len = fpar_raw.finish(io)?.0;
     for sorter in [
         &mut folders,
         &mut fkeys,
@@ -1141,8 +1223,10 @@ fn rank_pass(
     let mut xh = Out::create(io, file(FILES[4]), cap)?;
     let mut pranks = Out::create(io, file(FILES[5]), cap)?;
     let mut times = Sorter::new(16 + 4, run, scratch("time"));
+    let mut sizes = Sorter::new(4 + 4, run, scratch("sizes"));
     let mut rank_of_prank = Sorter::new(4 + 4, run, scratch("rankofprank"));
     let mut buckets = vec![0u32; 513];
+    let mut maxmarks = vec![0u32; 512];
     let mut not_demoted = 0u32;
     let mut name_off = 0u32;
     let mut merge = ranks.finish(io)?;
@@ -1180,6 +1264,7 @@ fn rank_pass(
         names.put(io, name)?;
         name_off += u32::from(len);
         let shown = String::from_utf8_lossy(name);
+        maxmarks[bucket] = maxmarks[bucket].max(base::joining_marks(&shown));
         let (all, words, near) = base::signature(&shown);
         let mut sig_bytes = [0u8; 24];
         sig_bytes[0..8].copy_from_slice(&all.to_le_bytes());
@@ -1192,6 +1277,15 @@ fn rank_pass(
         rec.extend(order::time_key(demoted, time, prank).to_be_bytes());
         rec.extend(be32(rank));
         times.push(io, &rec)?;
+        if let Some(k) = Kind::from_byte(kind) {
+            if k.answers() && !matches!(k, Kind::Folder | Kind::Partial) {
+                let file_kib = if k == Kind::File { kib } else { 0 };
+                let mut rec = [0u8; 8];
+                rec[0..4].copy_from_slice(&be32(file_kib));
+                rec[4..8].copy_from_slice(&be32(rank));
+                sizes.push(io, &rec)?;
+            }
+        }
         let mut rec = Vec::with_capacity(8);
         rec.extend(be32(prank));
         rec.extend(be32(rank));
@@ -1200,6 +1294,7 @@ fn rank_pass(
     }
     note(merge.stats());
     merge.close(io)?;
+    sizes.park(io)?;
     rank_of_prank.park(io)?;
     for at in 0..512 {
         buckets[at + 1] += buckets[at];
@@ -1211,8 +1306,10 @@ fn rank_pass(
     put(4, xh.finish(io)?);
     put(5, pranks.finish(io)?);
     carry.times = Some(times);
+    carry.sizes = Some(sizes);
     carry.rank_of_prank = Some(rank_of_prank);
     carry.buckets = buckets;
+    carry.maxmarks = maxmarks;
     carry.not_demoted = not_demoted;
     Ok(true)
 }
@@ -1290,6 +1387,36 @@ fn time_pass(
     merge.close(io)?;
     put(10, fkeys_file.finish(io)?);
     Ok(())
+}
+
+/// The size order (`size.bin`, file 15): non-folder answering ranks sorted by `(kib, rank)`.
+/// `false` when memory went Critical.
+fn size_pass(
+    io: &mut Tracked<'_>,
+    plan: &Plan,
+    watch: &mut Watch<'_>,
+    carry: &mut Carry,
+    made: &mut Made,
+) -> Result<bool, StoreError> {
+    let file = |name: &str| base::file_name(plan.unit, plan.n, name);
+    let cap = buffer(plan);
+    let sizes = held(&mut carry.sizes);
+    let mut size_file = Out::create(io, file(FILES[15]), cap)?;
+    let mut merge = sizes.finish(io)?;
+    while let Some(rec) = merge.next(io)? {
+        if watch.critical(io) {
+            return Ok(false);
+        }
+        size_file.put(io, &get32(&rec, 4).to_le_bytes())?;
+    }
+    let stats = merge.stats();
+    made.built.runs += stats.0;
+    made.built.run_bytes += stats.1;
+    merge.close(io)?;
+    let (len, crc) = size_file.finish(io)?;
+    made.lengths[15] = len;
+    made.crcs[15] = crc;
+    Ok(true)
 }
 
 /// Each prank's rank, joined to the keys that hold it and the folders whose own entry it is (all
@@ -1483,6 +1610,418 @@ fn keys_pass(
     Ok(true)
 }
 
+/// Sequential chunked reader over a mapped file using `Storage::view_at` (never `mapped`).
+struct SeqReader {
+    map: MapId,
+    pos: u64,
+    end: u64,
+    buf: Vec<u8>,
+    at: usize,
+    chunk: usize,
+}
+
+impl SeqReader {
+    fn new(map: MapId, start: u64, end: u64, chunk: usize) -> Self {
+        SeqReader {
+            map,
+            pos: start,
+            end,
+            buf: Vec::new(),
+            at: 0,
+            chunk: chunk.max(4096),
+        }
+    }
+
+    fn remaining(&self) -> u64 {
+        (self.end - self.pos) + (self.buf.len() - self.at) as u64
+    }
+
+    fn fill(&mut self, io: &dyn Storage, need: usize) -> Result<bool, StoreError> {
+        while self.buf.len() - self.at < need {
+            if self.pos >= self.end {
+                return Ok(false);
+            }
+            let want = (self.end - self.pos).min(self.chunk.max(need) as u64) as usize;
+            let more = io.view_at(self.map, self.pos, want)?;
+            if more.is_empty() {
+                self.pos = self.end;
+                continue;
+            }
+            self.pos += more.len() as u64;
+            if self.at > 0 {
+                self.buf.drain(..self.at);
+                self.at = 0;
+            }
+            self.buf.extend_from_slice(&more);
+        }
+        Ok(true)
+    }
+
+    fn take(&mut self, io: &dyn Storage, len: usize) -> Result<&[u8], StoreError> {
+        if len == 0 {
+            return Ok(&[]);
+        }
+        if !self.fill(io, len)? {
+            return Err(StoreError::Missing);
+        }
+        let from = self.at;
+        self.at += len;
+        Ok(&self.buf[from..from + len])
+    }
+
+    fn read_varint(&mut self, io: &dyn Storage) -> Result<u64, StoreError> {
+        if self.buf.len() - self.at >= 10 {
+            return get_varint(&self.buf, &mut self.at).ok_or(StoreError::Missing);
+        }
+        let mut val = 0u64;
+        let mut shift = 0u32;
+        for _ in 0..10 {
+            let b = self.take(io, 1)?[0];
+            val |= u64::from(b & 0x7F) << shift;
+            if b & 0x80 == 0 {
+                return Ok(val);
+            }
+            shift += 7;
+        }
+        Err(StoreError::Missing)
+    }
+}
+
+/// The inverted term dictionary (`terms.fst`, `post.bin`) and prefix/stored-set table (`pfx.bin`):
+/// runs after `Keys` when earlier scratch is gone, so peak scratch does not stack (SECTION-F13B
+/// 2.1, 6.1, 8.2). `false` when memory went Critical.
+fn terms_pass(
+    io: &mut Tracked<'_>,
+    plan: &Plan,
+    watch: &mut Watch<'_>,
+    carry: &mut Carry,
+    made: &mut Made,
+) -> Result<bool, StoreError> {
+    let file = |name: &str| base::file_name(plan.unit, plan.n, name);
+    let scratch = |name: &str| scratch_name(plan, name);
+    let cap = buffer(plan);
+    let fpar_name = scratch("fpar.tmp");
+    let entries = carry.entries;
+    let folder_count = carry.folder_count;
+
+    // 1. Collect `(rank, folder_ordinal)` for non-empty non-root folders so the rank scan below
+    //    emits `f` terms in one sequential pass with zero random reads.
+    let mut fent_by_rank = Sorter::new(8, plan.run_bytes, scratch("fentbyrank"));
+    if folder_count > 1 && entries > 0 {
+        let fents_map = io.map(&file(FILES[9]), true)?;
+        let folders_map = io.map(&file(FILES[8]), true)?;
+        let mut fents_rd = SeqReader::new(fents_map, 0, made.lengths[9], 64 * 1024);
+        let mut folders_rd = SeqReader::new(folders_map, 0, made.lengths[8], 64 * 1024);
+        // Skip ordinal 0 (the root has no `f` terms).
+        let _ = fents_rd.take(io, 4)?;
+        let _ = folders_rd.take(io, 16)?;
+        for ord in 1..folder_count {
+            if watch.critical(io) {
+                io.unmap(fents_map);
+                io.unmap(folders_map);
+                return Ok(false);
+            }
+            let rank = u32::from_le_bytes(fents_rd.take(io, 4)?.try_into().expect("four"));
+            let fbytes = folders_rd.take(io, 16)?;
+            let sub_start = u32::from_le_bytes(fbytes[8..12].try_into().expect("four"));
+            let sub_end = u32::from_le_bytes(fbytes[12..16].try_into().expect("four"));
+            if rank != NO_ENTRY && sub_start < sub_end {
+                let mut rec = [0u8; 8];
+                rec[0..4].copy_from_slice(&be32(rank));
+                rec[4..8].copy_from_slice(&be32(ord));
+                fent_by_rank.push(io, &rec)?;
+            }
+        }
+        io.unmap(fents_map);
+        io.unmap(folders_map);
+    }
+
+    // 2. Single sequential scan over `nodes.bin`, `names.bin` and `tpos.bin` in rank order,
+    //    feeding `TermRuns` (`s`, `w`, `i`, `p`, `n`, `f`, `x`, `d`).
+    let mut runs = TermRuns::new(plan.run_bytes, scratch("terms"));
+    if entries > 0 {
+        let nodes_map = io.map(&file(FILES[0]), true)?;
+        let names_map = if made.lengths[2] > 0 {
+            Some(io.map(&file(FILES[2]), true)?)
+        } else {
+            None
+        };
+        let tpos_map = io.map(&file(FILES[7]), true)?;
+        let mut nodes_rd = SeqReader::new(nodes_map, 0, made.lengths[0], 64 * 1024);
+        let mut names_rd = names_map.map(|m| SeqReader::new(m, 0, made.lengths[2], 64 * 1024));
+        let mut tpos_rd = SeqReader::new(tpos_map, 0, made.lengths[7], 64 * 1024);
+        let mut fents = fent_by_rank.finish(io)?;
+        let mut next_fent = fents.next(io)?;
+        let mut name_buf = Vec::with_capacity(256);
+        let mut term_buf = Vec::with_capacity(256);
+        let mut critical = false;
+
+        for rank in 0..entries {
+            if watch.critical(io) {
+                critical = true;
+                break;
+            }
+            let node = nodes_rd.take(io, base::NODE)?;
+            let name_len = u16::from_le_bytes(node[8..10].try_into().expect("two")) as usize;
+            let kind = Kind::from_byte(node[10]).unwrap_or(Kind::File);
+            let tpos = u32::from_le_bytes(tpos_rd.take(io, 4)?.try_into().expect("four"));
+            name_buf.clear();
+            if name_len > 0 {
+                let rd = names_rd.as_mut().expect("names mapped");
+                name_buf.extend_from_slice(rd.take(io, name_len)?);
+            }
+            let folder_ord = if let Some(rec) = next_fent.as_ref() {
+                if get32(rec, 0) == rank {
+                    let ord = get32(rec, 4);
+                    next_fent = fents.next(io)?;
+                    Some(ord)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let Some(shown) = text(&name_buf) else {
+                continue;
+            };
+            if kind.answers() {
+                let mut push_err: Option<StoreError> = None;
+                flashrail_match::derive::terms(shown, |tag, t| {
+                    if push_err.is_some() {
+                        return;
+                    }
+                    term_buf.clear();
+                    term_buf.push(tag);
+                    term_buf.extend_from_slice(t.as_bytes());
+                    if let Err(err) = runs.push(io, &term_buf, rank) {
+                        push_err = Some(err);
+                        return;
+                    }
+                    if tag == b's' {
+                        if let Some(ord) = folder_ord {
+                            term_buf[0] = b'f';
+                            if let Err(err) = runs.push(io, &term_buf, ord) {
+                                push_err = Some(err);
+                            }
+                        }
+                    }
+                });
+                if let Some(err) = push_err {
+                    io.unmap(nodes_map);
+                    if let Some(m) = names_map {
+                        io.unmap(m);
+                    }
+                    io.unmap(tpos_map);
+                    let _ = fents.close(io);
+                    let _ = runs.abort(io);
+                    return Err(err);
+                }
+                if matches!(kind, Kind::Folder | Kind::Partial) {
+                    runs.push(io, b"d", tpos)?;
+                } else if let Some(dot) = shown.rfind('.') {
+                    if dot != 0 && dot + 1 < shown.len() {
+                        term_buf.clear();
+                        term_buf.push(b'x');
+                        term_buf.extend(shown[dot + 1..].bytes().map(|b| b.to_ascii_lowercase()));
+                        runs.push(io, &term_buf, tpos)?;
+                    }
+                }
+            } else if let Some(ord) = folder_ord {
+                let mut push_err: Option<StoreError> = None;
+                flashrail_match::derive::terms(shown, |tag, t| {
+                    if push_err.is_some() || tag != b's' {
+                        return;
+                    }
+                    term_buf.clear();
+                    term_buf.push(b'f');
+                    term_buf.extend_from_slice(t.as_bytes());
+                    if let Err(err) = runs.push(io, &term_buf, ord) {
+                        push_err = Some(err);
+                    }
+                });
+                if let Some(err) = push_err {
+                    io.unmap(nodes_map);
+                    if let Some(m) = names_map {
+                        io.unmap(m);
+                    }
+                    io.unmap(tpos_map);
+                    let _ = fents.close(io);
+                    let _ = runs.abort(io);
+                    return Err(err);
+                }
+            }
+        }
+        let fstats = fents.stats();
+        made.built.runs += fstats.0;
+        made.built.run_bytes += fstats.1;
+        fents.close(io)?;
+        io.unmap(nodes_map);
+        if let Some(m) = names_map {
+            io.unmap(m);
+        }
+        io.unmap(tpos_map);
+        if critical {
+            runs.abort(io)?;
+            return Ok(false);
+        }
+    }
+
+    // 3. Finalize `terms.fst` and `post.bin`, recording 1- and 2-byte `s`/`f` prefix counts and
+    //    contiguous `post.bin` byte spans of any `f` prefix whose term count exceeds
+    //    `STORED_SET_CAP`.
+    let mut pfx_map: BTreeMap<[u8; 3], (u64, u32)> = BTreeMap::new();
+    let mut cur1: Option<([u8; 3], u32, u64)> = None;
+    let mut cur2: Option<([u8; 3], u32, u64)> = None;
+    let mut candidates: Vec<(u32, [u8; 3], u64, u64)> = Vec::new();
+    let close_span = |slot: &mut Option<([u8; 3], u32, u64)>,
+                      end_off: u64,
+                      out: &mut Vec<(u32, [u8; 3], u64, u64)>| {
+        if let Some((key, count, start_off)) = slot.take() {
+            if count > STORED_SET_CAP {
+                out.push((count, key, start_off, end_off));
+            }
+        }
+    };
+    let built_terms = runs.finish_with(
+        io,
+        &file(FILES[13]),
+        &file(FILES[14]),
+        |term, count, post_off| {
+            let tag = term.first().copied().unwrap_or(0);
+            if tag == b's' {
+                if term.len() >= 2 {
+                    pfx_map.entry([1, term[1], 0]).or_default().0 += u64::from(count);
+                }
+                if term.len() >= 3 {
+                    pfx_map.entry([2, term[1], term[2]]).or_default().0 += u64::from(count);
+                }
+            }
+            if tag == b'f' {
+                let p1 = (term.len() >= 2).then(|| [1, term[1], 0]);
+                let p2 = (term.len() >= 3).then(|| [2, term[1], term[2]]);
+                if let Some(k1) = p1 {
+                    pfx_map.entry(k1).or_default().1 += 1;
+                    match &mut cur1 {
+                        Some((held, cnt, _)) if *held == k1 => *cnt += 1,
+                        _ => {
+                            close_span(&mut cur1, post_off, &mut candidates);
+                            cur1 = Some((k1, 1, post_off));
+                        }
+                    }
+                } else {
+                    close_span(&mut cur1, post_off, &mut candidates);
+                }
+                if let Some(k2) = p2 {
+                    pfx_map.entry(k2).or_default().1 += 1;
+                    match &mut cur2 {
+                        Some((held, cnt, _)) if *held == k2 => *cnt += 1,
+                        _ => {
+                            close_span(&mut cur2, post_off, &mut candidates);
+                            cur2 = Some((k2, 1, post_off));
+                        }
+                    }
+                } else {
+                    close_span(&mut cur2, post_off, &mut candidates);
+                }
+            } else {
+                close_span(&mut cur1, post_off, &mut candidates);
+                close_span(&mut cur2, post_off, &mut candidates);
+            }
+            Ok(())
+        },
+    )?;
+    close_span(&mut cur1, built_terms.post_len, &mut candidates);
+    close_span(&mut cur2, built_terms.post_len, &mut candidates);
+
+    made.built.runs += built_terms.runs;
+    made.built.run_bytes += built_terms.run_bytes;
+    made.lengths[13] = built_terms.fst_len;
+    made.crcs[13] = built_terms.fst_crc;
+    made.lengths[14] = built_terms.post_len;
+    made.crcs[14] = built_terms.post_crc;
+    carry.terms_count = built_terms.term_count;
+
+    if watch.critical(io) {
+        return Ok(false);
+    }
+
+    // 4. Build up to `MAX_STORED_SETS` exact post-spread folder bit sets (most `f` terms first)
+    //    directly from the contiguous `post.bin` ranges and `fpar.tmp` via bounded `view_at`.
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    candidates.truncate(MAX_STORED_SETS);
+    let bit_bytes = (folder_count as usize).div_ceil(64).max(1) * 8;
+    let mut sets: Vec<([u8; 3], Vec<u8>)> = Vec::with_capacity(candidates.len());
+    if !candidates.is_empty() && built_terms.post_len > 0 {
+        let post_map = io.map(&file(FILES[14]), true)?;
+        for &(_, key, start_off, end_off) in &candidates {
+            let mut bits = vec![0u8; bit_bytes];
+            let mut rd = SeqReader::new(post_map, start_off, end_off, 64 * 1024);
+            while rd.remaining() > 0 {
+                let count = rd.read_varint(io)?;
+                let mut prev = 0u32;
+                for i in 0..count {
+                    let delta = rd.read_varint(io)? as u32;
+                    let ord = if i == 0 { delta } else { prev + delta };
+                    prev = ord;
+                    let idx = ord as usize;
+                    if idx < folder_count as usize {
+                        bits[idx / 8] |= 1 << (idx % 8);
+                    }
+                }
+            }
+            sets.push((key, bits));
+        }
+        io.unmap(post_map);
+        // Reverse-ordinal spread (SECTION-F13B 2.1): parent < child, so high-to-low spreads one
+        // level without cascading, reaching two tail levels (own folder + parent folder).
+        if carry.fpar_len > 0 && folder_count > 1 {
+            let fpar_map = io.map(&fpar_name, true)?;
+            let mut hi = (folder_count - 1) as usize;
+            while hi >= 1 {
+                let lo = hi.saturating_sub(16_383).max(1);
+                let byte_off = ((lo - 1) * 4) as u64;
+                let byte_len = (hi - lo + 1) * 4;
+                let chunk = io.view_at(fpar_map, byte_off, byte_len)?;
+                for ord in (lo..=hi).rev() {
+                    let off = (ord - lo) * 4;
+                    let par = u32::from_le_bytes(chunk[off..off + 4].try_into().expect("four"))
+                        as usize;
+                    for (_, bits) in &mut sets {
+                        if (bits[par / 8] >> (par % 8)) & 1 != 0 {
+                            bits[ord / 8] |= 1 << (ord % 8);
+                        }
+                    }
+                }
+                if lo == 1 {
+                    break;
+                }
+                hi = lo - 1;
+            }
+            io.unmap(fpar_map);
+        }
+    }
+    io.close(&fpar_name)?;
+
+    let mut set_of: HashMap<[u8; 3], u8> = HashMap::with_capacity(sets.len());
+    for (idx, (key, _)) in sets.iter().enumerate() {
+        set_of.insert(*key, idx as u8);
+    }
+    let pfx_entries: Vec<([u8; 3], u64, u32, u8)> = pfx_map
+        .into_iter()
+        .map(|(key, (s_postings, f_terms))| {
+            let set_idx = set_of.get(&key).copied().unwrap_or(0xFF);
+            (key, s_postings, f_terms, set_idx)
+        })
+        .collect();
+    let encoded_pfx = PfxView::encode(folder_count, &pfx_entries, &sets);
+    let mut pfx_out = Out::create(io, file(FILES[16]), cap)?;
+    pfx_out.put(io, &encoded_pfx)?;
+    let (pfx_len, pfx_crc) = pfx_out.finish(io)?;
+    made.lengths[16] = pfx_len;
+    made.crcs[16] = pfx_crc;
+    Ok(true)
+}
+
 fn write_header(
     io: &mut Tracked<'_>,
     plan: &Plan,
@@ -1497,7 +2036,11 @@ fn write_header(
         noise_version: plan.noise_version,
         defaults_version: plan.defaults_version,
         digest: plan.digest,
+        roots_hash: base::roots_hash(plan.roots.iter().copied()),
+        system_hash: plan.system_hash,
+        terms: carry.terms_count,
         buckets: std::mem::take(&mut carry.buckets),
+        maxmarks: std::mem::take(&mut carry.maxmarks),
         tdemoted: carry.not_demoted,
         lengths: made.lengths,
         crcs: made.crcs,
@@ -1528,8 +2071,12 @@ pub fn empty(unit: u32, root: u64, digest: u64) -> EmptyBase {
     let mut kidx = 0u32.to_le_bytes().to_vec();
     kidx.extend(0u32.to_le_bytes());
     files[12] = kidx;
-    let mut lengths = [0u64; 13];
-    let mut crcs = [0u32; 13];
+    files[13] = fst::MapBuilder::memory()
+        .into_inner()
+        .expect("an empty fst");
+    files[16] = PfxView::encode(1, &[], &[]);
+    let mut lengths = [0u64; 17];
+    let mut crcs = [0u32; 17];
     for (at, file) in files.iter().enumerate() {
         lengths[at] = file.len() as u64;
         crcs[at] = super::records::crc32(file);
@@ -1543,7 +2090,11 @@ pub fn empty(unit: u32, root: u64, digest: u64) -> EmptyBase {
             noise_version: 0,
             defaults_version: 0,
             digest,
+            roots_hash: base::roots_hash([]),
+            system_hash: base::system_hash(),
+            terms: 0,
             buckets: vec![0; 513],
+            maxmarks: vec![0; 512],
             tdemoted: 0,
             lengths,
             crcs,

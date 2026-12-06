@@ -7130,6 +7130,12 @@
       "ignored": [],
       "run": [
         "a_dictionary_of_too_many_terms_is_refused",
+        "b1::a_moved_roots_hash_marks_a_rebuild",
+        "b1::a_version_2_base_is_withdrawn",
+        "b1::an_interrupted_term_phase_leaves_nothing",
+        "b1::an_open_reads_no_term",
+        "b1::nested_roots_demote_by_the_first",
+        "b1::stored_sets_equal_the_walk",
         "post_bin_holds_the_terms"
       ]
     },

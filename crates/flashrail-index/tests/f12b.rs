@@ -773,8 +773,9 @@ fn plan(run_bytes: usize) -> Plan {
         unit: 0,
         n: 1,
         root: 1,
-        roots: [1].into_iter().collect(),
+        roots: vec![1],
         demote_system: true,
+        system_hash: base::system_hash(),
         noise_version: 1,
         defaults_version: 1,
         digest: 77,
@@ -829,9 +830,10 @@ fn a_build_in_steps_equals_one_at_once() {
             assert_eq!(stepped, header);
             assert_eq!(base_files(&store), base_files(&whole), "{folders} folders a step");
             assert!(holds_nothing(&store));
-            // The start, the walk of 13 folders (its last step sees it is done), and five more.
+            // The start, the walk of 13 folders (its last step sees it is done), and seven more
+            // (ranks, times, sizes, joins, keys, terms, header).
             let walk = 13usize.div_ceil(folders) + usize::from(13 % folders == 0);
-            assert_eq!(steps, 1 + walk + 5, "{folders} folders a step");
+            assert_eq!(steps, 1 + walk + 7, "{folders} folders a step");
             assert_eq!(
                 job.step(&mut store, &mut live, &mut || State::Calm, 1)
                     .map(|_| ()),

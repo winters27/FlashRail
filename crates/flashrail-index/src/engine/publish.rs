@@ -57,6 +57,9 @@ pub struct UnitView {
     /// The unit's scope and table at this publish, which the walk's `step` reads.
     pub scope: UnitScope,
     pub dates: Dates,
+    /// Whether the base's bits, demotion, hashes and root spellings match this publish
+    /// (SECTION-F13B 1).
+    pub strict: bool,
 }
 
 impl UnitView {

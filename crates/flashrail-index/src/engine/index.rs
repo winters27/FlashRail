@@ -225,9 +225,10 @@ struct Unit {
     paying: bool,
     /// When its scope last changed, by the clock (6.2's 60 s).
     scope_changed_ms: u64,
-    /// When this process first saw its hidden and its kept mark.
+    /// When this process first saw its hidden, kept and hash marks (SECTION-SCOPE 6.1, F1.3b 6.4).
     hidden_since: Option<u64>,
     kept_since: Option<u64>,
+    hash_since: Option<u64>,
     /// The furthest byte an append has written in this process: what lies between `end` and it
     /// may be whole records of a failed one.
     ragged: u64,
@@ -976,6 +977,7 @@ impl Index {
                     scope_changed_ms: 0,
                     hidden_since: None,
                     kept_since: None,
+                    hash_since: None,
                     ragged: 0,
                 },
             );
@@ -1023,6 +1025,7 @@ impl Index {
                         scope_changed_ms: 0,
                         hidden_since: None,
                         kept_since: None,
+                        hash_since: None,
                         ragged: 0,
                     },
                 );
@@ -1178,6 +1181,7 @@ impl Index {
                             scope_changed_ms: 0,
                             hidden_since: None,
                             kept_since: None,
+                            hash_since: None,
                             ragged: 0,
                         },
                     );
@@ -1891,13 +1895,24 @@ impl Index {
         let unit = self.units.get_mut(&id).expect("a known unit");
         let hidden = unit.tree.dead_count + unit.tree.hidden >= bounds.marked;
         let kept = unit.header_only >= bounds.kept && !unit.tree.owed.is_empty() && !unit.paying;
-        let (was_hidden, was_kept) = (unit.hidden_since, unit.kept_since);
+        let base = &unit.tables.base;
+        let roots_hash = base::roots_hash(unit.tree.roots.iter().map(|&(_, key)| key));
+        let hash_diff = base.entries() > 0
+            && (base.header.roots_hash != roots_hash
+                || base.header.system_hash != base::system_hash());
+        let (was_hidden, was_kept, was_hash) =
+            (unit.hidden_since, unit.kept_since, unit.hash_since);
         unit.hidden_since = hidden.then_some(was_hidden.unwrap_or(now));
         unit.kept_since = kept.then_some(was_kept.unwrap_or(now));
-        let base = &unit.tables.base;
+        unit.hash_since = hash_diff.then_some(was_hash.unwrap_or(now));
         let at_once = !unit.scope.purge.is_empty()
             || (base.entries() > 0 && base.header.digest != unit.scope.scope.digest());
-        let waits = unit.hidden_since.into_iter().chain(unit.kept_since).min();
+        let waits = unit
+            .hidden_since
+            .into_iter()
+            .chain(unit.kept_since)
+            .chain(unit.hash_since)
+            .min();
         if !at_once && waits.is_none() {
             return false;
         }
@@ -2445,6 +2460,7 @@ impl Index {
         }
         roots.sort_by_key(|(written, _)| *written);
         let roots: Vec<RootAt> = roots.into_iter().map(|(_, root)| root).collect();
+        let system_hash = base::system_hash();
         for unit in self.units.values_mut() {
             let mut maps: Vec<MapId> = unit
                 .tables
@@ -2454,6 +2470,53 @@ impl Index {
                 .map(|(map, _)| map)
                 .collect();
             maps.extend(unit.tables.list.map(|(map, _)| map));
+            let base = &unit.tables.base;
+            let roots_hash = base::roots_hash(unit.tree.roots.iter().map(|&(_, key)| key));
+            let mut strict = base.header.digest == unit.scope.scope.digest()
+                && base.header.noise_version == self.scope.noise_version
+                && base.header.defaults_version == self.scope.defaults_version
+                && base.header.system_hash == system_hash
+                && base.header.roots_hash == roots_hash;
+            if strict {
+                if let Ok(view) = base.view(io.stored()) {
+                    let mount = unit.meta.mount.trim_end_matches(['\\', '/']);
+                    for root in roots.iter().filter(|r| r.unit == unit.meta.id) {
+                        let Some(mut ord) = view.ordinal(root.key) else {
+                            strict = false;
+                            break;
+                        };
+                        let mut comps: Vec<&[u8]> = Vec::new();
+                        while ord != 0 {
+                            if unit.tree.state_of(ord) & super::tree::HERE == 0 {
+                                strict = false;
+                                break;
+                            }
+                            let Some((par, name)) = view.folder_parent(ord) else {
+                                strict = false;
+                                break;
+                            };
+                            comps.push(name);
+                            ord = par;
+                        }
+                        if !strict {
+                            break;
+                        }
+                        comps.reverse();
+                        let mut expected = Vec::from(mount.as_bytes());
+                        for comp in comps {
+                            expected.push(b'\\');
+                            expected.extend_from_slice(comp);
+                        }
+                        let spelled = root.written.trim_end_matches(['\\', '/']).as_bytes();
+                        if expected != spelled {
+                            strict = false;
+                            break;
+                        }
+                    }
+                } else {
+                    strict = false;
+                }
+            }
             units.push(UnitView {
                 unit: unit.meta.id,
                 n: unit.n,
@@ -2465,6 +2528,7 @@ impl Index {
                 list: unit.tables.list.map(|(map, _)| map),
                 scope: unit.scope.scope.clone(),
                 dates: unit.scope.dates.clone(),
+                strict,
             });
         }
         self.generation += 1;

@@ -1,10 +1,10 @@
 //! The rebuild (design 6.1): begun at `L`, built a step at a time over tables of its own with
 //! batches between, flushed, read back, and handed to the switch.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::super::base::{Base, Mapping};
+use super::super::base::{self, Base, Mapping};
 use super::super::build::{self, BuildJob, Plan, Progress};
 use super::super::memory::State;
 use super::super::records::{records_from, Record, Repl, HEADER};
@@ -129,8 +129,8 @@ impl Index {
         self.memory_wait_ms = 0;
         self.memory_until = None;
         self.attempts += 1;
-        // The demotion follows the roots that answer at L (1.1).
-        let roots: HashSet<u64> = self.units[&id]
+        // The demotion follows the roots that answer at L (1.1, F1.3b 6.4), in settings order.
+        let roots: Vec<u64> = self.units[&id]
             .tree
             .roots
             .iter()
@@ -149,6 +149,7 @@ impl Index {
             root: unit.meta.root,
             roots,
             demote_system: !self.scope.drop_system,
+            system_hash: base::system_hash(),
             noise_version: self.scope.noise_version,
             defaults_version: self.scope.defaults_version,
             digest,

@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
 
+use flashrail_index::engine::base;
 use flashrail_index::engine::build::{self, FolderContent, Live, Plan};
 use flashrail_index::engine::index::{Bounds, Index, Listed, Scope, UnitBatch, UnitMeta};
 use flashrail_index::engine::order;
@@ -177,7 +178,11 @@ impl TreeLive {
                 name: entry.name.as_bytes().to_vec(),
                 kind: if entry.dir { Kind::Folder } else { Kind::File },
                 hidden: false,
-                kib: 0,
+                kib: if entry.dir {
+                    0
+                } else {
+                    base::kib_of(&entry.name, entry.time)
+                },
                 time: entry.time,
                 key: if entry.dir { at as u64 + 1 } else { 0 },
             });
@@ -299,8 +304,9 @@ fn plan(n: u64, root: u64) -> Plan {
         unit: 0,
         n,
         root,
-        roots: [root].into_iter().collect(),
+        roots: vec![root],
         demote_system: true,
+        system_hash: base::system_hash(),
         noise_version: 1,
         defaults_version: 1,
         digest: 0,
@@ -1262,29 +1268,49 @@ fn disk_by_rate() {
         base_bytes += size;
         by_file.insert(file, size);
     }
-    // The terms H routes on (card F1.3) at their reference reading (f1r6 build, revision 6
-    // 3.3): 42.6 bytes an entry.
-    let terms = 42.6;
-    let b = base_bytes as f64 / n as f64 + terms;
-    let t = (scratch_peak + base_bytes) as f64 / n as f64 + terms;
+    let b = base_bytes as f64 / n as f64;
+    let t = (scratch_peak + base_bytes) as f64 / n as f64;
     println!(
-        "DISK base {base_bytes} bytes for {n} entries: {:.1} bytes an entry built, B {b:.1} with the terms; build {build_secs:.1} s, {} runs of {} bytes; scratch peak {scratch_peak} bytes, T {t:.1} with the terms file but not its runs (card F1.3's: S10 not yet shown); files {by_file:?}",
-        base_bytes as f64 / n as f64,
+        "DISK base {base_bytes} bytes for {n} entries: B {b:.1} bytes an entry (gate 168); build {build_secs:.1} s, {} runs of {} bytes; scratch peak {scratch_peak} bytes, T {t:.1} bytes an entry (gate 320); files {by_file:?}",
         built.runs,
         built.run_bytes
     );
     assert!(b <= 168.0, "B is {b:.1} bytes an entry");
     assert!(t <= 320.0, "T is {t:.1} bytes an entry");
-    let built_b = base_bytes as f64 / n as f64;
-    let built_t = (scratch_peak + base_bytes) as f64 / n as f64;
     assert!(
-        built_b <= B_FIXED,
-        "the base takes {built_b:.1} bytes an entry, over the {B_FIXED} fixed"
+        b <= B_FIXED,
+        "the base takes {b:.1} bytes an entry, over the {B_FIXED} fixed"
     );
     assert!(
-        built_t <= T_FIXED,
-        "a build takes {built_t:.1} bytes an entry, over the {T_FIXED} fixed"
+        t <= T_FIXED,
+        "a build takes {t:.1} bytes an entry, over the {T_FIXED} fixed"
     );
+    // Verify `kib_of` checksum `b541527989fe52f8` (SECTION-F13B 8.2 / M15, `ex.rs` rank offset +1
+    // because `ex.rs` includes the root folder at rank 0).
+    let check_base = build::read(&fake.store, 0, 1, true).expect("read base v3");
+    let check_view = check_base.view(&fake.store).expect("view base v3");
+    let mut kib_sum = 0u64;
+    for rank in 0..check_view.entries() {
+        let e = check_view.entry(rank);
+        if e.kind != Kind::Folder {
+            let r = rank + 1;
+            kib_sum ^= u64::from(e.kib)
+                .wrapping_mul(u64::from(r) + 1)
+                .rotate_left(r % 64);
+        }
+    }
+    let pfx = check_view.pfx().expect("valid pfx.bin");
+    println!(
+        "DISK_V3 terms={} pfx_entries={} stored_sets={} kib_checksum={kib_sum:016x}",
+        check_view.header.terms,
+        pfx.prefix_count(),
+        pfx.set_count(),
+    );
+    assert_eq!(
+        kib_sum, 0xb541_5279_89fe_52f8,
+        "P0 kib_of checksum mismatch (expected ex.rs b541527989fe52f8)"
+    );
+    drop(check_base);
 
     // S9 at the list empty, at the cap, at the priority point, and empty again after a rebuild.
     install_list(&mut fake);
@@ -1379,13 +1405,11 @@ fn disk_by_rate() {
     );
 }
 
-/// B and T as F1.2's measurement fixed them (design S9, S10), on P0's frozen entries: the base's
-/// files take 97.8 bytes an entry, and a build's scratch peak with the new base 201.4 (sorters
-/// park their partial runs at their phase's end, which keeps the build's private peak inside
-/// S5a). The terms of card F1.3 come on top at their reference reading (42.6), 140.4 and 244.0
-/// against the design's 168 and 320.
-const B_FIXED: f64 = 100.0;
-const T_FIXED: f64 = 205.0;
+/// B and T for base v3 (F1.3b B1, SECTION-F13B 6.1): includes `terms.fst`, `post.bin`, `size.bin`
+/// and `pfx.bin` with its stored sets (no `+ terms` stand-in). Measured on P0: B 145.2, T 253.0;
+/// fixed to measured + 3 / + 4.
+const B_FIXED: f64 = 148.5;
+const T_FIXED: f64 = 257.0;
 
 /// An empty list and `CURRENT` naming base 1 and it.
 fn install_list(fake: &mut Fake) {
