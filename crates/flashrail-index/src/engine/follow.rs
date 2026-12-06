@@ -496,8 +496,14 @@ impl Engine {
             let follow = &self.units[&id];
             let mut pending = follow.pending.clone();
             let outcome = &chunk.outcome;
-            for key in &outcome.resolved {
-                pending.resolve(*key);
+            // A shallow listing must not clear a pending entry that still owes a deep walk, nor
+            // drop an entry whose own probe answered busy in this same chunk (D342, seed 749).
+            for (key, deep) in &outcome.resolved {
+                let still_busy = outcome.busy.iter().any(|(busy, _)| busy == key);
+                let needs_deep = !*deep && pending.get(*key).is_some_and(|entry| entry.deep);
+                if !still_busy && !needs_deep {
+                    pending.resolve(*key);
+                }
             }
             for target in &outcome.gone {
                 if let Target::Key(key) = target {
@@ -505,7 +511,16 @@ impl Engine {
                 }
             }
             for key in &outcome.refused {
-                pending.mark_refused(*key);
+                let still_busy = outcome.busy.iter().any(|(busy, _)| busy == key);
+                let resolved_deep = outcome
+                    .resolved
+                    .iter()
+                    .any(|(at, deep)| at == key && *deep);
+                let needs_deep =
+                    !resolved_deep && pending.get(*key).is_some_and(|entry| entry.deep);
+                if !still_busy && !needs_deep {
+                    pending.mark_refused(*key);
+                }
             }
             let mut overflowed = false;
             for (key, deep) in &outcome.busy {

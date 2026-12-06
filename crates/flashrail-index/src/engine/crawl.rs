@@ -731,8 +731,8 @@ pub struct ChunkOutcome {
     pub busy_paths: Vec<(Target, bool)>,
     /// Folders whose listing was refused.
     pub refused: Vec<u64>,
-    /// Folders that listed (listed, refused or a placeholder).
-    pub resolved: Vec<u64>,
+    /// Folders that listed (listed, refused or a placeholder), with whether deep.
+    pub resolved: Vec<(u64, bool)>,
     /// Targets that answered gone: each one's parent is listed (5.1).
     pub gone: Vec<Target>,
     /// Whether a listing failed or was gone: the unit's root is checked before the batch (5.1).
@@ -1037,7 +1037,6 @@ fn take<P: EngineIo + Lister>(
     if outcome == records::Outcome::Refused {
         out.refused.push(key);
     }
-    out.resolved.push(key);
     let earlier = listed
         .get(&key)
         .filter(|(_, gen)| *gen == *rules_gen)
@@ -1150,6 +1149,7 @@ fn take<P: EngineIo + Lister>(
         out.moved.push(key);
     }
     let deep = deep || moved;
+    out.resolved.push((key, deep));
     let below = if origin == Origin::Compare {
         Origin::Compare
     } else {

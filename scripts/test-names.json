@@ -7059,6 +7059,7 @@
         "a_scope_comes_back_whole_and_the_counter_passes_its_stamps",
         "a_scope_damaged_in_mid_list_leaves_the_state_before_it",
         "a_scope_goes_before_the_records_made_under_it",
+        "a_shallow_wake_does_not_clear_a_deep_pending_entry",
         "a_stale_holder_of_a_folder_never_entered_is_asked",
         "a_stale_holder_of_a_folder_owed_elsewhere_is_asked",
         "a_stop_ends_every_read",

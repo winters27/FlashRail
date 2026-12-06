@@ -7064,3 +7064,84 @@ fn a_placeholder_back_from_an_exclusion_updates_its_time_from_its_parent() {
         "D:\\Cloud kept its stale pre-exclusion time {after} instead of {new_time}"
     );
 }
+
+/// A shallow wake listing a folder whose pending entry owes a deep walk (from an earlier busy
+/// probe during a compare crawl) must not wipe `deep = true` or downgrade the pending entry to
+/// shallow (D342, seed 749).
+#[test]
+fn a_shallow_wake_does_not_clear_a_deep_pending_entry() {
+    let mut model = seeds_world(None);
+    model.scope.roots.push("E:\\Stick\\Long Folder Name".into());
+    let mut fake = Fake::new(1);
+    common::world::fake_of(&model, &mut fake.disk);
+    let mut engine = open_as_model(&mut fake, &model, 16);
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "the seeds' world did not settle"
+    );
+    assert!(fake.disk.apply(
+        &FsOp::Recall {
+            unit: 2,
+            path: names_of("Stick"),
+            on: true,
+        },
+        1_800_000_000,
+    ));
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "placeholder recall did not settle"
+    );
+    // Hold `E:\Stick\Long Folder Name` busy, then trigger a compare crawl on E: so `E:\Stick`'s
+    // probe returns Busy and puts `E:\Stick` in `pending` with `deep = true`.
+    let named = names_of("Stick\\Long Folder Name");
+    assert!(
+        fake.disk.hold_busy(2, &named, u64::MAX, false).is_some(),
+        "Long Folder Name was not held busy"
+    );
+    model.scope.skips.hidden = false;
+    engine
+        .apply_scope(&mut fake, scope_of_model(&model), filters_of_model(&model))
+        .expect("start compare");
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "compare crawl with busy probe did not settle"
+    );
+    // Add a file inside `Long Folder Name` (its watch event is not delivered directly because
+    // we clear the watch queue after creating it, modeling a WatchOverflow / dropped event),
+    // then push a shallow Modified event on `E:\Stick` while `Long Folder Name` is still busy.
+    assert!(fake.disk.apply(
+        &FsOp::Create {
+            unit: 2,
+            parent: named,
+            name: utf16("added.txt"),
+            folder: false,
+            kib: 1,
+            hidden: false,
+            content: Vec::new(),
+        },
+        1_800_000_001,
+    ));
+    fake.disk.unit_mut(2).expect("E:").watch.records.clear();
+    fake.disk.unit_mut(2).expect("E:").watch.push(
+        names_of("Stick"),
+        flashrail_index::platform::fake::watch::WatchAction::Modified,
+        true,
+    );
+    assert!(
+        rested_in(&mut engine, &mut fake, 64),
+        "shallow wake on Stick while probe busy did not settle"
+    );
+    // Free `Long Folder Name`, summon so `E:\Stick`'s pending retry runs, and verify it walks
+    // deep into `Long Folder Name` and indexes `added.txt`.
+    fake.disk.unit_mut(2).expect("E:").busy.clear();
+    engine.summon(&mut fake).expect("summon");
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "retry after busy cleared did not settle"
+    );
+    let added = "E:\\Stick\\Long Folder Name\\added.txt".to_string();
+    assert!(
+        paths(&engine.index, &fake).contains(&added),
+        "added.txt stayed missing after a shallow wake downgraded Stick's deep pending entry"
+    );
+}
