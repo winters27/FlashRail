@@ -7029,6 +7029,8 @@
         "a_folder_the_filters_drop_is_not_crawled",
         "a_folder_two_current_folders_list_owes_each_a_listing",
         "a_global_excludes_change_crawls_each_unit",
+        "a_global_excludes_folder_created_after_open_is_followed",
+        "a_global_excludes_folder_recovered_by_case_flag_clear_is_followed",
         "a_held_due_rebuild_skips_live_bytes",
         "a_link_s_row_keeps_its_time_after_a_write_through_it",
         "a_list_without_its_scope_is_withdrawn",

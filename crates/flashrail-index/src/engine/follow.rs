@@ -165,6 +165,11 @@ pub struct Engine {
     /// Such folders whose probe answered busy, refused or failed with no key learned before
     /// (D334): probed again at each wake that happens anyway.
     unlearned: Vec<Unlearned>,
+    /// Target folders that probed `Found::Gone` (missing or blocked behind a `case_sensitive`
+    /// ancestor whose `CaseFlagClear` emits no journal record; V5 seed 26): checked against
+    /// unplaced or matching-path records on their unit so creating an input inside a silently
+    /// recovered folder is still heard with zero probes on normal indexed edits.
+    missing: Vec<Missing>,
     bounds: Bounds,
     shown: bool,
 }
@@ -215,6 +220,13 @@ impl Unlearned {
     }
 }
 
+/// A target rule-input folder that probed `Found::Gone`.
+struct Missing {
+    unit: UnitId,
+    names: Vec<Vec<u16>>,
+    repo: Option<(UnitId, u64)>,
+}
+
 /// What a probe says of a folder a rule input lies in.
 enum Found {
     /// Opened: its key.
@@ -253,6 +265,7 @@ impl Engine {
             repos: HashMap::new(),
             watched: Vec::new(),
             unlearned: Vec::new(),
+            missing: Vec::new(),
             bounds,
             shown: false,
         };
@@ -718,7 +731,10 @@ impl Engine {
         io.arm(id, mode);
         // The rule inputs no listing sees, before the records are judged: a repository read
         // otherwise is listed in this chunk.
-        let (repos, global) = self.heard(id, &records);
+        let (mut repos, mut global) = self.heard(id, &records);
+        if !records.is_empty() && self.missing.iter().any(|m| m.unit == id) {
+            self.heard_missing(io, id, &records, &mut repos, &mut global);
+        }
         self.global_heard |= global;
         self.reread(io, repos);
         let asks = self.judged(io, id, &records)?;
@@ -1202,6 +1218,90 @@ impl Engine {
         (repos, global)
     }
 
+    /// When a target rule-input folder probed `Found::Gone`, an NTFS `CaseFlagClear` on a
+    /// `case_sensitive` ancestor emits no journal record, so a later write inside the now-reachable
+    /// folder names a folder key not in `self.watched` (V5 seed 26). Checks `records` on `id`
+    /// against `self.missing`: triggers only for unplaced folders (e.g. hidden `.config\git`) or
+    /// placed folders whose path case-folds equal to a missing target, keeping normal indexed edits
+    /// at zero probes.
+    fn heard_missing<P: Platform>(
+        &self,
+        io: &mut P,
+        id: UnitId,
+        records: &[Changed],
+        repos: &mut Vec<(UnitId, u64)>,
+        global: &mut bool,
+    ) {
+        let missing_here: Vec<&Missing> = self.missing.iter().filter(|m| m.unit == id).collect();
+        if missing_here.is_empty() {
+            return;
+        }
+        let tree = self.index.tree(id);
+        let tables = self.index.tables(id);
+        let note = |m: &Missing, repos: &mut Vec<(UnitId, u64)>, global: &mut bool| match m.repo {
+            Some(repo) if !repos.contains(&repo) => repos.push(repo),
+            Some(_) => {}
+            None => *global = true,
+        };
+        let matches_missing = |names: &[Vec<u16>], m: &Missing| {
+            same_names(names, &m.names)
+                || (!names.is_empty()
+                    && names.len() < m.names.len()
+                    && same_names(names, &m.names[..names.len()]))
+        };
+        let mut hit_unplaced = false;
+        let _ = guarded(|| {
+            let read = match tables {
+                Some(t) => Some(t.read(io.stored())?),
+                None => None,
+            };
+            for record in records {
+                let own = record.own.as_ref();
+                for target in std::iter::once(&record.parent).chain(own) {
+                    match target {
+                        Target::Path(names) => {
+                            for m in &missing_here {
+                                if matches_missing(names, m) {
+                                    note(m, repos, global);
+                                }
+                            }
+                        }
+                        Target::Key(key) => {
+                            let key = *key as u64;
+                            let placed = read
+                                .as_ref()
+                                .zip(tree.as_ref())
+                                .is_some_and(|(r, tr)| tr.is_placed(&r.base, key));
+                            if !placed {
+                                hit_unplaced = true;
+                            } else if let Some((r, tr)) = read.as_ref().zip(tree.as_ref()) {
+                                if let Some(parts) = tr.path(&r.base, key) {
+                                    let utf16: Vec<Vec<u16>> = parts
+                                        .iter()
+                                        .map(|p| {
+                                            String::from_utf8_lossy(p).encode_utf16().collect()
+                                        })
+                                        .collect();
+                                    for m in &missing_here {
+                                        if matches_missing(&utf16, m) {
+                                            note(m, repos, global);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        });
+        if hit_unplaced {
+            for m in &missing_here {
+                note(m, repos, global);
+            }
+        }
+    }
+
     /// The repositories a record may have changed the exclude of are read again (R7 5.3): one
     /// that reads otherwise, or was read at a start and by no record since (`seeded`), forgets
     /// its rule files, which a wake's own listing inside it would read first, and is listed deep.
@@ -1221,8 +1321,14 @@ impl Engine {
                 continue;
             }
             let seeded = self.repos.get(&at).is_some_and(|repo| repo.seeded);
-            if self.repo_read(io, at, path, read, false) || seeded {
+            let chain = read.0.clone();
+            let changed = self.repo_read(io, at, path.clone(), read, false);
+            if changed || seeded {
                 self.deep(at, true);
+            } else {
+                // Even when the exclude reads the same, advance fallback watches into any newly
+                // created/reachable folder along the chain (e.g. `mkdir .git\info`).
+                self.watch_repo(io, at, &path, &chain);
             }
         }
     }
@@ -1280,6 +1386,7 @@ impl Engine {
         if self.repos.remove(&at).is_some() {
             self.watched.retain(|watched| watched.repo != Some(at));
             self.unlearned.retain(|wanted| wanted.repo != Some(at));
+            self.missing.retain(|m| m.repo != Some(at));
         }
     }
 
@@ -1351,9 +1458,10 @@ impl Engine {
     }
 
     /// Learns by probe the folders a repository's exclude is read through (`chain`), each once,
-    /// in place of those learned before, then the folders between `.git` and each of them, which a
-    /// record names only when one of them is moved, renamed or deleted (`own_only`). Its own
-    /// folder is not one: its records list it, and its listing reads the chain again.
+    /// in place of those learned before, falling back to the nearest existing ancestor when a
+    /// folder does not exist yet, then watching strict ancestors above each learned folder with
+    /// `own_only: true` (CHECK-DELTA-C5-3 m1, seed 195, V5 seed 26). Its own folder is skipped:
+    /// its records list it, and its listing reads the chain again.
     fn watch_repo<P: Platform>(
         &mut self,
         io: &mut P,
@@ -1366,73 +1474,27 @@ impl Engine {
             .partition(|watched| watched.repo == Some(at));
         self.watched = others;
         self.unlearned.retain(|wanted| wanted.repo != Some(at));
+        self.missing.retain(|m| m.repo != Some(at));
         let own = OnDisk::new(&mut *io, &self.mounts)
             .locate(path)
             .map(|(unit, mut names, last)| {
                 names.push(last);
                 (unit, names)
             });
-        let mut learned: Vec<Watched> = Vec::new();
-        let mut probed: Vec<(UnitId, Vec<Vec<u16>>)> = Vec::new();
-        let mut there: Vec<(UnitId, Vec<Vec<u16>>)> = Vec::new();
-        for file in chain {
-            let Some((unit, names, _)) = OnDisk::new(&mut *io, &self.mounts).locate(file) else {
-                continue;
-            };
-            let mine = own
-                .as_ref()
-                .is_some_and(|(one, held)| *one == unit && same_names(held, &names));
-            let twice = probed
-                .iter()
-                .any(|(one, held)| *one == unit && same_names(held, &names));
-            if mine || twice {
-                continue;
-            }
-            probed.push((unit, names.clone()));
-            let wanted = Unlearned {
-                unit,
-                names: names.clone(),
-                repo: Some(at),
-                own_only: false,
-            };
-            if self.learn_one(io, &before, wanted, &mut learned) {
-                there.push((unit, names));
-            }
-        }
-        // A folder between moved away takes a watched folder with it, and its records name it
-        // alone (CHECK-DELTA-C5-3 m1, seed 195).
-        let above: Vec<(UnitId, Vec<Vec<u16>>)> = there
-            .iter()
-            .flat_map(|(unit, names)| between(*unit, names))
-            .collect();
-        for (unit, names) in above {
-            let twice = probed
-                .iter()
-                .any(|(one, held)| *one == unit && same_names(held, &names));
-            if twice {
-                continue;
-            }
-            probed.push((unit, names.clone()));
-            let wanted = Unlearned {
-                unit,
-                names,
-                repo: Some(at),
-                own_only: true,
-            };
-            self.learn_one(io, &before, wanted, &mut learned);
-        }
-        self.watched.extend(learned);
+        self.learn_files(io, &before, chain, Some(at), own.as_ref());
     }
 
     /// Learns by probe the folders the global inputs lie in (each config `rules::global` read,
-    /// and the excludes file), in place of those learned before. One outside every unit is not
-    /// followed.
+    /// and the excludes file), falling back to the nearest existing ancestor when a target folder
+    /// is missing or unreachable (V5 seed 26) and watching strict ancestors with `own_only: true`.
+    /// Inputs outside every unit are not followed.
     fn learn_global<P: Platform>(&mut self, io: &mut P) {
         let (others, before): (Vec<Watched>, Vec<Watched>) = std::mem::take(&mut self.watched)
             .into_iter()
             .partition(|watched| watched.repo.is_some());
         self.watched = others;
         self.unlearned.retain(|wanted| wanted.repo.is_some());
+        self.missing.retain(|m| m.repo.is_some());
         let inputs = &self.global_read.inputs;
         let files: Vec<PathBuf> = inputs
             .configs
@@ -1440,26 +1502,91 @@ impl Engine {
             .chain(&inputs.excludes)
             .cloned()
             .collect();
+        self.learn_files(io, &before, &files, None, None);
+    }
+
+    /// Shared two-pass learner for `watch_repo` and `learn_global`:
+    /// 1. For each input file's parent folder, probes the folder itself and walks up on
+    ///    `Found::Gone` to the nearest existing ancestor, watching it with `own_only: false` so
+    ///    creating/renaming/case-flipping inside it is heard.
+    /// 2. Watches every strict ancestor above each learned folder with `own_only: true` so moving,
+    ///    renaming, deleting, or changing case-sensitivity on an ancestor is heard without noise
+    ///    from unrelated sibling files.
+    fn learn_files<P: Platform>(
+        &mut self,
+        io: &mut P,
+        before: &[Watched],
+        files: &[PathBuf],
+        repo: Option<(UnitId, u64)>,
+        own: Option<&(UnitId, Vec<Vec<u16>>)>,
+    ) {
         let mut learned: Vec<Watched> = Vec::new();
         let mut probed: Vec<(UnitId, Vec<Vec<u16>>)> = Vec::new();
-        for file in &files {
+        let mut there: Vec<(UnitId, Vec<Vec<u16>>)> = Vec::new();
+        let is_own = |unit: UnitId, names: &[Vec<u16>]| {
+            own.is_some_and(|(one, held)| *one == unit && same_names(held, names))
+        };
+        let is_probed = |probed: &[(UnitId, Vec<Vec<u16>>)], unit: UnitId, names: &[Vec<u16>]| {
+            probed
+                .iter()
+                .any(|(one, held)| *one == unit && same_names(held, names))
+        };
+
+        for file in files {
             let Some((unit, names, _)) = OnDisk::new(&mut *io, &self.mounts).locate(file) else {
                 continue;
             };
-            if probed
-                .iter()
-                .any(|(one, held)| *one == unit && same_names(held, &names))
-            {
-                continue;
+            for len in (0..=names.len()).rev() {
+                let prefix = &names[..len];
+                if is_own(unit, prefix) {
+                    break;
+                }
+                if is_probed(&probed, unit, prefix) {
+                    // Already probed with `own_only: false`; if it was found, we're covered.
+                    if there
+                        .iter()
+                        .any(|(one, held)| *one == unit && same_names(held, prefix))
+                    {
+                        break;
+                    }
+                    continue;
+                }
+                probed.push((unit, prefix.to_vec()));
+                let wanted = Unlearned {
+                    unit,
+                    names: prefix.to_vec(),
+                    repo,
+                    own_only: false,
+                };
+                if self.learn_one(io, before, wanted, &mut learned) {
+                    if len < names.len() {
+                        self.missing.push(Missing {
+                            unit,
+                            names: names.clone(),
+                            repo,
+                        });
+                    }
+                    there.push((unit, prefix.to_vec()));
+                    break;
+                }
             }
-            probed.push((unit, names.clone()));
-            let wanted = Unlearned {
-                unit,
-                names,
-                repo: None,
-                own_only: false,
-            };
-            self.learn_one(io, &before, wanted, &mut learned);
+        }
+
+        for (unit, names) in &there {
+            for len in 0..names.len() {
+                let anc = &names[..len];
+                if is_own(*unit, anc) || is_probed(&probed, *unit, anc) {
+                    continue;
+                }
+                probed.push((*unit, anc.to_vec()));
+                let wanted = Unlearned {
+                    unit: *unit,
+                    names: anc.to_vec(),
+                    repo,
+                    own_only: true,
+                };
+                self.learn_one(io, before, wanted, &mut learned);
+            }
         }
         self.watched.extend(learned);
     }
@@ -1567,6 +1694,10 @@ impl Engine {
             GlobalRead::of(&self.inputs.env, &reader)
         };
         if read == self.global_read {
+            // Still re-learn global watches so fallback ancestor watches advance into newly
+            // created or newly reachable folders (e.g. `mkdir .config\git` or `CaseFlagClear`;
+            // V5 seed 26) without triggering a compare crawl.
+            self.learn_global(io);
             return false;
         }
         self.global = read.rules(&self.inputs.cwd);
@@ -1587,6 +1718,7 @@ impl Engine {
         self.repos.clear();
         self.watched.clear();
         self.unlearned.clear();
+        self.missing.clear();
         self.global_read = global_of(io, &self.mounts, &self.inputs);
         self.global = self.global_read.rules(&self.inputs.cwd);
         self.learn_global(io);
@@ -1770,21 +1902,6 @@ fn with_deep(keys: Vec<(u64, bool)>, roots: impl Iterator<Item = u64>) -> Vec<(u
         all.insert(root, true);
     }
     all.into_iter().collect()
-}
-
-/// The folders between a folder and the `.git` folder its path passes through, that `.git`
-/// folder included, outermost first, each with its unit: moving or renaming one takes the folder
-/// with it. None when its path passes through no `.git` (a `gitdir:` elsewhere).
-fn between(unit: UnitId, names: &[Vec<u16>]) -> Vec<(UnitId, Vec<Vec<u16>>)> {
-    let git = names
-        .iter()
-        .position(|name| same_name(false, &records::wtf8(name), b".git"));
-    let Some(git) = git else {
-        return Vec::new();
-    };
-    (git + 1..names.len())
-        .map(|end| (unit, names[..end].to_vec()))
-        .collect()
 }
 
 /// Whether two paths below a unit's root name one folder, each name compared folded.

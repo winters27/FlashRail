@@ -5741,6 +5741,141 @@ fn a_global_excludes_change_crawls_each_unit() {
     }
 }
 
+/// V5 seed 26 regression (a): when `~/.config/git` does not exist at open, fallback ancestor
+/// watches advance across `mkdir .config` and `mkdir .config\git` (even while `read` stays
+/// empty) so creating `~/.config/git/ignore` afterwards is heard and hides matching files.
+#[test]
+fn a_global_excludes_folder_created_after_open_is_followed() {
+    let model = seeds_world(None);
+    let mut fake = Fake::new(261);
+    common::world::fake_of(&model, &mut fake.disk);
+    assert!(fake.disk.apply(
+        &FsOp::Delete {
+            unit: 0,
+            path: names_of("Users\\me\\.config"),
+        },
+        1_799_000_000,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Delete {
+            unit: 0,
+            path: names_of("Users\\me\\.gitconfig"),
+        },
+        1_799_000_001,
+    ));
+    let mut engine = world_open(&mut fake, 16);
+    assert!(rested_in(&mut engine, &mut fake, 512), "initial crawl did not settle");
+    let log = "C:\\Users\\me\\Projects\\app-wt\\build.log".to_string();
+    assert!(
+        paths(&engine.index, &fake).contains(&log),
+        "build.log must answer when no global excludes exist at open"
+    );
+
+    // Step 1: create `.config` alone and settle (`read == self.global_read`, watch advances).
+    made(&mut fake, "Users\\me\\.config", true, 1_800_000_001);
+    assert!(rested_in(&mut engine, &mut fake, 256), "mkdir .config did not settle");
+    // Step 2: create `.config\git` alone and settle (watch advances to `.config\git`).
+    made(&mut fake, "Users\\me\\.config\\git", true, 1_800_000_002);
+    assert!(rested_in(&mut engine, &mut fake, 256), "mkdir .config\\git did not settle");
+    // Step 3: create `.config\git\ignore` hiding `*.log`.
+    assert!(fake.disk.apply(
+        &FsOp::Create {
+            unit: 0,
+            parent: names_of("Users\\me\\.config\\git"),
+            name: utf16("ignore"),
+            folder: false,
+            kib: 1,
+            hidden: false,
+            content: b"*.log\n".to_vec(),
+        },
+        1_800_000_003,
+    ));
+    assert!(rested_in(&mut engine, &mut fake, 512), "create global ignore did not settle");
+    assert!(
+        !paths(&engine.index, &fake).contains(&log),
+        "global excludes created after open must hide build.log"
+    );
+}
+
+/// V5 seed 26 regression (b): when `C:\Users` is case-sensitive and `me` was renamed to `ME`,
+/// every global input probes `Found::Gone` at open; clearing `CaseSensitive` on `C:\Users` must
+/// fire the fallback ancestor watch and re-learn `.config\git` so a subsequent `ignore` create
+/// is heard immediately.
+#[test]
+fn a_global_excludes_folder_recovered_by_case_flag_clear_is_followed() {
+    let model = seeds_world(None);
+    let mut fake = Fake::new(262);
+    common::world::fake_of(&model, &mut fake.disk);
+    assert!(fake.disk.apply(
+        &FsOp::Delete {
+            unit: 0,
+            path: names_of("Users\\me\\.config\\git\\ignore"),
+        },
+        1_799_000_000,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Delete {
+            unit: 0,
+            path: names_of("Users\\me\\.gitconfig"),
+        },
+        1_799_000_001,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::CaseSensitive {
+            unit: 0,
+            path: names_of("Users"),
+            on: true,
+        },
+        1_799_000_002,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Rename {
+            unit: 0,
+            from: names_of("Users\\me"),
+            parent: names_of("Users"),
+            name: utf16("ME"),
+        },
+        1_799_000_003,
+    ));
+    let mut engine = world_open(&mut fake, 16);
+    assert!(rested_in(&mut engine, &mut fake, 512), "initial crawl did not settle");
+    let log = "C:\\Users\\ME\\Projects\\app-wt\\build.log".to_string();
+    assert!(
+        paths(&engine.index, &fake).contains(&log),
+        "build.log must answer while home is unreachable under case-sensitive Users"
+    );
+
+    // Clear CaseSensitive on `Users` BEFORE `ignore` is created -> `read` is still None,
+    // yet `reglobal` must advance watches down to `Users\ME\.config\git`.
+    assert!(fake.disk.apply(
+        &FsOp::CaseSensitive {
+            unit: 0,
+            path: names_of("Users"),
+            on: false,
+        },
+        1_800_000_001,
+    ));
+    assert!(rested_in(&mut engine, &mut fake, 256), "CaseFlagClear did not settle");
+
+    assert!(fake.disk.apply(
+        &FsOp::Create {
+            unit: 0,
+            parent: names_of("Users\\ME\\.config\\git"),
+            name: utf16("ignore"),
+            folder: false,
+            kib: 1,
+            hidden: false,
+            content: b"*.log\n".to_vec(),
+        },
+        1_800_000_002,
+    ));
+    assert!(rested_in(&mut engine, &mut fake, 512), "create ignore after CaseFlagClear did not settle");
+    assert!(
+        !paths(&engine.index, &fake).contains(&log),
+        "global excludes created after CaseFlagClear must hide build.log"
+    );
+}
+
 /// Stops the process under `engine` and opens another over the same store, chunks of `chunk`.
 fn reopened(fake: &mut Fake, engine: Engine, chunk: u32) -> Engine {
     drop(engine);
