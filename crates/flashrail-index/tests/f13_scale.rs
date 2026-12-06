@@ -765,3 +765,134 @@ fn h3_path_p0() {
         );
     }
 }
+
+/// SECTION-F13B S-3 / H4: loose-order P0 latency gate (every row p95 <= 100 ms, max <= 150 ms)
+/// with `strict = false` on P0 at limit 20 and limit 200.
+#[test]
+#[ignore = "needs FLASHRAIL_F1_ENTRIES; release, through build-slot"]
+fn h4_loose_p0() {
+    let (store, search, base) = build_p0_search();
+    // Flip `strict = false` on unit 0 to force loose order on P0 (simulating digest mismatch).
+    {
+        let mut sh = search.shared.borrow_mut();
+        let old = sh.mapped.take().expect("mapped");
+        let mut units = old.units.clone();
+        units[0].strict = false;
+        sh.mapped = Some(Arc::new(Published {
+            generation: old.generation + 1,
+            units,
+            roots: old.roots.clone(),
+            drop_system: old.drop_system,
+        }));
+    }
+
+    let per_ms = cpu::per_ms();
+    println!("CLOCK {:.3} Gcycles/s", per_ms / 1e6);
+
+    let single_words: Vec<String> = [
+        "codegen", "readme", "index", "config", "cargo", "windows", "system32", "desktop.ini",
+        "a", "e", "s", "x", "1", "zz", "json", "dll", "tets", "testdec", "main", "lib",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let op_only: Vec<String> = [
+        ".dll", ".rs", ".json", ".txt", "kind:image", "kind:document", "kind:folder", "dm:week",
+        "dm:month", "size:>1mb", "size:<10kb", "content:x", "content:x ext:txt",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let several_words: Vec<String> = [
+        "users a", "loc e", "pyc test", "cargo toml", "read me", "src index", "brandon e",
+        "windows s", "main rs", "readme md", "system32 dll", "a e i", "std stru", "testi test",
+        "src index .json", "windows test kind:document",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let path_queries: Vec<String> = [
+        "path:windows",
+        "path:users\\brandon",
+        "path:sill",
+        "path:crates\\",
+        "path:zzqqxx",
+        "path:windows .dll",
+        "path:users kind:document",
+        "path:users path:brandon",
+        "readme path:sill",
+        "a path:sill",
+        "config path:users\\brandon",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+
+    let groups: &[(&str, &[String])] = &[
+        ("loose single word", &single_words),
+        ("loose operator-only", &op_only),
+        ("loose several words", &several_words),
+        ("loose path:", &path_queries),
+    ];
+
+    let others_before = cpu::sample_before();
+    let (ctrl_b_med, ctrl_b_min, ctrl_b_max) = run_control(&base, &store, per_ms);
+    println!(
+        "CONTROL before median={ctrl_b_med:.3} ms min={ctrl_b_min:.3} max={ctrl_b_max:.3}"
+    );
+    let t_cpu = cpu::now();
+    let mut results: Vec<(usize, &str, f64, f64, f64, String)> = Vec::new();
+
+    for limit in [20usize, 200] {
+        for &(label, queries) in groups {
+            for q in queries {
+                let _ = search.query_work(&store, q, &[], limit, P0_NOW, 0, false);
+            }
+            let mut times: Vec<(f64, String)> = Vec::with_capacity(queries.len());
+            for q in queries {
+                let c0 = cpu::cycles();
+                let (rows, _) = search.query_work(&store, q, &[], limit, P0_NOW, 0, false);
+                let ms = (cpu::cycles() - c0) as f64 / per_ms;
+                std::hint::black_box(rows.len());
+                times.push((ms, q.clone()));
+            }
+            times.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let vals: Vec<f64> = times.iter().map(|x| x.0).collect();
+            let p50 = pct(&vals, 50);
+            let p95 = pct(&vals, 95);
+            let p99 = pct(&vals, 99);
+            let (max_ms, max_q) = times.last().cloned().unwrap_or((0.0, String::new()));
+            println!(
+                "H4 limit={limit:3} {label:<22} n={:2} ms p50={p50:.2} p95={p95:.2} p99={p99:.2} max={max_ms:.2} ({max_q:?})",
+                queries.len()
+            );
+            results.push((limit, label, p50, p95, max_ms, max_q));
+        }
+    }
+
+    let (own_pct, others_during) = cpu::since(t_cpu);
+    let (ctrl_a_med, ctrl_a_min, ctrl_a_max) = run_control(&base, &store, per_ms);
+    println!(
+        "CONTROL after  median={ctrl_a_med:.3} ms min={ctrl_a_min:.3} max={ctrl_a_max:.3} | CPU during own={own_pct:.1}% others={others_during:.1}%"
+    );
+    let quiet = others_before <= 25.0
+        && others_during <= 25.0
+        && (ctrl_a_med - ctrl_b_med).abs() <= ctrl_b_med * 0.20;
+    if !quiet {
+        println!(
+            "STATUS: NOT MEASURED (others_before={others_before:.1}%, others_during={others_during:.1}%, ctrl_before={ctrl_b_med:.3}, ctrl_after={ctrl_a_med:.3})"
+        );
+        return;
+    }
+    println!("STATUS: MEASURED");
+    for (limit, label, _, p95, max_ms, max_q) in results {
+        assert!(
+            p95 <= 100.0,
+            "H4 limit={limit} {label} p95 {p95:.2} ms > 100.0 ms"
+        );
+        assert!(
+            max_ms <= 150.0,
+            "H4 limit={limit} {label} max {max_ms:.2} ms ({max_q:?}) > 150.0 ms"
+        );
+    }
+}

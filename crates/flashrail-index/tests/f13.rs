@@ -1,5 +1,7 @@
 //! Card F1.3b tests (SECTION-F13B.md section 10).
 
+mod common;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use flashrail_index::engine::terms::{Cursor, Dict, TermRuns, TermsError};
@@ -2217,7 +2219,7 @@ mod n1 {
 mod h1 {
     use flashrail_index::engine::base;
     use flashrail_index::engine::index::{Bounds, ForceRoute, Index, Scope, SearchBounds, UnitBatch, UnitMeta, Listed};
-    use flashrail_index::engine::publish::{self, Row};
+    use flashrail_index::engine::publish::Row;
     use flashrail_index::engine::records::{Entry, Header as RecHeader, Kind, Outcome};
     use flashrail_index::engine::search::Stopped;
     use flashrail_index::platform::fake::Fake;
@@ -2303,7 +2305,7 @@ mod h1 {
         bucket: bool,
     ) -> Vec<Row> {
         let rows = index.search().rows(&fake.store).expect("rows");
-        publish::answer(&rows, query, limit, only_in, now, offset_secs, bucket)
+        crate::common::answer(&rows, query, limit, only_in, now, offset_secs, bucket)
     }
 
     fn assert_strict(index: &Index, unit: u32) {
@@ -3494,7 +3496,7 @@ mod h2 {
     use flashrail_index::engine::index::{
         Bounds, ForceRoute, Index, Listed, Scope, SearchBounds, UnitBatch, UnitMeta,
     };
-    use flashrail_index::engine::publish::{self, Row};
+    use flashrail_index::engine::publish::Row;
     use flashrail_index::engine::records::{Entry, Header as RecHeader, Kind, Outcome};
     use flashrail_index::engine::search::several::spread_folder_bits;
     use flashrail_index::platform::fake::Fake;
@@ -3562,7 +3564,7 @@ mod h2 {
         bucket: bool,
     ) -> Vec<Row> {
         let rows = index.search().rows(&fake.store).expect("rows");
-        publish::answer(&rows, query, limit, only_in, now, 0, bucket)
+        crate::common::answer(&rows, query, limit, only_in, now, 0, bucket)
     }
 
     /// SECTION-F13B 10: two classes, a tail in a root's own path (folder mount), a drive mount,
@@ -4301,5 +4303,278 @@ mod h3 {
             work_broad.folders, 41,
             "broad `word path:x` must finish the remaining folders once past 25% (exact 41 visits)"
         );
+    }
+}
+
+/// H4 (loose order: `loose.rs`, retiring walk as a route, SECTION-F13B 6.6 & 10).
+mod h4 {
+    use super::h2::{dir, file, listed, oracle, rebuild_all};
+    use flashrail_index::engine::index::{
+        Bounds, ForceRoute, Index, Scope, SearchBounds, UnitBatch, UnitMeta,
+    };
+    use flashrail_index::platform::fake::Fake;
+
+    /// SECTION-F13B 10: loose order with two roots in two cases (one entry -> two rows), two roots
+    /// with one spelling (one row), a root inside `Program Files` (base `demoted = true` becomes
+    /// `demoted = false`), `drop_system` flipped, and a first root that stops answering.
+    #[test]
+    fn loose_order_equals_the_model() {
+        let mut fake = Fake::new(401);
+        let initial_scope = Scope {
+            roots: vec!["C:\\".into()],
+            implicit: vec![],
+            excluded: vec![],
+            drop_system: false,
+            noise_version: 1,
+            defaults_version: 1,
+        };
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            initial_scope,
+            Bounds::FULL,
+            vec![UnitMeta {
+                id: 0,
+                mount: "C:".into(),
+                root: 1,
+                present: true,
+                time_bias: 0,
+            }],
+        )
+        .expect("open");
+
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![
+                        listed(
+                            1,
+                            0,
+                            "",
+                            "",
+                            vec![
+                                dir("Docs", 2, 100),
+                                dir("Program Files", 3, 100),
+                                file("root_file.txt", 4, 500),
+                            ],
+                        ),
+                        listed(
+                            2,
+                            1,
+                            "Docs",
+                            "Docs",
+                            vec![
+                                file("guide.md", 2, 800),
+                                file("alpha_report.txt", 12, 850),
+                            ],
+                        ),
+                        listed(
+                            3,
+                            1,
+                            "Program Files",
+                            "Program Files",
+                            vec![dir("App", 30, 100)],
+                        ),
+                        listed(
+                            30,
+                            3,
+                            "App",
+                            "Program Files\\App",
+                            vec![
+                                file("a.exe", 50, 900),
+                                file("launcher.rs", 8, 950),
+                            ],
+                        ),
+                    ],
+                    cursor: None,
+                }],
+            )
+            .expect("base batch");
+        rebuild_all(&mut index, &mut fake);
+
+        // Add a change entry in `Program Files\App` so base + change list both exercise loose order.
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![listed(
+                        30,
+                        3,
+                        "App",
+                        "Program Files\\App",
+                        vec![
+                            file("a.exe", 50, 900),
+                            file("launcher.rs", 8, 950),
+                            file("new_tool.txt", 6, 990),
+                        ],
+                    )],
+                    cursor: None,
+                }],
+            )
+            .expect("change batch");
+
+        let only_app = vec!["c:\\program files\\app".to_string()];
+        let queries: &[(&str, &[String])] = &[
+            ("a", &[]),
+            ("guide", &[]),
+            ("launcher", &[]),
+            ("docs guide", &[]),
+            ("app launcher", &[]),
+            (".txt", &[]),
+            (".rs", &[]),
+            ("kind:document", &[]),
+            ("dm:1h", &[]),
+            ("size:>10kb", &[]),
+            ("path:docs", &[]),
+            ("path:program files\\app", &[]),
+            ("path:app .rs", &[]),
+            ("path:program path:app", &[]),
+            ("launcher path:app", &[]),
+            ("a", &only_app),
+            ("ext:txt", &only_app),
+        ];
+
+        // Case 1: Two roots in two cases (`C:\Docs` and `c:\docs`) + root inside `Program Files`
+        // (without rebuilding base -> unit is LOOSE!).
+        index
+            .set_scope(
+                &mut fake,
+                Scope {
+                    roots: vec![
+                        "C:\\Docs".into(),
+                        "c:\\docs".into(),
+                        "C:\\Program Files\\App".into(),
+                    ],
+                    implicit: vec![],
+                    excluded: vec![],
+                    drop_system: false,
+                    noise_version: 1,
+                    defaults_version: 1,
+                },
+            )
+            .expect("set_scope 1");
+        assert!(
+            !index.shared().borrow().mapped.as_ref().expect("m").units[0].strict,
+            "unit must be loose after scope change without rebuild"
+        );
+
+        // Verify two spellings produce two rows for `guide.md`, and `a.exe` under root
+        // `C:\Program Files\App` is now NOT demoted despite base `demoted = true`!
+        let two_spell = index
+            .search()
+            .query_work(&fake.store, "guide", &[], 20, 1000, 0, false)
+            .0;
+        assert_eq!(
+            two_spell.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+            vec!["C:\\Docs\\guide.md", "c:\\docs\\guide.md"],
+            "two roots in two cases must yield two rows"
+        );
+        let app_rows = index
+            .search()
+            .query_work(&fake.store, "a.exe", &[], 20, 1000, 0, false)
+            .0;
+        assert_eq!(app_rows.len(), 1);
+        assert!(
+            !app_rows[0].demoted,
+            "a root inside Program Files must un-demote base-demoted entries"
+        );
+
+        for mode in [
+            SearchBounds::FULL,
+            SearchBounds {
+                force: ForceRoute::Routes,
+                ..SearchBounds::FULL
+            },
+            SearchBounds {
+                force: ForceRoute::Pass,
+                ..SearchBounds::FULL
+            },
+            SearchBounds {
+                bit_sets: 2,
+                route_share: 2,
+                ..SearchBounds::FULL
+            },
+        ] {
+            index.shared().borrow_mut().search_bounds = mode;
+            for &(q, oi) in queries {
+                for bucket in [false, true] {
+                    for limit in [1usize, 3, 20] {
+                        let got = index
+                            .search()
+                            .query_work(&fake.store, q, oi, limit, 1000, 0, bucket)
+                            .0;
+                        let want = oracle(&index, &fake, q, limit, oi, 1000, bucket);
+                        assert_eq!(
+                            got, want,
+                            "case1 mode={mode:?} q={q:?} oi={oi:?} bucket={bucket} limit={limit}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Case 2: Two roots with ONE spelling (`C:\` and `C:\Docs`) + `drop_system = true` flipped!
+        index
+            .set_scope(
+                &mut fake,
+                Scope {
+                    roots: vec![
+                        "C:\\".into(),
+                        "C:\\Docs".into(),
+                        "C:\\Program Files\\App".into(),
+                    ],
+                    implicit: vec![],
+                    excluded: vec![],
+                    drop_system: true,
+                    noise_version: 1,
+                    defaults_version: 1,
+                },
+            )
+            .expect("set_scope 2");
+        index.shared().borrow_mut().search_bounds = SearchBounds::FULL;
+        let one_spell = index
+            .search()
+            .query_work(&fake.store, "guide", &[], 20, 1000, 0, false)
+            .0;
+        assert_eq!(
+            one_spell.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+            vec!["C:\\Docs\\guide.md"],
+            "two roots with the same spelling must deduplicate to one row"
+        );
+        for &(q, oi) in queries {
+            let got = index
+                .search()
+                .query_work(&fake.store, q, oi, 20, 1000, 0, false)
+                .0;
+            let want = oracle(&index, &fake, q, 20, oi, 1000, false);
+            assert_eq!(got, want, "case2 q={q:?} oi={oi:?}");
+        }
+
+        // Case 3: First root (`C:\`) stops answering (excluded / replaced by `C:\NoSuchRoot`),
+        // second root (`C:\Program Files\App`) answers!
+        index
+            .set_scope(
+                &mut fake,
+                Scope {
+                    roots: vec!["C:\\NoSuchRoot".into(), "C:\\Program Files\\App".into()],
+                    implicit: vec![],
+                    excluded: vec![],
+                    drop_system: false,
+                    noise_version: 1,
+                    defaults_version: 1,
+                },
+            )
+            .expect("set_scope 3");
+        for &(q, oi) in queries {
+            let got = index
+                .search()
+                .query_work(&fake.store, q, oi, 20, 1000, 0, false)
+                .0;
+            let want = oracle(&index, &fake, q, 20, oi, 1000, false);
+            assert_eq!(got, want, "case3 q={q:?} oi={oi:?}");
+        }
     }
 }

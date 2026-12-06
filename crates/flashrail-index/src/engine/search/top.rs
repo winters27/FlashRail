@@ -31,7 +31,7 @@ pub struct RankKey {
 pub enum TopItem {
     Base { unit: u32, rank: u32 },
     Change { unit: u32, slot: u32 },
-    Walked(Row),
+    Loose { id: u64, root: u16, row: Row },
 }
 
 impl TopItem {
@@ -43,7 +43,18 @@ impl TopItem {
             (TopItem::Change { unit: u1, slot: s1 }, TopItem::Change { unit: u2, slot: s2 }) => {
                 u1 == u2 && s1 == s2
             }
-            (TopItem::Walked(a), TopItem::Walked(b)) => a.unit == b.unit && a.path == b.path,
+            (
+                TopItem::Loose {
+                    id: id1,
+                    root: rt1,
+                    row: r1,
+                },
+                TopItem::Loose {
+                    id: id2,
+                    root: rt2,
+                    row: r2,
+                },
+            ) => r1.unit == r2.unit && id1 == id2 && rt1 == rt2,
             _ => false,
         }
     }
@@ -175,7 +186,7 @@ impl<'a> PublishedPaths<'a> {
 impl PathSource for PublishedPaths<'_> {
     fn display_path(&self, item: &TopItem) -> String {
         match item {
-            TopItem::Walked(row) => row.path.clone(),
+            TopItem::Loose { row, .. } => row.path.clone(),
             TopItem::Base { unit, rank } => {
                 let was = self.set_under_unit(*unit);
                 let out = if let Some(u) = self.value.units.iter().find(|u| u.unit == *unit) {
@@ -204,7 +215,7 @@ impl PathSource for PublishedPaths<'_> {
 
     fn materialize(&self, item: &TopItem, demoted: bool) -> Row {
         match item {
-            TopItem::Walked(row) => row.clone(),
+            TopItem::Loose { row, .. } => row.clone(),
             TopItem::Base { unit, rank } => {
                 let was = self.set_under_unit(*unit);
                 let u = self

@@ -46,13 +46,13 @@ fn set_bit(words: &mut [u64], ord: u32) {
 
 /// Signature of a separator-free lowercase `path:` fragment against `base.sig(rank)` (`(all, _, near)`).
 #[derive(Clone, Copy, Debug)]
-struct FragSig {
-    chars: u64,
-    pairs: u64,
+pub(super) struct FragSig {
+    pub(super) chars: u64,
+    pub(super) pairs: u64,
 }
 
 impl FragSig {
-    fn new(frag_lower: &str) -> Self {
+    pub(super) fn new(frag_lower: &str) -> Self {
         let mut chars = 0u64;
         let mut pairs = 0u64;
         let mut prev: Option<char> = None;
@@ -67,7 +67,7 @@ impl FragSig {
     }
 
     #[inline]
-    fn passes(self, (all, _, near): (u64, u64, u64)) -> bool {
+    pub(super) fn passes(self, (all, _, near): (u64, u64, u64)) -> bool {
         (all & self.chars) == self.chars && (near & self.pairs) == self.pairs
     }
 }
@@ -75,7 +75,7 @@ impl FragSig {
 /// Allocation-free on ASCII, Unicode-exact on non-ASCII: whether `own.to_lowercase()` contains
 /// already-lowercased `needle`.
 #[inline]
-fn contains_lower(own: &str, needle: &str) -> bool {
+pub(super) fn contains_lower(own: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
     }
@@ -100,7 +100,7 @@ fn contains_lower(own: &str, needle: &str) -> bool {
 /// Allocation-free on ASCII, Unicode-exact on non-ASCII: whether `own.to_lowercase()` starts with
 /// already-lowercased `needle`.
 #[inline]
-fn starts_with_lower(own: &str, needle: &str) -> bool {
+pub(super) fn starts_with_lower(own: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
     }
@@ -118,7 +118,7 @@ fn starts_with_lower(own: &str, needle: &str) -> bool {
 /// Allocation-free on ASCII, Unicode-exact on non-ASCII: whether `own.to_lowercase()` ends with
 /// already-lowercased `needle`.
 #[inline]
-fn ends_with_lower(own: &str, needle: &str) -> bool {
+pub(super) fn ends_with_lower(own: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
     }
@@ -135,7 +135,7 @@ fn ends_with_lower(own: &str, needle: &str) -> bool {
 
 /// Allocation-free on ASCII, Unicode-exact on non-ASCII: whether `own.to_lowercase() == needle`.
 #[inline]
-fn eq_lower(own: &str, needle: &str) -> bool {
+pub(super) fn eq_lower(own: &str, needle: &str) -> bool {
     if own.is_ascii() {
         if !needle.is_ascii() {
             return false;
@@ -250,7 +250,7 @@ fn mark_one_folder(
 }
 
 /// Splits a normalized lowercase fragment into `(head, head_tail, last)`.
-fn split_frag(frag: &str) -> (Option<String>, String, String) {
+pub(super) fn split_frag(frag: &str) -> (Option<String>, String, String) {
     match frag.rsplit_once('\\') {
         Some((h, l)) => {
             let tail = h.rsplit_once('\\').map_or(h, |(_, t)| t).to_string();

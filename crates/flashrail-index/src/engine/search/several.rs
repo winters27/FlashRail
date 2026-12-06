@@ -125,7 +125,7 @@ pub fn spread_folder_bits(base: &BaseView<'_>, bits: &mut [u64]) {
 
 /// Returns the last two non-drive components of `mount` as `path_tail` sees them
 /// (e.g. `"C:"` -> `(None, None)`, `"C:\\Work\\Proj"` -> `(Some("Work"), Some("Proj"))`).
-fn mount_tail(mount: &str) -> (Option<&str>, Option<&str>) {
+pub(super) fn mount_tail(mount: &str) -> (Option<&str>, Option<&str>) {
     let mut parts: Vec<&str> = mount
         .split(['\\', '/'])
         .filter(|s| !s.is_empty())

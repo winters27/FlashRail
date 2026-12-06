@@ -1,10 +1,10 @@
 //! F1.3b search coordinator over a [`Published`] snapshot (SECTION-F13B 1, 3.4, 6.6, 6.7, 6.9).
 //!
-//! Each present unit is routed through the indexed routes when strict and handled by the current
-//! card (`one.rs` in H1; `several.rs` in H2; `path.rs` in H3; `loose.rs` in H4), or falls back to
-//! `publish::walk_unit` into the same [`Top`] heap so mixed units tie-break identically to the
-//! model.
+//! Every present unit is answered by the indexed routes: strict units use `one.rs`, `several.rs`,
+//! and `path.rs`, while loose units (and `> 64`-word queries) use `loose.rs`, all offering into
+//! the same bounded [`Top`] heap so mixed units tie-break identically to the model.
 
+pub mod loose;
 pub mod one;
 pub mod path;
 pub mod several;
@@ -19,11 +19,12 @@ use flashrail_match::matcher::MatchClass;
 use flashrail_match::prepared::{FileQuery, Word};
 
 use super::index::{guarded, ForceRoute, SearchBounds};
-use super::publish::{walk_unit_into_top, Published, Row};
+use super::publish::{Published, Row};
 use super::scan::Scan;
 use super::terms::TermsError;
 use crate::platform::{Storage, StoreError};
 
+use loose::search_loose;
 use one::{judging, search_strict_one};
 use path::search_strict_path;
 use several::search_strict_several;
@@ -196,7 +197,6 @@ where
             let paths = PublishedPaths::new(value, store, slots, Some(&under));
             let mut top = Top::new(limit);
             let no_path = filters.paths().is_empty();
-            let mut walked_judge: Option<super::publish::WalkJudge> = None;
 
             for unit in value.units.iter().filter(|u| u.present) {
                 if skip_units.contains(&unit.unit) {
@@ -270,23 +270,25 @@ where
                         Err(e) => return Ok(Err(e)),
                     }
                 } else {
-                    let judge = walked_judge.get_or_insert_with(|| {
-                        judging(&under, || {
-                            super::publish::WalkJudge::new(&fq.text, &filters, only_in, bucket)
-                        })
-                    });
-                    match walk_unit_into_top(
+                    match search_loose(
                         value,
                         unit,
                         store,
                         slots,
-                        &under,
-                        judge,
                         &paths,
+                        &fq,
+                        &filters,
+                        only_in,
+                        bucket,
+                        bounds,
+                        &under,
+                        stop,
+                        judge_word,
                         &mut top,
+                        &mut work,
                     ) {
                         Ok(()) => {}
-                        Err(_) => return Ok(Err(QueryErr::Store)),
+                        Err(e) => return Ok(Err(e)),
                     }
                 }
             }
