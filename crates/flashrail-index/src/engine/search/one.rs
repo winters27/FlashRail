@@ -361,16 +361,20 @@ where
         );
     }
 
-    /// Scans the unit's change entries from `order_bytes`, applying 6.2 key stop for no-name
-    /// queries and `WordSig` precheck for one-word queries.
+    /// Scans the unit's change entries: sequential slot order for named one-word queries (zero
+    /// random indirection, hardware-prefetched), or `order_bytes` with 6.2 key stop for no-name
+    /// operator-only queries.
     fn scan_changes(&mut self, newest: bool, top: &mut Top) -> Result<(), QueryErr> {
+        let is_named = !self.fq.words.is_empty();
+        if is_named {
+            return self.scan_changes_named(top);
+        }
         let (start, end) = unit_order_range(self.order_bytes, self.slots, self.unit.unit);
         self.unit_work.unit_changes = (end - start) as u64;
         if start == end {
             return Ok(());
         }
         let mut fcache = FolderCache::new();
-        let is_named = !self.fq.words.is_empty();
         let word_str = self.fq.text.as_str();
         let mut stop_at_word: Option<u32> = None;
 
@@ -586,6 +590,189 @@ where
                 self.paths,
             );
         }
+        Ok(())
+    }
+
+    /// Sequential slot-order change scan for one-word queries (hardware-prefetched, keeping
+    /// sibling folders adjacent for 64-folder cache and last-folder path cache).
+    fn scan_changes_named(&mut self, top: &mut Top) -> Result<(), QueryErr> {
+        let total_slots = self.slots.len() / 68;
+        if total_slots == 0 {
+            return Ok(());
+        }
+        let mut fcache = FolderCache::new();
+        let word_str = self.fq.text.as_str();
+        let w = &self.fq.words[0];
+        let every = self.bounds.every.max(1);
+        let mut tick = 0u32;
+        let mut unit_changes = 0u64;
+        let has_path = !self.path_pred.is_empty();
+        let mut last_path_folder: u64 = u64::MAX;
+        let mut last_folder_settled = String::new();
+
+        for s in 0..total_slots as u32 {
+            let off = s as usize * 68;
+            let sl = &self.slots[off..off + 68];
+            let record = u64::from_le_bytes(sl[36..44].try_into().expect("eight"));
+            if record == 0 {
+                continue;
+            }
+            let u = u32::from_le_bytes(sl[24..28].try_into().expect("four"));
+            if u != self.unit.unit {
+                continue;
+            }
+            tick = tick.wrapping_add(1);
+            if tick >= every {
+                tick = 0;
+                if judging(self.under, || (self.stop)()) {
+                    return Err(QueryErr::Stopped);
+                }
+            }
+            unit_changes += 1;
+            self.work.change_read += 1;
+            self.unit_work.change_read += 1;
+
+            let s0 = u64::from_le_bytes(sl[0..8].try_into().expect("eight"));
+            let s1 = u64::from_le_bytes(sl[8..16].try_into().expect("eight"));
+            let s2 = u64::from_le_bytes(sl[16..24].try_into().expect("eight"));
+            self.work.sig_tests += 1;
+            if !w.sig.passes((s0, s1, s2)) {
+                continue;
+            }
+            let xh = u32::from_le_bytes(sl[56..60].try_into().expect("four"));
+            if self.fast_facts.has_any {
+                let kib_s = u32::from_le_bytes(sl[48..52].try_into().expect("four"));
+                let raw_t = u32::from_le_bytes(sl[52..56].try_into().expect("four"));
+                if !self.fast_facts.slot_allows(kib_s, raw_t, xh) {
+                    continue;
+                }
+            }
+
+            let folder = u64::from_le_bytes(sl[28..36].try_into().expect("eight"));
+            if self.only_in.active && !fcache.inside(folder, self.only_in, self.unit, &self.base) {
+                continue;
+            }
+            let item = u32::from_le_bytes(sl[44..48].try_into().expect("four"));
+            let entry =
+                scan::entry_at(self.list, &self.base, record, item).ok_or(QueryErr::Corrupt)?;
+            if !entry.kind.answers() {
+                continue;
+            }
+            let Some(name) = text(entry.name) else {
+                continue;
+            };
+            let is_dir = matches!(entry.kind, Kind::Folder | Kind::Partial);
+            let kib = if entry.kind == Kind::File {
+                entry.kib
+            } else {
+                0
+            };
+            if self.fast_facts.has_any {
+                let ok = judging(self.under, || {
+                    self.fast_facts
+                        .allows(self.filters, is_dir, kib, entry.time, xh, name)
+                });
+                if !ok {
+                    continue;
+                }
+            }
+            if let Some(letter) = self.bucket_letter {
+                let ok = judging(self.under, || has_word_start(name, letter));
+                if !ok {
+                    continue;
+                }
+            }
+            self.work.filter_passes += 1;
+            self.work.class_tests += 1;
+            let class = judging(self.under, || (self.judge_word)(w, name));
+            let Some(class) = class else {
+                continue;
+            };
+            let (rank_word, _) = scan::slot_words(sl);
+            let demoted = if rank_word != UNANCHORED {
+                (rank_word >> 31) != 0
+            } else {
+                let fr = first_root(
+                    &self.base,
+                    &self.unit.tree,
+                    &self.unit.scope,
+                    &self.unit.dates,
+                    folder,
+                );
+                demoted_of(fr, self.value.drop_system, entry.name)
+            };
+            let strict_word = (rank_word != UNANCHORED).then_some(rank_word);
+            let ext_miss = !(class == MatchClass::TitleWord
+                && !is_dir
+                && judging(self.under, || has_extension(name, word_str)));
+            let key = RankKey {
+                class: Some(class),
+                demoted,
+                ext_miss,
+                metric: order::chars(entry.name) as u32,
+            };
+            if top.beaten_in_strict_unit(self.unit.unit, key, false, rank_word) {
+                continue;
+            }
+            if has_path {
+                if folder != last_path_folder {
+                    last_path_folder = folder;
+                    let mut parts: Vec<Vec<u8>> = Vec::new();
+                    let mut cur = folder;
+                    while cur != self.unit.tree.root && cur != 0 {
+                        let Some((parent, nm)) = self.unit.tree.place_of(&self.base, cur) else {
+                            break;
+                        };
+                        parts.push(nm);
+                        cur = parent;
+                    }
+                    let mut fp = String::from(&self.unit.mount);
+                    for p in parts.iter().rev() {
+                        fp.push('\\');
+                        fp.push_str(&String::from_utf8_lossy(p));
+                    }
+                    last_folder_settled = super::super::publish::settled(&fp);
+                }
+                let full_settled = if name.is_ascii()
+                    && !name.contains('/')
+                    && !name.ends_with(|c: char| c.is_whitespace() || c == '\\')
+                {
+                    let mut s = String::with_capacity(last_folder_settled.len() + 1 + name.len());
+                    s.push_str(&last_folder_settled);
+                    s.push('\\');
+                    s.push_str(&name.to_ascii_lowercase());
+                    s
+                } else {
+                    let Some((full, _, _, _)) = self.paths.change_path(self.unit.unit, s) else {
+                        return Err(QueryErr::Corrupt);
+                    };
+                    super::super::publish::settled(&full)
+                };
+                if !self
+                    .filters
+                    .paths()
+                    .iter()
+                    .all(|f| full_settled.contains(f.as_str()))
+                {
+                    continue;
+                }
+            }
+            top.offer(
+                TopEntry {
+                    key,
+                    unit: self.unit.unit,
+                    strict_word,
+                    is_base: false,
+                    item: TopItem::Change {
+                        unit: self.unit.unit,
+                        slot: s,
+                    },
+                    path: None,
+                },
+                self.paths,
+            );
+        }
+        self.unit_work.unit_changes = unit_changes;
         Ok(())
     }
 

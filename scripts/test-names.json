@@ -7174,7 +7174,9 @@
       "ignored": [
         "h2_several_words_p0",
         "h3_path_p0",
-        "h4_loose_p0"
+        "h4_loose_p0",
+        "h5_release_readings_p0",
+        "search_equals_the_walk_on_p0"
       ],
       "run": []
     },

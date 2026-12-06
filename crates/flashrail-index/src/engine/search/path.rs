@@ -21,7 +21,7 @@ use super::super::publish::{demoted_of, first_root, settled, Published, UnitView
 use super::super::records::{text, Kind};
 use super::super::scan::{self, UNANCHORED};
 use super::super::terms::Dict;
-use super::super::tree::ANSWERS;
+use super::super::tree::{ANSWERS, HERE};
 use super::one::judging;
 use super::sides::{count_sides, stream_side, to_utc, FastFacts, OnlyIn, SideKind};
 use super::top::{PublishedPaths, RankKey, Top, TopEntry, TopItem};
@@ -648,7 +648,7 @@ struct PathSlotFolder {
     key: u64,
     marked: u16,
     headend: u16,
-    /// bit 0: only_in_ok, bit 1: demoted, bit 2: at_root, bit 3: root_drop_system_relevant
+    /// bit 0: only_in_ok
     flags: u8,
     _pad: [u8; 3],
 }
@@ -664,8 +664,6 @@ impl PathSlotFolder {
 }
 
 const FLAG_ONLY_IN: u8 = 1;
-const FLAG_DEMOTED: u8 = 2;
-const FLAG_AT_ROOT: u8 = 4;
 
 struct PathFolderCache {
     entries: [PathSlotFolder; 64],
@@ -691,11 +689,11 @@ impl PathFolderCache {
     fn lookup(
         &mut self,
         folder: u64,
-        value: &Published,
         unit: &UnitView,
         base: &BaseView<'_>,
         only_in: &OnlyIn,
-        frags: &[(String, Option<String>, String)],
+        marks: &[PathMark],
+        frags: &[(String, Option<String>, String, FragSig)],
     ) -> PathSlotFolder {
         if self.last.key == folder {
             return self.last;
@@ -705,7 +703,38 @@ impl PathFolderCache {
             self.last = self.entries[idx];
             return self.last;
         }
-        // Build settled folder path into reusable `self.buf` (zero per-folder alloc after warmup).
+
+        // Fast path for strict `HERE` base folders when every cached fragment (< 16) is already in
+        // `marks` and `only_in` is inactive: zero tree climbs, zero String builds!
+        let cached_n = frags.len().min(16);
+        if !only_in.active && marks.len() >= cached_n {
+            if let Some(ord) = base.ordinal(folder) {
+                if unit.tree.state_of(ord) & HERE != 0 {
+                    let mut marked = 0u16;
+                    let mut headend = 0u16;
+                    for (i, m) in marks.iter().take(cached_n).enumerate() {
+                        if get_bit(&m.marked, ord) {
+                            marked |= 1u16 << i;
+                        }
+                        if m.head.is_some() && get_bit(&m.headend, ord) {
+                            headend |= 1u16 << i;
+                        }
+                    }
+                    let entry = PathSlotFolder {
+                        key: folder,
+                        marked,
+                        headend,
+                        flags: FLAG_ONLY_IN,
+                        _pad: [0; 3],
+                    };
+                    self.entries[idx] = entry;
+                    self.last = entry;
+                    return entry;
+                }
+            }
+        }
+
+        // Slow path: new/moved folder, `only_in` active, or > bit_sets fragments.
         self.buf.clear();
         let mut parts: Vec<Vec<u8>> = Vec::new();
         let mut cur = folder;
@@ -723,28 +752,11 @@ impl PathFolderCache {
         }
         let s = settled(&self.buf);
         let only_in_ok = !only_in.active || only_in.contains_folder_path(&s);
-
-        let fr = first_root(base, &unit.tree, &unit.scope, &unit.dates, folder);
-        let at_root = fr.is_some_and(|r| r.below_system.is_none());
-        let folder_demoted = if at_root {
-            false
-        } else {
-            demoted_of(fr, value.drop_system, &[])
-        };
-        let mut flags = 0u8;
-        if only_in_ok {
-            flags |= FLAG_ONLY_IN;
-        }
-        if folder_demoted {
-            flags |= FLAG_DEMOTED;
-        }
-        if at_root {
-            flags |= FLAG_AT_ROOT;
-        }
+        let flags = if only_in_ok { FLAG_ONLY_IN } else { 0 };
 
         let mut marked = 0u16;
         let mut headend = 0u16;
-        for (i, (frag, head, _)) in frags.iter().take(16).enumerate() {
+        for (i, (frag, head, _, _)) in frags.iter().take(16).enumerate() {
             if s.contains(frag.as_str()) {
                 marked |= 1u16 << i;
             }
@@ -1370,13 +1382,14 @@ impl<'a> PathRun<'a> {
         if total_slots == 0 {
             return Ok(());
         }
-        let frags: Vec<(String, Option<String>, String)> = self
+        let frags: Vec<(String, Option<String>, String, FragSig)> = self
             .filters
             .paths()
             .iter()
             .map(|f| {
                 let (h, _, l) = split_frag(f);
-                (f.clone(), h, l)
+                let sig = FragSig::new(f);
+                (f.clone(), h, l, sig)
             })
             .collect();
         let cached_count = frags.len().min(16);
@@ -1434,26 +1447,42 @@ impl<'a> PathRun<'a> {
             }
 
             let folder = u64::from_le_bytes(sl[28..36].try_into().expect("eight"));
-            let fc = fcache.lookup(folder, self.value, self.unit, &self.base, self.only_in, &frags);
+            let fc = fcache.lookup(folder, self.unit, &self.base, self.only_in, &self.marks, &frags);
             if fc.flags & FLAG_ONLY_IN == 0 {
                 continue;
             }
 
-            // If any cached separator fragment is neither marked nor headend in this folder, reject
-            // before decoding the entry!
+            // If any cached fragment did not match the folder path, pre-filter using `headend`
+            // (for separator fragments) and the slot's 24-byte signature `sl[0..24]` (for
+            // separator-free fragments) BEFORE decoding `list.bin`!
             let missing = all_cached_mask & !fc.marked;
             if missing != 0 {
-                let mut impossible_sep = false;
+                let mut rejected = false;
+                let mut slot_sig: Option<(u64, u64, u64)> = None;
                 let mut m = missing;
                 while m != 0 {
                     let i = m.trailing_zeros() as usize;
                     m &= m - 1;
-                    if frags[i].1.is_some() && (fc.headend >> i) & 1 == 0 {
-                        impossible_sep = true;
-                        break;
+                    if frags[i].1.is_some() {
+                        if (fc.headend >> i) & 1 == 0 {
+                            rejected = true;
+                            break;
+                        }
+                    } else {
+                        let sig = *slot_sig.get_or_insert_with(|| {
+                            (
+                                u64::from_le_bytes(sl[0..8].try_into().expect("eight")),
+                                u64::from_le_bytes(sl[8..16].try_into().expect("eight")),
+                                u64::from_le_bytes(sl[16..24].try_into().expect("eight")),
+                            )
+                        });
+                        if !frags[i].3.passes(sig) {
+                            rejected = true;
+                            break;
+                        }
                     }
                 }
-                if impossible_sep {
+                if rejected {
                     continue;
                 }
             }
@@ -1485,7 +1514,7 @@ impl<'a> PathRun<'a> {
                         return Err(QueryErr::Corrupt);
                     };
                     let sp = settled(&full);
-                    if !frags.iter().all(|(f, _, _)| sp.contains(f.as_str())) {
+                    if !frags.iter().all(|(f, _, _, _)| sp.contains(f.as_str())) {
                         continue;
                     }
                 } else {
@@ -1494,7 +1523,7 @@ impl<'a> PathRun<'a> {
                     while m != 0 {
                         let i = m.trailing_zeros() as usize;
                         m &= m - 1;
-                        let (ref frag, ref head, ref last) = frags[i];
+                        let (ref frag, ref head, ref last, _) = frags[i];
                         let hit = if head.is_some() {
                             starts_with_lower(trimmed, last)
                         } else {
@@ -1517,7 +1546,7 @@ impl<'a> PathRun<'a> {
                     return Err(QueryErr::Corrupt);
                 };
                 let sp = settled(&full);
-                if !frags[16..].iter().all(|(f, _, _)| sp.contains(f.as_str())) {
+                if !frags[16..].iter().all(|(f, _, _, _)| sp.contains(f.as_str())) {
                     continue;
                 }
             }
@@ -1526,7 +1555,7 @@ impl<'a> PathRun<'a> {
             let active_word = if self.newest { time_word } else { rank_word };
             let demoted = if active_word != UNANCHORED {
                 (active_word >> 31) != 0
-            } else if fc.flags & FLAG_AT_ROOT != 0 {
+            } else {
                 let fr = first_root(
                     &self.base,
                     &self.unit.tree,
@@ -1535,8 +1564,6 @@ impl<'a> PathRun<'a> {
                     folder,
                 );
                 demoted_of(fr, self.value.drop_system, entry.name)
-            } else {
-                fc.flags & FLAG_DEMOTED != 0
             };
             let strict_word = (active_word != UNANCHORED).then_some(active_word);
             let metric = if self.newest {

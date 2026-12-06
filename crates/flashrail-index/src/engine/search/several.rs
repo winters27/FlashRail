@@ -11,7 +11,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use flashrail_match::derive::MARKER;
-use flashrail_match::filters::{has_extension, Between, Filters};
+use flashrail_match::filters::{has_extension, Filters};
 use flashrail_match::matcher::{key as bucket_key, MatchClass};
 use flashrail_match::prepared::{FileQuery, Word};
 
@@ -22,9 +22,10 @@ use super::super::publish::{demoted_of, first_root, settled, Published, UnitView
 use super::super::records::{text, Kind};
 use super::super::scan::{self, UNANCHORED};
 use super::super::terms::{Cursor, Dict};
-use super::one::{has_word_start, judging, unit_order_range};
+use super::super::tree::HERE;
+use super::one::{has_word_start, judging};
 use super::path::LazyPathPred;
-use super::sides::{count_sides, stream_side, utc_window_to_raw, FastFacts, OnlyIn};
+use super::sides::{count_sides, stream_side, FastFacts, OnlyIn};
 use super::top::{PublishedPaths, RankKey, Top, TopEntry, TopItem};
 use super::{QueryErr, SearchWork, UnitWork};
 use crate::platform::Storage;
@@ -110,14 +111,27 @@ fn get_bit(words: &[u64], ord: u32) -> bool {
     w < words.len() && (words[w] & (1u64 << (i & 63))) != 0
 }
 
-/// Spreads own folder bits down exactly one child level in reverse ordinal order so each own bit
-/// reaches two levels (own folder + its direct child folders; SECTION-F13B 2.1).
+/// Spreads own folder bits down exactly one child level by walking `kids.bin` (`SUB | child`) of
+/// set folders in descending ordinal order (pre-order guarantees `child > par`, so newly set child
+/// bits are never revisited and each own bit reaches exactly two levels; SECTION-F13B 2.1).
 pub fn spread_folder_bits(base: &BaseView<'_>, bits: &mut [u64]) {
     let folders = base.folders();
-    for ord in (1..folders).rev() {
-        if let Some((par, _)) = base.folder_parent(ord) {
-            if get_bit(bits, par) {
-                set_bit(bits, ord);
+    for wi in (0..bits.len()).rev() {
+        let mut w = bits[wi];
+        while w != 0 {
+            let b = 63 - w.leading_zeros();
+            w &= !(1u64 << b);
+            let par = (wi as u32) * 64 + b;
+            if par >= folders {
+                continue;
+            }
+            let items = base.items(par);
+            for chunk in items.chunks_exact(4) {
+                let item = u32::from_le_bytes(chunk.try_into().expect("four"));
+                if item & SUB != 0 {
+                    let child = item & !SUB;
+                    set_bit(bits, child);
+                }
             }
         }
     }
@@ -675,6 +689,35 @@ fn change_folder_tail_matches(
     false
 }
 
+/// True when `build.rs` emitted `f` terms for both `ord` and its parent (when `ord > 0`), so
+/// `MultiRun::fmask(ord)` is a valid superset for change entries placed in `HERE` folder `ord`.
+/// Folders that were empty or non-answering (`Refused` / `Probe`) in the base have no `f` terms.
+#[inline]
+fn folder_has_base_f_terms(base: &BaseView<'_>, ord: u32) -> bool {
+    if ord == 0 {
+        return true;
+    }
+    if base.child_count(ord) == 0 {
+        return false;
+    }
+    let Some(r1) = base.folder_entry(ord) else {
+        return false;
+    };
+    if !base.entry(r1).kind.answers() {
+        return false;
+    }
+    let Some((p1, _)) = base.folder_parent(ord) else {
+        return false;
+    };
+    if p1 == 0 {
+        return true;
+    }
+    let Some(r2) = base.folder_entry(p1) else {
+        return false;
+    };
+    base.entry(r2).kind.answers()
+}
+
 /// Checks if `word` begins a word of one of the last two tail components of base folder `ord`.
 #[inline]
 fn base_folder_tail_matches(
@@ -717,7 +760,6 @@ struct MultiRun<'a, F> {
     base: BaseView<'a>,
     list: &'a [u8],
     slots: &'a [u8],
-    rank_order: &'a [u8],
     paths: &'a PublishedPaths<'a>,
     fq: &'a FileQuery,
     word_strs: Vec<&'a str>,
@@ -725,8 +767,6 @@ struct MultiRun<'a, F> {
     fast_facts: FastFacts,
     path_pred: LazyPathPred,
     only_in: &'a OnlyIn,
-    raw_time_win: Option<Between>,
-    has_time_filter: bool,
     multi_letters: Vec<char>,
     mount_prev: Option<&'a str>,
     mount_last: Option<&'a str>,
@@ -1019,78 +1059,115 @@ where
         );
     }
 
-    /// Scans change entries of this unit with every-word signature + 16-byte folder tail cache.
+    /// Scans change entries of this unit sequentially in slot order (hardware-prefetched, keeping
+    /// sibling entries in the same folder adjacent for 99%+ 64-folder cache hit rate).
     fn scan_changes(&mut self, top: &mut Top) -> Result<(), QueryErr> {
-        let (start, end) = unit_order_range(self.rank_order, self.slots, self.unit.unit);
-        self.unit_work.unit_changes = (end - start) as u64;
-        if start == end {
+        let total_slots = self.slots.len() / 68;
+        if total_slots == 0 {
             return Ok(());
         }
         let mut fcache = MultiFolderCache::new();
         let n_words = self.fq.words.len();
+        let every = self.bounds.every.max(1);
+        let mut tick = 0u32;
+        let mut unit_changes = 0u64;
+        let mut sig_tests = 0u64;
+        let mut last_folder: u64 = u64::MAX;
+        let mut last_here_fm: Option<u64> = None;
+        let unit_id = self.unit.unit;
+        let full_mask = self.full_mask;
+        let whole_sig = self.fq.whole.sig.clone();
+        let two_sigs = (n_words == 2)
+            .then(|| (self.fq.words[0].sig.clone(), self.fq.words[1].sig.clone()));
 
-        for idx in start..end {
-            self.check_stop()?;
-            let s = u32::from_le_bytes(
-                self.rank_order[idx * 4..idx * 4 + 4]
-                    .try_into()
-                    .expect("four"),
-            );
-            let off = s as usize * 68;
-            let sl = self.slots.get(off..off + 68).ok_or(QueryErr::Corrupt)?;
-            self.work.change_read += 1;
-            self.unit_work.change_read += 1;
+        for (s_idx, sl) in self.slots.chunks_exact(68).enumerate() {
+            let s = s_idx as u32;
+            let record = u64::from_le_bytes(sl[36..44].try_into().expect("eight"));
+            if record == 0 {
+                continue;
+            }
+            let u = u32::from_le_bytes(sl[24..28].try_into().expect("four"));
+            if u != unit_id {
+                continue;
+            }
+            tick = tick.wrapping_add(1);
+            if tick >= every {
+                tick = 0;
+                if judging(self.under, || (self.stop)()) {
+                    return Err(QueryErr::Stopped);
+                }
+            }
+            unit_changes += 1;
+            sig_tests += 1;
 
             let s0 = u64::from_le_bytes(sl[0..8].try_into().expect("eight"));
             let s1 = u64::from_le_bytes(sl[8..16].try_into().expect("eight"));
             let s2 = u64::from_le_bytes(sl[16..24].try_into().expect("eight"));
             let sig = (s0, s1, s2);
-            self.work.sig_tests += 1;
-            let nm = self.names_mask(sig);
-            let whole = self.fq.whole.sig.passes(sig);
+            let nm = if let Some((ref w0, ref w1)) = two_sigs {
+                u64::from(w0.passes(sig)) | (u64::from(w1.passes(sig)) << 1)
+            } else {
+                self.names_mask(sig)
+            };
+            let whole = if nm == full_mask {
+                false
+            } else {
+                whole_sig.passes(sig)
+            };
             if nm == 0 && !whole {
                 continue;
             }
 
-            if self.has_time_filter {
-                let Some(raw_win) = self.raw_time_win else {
-                    continue;
-                };
-                let raw_t = u32::from_le_bytes(sl[52..56].try_into().expect("four"));
-                if !raw_win.holds(raw_t) {
-                    continue;
-                }
-            }
-            if let Some(size_win) = self.filters.size() {
+            if self.fast_facts.has_any {
                 let slot_kib = u32::from_le_bytes(sl[48..52].try_into().expect("four"));
-                if !size_win.holds(slot_kib) {
+                let raw_t = u32::from_le_bytes(sl[52..56].try_into().expect("four"));
+                let xh = u32::from_le_bytes(sl[56..60].try_into().expect("four"));
+                if !self.fast_facts.slot_allows(slot_kib, raw_t, xh) {
                     continue;
                 }
             }
 
             let folder = u64::from_le_bytes(sl[28..36].try_into().expect("eight"));
-            if nm != self.full_mask && !whole {
-                let mut missing = self.full_mask & !nm;
-                let mut ok = true;
-                while missing != 0 {
-                    let wi = missing.trailing_zeros() as usize;
-                    missing &= missing - 1;
-                    if !fcache.tail_hit(
-                        folder,
-                        wi,
-                        &self.fq.words[wi],
-                        self.unit,
-                        &self.base,
-                        self.mount_prev,
-                        self.mount_last,
-                        self.under,
-                    ) {
-                        ok = false;
-                        break;
+            if folder != last_folder {
+                last_folder = folder;
+                last_here_fm = self
+                    .base
+                    .ordinal(folder)
+                    .filter(|&ord| {
+                        self.unit.tree.state_of(ord) & HERE != 0
+                            && folder_has_base_f_terms(&self.base, ord)
+                    })
+                    .map(|ord| self.fmask(ord));
+            }
+            if nm != full_mask && !whole {
+                if let Some(fm) = last_here_fm {
+                    // O(1) superset filter using cached post-spread folder bit mask!
+                    if (nm | fm) != full_mask {
+                        continue;
                     }
-                }
-                if !ok {
-                    continue;
+                } else {
+                    let mut missing = self.full_mask & !nm;
+                    let mut ok = true;
+                    while missing != 0 {
+                        let wi = missing.trailing_zeros() as usize;
+                        missing &= missing - 1;
+                        if !fcache.tail_hit(
+                            folder,
+                            wi,
+                            &self.fq.words[wi],
+                            self.unit,
+                            &self.base,
+                            self.mount_prev,
+                            self.mount_last,
+                            self.under,
+                        ) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if !ok {
+                        continue;
+                    }
                 }
             }
 
@@ -1098,7 +1175,6 @@ where
                 continue;
             }
 
-            let record = u64::from_le_bytes(sl[36..44].try_into().expect("eight"));
             let item = u32::from_le_bytes(sl[44..48].try_into().expect("four"));
             let entry =
                 scan::entry_at(self.list, &self.base, record, item).ok_or(QueryErr::Corrupt)?;
@@ -1215,6 +1291,10 @@ where
                 self.paths,
             );
         }
+        self.work.change_read += unit_changes;
+        self.work.sig_tests += sig_tests;
+        self.unit_work.change_read += unit_changes;
+        self.unit_work.unit_changes = unit_changes;
         Ok(())
     }
 
@@ -1442,7 +1522,7 @@ pub(super) fn search_strict_several<F>(
     unit: &UnitView,
     store: &dyn Storage,
     slots: &[u8],
-    rank_order: &[u8],
+    _rank_order: &[u8],
     paths: &PublishedPaths<'_>,
     fq: &FileQuery,
     filters: &Filters,
@@ -1469,9 +1549,6 @@ where
     let dict = Dict::open(base.terms_bytes(), base.header.terms)?;
     let post = base.post_bytes();
     let only_in = OnlyIn::resolve(only_in_raw, &unit.mount, &base, &unit.tree);
-    let raw_time_win = filters
-        .modified()
-        .and_then(|win| utc_window_to_raw(win, unit.time_bias));
     let word_strs: Vec<&str> = fq.text.split_whitespace().collect();
     let multi_letters: Vec<char> = if bucket {
         let keys: Vec<char> = word_strs
@@ -1642,7 +1719,6 @@ where
         base,
         list,
         slots,
-        rank_order,
         paths,
         fq,
         word_strs,
@@ -1650,8 +1726,6 @@ where
         fast_facts,
         path_pred,
         only_in: &only_in,
-        raw_time_win,
-        has_time_filter: filters.modified().is_some(),
         multi_letters,
         mount_prev,
         mount_last,
