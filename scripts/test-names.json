@@ -7078,6 +7078,7 @@
         "an_implicit_root_clears_no_exclusion",
         "an_open_that_fails_leaves_nothing",
         "an_owed_folder_is_asked_once_a_stretch",
+        "an_unlearned_rule_folder_found_gone_rereads_its_repository",
         "batches_between_the_steps_of_a_rebuild_survive_it",
         "current_carries_when_its_unit_went",
         "each_flip_crawls_every_unit_whole",

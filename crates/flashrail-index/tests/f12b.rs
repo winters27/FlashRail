@@ -6772,3 +6772,76 @@ fn a_child_listed_earlier_in_a_chunk_relists_when_an_ancestor_changes_rules() {
         "keep.keep stayed indexed after its ancestor's .ignore changed later in the same chunk"
     );
 }
+
+/// An unlearned rule-input folder (`app\.git\info` busy at reopen) that disappears before
+/// `relearn` probes it again must re-read its repository's exclude and re-list it deep, and a
+/// summon with unlearned folders must arm the retry timer so `relearn` runs (D342, seed 631).
+#[test]
+fn an_unlearned_rule_folder_found_gone_rereads_its_repository() {
+    let mut model = seeds_world(None);
+    let mut fake = Fake::new(1);
+    common::world::fake_of(&model, &mut fake.disk);
+    let mut engine = open_as_model(&mut fake, &model, 16);
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "the seeds' world did not settle"
+    );
+    let main_path = "C:\\Users\\me\\Projects\\app\\src\\main.rs".to_string();
+    assert!(
+        paths(&engine.index, &fake).contains(&main_path),
+        "main.rs did not answer at the start"
+    );
+    let exclude = names_of("Users\\me\\Projects\\app\\.git\\info\\exclude");
+    assert!(fake.disk.apply(
+        &FsOp::Content {
+            unit: 0,
+            path: exclude,
+            content: b"secret*\nmain.rs\n".to_vec(),
+        },
+        1_800_000_000,
+    ));
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "the exclude edit did not settle"
+    );
+    assert!(
+        !paths(&engine.index, &fake).contains(&main_path),
+        "main.rs still answered after being added to exclude"
+    );
+    // Reopen while `app\.git\info` is busy so its watch goes into `unlearned`.
+    let info = names_of("Users\\me\\Projects\\app\\.git\\info");
+    assert!(
+        fake.disk.hold_busy(0, &info, u64::MAX, false).is_some(),
+        "app\\.git\\info was not held busy"
+    );
+    let mut engine = reopened_as_model(&mut fake, engine, &model);
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "reopen with busy info did not settle"
+    );
+    // While `app\.git\info` is unlearned, a summon must arm the retry timer.
+    fake.clock.timer = None;
+    engine.summon(&mut fake).expect("summon while unlearned");
+    assert!(
+        fake.clock.timer.is_some(),
+        "summon did not arm the retry timer while unlearned rule folders waited"
+    );
+    // Delete `app\.git\info` (no watch hears `.git`'s child delete because `.git` is own-only),
+    // clear busy, and run a wake so `relearn` finds `info` gone and re-reads `app`'s exclude.
+    assert!(fake.disk.apply(
+        &FsOp::Delete {
+            unit: 0,
+            path: info,
+        },
+        1_800_000_001,
+    ));
+    fake.disk.unit_mut(0).expect("unit 0").busy.clear();
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "relearn after delete did not settle"
+    );
+    assert!(
+        paths(&engine.index, &fake).contains(&main_path),
+        "main.rs stayed hidden after relearn found app\\.git\\info gone"
+    );
+}

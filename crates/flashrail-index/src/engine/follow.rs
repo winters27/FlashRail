@@ -314,12 +314,13 @@ impl Engine {
         }
         let retried = self.index.retry(io);
         self.arm_timer(io);
-        // Every pending folder is due now: the wake that tries them is asked for now
-        // (CHECK-DELTA-C5B B3).
-        let due = self
-            .units
-            .values()
-            .any(|follow| follow.info.present && !follow.pending.due(now).is_empty());
+        // Every pending folder is due now, and any unlearned rule-input folder may have freed:
+        // the wake that tries them is asked for now (CHECK-DELTA-C5B B3, D342).
+        let due = !self.unlearned.is_empty()
+            || self
+                .units
+                .values()
+                .any(|follow| follow.info.present && !follow.pending.due(now).is_empty());
         if due {
             io.set_retry_timer(Some(now));
         }
@@ -1439,7 +1440,9 @@ impl Engine {
     /// The folders a rule input lies in that no probe has opened are probed again, at a wake
     /// that happens anyway (D334): one that opens is learned, and its repository is read again,
     /// or the global inputs are (`global_heard`), since a record there went unheard; one gone is
-    /// let go; one still busy, refused or failed waits for the next wake.
+    /// let go and its repository or the global inputs are read again too, since its removal or
+    /// case-rename went unheard (D342, seed 631); one still busy, refused or failed waits for
+    /// the next wake.
     fn relearn<P: Platform>(&mut self, io: &mut P) {
         if self.unlearned.is_empty() {
             return;
@@ -1455,7 +1458,11 @@ impl Engine {
                     }
                     self.watched.push(wanted.at(key));
                 }
-                Found::Gone => {}
+                Found::Gone => match wanted.repo {
+                    Some(at) if !repos.contains(&at) => repos.push(at),
+                    Some(_) => {}
+                    None => self.global_heard = true,
+                },
                 Found::Unknown => self.unlearned.push(wanted),
             }
         }
