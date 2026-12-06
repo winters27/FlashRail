@@ -6,6 +6,7 @@
 //! model.
 
 pub mod one;
+pub mod path;
 pub mod several;
 pub mod sides;
 pub mod top;
@@ -24,6 +25,7 @@ use super::terms::TermsError;
 use crate::platform::{Storage, StoreError};
 
 use one::{judging, search_strict_one};
+use path::search_strict_path;
 use several::search_strict_several;
 use top::{PublishedPaths, Top};
 
@@ -204,7 +206,25 @@ where
                     return Ok(Err(QueryErr::Stopped));
                 }
                 under.set(Some((unit.unit, unit.n, unit.k)));
-                if unit.strict && no_path && fq.words.len() <= 1 {
+                if unit.strict && !no_path && fq.words.is_empty() {
+                    match search_strict_path(
+                        value,
+                        unit,
+                        store,
+                        slots,
+                        &paths,
+                        &filters,
+                        only_in,
+                        bounds,
+                        &under,
+                        stop,
+                        &mut top,
+                        &mut work,
+                    ) {
+                        Ok(()) => {}
+                        Err(e) => return Ok(Err(e)),
+                    }
+                } else if unit.strict && fq.words.len() <= 1 {
                     match search_strict_one(
                         value,
                         unit,
@@ -227,7 +247,7 @@ where
                         Ok(()) => {}
                         Err(e) => return Ok(Err(e)),
                     }
-                } else if unit.strict && no_path && fq.words.len() <= 64 {
+                } else if unit.strict && fq.words.len() <= 64 {
                     match search_strict_several(
                         value,
                         unit,

@@ -7155,6 +7155,8 @@
         "h2::several_dense_words_stop",
         "h2::several_words_by_hand",
         "h2::tail_bits_reach_two_levels",
+        "h3::path_by_hand",
+        "h3::path_lazy_marks_switch_at_quarter",
         "n1::a_renamed_folder_re_anchors",
         "n1::an_anchor_is_a_lower_bound",
         "n1::an_old_answer_withdraws_no_new_pair",
@@ -7169,7 +7171,8 @@
     },
     "flashrail-index/test/f13_scale": {
       "ignored": [
-        "h2_several_words_p0"
+        "h2_several_words_p0",
+        "h3_path_p0"
       ],
       "run": []
     },

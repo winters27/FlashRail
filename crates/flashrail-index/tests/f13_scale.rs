@@ -511,3 +511,257 @@ fn h2_several_words_p0() {
         );
     }
 }
+
+/// Simple xorshift64 matching `spikes/f13b2/src/rows.rs` seed for reproducible P0 `path:` sets.
+struct Rng(u64);
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+}
+
+/// SECTION-F13B H3 empty-list P0 ms and count gate for `path:` alone, `path:` + operator,
+/// two `path:`, and `word path:x` at limit 20 and limit 200.
+#[test]
+#[ignore = "needs FLASHRAIL_F1_ENTRIES; release, through build-slot"]
+fn h3_path_p0() {
+    let (store, search, base) = build_p0_search();
+    let per_ms = cpu::per_ms();
+    println!("CLOCK {:.3} Gcycles/s", per_ms / 1e6);
+
+    let view = base.view(&store).expect("view");
+    let mut rng = Rng(0x00F1_3B03);
+
+    // Draw P0 folder names & parts deterministically (mirrors `spikes/f13b2/src/rows.rs`).
+    let mut folder_ranks: Vec<u32> = Vec::with_capacity(view.folders() as usize);
+    for ord in 1..view.folders() {
+        if let Some(rank) = view.folder_entry(ord) {
+            folder_ranks.push(rank);
+        }
+    }
+    let mut frag = Vec::new();
+    while frag.len() < 60 {
+        let rank = folder_ranks[rng.below(folder_ranks.len())];
+        let nm = String::from_utf8_lossy(view.entry(rank).name).to_lowercase();
+        if !nm.contains([' ', ':', '\\', '/']) && nm.len() >= 2 {
+            frag.push(nm);
+        }
+    }
+    let mut part = Vec::new();
+    while part.len() < 40 {
+        let rank = folder_ranks[rng.below(folder_ranks.len())];
+        let nm = String::from_utf8_lossy(view.entry(rank).name).to_lowercase();
+        let c: Vec<char> = nm
+            .chars()
+            .filter(|c| !c.is_whitespace() && !matches!(*c, ':' | '\\' | '/'))
+            .collect();
+        if c.len() >= 5 {
+            let s = rng.below(c.len() - 3);
+            let l = 3 + rng.below((c.len() - s).min(6) - 2);
+            part.push(c[s..(s + l).min(c.len())].iter().collect::<String>());
+        }
+    }
+
+    let mut path_alone: Vec<String> = Vec::new();
+    for f in &frag {
+        path_alone.push(format!("path:{f}"));
+    }
+    for f in &part {
+        path_alone.push(format!("path:{f}"));
+    }
+    for f in [
+        "a", "e", "x", "1", "users", "brandon", "sill", "windows", "src", "port", "data",
+        "program", "documents", "downloads", "crates", "c:", "zzqqxx", "qqq", "iphone", "backup",
+    ] {
+        path_alone.push(format!("path:{f}"));
+    }
+    for f in [
+        "c:\\sill",
+        "users\\brandon",
+        "sill\\crates",
+        "crates\\",
+        "\\src\\",
+        "brandon\\documents\\",
+        "c:/users",
+        "windows\\system32",
+        "downloads\\a",
+        "\\a",
+        "zzqq\\xx",
+        "sill\\crates\\flashrail-match",
+        "\\src\\main",
+    ] {
+        path_alone.push(format!("path:{f}"));
+    }
+
+    // `path:` + operator (40 queries across .ext, kind:, dm:, size:, only_in).
+    let mut path_plus_op: Vec<(String, Vec<String>)> = Vec::new();
+    let ops = [
+        ".dll",
+        ".json",
+        ".rs",
+        "kind:image",
+        "kind:document",
+        "kind:folder",
+        "dm:month",
+        "dm:week",
+        "size:>1mb",
+        "size:<10kb",
+    ];
+    for i in 0..32 {
+        let f = if i % 2 == 0 {
+            &frag[i % frag.len()]
+        } else {
+            &part[i % part.len()]
+        };
+        path_plus_op.push((format!("path:{f} {}", ops[i % ops.len()]), Vec::new()));
+    }
+    for f in ["src", "data", "system", "lib", "bin", "docs", "test", "config"] {
+        path_plus_op.push((format!("path:{f}"), vec!["C:\\Users\\Brandon".to_string()]));
+    }
+
+    // Two `path:` fragments (30 pairs).
+    let mut two_path: Vec<(String, Vec<String>)> = Vec::new();
+    let fixed_pairs = [
+        ("users", "brandon"),
+        ("windows", "system32"),
+        ("sill", "crates"),
+        ("program", "data"),
+        ("users", "documents"),
+        ("users", "downloads"),
+        ("c:\\users", "brandon"),
+        ("windows", "dll"),
+        ("src", "main"),
+        ("users", "zzqqxx"),
+    ];
+    for (a, b) in fixed_pairs {
+        two_path.push((format!("path:{a} path:{b}"), Vec::new()));
+    }
+    for i in 0..20 {
+        let a = &frag[i % frag.len()];
+        let b = &part[i % part.len()];
+        two_path.push((format!("path:{a} path:{b}"), Vec::new()));
+    }
+
+    // `word path:x` (60 random from queries-c.txt singles + 40 fixed).
+    let qpath = entries_dir().join("queries-c.txt");
+    let singles: Vec<String> = std::fs::read_to_string(&qpath)
+        .expect("read queries-c.txt")
+        .lines()
+        .map(|l| l.trim_end_matches('\r').to_string())
+        .filter(|l| !l.trim().is_empty() && !l.contains([' ', ':', '.', '*']) && l.is_ascii())
+        .collect();
+    let mut word_path: Vec<(String, Vec<String>)> = Vec::new();
+    for i in 0..60 {
+        let w = &singles[rng.below(singles.len())];
+        let f = if i % 2 == 0 {
+            &frag[i % frag.len()]
+        } else {
+            &part[i % part.len()]
+        };
+        word_path.push((format!("{w} path:{f}"), Vec::new()));
+    }
+    for w in [
+        "a", "e", "readme", "index", "test", "main", "json", "config", "cargo", "x",
+    ] {
+        for f in ["sill", "users\\brandon", "zzqqxx", "downloads"] {
+            word_path.push((format!("{w} path:{f}"), Vec::new()));
+        }
+    }
+
+    let path_alone_pairs: Vec<(String, Vec<String>)> = path_alone
+        .into_iter()
+        .map(|q| (q, Vec::new()))
+        .collect();
+
+    let groups: &[(&str, &[(String, Vec<String>)], (f64, f64, f64), (f64, f64, f64))] = &[
+        ("path: alone", &path_alone_pairs, (8.0, 45.0, 50.0), (8.0, 45.0, 50.0)),
+        ("path: + operator", &path_plus_op, (12.0, 50.0, 60.0), (12.0, 50.0, 60.0)),
+        ("two path:", &two_path, (12.0, 50.0, 60.0), (12.0, 50.0, 60.0)),
+        ("word path:x", &word_path, (4.0, 25.0, 40.0), (5.0, 30.0, 40.0)),
+    ];
+
+    let others_before = cpu::sample_before();
+    let (ctrl_b_med, ctrl_b_min, ctrl_b_max) = run_control(&base, &store, per_ms);
+    println!(
+        "CONTROL before median={ctrl_b_med:.3} ms min={ctrl_b_min:.3} max={ctrl_b_max:.3}"
+    );
+
+    let t_cpu = cpu::now();
+    let mut results: Vec<(usize, &str, f64, f64, f64, String, (f64, f64, f64))> = Vec::new();
+
+    for limit in [20usize, 200] {
+        for &(label, queries, ceil_20, ceil_200) in groups {
+            let ceil = if limit == 20 { ceil_20 } else { ceil_200 };
+            for (q, oi) in queries {
+                let _ = search.query_work(&store, q, oi, limit, P0_NOW, 0, false);
+            }
+            let mut times: Vec<(f64, String)> = Vec::with_capacity(queries.len());
+            let mut works: Vec<SearchWork> = Vec::with_capacity(queries.len());
+            for (q, oi) in queries {
+                let c0 = cpu::cycles();
+                let (rows, w) = search.query_work(&store, q, oi, limit, P0_NOW, 0, false);
+                let ms = (cpu::cycles() - c0) as f64 / per_ms;
+                std::hint::black_box(rows.len());
+                times.push((ms, q.clone()));
+                works.push(w);
+            }
+            times.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let ms_vals: Vec<f64> = times.iter().map(|x| x.0).collect();
+            let p50 = pct(&ms_vals, 50);
+            let p95 = pct(&ms_vals, 95);
+            let p99 = pct(&ms_vals, 99);
+            let (max_ms, max_q) = times.last().cloned().unwrap_or((0.0, String::new()));
+
+            let mut folders_v: Vec<u64> = works.iter().map(|w| w.folders).collect();
+            let mut s2_v: Vec<u64> = works.iter().map(|w| w.s2_sig_passes).collect();
+            let mut base_v: Vec<u64> = works.iter().map(|w| w.base_read).collect();
+            folders_v.sort_unstable();
+            s2_v.sort_unstable();
+            base_v.sort_unstable();
+
+            println!(
+                "H3 limit={limit:3} {label:<18} n={:3} ms p50={p50:.2} p95={p95:.2} p99={p99:.2} max={max_ms:.2} ({max_q:?}) | folders p50={} p99={} | s2_pass p99={} | base p99={}",
+                queries.len(),
+                pct_u64(&folders_v, 50),
+                pct_u64(&folders_v, 99),
+                pct_u64(&s2_v, 99),
+                pct_u64(&base_v, 99),
+            );
+            results.push((limit, label, p50, p99, max_ms, max_q, ceil));
+        }
+    }
+
+    let (own_pct, others_during) = cpu::since(t_cpu);
+    let (ctrl_a_med, ctrl_a_min, ctrl_a_max) = run_control(&base, &store, per_ms);
+    println!(
+        "CONTROL after  median={ctrl_a_med:.3} ms min={ctrl_a_min:.3} max={ctrl_a_max:.3} | CPU during own={own_pct:.1}% others={others_during:.1}%"
+    );
+
+    let quiet = others_before <= 25.0
+        && others_during <= 25.0
+        && (ctrl_a_med - ctrl_b_med).abs() <= ctrl_b_med * 0.20;
+    if !quiet {
+        println!(
+            "STATUS: NOT MEASURED (others_before={others_before:.1}%, others_during={others_during:.1}%, ctrl_before={ctrl_b_med:.3}, ctrl_after={ctrl_a_med:.3})"
+        );
+        return;
+    }
+    println!("STATUS: MEASURED");
+    for (limit, label, p50, p99, max_ms, max_q, (c50, c99, cmax)) in results {
+        assert!(
+            p50 <= c50,
+            "H3 limit={limit} {label} p50 {p50:.2} ms > {c50:.2} ms"
+        );
+        assert!(
+            p99 <= c99,
+            "H3 limit={limit} {label} p99 {p99:.2} ms > {c99:.2} ms"
+        );
+        assert!(
+            max_ms <= cmax,
+            "H3 limit={limit} {label} max {max_ms:.2} ms ({max_q:?}) > {cmax:.2} ms"
+        );
+    }
+}

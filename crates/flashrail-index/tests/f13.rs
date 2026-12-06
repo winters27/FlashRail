@@ -335,7 +335,7 @@ mod b1 {
         }
     }
 
-    fn file(name: &str, kib: u32, time: u32) -> Entry {
+    pub(super) fn file(name: &str, kib: u32, time: u32) -> Entry {
         Entry {
             name: name.as_bytes().to_vec(),
             kind: Kind::File,
@@ -1322,7 +1322,7 @@ mod n1 {
         }
     }
 
-    fn file(name: &str, kib: u32, time: u32) -> Entry {
+    pub(super) fn file(name: &str, kib: u32, time: u32) -> Entry {
         Entry {
             name: name.as_bytes().to_vec(),
             kind: Kind::File,
@@ -2223,7 +2223,7 @@ mod h1 {
     use flashrail_index::platform::fake::Fake;
     use flashrail_index::platform::Storage;
 
-    fn file(name: &str, kib: u32, time: u32) -> Entry {
+    pub(super) fn file(name: &str, kib: u32, time: u32) -> Entry {
         Entry {
             name: name.as_bytes().to_vec(),
             kind: Kind::File,
@@ -2234,7 +2234,7 @@ mod h1 {
         }
     }
 
-    fn dir(name: &str, key: u64, time: u32) -> Entry {
+    pub(super) fn dir(name: &str, key: u64, time: u32) -> Entry {
         Entry {
             name: name.as_bytes().to_vec(),
             kind: Kind::Folder,
@@ -2256,7 +2256,7 @@ mod h1 {
         }
     }
 
-    fn listed(key: u64, parent: u64, name: &str, path: &str, mut entries: Vec<Entry>) -> Listed {
+    pub(super) fn listed(key: u64, parent: u64, name: &str, path: &str, mut entries: Vec<Entry>) -> Listed {
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         Listed {
             header: RecHeader {
@@ -2283,7 +2283,7 @@ mod h1 {
         }
     }
 
-    fn rebuild_all(index: &mut Index, fake: &mut Fake) {
+    pub(super) fn rebuild_all(index: &mut Index, fake: &mut Fake) {
         let count = index.units().len();
         for _ in 0..count {
             index.start(true);
@@ -2292,7 +2292,7 @@ mod h1 {
     }
 
     /// Oracle: `publish::answer` over `index.search().rows()` (matches `model::answers` exactly).
-    fn oracle(
+    pub(super) fn oracle(
         index: &Index,
         fake: &Fake,
         query: &str,
@@ -3500,7 +3500,7 @@ mod h2 {
     use flashrail_index::platform::fake::Fake;
     use flashrail_match::matcher::path_tail;
 
-    fn file(name: &str, kib: u32, time: u32) -> Entry {
+    pub(super) fn file(name: &str, kib: u32, time: u32) -> Entry {
         Entry {
             name: name.as_bytes().to_vec(),
             kind: Kind::File,
@@ -3511,7 +3511,7 @@ mod h2 {
         }
     }
 
-    fn dir(name: &str, key: u64, time: u32) -> Entry {
+    pub(super) fn dir(name: &str, key: u64, time: u32) -> Entry {
         Entry {
             name: name.as_bytes().to_vec(),
             kind: Kind::Folder,
@@ -3522,7 +3522,7 @@ mod h2 {
         }
     }
 
-    fn listed(key: u64, parent: u64, name: &str, path: &str, mut entries: Vec<Entry>) -> Listed {
+    pub(super) fn listed(key: u64, parent: u64, name: &str, path: &str, mut entries: Vec<Entry>) -> Listed {
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         Listed {
             header: RecHeader {
@@ -3540,7 +3540,7 @@ mod h2 {
         }
     }
 
-    fn rebuild_all(index: &mut Index, fake: &mut Fake) {
+    pub(super) fn rebuild_all(index: &mut Index, fake: &mut Fake) {
         for _ in 0..index.units().len() {
             index.start(true);
             let mut guard = 0;
@@ -3552,7 +3552,7 @@ mod h2 {
         }
     }
 
-    fn oracle(
+    pub(super) fn oracle(
         index: &Index,
         fake: &Fake,
         query: &str,
@@ -3912,6 +3912,394 @@ mod h2 {
         assert!(
             got_q.iter().all(|r| r.name().ends_with(".q")),
             "`0 q` with ext_open=true must prefer `.q` files"
+        );
+    }
+}
+
+/// H3 (`path:` alone, `path:` + operator, two `path:`, `word path:x`, lazy marks).
+mod h3 {
+    use super::h2::{dir, file, listed, oracle, rebuild_all};
+    use flashrail_index::engine::index::{
+        Bounds, ForceRoute, Index, Scope, SearchBounds, UnitBatch, UnitMeta,
+    };
+    use flashrail_index::platform::fake::Fake;
+
+    /// SECTION-F13B 10: `path:` by hand covering separator/none, root path, multi-component mount,
+    /// non-ASCII, two `path:` fragments, overflow past `bit_sets`, `path:` + `.ext`/`kind:`/`dm:`/
+    /// `size:`/`only_in`, `word path:x` with two siblings under a marked grandparent, multi-word +
+    /// `path:`, and change-list entries in slot order.
+    #[test]
+    fn path_by_hand() {
+        let mut fake = Fake::new(301);
+        let scope = Scope {
+            roots: vec!["C:\\".into(), "D:\\Work\\Proj".into()],
+            implicit: vec![],
+            excluded: vec![],
+            drop_system: false,
+            noise_version: 1,
+            defaults_version: 1,
+        };
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            scope,
+            Bounds::FULL,
+            vec![
+                UnitMeta {
+                    id: 0,
+                    mount: "C:".into(),
+                    root: 1,
+                    present: true,
+                    time_bias: 0,
+                },
+                UnitMeta {
+                    id: 1,
+                    mount: "D:\\Work\\Proj".into(),
+                    root: 1,
+                    present: true,
+                    time_bias: 0,
+                },
+            ],
+        )
+        .expect("open");
+
+        index
+            .batch(
+                &mut fake,
+                vec![
+                    UnitBatch {
+                        unit: 0,
+                        listings: vec![
+                            listed(
+                                1,
+                                0,
+                                "",
+                                "",
+                                vec![
+                                    dir("docs", 2, 100),
+                                    dir("mark", 3, 100),
+                                    dir("Café", 4, 100),
+                                    dir("Straße", 5, 100),
+                                    dir("a1", 6, 100),
+                                    file("root_docs_note.txt", 10, 500),
+                                    file("top.png", 500, 900),
+                                ],
+                            ),
+                            listed(
+                                2,
+                                1,
+                                "docs",
+                                "docs",
+                                vec![
+                                    dir("sub", 20, 100),
+                                    file("guide.md", 2, 800),
+                                    file("photo.jpg", 2048, 200),
+                                ],
+                            ),
+                            listed(
+                                20,
+                                2,
+                                "sub",
+                                "docs\\sub",
+                                vec![
+                                    file("alpha.rs", 8, 950),
+                                    file("beta.txt", 4, 960),
+                                ],
+                            ),
+                            listed(
+                                3,
+                                1,
+                                "mark",
+                                "mark",
+                                vec![dir("grandchild", 30, 100)],
+                            ),
+                            listed(
+                                30,
+                                3,
+                                "grandchild",
+                                "mark\\grandchild",
+                                vec![
+                                    file("sib_one_target.rs", 5, 700),
+                                    file("sib_two_target.rs", 6, 710),
+                                ],
+                            ),
+                            listed(
+                                4,
+                                1,
+                                "Café",
+                                "Café",
+                                vec![file("menu.txt", 1, 600)],
+                            ),
+                            listed(
+                                5,
+                                1,
+                                "Straße",
+                                "Straße",
+                                vec![file("karte.pdf", 3, 610)],
+                            ),
+                            listed(
+                                6,
+                                1,
+                                "a1",
+                                "a1",
+                                vec![dir("b2", 60, 100)],
+                            ),
+                            listed(
+                                60,
+                                6,
+                                "b2",
+                                "a1\\b2",
+                                vec![dir("c3", 61, 100)],
+                            ),
+                            listed(
+                                61,
+                                60,
+                                "c3",
+                                "a1\\b2\\c3",
+                                vec![file("d4_e5.txt", 1, 620)],
+                            ),
+                        ],
+                        cursor: None,
+                    },
+                    UnitBatch {
+                        unit: 1,
+                        listings: vec![
+                            listed(
+                                1,
+                                0,
+                                "",
+                                "",
+                                vec![
+                                    dir("src", 2, 100),
+                                    file("proj_readme.md", 2, 920),
+                                ],
+                            ),
+                            listed(
+                                2,
+                                1,
+                                "src",
+                                "src",
+                                vec![file("lib.rs", 12, 980)],
+                            ),
+                        ],
+                        cursor: None,
+                    },
+                ],
+            )
+            .expect("base batch");
+        rebuild_all(&mut index, &mut fake);
+
+        // Add live change-list entries across both units (in slot order) to test base + list merge.
+        index
+            .batch(
+                &mut fake,
+                vec![
+                    UnitBatch {
+                        unit: 0,
+                        listings: vec![listed(
+                            20,
+                            2,
+                            "sub",
+                            "docs\\sub",
+                            vec![
+                                file("alpha.rs", 8, 950),
+                                file("beta.txt", 4, 960),
+                                file("gamma_new.jpg", 3000, 990),
+                            ],
+                        )],
+                        cursor: None,
+                    },
+                    UnitBatch {
+                        unit: 1,
+                        listings: vec![listed(
+                            2,
+                            1,
+                            "src",
+                            "src",
+                            vec![
+                                file("lib.rs", 12, 980),
+                                file("main_new.rs", 20, 995),
+                            ],
+                        )],
+                        cursor: None,
+                    },
+                ],
+            )
+            .expect("change batch");
+
+        let only_docs = vec!["C:\\docs".to_string()];
+        let cases: &[(&str, &[String])] = &[
+            // No separator & with separator (including root, mount, trailing `\`, leading `\`).
+            ("path:docs", &[]),
+            ("path:docs\\", &[]),
+            ("path:docs\\sub", &[]),
+            ("path:\\sub", &[]),
+            ("path:c:", &[]),
+            ("path:c:\\", &[]),
+            ("path:work", &[]),
+            ("path:work\\proj", &[]),
+            ("path:work\\proj\\src", &[]),
+            ("path:proj\\src\\main", &[]),
+            ("path:nonexistent_xyz", &[]),
+            // Non-ASCII fragments.
+            ("path:café", &[]),
+            ("path:straße", &[]),
+            ("path:café\\menu", &[]),
+            // Two `path:` fragments and overflow (5 fragments > bit_sets=2).
+            ("path:docs path:sub", &[]),
+            ("path:docs\\sub path:alpha", &[]),
+            ("path:a1 path:b2 path:c3 path:d4 path:e5", &[]),
+            ("path:a1\\b2 path:b2\\c3 path:c3\\d4", &[]),
+            // `path:` + operators (`.ext`, `kind:`, `dm:`, `size:`, `only_in`).
+            ("path:docs .rs", &[]),
+            ("path:docs kind:image", &[]),
+            ("path:docs kind:folder", &[]),
+            ("path:docs dm:1h", &[]),
+            ("path:docs size:>1mb", &[]),
+            ("path:sub", &only_docs),
+            ("path:sub .jpg", &only_docs),
+            // `word path:x`: two siblings under a marked grandparent, plus multi-word + `path:`.
+            ("target path:mark", &[]),
+            ("sib target path:mark", &[]),
+            ("sib target path:mark\\grandchild", &[]),
+            ("d4 path:a1 path:b2 path:c3 path:e5", &[]),
+            ("lib path:work\\proj", &[]),
+        ];
+
+        for mode in [
+            SearchBounds::FULL,
+            SearchBounds {
+                force: ForceRoute::Routes,
+                ..SearchBounds::FULL
+            },
+            SearchBounds {
+                force: ForceRoute::Pass,
+                ..SearchBounds::FULL
+            },
+            SearchBounds {
+                bit_sets: 2,
+                route_share: 2,
+                ..SearchBounds::FULL
+            },
+        ] {
+            index.shared().borrow_mut().search_bounds = mode;
+            for &(q, oi) in cases {
+                for bucket in [false, true] {
+                    let got = index
+                        .search()
+                        .query_work(&fake.store, q, oi, 50, 1000, 0, bucket)
+                        .0;
+                    let want = oracle(&index, &fake, q, 50, oi, 1000, bucket);
+                    assert_eq!(got, want, "mode={mode:?} q={q:?} oi={oi:?} bucket={bucket}");
+                }
+            }
+        }
+
+        // Verify key hand results explicitly.
+        index.shared().borrow_mut().search_bounds = SearchBounds::FULL;
+        let docs_slash = index
+            .search()
+            .query_work(&fake.store, "path:docs\\", &[], 50, 1000, 0, false)
+            .0;
+        assert!(
+            docs_slash.iter().all(|r| r.path != "C:\\docs"),
+            "`path:docs\\` must not match C:\\docs itself"
+        );
+        assert!(
+            docs_slash.iter().any(|r| r.path == "C:\\docs\\sub\\gamma_new.jpg"),
+            "`path:docs\\` must include change-list entry in C:\\docs\\sub"
+        );
+        let sibs = index
+            .search()
+            .query_work(&fake.store, "target path:mark", &[], 50, 1000, 0, false)
+            .0;
+        assert_eq!(
+            sibs.iter().map(|r| r.name()).collect::<Vec<_>>(),
+            vec!["sib_one_target.rs", "sib_two_target.rs"],
+            "two siblings under a marked grandparent must both answer"
+        );
+    }
+
+    /// SECTION-F13B 3.3 & 10: `LazyPathPred` climbs lazily for sparse `word path:x` (< 25% of
+    /// folders visited) and switches to the sequential pass once known folders pass 25% (never
+    /// visiting any folder more than once).
+    #[test]
+    fn path_lazy_marks_switch_at_quarter() {
+        let mut fake = Fake::new(302);
+        let scope = Scope {
+            roots: vec!["C:\\".into()],
+            implicit: vec![],
+            excluded: vec![],
+            drop_system: false,
+            noise_version: 1,
+            defaults_version: 1,
+        };
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            scope,
+            Bounds::FULL,
+            vec![UnitMeta {
+                id: 0,
+                mount: "C:".into(),
+                root: 1,
+                present: true,
+                time_bias: 0,
+            }],
+        )
+        .expect("open");
+
+        let mut root_kids = Vec::new();
+        let mut listings = Vec::new();
+        for d in 0..40u32 {
+            let key = 10 + u64::from(d);
+            let dname = if d % 2 == 0 {
+                format!("even_{d:02}")
+            } else {
+                format!("odd_{d:02}")
+            };
+            root_kids.push(dir(&dname, key, 100));
+            let mut files = vec![file(&format!("common_item_{d:02}.txt"), 1, 200)];
+            if d == 4 {
+                files.push(file("rareneedle.txt", 1, 300));
+            }
+            listings.push(listed(key, 1, &dname, &dname, files));
+        }
+        listings.insert(0, listed(1, 0, "", "", root_kids));
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings,
+                    cursor: None,
+                }],
+            )
+            .expect("batch");
+        rebuild_all(&mut index, &mut fake);
+
+        // Sparse `word path:x`: hits 1 folder out of 41 -> lazy climb visits only 2 folders!
+        let (got_sparse, work_sparse) = index
+            .search()
+            .query_work(&fake.store, "rareneedle path:even", &[], 20, 1000, 0, false);
+        assert_eq!(got_sparse.len(), 1);
+        assert!(
+            work_sparse.folders <= 4,
+            "sparse `word path:x` should climb lazily (<= 4 folders), visited {}",
+            work_sparse.folders
+        );
+
+        // Broad `word path:x`: hits all 40 folders (> 25% of 41) -> switches to pass, visiting
+        // each folder at most once (<= 41).
+        let (got_broad, work_broad) = index
+            .search()
+            .query_work(&fake.store, "common path:even", &[], 50, 1000, 0, false);
+        let want_broad = oracle(&index, &fake, "common path:even", 50, &[], 1000, false);
+        assert_eq!(got_broad, want_broad);
+        assert_eq!(got_broad.len(), 20);
+        assert_eq!(
+            work_broad.folders, 41,
+            "broad `word path:x` must finish the remaining folders once past 25% (exact 41 visits)"
         );
     }
 }

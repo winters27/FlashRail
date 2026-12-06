@@ -4,14 +4,180 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use flashrail_match::filters::{Between, FileKind, Filters};
+use flashrail_match::filters::{has_extension, Between, FileKind, Filters};
 
 use super::super::base::{BaseView, SUB};
 use super::super::publish::settled;
 use super::super::records::text;
 use super::super::terms::{Cursor, Dict, TermsError};
-use super::super::tree::{Tree, HERE};
+use super::super::tree::{Tree, ANSWERS, HERE};
 use super::{QueryErr, SearchWork};
+
+/// Computes the exact same FNV-1a extension hash as `base::ext_hash` for a bare lowercase extension
+/// (without leading dot).
+#[inline]
+pub fn ext_hash_of(ext: &str) -> u32 {
+    if ext.is_empty() {
+        return 0;
+    }
+    let mut hash = 0x811C_9DC5u32;
+    for byte in ext.bytes() {
+        hash ^= u32::from(byte.to_ascii_lowercase());
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash | 1
+}
+
+/// Precomputed non-path fact checks for one strict unit (`size:`, `date:`/`dm:`, `ext:`, `kind:`).
+/// Intentionally ignores `filters.paths()`, which callers evaluate via `PathMarks` or
+/// `LazyPathPred`.
+#[derive(Clone, Debug)]
+pub struct FastFacts {
+    pub has_any: bool,
+    pub impossible: bool,
+    pub size: Option<Between>,
+    pub raw_modified: Option<Between>,
+    pub ext_hashes: Vec<u32>,
+    pub kind_hashes: Vec<u32>,
+    pub allow_folder: bool,
+    pub has_ext: bool,
+    pub has_kind: bool,
+}
+
+impl FastFacts {
+    pub fn new(filters: &Filters, time_bias: i32) -> Self {
+        let size = filters.size();
+        let mut impossible = false;
+        let raw_modified = match filters.modified() {
+            Some(win) => match utc_window_to_raw(win, time_bias) {
+                Some(raw) => Some(raw),
+                None => {
+                    impossible = true;
+                    None
+                }
+            },
+            None => None,
+        };
+        let has_ext = !filters.ext().is_empty();
+        let mut ext_hashes = Vec::new();
+        if has_ext {
+            ext_hashes.reserve(filters.ext().len());
+            for ext in filters.ext() {
+                ext_hashes.push(ext_hash_of(ext));
+            }
+            ext_hashes.sort_unstable();
+            ext_hashes.dedup();
+        }
+        let has_kind = !filters.kinds().is_empty();
+        let mut kind_hashes = Vec::new();
+        let mut allow_folder = false;
+        if has_kind {
+            for &k in filters.kinds() {
+                if k == FileKind::Folder {
+                    allow_folder = true;
+                } else {
+                    for ext in k.extensions() {
+                        kind_hashes.push(ext_hash_of(ext));
+                    }
+                }
+            }
+            kind_hashes.sort_unstable();
+            kind_hashes.dedup();
+        }
+        if (has_ext || size.is_some()) && has_kind && kind_hashes.is_empty() {
+            impossible = true;
+        }
+        let has_any = size.is_some() || filters.modified().is_some() || has_ext || has_kind;
+        FastFacts {
+            has_any,
+            impossible,
+            size,
+            raw_modified,
+            ext_hashes,
+            kind_hashes,
+            allow_folder,
+            has_ext,
+            has_kind,
+        }
+    }
+
+    /// Sound slot-level pre-check using only the 68-byte scan slot's `(kib, raw_time, xh)`.
+    #[inline]
+    pub fn slot_allows(&self, kib: u32, raw_time: u32, xh: u32) -> bool {
+        if !self.has_any {
+            return true;
+        }
+        if self.impossible {
+            return false;
+        }
+        if let Some(w) = self.raw_modified {
+            if !w.holds(raw_time) {
+                return false;
+            }
+        }
+        if let Some(s) = self.size {
+            if !s.holds(kib) {
+                return false;
+            }
+        }
+        if self.has_ext && self.ext_hashes.binary_search(&xh).is_err() {
+            return false;
+        }
+        if self.has_kind && !self.allow_folder && self.kind_hashes.binary_search(&xh).is_err() {
+            return false;
+        }
+        true
+    }
+
+    /// Exact non-path fact check using precomputed extension hashes and raw volume timestamp.
+    #[inline]
+    pub fn allows(
+        &self,
+        filters: &Filters,
+        is_dir: bool,
+        kib: u32,
+        raw_time: u32,
+        xh: u32,
+        name: &str,
+    ) -> bool {
+        if !self.has_any {
+            return true;
+        }
+        if self.impossible {
+            return false;
+        }
+        if let Some(s) = self.size {
+            if is_dir || !s.holds(kib) {
+                return false;
+            }
+        }
+        if let Some(w) = self.raw_modified {
+            if !w.holds(raw_time) {
+                return false;
+            }
+        }
+        if self.has_ext {
+            if is_dir
+                || self.ext_hashes.binary_search(&xh).is_err()
+                || !filters.ext().iter().any(|want| has_extension(name, want))
+            {
+                return false;
+            }
+        }
+        if self.has_kind {
+            if is_dir {
+                if !self.allow_folder {
+                    return false;
+                }
+            } else if self.kind_hashes.binary_search(&xh).is_err()
+                || !filters.kinds().iter().any(|k| k.matches(false, name))
+            {
+                return false;
+            }
+        }
+        true
+    }
+}
 
 /// Converts a volume-raw timestamp to UTC using the unit's FAT `time_bias` (0 for NTFS/exFAT).
 #[inline]
@@ -178,12 +344,49 @@ impl OnlyIn {
             .any(|&(lo, hi)| prank >= lo && prank < hi)
     }
 
-    /// Superset entry count of the resolved base intervals.
-    pub fn base_count(&self) -> u64 {
-        self.intervals
-            .iter()
-            .map(|&(lo, hi)| u64::from(hi - lo))
-            .sum()
+    /// Superset entry count of the resolved base intervals, subtracting hidden/non-answering
+    /// subtrees when `tree.hidden > 0` (SECTION-F13B 5.1).
+    pub fn base_count(&self, base: &BaseView<'_>, tree: &Tree) -> u64 {
+        if self.intervals.is_empty() {
+            return 0;
+        }
+        if tree.hidden == 0 {
+            return self
+                .intervals
+                .iter()
+                .map(|&(lo, hi)| u64::from(hi - lo))
+                .sum();
+        }
+        // Telescoping sum over folders inside the resolved intervals: exact live subtree count
+        // including nested roots inside excluded folders.
+        let mut total = 0i64;
+        for ord in 0..base.folders() {
+            let (lo, hi) = base.sub(ord);
+            if lo >= hi {
+                continue;
+            }
+            let in_iv = self
+                .intervals
+                .iter()
+                .any(|&(ilo, ihi)| lo >= ilo && hi <= ihi);
+            let cur_ans = in_iv && (tree.state_of(ord) & ANSWERS != 0);
+            let par_ans = if let Some((par, _)) = base.folder_parent(ord) {
+                let (plo, phi) = base.sub(par);
+                let par_in = self
+                    .intervals
+                    .iter()
+                    .any(|&(ilo, ihi)| plo >= ilo && phi <= ihi);
+                par_in && (tree.state_of(par) & ANSWERS != 0)
+            } else {
+                false
+            };
+            if cur_ans && !par_ans {
+                total += i64::from(hi - lo);
+            } else if !cur_ans && par_ans {
+                total -= i64::from(hi - lo);
+            }
+        }
+        total.max(0) as u64
     }
 
     /// Whether a change entry's settled folder path (lowercased, no trailing `\`) is inside
@@ -289,6 +492,7 @@ fn size_bin_range(base: &BaseView<'_>, win: Between) -> (u32, u32) {
 /// Counts every applicable operator side for one strict unit (SECTION-F13B 2.3, 7).
 pub fn count_sides(
     base: &BaseView<'_>,
+    tree: &Tree,
     dict: &Dict<'_>,
     filters: &Filters,
     time_bias: i32,
@@ -384,7 +588,7 @@ pub fn count_sides(
     };
 
     if only_in.active {
-        list.push((only_in.base_count(), SideKind::Sub));
+        list.push((only_in.base_count(base, tree), SideKind::Sub));
     }
 
     list.sort_by_key(|&(cnt, _)| cnt);
@@ -472,6 +676,7 @@ pub(super) fn stream_side(
                 stack.clear();
                 stack.push(root_ord);
                 while let Some(ord) = stack.pop() {
+                    let answers = tree.state_of(ord) & ANSWERS != 0;
                     let items = base.items(ord);
                     for at in 0..items.len() / 4 {
                         let item = BaseView::item(items, at);
@@ -480,7 +685,7 @@ pub(super) fn stream_side(
                             if tree.state_of(child_ord) & HERE != 0 {
                                 stack.push(child_ord);
                             }
-                        } else {
+                        } else if answers {
                             work.side_read += 1;
                             if !f(item, None, work)? {
                                 return Ok(false);

@@ -23,7 +23,8 @@ use super::super::records::{text, Kind};
 use super::super::scan::{self, UNANCHORED};
 use super::super::terms::{Cursor, Dict};
 use super::one::{has_word_start, judging, unit_order_range};
-use super::sides::{count_sides, stream_side, to_utc, utc_window_to_raw, OnlyIn};
+use super::path::LazyPathPred;
+use super::sides::{count_sides, stream_side, utc_window_to_raw, FastFacts, OnlyIn};
 use super::top::{PublishedPaths, RankKey, Top, TopEntry, TopItem};
 use super::{QueryErr, SearchWork, UnitWork};
 use crate::platform::Storage;
@@ -721,6 +722,8 @@ struct MultiRun<'a, F> {
     fq: &'a FileQuery,
     word_strs: Vec<&'a str>,
     filters: &'a Filters,
+    fast_facts: FastFacts,
+    path_pred: LazyPathPred,
     only_in: &'a OnlyIn,
     raw_time_win: Option<Between>,
     has_time_filter: bool,
@@ -925,12 +928,26 @@ where
         };
         let is_dir = matches!(e.kind, Kind::Folder | Kind::Partial);
         let kib = if e.kind == Kind::File { e.kib } else { 0 };
-        let utc_time = to_utc(e.time, self.unit.time_bias);
-        if !self.filters.asked_for_nothing() {
+        if self.fast_facts.has_any {
+            let xh = self.base.xh(rank);
             let ok = judging(self.under, || {
-                self.filters.allows(is_dir, kib, utc_time, name)
+                self.fast_facts
+                    .allows(self.filters, is_dir, kib, e.time, xh, name)
             });
             if !ok {
+                return;
+            }
+        }
+        if !self.path_pred.is_empty() {
+            let paths = self.paths;
+            let unit_id = self.unit.unit;
+            let base = self.base;
+            if !self
+                .path_pred
+                .allows_base_marked(&base, ord, sig, name, self.work, || {
+                    paths.base_path(unit_id, &base, rank)
+                })
+            {
                 return;
             }
         }
@@ -977,6 +994,15 @@ where
             ext_miss,
             metric,
         };
+        if self.path_pred.has_extra() {
+            if top.beaten_in_strict_unit(self.unit.unit, key, true, word) {
+                return;
+            }
+            let full = self.paths.base_path(self.unit.unit, &self.base, rank);
+            if !self.path_pred.allows_extra_display(&full) {
+                return;
+            }
+        }
         top.offer(
             TopEntry {
                 key,
@@ -1088,10 +1114,11 @@ where
             } else {
                 0
             };
-            let utc_time = to_utc(entry.time, self.unit.time_bias);
-            if !self.filters.asked_for_nothing() {
+            if self.fast_facts.has_any {
+                let xh = u32::from_le_bytes(sl[56..60].try_into().expect("four"));
                 let ok = judging(self.under, || {
-                    self.filters.allows(is_dir, kib, utc_time, name)
+                    self.fast_facts
+                        .allows(self.filters, is_dir, kib, entry.time, xh, name)
                 });
                 if !ok {
                     continue;
@@ -1162,6 +1189,17 @@ where
                 ext_miss,
                 metric,
             };
+            if !self.path_pred.is_empty() {
+                if top.beaten_in_strict_unit(self.unit.unit, key, false, rank_word) {
+                    continue;
+                }
+                let Some((full, _, _, _)) = self.paths.change_path(self.unit.unit, s) else {
+                    return Err(QueryErr::Corrupt);
+                };
+                if !self.path_pred.allows_all_display(&full) {
+                    continue;
+                }
+            }
             top.offer(
                 TopEntry {
                     key,
@@ -1475,8 +1513,18 @@ where
             WordFolders::Bits(cnt, bits) => ready_sets.push((cnt, i, bits)),
         }
     }
+    let fast_facts = FastFacts::new(filters, unit.time_bias);
+    if fast_facts.impossible {
+        return Ok(());
+    }
+    let path_pred = LazyPathPred::new(
+        filters.paths(),
+        &unit.mount,
+        base.folders(),
+        bounds.bit_sets as usize,
+    );
     ready_sets.sort_by_key(|(cnt, _, _)| *cnt);
-    let max_sets = bounds.bit_sets as usize;
+    let max_sets = (bounds.bit_sets as usize).saturating_sub(path_pred.bit_sets_used());
     let mut sets: Vec<(usize, FolderBits<'_>)> = Vec::with_capacity(ready_sets.len().min(max_sets));
     for (idx, (_, word_idx, bits)) in ready_sets.into_iter().enumerate() {
         if idx < max_sets {
@@ -1491,6 +1539,7 @@ where
     let sides = if has_side_inputs {
         Some(count_sides(
             &base,
+            &unit.tree,
             &dict,
             filters,
             unit.time_bias,
@@ -1598,6 +1647,8 @@ where
         fq,
         word_strs,
         filters,
+        fast_facts,
+        path_pred,
         only_in: &only_in,
         raw_time_win,
         has_time_filter: filters.modified().is_some(),

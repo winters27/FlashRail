@@ -197,6 +197,14 @@ fn t_alloc() {
         ("r e", &[]),
         ("report entry", &only),
         ("folder report entry rs txt png log md json", &[]),
+        // H3 `path:` shapes at limit 200:
+        ("path:folder_001", &[]),
+        ("path:folder_001\\report", &[]),
+        ("path:folder .rs", &[]),
+        ("path:folder path:001", &[]),
+        ("path:folder_001", &only),
+        ("report path:folder_001", &[]),
+        ("folder report path:001", &[]),
     ];
 
     for &(q, oi) in cases {

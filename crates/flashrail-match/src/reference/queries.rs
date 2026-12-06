@@ -235,13 +235,34 @@ pub fn file_queries(
     out.push(Query::typed("kind:folder"));
     if let Some(row) = pick_row(rng) {
         let tail = crate::matcher::path_tail(&row.path);
+        let ago = now.saturating_sub(row.time) / 3_600;
         if let Some(folder) = tail.last() {
             if !folder.contains(char::is_whitespace) {
                 out.push(Query::typed(format!("path:{folder}")));
+                // H3 (§ 3.2): `path:` + operator, two `path:`, separator `path:`, and `word path:`.
+                let op = match rng.below(4) {
+                    0 => ".txt".to_string(),
+                    1 => "kind:document".to_string(),
+                    2 => format!("dm:{}h", ago + 1),
+                    _ => "size:<=1mb".to_string(),
+                };
+                out.push(Query::typed(format!("path:{folder} {op}")));
+                if let Some(prev) = (tail.len() >= 2).then(|| tail[tail.len() - 2]) {
+                    if !prev.contains(char::is_whitespace) {
+                        out.push(Query::typed(format!("path:{prev} path:{folder}")));
+                        out.push(Query::typed(format!("path:{prev}\\{folder}")));
+                    }
+                }
+                if let Some(word) = row
+                    .name()
+                    .split([' ', '-', '_', '.'])
+                    .find(|w| !w.is_empty())
+                {
+                    out.push(Query::typed(format!("{word} path:{folder}")));
+                }
             }
         }
         out.push(Query::typed(format!("date:{}", iso_day(row.time))));
-        let ago = now.saturating_sub(row.time) / 3_600;
         out.push(Query::typed(format!("dm:{}h", ago + 1)));
     }
 

@@ -17,7 +17,8 @@ use super::super::publish::{demoted_of, first_root, settled, Published, UnitView
 use super::super::records::{text, Kind};
 use super::super::scan::{self, sort_word, UNANCHORED};
 use super::super::terms::{Cursor, Dict};
-use super::sides::{count_sides, stream_side, to_utc, utc_window_to_raw, OnlyIn, SideKind};
+use super::path::LazyPathPred;
+use super::sides::{count_sides, stream_side, to_utc, utc_window_to_raw, FastFacts, OnlyIn, SideKind};
 use super::top::{PublishedPaths, RankKey, Top, TopEntry, TopItem};
 use super::{QueryErr, SearchWork, UnitWork};
 use crate::platform::Storage;
@@ -164,6 +165,8 @@ pub(super) struct StrictCtx<'a, F> {
     pub paths: &'a PublishedPaths<'a>,
     pub fq: &'a FileQuery,
     pub filters: &'a Filters,
+    pub fast_facts: FastFacts,
+    pub path_pred: LazyPathPred,
     pub only_in: &'a OnlyIn,
     pub raw_time_win: Option<Between>,
     pub has_time_filter: bool,
@@ -204,12 +207,16 @@ where
         check_sig: bool,
         top: &mut Top,
     ) {
-        if check_sig {
+        let sig = if check_sig {
             self.work.sig_tests += 1;
-            if !w.sig.passes(self.base.sig(rank)) {
+            let s = self.base.sig(rank);
+            if !w.sig.passes(s) {
                 return;
             }
-        }
+            Some(s)
+        } else {
+            None
+        };
         if !self.unit.tree.answers(&self.base, rank) {
             return;
         }
@@ -222,12 +229,27 @@ where
         };
         let is_dir = matches!(e.kind, Kind::Folder | Kind::Partial);
         let kib = if e.kind == Kind::File { e.kib } else { 0 };
-        let utc_time = to_utc(e.time, self.unit.time_bias);
-        if !self.filters.asked_for_nothing() {
+        if self.fast_facts.has_any {
+            let xh = self.base.xh(rank);
             let ok = judging(self.under, || {
-                self.filters.allows(is_dir, kib, utc_time, name)
+                self.fast_facts
+                    .allows(self.filters, is_dir, kib, e.time, xh, name)
             });
             if !ok {
+                return;
+            }
+        }
+        if !self.path_pred.is_empty() {
+            let sig = sig.unwrap_or_else(|| self.base.sig(rank));
+            let paths = self.paths;
+            let unit_id = self.unit.unit;
+            let base = self.base;
+            if !self
+                .path_pred
+                .allows_base_marked(&base, e.folder, sig, name, self.work, || {
+                    paths.base_path(unit_id, &base, rank)
+                })
+            {
                 return;
             }
         }
@@ -255,6 +277,15 @@ where
             ext_miss,
             metric,
         };
+        if self.path_pred.has_extra() {
+            if top.beaten_in_strict_unit(self.unit.unit, key, true, word) {
+                return;
+            }
+            let full = self.paths.base_path(self.unit.unit, &self.base, rank);
+            if !self.path_pred.allows_extra_display(&full) {
+                return;
+            }
+        }
         top.offer(
             TopEntry {
                 key,
@@ -465,9 +496,11 @@ where
                 }
             }
 
-            if !self.filters.asked_for_nothing() {
+            if self.fast_facts.has_any {
+                let xh = u32::from_le_bytes(sl[56..60].try_into().expect("four"));
                 let ok = judging(self.under, || {
-                    self.filters.allows(is_dir, kib, utc_time, name)
+                    self.fast_facts
+                        .allows(self.filters, is_dir, kib, entry.time, xh, name)
                 });
                 if !ok {
                     continue;
@@ -527,6 +560,17 @@ where
                 ext_miss,
                 metric: order::chars(entry.name) as u32,
             };
+            if !self.path_pred.is_empty() {
+                if top.beaten_in_strict_unit(self.unit.unit, key, false, active_word) {
+                    continue;
+                }
+                let Some((full, _, _, _)) = self.paths.change_path(self.unit.unit, s) else {
+                    return Err(QueryErr::Corrupt);
+                };
+                if !self.path_pred.allows_all_display(&full) {
+                    continue;
+                }
+            }
             top.offer(
                 TopEntry {
                     key,
@@ -554,6 +598,7 @@ where
         }
         let sides = count_sides(
             &self.base,
+            &self.unit.tree,
             dict,
             self.filters,
             self.unit.time_bias,
@@ -748,6 +793,7 @@ where
         let sides = if has_side_inputs {
             Some(count_sides(
                 &self.base,
+                &self.unit.tree,
                 dict,
                 self.filters,
                 self.unit.time_bias,
@@ -1243,6 +1289,17 @@ where
         None
     };
 
+    let fast_facts = FastFacts::new(filters, unit.time_bias);
+    if fast_facts.impossible {
+        return Ok(());
+    }
+    let path_pred = LazyPathPred::new(
+        filters.paths(),
+        &unit.mount,
+        base.folders(),
+        bounds.bit_sets as usize,
+    );
+
     let mut unit_work = UnitWork::default();
     let mut ctx = StrictCtx {
         value,
@@ -1254,6 +1311,8 @@ where
         paths,
         fq,
         filters,
+        fast_facts,
+        path_pred,
         only_in: &only_in,
         raw_time_win,
         has_time_filter: filters.modified().is_some(),
