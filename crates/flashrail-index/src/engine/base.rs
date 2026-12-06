@@ -247,16 +247,21 @@ impl Header {
     }
 }
 
-/// Hash of a unit's answering roots' keys in settings order (SECTION-F13B 1, 6.4).
-pub fn roots_hash(keys: impl IntoIterator<Item = u64>) -> u64 {
+/// Hash of a unit's answering roots' `(key, entered)` in settings order (SECTION-F13B 1, 6.4).
+/// Including each root's `entered` bit ensures an exclusion added or removed between nested roots
+/// flips `roots_hash` (ending strict order and marking a rebuild) while leaf exclusions leave it
+/// unchanged.
+pub fn roots_hash(roots: impl IntoIterator<Item = (u64, bool)>) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     let mut count = 0u64;
-    for key in keys {
+    for (key, entered) in roots {
         count += 1;
         for b in key.to_le_bytes() {
             h ^= u64::from(b);
             h = h.wrapping_mul(0x0100_0000_01b3);
         }
+        h ^= u64::from(entered);
+        h = h.wrapping_mul(0x0100_0000_01b3);
     }
     for b in count.to_le_bytes() {
         h ^= u64::from(b);

@@ -23,12 +23,15 @@ use flashrail_match::matcher::{
 use flashrail_match::scope::SYSTEM;
 
 use super::base::{Base, BaseView, SUB};
-use super::index::guarded;
+use super::index::{guarded, SearchBounds};
 use super::order;
 use super::records::{text, EntryIn, Kind};
 pub use super::scan::SCAN_ENTRY;
 use super::scan::{entries, stale, Next, Scan};
 use super::scope::{step, Context as Rule, Dates, UnitScope};
+use super::search::sides::to_utc;
+use super::search::top::{PathSource, RankKey, Top, TopEntry, TopItem};
+use super::search::{query_published, SearchWork, Stopped};
 use super::tree::{Tree, HERE};
 use crate::platform::{MapId, Storage, StoreError};
 
@@ -45,6 +48,8 @@ pub struct RootAt {
 #[derive(Clone, Debug)]
 pub struct UnitView {
     pub unit: u32,
+    /// Display mount path without trailing separator (`C:`, `C:\Sub`).
+    pub mount: String,
     pub n: u64,
     pub k: u64,
     pub present: bool,
@@ -125,7 +130,6 @@ pub const ANSWERS: usize = 64;
 /// What the writer and the search side share: the value published and not yet mapped, the
 /// value mapped, and the scan array. In the product the search thread holds its own half; here
 /// one thread runs both, as the harness drives them.
-#[derive(Default)]
 pub struct Shared {
     /// The newest value the writer handed over.
     pub pending: Option<Arc<Published>>,
@@ -135,14 +139,33 @@ pub struct Shared {
     pub next: Option<Next>,
     /// The scan array of the value mapped.
     pub scan: Scan,
+    /// Search thresholds carried from [`super::index::Bounds`] (SECTION-F13B 6.8).
+    pub search_bounds: SearchBounds,
     /// Units whose bytes did not decode for a query, tagged with the `(unit, n, k)` pair that
     /// failed: `heal` withdraws the unit only while that pair is still current (SECTION-F13B 6.9).
     pub sick: BTreeSet<(u32, u64, u64)>,
     pub anchoring: Anchoring,
     rows: Option<(u64, Rc<Vec<Row>>)>,
-    /// The last queries' answers, each at its widest asked limit, for the value mapped: a shorter
-    /// limit's answer is its prefix, since the order is total. The oldest goes first.
+    /// The last queries' answers, each at its asked limit (SECTION-F13B 6.7; replaces MERGED
+    /// 19709 / C4a3c 7.7 & 7.17 `max(limit, 200)`): a shorter limit's answer is its prefix, a
+    /// wider ask queries again unless the cached answer already had fewer rows than its limit.
     answers: VecDeque<(Asked, usize, Rc<Vec<Row>>)>,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Shared {
+            pending: None,
+            mapped: None,
+            next: None,
+            scan: Scan::default(),
+            search_bounds: SearchBounds::FULL,
+            sick: BTreeSet::new(),
+            anchoring: Anchoring::default(),
+            rows: None,
+            answers: VecDeque::new(),
+        }
+    }
 }
 
 impl Shared {
@@ -519,6 +542,152 @@ impl Search {
         offset_secs: i32,
         bucket: bool,
     ) -> Vec<Row> {
+        self.query_with_stop(
+            store,
+            query,
+            only_in,
+            limit,
+            now,
+            offset_secs,
+            bucket,
+            &mut || false,
+        )
+        .unwrap_or_default()
+    }
+
+    /// Same as [`Self::query`], checking `stop` periodically and returning `Err(Stopped)` without
+    /// caching if cancelled (SECTION-F13B 6.7).
+    #[allow(clippy::too_many_arguments)]
+    pub fn query_with_stop(
+        &self,
+        store: &dyn Storage,
+        query: &str,
+        only_in: &[String],
+        limit: usize,
+        now: u32,
+        offset_secs: i32,
+        bucket: bool,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Result<Vec<Row>, Stopped> {
+        let value = self.shared.borrow().mapped.clone();
+        let Some(value) = value else {
+            return Ok(Vec::new());
+        };
+        if !Self::readable(&value, store) {
+            return Ok(Vec::new());
+        }
+        let key = (query.to_string(), only_in.to_vec(), now, offset_secs, bucket);
+        let held = {
+            let shared = self.shared.borrow();
+            let held = shared.answers.iter().find(|(asked, _, _)| *asked == key);
+            held.map(|(_, asked_limit, all)| (*asked_limit, all.clone()))
+        };
+        if let Some((asked_limit, all)) = held {
+            if asked_limit >= limit || all.len() < asked_limit {
+                return Ok(all.iter().take(limit).cloned().collect());
+            }
+        }
+        let mut sick = BTreeSet::new();
+        let bounds = self.shared.borrow().search_bounds;
+        let result = {
+            let shared = self.shared.borrow();
+            query_published(
+                &value,
+                &shared.scan,
+                store,
+                bounds,
+                query,
+                only_in,
+                limit,
+                now,
+                offset_secs,
+                bucket,
+                stop,
+                &mut |w, name| w.class(name),
+                &mut sick,
+            )
+        };
+        let had_sick = !sick.is_empty();
+        if had_sick {
+            self.shared.borrow_mut().sick.extend(sick);
+        }
+        let (rows, _) = result?;
+        let all = Rc::new(rows);
+        let out = all.as_ref().clone();
+        if limit > 0 && !had_sick {
+            let answers = &mut self.shared.borrow_mut().answers;
+            answers.retain(|(asked, _, _)| *asked != key);
+            if answers.len() >= ANSWERS {
+                answers.pop_front();
+            }
+            answers.push_back((key, limit, all));
+        }
+        Ok(out)
+    }
+
+    /// Runs `query` uncached and returns both the rows and [`SearchWork`] counters (SECTION-F13B
+    /// 3.4, 5.1).
+    #[allow(clippy::too_many_arguments)]
+    pub fn query_work(
+        &self,
+        store: &dyn Storage,
+        query: &str,
+        only_in: &[String],
+        limit: usize,
+        now: u32,
+        offset_secs: i32,
+        bucket: bool,
+    ) -> (Vec<Row>, SearchWork) {
+        let value = self.shared.borrow().mapped.clone();
+        let Some(value) = value else {
+            return (Vec::new(), SearchWork::default());
+        };
+        if !Self::readable(&value, store) {
+            return (Vec::new(), SearchWork::default());
+        }
+        let mut sick = BTreeSet::new();
+        let bounds = self.shared.borrow().search_bounds;
+        let result = {
+            let shared = self.shared.borrow();
+            query_published(
+                &value,
+                &shared.scan,
+                store,
+                bounds,
+                query,
+                only_in,
+                limit,
+                now,
+                offset_secs,
+                bucket,
+                &mut || false,
+                &mut |w, name| w.class(name),
+                &mut sick,
+            )
+        };
+        if !sick.is_empty() {
+            self.shared.borrow_mut().sick.extend(sick);
+        }
+        result.unwrap_or_else(|_| (Vec::new(), SearchWork::default()))
+    }
+
+    /// Runs `query` uncached with a custom word-class judge hook (for testing judge-panic blame
+    /// isolation in SECTION-F13B 6.9 / 10).
+    #[allow(clippy::too_many_arguments)]
+    pub fn query_with_judge<F>(
+        &self,
+        store: &dyn Storage,
+        query: &str,
+        only_in: &[String],
+        limit: usize,
+        now: u32,
+        offset_secs: i32,
+        bucket: bool,
+        mut judge_word: F,
+    ) -> Vec<Row>
+    where
+        F: FnMut(&flashrail_match::prepared::Word, &str) -> Option<MatchClass>,
+    {
         let value = self.shared.borrow().mapped.clone();
         let Some(value) = value else {
             return Vec::new();
@@ -526,66 +695,30 @@ impl Search {
         if !Self::readable(&value, store) {
             return Vec::new();
         }
-        let key = (query.to_string(), only_in.to_vec(), now, offset_secs, bucket);
-        let held = {
+        let mut sick = BTreeSet::new();
+        let bounds = self.shared.borrow().search_bounds;
+        let result = {
             let shared = self.shared.borrow();
-            let held = shared.answers.iter().find(|(asked, _, _)| *asked == key);
-            held.map(|(_, widest, all)| (*widest, all.clone()))
+            query_published(
+                &value,
+                &shared.scan,
+                store,
+                bounds,
+                query,
+                only_in,
+                limit,
+                now,
+                offset_secs,
+                bucket,
+                &mut || false,
+                &mut judge_word,
+                &mut sick,
+            )
         };
-        if let Some((widest, all)) = held {
-            if widest >= limit || all.len() < widest {
-                return all.iter().take(limit).cloned().collect();
-            }
+        if !sick.is_empty() {
+            self.shared.borrow_mut().sick.extend(sick);
         }
-        // Each entry judged by its name and facts before its path is built: only the rows that
-        // can answer are made, then ordered under the D309 (b) ranking rules.
-        let judge = Judge::new(query, only_in, now, offset_secs, bucket);
-        let mut by_root: Vec<Vec<Row>> = vec![Vec::new(); value.roots.len()];
-        let under: Cell<Option<(u32, u64, u64)>> = Cell::new(None);
-        let read = {
-            let shared = self.shared.borrow();
-            let Ok(slots) = shared.scan.view(store) else {
-                return Vec::new();
-            };
-            guarded(|| {
-                visit(&value, store, slots, &under, &mut |at, seen| {
-                    // A panic of the judge is no unit's bytes.
-                    let was = under.get();
-                    under.set(None);
-                    if judge.passes(seen) {
-                        by_root[at].push(seen.row());
-                    }
-                    under.set(was);
-                })
-            })
-        };
-        match read {
-            Ok(Some(())) => {}
-            Ok(None) => {
-                self.shared.borrow_mut().sick.extend(under.get());
-                return Vec::new();
-            }
-            Err(_) => return Vec::new(),
-        }
-        let candidates = first_roots_first(by_root);
-        let widest = limit.max(200);
-        let all = Rc::new(answer(
-            &candidates,
-            query,
-            widest,
-            only_in,
-            now,
-            offset_secs,
-            bucket,
-        ));
-        let out = all.iter().take(limit).cloned().collect();
-        let answers = &mut self.shared.borrow_mut().answers;
-        answers.retain(|(asked, _, _)| *asked != key);
-        if answers.len() >= ANSWERS {
-            answers.pop_front();
-        }
-        answers.push_back((key, widest, all));
-        out
+        result.map(|(rows, _)| rows).unwrap_or_default()
     }
 
     /// Whether the store answers, by the design's liveness alone (design 7, S24), exactly what
@@ -787,9 +920,6 @@ fn visit(
         let list = unit.list(store)?;
         let tree = &*unit.tree;
         let (scope, dates) = (&unit.scope, &unit.dates);
-        let changes: HashMap<(u64, &[u8]), Kind> = entries(slots, unit.unit, list, *base)
-            .map(|(folder, entry)| ((folder, entry.name), entry.kind))
-            .collect();
         let Some(rule) = tree.context_of(base, scope, dates, root.key) else {
             continue;
         };
@@ -869,7 +999,7 @@ fn visit(
                     name,
                     is_dir: matches!(kind, Kind::Folder | Kind::Partial),
                     kib: if kind == Kind::File { kib } else { 0 },
-                    time,
+                    time: to_utc(time, unit.time_bias),
                     demoted,
                 },
             );
@@ -882,8 +1012,8 @@ fn visit(
                 known.insert(key, context(key));
             }
         }
-        for (folder, _) in changes.keys() {
-            known.entry(*folder).or_insert_with(|| context(*folder));
+        for (folder, _) in entries(slots, unit.unit, list, *base) {
+            known.entry(folder).or_insert_with(|| context(folder));
         }
         let lookup = |key: u64| known.get(&key).cloned().flatten();
         for rank in 0..base.entries() {
@@ -946,35 +1076,38 @@ fn first_roots_first(by_root: Vec<Vec<Row>>) -> Vec<Row> {
     out
 }
 
-/// Whether an entry can answer a query at all: its bucket letter, its facts, its folder and
-/// its name, judged as [`answer`] judges them.
-struct Judge {
-    filters: flashrail_match::filters::Filters,
+/// Pre-parsed query state shared across walked units in a single query (H1 temporary fallback
+/// until H2/H3/H4 retire the walk as a route).
+pub(super) struct WalkJudge<'a> {
+    filters: &'a flashrail_match::filters::Filters,
     filtering: bool,
     nothing: bool,
     inside: Vec<String>,
     letter: Option<char>,
     multi_letters: Vec<char>,
-    text: String,
-    word_count: usize,
+    text: &'a str,
+    words: Vec<&'a str>,
+    newest: bool,
     bucket: bool,
 }
 
-impl Judge {
-    fn new(query: &str, only_in: &[String], now: u32, offset_secs: i32, bucket: bool) -> Self {
-        let (asked, filters) = operators_zoned(query, now, offset_secs);
-        let text = asked.trim().to_string();
+impl<'a> WalkJudge<'a> {
+    pub(super) fn new(
+        text: &'a str,
+        filters: &'a flashrail_match::filters::Filters,
+        only_in: &[String],
+        bucket: bool,
+    ) -> Self {
         let filtering = !filters.asked_for_nothing();
-        let words: Vec<&str> = text.split_whitespace().collect();
-        let word_count = words.len();
-        let letter = if word_count == 1 {
+        let words: Vec<&'a str> = text.split_whitespace().collect();
+        let letter = if words.len() == 1 {
             bucket_key(words[0])
         } else {
             None
         };
-        let multi_letters = if word_count >= 2 && bucket {
+        let multi_letters = if words.len() >= 2 && bucket {
             let keys: Vec<char> = words.iter().filter_map(|w| bucket_key(w)).collect();
-            if keys.len() == word_count {
+            if keys.len() == words.len() {
                 keys
             } else {
                 Vec::new()
@@ -982,46 +1115,51 @@ impl Judge {
         } else {
             Vec::new()
         };
-        Judge {
+        let inside = only_in
+            .iter()
+            .map(|folder| folder.trim())
+            .filter(|folder| !folder.is_empty())
+            .map(|folder| {
+                let mut s = settled(folder);
+                s.push('\\');
+                s
+            })
+            .collect();
+        let newest = words.is_empty() && filters.sorts_newest_first();
+        WalkJudge {
+            filters,
+            filtering,
             nothing: text.is_empty() && !filtering,
-            inside: only_in
-                .iter()
-                .map(|folder| folder.trim())
-                .filter(|folder| !folder.is_empty())
-                .map(|folder| {
-                    let mut settled = settled(folder);
-                    settled.push('\\');
-                    settled
-                })
-                .collect(),
+            inside,
             letter,
             multi_letters,
             text,
-            word_count,
-            filters,
-            filtering,
+            words,
+            newest,
             bucket,
         }
     }
 
-    fn passes(&self, seen: &Seen<'_>) -> bool {
+    /// Evaluates `seen` once and returns its [`RankKey`] if it matches.
+    fn eval(&self, seen: &Seen<'_>) -> Option<RankKey> {
         if self.nothing {
-            return false;
+            return None;
         }
         if self.bucket {
             if let Some(letter) = self.letter {
-                if !word_starts(seen.name).contains(&letter) {
-                    return false;
+                if !super::search::one::has_word_start(seen.name, letter) {
+                    return None;
                 }
             } else if !self.multi_letters.is_empty() {
                 let starts = word_starts(seen.name);
                 if !self.multi_letters.iter().any(|l| starts.contains(l)) {
-                    return false;
+                    return None;
                 }
             }
         }
         let need_path = !self.filters.paths().is_empty() || !self.inside.is_empty();
-        let settled_path = need_path.then(|| settled(&seen.path()));
+        let full_path = (need_path || self.words.len() >= 2).then(|| seen.path());
+        let settled_path = need_path.then(|| settled(full_path.as_deref().expect("built")));
         if self.filtering {
             let allowed = match settled_path.as_deref() {
                 Some(path) => self
@@ -1032,30 +1170,230 @@ impl Judge {
                     .allows(seen.is_dir, seen.kib, seen.time, seen.name),
             };
             if !allowed {
-                return false;
+                return None;
             }
         }
         if !self.inside.is_empty() {
-            let path = settled_path.as_deref().expect("settled above");
-            if !self
-                .inside
-                .iter()
-                .any(|folder| path.starts_with(folder.as_str()))
-            {
-                return false;
+            let path = settled_path.as_deref().expect("settled");
+            if !self.inside.iter().any(|folder| path.starts_with(folder.as_str())) {
+                return None;
             }
         }
-        if self.word_count == 0 {
-            return true;
+        let len = seen.name.chars().count() as u32;
+        if self.words.is_empty() {
+            return Some(RankKey {
+                class: None,
+                demoted: seen.demoted,
+                ext_miss: false,
+                metric: if self.newest {
+                    u32::MAX - seen.time
+                } else {
+                    len
+                },
+            });
         }
-        if self.word_count == 1 {
-            matches_file(&self.text, seen.name, &[]).is_some()
+        let class = if self.words.len() == 1 {
+            matches_file(self.text, seen.name, &[])?
         } else {
-            let full = seen.path();
-            let tail = path_tail(&full);
-            matches_file(&self.text, seen.name, &tail).is_some()
+            let tail = path_tail(full_path.as_deref().expect("built"));
+            matches_file(self.text, seen.name, &tail)?
+        };
+        let ext_miss = !ext_word_preferred(class, seen.is_dir, seen.name, &self.words);
+        Some(RankKey {
+            class: Some(class),
+            demoted: seen.demoted,
+            ext_miss,
+            metric: len,
+        })
+    }
+}
+
+/// Walks a single unit (for loose units or shapes not yet handled by F1.3b) and inserts every
+/// matching row into `top` (SECTION-F13B 6.6).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn walk_unit_into_top(
+    value: &Published,
+    unit: &UnitView,
+    store: &dyn Storage,
+    slots: &[u8],
+    under: &Cell<Option<(u32, u64, u64)>>,
+    judge: &WalkJudge<'_>,
+    paths: &dyn PathSource,
+    top: &mut Top,
+) -> Result<(), StoreError> {
+    if judge.nothing {
+        return Ok(());
+    }
+    let unit_roots: Vec<&RootAt> = value
+        .roots
+        .iter()
+        .filter(|r| r.unit == unit.unit)
+        .collect();
+    if unit_roots.is_empty() {
+        return Ok(());
+    }
+    let mut by_root: Vec<Vec<(RankKey, Row)>> = Vec::with_capacity(unit_roots.len());
+    by_root.resize_with(unit_roots.len(), Vec::new);
+
+    under.set(Some((unit.unit, unit.n, unit.k)));
+    let base = unit.base.view(store)?;
+    let base = &base;
+    let list = unit.list(store)?;
+    let tree = &*unit.tree;
+    let (scope, dates) = (&unit.scope, &unit.dates);
+
+    for (at_root, root) in unit_roots.iter().enumerate() {
+        let Some(rule) = tree.context_of(base, scope, dates, root.key) else {
+            continue;
+        };
+        let mut contexts: HashMap<u64, Option<Context>> = HashMap::new();
+        contexts.insert(
+            root.key,
+            Some(Context {
+                path: root.written.trim_end_matches(['\\', '/']).to_string(),
+                depth: 0,
+                demoted: false,
+                rule,
+            }),
+        );
+        let mut context = |key: u64| -> Option<Context> {
+            let mut chain: Vec<(u64, u64, Vec<u8>)> = Vec::new();
+            let mut at = key;
+            while !contexts.contains_key(&at) {
+                let Some((parent, name)) = tree.place_of(base, at) else {
+                    contexts.insert(at, None);
+                    break;
+                };
+                if parent == 0 || chain.len() > 4096 {
+                    contexts.insert(at, None);
+                    break;
+                }
+                chain.push((at, parent, name));
+                at = parent;
+            }
+            while let Some((folder, parent, name)) = chain.pop() {
+                let above = contexts.get(&parent).cloned().flatten();
+                let entered = above.and_then(|above| {
+                    let kind = tree.kind_of(base, folder)?;
+                    let case = tree.case_of(base, parent);
+                    let judged = step(scope, dates, &above.rule, case, &name, kind);
+                    if !judged.ordinary {
+                        return None;
+                    }
+                    let name = text(&name)?;
+                    let system = above.depth == 0 && SYSTEM.contains(&name);
+                    Some(Context {
+                        path: format!("{}\\{name}", above.path),
+                        depth: above.depth + 1,
+                        demoted: above.demoted || system,
+                        rule: judged.context,
+                    })
+                });
+                contexts.insert(folder, entered);
+            }
+            contexts.get(&key).cloned().flatten()
+        };
+        let mut known: HashMap<u64, Option<Context>> = HashMap::new();
+        for ordinal in 0..base.folders() {
+            if tree.state_of(ordinal) & HERE != 0 {
+                let key = base.folder_key(ordinal);
+                known.insert(key, context(key));
+            }
+        }
+        for (folder, _) in entries(slots, unit.unit, list, *base) {
+            known.entry(folder).or_insert_with(|| context(folder));
+        }
+        let mut hand = |folder: u64, name: &[u8], kind: Kind, kib: u32, time: u32| {
+            if !kind.answers() {
+                return;
+            }
+            let Some(above) = known.get(&folder).and_then(|c| c.as_ref()) else {
+                return;
+            };
+            let Some(name) = text(name) else {
+                return;
+            };
+            let demoted = above.demoted || (above.depth == 0 && SYSTEM.contains(&name));
+            let seen = Seen {
+                unit: unit.unit,
+                key: folder,
+                folder: &above.path,
+                name,
+                is_dir: matches!(kind, Kind::Folder | Kind::Partial),
+                kib: if kind == Kind::File { kib } else { 0 },
+                time: to_utc(time, unit.time_bias),
+                demoted,
+            };
+            let was = under.get();
+            under.set(None);
+            let key = judge.eval(&seen);
+            under.set(was);
+            if let Some(key) = key {
+                by_root[at_root].push((key, seen.row()));
+            }
+        };
+        for rank in 0..base.entries() {
+            let entry = base.entry(rank);
+            if !tree.answers(base, rank) {
+                continue;
+            }
+            hand(
+                base.folder_key(entry.folder),
+                entry.name,
+                entry.kind,
+                entry.kib,
+                entry.time,
+            );
+        }
+        for (folder, entry) in entries(slots, unit.unit, list, *base) {
+            hand(folder, entry.name, entry.kind, entry.kib, entry.time);
         }
     }
+
+    if by_root.len() == 1 {
+        for (key, row) in by_root.pop().expect("one") {
+            let path_str = row.path.clone();
+            top.offer(
+                TopEntry {
+                    key,
+                    unit: row.unit,
+                    strict_word: None,
+                    is_base: false,
+                    item: TopItem::Walked(row),
+                    path: Some(path_str),
+                },
+                paths,
+            );
+        }
+        return Ok(());
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    for rows in by_root {
+        let mut added = Vec::new();
+        for (key, row) in rows {
+            if !seen.contains(&row.path) {
+                added.push((key, row));
+            }
+        }
+        for (_, row) in &added {
+            seen.insert(row.path.clone());
+        }
+        for (key, row) in added {
+            let path_str = row.path.clone();
+            top.offer(
+                TopEntry {
+                    key,
+                    unit: row.unit,
+                    strict_word: None,
+                    is_base: false,
+                    item: TopItem::Walked(row),
+                    path: Some(path_str),
+                },
+                paths,
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Today's `catalog::settled`.

@@ -3198,8 +3198,13 @@ fn withdrawn(fake: &mut Fake, mut index: Index, reads: Reads, what: &str) {
             index.set_units(fake, vec![back]).expect("a publish");
         }
         Reads::Query => {
+            // SECTION-F13B 6.9: a decode panic marks unit 0 sick and retries the query without it
+            // so the healthy drive (unit 1) still answers.
             let found = index.search().query(&fake.store, "txt", &[], 50, 0, 0, false);
-            assert!(found.is_empty(), "{what}: {found:?}");
+            assert!(
+                !found.is_empty() && found.iter().all(|row| row.unit == 1),
+                "{what}: {found:?}"
+            );
             index.retry(fake).expect("a wake");
         }
         Reads::Liveness => {

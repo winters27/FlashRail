@@ -41,7 +41,9 @@ use std::time::Instant;
 use common::world::{fake_of, fs_op, names, KeyMap};
 use flashrail_index::engine::crawl::Filters;
 use flashrail_index::engine::follow::{Engine, Inputs, Woke as EngineWoke};
-use flashrail_index::engine::index::{Bounds as EngineBounds, Scope as EngineScope};
+use flashrail_index::engine::index::{
+    Bounds as EngineBounds, ForceRoute, Scope as EngineScope, SearchBounds,
+};
 use flashrail_index::engine::publish::{Row as EngineRow, Search as EngineSearch};
 use flashrail_index::engine::storage;
 use flashrail_index::platform::fake::faults::FakeFaults;
@@ -63,7 +65,7 @@ use flashrail_match::reference::model::{
     self, Action, Ident, Kind, Model, ModelReader, Node, Rel, Row, Scope, Source, Unit,
 };
 use flashrail_match::reference::names::{lowercase_same, same_name, Name};
-use flashrail_match::reference::queries::{file_queries, Query, LIMITS};
+use flashrail_match::reference::queries::{file_queries, Query};
 use flashrail_match::reference::windows::{Event, Window, Windows};
 use flashrail_match::rules;
 use flashrail_match::scope::{folded, within};
@@ -136,6 +138,17 @@ trait Search {
         limit: usize,
         now: u32,
     ) -> Vec<Row>;
+    /// Same as [`Self::query`], bypassing any answer cache (SECTION-F13B 6.8).
+    fn query_uncached(
+        &self,
+        store: &dyn Storage,
+        text: &str,
+        only_in: &[String],
+        limit: usize,
+        now: u32,
+    ) -> Vec<Row> {
+        self.query(store, text, only_in, limit, now)
+    }
 }
 
 /// Everything the harness asks of an index. The toy implements it now; the real index from
@@ -1904,8 +1917,19 @@ impl World {
                 0,
                 bucket,
             );
-            for limit in LIMITS {
-                let got = search.query(store, &query.text, &query.only_in, limit, now);
+            // SECTION-F13B 6.8: ask uncached at exact limits 1, 3, 20 and 200 at quiet rests of
+            // every fourth step (and 200 first then 1, 20, 30 cached on other rests).
+            let schedule: &[(usize, bool)] = if quiet && self.step % 4 == 0 {
+                &[(1, true), (3, true), (20, true), (200, true)]
+            } else {
+                &[(200, false), (1, false), (20, false), (30, false)]
+            };
+            for &(limit, uncached) in schedule {
+                let got = if uncached {
+                    search.query_uncached(store, &query.text, &query.only_in, limit, now)
+                } else {
+                    search.query(store, &query.text, &query.only_in, limit, now)
+                };
                 if got.len() > limit {
                     self.fail(format!(
                         "at rest, {query:?} at limit {limit} answers {} rows",
@@ -4803,6 +4827,23 @@ impl Search for RealSearch {
             .map(row_of)
             .collect()
     }
+
+    fn query_uncached(
+        &self,
+        store: &dyn Storage,
+        text: &str,
+        only_in: &[String],
+        limit: usize,
+        now: u32,
+    ) -> Vec<Row> {
+        let bucket = self.settings.borrow().bucket;
+        self.inner
+            .query_work(store, text, only_in, limit, now, 0, bucket)
+            .0
+            .iter()
+            .map(row_of)
+            .collect()
+    }
 }
 
 fn engine_scope(scope: &Scope) -> EngineScope {
@@ -4824,6 +4865,43 @@ fn engine_filters(scope: &Scope) -> Filters {
     }
 }
 
+thread_local! {
+    /// Per-seed search bounds drawn for SECTION-F13B 6.8.
+    static SEED_SEARCH_BOUNDS: std::cell::Cell<SearchBounds> =
+        const { std::cell::Cell::new(SearchBounds::FULL) };
+}
+
+fn search_bounds_for_seed(seed: u64) -> SearchBounds {
+    match seed % 4 {
+        0 => SearchBounds::FULL,
+        1 => SearchBounds {
+            force: ForceRoute::Routes,
+            ..SearchBounds::FULL
+        },
+        2 => SearchBounds {
+            force: ForceRoute::Pass,
+            ..SearchBounds::FULL
+        },
+        _ => {
+            let cap = 2 + ((seed / 4) % 7) as u32;
+            SearchBounds {
+                route_share: 2,
+                side_cap: cap,
+                seed_cap: cap,
+                folder_check: cap,
+                folder_terms: cap,
+                dense: cap,
+                cursors: cap,
+                bit_sets: cap,
+                gather_share: 2,
+                budget: cap,
+                every: cap,
+                force: ForceRoute::None,
+            }
+        }
+    }
+}
+
 /// The harness's bounds as the engine takes them, the list growing in 4 KB steps so the fake
 /// store's files stay small (the design's 1 MB is the full bounds' own).
 fn engine_bounds(bounds: Bounds) -> EngineBounds {
@@ -4842,7 +4920,7 @@ fn engine_bounds(bounds: Bounds) -> EngineBounds {
         marked: 65_536,
         kept: 4_096,
         paid: 32_768,
-        search: flashrail_index::engine::index::SearchBounds::FULL,
+        search: SEED_SEARCH_BOUNDS.with(std::cell::Cell::get),
     }
 }
 
@@ -5503,6 +5581,7 @@ fn generator_of<I: IndexUnderTest>(seed: u64, wide: Option<u32>) -> Generator {
 
 /// Runs one seed for `steps` steps.
 fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> Run {
+    SEED_SEARCH_BOUNDS.with(|cell| cell.set(search_bounds_for_seed(seed)));
     let mut generator = generator_of::<I>(seed, config.wide);
     let trace: Option<Vec<String>> = std::env::var("FLASHRAIL_TRACE")
         .ok()

@@ -583,7 +583,7 @@ impl Model {
     /// Every entry of every unit as a row, whatever the scope admits: what a listing of its
     /// folder reports, for the busy window's "any version of its children" (11.4).
     pub fn all_rows(&self) -> Vec<Row> {
-        fn visit(node: &Node, unit: UnitId, path: &Path, out: &mut Vec<Row>) {
+        fn visit(node: &Node, unit: UnitId, time_bias: i32, path: &Path, out: &mut Vec<Row>) {
             for child in &node.children {
                 let Some(name) = child.name.to_str() else {
                     continue;
@@ -591,6 +591,8 @@ impl Model {
                 let at = path.join(&name);
                 let is_dir = child.walked_as_folder();
                 if let Some(text) = at.to_str() {
+                    let time = (i64::from(child.time) + i64::from(time_bias))
+                        .clamp(0, i64::from(u32::MAX)) as u32;
                     out.push(Row {
                         unit,
                         path: text.to_string(),
@@ -600,11 +602,11 @@ impl Model {
                         } else {
                             0
                         },
-                        time: child.time,
+                        time,
                         demoted: false,
                     });
                 }
-                visit(child, unit, &at, out);
+                visit(child, unit, time_bias, &at, out);
             }
         }
         let mut out = Vec::new();
@@ -612,6 +614,7 @@ impl Model {
             visit(
                 &unit.root,
                 unit.id,
+                unit.time_bias,
                 &PathBuf::from(format!("{}\\", unit.mount)),
                 &mut out,
             );
@@ -1660,6 +1663,9 @@ impl Walk<'_> {
             let Some(text) = at.to_str() else {
                 continue;
             };
+            let time_bias = self.model.unit(self.unit).map_or(0, |u| u.time_bias);
+            let time = (i64::from(child.time) + i64::from(time_bias))
+                .clamp(0, i64::from(u32::MAX)) as u32;
             out(
                 Row {
                     unit: self.unit,
@@ -1670,7 +1676,7 @@ impl Walk<'_> {
                     } else {
                         0
                     },
-                    time: child.time,
+                    time,
                     demoted,
                 },
                 folder,

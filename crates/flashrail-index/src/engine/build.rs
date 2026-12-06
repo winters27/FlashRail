@@ -44,6 +44,19 @@ pub trait Live {
         io: &dyn Storage,
         key: u64,
     ) -> Result<Option<FolderContent>, StoreError>;
+
+    /// Whether `parent`'s walk enters child `(name, kind)` as an ordinary folder under the scope
+    /// in force (so demotion propagates from `parent` into the child; SECTION-F13B 6.2, 6.4).
+    /// Standalone build tests without a scope inherit the default `Ok(true)`.
+    fn enters(
+        &mut self,
+        _io: &dyn Storage,
+        _parent: u64,
+        _name: &[u8],
+        _kind: Kind,
+    ) -> Result<bool, StoreError> {
+        Ok(true)
+    }
 }
 
 /// What a build is asked to make.
@@ -734,6 +747,7 @@ struct Walk {
     next_prank: u32,
     next_ordinal: u32,
     stack: Vec<Frame>,
+    entered_roots: std::collections::HashSet<u64>,
 }
 
 enum Walking {
@@ -753,6 +767,7 @@ struct Carry {
     terms_count: u64,
     buckets: Vec<u32>,
     maxmarks: Vec<u32>,
+    entered_roots: std::collections::HashSet<u64>,
     ranks: Option<Sorter>,
     folders: Option<Sorter>,
     fkeys: Option<Sorter>,
@@ -1008,6 +1023,7 @@ fn start(
         next_prank: 0,
         next_ordinal: 1,
         stack,
+        entered_roots: std::collections::HashSet::new(),
     })
 }
 
@@ -1035,6 +1051,7 @@ fn walk_step(
         mut next_prank,
         mut next_ordinal,
         mut stack,
+        mut entered_roots,
     } = walk;
     let mut closed = 0;
     let mut record = Vec::with_capacity(64);
@@ -1056,6 +1073,7 @@ fn walk_step(
                 next_prank,
                 next_ordinal,
                 stack,
+                entered_roots,
             }));
         }
         let Some(top) = stack.last_mut() else {
@@ -1146,8 +1164,12 @@ fn walk_step(
             rec.extend(be32(entry_prank));
             rec.extend(be32(ordinal));
             fent_pranks.push(io, &rec)?;
-            let parent_root = if kind == Kind::Folder { top.root_idx } else { None };
+            let entered = kind == Kind::Folder && live.enters(io, top.key, &entry.name, kind)?;
+            let parent_root = if entered { top.root_idx } else { None };
             let own_root = plan.roots.iter().position(|&k| k == key);
+            if entered && own_root.is_some() {
+                entered_roots.insert(key);
+            }
             let (child_root, child_at_root, child_demoted) = match (own_root, parent_root) {
                 (Some(own), None) => (Some(own), true, false),
                 (Some(own), Some(par)) if own < par => (Some(own), true, false),
@@ -1170,6 +1192,7 @@ fn walk_step(
     carry.folder_count = next_ordinal;
     carry.kids_len = kids_raw.finish(io)?.0;
     carry.fpar_len = fpar_raw.finish(io)?.0;
+    carry.entered_roots = entered_roots;
     for sorter in [
         &mut folders,
         &mut fkeys,
@@ -2036,7 +2059,11 @@ fn write_header(
         noise_version: plan.noise_version,
         defaults_version: plan.defaults_version,
         digest: plan.digest,
-        roots_hash: base::roots_hash(plan.roots.iter().copied()),
+        roots_hash: base::roots_hash(
+            plan.roots
+                .iter()
+                .map(|&k| (k, carry.entered_roots.contains(&k))),
+        ),
         system_hash: plan.system_hash,
         terms: carry.terms_count,
         buckets: std::mem::take(&mut carry.buckets),

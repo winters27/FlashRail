@@ -7136,10 +7136,32 @@
         "b1::an_open_reads_no_term",
         "b1::nested_roots_demote_by_the_first",
         "b1::stored_sets_equal_the_walk",
+        "h1::a_bad_term_file_withdraws_its_unit_alone",
+        "h1::a_dense_letter_stops",
+        "h1::a_new_folder_orders_by_its_path",
+        "h1::a_no_name_query_stops_in_the_list",
+        "h1::a_panic_in_the_judge_names_no_unit",
+        "h1::a_stopped_query_keeps_nothing",
+        "h1::a_wider_ask_asks_again",
+        "h1::dates_by_hand",
+        "h1::large_side_budget",
+        "h1::no_query_reads_more",
+        "h1::only_in_by_hand",
+        "h1::seeds_then_stop",
+        "h1::side_streams_any_size",
+        "h1::the_list_stops_by_key_across_units",
+        "h1::two_volumes_tie_by_path",
+        "h1::type_only_is_newest_first",
         "n1::a_renamed_folder_re_anchors",
         "n1::an_anchor_is_a_lower_bound",
         "n1::an_old_answer_withdraws_no_new_pair",
         "post_bin_holds_the_terms"
+      ]
+    },
+    "flashrail-index/test/f13_alloc": {
+      "ignored": [],
+      "run": [
+        "t_alloc"
       ]
     },
     "flashrail-index/test/harness": {

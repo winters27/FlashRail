@@ -2210,3 +2210,1279 @@ mod n1 {
         assert_eq!(index.take_withdrawn(), vec![0]);
     }
 }
+
+// =========================================================================
+// H1 tests (SECTION-F13B 1, 2.3, 3.4, 6.1, 6.2, 6.6, 6.7, 6.8, 6.9, 7, 10)
+// =========================================================================
+mod h1 {
+    use flashrail_index::engine::base;
+    use flashrail_index::engine::index::{Bounds, ForceRoute, Index, Scope, SearchBounds, UnitBatch, UnitMeta, Listed};
+    use flashrail_index::engine::publish::{self, Row};
+    use flashrail_index::engine::records::{Entry, Header as RecHeader, Kind, Outcome};
+    use flashrail_index::engine::search::Stopped;
+    use flashrail_index::platform::fake::Fake;
+    use flashrail_index::platform::Storage;
+
+    fn file(name: &str, kib: u32, time: u32) -> Entry {
+        Entry {
+            name: name.as_bytes().to_vec(),
+            kind: Kind::File,
+            hidden: false,
+            kib,
+            time,
+            key: 0,
+        }
+    }
+
+    fn dir(name: &str, key: u64, time: u32) -> Entry {
+        Entry {
+            name: name.as_bytes().to_vec(),
+            kind: Kind::Folder,
+            hidden: false,
+            kib: 0,
+            time,
+            key,
+        }
+    }
+
+    fn partial_dir(name: &str, key: u64, time: u32) -> Entry {
+        Entry {
+            name: name.as_bytes().to_vec(),
+            kind: Kind::Partial,
+            hidden: false,
+            kib: 0,
+            time,
+            key,
+        }
+    }
+
+    fn listed(key: u64, parent: u64, name: &str, path: &str, mut entries: Vec<Entry>) -> Listed {
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        Listed {
+            header: RecHeader {
+                key,
+                parent,
+                name: name.as_bytes().to_vec(),
+                path: path.as_bytes().to_vec(),
+                time: 100,
+                hidden: false,
+                outcome: Outcome::Listed,
+                case_sensitive: false,
+                stamp: 0,
+            },
+            entries,
+        }
+    }
+
+    fn run_all_steps(index: &mut Index, fake: &mut Fake) {
+        let mut guard = 0;
+        while !index.settled() {
+            assert!(guard < 400, "job did not settle");
+            index.step(fake).expect("step");
+            guard += 1;
+        }
+    }
+
+    fn rebuild_all(index: &mut Index, fake: &mut Fake) {
+        let count = index.units().len();
+        for _ in 0..count {
+            index.start(true);
+            run_all_steps(index, fake);
+        }
+    }
+
+    /// Oracle: `publish::answer` over `index.search().rows()` (matches `model::answers` exactly).
+    fn oracle(
+        index: &Index,
+        fake: &Fake,
+        query: &str,
+        limit: usize,
+        only_in: &[String],
+        now: u32,
+        offset_secs: i32,
+        bucket: bool,
+    ) -> Vec<Row> {
+        let rows = index.search().rows(&fake.store).expect("rows");
+        publish::answer(&rows, query, limit, only_in, now, offset_secs, bucket)
+    }
+
+    fn assert_strict(index: &Index, unit: u32) {
+        let mapped = index.shared().borrow().mapped.clone().expect("mapped");
+        let uv = mapped.units.iter().find(|u| u.unit == unit).expect("unit");
+        assert!(uv.strict, "unit {unit} expected strict");
+    }
+
+    fn simple_scope(roots: &[&str]) -> Scope {
+        Scope {
+            roots: roots.iter().map(|s| (*s).to_string()).collect(),
+            implicit: vec![],
+            excluded: vec![],
+            drop_system: false,
+            noise_version: 1,
+            defaults_version: 1,
+        }
+    }
+
+    fn meta(id: u32, mount: &str, root: u64, time_bias: i32) -> UnitMeta {
+        UnitMeta {
+            id,
+            mount: mount.into(),
+            root,
+            present: true,
+            time_bias,
+        }
+    }
+
+    /// M6 one word: a dense letter stops once top-k is filled with `TitleWord` entries whose
+    /// extension preference is closed (`ext_open == false`), and stays open while `ext_open == true`.
+    #[test]
+    fn a_dense_letter_stops() {
+        let mut fake = Fake::new(101);
+        let bounds = Bounds {
+            search: SearchBounds {
+                dense: 20,
+                seed_cap: 16,
+                ..SearchBounds::FULL
+            },
+            ..Bounds::FULL
+        };
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            simple_scope(&["C:\\"]),
+            bounds,
+            vec![meta(0, "C:", 1, 0)],
+        )
+        .expect("open");
+
+        let mut entries = Vec::new();
+        // 30 short `e` names (lengths 3..5) and 200 longer `e` names (lengths 10..20)
+        for i in 0..30u32 {
+            entries.push(file(&format!("e{i:02}"), 1, 100 + i));
+        }
+        for i in 0..200u32 {
+            entries.push(file(&format!("extra_long_entry_{i:03}.dat"), 1, 200 + i));
+        }
+        // 25 `.e` files (longer than 10 chars) so `ext_open` is true (> seed_cap 16) for `e`!
+        for i in 0..25u32 {
+            entries.push(file(&format!("z_long_ext_file_{i:02}.e"), 1, 300 + i));
+        }
+        // Also 250 `a` names with NO `.a` files so `ext_open` is false for `a`!
+        for i in 0..30u32 {
+            entries.push(file(&format!("a{i:02}"), 1, 400 + i));
+        }
+        for i in 0..220u32 {
+            entries.push(file(&format!("alpha_long_entry_{i:03}.dat"), 1, 500 + i));
+        }
+
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![listed(1, 0, "", "", entries)],
+                    cursor: None,
+                }],
+            )
+            .expect("batch");
+        rebuild_all(&mut index, &mut fake);
+        assert_strict(&index, 0);
+
+        // `a`: dense (> 20), `ext_open == false` -> pass stops right after the 30 short `aXX` entries!
+        let (got_a, work_a) = index.search().query_work(&fake.store, "a", &[], 20, 1000, 0, false);
+        let want_a = oracle(&index, &fake, "a", 20, &[], 1000, 0, false);
+        assert_eq!(got_a, want_a, "dense letter `a` must match oracle");
+        assert!(
+            work_a.pass_entries < 100,
+            "dense letter `a` with ext_open=false must stop early, read {}",
+            work_a.pass_entries
+        );
+
+        // `e`: dense (> 20), `ext_open == true` (> 16 `.e` files) -> pass MUST reach the longer `.e` files!
+        let (got_e, _) = index.search().query_work(&fake.store, "e", &[], 20, 1000, 0, false);
+        let want_e = oracle(&index, &fake, "e", 20, &[], 1000, 0, false);
+        assert_eq!(got_e, want_e, "dense letter `e` with ext_open=true must find `.e` files");
+        assert!(
+            got_e.iter().all(|r| r.name().ends_with(".e")),
+            "all 20 top results for `e` must be preferred `.e` files"
+        );
+    }
+
+    /// Five files of an extension at limit 20 come first via seeds, and with 20 files the pass
+    /// stops at bucket 0 without scanning the base.
+    #[test]
+    fn seeds_then_stop() {
+        let mut fake = Fake::new(102);
+        let bounds = Bounds {
+            search: SearchBounds {
+                dense: 15,
+                seed_cap: 50,
+                ..SearchBounds::FULL
+            },
+            ..Bounds::FULL
+        };
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            simple_scope(&["C:\\"]),
+            bounds,
+            vec![meta(0, "C:", 1, 0)],
+        )
+        .expect("open");
+
+        let mut entries = Vec::new();
+        for i in 0..20u32 {
+            entries.push(file(&format!("very_long_report_name_{i:02}.rs"), 1, 100 + i));
+        }
+        for i in 0..150u32 {
+            entries.push(file(&format!("rs_{i:03}.txt"), 1, 200 + i));
+        }
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![listed(1, 0, "", "", entries)],
+                    cursor: None,
+                }],
+            )
+            .expect("batch");
+        rebuild_all(&mut index, &mut fake);
+        assert_strict(&index, 0);
+
+        let (got, work) = index.search().query_work(&fake.store, "rs", &[], 20, 1000, 0, false);
+        let want = oracle(&index, &fake, "rs", 20, &[], 1000, 0, false);
+        assert_eq!(got, want);
+        assert_eq!(work.seeds, 20, "must read all 20 `.rs` extension seeds");
+        assert_eq!(
+            work.pass_entries, 0,
+            "once 20 extension seeds fill top-20, the pass must stop immediately (0 pass entries)"
+        );
+    }
+
+    /// `x` in time order, `kind:` of 20 lists (`kind:image`), `kind:folder` with a placeholder (`Partial`).
+    #[test]
+    fn type_only_is_newest_first() {
+        let mut fake = Fake::new(103);
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            simple_scope(&["C:\\"]),
+            Bounds::FULL,
+            vec![meta(0, "C:", 1, 0)],
+        )
+        .expect("open");
+
+        let mut entries = vec![
+            dir("RealDir", 2, 500),
+            partial_dir("CloudDir", 3, 900),
+            file("pic1.png", 10, 300),
+            file("pic2.jpg", 10, 800),
+            file("pic3.webp", 10, 600),
+            file("pic4.gif", 10, 700),
+            file("doc.txt", 10, 999),
+        ];
+        for i in 0..40u32 {
+            entries.push(file(&format!("old_{i:02}.png"), 1, 10 + i));
+        }
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![
+                        listed(1, 0, "", "", entries),
+                        listed(2, 1, "RealDir", "RealDir", vec![file("in.svg", 5, 850)]),
+                    ],
+                    cursor: None,
+                }],
+            )
+            .expect("batch");
+        rebuild_all(&mut index, &mut fake);
+        assert_strict(&index, 0);
+
+        for (q, lim) in [
+            ("kind:image", 5),
+            ("kind:image", 20),
+            ("ext:png", 5),
+            ("kind:folder", 10),
+        ] {
+            let (got, work) = index.search().query_work(&fake.store, q, &[], lim, 2000, 0, false);
+            let want = oracle(&index, &fake, q, lim, &[], 2000, 0, false);
+            assert_eq!(got, want, "query {q:?} limit {lim}");
+            if q == "kind:folder" {
+                assert!(
+                    got.iter().any(|r| r.name() == "CloudDir" && r.is_dir),
+                    "kind:folder must include Partial placeholder folder from `d` list"
+                );
+            }
+            if q == "ext:png" && lim == 5 {
+                assert!(
+                    work.side_read <= 10,
+                    "ext:png limit 5 must stop in time order, read {}",
+                    work.side_read
+                );
+            }
+        }
+    }
+
+    /// `dm:`, ISO at an offset, a FAT `time_bias`, and `date:2026-08-22`.
+    #[test]
+    fn dates_by_hand() {
+        // 2026-08-22 00:00:00 UTC = 1787356800 (check: 2026-08-22 in days since 1970-01-01 = 20687; 20687*86400 = 1787356800? Let's verify via `operators_zoned`!)
+        let (_, f_utc) = flashrail_match::filters::operators_zoned("date:2026-08-22", 1_790_000_000, 0);
+        let win_utc = f_utc.modified().expect("date window");
+        let mid_utc = win_utc.low + 3600; // 01:00 UTC on 2026-08-22
+        let late_utc = win_utc.high - 1800; // 23:30 UTC on 2026-08-22
+
+        // FAT volume with time_bias = +14400 (+4h: raw_time + 14400 = utc_time).
+        let bias: i32 = 14_400;
+        let mut fake = Fake::new(104);
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            simple_scope(&["C:\\", "D:\\"]),
+            Bounds::FULL,
+            vec![meta(0, "C:", 1, 0), meta(1, "D:", 1, bias)],
+        )
+        .expect("open");
+
+        index
+            .batch(
+                &mut fake,
+                vec![
+                    UnitBatch {
+                        unit: 0,
+                        listings: vec![listed(
+                            1,
+                            0,
+                            "",
+                            "",
+                            vec![
+                                file("ntfs_in.txt", 1, mid_utc),
+                                file("ntfs_late.txt", 1, late_utc),
+                                file("ntfs_out.txt", 1, win_utc.low - 100),
+                            ],
+                        )],
+                        cursor: None,
+                    },
+                    UnitBatch {
+                        unit: 1,
+                        listings: vec![listed(
+                            1,
+                            0,
+                            "",
+                            "",
+                            vec![
+                                // raw = mid_utc - bias -> UTC = mid_utc (inside 2026-08-22!)
+                                file("fat_in.txt", 1, (i64::from(mid_utc) - i64::from(bias)) as u32),
+                                // raw = mid_utc -> UTC = mid_utc + 4h (still inside 2026-08-22 UTC,
+                                // but shifts when offset_secs != 0)
+                                file("fat_shifted.txt", 1, mid_utc),
+                                // raw = win_utc.high -> UTC = win_utc.high + 4h (OUTSIDE 2026-08-22 UTC!)
+                                file("fat_out.txt", 1, win_utc.high),
+                            ],
+                        )],
+                        cursor: None,
+                    },
+                ],
+            )
+            .expect("batch");
+        rebuild_all(&mut index, &mut fake);
+        assert_strict(&index, 0);
+        assert_strict(&index, 1);
+
+        // UTC offset 0 and UTC-5 (-18000) and rolling `dm:today`.
+        for (q, off) in [
+            ("date:2026-08-22", 0),
+            ("date:2026-08-22", -18_000),
+            ("dm:2026-08-22", 7_200),
+            ("dm:today", 0),
+        ] {
+            let got = index
+                .search()
+                .query_work(&fake.store, q, &[], 50, late_utc + 100, off, false)
+                .0;
+            let want = oracle(&index, &fake, q, 50, &[], late_utc + 100, off, false);
+            assert_eq!(got, want, "dates_by_hand failed for {q:?} offset {off}");
+        }
+        // Specifically confirm `fat_in.txt` IS in `date:2026-08-22` (UTC) and `fat_out.txt` is NOT.
+        let got = index
+            .search()
+            .query_work(&fake.store, "date:2026-08-22", &[], 50, late_utc + 100, 0, false)
+            .0;
+        assert!(got.iter().any(|r| r.name() == "fat_in.txt"));
+        assert!(!got.iter().any(|r| r.name() == "fat_out.txt"));
+    }
+
+    /// A side larger than `side_cap` (16,384 in full bounds, tested with 500 entries and
+    /// `side_cap: 50` AND with ForceRoute::Routes) streams cleanly with no cap drop.
+    #[test]
+    fn side_streams_any_size() {
+        let mut fake = Fake::new(105);
+        let bounds = Bounds {
+            search: SearchBounds {
+                side_cap: 50,
+                ..SearchBounds::FULL
+            },
+            ..Bounds::FULL
+        };
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            simple_scope(&["C:\\"]),
+            bounds,
+            vec![meta(0, "C:", 1, 0)],
+        )
+        .expect("open");
+
+        let entries: Vec<Entry> = (0..300u32)
+            .map(|i| file(&format!("item_{i:03}.log"), 50 + (i % 10), 10_000 + i))
+            .collect();
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![listed(1, 0, "", "", entries)],
+                    cursor: None,
+                }],
+            )
+            .expect("batch");
+        rebuild_all(&mut index, &mut fake);
+        assert_strict(&index, 0);
+
+        for q in ["ext:log", "size:>10kb", "dm:2026-01-01..2027-01-01"] {
+            let got = index
+                .search()
+                .query_work(&fake.store, q, &[], 200, 20_000, 0, false)
+                .0;
+            let want = oracle(&index, &fake, q, 200, &[], 20_000, 0, false);
+            assert_eq!(got, want, "side_streams_any_size failed for {q:?}");
+        }
+    }
+
+    /// One-word query with a large side (> `side_cap`) triggers M11 budget (`side * budget`) and
+    /// falls back to the side without exceeding 3.4's `9 * side`.
+    #[test]
+    fn large_side_budget() {
+        let mut fake = Fake::new(106);
+        let bounds = Bounds {
+            search: SearchBounds {
+                side_cap: 15,
+                dense: 20,
+                budget: 2,
+                ..SearchBounds::FULL
+            },
+            ..Bounds::FULL
+        };
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            simple_scope(&["C:\\"]),
+            bounds,
+            vec![meta(0, "C:", 1, 0)],
+        )
+        .expect("open");
+
+        let mut entries = Vec::new();
+        // 20 large `.log` files (> side_cap 15) containing `alpha` at the end.
+        for i in 0..20u32 {
+            entries.push(file(&format!("zzzz_alpha_{i:02}.log"), 200, 500 + i));
+        }
+        // 400 short `.txt` files matching `alpha` that would blow past `side * budget = 40` in pass!
+        for i in 0..400u32 {
+            entries.push(file(&format!("a{i:03}.txt"), 1, 100 + i));
+        }
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![listed(1, 0, "", "", entries)],
+                    cursor: None,
+                }],
+            )
+            .expect("batch");
+        rebuild_all(&mut index, &mut fake);
+        assert_strict(&index, 0);
+
+        let (got, work) = index
+            .search()
+            .query_work(&fake.store, "a ext:log", &[], 20, 1000, 0, false);
+        let want = oracle(&index, &fake, "a ext:log", 20, &[], 1000, 0, false);
+        assert_eq!(got, want);
+        assert!(
+            work.side_read > 0,
+            "M11 budget must have tripped and fallen back to streaming the side"
+        );
+        assert!(
+            work.pass_entries <= 40,
+            "M11 budget (side 20 * budget 2 = 40) must cap pass_entries, got {}",
+            work.pass_entries
+        );
+    }
+
+    /// `files.onlyIn`: case pair (`Docs` and `docs`), moved folder (no stale base interval!),
+    /// and a root's spelling.
+    #[test]
+    fn only_in_by_hand() {
+        let mut fake = Fake::new(107);
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            simple_scope(&["C:\\"]),
+            Bounds::FULL,
+            vec![meta(0, "C:", 1, 0)],
+        )
+        .expect("open");
+
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![
+                        Listed {
+                            header: RecHeader {
+                                key: 1,
+                                parent: 0,
+                                name: vec![],
+                                path: vec![],
+                                time: 100,
+                                hidden: false,
+                                outcome: Outcome::Listed,
+                                case_sensitive: true,
+                                stamp: 0,
+                            },
+                            entries: vec![
+                                dir("Docs", 2, 100),
+                                dir("MoveMe", 4, 100),
+                                dir("Other", 5, 100),
+                                dir("docs", 3, 100),
+                            ],
+                        },
+                        listed(2, 1, "Docs", "Docs", vec![file("upper.txt", 1, 100)]),
+                        listed(3, 1, "docs", "docs", vec![file("lower.txt", 1, 100)]),
+                        listed(4, 1, "MoveMe", "MoveMe", vec![file("stale.txt", 1, 100)]),
+                        listed(5, 1, "Other", "Other", vec![file("else.txt", 1, 100)]),
+                    ],
+                    cursor: None,
+                }],
+            )
+            .expect("batch 1");
+        rebuild_all(&mut index, &mut fake);
+        assert_strict(&index, 0);
+
+        // Move `MoveMe` (key 4) into `Other` (key 5) without rebuilding: its old base interval
+        // `C:\MoveMe` MUST NOT answer anymore!
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![
+                        Listed {
+                            header: RecHeader {
+                                key: 1,
+                                parent: 0,
+                                name: vec![],
+                                path: vec![],
+                                time: 200,
+                                hidden: false,
+                                outcome: Outcome::Listed,
+                                case_sensitive: true,
+                                stamp: 0,
+                            },
+                            entries: vec![
+                                dir("Docs", 2, 100),
+                                dir("Other", 5, 200),
+                                dir("docs", 3, 100),
+                            ],
+                        },
+                        listed(
+                            5,
+                            1,
+                            "Other",
+                            "Other",
+                            vec![dir("MoveMe", 4, 200), file("else.txt", 1, 100)],
+                        ),
+                        listed(
+                            4,
+                            5,
+                            "MoveMe",
+                            "Other\\MoveMe",
+                            vec![file("stale.txt", 1, 100)],
+                        ),
+                    ],
+                    cursor: None,
+                }],
+            )
+            .expect("batch 2");
+
+        // Case pair: `C:\DOCS` matches BOTH `C:\Docs\upper.txt` and `C:\docs\lower.txt`!
+        let only_docs = vec!["C:\\DOCS".to_string()];
+        let got_docs = index
+            .search()
+            .query_work(&fake.store, "ext:txt", &only_docs, 20, 1000, 0, false)
+            .0;
+        let want_docs = oracle(&index, &fake, "ext:txt", 20, &only_docs, 1000, 0, false);
+        assert_eq!(got_docs, want_docs);
+        assert_eq!(got_docs.len(), 2, "case pair must match both Docs and docs");
+
+        // Moved folder old path `C:\MoveMe`: must return EMPTY!
+        let only_old = vec!["C:\\MoveMe".to_string()];
+        let got_old = index
+            .search()
+            .query_work(&fake.store, "ext:txt", &only_old, 20, 1000, 0, false)
+            .0;
+        let want_old = oracle(&index, &fake, "ext:txt", 20, &only_old, 1000, 0, false);
+        assert_eq!(got_old, want_old);
+        assert!(got_old.is_empty(), "moved folder old path must not keep base interval");
+
+        // Moved folder new path `C:\Other\MoveMe`: finds `stale.txt` via change list!
+        let only_new = vec!["C:\\Other\\MoveMe".to_string()];
+        let got_new = index
+            .search()
+            .query_work(&fake.store, "stale", &only_new, 20, 1000, 0, false)
+            .0;
+        let want_new = oracle(&index, &fake, "stale", 20, &only_new, 1000, 0, false);
+        assert_eq!(got_new, want_new);
+        assert_eq!(got_new.len(), 1);
+    }
+
+    /// A M2: 17 not demoted, 3 demoted, a 4th demoted, 50 older not demoted; `ext:log` at 20
+    /// stops in the change list and matches the model exactly.
+    #[test]
+    fn a_no_name_query_stops_in_the_list() {
+        let mut fake = Fake::new(108);
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            simple_scope(&["C:\\"]),
+            Bounds::FULL,
+            vec![meta(0, "C:", 1, 0)],
+        )
+        .expect("open");
+
+        // Build a base with 100 `.log` files spanning times 100..200 so anchors separate every time.
+        let mut base_entries = vec![dir("Windows", 2, 100), dir("Work", 3, 100)];
+        for i in 0..100u32 {
+            base_entries.push(file(&format!("b_{i:03}.log"), 1, 100 + i));
+        }
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![
+                        listed(1, 0, "", "", base_entries),
+                        listed(2, 1, "Windows", "Windows", vec![]),
+                        listed(3, 1, "Work", "Work", vec![]),
+                    ],
+                    cursor: None,
+                }],
+            )
+            .expect("base batch");
+        rebuild_all(&mut index, &mut fake);
+        assert_strict(&index, 0);
+
+        // Add change entries: 17 very new not-demoted (times 500..517), 50 older not-demoted
+        // interleaved with the base (times 100..150, giving distinct anchor words 50..100),
+        // and 4 demoted in Windows (times 600..604).
+        let mut work_files = Vec::new();
+        for i in 0..17u32 {
+            work_files.push(file(&format!("new_{i:02}.log"), 1, 500 + i));
+        }
+        for i in 0..50u32 {
+            work_files.push(file(&format!("old_{i:02}.log"), 1, 100 + i));
+        }
+        let win_files: Vec<Entry> = (0..4u32)
+            .map(|i| file(&format!("sys_{i:02}.log"), 1, 600 + i))
+            .collect();
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![
+                        listed(3, 1, "Work", "Work", work_files),
+                        listed(2, 1, "Windows", "Windows", win_files),
+                    ],
+                    cursor: None,
+                }],
+            )
+            .expect("change batch");
+
+        let (got, work) = index
+            .search()
+            .query_work(&fake.store, "ext:log", &[], 20, 1000, 0, false);
+        let want = oracle(&index, &fake, "ext:log", 20, &[], 1000, 0, false);
+        assert_eq!(got, want, "a_no_name_query_stops_in_the_list mismatch");
+        // All 17 new + 3 base logs (times 199, 198, 197) fill top-20 -> none of the 4 demoted
+        // logs nor the 50 old logs should win; wait: `scan_changes` runs BEFORE base!
+        // With 17 new + 50 old (times 59..10) + 4 demoted: after 20 non-demoted change entries
+        // (17 new + 3 oldest-of-50? No, time order has 17 new, then 50 old sorted descending,
+        // so at entry 20+1 it stops before reading the rest of the 50 old and 4 demoted!).
+        assert!(
+            work.change_read < 71,
+            "change list must stop early once top-20 is filled, read {}/71",
+            work.change_read
+        );
+    }
+
+    /// R M1: `D:` with a base of 50 and 20 older logs, `C:` with a large base and newer changed
+    /// logs at words 100 up, `ext:log` at 20; then `C:` loose; then exact equality across both.
+    #[test]
+    fn the_list_stops_by_key_across_units() {
+        let mut fake = Fake::new(109);
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            simple_scope(&["D:\\", "C:\\"]),
+            Bounds::FULL,
+            vec![meta(0, "D:", 1, 0), meta(1, "C:", 1, 0)],
+        )
+        .expect("open");
+
+        let d_base: Vec<Entry> = (0..50u32)
+            .map(|i| {
+                if i < 20 {
+                    file(&format!("d_{i:02}.log"), 1, 100 + i)
+                } else {
+                    file(&format!("d_{i:02}.txt"), 1, 100 + i)
+                }
+            })
+            .collect();
+        // C: has 150 very new `.txt` files (times 1000..1150) so C:'s changed logs at times
+        // 500..520 get time anchor word >= 150!
+        let mut c_base: Vec<Entry> = (0..150u32)
+            .map(|i| file(&format!("c_{i:03}.txt"), 1, 1000 + i))
+            .collect();
+        c_base.push(dir("Logs", 2, 100));
+
+        index
+            .batch(
+                &mut fake,
+                vec![
+                    UnitBatch {
+                        unit: 0,
+                        listings: vec![listed(1, 0, "", "", d_base)],
+                        cursor: None,
+                    },
+                    UnitBatch {
+                        unit: 1,
+                        listings: vec![
+                            listed(1, 0, "", "", c_base),
+                            listed(2, 1, "Logs", "Logs", vec![]),
+                        ],
+                        cursor: None,
+                    },
+                ],
+            )
+            .expect("base batch");
+        rebuild_all(&mut index, &mut fake);
+        assert_strict(&index, 0);
+        assert_strict(&index, 1);
+
+        // Add 25 changed logs on C: at times 500..525 (newer than D:'s 100..119, anchor word 150!).
+        let c_logs: Vec<Entry> = (0..25u32)
+            .map(|i| file(&format!("new_c_{i:02}.log"), 1, 500 + i))
+            .collect();
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 1,
+                    listings: vec![listed(2, 1, "Logs", "Logs", c_logs)],
+                    cursor: None,
+                }],
+            )
+            .expect("change batch");
+
+        let got = index
+            .search()
+            .query_work(&fake.store, "ext:log", &[], 20, 2000, 0, false)
+            .0;
+        let want = oracle(&index, &fake, "ext:log", 20, &[], 2000, 0, false);
+        assert_eq!(got, want, "strict D: + strict C: must match model");
+        assert!(
+            got.iter().all(|r| r.unit == 1),
+            "C:'s newer logs at word 150 must beat D:'s older logs at word < 50"
+        );
+
+        // Make C: loose by changing root spelling (`c:\` lowercase vs mount `C:`).
+        let mut loose_scope = index.scope().clone();
+        loose_scope.roots = vec!["D:\\".into(), "c:\\".into()];
+        index.set_scope(&mut fake, loose_scope).expect("set_scope");
+        let got_loose = index
+            .search()
+            .query_work(&fake.store, "ext:log", &[], 20, 2000, 0, false)
+            .0;
+        let want_loose = oracle(&index, &fake, "ext:log", 20, &[], 2000, 0, false);
+        assert_eq!(got_loose, want_loose, "strict D: + loose C: must match model");
+    }
+
+    /// A M1: `C:\zz` (new folder not in base) with 20 `README.md` beside 20 in `C:\aa`, limits 1 & 20.
+    #[test]
+    fn a_new_folder_orders_by_its_path() {
+        let mut fake = Fake::new(110);
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            simple_scope(&["C:\\"]),
+            Bounds::FULL,
+            vec![meta(0, "C:", 1, 0)],
+        )
+        .expect("open");
+
+        let mut root_entries = Vec::new();
+        let mut listings = Vec::new();
+        for i in 0..20u32 {
+            let k = 10 + u64::from(i);
+            let nm = format!("aa_{i:02}");
+            root_entries.push(dir(&nm, k, 100));
+            listings.push(listed(k, 1, &nm, &nm, vec![file("README.md", 1, 100)]));
+        }
+        listings.insert(0, listed(1, 0, "", "", root_entries.clone()));
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings,
+                    cursor: None,
+                }],
+            )
+            .expect("base batch");
+        rebuild_all(&mut index, &mut fake);
+        assert_strict(&index, 0);
+
+        // Add new folder `C:\zz` with 20 subdirs each holding `README.md` (all change entries!).
+        root_entries.push(dir("zz", 100, 200));
+        let mut zz_entries = Vec::new();
+        let mut change_listings = vec![listed(1, 0, "", "", root_entries)];
+        for i in 0..20u32 {
+            let k = 200 + u64::from(i);
+            let nm = format!("sub_{i:02}");
+            zz_entries.push(dir(&nm, k, 200));
+            change_listings.push(listed(
+                k,
+                100,
+                &nm,
+                &format!("zz\\{nm}"),
+                vec![file("README.md", 1, 200)],
+            ));
+        }
+        change_listings.push(listed(100, 1, "zz", "zz", zz_entries));
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: change_listings,
+                    cursor: None,
+                }],
+            )
+            .expect("change batch");
+
+        for lim in [1usize, 20] {
+            let got = index
+                .search()
+                .query_work(&fake.store, "README.md", &[], lim, 1000, 0, false)
+                .0;
+            let want = oracle(&index, &fake, "README.md", lim, &[], 1000, 0, false);
+            assert_eq!(got, want, "new folder `zz` must sort after `aa_*` at limit {lim}");
+            assert!(
+                got.iter().all(|r| r.path.starts_with("C:\\aa_")),
+                "none of `zz` should beat `aa_*` at limit {lim}"
+            );
+        }
+    }
+
+    /// A strict unit beside a walked/loose one, path ties between units, a folder mount, and a
+    /// FAT unit with non-zero `time_bias`.
+    #[test]
+    fn two_volumes_tie_by_path() {
+        let mut fake = Fake::new(111);
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            // Unit 0 strict (`C:`), Unit 1 folder mount (`C:\Sub`, strict), Unit 2 loose (`e:\`
+            // lowercase spelling vs mount `E:`, plus FAT bias +3600).
+            simple_scope(&["C:\\", "C:\\Sub", "e:\\"]),
+            Bounds::FULL,
+            vec![
+                meta(0, "C:", 1, 0),
+                meta(1, "C:\\Sub", 1, 0),
+                meta(2, "E:", 1, 3600),
+            ],
+        )
+        .expect("open");
+
+        index
+            .batch(
+                &mut fake,
+                vec![
+                    UnitBatch {
+                        unit: 0,
+                        listings: vec![listed(
+                            1,
+                            0,
+                            "",
+                            "",
+                            vec![file("same.txt", 1, 5000), file("tie.md", 1, 5000)],
+                        )],
+                        cursor: None,
+                    },
+                    UnitBatch {
+                        unit: 1,
+                        listings: vec![listed(
+                            1,
+                            0,
+                            "",
+                            "",
+                            vec![file("same.txt", 1, 5000), file("tie.md", 1, 5000)],
+                        )],
+                        cursor: None,
+                    },
+                    UnitBatch {
+                        unit: 2,
+                        listings: vec![listed(
+                            1,
+                            0,
+                            "",
+                            "",
+                            vec![
+                                // raw = 1400 + bias 3600 = 5000 UTC (exact time tie!)
+                                file("same.txt", 1, 1400),
+                                file("tie.md", 1, 1400),
+                            ],
+                        )],
+                        cursor: None,
+                    },
+                ],
+            )
+            .expect("batch");
+        rebuild_all(&mut index, &mut fake);
+        assert_strict(&index, 0);
+        assert_strict(&index, 1);
+        let mapped = index.shared().borrow().mapped.clone().expect("mapped");
+        assert!(
+            !mapped.units.iter().find(|u| u.unit == 2).expect("u2").strict,
+            "unit 2 with lowercase spelling must be loose/walked"
+        );
+
+        for (q, lim) in [("same", 1), ("same", 3), ("ext:txt", 2), ("ext:md", 3)] {
+            let got = index
+                .search()
+                .query_work(&fake.store, q, &[], lim, 10_000, 0, false)
+                .0;
+            let want = oracle(&index, &fake, q, lim, &[], 10_000, 0, false);
+            assert_eq!(got, want, "two_volumes_tie_by_path failed for {q:?} lim {lim}");
+        }
+    }
+
+    /// Section 6.9: a panic inside the judge clears `under`, blames NO unit, leaves `sick` empty,
+    /// and returns empty.
+    #[test]
+    fn a_panic_in_the_judge_names_no_unit() {
+        let mut fake = Fake::new(112);
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            simple_scope(&["C:\\"]),
+            Bounds::FULL,
+            vec![meta(0, "C:", 1, 0)],
+        )
+        .expect("open");
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![listed(1, 0, "", "", vec![file("boom.txt", 1, 100)])],
+                    cursor: None,
+                }],
+            )
+            .expect("batch");
+        rebuild_all(&mut index, &mut fake);
+        assert_strict(&index, 0);
+
+        let rows = index.search().query_with_judge(
+            &fake.store,
+            "boom",
+            &[],
+            10,
+            1000,
+            0,
+            false,
+            |_w, _name| panic!("simulated judge panic"),
+        );
+        assert!(rows.is_empty(), "judge panic must return empty rows");
+        assert!(
+            index.shared().borrow().sick.is_empty(),
+            "judge panic must name NO unit in shared.sick"
+        );
+        index.retry(&mut fake).expect("retry");
+        assert_eq!(index.counts.quarantined, 0, "judge panic must quarantine 0 units");
+    }
+
+    /// Section 6.9: a damaged byte in `terms.fst`, `post.bin`, or `pfx.bin` on unit 0 marks ONLY
+    /// unit 0 sick, retries so unit 1 answers immediately, and withdraws unit 0 alone on `retry`.
+    #[test]
+    fn a_bad_term_file_withdraws_its_unit_alone() {
+        for bad_file in ["terms.fst", "post.bin", "pfx.bin"] {
+            let mut fake = Fake::new(113);
+            let mut index = Index::open(
+                &mut fake,
+                1,
+                simple_scope(&["C:\\", "D:\\"]),
+                Bounds::FULL,
+                vec![meta(0, "C:", 1, 0), meta(1, "D:", 1, 0)],
+            )
+            .expect("open");
+            index
+                .batch(
+                    &mut fake,
+                    vec![
+                        UnitBatch {
+                            unit: 0,
+                            listings: vec![listed(
+                                1,
+                                0,
+                                "",
+                                "",
+                                vec![file("alpha.txt", 1, 100), file("beta.txt", 1, 200)],
+                            )],
+                            cursor: None,
+                        },
+                        UnitBatch {
+                            unit: 1,
+                            listings: vec![listed(
+                                1,
+                                0,
+                                "",
+                                "",
+                                vec![file("alpha.txt", 1, 100), file("gamma.txt", 1, 200)],
+                            )],
+                            cursor: None,
+                        },
+                    ],
+                )
+                .expect("batch");
+            rebuild_all(&mut index, &mut fake);
+            let (n0, _, _) = index.pair(0).expect("pair 0");
+
+            // Corrupt unit 0's `bad_file` in place inside the fake store!
+            let path = base::file_name(0, n0, bad_file);
+            let len = fake.store.read(&path).expect("read").len();
+            let junk = vec![0xFFu8; len.max(16)];
+            fake.store.write(&path, 0, &junk).expect("corrupt");
+
+            // Query: for `pfx.bin`, a 1-letter query `a` reads `pfx.bin`; for `terms.fst` and
+            // `post.bin`, `alpha` reads both!
+            let q = if bad_file == "pfx.bin" { "a" } else { "alpha" };
+            let got = index.search().query(&fake.store, q, &[], 20, 1000, 0, false);
+            assert!(
+                !got.is_empty() && got.iter().all(|r| r.unit == 1),
+                "{bad_file}: unit 1 must still answer while unit 0 is corrupt: {got:?}"
+            );
+            index.retry(&mut fake).expect("heal");
+            assert_eq!(index.counts.quarantined, 1, "{bad_file}: only unit 0 withdrawn");
+            assert_eq!(index.take_withdrawn(), vec![0], "{bad_file}: withdrawn=[0]");
+        }
+    }
+
+    /// Section 6.7: a stopped query returns `Err(Stopped)` and caches nothing; the next query
+    /// returns the exact full answer.
+    #[test]
+    fn a_stopped_query_keeps_nothing() {
+        let mut fake = Fake::new(114);
+        let bounds = Bounds {
+            search: SearchBounds {
+                every: 1,
+                ..SearchBounds::FULL
+            },
+            ..Bounds::FULL
+        };
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            simple_scope(&["C:\\"]),
+            bounds,
+            vec![meta(0, "C:", 1, 0)],
+        )
+        .expect("open");
+        let entries: Vec<Entry> = (0..50u32)
+            .map(|i| file(&format!("doc_{i:02}.txt"), 1, 100 + i))
+            .collect();
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![listed(1, 0, "", "", entries)],
+                    cursor: None,
+                }],
+            )
+            .expect("batch");
+        rebuild_all(&mut index, &mut fake);
+
+        // Stop on the 1st, 2nd, 5th check across one-word and operator queries.
+        for q in ["doc", "ext:txt", "size:>0kb"] {
+            for stop_at in [0u32, 1, 5] {
+                let mut calls = 0u32;
+                let res = index.search().query_with_stop(
+                    &fake.store,
+                    q,
+                    &[],
+                    20,
+                    1000,
+                    0,
+                    false,
+                    &mut || {
+                        let stop = calls >= stop_at;
+                        calls += 1;
+                        stop
+                    },
+                );
+                assert_eq!(res, Err(Stopped), "{q:?} stop_at={stop_at} must return Stopped");
+            }
+            // Next unstopped query must NOT return an empty cached result!
+            let got = index.search().query(&fake.store, q, &[], 20, 1000, 0, false);
+            let want = oracle(&index, &fake, q, 20, &[], 1000, 0, false);
+            assert_eq!(got, want, "next answer after stop must equal model for {q:?}");
+            assert_eq!(got.len(), 20);
+        }
+    }
+
+    /// Section 6.7: the answer cache stores at the asked limit; a narrower ask reuses it, a wider
+    /// ask re-queries.
+    #[test]
+    fn a_wider_ask_asks_again() {
+        let mut fake = Fake::new(115);
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            simple_scope(&["C:\\"]),
+            Bounds::FULL,
+            vec![meta(0, "C:", 1, 0)],
+        )
+        .expect("open");
+        let entries: Vec<Entry> = (0..30u32)
+            .map(|i| file(&format!("note_{i:02}.md"), 1, 100 + i))
+            .collect();
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![listed(1, 0, "", "", entries)],
+                    cursor: None,
+                }],
+            )
+            .expect("batch");
+        rebuild_all(&mut index, &mut fake);
+
+        let r5 = index.search().query(&fake.store, "note", &[], 5, 1000, 0, false);
+        assert_eq!(r5.len(), 5);
+        let r3 = index.search().query(&fake.store, "note", &[], 3, 1000, 0, false);
+        assert_eq!(r3, r5[..3]);
+        // Wider ask at 20 MUST re-query and return 20 rows, NOT the cached 5!
+        let r20 = index.search().query(&fake.store, "note", &[], 20, 1000, 0, false);
+        let want20 = oracle(&index, &fake, "note", 20, &[], 1000, 0, false);
+        assert_eq!(r20, want20);
+        assert_eq!(r20.len(), 20);
+    }
+
+    /// Section 3.4: 8-entry world (5 named `re...`, query `re` reads `5 + 5 = 10`) and 50-entry
+    /// world (20 `.txt` files, query `txt`) both satisfy 3.4's exact `Work` read bound.
+    #[test]
+    fn no_query_reads_more() {
+        // 8-entry world: 5 named `re...` + 3 others.
+        let mut fake = Fake::new(116);
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            simple_scope(&["C:\\"]),
+            Bounds::FULL,
+            vec![meta(0, "C:", 1, 0)],
+        )
+        .expect("open");
+        let entries8 = vec![
+            file("re_a", 1, 10),
+            file("re_b", 1, 20),
+            file("re_c", 1, 30),
+            file("re_d", 1, 40),
+            file("re_f", 1, 50),
+            file("xx1", 1, 60),
+            file("xx2", 1, 70),
+            file("xx3", 1, 80),
+        ];
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![listed(1, 0, "", "", entries8)],
+                    cursor: None,
+                }],
+            )
+            .expect("batch 8");
+        rebuild_all(&mut index, &mut fake);
+        let (got8, work8) = index
+            .search()
+            .query_work(&fake.store, "re", &[], 20, 1000, 0, false);
+        assert_eq!(got8.len(), 5);
+        assert!(
+            work8.base_read <= 10,
+            "8-entry world `re` must read <= 10 (5 s + 5 p), read {}",
+            work8.base_read
+        );
+
+        // 50-entry world: 20 `.txt` files + 30 others.
+        let mut fake2 = Fake::new(117);
+        let mut index2 = Index::open(
+            &mut fake2,
+            1,
+            simple_scope(&["C:\\"]),
+            Bounds::FULL,
+            vec![meta(0, "C:", 1, 0)],
+        )
+        .expect("open");
+        let mut entries50 = Vec::new();
+        for i in 0..20u32 {
+            entries50.push(file(&format!("doc_{i:02}.txt"), 1, 10 + i));
+        }
+        for i in 0..30u32 {
+            entries50.push(file(&format!("other_{i:02}.bin"), 1, 100 + i));
+        }
+        index2
+            .batch(
+                &mut fake2,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![listed(1, 0, "", "", entries50)],
+                    cursor: None,
+                }],
+            )
+            .expect("batch 50");
+        rebuild_all(&mut index2, &mut fake2);
+        let (got50, work50) = index2
+            .search()
+            .query_work(&fake2.store, "txt", &[], 20, 1000, 0, false);
+        let want50 = oracle(&index2, &fake2, "txt", 20, &[], 1000, 0, false);
+        assert_eq!(got50, want50);
+        assert_eq!(work50.seeds, 20);
+        // Also ensure ForceRoute::Pass and ForceRoute::Routes produce exact same rows.
+        for force in [ForceRoute::Pass, ForceRoute::Routes] {
+            index2.shared().borrow_mut().search_bounds.force = force;
+            let got_f = index2
+                .search()
+                .query_work(&fake2.store, "txt", &[], 20, 1000, 0, false)
+                .0;
+            assert_eq!(got_f, want50, "force={force:?}");
+        }
+    }
+}

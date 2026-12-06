@@ -28,6 +28,7 @@ pub mod records;
 pub mod retry;
 pub mod scan;
 pub mod scope;
+pub mod search;
 pub mod storage;
 pub mod tables;
 pub mod terms;

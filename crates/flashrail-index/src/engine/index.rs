@@ -366,6 +366,24 @@ impl Live for LiveTree<'_> {
         }
         Ok(self.live(&tables, key))
     }
+
+    fn enters(
+        &mut self,
+        io: &dyn Storage,
+        parent: u64,
+        name: &[u8],
+        kind: Kind,
+    ) -> Result<bool, StoreError> {
+        let tables = self.tables.read(io)?;
+        let base = &tables.base;
+        let scope = &self.scope.scope;
+        let dates = &self.scope.dates;
+        let Some(ctx) = self.tree.context_of(base, scope, dates, parent) else {
+            return Ok(false);
+        };
+        let case = self.tree.case_of(base, parent);
+        Ok(step(scope, dates, &ctx, case, name, kind).ordinary)
+    }
 }
 
 /// Each folder the tree places nowhere that more than one current folder lists, with the one
@@ -823,11 +841,13 @@ impl Index {
         metas: Vec<UnitMeta>,
     ) -> Result<Index, StoreError> {
         io.storage().lock(owner)?;
+        let mut shared = Shared::default();
+        shared.search_bounds = bounds.search;
         let mut index = Index {
             bounds,
             scope,
             units: BTreeMap::new(),
-            shared: Rc::new(RefCell::new(Shared::default())),
+            shared: Rc::new(RefCell::new(shared)),
             deletes: Deletes::default(),
             job: None,
             waiting: false,
@@ -1945,7 +1965,20 @@ impl Index {
         let hidden = unit.tree.dead_count + unit.tree.hidden >= bounds.marked;
         let kept = unit.header_only >= bounds.kept && !unit.tree.owed.is_empty() && !unit.paying;
         let base = &unit.tables.base;
-        let roots_hash = base::roots_hash(unit.tree.roots.iter().map(|&(_, key)| key));
+        let roots_hash = if let Ok(view) = base.view(io.stored()) {
+            base::roots_hash(unit.tree.roots.iter().map(|&(_, key)| {
+                let entered = super::publish::root_entered(
+                    &view,
+                    &unit.tree,
+                    &unit.scope.scope,
+                    &unit.scope.dates,
+                    key,
+                );
+                (key, entered)
+            }))
+        } else {
+            base.header.roots_hash
+        };
         let hash_diff = base.entries() > 0
             && (base.header.roots_hash != roots_hash
                 || base.header.system_hash != base::system_hash());
@@ -2538,14 +2571,26 @@ impl Index {
                 .collect();
             maps.extend(unit.tables.list.map(|(map, _)| map));
             let base = &unit.tables.base;
-            let roots_hash = base::roots_hash(unit.tree.roots.iter().map(|&(_, key)| key));
+            let view = base.view(io.stored()).ok();
+            let roots_hash = view.as_ref().map(|v| {
+                base::roots_hash(unit.tree.roots.iter().map(|&(_, key)| {
+                    let entered = super::publish::root_entered(
+                        v,
+                        &unit.tree,
+                        &unit.scope.scope,
+                        &unit.scope.dates,
+                        key,
+                    );
+                    (key, entered)
+                }))
+            });
             let mut strict = base.header.digest == unit.scope.scope.digest()
                 && base.header.noise_version == self.scope.noise_version
                 && base.header.defaults_version == self.scope.defaults_version
                 && base.header.system_hash == system_hash
-                && base.header.roots_hash == roots_hash;
+                && roots_hash == Some(base.header.roots_hash);
             if strict {
-                if let Ok(view) = base.view(io.stored()) {
+                if let Some(view) = view {
                     let mount = unit.meta.mount.trim_end_matches(['\\', '/']);
                     for root in roots.iter().filter(|r| r.unit == unit.meta.id) {
                         let Some(mut ord) = view.ordinal(root.key) else {
@@ -2586,6 +2631,7 @@ impl Index {
             }
             units.push(UnitView {
                 unit: unit.meta.id,
+                mount: unit.meta.mount.trim_end_matches(['\\', '/']).to_string(),
                 n: unit.n,
                 k: unit.k,
                 present: unit.meta.present,
