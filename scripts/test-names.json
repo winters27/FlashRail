@@ -6923,7 +6923,8 @@
     },
     "flashrail-index/test/build_memory": {
       "ignored": [
-        "build_memory"
+        "build_memory",
+        "s4_term_runs_on_p0"
       ],
       "run": []
     },
@@ -7123,6 +7124,13 @@
         "the_tables_stay_in_memory_on_a_full_disk",
         "unhidden_folder_is_listed",
         "unhide_rewrite_crash_before_deep_relist"
+      ]
+    },
+    "flashrail-index/test/f13": {
+      "ignored": [],
+      "run": [
+        "a_dictionary_of_too_many_terms_is_refused",
+        "post_bin_holds_the_terms"
       ]
     },
     "flashrail-index/test/harness": {

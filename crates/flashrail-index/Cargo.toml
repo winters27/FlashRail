@@ -21,6 +21,7 @@ fake = []
 
 [dependencies]
 flashrail-match = { path = "../flashrail-match" }
+fst = { version = "0.4.7", default-features = false }
 ignore = "0.4.33"
 
 [dev-dependencies]

@@ -306,3 +306,160 @@ fn build_memory() {
         assert!(pressure <= 24.0, "{entries} entries Pressure: {pressure:.1} MB");
     }
 }
+
+/// F1.3b S-4 (SECTION-F13B 8.2): inverted term runs over P0 (`entries-c.tsv`, ~1.08M entries)
+/// flushed at 8 MB (Calm, <= 64 MB) and 1 MB (Pressure, <= 24 MB), counting `fst::MapBuilder`'s
+/// registry via the global counting allocator, verifying `T <= 320` B/entry and S25's 60 s whole.
+#[test]
+#[ignore = "release, S-4 prototype over P0, through build-slot"]
+fn s4_term_runs_on_p0() {
+    use std::io::{BufRead, BufReader};
+    use flashrail_index::engine::terms::TermRuns;
+    use flashrail_match::derive;
+
+    const NOISE: &[&str] = &[
+        "node_modules", "target", ".git", "dist", "build", ".svelte-kit", "__pycache__",
+        ".next", ".cargo", ".rustup", ".gradle", ".m2", "AppData", ".claude", ".venv",
+        "venv", "vendor", ".pnpm-store", ".cache",
+    ];
+    const EXCLUDED: &[&str] = &[
+        r"c:\users\brandon\apple\mobilesync",
+        r"c:\users\brandon\appdata\roaming\apple computer\mobilesync",
+        r"c:\users\brandon\crossdevice",
+        r"c:\windows\winsxs",
+        r"c:\windows\installer",
+        r"c:\windows\assembly",
+        r"c:\windows\servicing",
+        r"c:\windows\softwaredistribution",
+        r"c:\windows\system32\catroot",
+        r"c:\$recycle.bin",
+        r"c:\system volume information",
+        r"c:\windows.old",
+        r"c:\$windows.~bt",
+        r"c:\$windows.~ws",
+        r"c:\esd",
+        r"c:\$winreagent",
+        r"c:\$sysreset",
+        r"c:\$getcurrent",
+        r"c:\windows10upgrade",
+    ];
+
+    let dir = std::env::var_os("FLASHRAIL_F1_ENTRIES")
+        .map(PathBuf::from)
+        .expect("set FLASHRAIL_F1_ENTRIES to the folder holding entries-c.tsv");
+    let tsv = dir.join("entries-c.tsv");
+    let mut rows: Vec<(u32, u32, bool, String)> = Vec::new();
+    let mut max_id = 0u32;
+    for line in BufReader::with_capacity(1 << 20, File::open(&tsv).expect("entries-c.tsv")).lines() {
+        let line = line.expect("line");
+        let mut f = line.splitn(5, '\t');
+        let (Some(a), Some(b), Some(c), Some(_), Some(e)) = (f.next(), f.next(), f.next(), f.next(), f.next()) else {
+            continue;
+        };
+        let id: u32 = a.parse().unwrap();
+        let parent: u32 = b.parse().unwrap();
+        max_id = max_id.max(id);
+        rows.push((id, parent, c == "d", e.to_string()));
+    }
+    let mut cnt = vec![0u32; max_id as usize + 2];
+    for &(_, p, _, _) in &rows {
+        cnt[p as usize + 1] += 1;
+    }
+    for i in 0..cnt.len() - 1 {
+        cnt[i + 1] += cnt[i];
+    }
+    let mut kids = vec![0u32; rows.len()];
+    let mut fill = cnt.clone();
+    for (i, &(_, p, _, _)) in rows.iter().enumerate() {
+        kids[fill[p as usize] as usize] = i as u32;
+        fill[p as usize] += 1;
+    }
+    drop(fill);
+    let mut p0: Vec<(bool, String)> = Vec::with_capacity(1_200_000);
+    let mut paths: Vec<String> = Vec::with_capacity(1_200_000);
+    p0.push((true, String::new()));
+    paths.push("c:".to_string());
+    let mut stack: Vec<(u32, usize)> = vec![(0, 0)];
+    while let Some((id, at)) = stack.pop() {
+        let (a, b) = (cnt[id as usize] as usize, cnt[id as usize + 1] as usize);
+        for &k in &kids[a..b] {
+            let (cid, _, is_dir, ref name) = rows[k as usize];
+            if NOISE.contains(&name.as_str()) || name.starts_with('.') {
+                continue;
+            }
+            let path = format!("{}\\{}", paths[at], name.to_ascii_lowercase());
+            if EXCLUDED.contains(&path.as_str()) {
+                continue;
+            }
+            let idx = p0.len();
+            p0.push((is_dir, name.clone()));
+            paths.push(path);
+            if is_dir {
+                stack.push((cid, idx));
+            }
+        }
+    }
+    drop(rows);
+    drop(cnt);
+    drop(kids);
+    drop(paths);
+    let n = p0.len() as f64;
+    println!("S4 loaded P0 entries={}", p0.len());
+
+    for (label, run_bytes, cap_mb) in [("Calm", 8usize << 20, 64.0f64), ("Pressure", 1usize << 20, 24.0f64)] {
+        let mut store = DiskStore::new(scratch_root().join(format!("s4-p0-{run_bytes}")));
+        let before = LIVE.load(Ordering::Relaxed);
+        PEAK.store(before, Ordering::Relaxed);
+        let began = Instant::now();
+        let mut runs = TermRuns::new(run_bytes, "s4-terms".into());
+        let mut term_buf = Vec::with_capacity(128);
+        let mut folder_ord = 0u32;
+        for (rank, (is_dir, name)) in p0.iter().enumerate() {
+            let rank = rank as u32;
+            derive::terms(name, |tag, t| {
+                term_buf.clear();
+                term_buf.push(tag);
+                term_buf.extend_from_slice(t.as_bytes());
+                runs.push(&mut store, &term_buf, rank).expect("push term");
+            });
+            if *is_dir {
+                if rank > 0 {
+                    runs.push(&mut store, b"d", rank).expect("push d");
+                    derive::terms(name, |tag, t| {
+                        if tag == b's' {
+                            term_buf.clear();
+                            term_buf.push(b'f');
+                            term_buf.extend_from_slice(t.as_bytes());
+                            runs.push(&mut store, &term_buf, folder_ord).expect("push f");
+                        }
+                    });
+                }
+                folder_ord += 1;
+            } else if let Some(dot) = name.rfind('.') {
+                if dot != 0 && dot + 1 < name.len() {
+                    term_buf.clear();
+                    term_buf.push(b'x');
+                    term_buf.extend(name[dot + 1..].bytes().map(|b| b.to_ascii_lowercase()));
+                    runs.push(&mut store, &term_buf, rank).expect("push x");
+                }
+            }
+        }
+        let built = runs
+            .finish(&mut store, "terms.fst", "post.bin")
+            .expect("finish s4");
+        let took = began.elapsed().as_secs_f64();
+        let peak_mb = (PEAK.load(Ordering::Relaxed) - before) as f64 / 1048576.0;
+        assert_eq!(store.mapped_calls.load(Ordering::Relaxed), 0, "S-4 must never call Storage::mapped");
+        let fst_b = built.fst_len as f64 / n;
+        let post_b = built.post_len as f64 / n;
+        let scratch_b = built.run_bytes as f64 / n;
+        let t_est = 97.8 + fst_b + post_b + 3.7 + scratch_b;
+        println!(
+            "S4 {label} run_bytes={run_bytes}: peak={peak_mb:.1} MB (cap {cap_mb:.0}), runs={}, terms={}, fst={:.1} B/e, post={:.1} B/e, scratch={:.1} B/e, T_est={:.1} B/e (cap 320), wall={took:.1} s",
+            built.runs, built.term_count, fst_b, post_b, scratch_b, t_est
+        );
+        assert!(peak_mb <= cap_mb, "S-4 {label} peak {peak_mb:.1} MB > {cap_mb:.0} MB");
+        assert!(t_est <= 320.0, "S-4 {label} T_est {t_est:.1} > 320 B/entry");
+        assert!(took <= 60.0, "S-4 {label} wall {took:.1} s > 60 s");
+    }
+}

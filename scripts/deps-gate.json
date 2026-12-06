@@ -2,7 +2,7 @@
   "roots": ["flashrail-core", "flashrail-index", "flashrail-match", "flashrail-native", "flashrail-supervisor"],
   "minimums": {
     "flashrail-core": 279,
-    "flashrail-index": 18,
+    "flashrail-index": 19,
     "flashrail-match": 17,
     "flashrail-native": 502,
     "flashrail-supervisor": 33

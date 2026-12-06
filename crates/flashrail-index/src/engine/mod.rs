@@ -30,4 +30,5 @@ pub mod scan;
 pub mod scope;
 pub mod storage;
 pub mod tables;
+pub mod terms;
 pub mod tree;
