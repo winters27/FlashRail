@@ -101,10 +101,20 @@ impl Index {
         Err(StoreError::Missing)
     }
 
-    /// Withdraws the units a reader could not read since the last call.
+    /// Withdraws the units a reader could not read since the last call. A reader's `(unit, n, k)`
+    /// report withdraws the unit only while `(n, k)` is still its current pair (SECTION-F13B 6.9).
     pub(super) fn heal(&mut self, io: &mut dyn EngineIo) -> Result<(), StoreError> {
         let mut sick = std::mem::take(&mut self.sick);
-        sick.append(&mut self.shared.borrow_mut().sick);
+        let shared_sick = std::mem::take(&mut self.shared.borrow_mut().sick);
+        for (id, n, k) in shared_sick {
+            if self
+                .units
+                .get(&id)
+                .is_some_and(|unit| unit.made && unit.n == n && unit.k == k)
+            {
+                sick.insert(id);
+            }
+        }
         let mut went = false;
         for id in sick {
             if self.units.get(&id).is_some_and(|unit| unit.made) {

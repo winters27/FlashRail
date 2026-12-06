@@ -75,6 +75,7 @@ fn open_under(fake: &mut Fake, scope: Scope) -> Index {
         mount: "C:".into(),
         root: 1,
         present: true,
+        time_bias: 0,
     };
     Index::open(fake, 1, scope, bounds, vec![meta]).expect("open")
 }
@@ -1392,6 +1393,7 @@ fn no_table_file_mapping_or_range_is_left_over() {
             mount: mount.into(),
             root: 1,
             present: true,
+            time_bias: 0,
         };
         Index::open(fake, 1, scope, bounds, vec![meta(0, "C:"), meta(1, "D:")]).expect("open")
     };
@@ -2286,6 +2288,7 @@ fn marking(fake: &mut Fake, scope: Scope, bounds: Bounds) -> Index {
         mount: "C:".into(),
         root: 1,
         present: true,
+        time_bias: 0,
     };
     Index::open(fake, 1, scope, bounds, vec![meta]).expect("open")
 }
@@ -2807,6 +2810,36 @@ fn a_scan_holds_what_it_was_given() {
     let mut rng = Rng::new(11);
     let mut given: Vec<u32> = Vec::new();
     let mut most = 0;
+    let mut checked_rounds = 0u32;
+    let check_orders = |scan: &Scan, store: &FakeStore, label: &str| {
+        let slots = scan.view(store).expect("slots");
+        let rank_bytes = scan.rank_order(store).expect("rank_order");
+        let time_bytes = scan.time_order(store).expect("time_order");
+        let got_rank: Vec<u32> = rank_bytes
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes(c.try_into().expect("four")))
+            .collect();
+        let got_time: Vec<u32> = time_bytes
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes(c.try_into().expect("four")))
+            .collect();
+        let mut want_rank: Vec<(u32, u32, u32)> = Vec::new();
+        let mut want_time: Vec<(u32, u32, u32)> = Vec::new();
+        for (at, sl) in slots.chunks_exact(68).enumerate() {
+            let Some(u) = scan::slot_unit(sl) else {
+                continue;
+            };
+            let (rw, tw) = scan::slot_words(sl);
+            want_rank.push((u, scan::sort_word(rw), at as u32));
+            want_time.push((u, scan::sort_word(tw), at as u32));
+        }
+        want_rank.sort_unstable();
+        want_time.sort_unstable();
+        let want_rank: Vec<u32> = want_rank.into_iter().map(|(_, _, s)| s).collect();
+        let want_time: Vec<u32> = want_time.into_iter().map(|(_, _, s)| s).collect();
+        assert_eq!(got_rank, want_rank, "{label}: rank_order mismatch");
+        assert_eq!(got_time, want_time, "{label}: time_order mismatch");
+    };
     for round in 0..400u64 {
         // Never more than the base holds; whole at times, none at times.
         let was = given.clone();
@@ -2820,11 +2853,13 @@ fn a_scan_holds_what_it_was_given() {
         let pair = (1, round / 150);
         let next = {
             let read = tables.read(&store).expect("a read");
+            let scope = UnitScope::whole();
+            let dates = Dates::default();
             let (tree, _) = current_tree(
                 &read,
                 1,
-                &UnitScope::whole(),
-                &Dates::default(),
+                &scope,
+                &dates,
                 &mut Work::default(),
             );
             let changes: Vec<Changed> = given
@@ -2835,13 +2870,26 @@ fn a_scan_holds_what_it_was_given() {
                 })
                 .collect();
             let mut next = scan.begin();
-            scan.unit(&store, &mut next, 0, pair, &read, &tree, &changes)
-                .expect("worked out");
+            scan.unit(
+                &store,
+                &mut next,
+                0,
+                pair,
+                &read,
+                &tree,
+                &scope,
+                &dates,
+                false,
+                None,
+                &changes,
+            )
+            .expect("worked out");
             next
         };
         let failing = rng.one_in(4);
-        store.fail_table_write = failing.then(|| rng.below(3) as u32);
+        store.fail_table_write = failing.then(|| rng.below(5) as u32);
         let wrote = scan.written();
+        let order_wrote = scan.order_written();
         let maps = scan.maps_held();
         let gone = scan.take(&mut store, next).expect("taken");
         let failed = failing && store.fail_table_write.take().is_none();
@@ -2849,13 +2897,21 @@ fn a_scan_holds_what_it_was_given() {
         if !new_pair {
             assert_eq!(gone, left, "round {round}");
             let grew = came > left;
-            if !failed && maps == 2 && scan.maps_held() == 2 && !grew {
+            if !failed && maps == 4 && scan.maps_held() == 4 && !grew {
+                checked_rounds += 1;
                 // The index built again at most.
                 let most = 68 * came.max(left) + 4 * (came + left) + 4 * 2_048;
                 let wrote = scan.written() - wrote;
                 assert!(wrote <= most as u64, "round {round}: {wrote} bytes");
+                let ow = scan.order_written() - order_wrote;
+                assert!(
+                    ow <= 8 * given.len() as u64,
+                    "round {round}: order_written {ow} > 8 * {}",
+                    given.len()
+                );
             }
         }
+        check_orders(&scan, &store, &format!("round {round} after take"));
         let view = base.view(&store).expect("a view");
         let slots = scan.view(&store).expect("the slots");
         let mut held: Vec<(u64, Vec<u8>)> = scan::entries(slots, 0, &[], view)
@@ -2886,8 +2942,10 @@ fn a_scan_holds_what_it_was_given() {
             scan.shrink(&mut store).expect("shrunk");
             let slots = scan.view(&store).expect("the slots");
             assert_eq!(scan::entries(slots, 0, &[], view_of(&base, &store)).count(), given.len());
+            check_orders(&scan, &store, &format!("round {round} after shrink"));
         }
     }
+    assert!(checked_rounds >= 1, "maps == 4 bound never ran");
     assert!(most > 480, "the scan held {most} at most");
     let next = scan.begin();
     scan.take(&mut store, next).expect("none");
@@ -2910,6 +2968,7 @@ fn the_scan_array_writes_what_came_and_what_left() {
     let mut rng = Rng::new(3);
     let mut names: Vec<String> = Vec::new();
     let mut most = 0;
+    let mut checked_rounds = 0u32;
     for round in 0..400 {
         let mut now: Vec<String> = names.iter().filter(|_| !rng.one_in(5)).cloned().collect();
         for _ in 0..rng.below(6) {
@@ -2923,15 +2982,23 @@ fn the_scan_array_writes_what_came_and_what_left() {
         let left = names.iter().filter(|name| !now.contains(name)).count();
         let shown: Vec<&str> = now.iter().map(String::as_str).collect();
         let was = index.shared().borrow().scan.written();
+        let order_was = index.shared().borrow().scan.order_written();
         let maps_were = index.shared().borrow().scan.maps_held();
         let appended = batch(&mut index, &mut fake, vec![d(&shown)]);
         assert_eq!(appended, came + left > 0 || round == 0, "round {round}");
         let wrote = index.shared().borrow().scan.written() - was;
+        let order_wrote = index.shared().borrow().scan.order_written() - order_was;
         // A slot and at most two places of the index each, and the index built again; the files'
         // making aside.
-        if maps_were == 2 {
+        if maps_were == 4 {
+            checked_rounds += 1;
             let most_now = 68 * came.max(left) + 4 * (came + left) + 4 * 64;
             assert!(wrote <= most_now as u64, "round {round}: {wrote} bytes for {came} and {left}");
+            assert!(
+                order_wrote <= 8 * now.len() as u64,
+                "round {round}: order_written {order_wrote} > 8 * {}",
+                now.len()
+            );
         }
         let want: Vec<String> = now.iter().map(|name| format!("C:\\D\\{name}")).collect();
         let mut got = paths(&index, &fake);
@@ -2939,11 +3006,12 @@ fn the_scan_array_writes_what_came_and_what_left() {
         assert_eq!(got, want, "round {round}");
         assert_eq!(index.shared().borrow().changed_in(&fake.store, 0, 2), now.len());
         assert_eq!(fake.store.maps_held(), maps(&index), "round {round}");
-        assert!(scan_files(&fake) <= 2, "round {round}");
+        assert!(scan_files(&fake) <= 4, "round {round}");
         assert!(index.search().liveness(&fake.store).is_ok(), "round {round}");
         most = most.max(now.len());
         names = now;
     }
+    assert!(checked_rounds >= 1, "maps_were == 4 bound never ran");
     assert!(most > 10, "the entries were at most {most}");
     let was = index.shared().borrow().scan.written();
     let shown: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -2981,7 +3049,10 @@ fn a_scan_array_grows_shrinks_and_reads_the_base() {
     index.start(false);
     settle(&mut index, &mut fake);
     let shrunk = index.parts(&fake).expect("the parts").scan;
-    assert!(shrunk <= 1_500 * 68 + 4_096 + 4 * 4_096, "{shrunk} after a rewrite, {grown} before");
+    assert!(
+        shrunk <= 1_500 * 76 + 4_096 + 6 * 4_096,
+        "{shrunk} after a rewrite, {grown} before"
+    );
     assert_eq!(paths(&index, &fake).len(), 1_501);
     assert_eq!(index.shared().borrow().changed_in(&fake.store, 0, 2), 1_500);
     // Into the base, then D moves to E: its files answer from the base's bytes.
@@ -3003,7 +3074,7 @@ fn a_scan_array_grows_shrinks_and_reads_the_base() {
     fake.process_ended();
     let index = open(&mut fake);
     assert_eq!(paths(&index, &fake), got);
-    assert_eq!((scan_files(&fake), fake.store.maps_held()), (2, maps(&index)));
+    assert_eq!((scan_files(&fake), fake.store.maps_held()), (4, maps(&index)));
 }
 
 /// A scan write that fails, whichever it is, fails no publish: the entries answer from memory,
@@ -3011,7 +3082,7 @@ fn a_scan_array_grows_shrinks_and_reads_the_base() {
 #[test]
 fn a_scan_write_that_fails_fails_no_publish() {
     let mut failed = 0;
-    for nth in 0..16 {
+    for nth in 0..24 {
         let mut fake = Fake::new(1);
         let mut index = first(&mut fake, scope());
         settle(&mut index, &mut fake);
@@ -3025,16 +3096,16 @@ fn a_scan_write_that_fails_fails_no_publish() {
         assert_eq!(paths(&index, &fake), shown, "write {nth}");
         assert_eq!(index.search().liveness(&fake.store), Ok(()), "write {nth}");
         if index.counts.reloads == 0 {
-            // Past the tables' own: the scan's slots, then its index.
+            // Past the tables' own: any of the scan's four puts (slots, index, rank, time).
             failed += 1;
-            assert_eq!(index.shared().borrow().scan.maps_held(), 1, "write {nth}");
+            assert_eq!(index.shared().borrow().scan.maps_held(), 3, "write {nth}");
         }
         assert!(batch(&mut index, &mut fake, vec![d(&["a.txt", "b.txt"])]));
-        assert_eq!(index.shared().borrow().scan.maps_held(), 2, "write {nth}");
+        assert_eq!(index.shared().borrow().scan.maps_held(), 4, "write {nth}");
         assert_eq!(fake.store.maps_held(), maps(&index), "write {nth}");
         assert_eq!(paths(&index, &fake), ["C:\\D\\a.txt", "C:\\D\\b.txt", "C:\\top.txt"]);
     }
-    assert!(failed >= 2, "only {failed} writes were the scan's");
+    assert!(failed >= 4, "only {failed} writes were the scan's");
 }
 
 // ------------------------------------------------------------------ the guards
@@ -3046,6 +3117,7 @@ fn two_units(fake: &mut Fake) -> Index {
         mount: mount.into(),
         root: 1,
         present: true,
+        time_bias: 0,
     };
     let scope = Scope {
         roots: vec!["C:\\".into(), "D:\\".into()],
@@ -3116,6 +3188,7 @@ fn withdrawn(fake: &mut Fake, mut index: Index, reads: Reads, what: &str) {
                 mount: "D:".into(),
                 root: 1,
                 present: false,
+                time_bias: 0,
             };
             let back = UnitMeta {
                 present: true,
@@ -3290,6 +3363,7 @@ fn an_open_that_fails_leaves_nothing() {
         mount: "C:".into(),
         root: 1,
         present: true,
+        time_bias: 0,
     };
     let bounds = Bounds {
         growth: 4096,
@@ -3319,6 +3393,7 @@ fn slow(fake: &mut Fake, mem_check_bytes: u64) -> Index {
         mount: "C:".into(),
         root: 1,
         present: true,
+        time_bias: 0,
     };
     Index::open(fake, 1, scope(), bounds, vec![meta]).expect("open")
 }
@@ -3498,6 +3573,7 @@ fn a_critical_reading_mid_build_abandons_it_and_waits() {
         mount: "C:".into(),
         root: 1,
         present: true,
+        time_bias: 0,
     };
     let mut small = Index::open(&mut other, 1, scope(), bounds, vec![meta]).expect("open");
     let names: Vec<String> = (0..400).map(|at| format!("a name long enough {at:03}.txt")).collect();
@@ -3619,6 +3695,7 @@ fn a_due_rebuild_waits_for_power_space_and_its_unit() {
         mount: "C:".into(),
         root: 1,
         present: false,
+        time_bias: 0,
     };
     let here = UnitMeta {
         present: true,
@@ -4008,6 +4085,7 @@ fn step_equals_the_model_s_walk() {
             mount: "C:".into(),
             source: Source::Journal,
             present: true,
+            time_bias: 0,
             root,
         };
         let model = Model::new(vec![unit], model_scope);
@@ -4495,6 +4573,7 @@ impl Crawled {
                 mount: info.display.clone(),
                 root: info.root as u64,
                 present: info.present,
+                time_bias: info.time_bias,
             })
             .collect();
         let scope = Scope {
@@ -9613,6 +9692,7 @@ fn a_held_due_rebuild_skips_live_bytes() {
         mount: "C:".into(),
         root: 1,
         present: true,
+        time_bias: 0,
     };
     let mut index = Index::open(&mut fake, 1, scope(), bounds, vec![meta]).expect("open");
     assert!(batch(&mut index, &mut fake, vec![root(), d(&["a.txt", "b.txt"])]));

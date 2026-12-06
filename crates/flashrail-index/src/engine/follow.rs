@@ -1747,6 +1747,7 @@ fn metas_of(derived: &[UnitInfo]) -> Vec<UnitMeta> {
             mount: info.display.clone(),
             root: info.root as u64,
             present: info.present,
+            time_bias: info.time_bias,
         })
         .collect()
 }

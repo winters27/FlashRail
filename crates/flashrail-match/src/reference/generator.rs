@@ -755,6 +755,7 @@ pub fn world(wide: Option<u32>) -> Model {
             mount: "C:".into(),
             source: Source::Journal,
             present: true,
+            time_bias: 0,
             root: c,
         },
         Unit {
@@ -762,6 +763,7 @@ pub fn world(wide: Option<u32>) -> Model {
             mount: "D:".into(),
             source: Source::Journal,
             present: true,
+            time_bias: 0,
             root: d,
         },
         Unit {
@@ -769,6 +771,7 @@ pub fn world(wide: Option<u32>) -> Model {
             mount: "E:".into(),
             source: Source::Watch,
             present: true,
+            time_bias: 0,
             root: e,
         },
     ];

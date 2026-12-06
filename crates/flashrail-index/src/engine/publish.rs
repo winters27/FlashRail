@@ -60,6 +60,8 @@ pub struct UnitView {
     /// Whether the base's bits, demotion, hashes and root spellings match this publish
     /// (SECTION-F13B 1).
     pub strict: bool,
+    /// FAT local-to-UTC bias in seconds (0 for NTFS and exFAT; SECTION-F13B 6.7).
+    pub time_bias: i32,
 }
 
 impl UnitView {
@@ -133,8 +135,9 @@ pub struct Shared {
     pub next: Option<Next>,
     /// The scan array of the value mapped.
     pub scan: Scan,
-    /// Units whose bytes did not decode for a query: the writer withdraws them.
-    pub sick: BTreeSet<u32>,
+    /// Units whose bytes did not decode for a query, tagged with the `(unit, n, k)` pair that
+    /// failed: `heal` withdraws the unit only while that pair is still current (SECTION-F13B 6.9).
+    pub sick: BTreeSet<(u32, u64, u64)>,
     pub anchoring: Anchoring,
     rows: Option<(u64, Rc<Vec<Row>>)>,
     /// The last queries' answers, each at its widest asked limit, for the value mapped: a shorter
@@ -204,33 +207,195 @@ impl Shared {
     }
 }
 
-/// The position of a path among the base's entries in path byte order, from the tree: one
-/// binary search of byte-ordered keys per folder level, no path built (design 4.2, anchors).
-/// The descent to `folder` is done once a folder and kept in `descended`.
-pub(super) fn anchor(
+/// The governing first root of a placed folder in settings order (SECTION-F13B 6.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FirstRoot {
+    pub written: u16,
+    pub root_key: u64,
+    /// `None` when `folder == root_key` (depth 0: entry's own name tests `SYSTEM`);
+    /// `Some(true)` when the component directly below `root_key` on the way to `folder` is in
+    /// `SYSTEM`; `Some(false)` otherwise.
+    pub below_system: Option<bool>,
+}
+
+/// Climbs from `folder` to `tree.root`, then walks down through `ordinary` steps to find the
+/// answering root of smallest settings index that enters `folder` (SECTION-F13B 6.2).
+pub fn first_root(
     base: &BaseView<'_>,
     tree: &Tree,
+    scope: &UnitScope,
+    dates: &Dates,
     folder: u64,
-    entry: &EntryIn<'_>,
-    descended: &mut HashMap<u64, Option<(u32, usize)>>,
-    work: &mut Anchoring,
-) -> (u32, u32) {
-    let at = *descended.entry(folder).or_insert_with(|| {
-        work.descents += 1;
-        let names = tree.path(base, folder).unwrap_or_default();
-        // Down through the base by the folder's path, as far as the base holds it.
-        let mut ordinal = 0u32;
-        for name in &names {
-            work.key_searches += 1;
-            match find_key(base, ordinal, name, true) {
-                (_, Some(next)) => ordinal = next,
-                (_, None) => return None,
+) -> Option<FirstRoot> {
+    let mut chain: Vec<(u64, &[u8], u64, Kind)> = Vec::new();
+    let mut at = folder;
+    while at != tree.root {
+        let (parent, name, kind) = tree.place_and_kind(base, at)?;
+        chain.push((parent, name, at, kind));
+        at = parent;
+        if chain.len() > 4096 {
+            return None;
+        }
+    }
+    let root_written = |key: u64| -> Option<u16> {
+        tree.roots
+            .iter()
+            .find(|(_, k)| *k == key)
+            .map(|(w, _)| *w)
+    };
+    let mut active: Vec<FirstRoot> = Vec::new();
+    if let Some(written) = root_written(tree.root) {
+        active.push(FirstRoot {
+            written,
+            root_key: tree.root,
+            below_system: None,
+        });
+    }
+    let mut ctx = super::scope::start(scope, dates);
+    for &(parent, name, child, kind) in chain.iter().rev() {
+        let case = tree.case_of(base, parent);
+        let judged = step(scope, dates, &ctx, case, name, kind);
+        if !judged.ordinary {
+            active.clear();
+        } else {
+            let is_sys = text(name).is_some_and(|n| SYSTEM.contains(&n));
+            for fr in &mut active {
+                if fr.below_system.is_none() {
+                    fr.below_system = Some(is_sys);
+                }
             }
         }
-        Some((ordinal, names.len()))
+        ctx = judged.context;
+        if let Some(written) = root_written(child) {
+            active.push(FirstRoot {
+                written,
+                root_key: child,
+                below_system: None,
+            });
+        }
+    }
+    active
+        .into_iter()
+        .filter(|fr| !(scope.drop_system && fr.below_system == Some(true)))
+        .min_by_key(|fr| fr.written)
+}
+
+/// Whether `entry_name` inside a folder governed by `fr` is demoted (SECTION-F13B 6.2).
+pub fn demoted_of(fr: Option<FirstRoot>, drop_system: bool, entry_name: &[u8]) -> bool {
+    if drop_system {
+        return false;
+    }
+    match fr {
+        Some(FirstRoot {
+            below_system: Some(d),
+            ..
+        }) => d,
+        Some(FirstRoot {
+            below_system: None,
+            ..
+        }) => text(entry_name).is_some_and(|n| SYSTEM.contains(&n)),
+        None => false,
+    }
+}
+
+/// Whether a named root `key` is entered as an ordinary folder by its parent's walk
+/// (SECTION-F13B 6.2, 6.3 part 2).
+pub(super) fn root_entered(
+    base: &BaseView<'_>,
+    tree: &Tree,
+    scope: &UnitScope,
+    dates: &Dates,
+    key: u64,
+) -> bool {
+    if key == tree.root {
+        return false;
+    }
+    let mut chain: Vec<(u64, &[u8], u64, Kind)> = Vec::new();
+    let mut at = key;
+    while at != tree.root {
+        let Some((parent, name, kind)) = tree.place_and_kind(base, at) else {
+            return false;
+        };
+        chain.push((parent, name, at, kind));
+        at = parent;
+        if chain.len() > 4096 {
+            return false;
+        }
+    }
+    let mut ctx = super::scope::start(scope, dates);
+    let mut last_ordinary = false;
+    for &(parent, name, _, kind) in chain.iter().rev() {
+        let case = tree.case_of(base, parent);
+        let judged = step(scope, dates, &ctx, case, name, kind);
+        last_ordinary = judged.ordinary;
+        ctx = judged.context;
+    }
+    last_ordinary
+}
+
+/// Cached per-folder descent result for [`anchor`].
+#[derive(Clone, Copy, Debug)]
+pub struct FolderAnchor {
+    pos: FolderPos,
+    first_root: Option<FirstRoot>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum FolderPos {
+    Held(u32),
+    Missing(u32),
+}
+
+/// Exact lower-bound rank and time anchor words `(d << 31 | count)` of a change entry
+/// (SECTION-F13B 6.2): descends the base by `folder`'s components through `kids.bin`'s byte
+/// order; for a folder missing from the base, uses the exact insertion point of `name\` in its
+/// deepest base ancestor; demotion follows [`first_root`].
+#[allow(clippy::too_many_arguments)]
+pub fn anchor(
+    base: &BaseView<'_>,
+    tree: &Tree,
+    scope: &UnitScope,
+    dates: &Dates,
+    drop_system: bool,
+    folder: u64,
+    entry: &EntryIn<'_>,
+    descended: &mut HashMap<u64, FolderAnchor>,
+    work: &mut Anchoring,
+) -> (u32, u32) {
+    let fa = *descended.entry(folder).or_insert_with(|| {
+        work.descents += 1;
+        let names = tree.path(base, folder).unwrap_or_default();
+        let mut ordinal = 0u32;
+        let mut pos = FolderPos::Held(0);
+        let mut held = true;
+        for name in &names {
+            work.key_searches += 1;
+            let (at, child) = find_key(base, ordinal, name, true);
+            if let Some(next) = child {
+                ordinal = next;
+            } else {
+                let items = base.items(ordinal);
+                let insert_pos = match (at < items.len() / 4).then(|| BaseView::item(items, at)) {
+                    Some(item) if item & SUB != 0 => base.sub(item & !SUB).0,
+                    Some(item) => base.prank(item),
+                    None => base.sub(ordinal).1,
+                };
+                pos = FolderPos::Missing(insert_pos);
+                held = false;
+                break;
+            }
+        }
+        if held {
+            pos = FolderPos::Held(ordinal);
+        }
+        let fr = first_root(base, tree, scope, dates, folder);
+        FolderAnchor {
+            pos,
+            first_root: fr,
+        }
     });
-    let position = match at {
-        Some((ordinal, _)) => {
+    let position = match fa.pos {
+        FolderPos::Held(ordinal) => {
             work.key_searches += 1;
             let (at, _) = find_key(base, ordinal, entry.name, false);
             let items = base.items(ordinal);
@@ -240,11 +405,10 @@ pub(super) fn anchor(
                 None => base.sub(ordinal).1,
             }
         }
-        // The folder lies where the base holds nothing: its place is past its deepest base
-        // ancestor's block; ties among change entries break by their paths.
-        None => 0,
+        FolderPos::Missing(insert_pos) => insert_pos,
     };
-    let demoted = false;
+    let demoted = demoted_of(fa.first_root, drop_system, entry.name);
+    let d_bit = if demoted { 1u32 << 31 } else { 0 };
     let chars = order::chars(entry.name);
     let bucket = order::bucket(demoted, chars);
     let (mut lo, mut hi) = (base.bucket_start(bucket), base.bucket_start(bucket + 1));
@@ -257,9 +421,13 @@ pub(super) fn anchor(
             hi = mid;
         }
     }
-    let rank_anchor = lo;
+    let rank_anchor = d_bit | lo;
     let mine = order::time_key(demoted, entry.time, position);
-    let (mut lo, mut hi) = (0, base.header.tdemoted);
+    let (mut lo, mut hi) = if demoted {
+        (base.header.tdemoted, base.entries())
+    } else {
+        (0, base.header.tdemoted)
+    };
     work.order_searches += 1;
     while lo < hi {
         let mid = (lo + hi) / 2;
@@ -271,7 +439,7 @@ pub(super) fn anchor(
             hi = mid;
         }
     }
-    (rank_anchor, lo)
+    (rank_anchor, d_bit | lo)
 }
 
 /// The first of a folder's path keys at or past `(name, sub)`, and the child folder when that
@@ -326,7 +494,7 @@ impl Search {
         }
         let rows = {
             let slots = shared.scan.view(store).ok()?;
-            let under = Cell::new(None);
+            let under: Cell<Option<(u32, u64, u64)>> = Cell::new(None);
             let Some(rows) = guarded(|| walk(&value, store, slots, &under)).ok()? else {
                 shared.sick.extend(under.get());
                 return None;
@@ -373,7 +541,7 @@ impl Search {
         // can answer are made, then ordered under the D309 (b) ranking rules.
         let judge = Judge::new(query, only_in, now, offset_secs, bucket);
         let mut by_root: Vec<Vec<Row>> = vec![Vec::new(); value.roots.len()];
-        let under = Cell::new(None);
+        let under: Cell<Option<(u32, u64, u64)>> = Cell::new(None);
         let read = {
             let shared = self.shared.borrow();
             let Ok(slots) = shared.scan.view(store) else {
@@ -382,11 +550,12 @@ impl Search {
             guarded(|| {
                 visit(&value, store, slots, &under, &mut |at, seen| {
                     // A panic of the judge is no unit's bytes.
+                    let was = under.get();
                     under.set(None);
                     if judge.passes(seen) {
                         by_root[at].push(seen.row());
                     }
-                    under.set(Some(seen.unit));
+                    under.set(was);
                 })
             })
         };
@@ -430,7 +599,7 @@ impl Search {
         let Some(value) = value else {
             return Ok(());
         };
-        let under = Cell::new(None);
+        let under: Cell<Option<(u32, u64, u64)>> = Cell::new(None);
         let read = {
             let shared = self.shared.borrow();
             shared
@@ -457,7 +626,7 @@ fn liveness_of(
     value: &Published,
     store: &dyn Storage,
     slots: &[u8],
-    under: &Cell<Option<u32>>,
+    under: &Cell<Option<(u32, u64, u64)>>,
 ) -> Result<Result<(), String>, StoreError> {
     let mut walked: HashSet<Answered> = HashSet::new();
     visit(value, store, slots, under, &mut |_, seen| {
@@ -465,7 +634,7 @@ fn liveness_of(
     })?;
     let mut live: HashSet<Answered> = HashSet::new();
     for unit in value.units.iter().filter(|unit| unit.present) {
-        under.set(Some(unit.unit));
+        under.set(Some((unit.unit, unit.n, unit.k)));
         let base = unit.base.view(store)?;
         let tree = &*unit.tree;
         for rank in 0..base.entries() {
@@ -601,7 +770,7 @@ fn visit(
     value: &Published,
     store: &dyn Storage,
     slots: &[u8],
-    under: &Cell<Option<u32>>,
+    under: &Cell<Option<(u32, u64, u64)>>,
     each: &mut dyn FnMut(usize, &Seen<'_>),
 ) -> Result<(), StoreError> {
     for (at_root, root) in value.roots.iter().enumerate() {
@@ -612,7 +781,7 @@ fn visit(
         else {
             continue;
         };
-        under.set(Some(unit.unit));
+        under.set(Some((unit.unit, unit.n, unit.k)));
         let base = unit.base.view(store)?;
         let base = &base;
         let list = unit.list(store)?;
@@ -752,7 +921,7 @@ fn walk(
     value: &Published,
     store: &dyn Storage,
     slots: &[u8],
-    under: &Cell<Option<u32>>,
+    under: &Cell<Option<(u32, u64, u64)>>,
 ) -> Result<Vec<Row>, StoreError> {
     let mut by_root: Vec<Vec<Row>> = vec![Vec::new(); value.roots.len()];
     visit(value, store, slots, under, &mut |at, seen| by_root[at].push(seen.row()))?;

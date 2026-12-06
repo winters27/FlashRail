@@ -249,6 +249,29 @@ impl Tree {
         }
     }
 
+    /// Zero-allocation lookup of a placed folder's parent key, name bytes and kind (used by
+    /// 6.3 chain comparison without allocating per folder).
+    pub fn place_and_kind<'a>(
+        &'a self,
+        base: &BaseView<'a>,
+        key: u64,
+    ) -> Option<(u64, &'a [u8], Kind)> {
+        if let Some(place) = self.placed.get(key) {
+            return Some((place.parent, place.name, place.kind));
+        }
+        let ordinal = base.ordinal(key)?;
+        if self.state_of(ordinal) & HERE == 0 {
+            return None;
+        }
+        match base.folder_entry(ordinal) {
+            Some(rank) => {
+                let entry = base.entry(rank);
+                Some((base.folder_key(entry.folder), entry.name, entry.kind))
+            }
+            None => Some((0, &[], Kind::Folder)),
+        }
+    }
+
     pub fn is_placed(&self, base: &BaseView<'_>, key: u64) -> bool {
         self.place_of(base, key).is_some()
     }

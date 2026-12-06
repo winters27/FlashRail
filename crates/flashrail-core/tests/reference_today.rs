@@ -355,6 +355,7 @@ fn fixture_model(seed: u64, at: &Path) -> (Model, Vec<String>, Vec<String>) {
             mount,
             source: Source::Journal,
             present: true,
+            time_bias: 0,
             root,
         }],
         scope,

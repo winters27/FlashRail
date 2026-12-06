@@ -225,6 +225,7 @@ pub fn meta() -> UnitMeta {
         mount: "C:".into(),
         root: ROOT,
         present: true,
+        time_bias: 0,
     }
 }
 
@@ -1567,6 +1568,7 @@ fn the_job_unit_is_the_job_s_or_the_busiest() {
         mount: "D:".into(),
         root: ROOT,
         present: true,
+        time_bias: 0,
     };
     let mut index =
         Index::open(&mut fake, 1, scope(), small_bounds(), vec![meta(), other]).expect("open");

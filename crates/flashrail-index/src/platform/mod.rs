@@ -48,6 +48,8 @@ pub struct UnitInfo {
     pub present: bool,
     /// The root folder's key.
     pub root: FolderKey,
+    /// FAT local-to-UTC bias in seconds (0 for NTFS and exFAT; SECTION-F13B 6.7).
+    pub time_bias: i32,
 }
 
 pub trait Volumes {

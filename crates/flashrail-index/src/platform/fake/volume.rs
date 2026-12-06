@@ -300,6 +300,8 @@ pub struct FakeUnit {
     pub mount: String,
     pub source: SourceKind,
     pub present: bool,
+    /// FAT local-to-UTC bias in seconds (0 for NTFS and exFAT; SECTION-F13B 6.7).
+    pub time_bias: i32,
     /// Bumped when the unit goes: a root handle of an older generation fails.
     pub generation: u32,
     pub root: FakeNode,
@@ -446,6 +448,7 @@ impl Disk {
             mount: mount.to_string(),
             source,
             present: true,
+            time_bias: 0,
             generation: 1,
             root,
             journal: Journal::new(u64::from(id) + 1, 4_096),
@@ -966,6 +969,7 @@ impl Volumes for Disk {
                 source: unit.source,
                 present: unit.present,
                 root: unit.root.key,
+                time_bias: unit.time_bias,
             });
         }
         self.opened = self

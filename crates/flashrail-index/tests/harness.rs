@@ -3405,6 +3405,7 @@ impl Toy {
                     Source::Watch
                 },
                 present,
+                time_bias: 0,
                 root: node,
             });
         }
@@ -4841,6 +4842,7 @@ fn engine_bounds(bounds: Bounds) -> EngineBounds {
         marked: 65_536,
         kept: 4_096,
         paid: 32_768,
+        search: flashrail_index::engine::index::SearchBounds::FULL,
     }
 }
 

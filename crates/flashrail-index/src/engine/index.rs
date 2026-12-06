@@ -41,6 +41,49 @@ mod rebuild;
 
 pub(super) use health::guarded;
 
+/// Forces a specific search route in harness tests (SECTION-F13B 6.8).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ForceRoute {
+    #[default]
+    None,
+    Routes,
+    Pass,
+}
+
+/// Search thresholds carried by [`Bounds`] (SECTION-F13B 6.8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchBounds {
+    pub route_share: u32,
+    pub side_cap: u32,
+    pub seed_cap: u32,
+    pub folder_check: u32,
+    pub folder_terms: u32,
+    pub dense: u32,
+    pub cursors: u32,
+    pub bit_sets: u32,
+    pub gather_share: u32,
+    pub budget: u32,
+    pub every: u32,
+    pub force: ForceRoute,
+}
+
+impl SearchBounds {
+    pub const FULL: SearchBounds = SearchBounds {
+        route_share: 8,
+        side_cap: 16_384,
+        seed_cap: 16_384,
+        folder_check: 4_096,
+        folder_terms: 4_096,
+        dense: 65_536,
+        cursors: 4_096,
+        bit_sets: 8,
+        gather_share: 8,
+        budget: 8,
+        every: 4_096,
+        force: ForceRoute::None,
+    };
+}
+
 /// What makes a job due (design 4.1, D219: none of them holds anything).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
@@ -72,6 +115,8 @@ pub struct Bounds {
     pub kept: u64,
     /// Header-only records at which a rebuild falls due while a deep listing pays (D323).
     pub paid: u64,
+    /// Search thresholds (SECTION-F13B 6.8).
+    pub search: SearchBounds,
 }
 
 impl Bounds {
@@ -90,6 +135,7 @@ impl Bounds {
         marked: 65_536,
         kept: 4_096,
         paid: 32_768,
+        search: SearchBounds::FULL,
     };
 }
 
@@ -124,6 +170,8 @@ pub struct UnitMeta {
     pub mount: String,
     pub root: u64,
     pub present: bool,
+    /// FAT local-to-UTC bias in seconds (0 for NTFS and exFAT; SECTION-F13B 6.7).
+    pub time_bias: i32,
 }
 
 /// One folder's listing, as the follower hands it: what the folder says of itself (its stamp
@@ -861,6 +909,7 @@ impl Index {
                     mount: String::new(),
                     root: base.header.root,
                     present: false,
+                    time_bias: 0,
                 });
             // The replay and one derivation decode every structure the tree walks: a pair that
             // makes them panic is withdrawn as a corrupt one is (its files deleted below), and
@@ -2398,12 +2447,26 @@ impl Index {
     fn publish(&mut self, io: &mut dyn EngineIo) -> Result<(), StoreError> {
         let mut units = Vec::new();
         // A unit whose bytes do not decode is withdrawn, and the rest is worked out again.
+        let prev_mapped = self.shared.borrow().mapped.clone();
         let next = loop {
             let mut next = self.shared.borrow().scan.begin();
             let mut sick = None;
             for unit in self.units.values_mut() {
                 let mut work = Work::default();
                 let scope = &unit.scope;
+                let old = prev_mapped.as_ref().and_then(|mapped| {
+                    mapped
+                        .units
+                        .iter()
+                        .find(|u| u.unit == unit.meta.id)
+                        .map(|u| super::scan::OldUnit {
+                            pair: (u.n, u.k),
+                            tree: &u.tree,
+                            scope: &u.scope,
+                            dates: &u.dates,
+                            drop_system: mapped.drop_system,
+                        })
+                });
                 let derived = guarded(|| {
                     let tables = unit.tables.read(io.stored())?;
                     let (tree, changes) = current_tree(
@@ -2421,6 +2484,10 @@ impl Index {
                         pair,
                         &tables,
                         &tree,
+                        &scope.scope,
+                        &scope.dates,
+                        self.scope.drop_system,
+                        old,
                         &changes,
                     )?;
                     Ok(tree)
@@ -2529,6 +2596,7 @@ impl Index {
                 scope: unit.scope.scope.clone(),
                 dates: unit.scope.dates.clone(),
                 strict,
+                time_bias: unit.meta.time_bias,
             });
         }
         self.generation += 1;

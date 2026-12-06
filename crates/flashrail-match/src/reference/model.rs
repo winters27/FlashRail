@@ -239,6 +239,8 @@ pub struct Unit {
     pub mount: String,
     pub source: Source,
     pub present: bool,
+    /// FAT local-to-UTC bias in seconds (0 for NTFS and exFAT; SECTION-F13B 6.7).
+    pub time_bias: i32,
     pub root: Node,
 }
 
@@ -1744,6 +1746,7 @@ mod tests {
             mount: "C:".into(),
             source: Source::Journal,
             present: true,
+            time_bias: 0,
             root,
         }];
         let mut scope = Scope::today(

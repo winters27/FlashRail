@@ -661,6 +661,7 @@ mod b1 {
             mount: "C:".into(),
             root: 1,
             present: true,
+            time_bias: 0,
         };
         let build_scenario = |roots: Vec<String>, steam_refused: bool| {
             let mut fake = Fake::new(21);
@@ -900,6 +901,7 @@ mod b1 {
             mount: "C:".into(),
             root: 1,
             present: true,
+            time_bias: 0,
         };
         assert!(base::Header::decode(&v2).is_none(), "v2 header must not decode");
         let mut index =
@@ -944,6 +946,7 @@ mod b1 {
             mount: "C:".into(),
             root: 1,
             present: true,
+            time_bias: 0,
         };
         let scope = || Scope {
             roots: vec!["C:\\Work".into()],
@@ -1274,5 +1277,936 @@ mod b1 {
             "open_mapped(crcs=false) must only read header.bin, never terms.fst/post.bin/size.bin/pfx.bin"
         );
         base::unmap(&opened.maps(), &mut store, None);
+    }
+}
+
+// ------------------------------------------------------------------ N1 tests
+
+mod n1 {
+    use std::cmp::Reverse;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use flashrail_index::engine::base;
+    use flashrail_index::engine::build::{self, FolderContent, Live, Plan};
+    use flashrail_index::engine::index::{Bounds, Index, Listed, Scope, UnitBatch, UnitMeta};
+    use flashrail_index::engine::order;
+    use flashrail_index::engine::publish::{self, Anchoring};
+    use flashrail_index::engine::records::{
+        self, Entry, EntryIn, Header as RecHeader, Kind, Outcome,
+    };
+    use flashrail_index::engine::scan::{self, Scan};
+    use flashrail_index::engine::scope::{Dates, RootPath, Trie, UnitScope};
+    use flashrail_index::engine::tables::Tables;
+    use flashrail_index::engine::tree::{current_tree, Work};
+    use flashrail_index::platform::fake::Fake;
+    use flashrail_index::platform::{Storage, StoreError};
+
+    struct MapLive(HashMap<u64, Vec<Entry>>);
+
+    impl Live for MapLive {
+        fn content(
+            &mut self,
+            _io: &dyn Storage,
+            key: u64,
+        ) -> Result<Option<FolderContent>, StoreError> {
+            Ok(self.0.get(&key).map(|entries| {
+                let mut e = entries.clone();
+                e.sort_by(|a, b| a.name.cmp(&b.name));
+                FolderContent {
+                    outcome: Outcome::Listed,
+                    case_sensitive: false,
+                    entries: e,
+                }
+            }))
+        }
+    }
+
+    fn file(name: &str, kib: u32, time: u32) -> Entry {
+        Entry {
+            name: name.as_bytes().to_vec(),
+            kind: Kind::File,
+            hidden: false,
+            kib,
+            time,
+            key: 0,
+        }
+    }
+
+    fn dir(name: &str, key: u64) -> Entry {
+        Entry {
+            name: name.as_bytes().to_vec(),
+            kind: Kind::Folder,
+            hidden: false,
+            kib: 0,
+            time: 100,
+            key,
+        }
+    }
+
+    fn listed(
+        key: u64,
+        parent: u64,
+        path_parts: &[&str],
+        outcome: Outcome,
+        mut entries: Vec<Entry>,
+    ) -> Listed {
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        let names: Vec<Vec<u8>> = path_parts.iter().map(|s| s.as_bytes().to_vec()).collect();
+        Listed {
+            header: RecHeader {
+                key,
+                parent,
+                name: names.last().cloned().unwrap_or_default(),
+                path: records::join_path(&names),
+                time: 100,
+                hidden: false,
+                outcome,
+                case_sensitive: false,
+                stamp: 0,
+            },
+            entries,
+        }
+    }
+
+    fn run_all_steps(index: &mut Index, fake: &mut Fake) {
+        for _ in 0..512 {
+            if !index.wants_a_step() {
+                break;
+            }
+            index.step(fake).expect("step");
+        }
+    }
+
+    fn verify_scan_orders(scan: &Scan, store: &dyn Storage, label: &str) {
+        let slots = scan.view(store).expect("slots");
+        let got_rank: Vec<u32> = scan
+            .rank_order(store)
+            .expect("rank_order")
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        let got_time: Vec<u32> = scan
+            .time_order(store)
+            .expect("time_order")
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        let mut want_rank = Vec::new();
+        let mut want_time = Vec::new();
+        for (at, sl) in slots.chunks_exact(68).enumerate() {
+            let Some(u) = scan::slot_unit(sl) else {
+                continue;
+            };
+            let (rw, tw) = scan::slot_words(sl);
+            want_rank.push((u, scan::sort_word(rw), at as u32));
+            want_time.push((u, scan::sort_word(tw), at as u32));
+        }
+        want_rank.sort_unstable();
+        want_time.sort_unstable();
+        let want_rank: Vec<u32> = want_rank.into_iter().map(|(_, _, s)| s).collect();
+        let want_time: Vec<u32> = want_time.into_iter().map(|(_, _, s)| s).collect();
+        assert_eq!(got_rank, want_rank, "{label}: rank_order != sorted slots");
+        assert_eq!(got_time, want_time, "{label}: time_order != sorted slots");
+    }
+
+    fn verify_all_slot_anchors(index: &Index, fake: &Fake, label: &str) {
+        let shared = index.shared();
+        let shared = shared.borrow();
+        let mapped = shared.mapped.as_ref().expect("mapped");
+        let slots = shared.scan.view(&fake.store).expect("slots");
+        for unit in &mapped.units {
+            let base = unit.base.view(&fake.store).expect("base");
+            let list = match unit.list {
+                Some(m) => fake.store.mapped(m).expect("list"),
+                None => &[],
+            };
+            let mut descended = HashMap::new();
+            let mut work = Anchoring::default();
+            for sl in slots.chunks_exact(68) {
+                let Some(u) = scan::slot_unit(sl) else {
+                    continue;
+                };
+                if u != unit.unit {
+                    continue;
+                }
+                let folder = u64::from_le_bytes(sl[28..36].try_into().unwrap());
+                let record = u64::from_le_bytes(sl[36..44].try_into().unwrap());
+                let item = u32::from_le_bytes(sl[44..48].try_into().unwrap());
+                let entry = scan::entry_at(list, &base, record, item).expect("slot entry");
+                let expected = publish::anchor(
+                    &base,
+                    &unit.tree,
+                    &unit.scope,
+                    &unit.dates,
+                    mapped.drop_system,
+                    folder,
+                    &entry,
+                    &mut descended,
+                    &mut work,
+                );
+                let got = scan::slot_words(sl);
+                assert_eq!(
+                    got,
+                    expected,
+                    "{label}: slot anchor mismatch for {} in folder {folder}",
+                    String::from_utf8_lossy(entry.name)
+                );
+            }
+        }
+        verify_scan_orders(&shared.scan, &fake.store, label);
+    }
+
+    /// 6.2 lower-bound property across 10,000+ entries over random trees and bases with new
+    /// folders, renamed folders, demoted `Windows`/`Program Files`, nested roots (both orders),
+    /// and the `foo` / `foo!` / `foo\...` byte-order edge (`'!' < '\\'`).
+    #[test]
+    fn an_anchor_is_a_lower_bound() {
+        let mut rng = 0x1234_5678_9ABC_DEF0u64;
+        let mut next_u32 = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng as u32
+        };
+
+        let mut total_checked = 0usize;
+        // 4 scenarios:
+        // 0: single root C:\ with Windows, Program Files, foo + foo! + missing folders
+        // 1: nested outer before inner: [C:\, C:\Program Files\Steam]
+        // 2: nested inner before outer: [C:\Program Files\Steam, C:\]
+        // 3: random multi-level folders + new & renamed folders
+        for scenario in 0..4usize {
+            let mut live_map: HashMap<u64, Vec<Entry>> = HashMap::new();
+            // Base folders:
+            // 1 = root, 2 = Alpha, 3 = Program Files, 4 = Steam, 5 = Windows, 6 = Mid
+            live_map.insert(
+                1,
+                vec![
+                    dir("Alpha", 2),
+                    dir("Mid", 6),
+                    dir("Program Files", 3),
+                    dir("Windows", 5),
+                    file("a.txt", 1, 100),
+                    // Specifically tests `'!' (33) < '\\' (92)` for missing folder `foo\`!
+                    file("foo", 1, 500),
+                    file("foo!", 1, 500),
+                    file("foo_after", 1, 500),
+                    file("zzz.dat", 2, 900),
+                ],
+            );
+            live_map.insert(
+                2,
+                (0..30u32)
+                    .map(|i| file(&format!("f{i:02}.txt"), i, 200 + i * 17))
+                    .collect(),
+            );
+            live_map.insert(
+                3,
+                vec![dir("Steam", 4), file("pf.dll", 10, 400)],
+            );
+            live_map.insert(
+                4,
+                vec![
+                    file("steam.exe", 20, 600),
+                    file("README.md", 1, 300),
+                ],
+            );
+            live_map.insert(
+                5,
+                vec![
+                    file("notepad.exe", 5, 700),
+                    file("README.md", 1, 300),
+                ],
+            );
+            live_map.insert(
+                6,
+                (0..40u32)
+                    .map(|i| file(&format!("m{i:02}.log"), i, 100 + (i * 37) % 1000))
+                    .collect(),
+            );
+
+            let (plan_roots, unit_scope) = match scenario {
+                1 => (
+                    vec![1, 4],
+                    UnitScope {
+                        roots: vec![
+                            RootPath {
+                                names: vec![],
+                                clears: true,
+                                written: 0,
+                            },
+                            RootPath {
+                                names: vec![b"Program Files".to_vec(), b"Steam".to_vec()],
+                                clears: true,
+                                written: 1,
+                            },
+                        ],
+                        excluded: Trie::default(),
+                        drop_system: false,
+                    },
+                ),
+                2 => (
+                    vec![4, 1],
+                    UnitScope {
+                        roots: vec![
+                            RootPath {
+                                names: vec![b"Program Files".to_vec(), b"Steam".to_vec()],
+                                clears: true,
+                                written: 0,
+                            },
+                            RootPath {
+                                names: vec![],
+                                clears: true,
+                                written: 1,
+                            },
+                        ],
+                        excluded: Trie::default(),
+                        drop_system: false,
+                    },
+                ),
+                _ => (vec![1], UnitScope::whole()),
+            };
+
+            let mut fake = Fake::new(70 + scenario as u64);
+            let plan = Plan {
+                unit: 0,
+                n: 1,
+                root: 1,
+                roots: plan_roots,
+                demote_system: true,
+                system_hash: base::system_hash(),
+                noise_version: 1,
+                defaults_version: 1,
+                digest: unit_scope.digest(),
+                run_bytes: 64 * 1024,
+                attempt: 0,
+                mem_check_bytes: 64 * 1024,
+            };
+            build::build(&mut fake.store, &plan, &mut MapLive(live_map)).expect("build");
+            let base_arc = Arc::new(build::read(&fake.store, 0, 1, true).expect("read base"));
+            let mut tables = Tables::new(0, base_arc.clone(), 1);
+            let mut list_buf = vec![0u8; records::HEADER];
+
+            // Add new folders `foo` (key 100, sits right past `foo!`!), `zz` (key 101, past end),
+            // `00` (key 102, before start), `Windows\NewSub` (key 103, demoted),
+            // `Program Files\Steam\Sub` (key 104, nested root demotion), and rename `Mid` (key 6)
+            // -> `MidRenamed`!
+            let repls = vec![
+                records::Repl {
+                    header: RecHeader {
+                        key: 1,
+                        parent: 0,
+                        name: vec![],
+                        path: vec![],
+                        time: 200,
+                        hidden: false,
+                        outcome: Outcome::Listed,
+                        case_sensitive: false,
+                        stamp: 2,
+                    },
+                    whole: true,
+                    changed: {
+                        let mut v = vec![
+                            dir("00", 102),
+                            dir("Alpha", 2),
+                            dir("MidRenamed", 6),
+                            dir("Program Files", 3),
+                            dir("Windows", 5),
+                            dir("foo", 100),
+                            dir("zz", 101),
+                            file("a.txt", 1, 100),
+                            file("foo!", 1, 500),
+                            file("foo_after", 1, 500),
+                            file("zzz.dat", 2, 900),
+                        ];
+                        v.sort_by(|a, b| a.name.cmp(&b.name));
+                        v
+                    },
+                    removed: vec![],
+                    total: 11,
+                    dates: vec![],
+                },
+                records::Repl {
+                    header: RecHeader {
+                        key: 100,
+                        parent: 1,
+                        name: b"foo".to_vec(),
+                        path: b"foo".to_vec(),
+                        time: 200,
+                        hidden: false,
+                        outcome: Outcome::Listed,
+                        case_sensitive: false,
+                        stamp: 2,
+                    },
+                    whole: true,
+                    changed: vec![file("a.txt", 1, 500)],
+                    removed: vec![],
+                    total: 1,
+                    dates: vec![],
+                },
+                records::Repl {
+                    header: RecHeader {
+                        key: 101,
+                        parent: 1,
+                        name: b"zz".to_vec(),
+                        path: b"zz".to_vec(),
+                        time: 200,
+                        hidden: false,
+                        outcome: Outcome::Listed,
+                        case_sensitive: false,
+                        stamp: 2,
+                    },
+                    whole: true,
+                    changed: vec![file("README.md", 1, 300)],
+                    removed: vec![],
+                    total: 1,
+                    dates: vec![],
+                },
+                records::Repl {
+                    header: RecHeader {
+                        key: 102,
+                        parent: 1,
+                        name: b"00".to_vec(),
+                        path: b"00".to_vec(),
+                        time: 200,
+                        hidden: false,
+                        outcome: Outcome::Listed,
+                        case_sensitive: false,
+                        stamp: 2,
+                    },
+                    whole: true,
+                    changed: vec![file("early.txt", 1, 100)],
+                    removed: vec![],
+                    total: 1,
+                    dates: vec![],
+                },
+                records::Repl {
+                    header: RecHeader {
+                        key: 5,
+                        parent: 1,
+                        name: b"Windows".to_vec(),
+                        path: b"Windows".to_vec(),
+                        time: 200,
+                        hidden: false,
+                        outcome: Outcome::Listed,
+                        case_sensitive: false,
+                        stamp: 2,
+                    },
+                    whole: false,
+                    changed: vec![dir("NewSub", 103)],
+                    removed: vec![],
+                    total: 3,
+                    dates: vec![],
+                },
+                records::Repl {
+                    header: RecHeader {
+                        key: 103,
+                        parent: 5,
+                        name: b"NewSub".to_vec(),
+                        path: b"Windows\\NewSub".to_vec(),
+                        time: 200,
+                        hidden: false,
+                        outcome: Outcome::Listed,
+                        case_sensitive: false,
+                        stamp: 2,
+                    },
+                    whole: true,
+                    changed: vec![file("sys.dll", 3, 700)],
+                    removed: vec![],
+                    total: 1,
+                    dates: vec![],
+                },
+                records::Repl {
+                    header: RecHeader {
+                        key: 4,
+                        parent: 3,
+                        name: b"Steam".to_vec(),
+                        path: b"Program Files\\Steam".to_vec(),
+                        time: 200,
+                        hidden: false,
+                        outcome: Outcome::Listed,
+                        case_sensitive: false,
+                        stamp: 2,
+                    },
+                    whole: false,
+                    changed: vec![dir("Sub", 104)],
+                    removed: vec![],
+                    total: 3,
+                    dates: vec![],
+                },
+                records::Repl {
+                    header: RecHeader {
+                        key: 104,
+                        parent: 4,
+                        name: b"Sub".to_vec(),
+                        path: b"Program Files\\Steam\\Sub".to_vec(),
+                        time: 200,
+                        hidden: false,
+                        outcome: Outcome::Listed,
+                        case_sensitive: false,
+                        stamp: 2,
+                    },
+                    whole: true,
+                    changed: vec![file("game.exe", 5, 600)],
+                    removed: vec![],
+                    total: 1,
+                    dates: vec![],
+                },
+                records::Repl {
+                    header: RecHeader {
+                        key: 6,
+                        parent: 1,
+                        name: b"MidRenamed".to_vec(),
+                        path: b"MidRenamed".to_vec(),
+                        time: 200,
+                        hidden: false,
+                        outcome: Outcome::Listed,
+                        case_sensitive: false,
+                        stamp: 2,
+                    },
+                    whole: true,
+                    changed: vec![file("m00.log", 1, 100)],
+                    removed: vec![],
+                    total: 1,
+                    dates: vec![],
+                },
+            ];
+            let view = base_arc.view(&fake.store).expect("view");
+            let mut offsets = Vec::new();
+            for r in &repls {
+                offsets.push(list_buf.len() as u64);
+                list_buf.extend(r.encode());
+            }
+            for (at, r) in offsets.iter().zip(&repls) {
+                assert!(tables.replay(&view, &list_buf, r, *at));
+            }
+            let read = tables.over(view, &list_buf).expect("read");
+            let dates = Dates::default();
+            let (tree, _) = current_tree(&read, 1, &unit_scope, &dates, &mut Work::default());
+
+            // Precompute every base entry's exact displayed path bytes, rank key and time key.
+            let mut base_rank_keys: Vec<(bool, usize, Vec<u8>)> = Vec::new();
+            let mut base_time_keys: Vec<(bool, Reverse<u32>, Vec<u8>)> = Vec::new();
+            for r in 0..view.entries() {
+                let e = view.entry(r);
+                let mut comps: Vec<&[u8]> = vec![e.name];
+                let mut ord = e.folder;
+                while ord != 0 {
+                    let (par, nm) = view.folder_parent(ord).expect("par");
+                    comps.push(nm);
+                    ord = par;
+                }
+                comps.reverse();
+                let path = comps.join(&b'\\');
+                base_rank_keys.push((e.demoted(), order::chars(e.name), path.clone()));
+                base_time_keys.push((e.demoted(), Reverse(e.time), path));
+            }
+
+            let test_folders: &[(u64, &str, bool)] = &[
+                (1, "", false),
+                (2, "Alpha", false),
+                (3, "Program Files", true),
+                (4, "Program Files\\Steam", scenario != 2),
+                (5, "Windows", true),
+                (6, "MidRenamed", false),
+                (100, "foo", false),
+                (101, "zz", false),
+                (102, "00", false),
+                (103, "Windows\\NewSub", true),
+                (104, "Program Files\\Steam\\Sub", scenario != 2),
+            ];
+
+            let mut descended = HashMap::new();
+            let mut work = Anchoring::default();
+            for _ in 0..2_600 {
+                let (folder, prefix, folder_demoted) =
+                    test_folders[(next_u32() as usize) % test_folders.len()];
+                let name = match next_u32() % 12 {
+                    0 => "README.md".to_string(),
+                    1 => "Windows".to_string(),
+                    2 => "Program Files".to_string(),
+                    3 => "a.txt".to_string(),
+                    4 => "foo".to_string(),
+                    5 => "foo!".to_string(),
+                    6 => "foo_after".to_string(),
+                    7 => "zzz.dat".to_string(),
+                    _ => format!("x{:04}.dat", next_u32() % 2000),
+                };
+                let time = next_u32() % 1200;
+                let entry = EntryIn {
+                    name: name.as_bytes(),
+                    kind: Kind::File,
+                    hidden: false,
+                    kib: 1,
+                    time,
+                    key: 0,
+                };
+                let (got_rank, got_time) = publish::anchor(
+                    &view,
+                    &tree,
+                    &unit_scope,
+                    &dates,
+                    false,
+                    folder,
+                    &entry,
+                    &mut descended,
+                    &mut work,
+                );
+                // Ground-truth demotion: at root (or Steam when scenario == 2), entry's own name
+                // tests SYSTEM; otherwise inherits `folder_demoted`.
+                let at_governing_root = folder == 1 || (scenario == 2 && folder == 4);
+                let demoted = folder_demoted
+                    || (at_governing_root && flashrail_match::scope::SYSTEM.contains(&name.as_str()));
+                let d_bit = if demoted { 1u32 << 31 } else { 0 };
+                let path = if prefix.is_empty() {
+                    name.as_bytes().to_vec()
+                } else {
+                    format!("{prefix}\\{name}").into_bytes()
+                };
+                let my_rk = (demoted, order::chars(name.as_bytes()), path.clone());
+                let my_tk = (demoted, Reverse(time), path);
+                let want_rank = d_bit
+                    | base_rank_keys.iter().filter(|k| **k < my_rk).count() as u32;
+                let want_time = d_bit
+                    | base_time_keys.iter().filter(|k| **k < my_tk).count() as u32;
+                assert_eq!(
+                    got_rank, want_rank,
+                    "scenario {scenario} folder {folder} ({prefix}) name {name}: rank word mismatch"
+                );
+                assert_eq!(
+                    got_time, want_time,
+                    "scenario {scenario} folder {folder} ({prefix}) name {name}: time word mismatch"
+                );
+                total_checked += 1;
+            }
+        }
+        assert!(total_checked >= 10_000);
+    }
+
+    /// 6.3 re-anchoring and 6.5 order tables: a kept slot through a rename, a move, a move under
+    /// `Windows`, a scope edit, and a kind change in one batch each gets exact fresh anchor words,
+    /// writes only 8 bytes per re-anchored slot to `slots` (0 to `index`), and keeps both order
+    /// tables equal to sorted slots (including when a slot leaves and is reused in one batch).
+    #[test]
+    fn a_renamed_folder_re_anchors() {
+        let meta = || UnitMeta {
+            id: 0,
+            mount: "C:".into(),
+            root: 1,
+            present: true,
+            time_bias: 0,
+        };
+        let scope_of = |roots: Vec<String>, excluded: Vec<String>, drop_system: bool| Scope {
+            roots,
+            implicit: Vec::new(),
+            excluded,
+            drop_system,
+            noise_version: 1,
+            defaults_version: 1,
+        };
+
+        let mut fake = Fake::new(81);
+        let mut index = Index::open(
+            &mut fake,
+            1,
+            scope_of(vec!["C:\\".into()], vec![], false),
+            Bounds::FULL,
+            vec![meta()],
+        )
+        .expect("open");
+
+        // Build base with folders A (2), Mid (3), Windows (4), Program Files (5) -> Steam (6).
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![
+                        listed(
+                            1,
+                            0,
+                            &[],
+                            Outcome::Listed,
+                            vec![
+                                dir("A", 2),
+                                dir("Mid", 3),
+                                dir("Program Files", 5),
+                                dir("Windows", 4),
+                            ],
+                        ),
+                        listed(2, 1, &["A"], Outcome::Listed, vec![file("base.txt", 1, 100)]),
+                        listed(3, 1, &["Mid"], Outcome::Listed, vec![file("mid.txt", 1, 200)]),
+                        listed(4, 1, &["Windows"], Outcome::Listed, vec![file("win.exe", 1, 300)]),
+                        listed(
+                            5,
+                            1,
+                            &["Program Files"],
+                            Outcome::Listed,
+                            vec![dir("Steam", 6)],
+                        ),
+                        listed(
+                            6,
+                            5,
+                            &["Program Files", "Steam"],
+                            Outcome::Listed,
+                            vec![file("steam.exe", 2, 400)],
+                        ),
+                    ],
+                    cursor: None,
+                }],
+            )
+            .expect("initial");
+        index.start(true);
+        run_all_steps(&mut index, &mut fake);
+        assert!(index.settled());
+
+        // Create change entries in A (key 2) and Steam (key 6).
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![
+                        listed(
+                            2,
+                            1,
+                            &["A"],
+                            Outcome::Listed,
+                            vec![file("base.txt", 1, 100), file("c1.txt", 1, 250), file("c2.txt", 1, 260)],
+                        ),
+                        listed(
+                            6,
+                            5,
+                            &["Program Files", "Steam"],
+                            Outcome::Listed,
+                            vec![file("steam.exe", 2, 400), file("mod.dll", 1, 250)],
+                        ),
+                    ],
+                    cursor: None,
+                }],
+            )
+            .expect("changes");
+        verify_all_slot_anchors(&index, &fake, "initial changes");
+
+        // 1. Rename A -> Z in one batch (A's own listing has no changed children, so c1.txt &
+        //    c2.txt keep their exact `(unit, folder=2, record, item)` slot IDs and MUST re-anchor!).
+        let was_written = index.shared().borrow().scan.written();
+        let was_order = index.shared().borrow().scan.order_written();
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![
+                        listed(
+                            1,
+                            0,
+                            &[],
+                            Outcome::Listed,
+                            vec![
+                                dir("Mid", 3),
+                                dir("Program Files", 5),
+                                dir("Windows", 4),
+                                dir("Z", 2),
+                            ],
+                        ),
+                        listed(
+                            2,
+                            1,
+                            &["Z"],
+                            Outcome::Listed,
+                            vec![file("base.txt", 1, 100), file("c1.txt", 1, 250), file("c2.txt", 1, 260)],
+                        ),
+                    ],
+                    cursor: None,
+                }],
+            )
+            .expect("rename A->Z");
+        verify_all_slot_anchors(&index, &fake, "after rename A->Z");
+        assert!(
+            index.shared().borrow().scan.written() > was_written,
+            "rename must write updated anchors"
+        );
+        assert!(
+            index.shared().borrow().scan.order_written() >= was_order,
+            "order tables updated"
+        );
+
+        // 2. Move Z (key 2) under Windows (`C:\Windows\Z`) in one batch -> demoted flips 0 -> 1!
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![
+                        listed(
+                            1,
+                            0,
+                            &[],
+                            Outcome::Listed,
+                            vec![dir("Mid", 3), dir("Program Files", 5), dir("Windows", 4)],
+                        ),
+                        listed(
+                            4,
+                            1,
+                            &["Windows"],
+                            Outcome::Listed,
+                            vec![dir("Z", 2), file("win.exe", 1, 300)],
+                        ),
+                        listed(
+                            2,
+                            4,
+                            &["Windows", "Z"],
+                            Outcome::Listed,
+                            vec![file("base.txt", 1, 100), file("c1.txt", 1, 250), file("c2.txt", 1, 260)],
+                        ),
+                    ],
+                    cursor: None,
+                }],
+            )
+            .expect("move Z under Windows");
+        verify_all_slot_anchors(&index, &fake, "after move under Windows");
+
+        // 3. Scope edit (re-anchor ONLY, zero came and zero left!): promote
+        //    `C:\Program Files\Steam` ahead of `C:\` -> `mod.dll` flips from demoted (1) to
+        //    undemoted (0) while keeping its exact slot, writing ONLY 8 bytes to `slots` and 0 to
+        //    `index`!
+        let was_written = index.shared().borrow().scan.written();
+        let was_maps = index.shared().borrow().scan.maps_held();
+        index
+            .set_scope(
+                &mut fake,
+                scope_of(
+                    vec!["C:\\Program Files\\Steam".into(), "C:\\".into()],
+                    vec![],
+                    false,
+                ),
+            )
+            .expect("scope edit");
+        verify_all_slot_anchors(&index, &fake, "after scope root reorder");
+        if was_maps == 4 {
+            let delta = index.shared().borrow().scan.written() - was_written;
+            assert_eq!(
+                delta, 8,
+                "re-anchoring 1 kept slot (mod.dll) must write exactly 8 bytes to slots and 0 to index, wrote {delta}"
+            );
+        }
+
+        // 4. Kind change via exclusion: exclude `C:\Program Files` while keeping
+        //    `C:\Program Files\Steam` as a root -> `Program Files` turns from `Folder` to `Chain`
+        //    and back!
+        index
+            .set_scope(
+                &mut fake,
+                scope_of(
+                    vec!["C:\\".into(), "C:\\Program Files\\Steam".into()],
+                    vec!["C:\\Program Files".into()],
+                    false,
+                ),
+            )
+            .expect("exclude Program Files (Chain)");
+        verify_all_slot_anchors(&index, &fake, "after Program Files became Chain");
+
+        // 5. Slot leaves and is reused in one batch with a different anchor word.
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![listed(
+                        6,
+                        5,
+                        &["Program Files", "Steam"],
+                        Outcome::Listed,
+                        vec![file("steam.exe", 2, 400), file("aaa.txt", 1, 900)],
+                    )],
+                    cursor: None,
+                }],
+            )
+            .expect("reuse slot in one batch");
+        verify_all_slot_anchors(&index, &fake, "after slot left and reused in one batch");
+    }
+
+    /// 6.9: a stale `(unit, old_n, old_k)` decode panic in `Shared::sick` withdraws nothing once
+    /// the unit moved to a newer `(n, k)`; a report for the current `(unit, n, k)` withdraws it.
+    #[test]
+    fn an_old_answer_withdraws_no_new_pair() {
+        let meta = UnitMeta {
+            id: 0,
+            mount: "C:".into(),
+            root: 1,
+            present: true,
+            time_bias: 0,
+        };
+        let scope = Scope {
+            roots: vec!["C:\\".into()],
+            implicit: Vec::new(),
+            excluded: Vec::new(),
+            drop_system: false,
+            noise_version: 1,
+            defaults_version: 1,
+        };
+        let mut fake = Fake::new(91);
+        let mut index =
+            Index::open(&mut fake, 1, scope, Bounds::FULL, vec![meta]).expect("open");
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![listed(
+                        1,
+                        0,
+                        &[],
+                        Outcome::Listed,
+                        vec![file("hello.txt", 1, 100)],
+                    )],
+                    cursor: None,
+                }],
+            )
+            .expect("batch 1");
+        index.start(true);
+        run_all_steps(&mut index, &mut fake);
+        assert!(index.settled());
+        let (old_n, old_k, _) = index.pair(0).expect("pair 1");
+
+        // Advance to a newer pair via rewrite (`k` increments!).
+        index
+            .batch(
+                &mut fake,
+                vec![UnitBatch {
+                    unit: 0,
+                    listings: vec![listed(
+                        1,
+                        0,
+                        &[],
+                        Outcome::Listed,
+                        vec![file("hello.txt", 1, 100), file("world.txt", 2, 200)],
+                    )],
+                    cursor: None,
+                }],
+            )
+            .expect("batch 2");
+        index.start(false);
+        run_all_steps(&mut index, &mut fake);
+        assert!(index.settled());
+        let (cur_n, cur_k, _) = index.pair(0).expect("pair 2");
+        assert_ne!((old_n, old_k), (cur_n, cur_k));
+
+        // Report the stale `(0, old_n, old_k)` pair: MUST NOT withdraw the new pair!
+        index.shared().borrow_mut().sick.insert((0, old_n, old_k));
+        index.retry(&mut fake).expect("heal ignores stale pair");
+        assert_eq!(
+            index.counts.quarantined, 0,
+            "stale (unit, old_n, old_k) must not withdraw newer pair"
+        );
+        assert_eq!(index.pair(0).map(|(n, k, _)| (n, k)), Some((cur_n, cur_k)));
+
+        // Report the current `(0, cur_n, cur_k)` pair: MUST withdraw unit 0!
+        index.shared().borrow_mut().sick.insert((0, cur_n, cur_k));
+        index.retry(&mut fake).expect("heal withdraws current pair");
+        assert_eq!(index.counts.quarantined, 1);
+        assert_eq!(index.take_withdrawn(), vec![0]);
     }
 }

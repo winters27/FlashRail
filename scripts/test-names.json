@@ -7136,6 +7136,9 @@
         "b1::an_open_reads_no_term",
         "b1::nested_roots_demote_by_the_first",
         "b1::stored_sets_equal_the_walk",
+        "n1::a_renamed_folder_re_anchors",
+        "n1::an_anchor_is_a_lower_bound",
+        "n1::an_old_answer_withdraws_no_new_pair",
         "post_bin_holds_the_terms"
       ]
     },
