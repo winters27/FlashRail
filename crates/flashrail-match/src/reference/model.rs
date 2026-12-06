@@ -460,11 +460,14 @@ impl Model {
     /// The written path of `rel` in unit `id`.
     pub fn path_of(&self, id: UnitId, rel: &[Name]) -> Option<String> {
         let unit = self.unit(id)?;
-        let mut path = PathBuf::from(format!("{}\\", unit.mount));
+        let mut path = format!("{}\\", unit.mount);
         for name in rel {
-            path.push(name.to_str()?);
+            if !path.ends_with('\\') {
+                path.push('\\');
+            }
+            path.push_str(&name.to_str()?);
         }
-        Some(path.to_str()?.trim_end_matches('\\').to_string())
+        Some(path.trim_end_matches('\\').to_string())
     }
 
     /// The path of `rel`, spelled even where a name is not valid Unicode
