@@ -198,6 +198,10 @@ pub struct Tree {
     pub roots: Vec<(u16, u64)>,
     /// The roots (their index in the unit's scope) whose walk owes a `look` on its way.
     pub ways: Vec<u16>,
+    /// Placed, current Full parents holding a showing `Partial` placeholder (`(partial_key,
+    /// parent_key)`), sorted, so `Look::placeholder` finds a placeholder with no pointer of its
+    /// own (V5 seed 59).
+    pub partials: Vec<(u64, u64)>,
     /// Base entries below base folders that are Shut, absent from a current parent or placed
     /// elsewhere, and below everything under them in the base (4.1).
     pub hidden: u64,
@@ -320,6 +324,16 @@ impl Tree {
     /// Whether a folder is owed a listing.
     pub fn owes(&self, key: u64) -> bool {
         self.owed.binary_search(&key).is_ok()
+    }
+
+    /// Placed, current Full parents that hold `key` as a showing `Partial` placeholder without
+    /// requiring `key` to have its own pointer (V5 seed 59).
+    pub fn partial_parents(&self, key: u64) -> impl Iterator<Item = u64> + '_ {
+        let start = self.partials.partition_point(|(k, _)| *k < key);
+        self.partials[start..]
+            .iter()
+            .take_while(move |(k, _)| *k == key)
+            .map(|(_, parent)| *parent)
     }
 
     /// Why a folder is owed, when it is.
@@ -852,6 +866,13 @@ pub fn current_tree(
             child.passes
         };
         if !entered {
+            if through == Kind::Partial
+                && open
+                && child.shows
+                && tables.folders.contains_key(&key)
+            {
+                tree.partials.push((key, parent_key));
+            }
             continue;
         }
         let pointed = tables
@@ -1017,6 +1038,9 @@ pub fn current_tree(
                     .is_some_and(|(at, name)| at == folder && same_name(case, &name, &entry.name))
             };
             if !entered {
+                if entry.kind == Kind::Partial && open && child.shows {
+                    tree.partials.push((entry.key, folder));
+                }
                 // A placeholder whose row shows here, whose pointer names another place, is owed
                 // a listing of itself alone: its own word gives the pointer this place, and the
                 // records in it are kept from then on (D335).
@@ -1343,6 +1367,9 @@ pub fn current_tree(
     tree.roots.dedup();
     tree.ways.sort_unstable();
     tree.ways.dedup();
+    tree.partials.sort_unstable();
+    tree.partials.dedup();
+    tree.partials.shrink_to_fit();
 
     // 4. Dead bits: what each base folder with records at its base place removed or changed, and
     // every base folder entry whose folder is placed somewhere else.

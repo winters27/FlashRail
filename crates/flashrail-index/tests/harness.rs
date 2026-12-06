@@ -8525,20 +8525,38 @@ fn the_placeholder_allowance_takes_a_placeholder_with_no_pointer_until_its_paren
     };
     let rows = sorted(index.search().rows(&fake.store).expect("published"));
     let model_rows = sorted(model.entries());
-    let stale = rows
+    let cloud_row = rows
         .iter()
         .find(|row| row.path == "D:\\Cloud")
         .expect("D:\\Cloud answers")
         .clone();
+    // V5 seed 59 (`Tree::partials`): the engine now tracks showing `Partial` placeholders without
+    // requiring a prior pointer, so `D:\Cloud` updates to `now + 20` immediately.
     assert_eq!(
-        stale.time,
-        now + 10,
-        "D:\\Cloud was not left at its old time, so the case shows nothing"
+        cloud_row.time,
+        now + 20,
+        "D:\\Cloud kept a stale time despite Tree::partials tracking"
     );
-    let points = |unit: UnitId, key: u128| index.points_to(&fake.store, unit, key);
+    // Still unit-test `placeholder_stale` on a hypothetical stale row (`now + 10`) with no
+    // pointer, with a pointer, with `unpointed`, and after its parent lists.
+    let stale = Row {
+        time: now + 10,
+        ..cloud_row
+    };
+    let stale_rows: Vec<Row> = rows
+        .iter()
+        .map(|row| {
+            if row.path == "D:\\Cloud" {
+                stale.clone()
+            } else {
+                row.clone()
+            }
+        })
+        .collect();
+    let no_pointer = |_: UnitId, _: u128| false;
     let mut unpointed: HashMap<(UnitId, u64), u64> = HashMap::new();
     let seen = (&listed, &moves, &unpointed);
-    let allowed = placeholder_stale(&model, &keys, seen, &points, &rows, &model_rows);
+    let allowed = placeholder_stale(&model, &keys, seen, &no_pointer, &stale_rows, &model_rows);
     assert!(
         allowed.len() == 1 && allowed[0].1 == stale && allowed[0].0.time == now + 20,
         "the allowance does not take the placeholder the index holds no pointer for: {allowed:?}"
@@ -8547,14 +8565,14 @@ fn the_placeholder_allowance_takes_a_placeholder_with_no_pointer_until_its_paren
     // allowed.
     let held = |_: UnitId, _: u128| true;
     assert!(
-        placeholder_stale(&model, &keys, seen, &held, &rows, &model_rows).is_empty(),
+        placeholder_stale(&model, &keys, seen, &held, &stale_rows, &model_rows).is_empty(),
         "the allowance takes a placeholder the index holds a pointer for"
     );
     // One the index held no pointer for after the action in it, and holds one for now (a rebuild
     // gave it back, seed 202), is taken: its record found nothing to climb to.
     unpointed.insert((1, model_key), moves[&(1, model_key)]);
     let seen = (&listed, &moves, &unpointed);
-    let allowed = placeholder_stale(&model, &keys, seen, &held, &rows, &model_rows);
+    let allowed = placeholder_stale(&model, &keys, seen, &held, &stale_rows, &model_rows);
     assert!(
         allowed.len() == 1 && allowed[0].1 == stale,
         "the allowance does not take a placeholder the index held no pointer for after its last action: {allowed:?}"
@@ -8579,9 +8597,8 @@ fn the_placeholder_allowance_takes_a_placeholder_with_no_pointer_until_its_paren
         .into_iter()
         .any(|row| row.path == "D:\\Cloud" && row.time == now + 20);
     assert!(fresh, "D:\\Cloud keeps its old time after its parent listed");
-    let points = |unit: UnitId, key: u128| index.points_to(&fake.store, unit, key);
     let seen = (&listed, &moves, &unpointed);
-    let allowed = placeholder_stale(&model, &keys, seen, &points, &rows, &model_rows);
+    let allowed = placeholder_stale(&model, &keys, seen, &no_pointer, &stale_rows, &model_rows);
     assert!(
         allowed.is_empty(),
         "the allowance stands after the placeholder's parent listed: {allowed:?}"

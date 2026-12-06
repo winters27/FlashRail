@@ -2381,30 +2381,36 @@ impl Look<'_, '_> {
         Some((whole, Some((at, context))))
     }
 
-    /// Whether `key` is a placeholder whose row shows (D331 item 1): its placed, current parent
-    /// holds it as `Partial`, and the step to it shows. A placeholder no pointer names (never a
-    /// folder the index listed) is not found.
+    /// Whether `key` is a placeholder whose row shows (D331 item 1): a placed, current parent
+    /// holds it as `Partial`, and the step to it shows. Checks `key`'s own pointer first, then
+    /// `Tree::partials` so a placeholder never listed as a folder (or dropped by an earlier
+    /// rebuild and re-seen in a `REPL`) still updates its own time on child records (V5 seed 59).
     fn placeholder(&self, key: u64) -> bool {
-        let base = &self.read.base;
-        let Some((parent, _)) = self.read.pointer(key) else {
-            return false;
+        let check = |parent: u64| -> bool {
+            let base = &self.read.base;
+            if !self.placed(parent) || !self.tree.is_current(base, parent) {
+                return false;
+            }
+            let held = self.held(parent, key).filter(|entry| entry.kind == Kind::Partial);
+            let Some(entry) = held else {
+                return false;
+            };
+            let (scope, dates) = (&self.scope.scope, &self.scope.dates);
+            let Some(context) = self.tree.context_of(base, scope, dates, parent) else {
+                return false;
+            };
+            let case = self
+                .read
+                .header(parent)
+                .is_some_and(|header| header.case_sensitive);
+            step(scope, dates, &context, case, &entry.name, entry.kind).shows
         };
-        if !self.placed(parent) || !self.tree.is_current(base, parent) {
-            return false;
+        if let Some((parent, _)) = self.read.pointer(key) {
+            if check(parent) {
+                return true;
+            }
         }
-        let held = self.held(parent, key).filter(|entry| entry.kind == Kind::Partial);
-        let Some(entry) = held else {
-            return false;
-        };
-        let (scope, dates) = (&self.scope.scope, &self.scope.dates);
-        let Some(context) = self.tree.context_of(base, scope, dates, parent) else {
-            return false;
-        };
-        let case = self
-            .read
-            .header(parent)
-            .is_some_and(|header| header.case_sensitive);
-        step(scope, dates, &context, case, &entry.name, entry.kind).shows
+        self.tree.partial_parents(key).any(check)
     }
 
     /// The entry of a folder's content named `name` as the folder compares names.

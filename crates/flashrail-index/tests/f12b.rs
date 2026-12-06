@@ -6217,6 +6217,75 @@ fn a_watch_placeholder_s_row_takes_its_own_time() {
     );
 }
 
+/// A `Partial` placeholder folder that the index has never listed as an ordinary folder
+/// (`pointer(key) == None`) still updates its own time when a child changes inside it before any
+/// rebuild runs (V5 seed 59).
+#[test]
+fn an_unpointed_placeholder_s_row_takes_its_own_time() {
+    let mut fake = small(SourceKind::Journal);
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    // Create `C:\Cloud`, add a child, dehydrate `Cloud`, and truncate the journal so the gap
+    // compare crawl meets `Cloud` as `Kind::Partial` and never lists `Cloud` itself.
+    made(&mut fake, "Cloud", true, 20);
+    made(&mut fake, "Cloud\\child.txt", false, 20);
+    let recall = FsOp::Recall {
+        unit: 0,
+        path: names_of("Cloud"),
+        on: true,
+    };
+    assert!(fake.disk.apply(&recall, 20));
+    let cloud_key = fake
+        .disk
+        .node(0, &names_of("Cloud"))
+        .expect("Cloud on disk")
+        .key;
+    if let Some(unit) = fake.disk.unit_mut(0) {
+        unit.journal.truncate();
+    }
+    assert!(rested(&mut engine, &mut fake), "the gap crawl did not settle");
+    assert_eq!(
+        row_time(&engine, &fake, "C:\\Cloud"),
+        Some(20),
+        "Cloud should answer as a placeholder at time 20"
+    );
+    // Confirm `Cloud` has no pointer of its own before the child move.
+    let has_pointer = engine
+        .index
+        .tables(0)
+        .expect("tables")
+        .read(&fake.store)
+        .expect("read")
+        .pointer(cloud_key as u64)
+        .is_some();
+    assert!(!has_pointer, "precondition: Cloud must have no pointer yet");
+
+    // Move `child.txt` out of `Cloud`, bumping `Cloud`'s mtime to 60 and emitting RENAME_OLD on
+    // `Cloud`'s key.
+    fake.calls = Some(Vec::new());
+    let mv = FsOp::Rename {
+        unit: 0,
+        from: names_of("Cloud\\child.txt"),
+        parent: names_of("A"),
+        name: names_of("moved.txt").pop().unwrap(),
+    };
+    assert!(fake.disk.apply(&mv, 60));
+    assert!(
+        rested(&mut engine, &mut fake),
+        "a move out of an unpointed placeholder did not settle"
+    );
+    assert!(
+        listed(&fake).contains(&cloud_key),
+        "an unpointed placeholder whose child moved was not listed alone: {:?}",
+        listed(&fake)
+    );
+    assert_eq!(
+        row_time(&engine, &fake, "C:\\Cloud"),
+        Some(60),
+        "an unpointed placeholder's row kept its stale time after a child moved out"
+    );
+}
+
 /// The seeds' world (`generator::world`), its model, its fake and an engine of it at rest, chunks
 /// of 16 folders.
 fn seeds_engine() -> (Model, Fake, Engine) {
