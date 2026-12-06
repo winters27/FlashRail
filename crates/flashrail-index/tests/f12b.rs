@@ -9641,3 +9641,1539 @@ fn a_held_due_rebuild_skips_live_bytes() {
         "held bound-due rebuild paid live_bytes on batch"
     );
 }
+
+// ------------------------------------------------------------------ C7: K13 (every_short_scope_history_equals_the_model & scope_histories_long)
+
+mod k13 {
+    use super::*;
+    use flashrail_index::platform::fake::store::{FakeStore, StopKind, WriteKind};
+    use flashrail_index::platform::fake::volume::{Disk as FakeDisk, FakeNode, FsOp};
+    use std::cell::RefCell;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    pub const X1: u8 = 1;
+    pub const X2: u8 = 2;
+    pub const R1: u8 = 4;
+    pub const R2: u8 = 8;
+
+    /// One child recorded by a parent folder at the last rest where the parent was free and
+    /// admitted (SECTION-SCOPE 9.1).
+    #[derive(Clone, Debug)]
+    struct RecChild {
+        name: String,
+        folder: bool,
+        link: bool,
+        hidden: bool,
+        kib: u32,
+        key: Option<u128>,
+    }
+
+    #[derive(Clone, Debug)]
+    struct RecFolder {
+        children: Vec<RecChild>,
+        /// Parent folder key stored in this folder's own header (0 for unit root).
+        parent: u128,
+        /// Folded path where this folder was last recorded.
+        path: Vec<String>,
+        /// Whether this folder stayed admitted (Full) at `path` at every rest and durable scope
+        /// transition since it was recorded.
+        unbroken: bool,
+        /// Whether this folder was recorded while Way (only way children stored, not ordinary
+        /// files).
+        way_only: bool,
+        /// Whether this folder was recorded as a link (probed children are `Chain`, not ordinary).
+        is_link: bool,
+    }
+
+    #[derive(Clone, Debug)]
+    struct K13World {
+        marks: u8,
+        /// Marks last flushed to disk per unit (or globally when no full-disk scope is owed).
+        durable_marks: u8,
+        /// Snapshot of `rec` as of `durable_marks` (for a full-disk scope change undone by a stop
+        /// before any flush, SECTION-SCOPE 1.4).
+        durable_rec: BTreeMap<(u32, u128), RecFolder>,
+        /// Tracked folder state by `(unit, key)`.
+        rec: BTreeMap<(u32, u128), RecFolder>,
+        /// Folded paths (unit, path) that were named roots or carried paths at the last rest and
+        /// stayed admitted (for entering below a held broken ancestor, D-b / SECTION-SCOPE 9.1).
+        carried: BTreeSet<(u32, Vec<String>)>,
+        /// Folders held busy by `(unit, key)`.
+        held: BTreeSet<(u32, u128)>,
+        /// Monotonic fake filesystem timestamp.
+        fs_time: u32,
+        /// Monotonic file size counter so every edit changes `kib`.
+        next_kib: u32,
+        /// Toggle states for reversible structural ops.
+        e_renamed: bool,
+        d_lower: bool,
+        dk_swapped: bool,
+        r_moved_out: bool,
+        d_link: bool,
+        d_hidden: bool,
+        unit1_away: bool,
+        /// Folders whose content is currently stored in their unit's base file.
+        in_base: BTreeSet<(u32, u128)>,
+        /// Folders reached by the last settled composed walk.
+        last_reached: BTreeSet<(u32, u128)>,
+        /// The marks unit 1 last resolved with a known mount (when `unit1_away`, `hides_absent`
+        /// keeps unit 1's scope frozen until `volumes_changed` brings its mount back).
+        unit1_seen_marks: u8,
+    }
+
+    #[derive(Clone)]
+    struct StartSnap {
+        disk: FakeDisk,
+        store: FakeStore,
+        clock_ms: u64,
+        world: K13World,
+    }
+
+    pub fn scope_of(marks: u8) -> Scope {
+        let mut roots = vec!["C:\\".into(), "D:\\".into()];
+        if marks & R1 != 0 {
+            roots.push("C:\\E\\D\\R".into());
+        }
+        if marks & R2 != 0 {
+            roots.push("C:\\E\\D\\R\\S".into());
+        }
+        let mut excluded = Vec::new();
+        if marks & X1 != 0 {
+            excluded.push("C:\\E".into());
+            excluded.push("D:\\E".into());
+        }
+        if marks & X2 != 0 {
+            excluded.push("C:\\E\\K".into());
+        }
+        Scope {
+            roots,
+            excluded,
+            ..scope()
+        }
+    }
+
+    fn k13_bounds() -> Bounds {
+        Bounds {
+            growth: 1,
+            chunk_folders: 16,
+            ..Bounds::FULL
+        }
+    }
+
+    fn open_k13(fake: &mut Fake, marks: u8) -> Engine {
+        Engine::open(fake, 1, scope_of(marks), Inputs::default(), k13_bounds()).expect("open k13")
+    }
+
+    fn rest_k13(engine: &mut Engine, fake: &mut Fake, ctx: &str) -> Result<(), String> {
+        fake.clock.millis += 60_000;
+        let _ = engine.summon(fake);
+        if rested_in(engine, fake, 256) {
+            return Ok(());
+        }
+        Err(format!(
+            "{ctx}: never came to rest (job={:?}, owed0={:?}, owed1={:?}, news0={}, news1={}, busy0={:?}, busy1={:?})",
+            engine.index.job(),
+            engine.index.tree(0).map(|t| t.owed.clone()),
+            engine.index.tree(1).map(|t| t.owed.clone()),
+            fake.has_news(0),
+            fake.has_news(1),
+            fake.disk.unit(0).map(|u| u.busy.clone()),
+            fake.disk.unit(1).map(|u| u.busy.clone()),
+        ))
+    }
+
+    fn fold(s: &str) -> String {
+        s.to_ascii_uppercase()
+    }
+
+    fn u16_to_str(units: &[u16]) -> String {
+        String::from_utf16_lossy(units)
+    }
+
+    fn find_path_by_key(disk: &FakeDisk, unit: u32, key: u128) -> Option<Vec<Vec<u16>>> {
+        fn visit(node: &FakeNode, key: u128, path: &mut Vec<Vec<u16>>) -> Option<Vec<Vec<u16>>> {
+            if node.folder && node.key == key {
+                return Some(path.clone());
+            }
+            for child in &node.children {
+                if child.folder {
+                    path.push(child.name.clone());
+                    if let Some(found) = visit(child, key, path) {
+                        return Some(found);
+                    }
+                    path.pop();
+                }
+            }
+            None
+        }
+        let u = disk.unit(unit)?;
+        visit(&u.root, key, &mut Vec::new())
+    }
+
+    fn find_parent_and_name_by_key(disk: &FakeDisk, unit: u32, key: u128) -> Option<(u128, String)> {
+        fn visit(node: &FakeNode, key: u128) -> Option<(u128, String)> {
+            for child in &node.children {
+                if child.folder {
+                    if child.key == key {
+                        return Some((node.key, fold(&u16_to_str(&child.name))));
+                    }
+                    if let Some(found) = visit(child, key) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+        let u = disk.unit(unit)?;
+        visit(&u.root, key)
+    }
+
+    fn is_excluded(unit: u32, path: &[String], marks: u8) -> bool {
+        if marks & X1 != 0 && path == ["E"] {
+            return true;
+        }
+        if unit == 0 && marks & X2 != 0 && path == ["E", "K"] {
+            return true;
+        }
+        false
+    }
+
+    fn named_roots(unit: u32, marks: u8) -> Vec<Vec<String>> {
+        let mut out = Vec::new();
+        if unit == 0 {
+            if marks & R1 != 0 {
+                out.push(vec!["E".into(), "D".into(), "R".into()]);
+            }
+            if marks & R2 != 0 {
+                out.push(vec!["E".into(), "D".into(), "R".into(), "S".into()]);
+            }
+        }
+        out
+    }
+
+    fn is_named_root(unit: u32, path: &[String], marks: u8) -> bool {
+        named_roots(unit, marks).iter().any(|r| r.as_slice() == path)
+    }
+
+    fn leads_to_named(unit: u32, path: &[String], marks: u8) -> bool {
+        named_roots(unit, marks)
+            .iter()
+            .any(|r| r.len() > path.len() && r[..path.len()] == *path)
+    }
+
+    fn leads_to_carried(unit: u32, path: &[String], carried: &BTreeSet<(u32, Vec<String>)>) -> bool {
+        carried
+            .iter()
+            .any(|(u, p)| *u == unit && p.len() > path.len() && p[..path.len()] == *path)
+    }
+
+    fn disk_children(node: &FakeNode) -> Vec<RecChild> {
+        node.children
+            .iter()
+            .map(|c| RecChild {
+                name: u16_to_str(&c.name),
+                folder: c.folder,
+                link: c.reparse,
+                hidden: c.hidden,
+                kib: c.kib,
+                key: c.folder.then_some(c.key),
+            })
+            .collect()
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum WalkRole {
+        Full,
+        Way,
+    }
+
+    /// Walks the pure disk model (no holds) to determine each folder's live role and folded path,
+    /// including absent units so going absent without a scope change does not falsely break
+    /// recorded folders when the unit returns held.
+    fn live_roles(disk: &FakeDisk, marks: u8) -> BTreeMap<(u32, u128), (Vec<String>, WalkRole)> {
+        let mut out = BTreeMap::new();
+        for u in &disk.units {
+            fn visit(
+                unit: u32,
+                node: &FakeNode,
+                path: &mut Vec<String>,
+                role: WalkRole,
+                marks: u8,
+                out: &mut BTreeMap<(u32, u128), (Vec<String>, WalkRole)>,
+            ) {
+                out.insert((unit, node.key), (path.clone(), role));
+                if node.reparse {
+                    // Links can still lead to named roots below via probe (Chain).
+                    for child in &node.children {
+                        if !child.folder {
+                            continue;
+                        }
+                        path.push(fold(&u16_to_str(&child.name)));
+                        if is_named_root(unit, path, marks) {
+                            visit(unit, child, path, WalkRole::Full, marks, out);
+                        } else if leads_to_named(unit, path, marks) {
+                            visit(unit, child, path, WalkRole::Way, marks, out);
+                        }
+                        path.pop();
+                    }
+                    return;
+                }
+                for child in &node.children {
+                    if !child.folder {
+                        continue;
+                    }
+                    path.push(fold(&u16_to_str(&child.name)));
+                    let excl = is_excluded(unit, path, marks);
+                    let named = is_named_root(unit, path, marks);
+                    let leads = leads_to_named(unit, path, marks);
+                    let ordinary = role == WalkRole::Full && !excl && !child.hidden && !child.reparse;
+                    let next_role = if ordinary || (named && !child.reparse) {
+                        Some(WalkRole::Full)
+                    } else if leads {
+                        Some(WalkRole::Way)
+                    } else {
+                        None
+                    };
+                    if let Some(nr) = next_role {
+                        visit(unit, child, path, nr, marks, out);
+                    }
+                    path.pop();
+                }
+            }
+            visit(u.id, &u.root, &mut Vec::new(), WalkRole::Full, marks, &mut out);
+        }
+        out
+    }
+
+    impl K13World {
+        fn new() -> Self {
+            Self {
+                marks: 0,
+                durable_marks: 0,
+                durable_rec: BTreeMap::new(),
+                rec: BTreeMap::new(),
+                carried: BTreeSet::new(),
+                held: BTreeSet::new(),
+                fs_time: 1_800_000_000,
+                next_kib: 10,
+                e_renamed: false,
+                d_lower: false,
+                dk_swapped: false,
+                r_moved_out: false,
+                d_link: false,
+                d_hidden: false,
+                unit1_away: false,
+                in_base: BTreeSet::new(),
+                last_reached: BTreeSet::new(),
+                unit1_seen_marks: 0,
+            }
+        }
+
+        fn bump_time(&mut self) -> u32 {
+            self.fs_time += 1;
+            self.fs_time
+        }
+
+        fn edit_in(&mut self, disk: &mut FakeDisk, unit: u32, folder_key: u128) {
+            let Some(mut path) = find_path_by_key(disk, unit, folder_key) else {
+                return;
+            };
+            let file_name = disk
+                .node(unit, &path)
+                .and_then(|n| n.children.iter().find(|c| !c.folder).map(|c| c.name.clone()));
+            if let Some(name) = file_name {
+                path.push(name);
+                self.next_kib += 1;
+                let kib = self.next_kib;
+                let t = self.bump_time();
+                let _ = disk.apply(&FsOp::Write { unit, path, kib }, t);
+            }
+        }
+
+        fn edit_all_files(&mut self, disk: &mut FakeDisk) {
+            let mut targets = Vec::new();
+            for u in &disk.units {
+                fn collect(
+                    unit: u32,
+                    node: &FakeNode,
+                    path: &mut Vec<Vec<u16>>,
+                    out: &mut Vec<(u32, Vec<Vec<u16>>)>,
+                ) {
+                    for c in &node.children {
+                        path.push(c.name.clone());
+                        if c.folder {
+                            collect(unit, c, path, out);
+                        } else {
+                            out.push((unit, path.clone()));
+                        }
+                        path.pop();
+                    }
+                }
+                collect(u.id, &u.root, &mut Vec::new(), &mut targets);
+            }
+            for (unit, path) in targets {
+                self.next_kib += 1;
+                let kib = self.next_kib;
+                let t = self.bump_time();
+                let _ = disk.apply(&FsOp::Write { unit, path, kib }, t);
+            }
+        }
+
+        /// Saves current `rec` snapshot as durable once `marks` is flushed on disk.
+        fn mark_durable(&mut self) {
+            self.durable_marks = self.marks;
+            self.durable_rec = self.rec.clone();
+        }
+
+        /// Restores `rec` to the last durable snapshot before a stop when an unflushed
+        /// full-disk scope change never reached disk (SECTION-SCOPE 1.4).
+        fn restore_unflushed_before_reopen(&mut self, disk: &FakeDisk, new_marks: u8) {
+            if self.durable_marks != self.marks {
+                self.rec = self.durable_rec.clone();
+                let dm = self.durable_marks;
+                self.note_scope_transition(disk, dm, new_marks);
+            }
+        }
+        /// Applies an intermediate durable scope transition for units whose mount is currently
+        /// known (unit 0 always; unit 1 only when present, since `hides_absent` defers unit 1's
+        /// compare until its mount returns in `set_units`).
+        fn note_scope_transition(&mut self, disk: &FakeDisk, old_marks: u8, new_marks: u8) {
+            let old_roles = live_roles(disk, old_marks);
+            let new_roles = live_roles(disk, new_marks);
+            let unit1_present = !self.unit1_away;
+            if unit1_present {
+                self.unit1_seen_marks = new_marks;
+            }
+            for (&(u, k), rec) in &mut self.rec {
+                if u == 1 && !unit1_present {
+                    continue;
+                }
+                if !rec.unbroken {
+                    continue;
+                }
+                let still_full = new_roles
+                    .get(&(u, k))
+                    .is_some_and(|(p, r)| *r == WalkRole::Full && *p == rec.path);
+                let still_way = rec.way_only
+                    && new_roles
+                        .get(&(u, k))
+                        .is_some_and(|(p, r)| *r == WalkRole::Way && *p == rec.path);
+                if !still_full && !still_way {
+                    rec.unbroken = false;
+                }
+            }
+            // Update carried paths: a path that was named (or carried) and Full under old_marks,
+            // and is no longer named under new_marks but still Full (e.g. D-b: exclusion removed
+            // while E held, then root removed).
+            let mut next_carried = BTreeSet::new();
+            for (u, path) in &self.carried {
+                if new_roles
+                    .values()
+                    .any(|(p, r)| *r == WalkRole::Full && p == path)
+                    && !is_named_root(*u, path, new_marks)
+                {
+                    next_carried.insert((*u, path.clone()));
+                }
+            }
+            for u in [0u32, 1u32] {
+                for r in named_roots(u, old_marks) {
+                    if !is_named_root(u, &r, new_marks)
+                        && old_roles.values().any(|(p, role)| *role == WalkRole::Full && p == &r)
+                        && new_roles.values().any(|(p, role)| *role == WalkRole::Full && p == &r)
+                    {
+                        next_carried.insert((u, r));
+                    }
+                }
+            }
+            self.carried = next_carried;
+        }
+
+        /// Reflects a completed rebuild of `unit`: unreached folders are purged from the base and
+        /// list, reached folders enter the new base, and blind reached folders keep only their
+        /// passing children (`LiveTree::live`, SECTION-SCOPE 2.5 / 6.1).
+        fn on_rebuild(&mut self, unit: u32) {
+            let reached = &self.last_reached;
+            self.rec.retain(|&(u, k), _| u != unit || reached.contains(&(u, k)));
+            self.in_base.retain(|&(u, k)| u != unit || reached.contains(&(u, k)));
+            for &(u, k) in reached {
+                if u != unit {
+                    continue;
+                }
+                self.in_base.insert((u, k));
+                if let Some(rf) = self.rec.get_mut(&(u, k)) {
+                    if !rf.unbroken {
+                        let base_path = rf.path.clone();
+                        let marks = self.marks;
+                        let carried = &self.carried;
+                        rf.children.retain(|c| {
+                            if !c.folder {
+                                return false;
+                            }
+                            let mut cp = base_path.clone();
+                            cp.push(fold(&c.name));
+                            is_named_root(u, &cp, marks)
+                                || leads_to_named(u, &cp, marks)
+                                || carried.contains(&(u, cp.clone()))
+                                || leads_to_carried(u, &cp, carried)
+                        });
+                    }
+                }
+            }
+        }
+
+        /// Reflects a completed rewrite of `unit`: unreached folders that exist only in records
+        /// (not in `in_base`) are dropped from the rewritten list (`step_rewrite`).
+        fn on_rewrite(&mut self, unit: u32) {
+            let reached = &self.last_reached;
+            let in_base = &self.in_base;
+            self.rec
+                .retain(|&(u, k), _| u != unit || reached.contains(&(u, k)) || in_base.contains(&(u, k)));
+        }
+
+        /// Computes the expected file rows `(path, kib)` at rest using SECTION-SCOPE 9.1's
+        /// composed-content walk, updates `rec` for every free admitted folder reached by the
+        /// composed walk, and returns `(expected_files, saw_stored_differing_from_disk)`.
+        fn settle_and_expect(&mut self, disk: &FakeDisk) -> (Vec<(String, u32)>, bool) {
+            // Collect free folders' current disk children map so held parents can check
+            // `moved_to_free` ("placed here or nowhere", SECTION-SCOPE 9.1).
+            let mut free_places: BTreeMap<(u32, u128), (u128, String)> = BTreeMap::new();
+            let mut present_units: BTreeSet<u32> = BTreeSet::new();
+            for u in &disk.units {
+                if !u.present {
+                    continue;
+                }
+                present_units.insert(u.id);
+                fn collect_free(
+                    unit: u32,
+                    node: &FakeNode,
+                    held: &BTreeSet<(u32, u128)>,
+                    free_places: &mut BTreeMap<(u32, u128), (u128, String)>,
+                ) {
+                    if !held.contains(&(unit, node.key)) && !node.reparse {
+                        for c in &node.children {
+                            if c.folder {
+                                free_places.insert((unit, c.key), (node.key, fold(&u16_to_str(&c.name))));
+                            }
+                        }
+                    }
+                    for c in &node.children {
+                        if c.folder {
+                            collect_free(unit, c, held, free_places);
+                        }
+                    }
+                }
+                collect_free(u.id, &u.root, &self.held, &mut free_places);
+            }
+
+            // Now run the composed-content walk (SECTION-SCOPE 9.1), recording every folder
+            // reached and updating `rec` for free reached folders.
+            let mut files: Vec<(String, u32)> = Vec::new();
+            let mut saw_diff = false;
+            let mut reached: BTreeMap<(u32, u128), (Vec<String>, WalkRole)> = BTreeMap::new();
+            let mut fresh_free: Vec<((u32, u128), RecFolder)> = Vec::new();
+            for u in &disk.units {
+                if !u.present {
+                    continue;
+                }
+                let mount = u.mount.as_str();
+                #[allow(clippy::too_many_arguments)]
+                fn walk(
+                    disk: &FakeDisk,
+                    unit: u32,
+                    mount: &str,
+                    parent_key: u128,
+                    key: u128,
+                    prefixes: &[Vec<String>],
+                    folded_path: &mut Vec<String>,
+                    role: WalkRole,
+                    marks: u8,
+                    held: &BTreeSet<(u32, u128)>,
+                    rec: &BTreeMap<(u32, u128), RecFolder>,
+                    carried: &BTreeSet<(u32, Vec<String>)>,
+                    free_places: &BTreeMap<(u32, u128), (u128, String)>,
+                    reached: &mut BTreeMap<(u32, u128), (Vec<String>, WalkRole)>,
+                    fresh_free: &mut Vec<((u32, u128), RecFolder)>,
+                    files: &mut Vec<(String, u32)>,
+                    saw_diff: &mut bool,
+                ) {
+                    let is_held = held.contains(&(unit, key));
+                    let live_node = find_path_by_key(disk, unit, key)
+                        .and_then(|p| disk.node(unit, &p));
+
+                    // Determine children source (free -> disk; held unbroken -> recorded;
+                    // held broken -> recorded passing children only for named/carried ways).
+                    let is_link = if !is_held {
+                        live_node.is_some_and(|n| n.reparse)
+                    } else {
+                        rec.get(&(unit, key)).is_some_and(|rf| rf.is_link)
+                    };
+                    let effective_role = if is_link { WalkRole::Way } else { role };
+                    reached.insert((unit, key), (folded_path.clone(), effective_role));
+                    let (children, answers_files, from_held) = if !is_held {
+                        let Some(node) = live_node else { return };
+                        let kids = disk_children(node);
+                        if node.reparse {
+                            let probed_kids: Vec<RecChild> = kids
+                                .iter()
+                                .filter(|c| {
+                                    if !c.folder {
+                                        return false;
+                                    }
+                                    let mut cp = folded_path.clone();
+                                    cp.push(fold(&c.name));
+                                    is_named_root(unit, &cp, marks)
+                                        || leads_to_named(unit, &cp, marks)
+                                })
+                                .cloned()
+                                .collect();
+                            fresh_free.push((
+                                (unit, key),
+                                RecFolder {
+                                    children: probed_kids,
+                                    parent: parent_key,
+                                    path: folded_path.clone(),
+                                    unbroken: true,
+                                    way_only: true,
+                                    is_link: true,
+                                },
+                            ));
+                            (kids, false, false)
+                        } else {
+                            // The follower only stores non-hidden children, plus hidden folders
+                            // that are or lead to a named root under the scope in force at this
+                            // listing (as `Chain`).
+                            let stored_kids: Vec<RecChild> = kids
+                                .iter()
+                                .filter(|c| {
+                                    if !c.hidden {
+                                        return true;
+                                    }
+                                    if !c.folder {
+                                        return false;
+                                    }
+                                    let mut cp = folded_path.clone();
+                                    cp.push(fold(&c.name));
+                                    is_named_root(unit, &cp, marks)
+                                        || leads_to_named(unit, &cp, marks)
+                                })
+                                .cloned()
+                                .collect();
+                            fresh_free.push((
+                                (unit, key),
+                                RecFolder {
+                                    children: stored_kids,
+                                    parent: parent_key,
+                                    path: folded_path.clone(),
+                                    unbroken: true,
+                                    way_only: role == WalkRole::Way,
+                                    is_link: false,
+                                },
+                            ));
+                            (kids, role == WalkRole::Full, false)
+                        }
+                    } else if let Some(rf) = rec.get(&(unit, key)) {
+                        if let Some(node) = live_node {
+                            let live_kids = disk_children(node);
+                            if live_kids.len() != rf.children.len()
+                                || live_kids
+                                    .iter()
+                                    .zip(&rf.children)
+                                    .any(|(a, b)| a.name != b.name || a.kib != b.kib || a.hidden != b.hidden || a.link != b.link)
+                            {
+                                *saw_diff = true;
+                            }
+                        }
+                        if rf.unbroken && !rf.way_only && rf.path == *folded_path {
+                            (rf.children.clone(), role == WalkRole::Full, true)
+                        } else {
+                            // Held and broken (or Way): gives no files; below it only named
+                            // roots and carried paths enter (SECTION-SCOPE 9.1).
+                            (rf.children.clone(), false, true)
+                        }
+                    } else {
+                        return;
+                    };
+
+                    for child in children {
+                        let cf = fold(&child.name);
+                        folded_path.push(cf.clone());
+
+                        if !child.folder {
+                            if answers_files && !child.hidden {
+                                for p in prefixes {
+                                    let mut full_parts = p.clone();
+                                    full_parts.push(child.name.clone());
+                                    let full = format!("{mount}\\{}", full_parts.join("\\"));
+                                    files.push((full, child.kib));
+                                }
+                            }
+                        } else {
+                            let ck = child.key.expect("folder key");
+                            // If parent is held, a child's own entry is dropped if a free folder
+                            // lists it elsewhere (`placed here or nowhere`, SECTION-SCOPE 9.1).
+                            let moved_to_free = from_held
+                                && free_places
+                                    .get(&(unit, ck))
+                                    .is_some_and(|(p, n)| *p != key || *n != cf);
+                            // `pointed(ck)` (tree.rs:988): `ck`'s own stored `(parent, name)`
+                            // agrees with `(key, cf)` iff:
+                            // - `ck` is held -> its header's `(parent, name)` equals `(key, cf)`
+                            //   (even if an ancestor was renamed so `rf.path != folded_path`,
+                            //   in which case `ck` is placed as blind);
+                            // - `ck` is free -> its live disk `(parent, name)` equals `(key, cf)`
+                            //   (always true when parent is also free).
+                            let pointed = if held.contains(&(unit, ck)) {
+                                rec.get(&(unit, ck)).is_some_and(|rf| {
+                                    rf.parent == key
+                                        && rf.path.last().map(String::as_str) == Some(cf.as_str())
+                                })
+                            } else if from_held {
+                                find_parent_and_name_by_key(disk, unit, ck)
+                                    .is_some_and(|(p, n)| p == key && n == cf)
+                            } else {
+                                true
+                            };
+
+                            let excl = is_excluded(unit, folded_path, marks);
+                            let named = is_named_root(unit, folded_path, marks);
+                            let leads = leads_to_named(unit, folded_path, marks);
+                            // A link probes named roots alone, never carried paths.
+                            let is_carried = !is_link
+                                && !child.link
+                                && carried.contains(&(unit, folded_path.clone()));
+                            let leads_c =
+                                !is_link && !child.link && leads_to_carried(unit, folded_path, carried);
+
+                            let ordinary = !is_link
+                                && role == WalkRole::Full
+                                && !excl
+                                && !child.hidden
+                                && !child.link;
+
+                            let next_role = if ordinary || (named && !child.link) {
+                                Some(WalkRole::Full)
+                            } else if leads {
+                                Some(WalkRole::Way)
+                            } else {
+                                None
+                            };
+                            let passes =
+                                next_role.is_some() && (named || leads || is_carried || leads_c);
+
+                            let can_enter =
+                                !moved_to_free && (answers_files || passes) && pointed;
+                            if can_enter {
+                                if let Some(nr) = next_role {
+                                    let mut child_prefixes: Vec<Vec<String>> = Vec::new();
+                                    if ordinary || is_carried {
+                                        for p in prefixes {
+                                            let mut np = p.clone();
+                                            np.push(child.name.clone());
+                                            child_prefixes.push(np);
+                                        }
+                                    }
+                                    if named && !child.link {
+                                        // A named root spells rows under its own typed path
+                                        // (e.g. `C:\E\D\R` even when disk has `d`).
+                                        let typed: Vec<String> = folded_path.clone();
+                                        if !child_prefixes.contains(&typed) {
+                                            child_prefixes.push(typed);
+                                        }
+                                    }
+                                    if nr == WalkRole::Way && child_prefixes.is_empty() {
+                                        // Keep display path for carried descendants if parent was
+                                        // broken/Way.
+                                        for p in prefixes {
+                                            let mut np = p.clone();
+                                            np.push(child.name.clone());
+                                            child_prefixes.push(np);
+                                        }
+                                    }
+                                    walk(
+                                        disk,
+                                        unit,
+                                        mount,
+                                        key,
+                                        ck,
+                                        &child_prefixes,
+                                        folded_path,
+                                        nr,
+                                        marks,
+                                        held,
+                                        rec,
+                                        carried,
+                                        free_places,
+                                        reached,
+                                        fresh_free,
+                                        files,
+                                        saw_diff,
+                                    );
+                                }
+                            }
+                        }
+
+                        folded_path.pop();
+                    }
+                }
+                walk(
+                    disk,
+                    u.id,
+                    mount,
+                    0,
+                    1,
+                    &[Vec::new()],
+                    &mut Vec::new(),
+                    WalkRole::Full,
+                    self.marks,
+                    &self.held,
+                    &self.rec,
+                    &self.carried,
+                    &free_places,
+                    &mut reached,
+                    &mut fresh_free,
+                    &mut files,
+                    &mut saw_diff,
+                );
+            }
+            let fresh_keys: BTreeSet<(u32, u128)> = fresh_free.iter().map(|(k, _)| *k).collect();
+            for (k, rf) in fresh_free {
+                self.rec.insert(k, rf);
+            }
+            // A free folder not reached by the walk (e.g. `listed_nowhere` under a held parent)
+            // still updates its stored pointer when a rename/move occurs under a placed parent
+            // (`Look::keeps` keeps the record and lists the free child at its new disk path).
+            for (&(u, k), rf) in &mut self.rec {
+                if !present_units.contains(&u)
+                    || self.held.contains(&(u, k))
+                    || fresh_keys.contains(&(u, k))
+                {
+                    continue;
+                }
+                if let Some((live_parent, _)) = find_parent_and_name_by_key(disk, u, k) {
+                    if reached.contains_key(&(u, live_parent)) {
+                        if let Some(raw_p) = find_path_by_key(disk, u, k) {
+                            let folded_p: Vec<String> =
+                                raw_p.iter().map(|s| fold(&u16_to_str(s))).collect();
+                            if rf.parent != live_parent || rf.path != folded_p {
+                                rf.parent = live_parent;
+                                rf.path = folded_p;
+                                rf.unbroken = false;
+                            }
+                        }
+                    }
+                }
+            }
+            self.last_reached = reached.keys().copied().collect();
+            // Any folder on a present unit not reached at its recorded path and role is now broken.
+            for (&(u, k), rf) in &mut self.rec {
+                if !present_units.contains(&u) || !rf.unbroken {
+                    continue;
+                }
+                let ok = reached.get(&(u, k)).is_some_and(|(p, r)| {
+                    *p == rf.path
+                        && ((*r == WalkRole::Full && !rf.way_only)
+                            || (*r == WalkRole::Way && rf.way_only))
+                });
+                if !ok {
+                    rf.unbroken = false;
+                }
+            }
+            // Any carried path whose ancestors are all currently free and unbroken no longer
+            // needs carrying (every ancestor has listed it ordinarily).
+            self.carried.retain(|(u, path)| {
+                let mut prefix = Vec::new();
+                for seg in &path[..path.len().saturating_sub(1)] {
+                    prefix.push(seg.clone());
+                    let broken_or_held = self.rec.iter().any(|(&(ru, rk), rf)| {
+                        ru == *u
+                            && rf.path == prefix
+                            && (self.held.contains(&(ru, rk)) || !rf.unbroken)
+                    });
+                    if broken_or_held {
+                        return true;
+                    }
+                }
+                false
+            });
+            files.sort();
+            files.dedup();
+            (files, saw_diff)
+        }
+    }
+
+    fn file_rows(index: &Index, fake: &Fake) -> Vec<(String, u32)> {
+        let rows = index.search().rows(&fake.store);
+        let mut out: Vec<(String, u32)> = rows
+            .iter()
+            .flat_map(|r| r.iter())
+            .filter(|r| !r.is_dir && r.path.ends_with(".txt"))
+            .map(|r| (r.path.clone(), r.kib))
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn build_starts() -> Vec<StartSnap> {
+        let mut starts = Vec::with_capacity(32);
+        for idx in 0..32u8 {
+            let with_base = (idx & 16) != 0;
+            let marks = idx & 15;
+            let mut fake = Fake::new(1);
+            fake.clock.millis = 1_700_000_000_000;
+            fake.disk.add_unit(
+                0,
+                "C:",
+                SourceKind::Journal,
+                dir(
+                    "",
+                    1,
+                    vec![
+                        leaf("top.txt"),
+                        dir(
+                            "E",
+                            2,
+                            vec![
+                                leaf("e.txt"),
+                                dir(
+                                    "D",
+                                    3,
+                                    vec![
+                                        leaf("d.txt"),
+                                        dir(
+                                            "R",
+                                            4,
+                                            vec![
+                                                leaf("r.txt"),
+                                                dir("S", 5, vec![leaf("s.txt")]),
+                                            ],
+                                        ),
+                                    ],
+                                ),
+                                dir("K", 6, vec![leaf("k.txt")]),
+                            ],
+                        ),
+                    ],
+                ),
+            );
+            fake.disk.add_unit(
+                1,
+                "D:",
+                SourceKind::Journal,
+                dir("", 1, vec![dir("E", 2, vec![leaf("f.txt")])]),
+            );
+            let mut world = K13World::new();
+            let mut engine = open_k13(&mut fake, 0);
+            rest_k13(&mut engine, &mut fake, "start init").expect("start init");
+            let _ = world.settle_and_expect(&fake.disk);
+            // Initial crawl automatically builds the first base for both units (`bound_due`).
+            world.on_rebuild(0);
+            world.on_rebuild(1);
+            world.mark_durable();
+            if marks != 0 {
+                world.note_scope_transition(&fake.disk, 0, marks);
+                world.marks = marks;
+                engine
+                    .apply_scope(&mut fake, scope_of(marks), Filters::default())
+                    .expect("start marks");
+                rest_k13(&mut engine, &mut fake, "start marks").expect("start marks");
+                let _ = world.settle_and_expect(&fake.disk);
+                world.mark_durable();
+            }
+            if with_base {
+                let r0 = engine.index.tables(0).map_or(0, |t| t.records());
+                let r1 = engine.index.tables(1).map_or(0, |t| t.records());
+                let target = if r0 >= r1 { 0 } else { 1 };
+                let installs_before = engine.index.counts.installs;
+                engine.index.start(true);
+                rest_k13(&mut engine, &mut fake, "start base").expect("start base");
+                if engine.index.counts.installs > installs_before {
+                    world.on_rebuild(target);
+                }
+                let _ = world.settle_and_expect(&fake.disk);
+                world.mark_durable();
+            }
+            drop(engine);
+            fake.store.stop(StopKind::Kill);
+            fake.store.reopen();
+            fake.process_ended();
+            starts.push(StartSnap {
+                disk: fake.disk,
+                store: fake.store,
+                clock_ms: fake.clock.millis,
+                world,
+            });
+        }
+        starts
+    }
+
+    thread_local! {
+        static STARTS: RefCell<Option<Vec<StartSnap>>> = const { RefCell::new(None) };
+    }
+
+    fn snap_of(start_idx: usize) -> StartSnap {
+        STARTS.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            let list = slot.get_or_insert_with(build_starts);
+            list[start_idx].clone()
+        })
+    }
+
+    fn sync_busy(disk: &mut FakeDisk, held: &BTreeSet<(u32, u128)>) {
+        for u in &mut disk.units {
+            u.busy.clear();
+            for &(hu, hk) in held {
+                if hu == u.id {
+                    u.busy.push((hk, u64::MAX, false));
+                }
+            }
+        }
+    }
+
+    fn reopen_k13(
+        engine: &mut Option<Engine>,
+        fake: &mut Fake,
+        marks: u8,
+        stop_kind: StopKind,
+        already_stopped: bool,
+    ) {
+        engine.take();
+        fake.store.stop_at = None;
+        if !already_stopped {
+            fake.store.stop(stop_kind);
+        }
+        fake.store.reopen();
+        fake.process_ended();
+        *engine = Some(open_k13(fake, marks));
+    }
+
+    fn apply_op(
+        engine: &mut Option<Engine>,
+        fake: &mut Fake,
+        world: &mut K13World,
+        op: u8,
+    ) -> (bool, Option<(u32, bool)>) {
+        let mut reopened = false;
+        let mut job: Option<(u32, bool)> = None;
+        let eng = engine.as_mut().expect("engine open");
+        match op {
+            0..=3 => {
+                let bit = 1u8 << op;
+                let old = world.marks;
+                world.marks ^= bit;
+                world.note_scope_transition(&fake.disk, old, world.marks);
+                eng.apply_scope(fake, scope_of(world.marks), Filters::default())
+                    .expect("toggle mark");
+                world.mark_durable();
+            }
+            4 => {
+                let old = world.marks;
+                world.marks ^= X1;
+                world.note_scope_transition(&fake.disk, old, world.marks);
+                fake.store.full = true;
+                let _ = eng.apply_scope(fake, scope_of(world.marks), Filters::default());
+                fake.store.full = false;
+                // Note: `durable_marks` stays `old` until a subsequent append/rewrite/rebuild
+                // flushes the owed SCOPE.
+            }
+            5 => {
+                let target = world.marks ^ X1;
+                world.restore_unflushed_before_reopen(&fake.disk, target);
+                let old = world.marks;
+                world.marks = target;
+                if world.durable_marks == old {
+                    world.note_scope_transition(&fake.disk, old, world.marks);
+                }
+                fake.store.stop_at = Some((WriteKind::Write, 0, StopKind::Kill));
+                let _ = eng.apply_scope(fake, scope_of(world.marks), Filters::default());
+                let stopped = fake.store.stopped;
+                reopen_k13(engine, fake, world.marks, StopKind::Kill, stopped);
+                world.mark_durable();
+                reopened = true;
+            }
+            6 => {
+                // Flush #1 Kill happens after unit 0's flush and after unit 1's writes have
+                // reached the OS cache, so the new SCOPE (with its dates from `old -> target`)
+                // survives the kill on both units.
+                let old = world.marks;
+                world.marks ^= X1;
+                world.note_scope_transition(&fake.disk, old, world.marks);
+                fake.store.stop_at = Some((WriteKind::Flush, 1, StopKind::Kill));
+                let _ = eng.apply_scope(fake, scope_of(world.marks), Filters::default());
+                let stopped = fake.store.stopped;
+                reopen_k13(engine, fake, world.marks, StopKind::Kill, stopped);
+                world.mark_durable();
+                reopened = true;
+            }
+            7 => {
+                let target = world.marks ^ X1;
+                let old = world.marks;
+                world.marks = target;
+                world.note_scope_transition(&fake.disk, old, world.marks);
+                let _ = eng.apply_scope(fake, scope_of(world.marks), Filters::default());
+                reopen_k13(engine, fake, world.marks, StopKind::Kill, false);
+                world.mark_durable();
+                reopened = true;
+            }
+            8 => {
+                let target = world.marks ^ X1;
+                world.restore_unflushed_before_reopen(&fake.disk, target);
+                let old = world.marks;
+                world.marks = target;
+                if world.durable_marks == old {
+                    world.note_scope_transition(&fake.disk, old, world.marks);
+                }
+                fake.store.stop_at = Some((WriteKind::Flush, 0, StopKind::PowerLoss));
+                let _ = eng.apply_scope(fake, scope_of(world.marks), Filters::default());
+                let stopped = fake.store.stopped;
+                reopen_k13(engine, fake, world.marks, StopKind::PowerLoss, stopped);
+                world.mark_durable();
+                reopened = true;
+            }
+            9 => {
+                let target = world.marks ^ X1;
+                world.restore_unflushed_before_reopen(&fake.disk, target);
+                let old = world.marks;
+                world.marks = target;
+                if world.durable_marks == old {
+                    world.note_scope_transition(&fake.disk, old, world.marks);
+                }
+                reopen_k13(engine, fake, world.marks, StopKind::Kill, false);
+                world.mark_durable();
+                reopened = true;
+            }
+            10 => {
+                // Toggle x1, flush SCOPE with no other append, stop, toggle x1 back, reopen.
+                // Under D342, the flushed intermediate SCOPE stands across the stop.
+                let orig = world.marks;
+                let mid = orig ^ X1;
+                eng.apply_scope(fake, scope_of(mid), Filters::default())
+                    .expect("flush mid scope");
+                world.note_scope_transition(&fake.disk, orig, mid);
+                world.note_scope_transition(&fake.disk, mid, orig);
+                reopen_k13(engine, fake, orig, StopKind::Kill, false);
+                world.mark_durable();
+                reopened = true;
+            }
+            11 => {
+                world.edit_all_files(&mut fake.disk);
+            }
+            12 => {
+                world.edit_in(&mut fake.disk, 0, 2);
+                if let Some(from) = find_path_by_key(&fake.disk, 0, 2) {
+                    let target = if world.e_renamed { "E" } else { "E2" };
+                    let t = world.bump_time();
+                    if fake.disk.apply(
+                        &FsOp::Rename {
+                            unit: 0,
+                            from,
+                            parent: vec![],
+                            name: w(target),
+                        },
+                        t,
+                    ) {
+                        world.e_renamed = !world.e_renamed;
+                    }
+                }
+            }
+            13 => {
+                world.edit_in(&mut fake.disk, 0, 3);
+                if let Some(from) = find_path_by_key(&fake.disk, 0, 3) {
+                    let parent = from[..from.len().saturating_sub(1)].to_vec();
+                    let cur = u16_to_str(from.last().expect("D name"));
+                    let next = if world.d_lower {
+                        cur.to_ascii_uppercase()
+                    } else {
+                        cur.to_ascii_lowercase()
+                    };
+                    let t = world.bump_time();
+                    if fake.disk.apply(
+                        &FsOp::Rename {
+                            unit: 0,
+                            from,
+                            parent,
+                            name: w(&next),
+                        },
+                        t,
+                    ) {
+                        world.d_lower = !world.d_lower;
+                    }
+                }
+            }
+            14 => {
+                world.edit_in(&mut fake.disk, 0, 3);
+                world.edit_in(&mut fake.disk, 0, 6);
+                if let (Some(dp), Some(kp)) = (
+                    find_path_by_key(&fake.disk, 0, 3),
+                    find_path_by_key(&fake.disk, 0, 6),
+                ) {
+                    if dp.len() >= 2 && kp.len() >= 2 && dp[..dp.len() - 1] == kp[..kp.len() - 1] {
+                        let parent = dp[..dp.len() - 1].to_vec();
+                        let d_name = dp.last().unwrap().clone();
+                        let k_name = kp.last().unwrap().clone();
+                        let mut tmp_path = parent.clone();
+                        tmp_path.push(w("SwapTmp"));
+                        let t1 = world.bump_time();
+                        let _ = fake.disk.apply(
+                            &FsOp::Rename {
+                                unit: 0,
+                                from: dp,
+                                parent: parent.clone(),
+                                name: w("SwapTmp"),
+                            },
+                            t1,
+                        );
+                        let t2 = world.bump_time();
+                        let _ = fake.disk.apply(
+                            &FsOp::Rename {
+                                unit: 0,
+                                from: kp,
+                                parent: parent.clone(),
+                                name: d_name,
+                            },
+                            t2,
+                        );
+                        let t3 = world.bump_time();
+                        let _ = fake.disk.apply(
+                            &FsOp::Rename {
+                                unit: 0,
+                                from: tmp_path,
+                                parent,
+                                name: k_name,
+                            },
+                            t3,
+                        );
+                        world.dk_swapped = !world.dk_swapped;
+                    }
+                }
+            }
+            15 => {
+                world.edit_in(&mut fake.disk, 0, 4);
+                if let Some(rp) = find_path_by_key(&fake.disk, 0, 4) {
+                    let target_parent = if world.r_moved_out {
+                        find_path_by_key(&fake.disk, 0, 3).unwrap_or_default()
+                    } else {
+                        vec![]
+                    };
+                    let t = world.bump_time();
+                    if fake.disk.apply(
+                        &FsOp::Rename {
+                            unit: 0,
+                            from: rp,
+                            parent: target_parent,
+                            name: w("R"),
+                        },
+                        t,
+                    ) {
+                        world.r_moved_out = !world.r_moved_out;
+                    }
+                }
+            }
+            16 => {
+                world.edit_in(&mut fake.disk, 0, 3);
+                if let Some(dp) = find_path_by_key(&fake.disk, 0, 3) {
+                    let on = !world.d_link;
+                    let t = world.bump_time();
+                    if fake
+                        .disk
+                        .apply(&FsOp::Reparse { unit: 0, path: dp, on }, t)
+                    {
+                        world.d_link = on;
+                    }
+                }
+            }
+            17 => {
+                world.edit_in(&mut fake.disk, 0, 3);
+                if let Some(dp) = find_path_by_key(&fake.disk, 0, 3) {
+                    let on = !world.d_hidden;
+                    let t = world.bump_time();
+                    if fake
+                        .disk
+                        .apply(&FsOp::Hidden { unit: 0, path: dp, on }, t)
+                    {
+                        world.d_hidden = on;
+                    }
+                }
+            }
+            18 => {
+                if world.held.contains(&(0, 2)) {
+                    world.held.remove(&(0, 2));
+                    world.held.remove(&(1, 2));
+                } else {
+                    world.held.insert((0, 2));
+                    world.held.insert((1, 2));
+                }
+                sync_busy(&mut fake.disk, &world.held);
+            }
+            19 => {
+                if !world.held.remove(&(0, 3)) {
+                    world.held.insert((0, 3));
+                }
+                sync_busy(&mut fake.disk, &world.held);
+            }
+            20 => {
+                if !world.held.remove(&(0, 4)) {
+                    world.held.insert((0, 4));
+                }
+                sync_busy(&mut fake.disk, &world.held);
+            }
+            21 => {
+                let r0 = eng.index.tables(0).map_or(0, |t| t.records());
+                let r1 = eng.index.tables(1).map_or(0, |t| t.records());
+                let target = if r0 >= r1 { 0 } else { 1 };
+                eng.index.start(true);
+                job = Some((target, true));
+            }
+            22 => {
+                let r0 = eng.index.tables(0).map_or(0, |t| t.records());
+                let r1 = eng.index.tables(1).map_or(0, |t| t.records());
+                let target = if r0 >= r1 { 0 } else { 1 };
+                eng.index.start(false);
+                job = Some((target, false));
+            }
+            23 => {
+                let target = world.marks;
+                world.restore_unflushed_before_reopen(&fake.disk, target);
+                reopen_k13(engine, fake, world.marks, StopKind::Kill, false);
+                world.mark_durable();
+                reopened = true;
+            }
+            24 => {
+                let away = !world.unit1_away;
+                fake.disk.hides_absent = true;
+                let t = world.bump_time();
+                let _ = fake.disk.apply(&FsOp::Present { unit: 1, on: !away }, t);
+                if !away {
+                    // Coming back with D:\E held (SECTION-SCOPE 9.1).
+                    world.held.insert((1, 2));
+                    sync_busy(&mut fake.disk, &world.held);
+                }
+                world.unit1_away = away;
+                if !away {
+                    // Unit 1's mount is known again: compare against `unit1_seen_marks`.
+                    let old_u1 = world.unit1_seen_marks;
+                    let new_u1 = world.marks;
+                    world.unit1_seen_marks = new_u1;
+                    if (old_u1 & X1) != (new_u1 & X1) {
+                        if let Some(rf) = world.rec.get_mut(&(1, 2)) {
+                            rf.unbroken = false;
+                        }
+                    }
+                }
+                eng.volumes_changed(fake).expect("volumes_changed");
+            }
+            _ => unreachable!("invalid op {op}"),
+        }
+        (reopened, job)
+    }
+
+    /// Runs one history `(start_idx, ops)` and checks the model + store invariants at every step.
+    /// Returns whether any step saw a held folder whose stored and disk contents differed.
+    pub fn run_history(start_idx: usize, ops: &[u8]) -> Result<bool, String> {
+        let snap = snap_of(start_idx);
+        let mut fake = Fake::new(1);
+        fake.disk = snap.disk;
+        fake.store = snap.store;
+        fake.clock.millis = snap.clock_ms;
+        let mut world = snap.world;
+        let mut engine = Some(open_k13(&mut fake, world.marks));
+        rest_k13(
+            engine.as_mut().unwrap(),
+            &mut fake,
+            &format!("start={start_idx} init"),
+        )?;
+        let mut saw_diff = false;
+
+        for (step_idx, &op) in ops.iter().enumerate() {
+            let (reopened, job) = apply_op(&mut engine, &mut fake, &mut world, op);
+            let eng = engine.as_mut().unwrap();
+
+            // C2 at reopen: no row on the first publish may come from an excluded path that
+            // has no named root clearing it.
+            if reopened {
+                let first = file_rows(&eng.index, &fake);
+                if eng.index.counts.quarantined != 0 {
+                    return Err(format!(
+                        "start={start_idx} ops={ops:?} step={step_idx} op={op}: quarantined on reopen"
+                    ));
+                }
+                for (path, _) in &first {
+                    let upper = path.to_ascii_uppercase();
+                    if world.marks & X1 != 0
+                        && (upper.starts_with("C:\\E\\") || upper.starts_with("D:\\E\\"))
+                    {
+                        let under_r1 =
+                            world.marks & R1 != 0 && upper.starts_with("C:\\E\\D\\R\\");
+                        let under_r2 =
+                            world.marks & R2 != 0 && upper.starts_with("C:\\E\\D\\R\\S\\");
+                        if !under_r1 && !under_r2 {
+                            return Err(format!(
+                                "start={start_idx} ops={ops:?} step={step_idx} op={op}: C2 excluded row leaked on reopen: {path}"
+                            ));
+                        }
+                    }
+                    if world.marks & X2 != 0 && upper.starts_with("C:\\E\\K\\") {
+                        return Err(format!(
+                            "start={start_idx} ops={ops:?} step={step_idx} op={op}: C2 X2 excluded row leaked on reopen: {path}"
+                        ));
+                    }
+                }
+            }
+
+            let flushes_before = eng.index.counts.flushes;
+            let installs_before = eng.index.counts.installs;
+            rest_k13(
+                eng,
+                &mut fake,
+                &format!("start={start_idx} ops={ops:?} step={step_idx} op={op}"),
+            )?;
+            if eng.index.counts.quarantined != 0 {
+                return Err(format!(
+                    "start={start_idx} ops={ops:?} step={step_idx} op={op}: unit quarantined"
+                ));
+            }
+            if eng.index.counts.installs > installs_before {
+                if let Some((unit, is_rebuild)) = job {
+                    if is_rebuild {
+                        world.on_rebuild(unit);
+                    } else {
+                        world.on_rewrite(unit);
+                    }
+                }
+            }
+            let (expected, diff) = world.settle_and_expect(&fake.disk);
+            if eng.index.counts.flushes > flushes_before
+                || eng.index.counts.installs > installs_before
+            {
+                world.mark_durable();
+            }
+            saw_diff |= diff;
+            let got = file_rows(&eng.index, &fake);
+            if got != expected {
+                let u0 = eng.index.tables(0).map(|t| (t.records(), t.base.entries()));
+                let u1 = eng.index.tables(1).map(|t| (t.records(), t.base.entries()));
+                let c2 = eng.index.tables(0).and_then(|t| t.read(&fake.store).ok()).and_then(|r| r.content(2)).map(|v| v.len());
+                return Err(format!(
+                    "start={start_idx} ops={ops:?} step={step_idx} op={op}: got={got:?} expected={expected:?} (u0={u0:?} u1={u1:?} c2={c2:?} rewrites={} rebuilds={} installs={})",
+                    eng.index.counts.rewrites, eng.index.counts.rebuilds, eng.index.counts.installs
+                ));
+            }
+        }
+        Ok(saw_diff)
+    }
+
+    pub fn run_all_short() {
+        let mut saw_diff = false;
+        // All 800 1-step histories across all 32 starts.
+        for start in 0..32 {
+            for op in 0..25u8 {
+                let d = run_history(start, &[op]).unwrap_or_else(|e| panic!("K13 1-step: {e}"));
+                saw_diff |= d;
+            }
+        }
+        // All 1,250 2-step histories from two protected starts: {x1} with base (17) and {x2} with base (18).
+        for start in [16 + X1 as usize, 16 + X2 as usize] {
+            for op1 in 0..25u8 {
+                for op2 in 0..25u8 {
+                    let d = run_history(start, &[op1, op2])
+                        .unwrap_or_else(|e| panic!("K13 2-step: {e}"));
+                    saw_diff |= d;
+                }
+            }
+        }
+        // Named 3-step sabotage witnesses from SECTION-SCOPE 9.1 (1016, 1079, 1147, D-b).
+        let witnesses: &[(usize, &[u8])] = &[
+            (X1 as usize, &[24, 9, 24]),                // 1016: unit 1 away, toggle x1 while stopped, unit 1 back (held)
+            (16 + X2 as usize, &[14, 19, 14]),          // 1079: {x2} base: swap, hold D, swap
+            (16 + X2 as usize, &[14, 20, 14]),          // 1147: {x2} base: swap, hold R, swap
+            (16 + (X1 | R1) as usize, &[18, 0, 2]),     // D-b: hold E, unexclude x1, remove r1
+            (16 + (X1 | R1) as usize, &[20, 0]),        // hold R, toggle x1
+            (16 + (X1 | R1) as usize, &[18, 0]),        // hold E, toggle x1
+            (X2 as usize, &[18, 14]),                   // {x2}: hold E, swap
+            (X2 as usize, &[10, 11, 23]),               // {x2}: toggle+undo x1 across stop, edit all, reopen
+            (X1 as usize, &[14, 2, 0]),                 // {x1}: swap D/K while excluded, add R1 (Way cuts K), remove X1
+            ((X1 | R2) as usize, &[20, 2, 3]),          // {x1, r2}: hold R, add R1, remove R2 (carried S below blind root R1)
+        ];
+        for &(start, ops) in witnesses {
+            let d = run_history(start, ops).unwrap_or_else(|e| panic!("K13 witness: {e}"));
+            saw_diff |= d;
+        }
+        assert!(
+            saw_diff,
+            "K13 guard failed: no history had a folder whose stored and disk contents differed"
+        );
+    }
+
+    pub fn run_all_long() {
+        let began = std::time::Instant::now();
+        let next_pair = AtomicUsize::new(0);
+        let saw_diff = AtomicBool::new(false);
+        let failed: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .min(16);
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| loop {
+                    if failed.lock().unwrap().is_some() {
+                        return;
+                    }
+                    let pair = next_pair.fetch_add(1, Ordering::Relaxed);
+                    if pair >= 32 * 25 {
+                        return;
+                    }
+                    let start = pair / 25;
+                    let op1 = (pair % 25) as u8;
+                    for op2 in 0..25u8 {
+                        for op3 in 0..25u8 {
+                            if failed.lock().unwrap().is_some() {
+                                return;
+                            }
+                            match run_history(start, &[op1, op2, op3]) {
+                                Ok(d) => {
+                                    if d {
+                                        saw_diff.store(true, Ordering::Relaxed);
+                                    }
+                                }
+                                Err(err) => {
+                                    let mut slot = failed.lock().unwrap();
+                                    if slot.is_none() {
+                                        *slot = Some(err);
+                                    }
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        if let Some(err) = failed.into_inner().unwrap() {
+            panic!("K13 long failed: {err}");
+        }
+        assert!(
+            saw_diff.load(Ordering::Relaxed),
+            "K13 long guard failed: no history had stored != disk"
+        );
+        eprintln!(
+            "K13 scope_histories_long: 500,000 histories across {threads} threads in {:.1} s",
+            began.elapsed().as_secs_f64()
+        );
+    }
+}
+
+/// K13 (debug/V1): all 800 one-step scope histories across 32 starts, 1,250 two-step histories from
+/// `{x1}` and `{x2}` with a base, and the named 3-step sabotage witnesses (SECTION-SCOPE 9.1).
+#[test]
+fn every_short_scope_history_equals_the_model() {
+    k13::run_all_short();
+}
+
+/// K13 (release gate V6): all 500,000 three-step scope histories across all 32 starts and 25
+/// operations (SECTION-SCOPE 9.1, 10.3).
+#[test]
+#[ignore = "release, gate V6, through build-slot"]
+fn scope_histories_long() {
+    k13::run_all_long();
+}

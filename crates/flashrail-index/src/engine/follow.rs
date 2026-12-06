@@ -103,8 +103,10 @@ struct Follow {
     crawl: CrawlState,
     cache: RuleCache,
     pending: PendingSet,
-    /// The owed keys asked in their stretch of being owed (SECTION-SCOPE 3.2, D25).
-    asked: HashSet<u64>,
+    /// The owed keys asked in their stretch of being owed, with the debt kind asked
+    /// (SECTION-SCOPE 3.2, D25): a change of debt kind (e.g. `Look` to `Blind` after a scope
+    /// change) begins a new ask.
+    asked: HashMap<u64, Debt>,
     /// Where the source's reads reached: ahead of the durable cursor until a batch carries it.
     read: Option<Cursor>,
     /// Listings owed at the next wake, each with whether deep: a `look`, a gone folder's parent
@@ -605,7 +607,7 @@ impl Engine {
                 .iter()
                 .filter(|listed| !probed_busy.contains(&listed.header.key))
                 .flat_map(|listed| &listed.entries)
-                .filter(|entry| entry.kind.placed() && follow.asked.contains(&entry.key))
+                .filter(|entry| entry.kind.placed() && follow.asked.contains_key(&entry.key))
                 .map(|entry| entry.key);
             let early: Vec<u64> = listings
                 .iter()
@@ -895,7 +897,7 @@ impl Engine {
         };
         follow.crawl.apply(&chunk.outcome);
         follow.pending = pending;
-        follow.asked.retain(|key| !early.contains(key));
+        follow.asked.retain(|key, _| !early.contains(key));
         if overflowed && !follow.crawl.comparing() {
             compare(&mut self.index, follow);
         }
@@ -974,17 +976,8 @@ impl Engine {
             let Some(tree) = self.index.tree(*id) else {
                 continue;
             };
-            follow.asked.retain(|key| tree.owes(*key));
-            if follow.crawl.comparing() {
-                continue;
-            }
-            let fresh: Vec<u64> = tree
-                .owed
-                .iter()
-                .copied()
-                .filter(|key| !follow.asked.contains(key))
-                .collect();
-            if fresh.is_empty() {
+            follow.asked.retain(|key, _| tree.owes(*key));
+            if follow.crawl.comparing() || tree.owed.is_empty() {
                 continue;
             }
             let (Some(tables), Some(scope)) = (self.index.tables(*id), self.index.unit_scope(*id))
@@ -992,6 +985,7 @@ impl Engine {
                 continue;
             };
             let crawl = &follow.crawl;
+            let asked_map = &follow.asked;
             let found = guarded(|| {
                 let read = tables.read(store)?;
                 let look = Look {
@@ -999,25 +993,36 @@ impl Engine {
                     tree: &tree,
                     scope: &scope,
                 };
-                Ok(fresh
-                    .iter()
-                    .map(|key| (*key, look.ask(*key, crawl)))
-                    .collect::<Vec<(u64, Ask)>>())
+                let mut out = Vec::new();
+                for &key in &tree.owed {
+                    let Some(debt) = tree.debt(&read.base, key) else {
+                        continue;
+                    };
+                    if asked_map.get(&key) == Some(&debt) {
+                        continue;
+                    }
+                    out.push((key, debt, look.ask(key, crawl)));
+                }
+                Ok(out)
             })?;
-            for (key, ask) in found.unwrap_or_default() {
+            for (key, debt, ask) in found.unwrap_or_default() {
                 match ask {
-                    Ask::Wait => {}
+                    Ask::Wait => {
+                        follow.asked.remove(&key);
+                    }
                     // A folder the pending set holds is listed again by its retry, once its busy
                     // name may have freed: a listing now reads the same busy name (seed 675).
-                    Ask::Alone if follow.pending.get(key).is_some() => {}
+                    Ask::Alone if follow.pending.get(key).is_some() => {
+                        follow.asked.remove(&key);
+                    }
                     Ask::Deep => {
                         follow.crawl.push_deep(key);
-                        follow.asked.insert(key);
+                        follow.asked.insert(key, debt);
                         asked = true;
                     }
                     Ask::Alone => {
                         follow.owed.push((Target::Key(u128::from(key)), false));
-                        follow.asked.insert(key);
+                        follow.asked.insert(key, debt);
                         asked = true;
                     }
                 }
@@ -1115,7 +1120,7 @@ impl Engine {
             crawl: CrawlState::default(),
             cache: RuleCache::new(self.global.clone()),
             pending: PendingSet::new(self.bounds.pending),
-            asked: HashSet::new(),
+            asked: HashMap::new(),
             read: None,
             owed: Vec::new(),
             since: 0,

@@ -6981,7 +6981,9 @@
       "run": []
     },
     "flashrail-index/test/f12b": {
-      "ignored": [],
+      "ignored": [
+        "scope_histories_long"
+      ],
       "run": [
         "a_base_holds_its_scope_s_digest",
         "a_base_s_mappings_and_ranges_are_its_own",
@@ -7102,6 +7104,7 @@
         "current_carries_when_its_unit_went",
         "each_flip_crawls_every_unit_whole",
         "each_switch_off_answers_what_the_model_answers",
+        "every_short_scope_history_equals_the_model",
         "exclusions_in_two_orders_are_equal_and_append_nothing",
         "hidden_entries_mark_a_rebuild",
         "kept_records_mark_a_rebuild",

@@ -888,7 +888,10 @@ pub fn current_tree(
         }
         if !child.named.is_empty() {
             tree.named.push(key);
-            if current && outcome == Outcome::Listed {
+            // A blind `Full` named root still spells its current carried descendants (SECTION-SCOPE
+            // 4.2 / 5.1, K13 `start=9 ops=[20, 2, 3]`); its own entries stay silent since `ANSWERS`
+            // is clear while `!current`.
+            if full && matches!(outcome, Outcome::Listed | Outcome::Unlisted) {
                 tree.roots
                     .extend(child.named.iter().map(|at| (scope.roots[*at].written, key)));
             }
@@ -926,12 +929,15 @@ pub fn current_tree(
         queue.push_back(root);
     }
     // The unit's root as a named root, and as the first step of every root's way.
-    let root_current = tree.is_current(base, root);
-    let root_listed = tables.header_outcome(root) == Some(Outcome::Listed);
+    let root_can_spell = root_role == Role::Full
+        && matches!(
+            tables.header_outcome(root),
+            Some(Outcome::Listed | Outcome::Unlisted)
+        );
     for path in &scope.roots {
         if path.names.is_empty() {
             tree.named.push(root);
-            if root_current && root_listed {
+            if root_can_spell {
                 tree.roots.push((path.written, root));
             }
         }
@@ -1053,7 +1059,7 @@ pub fn current_tree(
             }
             if !child.named.is_empty() {
                 tree.named.push(entry.key);
-                if current_here && outcome == Outcome::Listed {
+                if full && matches!(outcome, Outcome::Listed | Outcome::Unlisted) {
                     tree.roots.extend(
                         child.named.iter().map(|at| (scope.roots[*at].written, entry.key)),
                     );
@@ -1118,16 +1124,32 @@ pub fn current_tree(
     // stale one (seed 211: a rebuild wrote `Taxes` in the old parent alone, and the newer
     // listing that held it lost it; seed 670: a `Partial` placeholder whose own listing writes
     // `Outcome::Unlisted` under its new parent after a rebuild dropped it there). A listing of
-    // the parent newer than the record ends it.
+    // the parent newer than the record ends it. A child `step` shuts under `parent` (such as a
+    // Shut listing under a Way parent whose cut content drops it) is ignored: listing `parent`
+    // would not enter or keep it (K13 `start=1 ops=[14, 2, 0]`).
     for folder in tables.folders.values() {
         let header = &folder.header;
         let (key, parent) = (header.key, header.parent);
         if key == root || parent == 0 || tree.is_placed(base, key) {
             continue;
         }
-        if tree.is_current(base, parent)
-            && header.stamp > durable(parent)
-            && !tables.lists(parent, header.name, key)
+        if !tree.is_current(base, parent)
+            || header.stamp <= durable(parent)
+            || tables.lists(parent, header.name, key)
+        {
+            continue;
+        }
+        let parent_walk = match base.ordinal(parent) {
+            Some(ordinal) if tree.state_of(ordinal) & HERE != 0 => {
+                rule.walk_of(tree.state_of(ordinal), parent)
+            }
+            _ => rule.walks.get(&parent).copied().unwrap_or(Walk::PLAIN),
+        };
+        let case = tree.case_of(base, parent);
+        if rule
+            .child(&parent_walk, case, header.name, Kind::Folder, key)
+            .role
+            != Role::Shut
         {
             owed.push(parent);
         }
