@@ -1116,11 +1116,13 @@ pub fn current_tree(
     // A folder placed nowhere whose own listing names a current parent that does not list it,
     // and is newer than that parent's listing, owes the parent a listing: the parent's is the
     // stale one (seed 211: a rebuild wrote `Taxes` in the old parent alone, and the newer
-    // listing that held it lost it). A listing of the parent newer than the record ends it.
+    // listing that held it lost it; seed 670: a `Partial` placeholder whose own listing writes
+    // `Outcome::Unlisted` under its new parent after a rebuild dropped it there). A listing of
+    // the parent newer than the record ends it.
     for folder in tables.folders.values() {
         let header = &folder.header;
         let (key, parent) = (header.key, header.parent);
-        if key == root || header.outcome == Outcome::Unlisted || tree.is_placed(base, key) {
+        if key == root || parent == 0 || tree.is_placed(base, key) {
             continue;
         }
         if tree.is_current(base, parent)

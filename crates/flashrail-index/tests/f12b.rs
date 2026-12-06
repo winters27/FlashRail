@@ -2040,6 +2040,58 @@ fn a_folder_s_own_word_asks_the_parent_that_does_not_list_it() {
     assert_eq!(paths(&index, &fake), ["C:\\Q\\C\\c.txt"]);
 }
 
+/// The same when the moved folder is a `Partial` placeholder whose own listing writes
+/// `Outcome::Unlisted` under its new parent (D342, seed 670).
+#[test]
+fn a_placeholder_s_own_unlisted_word_asks_the_parent_that_does_not_list_it() {
+    let mut fake = Fake::new(1);
+    let mut disk = Disk::new();
+    disk.mkdir(1, "P", 2);
+    disk.mkdir(2, "C", 3);
+    disk.mkdir(1, "Q", 4);
+    let mut index = based_on(&mut fake, scope(), &disk);
+    // C becomes a Partial placeholder and moves from P into Q; P lists (dropping C) and C lists
+    // itself (written `Unlisted` under Q by `shut_listing`) while Q does not yet list C.
+    disk.mv(3, 4);
+    let mut c_in_q = disk.listing(3);
+    c_in_q.header.outcome = Outcome::Unlisted;
+    c_in_q.entries.clear();
+    let mut q_entry = disk.listing(4);
+    for entry in &mut q_entry.entries {
+        if entry.key == 3 {
+            entry.kind = Kind::Partial;
+        }
+    }
+    assert!(batch(&mut index, &mut fake, vec![disk.listing(2), c_in_q]));
+    {
+        let tree = index.tree(0).expect("a tree");
+        let tables = index.tables(0).expect("tables");
+        let read = tables.read(&fake.store).expect("a read");
+        assert_eq!(
+            read.header(3).expect("C header").outcome,
+            Outcome::Unlisted,
+            "C's header was not stored Unlisted"
+        );
+        assert!(!tree.owes(2), "P is asked though it listed after C left it");
+        assert_eq!(
+            tree.debt(&read.base, 4),
+            Some(Debt::Look),
+            "Q, which C's own newer Unlisted header names, is not asked alone"
+        );
+    }
+    assert!(batch(&mut index, &mut fake, vec![q_entry]));
+    assert!(
+        !index.tree(0).expect("a tree").owes(4),
+        "Q is still asked after it listed"
+    );
+    assert!(
+        answered(&index, &fake)
+            .iter()
+            .any(|(unit, path, is_dir, ..)| *unit == 0 && path == "C:\\Q\\C" && *is_dir),
+        "C does not answer under Q after Q listed"
+    );
+}
+
 /// A folder placed nowhere that two current folders list answers once, in the newer listing,
 /// and a rebuild writes it there alone: a folder has one parent, and a base that held it twice
 /// answered it at two paths (seed 56: `Octo` moved from `Documents` into `MobileSync`, and a
