@@ -1735,10 +1735,13 @@ fn same_names(one: &[Vec<u16>], two: &[Vec<u16>]) -> bool {
             .all(|(a, b)| same_name(false, &records::wtf8(a), &records::wtf8(b)))
 }
 
-/// The placed folders of a unit whose newest header says `Refused` (SECTION-SCOPE 3.2, R7 5.1): a
-/// folder with records by its newest record, every other by its base header, in key order.
+/// The placed folders of a unit whose newest header says `Refused` (SECTION-SCOPE 3.2, R7 5.1),
+/// plus placed folders on a named root's way holding a refused `Probe` (`kib == 1`, D329 item 1,
+/// K21): a folder with records by its newest record, every other by its base header, in key order.
 fn refused_of(index: &Index, store: &dyn Storage, id: UnitId) -> Result<Vec<u64>, StoreError> {
-    let (Some(tables), Some(tree)) = (index.tables(id), index.tree(id)) else {
+    let (Some(tables), Some(tree), Some(scope)) =
+        (index.tables(id), index.tree(id), index.unit_scope(id))
+    else {
         return Ok(Vec::new());
     };
     let found = guarded(|| {
@@ -1759,8 +1762,38 @@ fn refused_of(index: &Index, store: &dyn Storage, id: UnitId) -> Result<Vec<u64>
                 out.push(key);
             }
         }
+        for root_path in &scope.scope.roots {
+            let mut at = tree.root;
+            for next in &root_path.names {
+                if !tree.is_placed(base, at) {
+                    break;
+                }
+                let case = tree.case_of(base, at);
+                let Some(content) = read.content(at) else {
+                    break;
+                };
+                if content.iter().any(|entry| {
+                    entry.kind == Kind::Probe && entry.kib == 1 && same_name(case, &entry.name, next)
+                }) {
+                    out.push(at);
+                    break;
+                }
+                let child = content.into_iter().find(|entry| {
+                    entry.kind.placed()
+                        && same_name(case, &entry.name, next)
+                        && tree
+                            .place_of(base, entry.key)
+                            .is_some_and(|(parent, name)| parent == at && name == entry.name)
+                });
+                match child {
+                    Some(entry) => at = entry.key,
+                    None => break,
+                }
+            }
+        }
         out.retain(|key| tree.is_placed(base, *key));
         out.sort_unstable();
+        out.dedup();
         Ok(out)
     })?;
     Ok(found.unwrap_or_default())

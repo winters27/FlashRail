@@ -65,6 +65,9 @@ pub struct Fake {
     /// The path an opened probe of a folder reports in place of its own, by unit and key: what a
     /// link's target reports.
     pub elsewhere: HashMap<(UnitId, FolderKey), Vec<Vec<u16>>>,
+    /// Folders whose attribute probe returns `Probed::Refused`, by unit and key (default empty;
+    /// never drawn by the generator, set by tests exercising D329 item 1).
+    pub probe_refused: HashSet<(UnitId, FolderKey)>,
     /// The most entries one listing returned since the harness last set it to 0.
     pub widest: u32,
     /// Called before every read of the disk, and after every operation a point applied, so
@@ -99,6 +102,7 @@ impl Fake {
             records: 0,
             calls: None,
             elsewhere: HashMap::new(),
+            probe_refused: HashSet::new(),
             widest: 0,
             observer: None,
             rereads: true,

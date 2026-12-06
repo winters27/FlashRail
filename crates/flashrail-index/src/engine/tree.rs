@@ -1170,9 +1170,11 @@ pub fn current_tree(
                 .iter()
                 .find(|dated| dated.path == upper)
                 .map_or(0, |dated| dated.marked);
-            let probed = content
-                .iter()
-                .any(|entry| entry.kind == Kind::Probe && same_name(case, &entry.name, next));
+            // A refused `Probe` (`kib == 1`) is no debt (SECTION-SCOPE 3.2, D329 item 1, K21):
+            // it rests and is asked once at each open by `refused_of`.
+            let probed = content.iter().any(|entry| {
+                entry.kind == Kind::Probe && entry.kib == 0 && same_name(case, &entry.name, next)
+            });
             if durable(folder) < marked || probed {
                 owed.push(folder);
                 tree.ways.push(at as u16);

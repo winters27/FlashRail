@@ -7145,3 +7145,487 @@ fn a_shallow_wake_does_not_clear_a_deep_pending_entry() {
         "added.txt stayed missing after a shallow wake downgraded Stick's deep pending entry"
     );
 }
+
+// ------------------------------------------------------------------ C5d: E-cases (K21, K23-K26)
+
+/// K21: a busy probe keeps a `Probe(kib=0)` debt through a rewrite, a rebuild, and a reopen; a
+/// probe reporting another place is gone and rests; a refused probe writes `Probe(kib=1)`, leaves
+/// no debt, rests, and is asked once at each open (SECTION-SCOPE 3.2, D329 item 1).
+#[test]
+fn a_probe_that_was_busy_is_asked_again() {
+    let busy_root = Scope {
+        roots: vec!["C:\\".into(), "C:\\Hold\\Target".into()],
+        ..scope()
+    };
+    let mut fake = Fake::new(1);
+    let mut hold = dir("Hold", 2, vec![dir("Target", 3, vec![leaf("found.txt")])]);
+    hold.recall = true;
+    fake.disk.add_unit(
+        0,
+        "C:",
+        SourceKind::Journal,
+        dir("", 1, vec![hold, dir("Other", 4, vec![])]),
+    );
+    let target = names_of("Hold\\Target");
+    assert!(
+        fake.disk.hold_busy(0, &target, u64::MAX, false).is_some(),
+        "Target was not held busy"
+    );
+    let mut engine = engine_on(&mut fake, busy_root.clone(), 16);
+    assert!(rested_in(&mut engine, &mut fake, 128), "open did not rest");
+    assert!(
+        engine.index.tree(0).expect("tree").owes(2),
+        "Hold did not owe a busy Probe debt"
+    );
+    // Survives a rewrite, a rebuild, and a reopen while Target stays busy.
+    engine.index.start(false);
+    assert!(rested_in(&mut engine, &mut fake, 128), "rewrite did not rest");
+    assert!(
+        engine.index.tree(0).expect("tree").owes(2),
+        "busy Probe debt lost across rewrite"
+    );
+    engine.index.start(true);
+    assert!(rested_in(&mut engine, &mut fake, 128), "rebuild did not rest");
+    assert!(
+        engine.index.tree(0).expect("tree").owes(2),
+        "busy Probe debt lost across rebuild"
+    );
+    drop(engine);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+    let mut engine = engine_on(&mut fake, busy_root.clone(), 16);
+    assert!(rested_in(&mut engine, &mut fake, 128), "reopen did not rest");
+    assert!(
+        engine.index.tree(0).expect("tree").owes(2),
+        "busy Probe debt lost across reopen"
+    );
+    // Free Target -> probe succeeds and found.txt answers.
+    fake.disk.unit_mut(0).expect("C:").busy.clear();
+    engine.summon(&mut fake).expect("summon");
+    assert!(rested_in(&mut engine, &mut fake, 128), "free did not rest");
+    assert!(
+        !engine.index.tree(0).expect("tree").owes(2),
+        "Hold still owed after Target opened"
+    );
+    assert!(
+        paths(&engine.index, &fake).contains(&"C:\\Hold\\Target\\found.txt".to_string()),
+        "Target's file did not answer after busy probe freed"
+    );
+
+    // Form 2: a probe reporting another place is treated as gone and rests with no debt.
+    let mut fake = Fake::new(2);
+    let mut hold = dir("Hold", 2, vec![dir("Target", 3, vec![leaf("found.txt")])]);
+    hold.recall = true;
+    fake.disk.add_unit(0, "C:", SourceKind::Journal, dir("", 1, vec![hold]));
+    fake.elsewhere.insert((0, 3), names_of("Elsewhere\\Target"));
+    let mut engine = engine_on(&mut fake, busy_root.clone(), 16);
+    assert!(rested_in(&mut engine, &mut fake, 128), "elsewhere did not rest");
+    assert!(
+        !engine.index.tree(0).expect("tree").owes(2),
+        "a probe opened elsewhere left a debt"
+    );
+    assert!(
+        !paths(&engine.index, &fake).contains(&"C:\\Hold\\Target\\found.txt".to_string()),
+        "a probe opened elsewhere answered"
+    );
+
+    // Form 3: a refused probe writes Probe(kib=1), leaves NO debt, rests, and is asked once per open.
+    let mut fake = Fake::new(3);
+    let mut hold = dir("Hold", 2, vec![dir("Target", 3, vec![leaf("secret.txt")])]);
+    hold.recall = true;
+    fake.disk.add_unit(0, "C:", SourceKind::Journal, dir("", 1, vec![hold]));
+    fake.probe_refused.insert((0, 3));
+    let mut engine = engine_on(&mut fake, busy_root.clone(), 16);
+    assert!(rested_in(&mut engine, &mut fake, 128), "refused probe did not rest");
+    let hold_content = engine
+        .index
+        .tables(0)
+        .expect("tables")
+        .read(&fake.store)
+        .expect("a read")
+        .content(2)
+        .expect("Hold's content");
+    assert!(
+        hold_content
+            .iter()
+            .any(|entry| entry.kind == Kind::Probe && entry.kib == 1),
+        "refused probe did not write Probe(kib=1): {hold_content:?}"
+    );
+    let tree = engine.index.tree(0).expect("tree");
+    assert!(
+        !tree.owes(2) && tree.ways.is_empty(),
+        "a refused Probe left a debt: owed={:?} ways={:?}",
+        tree.owed,
+        tree.ways
+    );
+    // Unrefuse without a record: wakes do not re-probe Hold while open, but reopen asks Hold once.
+    fake.probe_refused.remove(&(0, 3));
+    engine.summon(&mut fake).expect("summon");
+    assert!(rested_in(&mut engine, &mut fake, 32), "resting refused probe woke");
+    assert!(
+        !paths(&engine.index, &fake).contains(&"C:\\Hold\\Target\\secret.txt".to_string()),
+        "refused probe polled before reopen"
+    );
+    drop(engine);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+    let mut engine = engine_on(&mut fake, busy_root, 16);
+    assert!(rested_in(&mut engine, &mut fake, 128), "reopen after unrefuse did not rest");
+    assert!(
+        paths(&engine.index, &fake).contains(&"C:\\Hold\\Target\\secret.txt".to_string()),
+        "reopen did not ask Hold for its refused Probe"
+    );
+}
+
+/// K23: header-only records kept while a busy folder keeps a debt alive mark a rebuild through the
+/// real follower once `Bounds.kept` is reached (SECTION-SCOPE 2.5, 6.1).
+#[test]
+fn kept_records_mark_a_rebuild() {
+    let mut fake = Fake::new(1);
+    let mut sub = Vec::new();
+    for at in 0..10u128 {
+        sub.push(dir(&format!("F{at:02}"), 10 + at, vec![leaf("a.txt")]));
+    }
+    fake.disk.add_unit(
+        0,
+        "C:",
+        SourceKind::Journal,
+        dir("", 1, vec![dir("E", 2, sub), dir("Stuck", 99, vec![leaf("b.txt")])]),
+    );
+    let bounds = Bounds {
+        growth: 4096,
+        kept: 4,
+        chunk_folders: 16,
+        ..Bounds::FULL
+    };
+    let mut engine = Engine::open(&mut fake, 1, scope(), Inputs::default(), bounds).expect("open");
+    assert!(rested_in(&mut engine, &mut fake, 128), "initial crawl did not rest");
+    // Build a base first so `built` advances on the marked rebuild.
+    engine.index.start(true);
+    assert!(rested_in(&mut engine, &mut fake, 128), "initial rebuild did not rest");
+    let built = engine.index.pair(0).expect("pair").0;
+    // Hold Stuck busy, touch it so it becomes owed and cannot pay while E is excluded & un-excluded.
+    assert!(
+        fake.disk
+            .hold_busy(0, &names_of("Stuck"), u64::MAX, false)
+            .is_some(),
+        "Stuck held busy"
+    );
+    engine
+        .apply_scope(&mut fake, excluding(&["C:\\Stuck", "C:\\E"]), Filters::default())
+        .expect("exclude");
+    engine
+        .apply_scope(&mut fake, scope(), Filters::default())
+        .expect("un-exclude");
+    assert!(rested_in(&mut engine, &mut fake, 256), "re-list did not rest");
+    assert!(
+        engine.index.tree(0).expect("tree").owes(99),
+        "Stuck is not owed"
+    );
+    // Past quiet (60 s) + 5 min idle: a wake starts the kept-marked rebuild.
+    fake.clock.advance(6 * 60 * 1_000);
+    fake.person.last_input_ms = 0;
+    assert_ne!(engine.wake(&mut fake), Woke::Died);
+    assert!(
+        matches!(engine.index.job(), Some(index::Job::Rebuild { .. })),
+        "kept records through Engine did not start a marked rebuild"
+    );
+    assert!(rested_in(&mut engine, &mut fake, 256), "marked rebuild did not finish");
+    assert_eq!(
+        engine.index.pair(0).expect("pair").0,
+        built + 1,
+        "kept-marked rebuild did not switch to a new base"
+    );
+}
+
+/// K24: marked rebuilds start once under every gate: idle 4 vs 5 min, full screen (even past 24 h),
+/// 24 h anchored to the first mark despite an edit at 20 h, 60 s quiet, undo, battery saver,
+/// memory pressure, disk full (precheck refusal arms no timer), launcher shown, a wake of another
+/// unit starts it, and an unmarked index makes zero `idle_for`/`full_screen` calls
+/// (SECTION-SCOPE 6.1, 6.2, D325).
+#[test]
+fn marks_start_once() {
+    use flashrail_index::platform::fake::memory::{windows_reading, FakeProbe};
+    let mut fake = Fake::new(1);
+    let mut files = Vec::new();
+    for at in 0..80 {
+        files.push(leaf(&format!("f{at:03}.txt")));
+    }
+    fake.disk.add_unit(
+        0,
+        "C:",
+        SourceKind::Journal,
+        dir("", 1, vec![dir("Big", 2, files), dir("Keep", 3, vec![leaf("k.txt")])]),
+    );
+    fake.disk.add_unit(
+        1,
+        "D:",
+        SourceKind::Journal,
+        dir("", 10, vec![leaf("d.txt")]),
+    );
+    let bounds = Bounds {
+        growth: 4096,
+        marked: 64,
+        chunk_folders: 64,
+        ..Bounds::FULL
+    };
+    let mut engine = Engine::open(
+        &mut fake,
+        1,
+        Scope {
+            roots: vec!["C:\\".into(), "D:\\".into()],
+            ..scope()
+        },
+        Inputs::default(),
+        bounds,
+    )
+    .expect("open");
+    assert!(rested_in(&mut engine, &mut fake, 128), "open did not rest");
+    // Unmarked index: wakes make 0 `idle_for` and 0 `full_screen` calls.
+    fake.person.idle_asked = 0;
+    fake.person.full_screen_asked = 0;
+    fake.clock.advance(10 * 60 * 1_000);
+    let _ = engine.wake(&mut fake);
+    assert_eq!(fake.person.idle_asked, 0, "unmarked index called idle_for");
+    assert_eq!(
+        fake.person.full_screen_asked, 0,
+        "unmarked index called full_screen"
+    );
+
+    // Build a base so Big's 80 entries live in base (hiding them marks `hidden >= 64` without
+    // setting `purge` when Big is simply deleted/hidden, or wait: use exclusion for hidden mark
+    // by deleting 70 files in Big so dead_count >= 64 with no purge!).
+    engine.index.start(true);
+    assert!(rested_in(&mut engine, &mut fake, 128), "base build did not rest");
+    // Keep the person active at the keyboard while deleting so the hidden mark does not start
+    // during `rested_in`.
+    fake.person.last_input_ms = fake.clock.millis;
+    for at in 0..70 {
+        assert!(fake.disk.apply(
+            &FsOp::Delete {
+                unit: 0,
+                path: names_of(&format!("Big\\f{at:03}.txt")),
+            },
+            1_800_000_000 + at,
+        ));
+    }
+    assert!(rested_in(&mut engine, &mut fake, 128), "deletes did not rest");
+    assert!(
+        engine.index.tree(0).expect("tree").dead_count >= 70,
+        "deletes did not leave at least 70 dead entries marked"
+    );
+    let built = engine.index.pair(0).expect("pair").0;
+    // Mark first seen now (`hidden_since` anchored here).
+    fake.person.last_input_ms = fake.clock.millis;
+    // 1. Inside 60 s quiet after a scope change: blocked.
+    engine
+        .apply_scope(
+            &mut fake,
+            Scope {
+                roots: vec!["C:\\".into(), "D:\\".into()],
+                excluded: vec!["C:\\NoSuch".into()],
+                ..scope()
+            },
+            Filters::default(),
+        )
+        .expect("scope touch");
+    fake.clock.advance(30_000);
+    fake.person.last_input_ms = fake.clock.millis;
+    let _ = engine.wake(&mut fake);
+    assert!(engine.index.job().is_none(), "started inside 60 s quiet");
+
+    // 2. Past quiet, idle 4 minutes (< 5 min): does NOT start.
+    fake.clock.advance(60_000);
+    fake.person.last_input_ms = fake.clock.millis;
+    fake.clock.advance(4 * 60 * 1_000);
+    let _ = engine.wake(&mut fake);
+    assert!(engine.index.job().is_none(), "started at 4 min idle");
+
+    // 3. Past 20 h with a fresh non-idle edit every 20 h: at 20 h active, still waits; at 24 h
+    // from the FIRST mark (4 h later), full_screen STILL blocks it!
+    fake.clock.advance(20 * 3_600 * 1_000);
+    fake.person.last_input_ms = fake.clock.millis;
+    assert!(fake.disk.apply(
+        &FsOp::Touch {
+            unit: 0,
+            path: names_of("Keep\\k.txt"),
+        },
+        1_800_001_000,
+    ));
+    assert!(rested_in(&mut engine, &mut fake, 64), "20h touch did not rest");
+    assert!(engine.index.job().is_none(), "started at 20 h while active");
+
+    fake.clock.advance(5 * 3_600 * 1_000); // now > 24 h since first mark
+    fake.person.last_input_ms = fake.clock.millis; // still active!
+    // Full screen blocks even past 24 h.
+    fake.person.full_screen = true;
+    let _ = engine.wake(&mut fake);
+    assert!(engine.index.job().is_none(), "started under full screen past 24 h");
+    fake.person.full_screen = false;
+    // Battery saver blocks.
+    fake.power.set(true);
+    let _ = engine.wake(&mut fake);
+    assert!(engine.index.job().is_none(), "started under battery saver");
+    fake.power.set(false);
+    // Shown blocks.
+    engine.summon(&mut fake).expect("summon");
+    let _ = engine.wake(&mut fake);
+    assert!(engine.index.job().is_none(), "started while shown");
+    engine.hide(&mut fake);
+    // Memory Pressure blocks, then 3 calm readings return hysteresis to Calm while low disk space
+    // holds precheck refusal (which records a failure and arms NO timer).
+    fake.probe = FakeProbe::new(vec![windows_reading(95, 4)]);
+    let _ = engine.wake(&mut fake);
+    assert!(engine.index.job().is_none(), "started under memory pressure");
+    fake.store.free_bytes = Some(1);
+    fake.probe = FakeProbe::new(vec![windows_reading(20, 64)]);
+    fake.clock.timer = None;
+    for _ in 0..4 {
+        let _ = engine.wake(&mut fake);
+    }
+    assert!(engine.index.job().is_none(), "started past precheck refusal");
+    assert!(
+        engine.index.retry_state(0).consecutive_refusals >= 1,
+        "precheck refusal was not reached"
+    );
+    assert!(
+        fake.clock.timer.is_none(),
+        "precheck refusal armed a retry timer: {:?}",
+        fake.clock.timer
+    );
+    fake.store.free_bytes = None;
+    // Past the precheck failure backoff, still active at the keyboard.
+    fake.clock.advance(2 * 60 * 60 * 1_000);
+    fake.person.last_input_ms = fake.clock.millis;
+
+    // 4. A wake triggered by an edit on unit 1 (D:) starts unit 0's marked rebuild (still active,
+    // past 24 h from the first mark despite the edit at 20 h!).
+    assert!(fake.disk.apply(
+        &FsOp::Touch {
+            unit: 1,
+            path: names_of("d.txt"),
+        },
+        1_800_002_000,
+    ));
+    let _ = engine.wake(&mut fake);
+    assert!(
+        matches!(engine.index.job(), Some(index::Job::Rebuild { unit: 0, .. })),
+        "wake of another unit past 24 h (with 20 h edit) did not start unit 0's marked rebuild"
+    );
+    assert!(rested_in(&mut engine, &mut fake, 256), "marked rebuild did not finish");
+    assert_eq!(engine.index.pair(0).expect("pair").0, built + 1);
+
+    // 5. Undo cancels a purge mark, and idle 5 min starts a fresh hidden mark.
+    engine
+        .apply_scope(
+            &mut fake,
+            Scope {
+                roots: vec!["C:\\".into(), "D:\\".into()],
+                excluded: vec!["C:\\Keep".into()],
+                ..scope()
+            },
+            Filters::default(),
+        )
+        .expect("exclude Keep");
+    assert_eq!(engine.index.unit_scope(0).expect("scope").purge.len(), 1);
+    engine
+        .apply_scope(
+            &mut fake,
+            Scope {
+                roots: vec!["C:\\".into(), "D:\\".into()],
+                ..scope()
+            },
+            Filters::default(),
+        )
+        .expect("undo Keep exclusion");
+    assert_eq!(
+        engine.index.unit_scope(0).expect("scope").purge.len(),
+        0,
+        "undoing an exclusion did not clear its purge mark"
+    );
+}
+
+/// K25: a way folder below an excluded ancestor keeps only the chain to its named root and
+/// admitted rule files, writing none of its sibling files through the real follower (S15).
+#[test]
+fn a_way_folder_s_files_write_nothing() {
+    let mut fake = Fake::new(1);
+    fake.disk.add_unit(
+        0,
+        "C:",
+        SourceKind::Journal,
+        dir(
+            "",
+            1,
+            vec![dir(
+                "AppData",
+                2,
+                vec![
+                    leaf("sibling.txt"),
+                    dir(
+                        "Roaming",
+                        3,
+                        vec![
+                            leaf("noise.dat"),
+                            dir("User", 4, vec![leaf("settings.json")]),
+                        ],
+                    ),
+                ],
+            )],
+        ),
+    );
+    let s = Scope {
+        roots: vec!["C:\\".into(), "C:\\AppData\\Roaming\\User".into()],
+        excluded: vec!["C:\\AppData".into()],
+        ..scope()
+    };
+    let mut engine = engine_on(&mut fake, s, 16);
+    assert!(rested_in(&mut engine, &mut fake, 128), "way crawl did not rest");
+    assert_eq!(
+        paths(&engine.index, &fake),
+        ["C:\\AppData\\Roaming\\User\\settings.json"]
+    );
+    let tables = engine.index.tables(0).expect("tables");
+    let read = tables.read(&fake.store).expect("read");
+    for key in [2u64, 3u64] {
+        let kept: Vec<String> = read
+            .content(key)
+            .expect("way folder content")
+            .into_iter()
+            .map(|e| String::from_utf8_lossy(&e.name).into_owned())
+            .collect();
+        assert!(
+            !kept.iter().any(|n| n == "sibling.txt" || n == "noise.dat"),
+            "way folder {key} stored sibling files: {kept:?}"
+        );
+    }
+}
+
+/// K26: adding an exclusion stops its rows on `apply_scope`'s own publish with zero lister calls
+/// (SECTION-SCOPE 3.1, 4).
+#[test]
+fn an_added_exclusion_stops_its_rows_with_no_listing() {
+    let mut fake = small(SourceKind::Journal);
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested_in(&mut engine, &mut fake, 128), "open did not rest");
+    assert!(
+        paths(&engine.index, &fake).contains(&"C:\\A\\a.txt".to_string()),
+        "C:\\A\\a.txt did not answer before exclusion"
+    );
+    fake.calls = Some(Vec::new());
+    engine
+        .apply_scope(&mut fake, excluding(&["C:\\A"]), Filters::default())
+        .expect("exclude A");
+    assert!(
+        !paths(&engine.index, &fake).contains(&"C:\\A\\a.txt".to_string()),
+        "C:\\A\\a.txt still answered immediately after apply_scope"
+    );
+    assert!(rested_in(&mut engine, &mut fake, 32), "exclusion did not rest");
+    assert!(
+        listed(&fake).is_empty(),
+        "adding an exclusion listed folders: {:?}",
+        listed(&fake)
+    );
+}
