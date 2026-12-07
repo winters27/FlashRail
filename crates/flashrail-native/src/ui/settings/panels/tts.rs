@@ -19,7 +19,7 @@ use crate::ui::settings::panels;
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::SettingsView;
 
-const SAMPLE_TEXT: &str = "Flashrail reads your selection aloud with this voice.";
+const SAMPLE_TEXT: &str = "FlashRail reads your selection aloud with this voice.";
 
 fn format_mb(bytes: u64) -> String {
     let mb = bytes as f64 / (1024.0 * 1024.0);
@@ -125,7 +125,7 @@ pub fn render(
 
     let engine_section = section(
         "Voice engine",
-        Some("Choose how Flashrail reads selected text or clipboard items aloud.".into()),
+        Some("Choose how FlashRail reads selected text or clipboard items aloud.".into()),
         engine_rows,
         &t,
     );

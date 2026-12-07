@@ -146,7 +146,7 @@ pub fn render(
 
     let recording_section = section(
         "Recording",
-        Some("Control what Flashrail saves from your Windows clipboard.".into()),
+        Some("Control what FlashRail saves from your Windows clipboard.".into()),
         vec![
             enabled_row.into_any_element(),
             secrets_row.into_any_element(),

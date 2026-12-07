@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flashrail_core::ai::provider::{Provider, Wire};
-use flashrail_core::commands::settings::{fit, SETTINGS_LEAST, SETTINGS_SIZE};
+use flashrail_core::commands::settings::{fit, merge_preferences, SETTINGS_LEAST, SETTINGS_SIZE};
 use flashrail_core::commands::system::VoiceDownloading;
 use flashrail_core::dictation::models::SetupProgress;
 use flashrail_core::launcher::keys::KeyInput;
@@ -33,9 +33,9 @@ use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     canvas, deferred, div, img, linear_color_stop, linear_gradient, point, prelude::*, px, size,
     AnyElement, AnyWindowHandle, App, Bounds, BoxShadow, ClickEvent, Context, Div, ElementId,
-    Entity, FocusHandle, Focusable, FontWeight, Hsla, KeystrokeEvent, MouseDownEvent, RenderImage,
-    ScrollEvent, ScrollHandle, SharedString, Subscription, TitlebarOptions, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind, WindowOptions,
+    Entity, FocusHandle, Focusable, FontWeight, Hsla, KeystrokeEvent, MouseDownEvent, ScrollEvent,
+    ScrollHandle, SharedString, Subscription, TitlebarOptions, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowControlArea, WindowKind, WindowOptions,
 };
 
 use crate::ui::grain::{specks as grain_specks, Speck};
@@ -44,9 +44,9 @@ use crate::ui::icons::Icons;
 use crate::ui::material::{bevel, fringe as split_fringe, spill, Glow, Run};
 use crate::ui::settings::brain::SettingsBrain;
 use crate::ui::settings::controls::{
-    anchor_wrapper, capture_windows_chord, confirm_button, empty_state, row, select_popover,
-    sidebar_glyph, trouble_banner, OpenSelect, RecorderOutcome, RowOffsets, SelectOption,
-    TriggerBounds,
+    anchor_wrapper, capture_windows_chord, confirm_button, empty_state, notice_banner, row,
+    select_popover, sidebar_glyph, trouble_banner, OpenSelect, RecorderOutcome, RowOffsets,
+    SelectOption, TriggerBounds,
 };
 use crate::ui::settings::search::{search_settings, PanelId, RowAnchor, SearchMatch, SidebarGroup};
 use crate::ui::settings::tokens::{
@@ -106,8 +106,13 @@ impl Drop for OpenedSettings {
 
 /// Computes portrait-safe [`WindowOptions`] for the Settings window fitted
 /// against `work_logical` (already converted to logical pixels at the target
-/// monitor's DPI), clamping `window_min_size` to `work_logical * ROOM` (M2).
-pub fn settings_options(work_logical: (f64, f64), cx: &App) -> WindowOptions {
+/// monitor's DPI), targeting `display_id` so the window opens on the matching
+/// monitor and clamps `window_min_size` to `work_logical * ROOM` (M2).
+pub fn settings_options(
+    work_logical: (f64, f64),
+    display_id: Option<gpui_pre::DisplayId>,
+    cx: &App,
+) -> WindowOptions {
     let (width, height) = fit(SETTINGS_SIZE, work_logical, SETTINGS_LEAST);
     let cap_w = (work_logical.0 * WORK_ROOM).max(1.0);
     let cap_h = (work_logical.1 * WORK_ROOM).max(1.0);
@@ -116,10 +121,11 @@ pub fn settings_options(work_logical: (f64, f64), cx: &App) -> WindowOptions {
 
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
+            display_id,
             size(px(width as f32), px(height as f32)),
             cx,
         ))),
+        display_id,
         titlebar: Some(TitlebarOptions {
             title: Some(SETTINGS_WINDOW_TITLE.into()),
             appears_transparent: true,
@@ -140,11 +146,13 @@ pub fn settings_options(work_logical: (f64, f64), cx: &App) -> WindowOptions {
 /// Opens a Settings window on the UI thread, installing window-scoped
 /// `observe_window_appearance` and `intercept_keystrokes` subscriptions held
 /// via `WeakEntity` inside [`SettingsView`] so closing releases everything (M7).
+#[allow(clippy::too_many_arguments)]
 pub fn open_settings_window(
     brain: Arc<dyn SettingsBrain>,
     look: Look,
     loaded: Loaded,
     work_logical: (f64, f64),
+    display_id: Option<gpui_pre::DisplayId>,
     section: Option<&str>,
     on_closed: Option<Arc<dyn Fn(isize) + Send + Sync>>,
     cx: &mut App,
@@ -154,8 +162,10 @@ pub fn open_settings_window(
     let initial_section = section.map(str::to_string);
     let view_brain = brain.clone();
 
-    let (window, view) =
-        gpui_kit::open_window(settings_options(work_logical, cx), cx, |window, cx| {
+    let (window, view) = gpui_kit::open_window(
+        settings_options(work_logical, display_id, cx),
+        cx,
+        |window, cx| {
             hwnd = crate::ui::hwnd_of(window).unwrap_or(0);
             cx.new(|cx| {
                 let mut view = SettingsView::new(view_brain, look, face, true, window, cx);
@@ -165,8 +175,9 @@ pub fn open_settings_window(
                 }
                 view
             })
-        })
-        .map_err(|e| e.to_string())?;
+        },
+    )
+    .map_err(|e| e.to_string())?;
 
     if hwnd == 0 {
         return Err("GPUI's Settings window has no Win32 handle".to_string());
@@ -277,9 +288,15 @@ pub struct SettingsView {
 
     active: PanelId,
     pub(crate) prefs: Preferences,
+    pub(crate) last_saved_prefs: Preferences,
+    prefs_loaded: bool,
+    deferred_external: Option<Preferences>,
     dirty_prefs: bool,
     save_in_flight: bool,
     pending_save: bool,
+    save_epoch: u64,
+    save_waiters: Vec<async_channel::Sender<()>>,
+    save_error: Option<SharedString>,
     troubles: Vec<Trouble>,
     pub(crate) conflicts: Vec<String>,
     resettable: HashSet<String>,
@@ -322,7 +339,6 @@ pub struct SettingsView {
     // Assets & cleanup tracking (M7)
     pub(crate) icons: Icons,
     grain: Option<SettingsGrain>,
-    decoded_images: Vec<Arc<RenderImage>>,
 
     // Keyboard & subscriptions
     key_reader: fn(&KeystrokeEvent) -> KeyInput,
@@ -392,9 +408,15 @@ impl SettingsView {
             reduce_motion: cx.reduce_motion(),
             active: PanelId::General,
             prefs: Preferences::default(),
+            last_saved_prefs: Preferences::default(),
+            prefs_loaded: false,
+            deferred_external: None,
             dirty_prefs: false,
             save_in_flight: false,
             pending_save: false,
+            save_epoch: 0,
+            save_waiters: Vec::new(),
+            save_error: None,
             troubles: Vec::new(),
             conflicts: Vec::new(),
             resettable: HashSet::new(),
@@ -425,7 +447,6 @@ impl SettingsView {
             highlight_anchor: None,
             icons: Icons::default(),
             grain: None,
-            decoded_images: Vec::new(),
             key_reader: crate::ui::launcher::key_input,
             focus_handle: cx.focus_handle(),
             subscriptions,
@@ -474,6 +495,21 @@ impl SettingsView {
     /// Active preferences snapshot.
     pub fn prefs(&self) -> &Preferences {
         &self.prefs
+    }
+
+    /// Whether the initial `get_preferences` load has completed (C1).
+    pub fn prefs_loaded(&self) -> bool {
+        self.prefs_loaded
+    }
+
+    /// Persistent save error banner text, if the last save failed (M4).
+    pub fn save_error(&self) -> Option<&str> {
+        self.save_error.as_deref()
+    }
+
+    /// Current transient status note (for headless tests asserting recorder copy).
+    pub fn status_note(&self) -> Option<&str> {
+        self.status_note.as_deref()
     }
 
     /// Current search query text.
@@ -749,8 +785,22 @@ impl SettingsView {
         }
     }
 
-    /// Applies a completed Tier-1 `KeyRecorder` outcome to `self.prefs`.
-    fn apply_recorded_key(&mut self, key: &str, outcome: &RecorderOutcome, cx: &mut Context<Self>) {
+    /// Applies a completed Tier-1 `KeyRecorder` outcome to `self.prefs`,
+    /// returning the accurate user-facing status note describing what actually
+    /// happened (m1: distinguishing cleared chords from restored defaults).
+    fn apply_recorded_key(
+        &mut self,
+        key: &str,
+        outcome: &RecorderOutcome,
+        cx: &mut Context<Self>,
+    ) -> Option<SharedString> {
+        let mut note: Option<SharedString> = match outcome {
+            RecorderOutcome::Recorded(chord) => Some(format!("Recorded {chord}").into()),
+            RecorderOutcome::Reset => Some("Shortcut reset to default".into()),
+            RecorderOutcome::Clear => Some("Shortcut cleared".into()),
+            _ => None,
+        };
+
         if key == panels::general::KEY_SUMMON {
             match outcome {
                 RecorderOutcome::Recorded(chord) => {
@@ -773,12 +823,13 @@ impl SettingsView {
                         },
                         cx,
                     );
+                    note = Some(format!("Restored default ({ALT_SPACE})").into());
                 }
                 RecorderOutcome::Clear => {
                     if self.prefs.hotkey.windows_key() {
                         self.update_prefs(|p| p.hotkey.open.retain(|b| is_windows_key_tap(b)), cx);
                     } else {
-                        self.status_note = Some(
+                        note = Some(
                             "Keep Windows key enabled to clear the chord (at least one way to open stays active).".into(),
                         );
                     }
@@ -794,6 +845,7 @@ impl SettingsView {
                 }
                 RecorderOutcome::Reset => {
                     self.update_prefs(|p| p.hotkey.switcher = "Ctrl+Alt+W".to_string(), cx);
+                    note = Some("Restored default (Ctrl+Alt+W)".into());
                 }
                 RecorderOutcome::Clear => {
                     self.update_prefs(|p| p.hotkey.switcher.clear(), cx);
@@ -845,6 +897,7 @@ impl SettingsView {
                         },
                         cx,
                     );
+                    note = Some("Restored default (Ctrl+Alt+D)".into());
                 }
                 _ => {}
             }
@@ -857,6 +910,7 @@ impl SettingsView {
                 }
                 RecorderOutcome::Reset | RecorderOutcome::Clear => {
                     self.update_prefs(|p| p.dictation.finish_key = "Enter".to_string(), cx);
+                    note = Some("Restored default (Enter)".into());
                 }
                 _ => {}
             }
@@ -868,6 +922,7 @@ impl SettingsView {
                 }
                 RecorderOutcome::Reset | RecorderOutcome::Clear => {
                     self.update_prefs(|p| p.dictation.cancel_key = "Escape".to_string(), cx);
+                    note = Some("Restored default (Escape)".into());
                 }
                 _ => {}
             }
@@ -902,6 +957,7 @@ impl SettingsView {
                                 },
                                 cx,
                             );
+                            note = Some("Restored default navigation key".into());
                         }
                         _ => {}
                     }
@@ -927,6 +983,7 @@ impl SettingsView {
                         },
                         cx,
                     );
+                    note = Some("Restored default action key".into());
                 }
                 RecorderOutcome::Clear => {
                     self.update_prefs(
@@ -968,12 +1025,39 @@ impl SettingsView {
                 panels::refresh_shortcuts(self, cx);
             }
         }
+        note
+    }
+
+    /// Cancels any queued follow-up save and returns a receiver that fires once
+    /// any currently in-flight save settles (used by Reset, Import, and Quit so
+    /// a stale save can never undo a reset/import or race shutdown, M3/m6).
+    pub(crate) fn cancel_pending_save_and_wait(&mut self) -> Option<async_channel::Receiver<()>> {
+        self.pending_save = false;
+        self.dirty_prefs = false;
+        self.save_epoch = self.save_epoch.wrapping_add(1);
+        if self.save_in_flight {
+            let (tx, rx) = async_channel::bounded(1);
+            self.save_waiters.push(tx);
+            Some(rx)
+        } else {
+            None
+        }
+    }
+
+    fn wake_save_waiters(&mut self) {
+        for tx in self.save_waiters.drain(..) {
+            let _ = tx.try_send(());
+        }
     }
 
     /// Mutates `self.prefs`, immediately updates live `SettingsTokens` / font
-    /// when `appearance` changes, and serializes persistence through
-    /// `SettingsBrain` so rapid slider drags never race out of order (C1).
+    /// when `appearance` changes, and serializes field-level patch persistence
+    /// through `SettingsBrain` so rapid drags never race out of order and
+    /// pre-load edits can never wipe saved preferences with defaults (C1, M1).
     pub fn update_prefs(&mut self, mutate: impl FnOnce(&mut Preferences), cx: &mut Context<Self>) {
+        if !self.prefs_loaded {
+            return;
+        }
         mutate(&mut self.prefs);
         self.sync_look_from_prefs();
         self.dirty_prefs = false;
@@ -982,36 +1066,102 @@ impl SettingsView {
     }
 
     fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        if !self.prefs_loaded {
+            return;
+        }
         if self.save_in_flight {
             self.pending_save = true;
             return;
         }
         self.save_in_flight = true;
         self.pending_save = false;
+        let mut base = self.last_saved_prefs.clone();
         let mut snapshot = self.prefs.clone();
+        let mut epoch = self.save_epoch;
         let brain = self.brain.clone();
         cx.spawn(async move |weak, cx| {
             polled("settings save preferences", async move {
                 loop {
-                    let res = brain.set_preferences(snapshot).await;
-                    let next_snapshot = weak
+                    let res = brain
+                        .patch_preferences(base.clone(), snapshot.clone())
+                        .await;
+                    let next_step = weak
                         .update(cx, |view, cx| {
-                            if let Err(err) = res {
-                                view.status_note = Some(format!("Save failed: {err}").into());
-                                cx.notify();
-                            }
-                            if view.pending_save {
-                                view.pending_save = false;
-                                Some(view.prefs.clone())
-                            } else {
+                            if view.save_epoch != epoch {
+                                // Reset or Import superseded this in-flight save (M3).
+                                if view.pending_save {
+                                    view.pending_save = false;
+                                    return Some((
+                                        view.last_saved_prefs.clone(),
+                                        view.prefs.clone(),
+                                        view.save_epoch,
+                                    ));
+                                }
                                 view.save_in_flight = false;
-                                None
+                                view.wake_save_waiters();
+                                return None;
+                            }
+
+                            match res {
+                                Ok(saved) => {
+                                    view.save_error = None;
+                                    view.last_saved_prefs = saved.clone();
+                                    if view.pending_save {
+                                        // Preserve any concurrent outside edits returned by Core
+                                        // on fields untouched since `snapshot` (M1).
+                                        view.prefs =
+                                            merge_preferences(&snapshot, &view.prefs, &saved);
+                                        view.pending_save = false;
+                                        return Some((
+                                            view.last_saved_prefs.clone(),
+                                            view.prefs.clone(),
+                                            view.save_epoch,
+                                        ));
+                                    }
+                                    // Apply any external PreferencesChanged that arrived while
+                                    // this save was in flight onto untouched fields (M1).
+                                    let final_prefs =
+                                        if let Some(ext) = view.deferred_external.take() {
+                                            merge_preferences(&base, &saved, &ext)
+                                        } else {
+                                            saved
+                                        };
+                                    view.prefs = final_prefs.clone();
+                                    view.last_saved_prefs = final_prefs;
+                                    view.panels.custom_url_needs_sync = true;
+                                    view.sync_look_from_prefs();
+                                    view.save_in_flight = false;
+                                    view.wake_save_waiters();
+                                    cx.notify();
+                                    None
+                                }
+                                Err(err) => {
+                                    // Roll back to the last persisted snapshot and show a
+                                    // persistent in-panel error banner (M4).
+                                    view.prefs = view.last_saved_prefs.clone();
+                                    view.dirty_prefs = false;
+                                    view.pending_save = false;
+                                    view.deferred_external = None;
+                                    view.panels.custom_url_needs_sync = true;
+                                    view.sync_look_from_prefs();
+                                    view.save_error =
+                                        Some(format!("Could not save settings: {err}").into());
+                                    view.status_note = Some(format!("Save failed: {err}").into());
+                                    view.save_in_flight = false;
+                                    view.wake_save_waiters();
+                                    cx.notify();
+                                    None
+                                }
                             }
                         })
                         .ok()
                         .flatten();
-                    match next_snapshot {
-                        Some(next) => snapshot = next,
+                    match next_step {
+                        Some((next_base, next_snap, next_epoch)) => {
+                            base = next_base;
+                            snapshot = next_snap;
+                            epoch = next_epoch;
+                        }
                         None => break,
                     }
                 }
@@ -1028,7 +1178,11 @@ impl SettingsView {
         prefs: Preferences,
         cx: &mut Context<Self>,
     ) {
-        self.prefs = prefs;
+        self.prefs = prefs.clone();
+        self.last_saved_prefs = prefs;
+        self.prefs_loaded = true;
+        self.deferred_external = None;
+        self.save_error = None;
         self.dirty_prefs = false;
         self.panels.clear_dirty_and_errors();
         self.sync_look_from_prefs();
@@ -1633,13 +1787,19 @@ impl SettingsView {
         }
     }
 
-    /// Applies an external `PreferencesChanged` event cleanly, guarding against
-    /// overwriting in-progress local edits while `save_in_flight || pending_save || dirty_prefs`.
+    /// Applies an external `PreferencesChanged` event cleanly: if a save or
+    /// local edit is active, retains the latest external snapshot in
+    /// `deferred_external` instead of dropping it so untouched fields merge once
+    /// the save finishes (M1).
     pub fn apply_preferences(&mut self, prefs: Preferences, cx: &mut Context<Self>) {
         if self.save_in_flight || self.pending_save || self.dirty_prefs {
+            self.deferred_external = Some(prefs);
             return;
         }
-        self.prefs = prefs;
+        self.deferred_external = None;
+        self.prefs = prefs.clone();
+        self.last_saved_prefs = prefs;
+        self.prefs_loaded = true;
         self.panels.custom_url_needs_sync = true;
         self.sync_look_from_prefs();
         cx.notify();
@@ -1887,24 +2047,28 @@ impl SettingsView {
     }
 
     /// Arms the two-click Reset button on first press, and triggers
-    /// `brain.reset_panel` on second press within 4 seconds.
+    /// `brain.reset_panel` on second press within 4 seconds after cancelling any
+    /// queued save and awaiting any in-flight save so stale writes never undo
+    /// the reset (M3).
     pub fn press_reset(&mut self, cx: &mut Context<Self>) {
         if self.is_reset_armed() {
             let panel = self.active;
             self.reset_armed = None;
+            let wait_save = self.cancel_pending_save_and_wait();
             let brain = self.brain.clone();
             let panel_id = panel.id().to_string();
             cx.spawn(async move |weak, cx| {
                 polled("settings reset panel", async move {
+                    if let Some(rx) = wait_save {
+                        let _ = rx.recv().await;
+                    }
                     let result = brain.reset_panel(panel_id).await;
                     let reloaded = brain.get_preferences().await;
                     let _ = weak.update(cx, |view, cx| {
                         match result {
                             Ok(()) => {
                                 if let Ok(prefs) = reloaded {
-                                    view.prefs = prefs;
-                                    view.panels.clear_dirty_and_errors();
-                                    view.sync_look_from_prefs();
+                                    view.apply_preferences_and_restyle(prefs, cx);
                                 }
                                 view.status_note = Some("Reset to defaults".into());
                             }
@@ -1942,38 +2106,62 @@ impl SettingsView {
     }
 
     /// Runs before `window.remove_window()` (and from `on_window_should_close`):
-    /// idempotently flushes any pending preference edits, drops every cached
-    /// `RenderImage` texture while the window is still alive, and fires
-    /// `on_closed` exactly once across X / Ctrl+W / Alt+F4 / CloseSettings (C1, M7).
+    /// idempotently flushes any pending preference edits, drops cached icon
+    /// textures while the window is still alive, and fires `on_closed` exactly
+    /// once across X / Ctrl+W / Alt+F4 / CloseSettings (C1, M7, m5).
     pub fn will_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.will_close_with_save(window, cx);
+    }
+
+    /// Same as [`Self::will_close`], returning any in-flight save waiter plus
+    /// the final patch future so `Command::Quit` can wait up to a bounded limit
+    /// before calling `cx.quit()` (m6).
+    pub(crate) fn will_close_with_save(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (
+        Option<async_channel::Receiver<()>>,
+        Option<brain::Answer<Result<Preferences, String>>>,
+    ) {
         if self.closed {
-            return;
+            return (None, None);
         }
         self.closed = true;
-        self.stage_websearch_custom_url(cx);
-        self.stage_weather_place(cx);
-        self.stage_screenshot_upload(cx);
-        self.stage_ai_fields(cx);
-        self.stage_dictation_fields(cx);
-        self.stage_tts_fields(cx);
-        self.stage_extensions_token(cx);
-        self.stage_scripts_timeout(cx);
-        if self.dirty_prefs || self.pending_save {
+        if self.prefs_loaded {
+            self.stage_websearch_custom_url(cx);
+            self.stage_weather_place(cx);
+            self.stage_screenshot_upload(cx);
+            self.stage_ai_fields(cx);
+            self.stage_dictation_fields(cx);
+            self.stage_tts_fields(cx);
+            self.stage_extensions_token(cx);
+            self.stage_scripts_timeout(cx);
+        }
+        let in_flight_wait = if self.save_in_flight {
+            let (tx, rx) = async_channel::bounded(1);
+            self.save_waiters.push(tx);
+            Some(rx)
+        } else {
+            None
+        };
+        let final_save = if self.prefs_loaded && (self.dirty_prefs || self.pending_save) {
             self.dirty_prefs = false;
             self.pending_save = false;
             let brain = self.brain.clone();
+            let base = self.last_saved_prefs.clone();
             let prefs = self.prefs.clone();
-            drop(brain.set_preferences(prefs));
-        }
-        for image in self.decoded_images.drain(..) {
-            cx.drop_image(image, Some(window));
-        }
+            Some(brain.patch_preferences(base, prefs))
+        } else {
+            None
+        };
         for image in self.icons.forget_but(&HashSet::new()) {
             cx.drop_image(image, Some(window));
         }
         if let Some(cb) = self.on_closed.take() {
             cb();
         }
+        (in_flight_wait, final_save)
     }
 
     /// 5-tier deterministic Settings keyboard dispatch (M3, m4):
@@ -2005,15 +2193,7 @@ impl SettingsView {
                 RecorderOutcome::Reset | RecorderOutcome::Clear | RecorderOutcome::Recorded(_) => {
                     active.last_outcome = Some(outcome.clone());
                     self.last_recorded = Some(outcome.clone());
-                    self.status_note = match &outcome {
-                        RecorderOutcome::Recorded(chord) => {
-                            Some(format!("Recorded {chord}").into())
-                        }
-                        RecorderOutcome::Reset => Some("Shortcut reset to default".into()),
-                        RecorderOutcome::Clear => Some("Shortcut cleared".into()),
-                        _ => None,
-                    };
-                    self.apply_recorded_key(active.key.as_ref(), &outcome, cx);
+                    self.status_note = self.apply_recorded_key(active.key.as_ref(), &outcome, cx);
                 }
             }
             cx.notify();
@@ -2021,39 +2201,45 @@ impl SettingsView {
         }
 
         // Tier 2: Open Select popover consumes Up/Down/Enter/Space/Esc and
-        // blocks unrelated Tier-5 shortcuts while open (M2).
+        // blocks unrelated Tier-5 shortcuts while open (M2), except Ctrl+W
+        // closes the dropdown and falls through to closing Settings (m2).
         if let Some(open) = self.open_select.as_mut() {
-            match key_lower.as_str() {
-                "escape" | "esc" => {
-                    self.open_select = None;
-                    cx.notify();
-                    return true;
-                }
-                "up" | "arrowup" => {
-                    if !open.options.is_empty() {
-                        open.highlighted = open.highlighted.saturating_sub(1);
+            if input.ctrl && !input.alt && !input.shift && !input.meta && key_lower == "w" {
+                self.open_select = None;
+                // Fall through to Tier-5 Ctrl+W window close.
+            } else {
+                match key_lower.as_str() {
+                    "escape" | "esc" => {
+                        self.open_select = None;
                         cx.notify();
+                        return true;
                     }
-                    return true;
-                }
-                "down" | "arrowdown" => {
-                    if !open.options.is_empty() {
-                        open.highlighted = (open.highlighted + 1).min(open.options.len() - 1);
-                        cx.notify();
+                    "up" | "arrowup" => {
+                        if !open.options.is_empty() {
+                            open.highlighted = open.highlighted.saturating_sub(1);
+                            cx.notify();
+                        }
+                        return true;
                     }
-                    return true;
-                }
-                "enter" | "return" | "space" | " " => {
-                    let chosen = open
-                        .options
-                        .get(open.highlighted)
-                        .map(|opt| opt.value.clone())
-                        .unwrap_or_else(|| open.selected.clone());
-                    self.commit_select(chosen, cx);
-                    return true;
-                }
-                _ => {
-                    return true;
+                    "down" | "arrowdown" => {
+                        if !open.options.is_empty() {
+                            open.highlighted = (open.highlighted + 1).min(open.options.len() - 1);
+                            cx.notify();
+                        }
+                        return true;
+                    }
+                    "enter" | "return" | "space" | " " => {
+                        let chosen = open
+                            .options
+                            .get(open.highlighted)
+                            .map(|opt| opt.value.clone())
+                            .unwrap_or_else(|| open.selected.clone());
+                        self.commit_select(chosen, cx);
+                        return true;
+                    }
+                    _ => {
+                        return true;
+                    }
                 }
             }
         }
@@ -2183,18 +2369,35 @@ impl SettingsView {
         cx.spawn(async move |weak, cx| {
             polled("settings initial load", async move {
                 brain.forget_unreadable().await;
+                // Fetch and apply preferences FIRST before slower metadata calls so
+                // controls unlock immediately with real user values (C1).
                 let prefs = brain.get_preferences().await;
+                let _ = weak.update(cx, |view, cx| {
+                    match prefs {
+                        Ok(prefs) => {
+                            if !view.save_in_flight && !view.pending_save {
+                                view.prefs = prefs.clone();
+                                view.last_saved_prefs = prefs;
+                                view.panels.custom_url_needs_sync = true;
+                                view.sync_look_from_prefs();
+                            }
+                            view.prefs_loaded = true;
+                            view.save_error = None;
+                        }
+                        Err(err) => {
+                            view.save_error =
+                                Some(format!("Could not load settings: {err}").into());
+                        }
+                    }
+                    cx.notify();
+                });
+
                 let resettable = brain.resettable_panels().await;
                 let troubles = brain.status_troubles().await;
                 let conflicts = brain.hotkey_conflicts().await;
                 let update = brain.update_state().await;
 
                 let _ = weak.update(cx, |view, cx| {
-                    if let Ok(prefs) = prefs {
-                        view.prefs = prefs;
-                        view.panels.custom_url_needs_sync = true;
-                        view.sync_look_from_prefs();
-                    }
                     view.resettable = resettable.into_iter().collect();
                     view.troubles = troubles;
                     view.conflicts = conflicts;
@@ -2985,7 +3188,47 @@ impl Render for SettingsView {
             }
 
             let compact = width < BREAKPOINT_MEDIUM;
-            let body = panels::render_panel(self, narrow, compact, cx);
+            let save_banner = self.save_error.clone().map(|err| {
+                let dismiss_entity = cx.entity().downgrade();
+                div()
+                    .w_full()
+                    .mb(px(12.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(div().flex_1().min_w_0().child(notice_banner(err, true, &t)))
+                    .child(self.panel_button(
+                        "settings-save-error-dismiss",
+                        "Dismiss",
+                        move |_, cx| {
+                            if let Some(view) = dismiss_entity.upgrade() {
+                                view.update(cx, |view, cx| {
+                                    view.save_error = None;
+                                    cx.notify();
+                                });
+                            }
+                        },
+                    ))
+            });
+            let body = if self.prefs_loaded {
+                panels::render_panel(self, narrow, compact, cx)
+            } else {
+                div()
+                    .w_full()
+                    .py(px(32.0))
+                    .px(px(16.0))
+                    .rounded(px(8.0))
+                    .bg(t.section_bg)
+                    .border_1()
+                    .border_color(t.section_border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(13.0))
+                    .text_color(t.text_muted)
+                    .child("Loading settings...")
+            };
 
             // Schedule row-anchor scroll AFTER this frame's prepaint records row Y offsets (C1).
             if self.pending_scroll.is_some() && !self.pending_scroll_scheduled {
@@ -3048,6 +3291,7 @@ impl Render for SettingsView {
                                 .flex()
                                 .flex_col()
                                 .child(header)
+                                .children(save_banner)
                                 .children(troubles)
                                 .child(body),
                         ),

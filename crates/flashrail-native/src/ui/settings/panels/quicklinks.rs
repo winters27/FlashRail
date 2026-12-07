@@ -143,7 +143,7 @@ pub fn render(
                             .gap(px(6.0))
                             .child(notice_banner(
                                 format!(
-                                    "\"{scheme}://\" is a custom application scheme. Explicitly allow it on this link so Flashrail can launch it."
+                                    "\"{scheme}://\" is a custom application scheme. Explicitly allow it on this link so FlashRail can launch it."
                                 ),
                                 false,
                                 &t,

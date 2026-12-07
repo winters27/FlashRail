@@ -41,7 +41,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
 
     let sources_section = section(
         "Application sources",
-        Some("Choose which Windows locations Flashrail scans for launchable programs.".into()),
+        Some("Choose which Windows locations FlashRail scans for launchable programs.".into()),
         vec![
             make_toggle(
                 RowAnchor::SourcesShortcuts,

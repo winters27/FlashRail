@@ -336,7 +336,7 @@ pub fn render(
     let mic_prio_header = view.row_anchor(
         RowAnchor::DictationMicPriority,
         "Microphone priority",
-        Some("Used when system default is off: Flashrail picks the highest connected microphone from this list.".into()),
+        Some("Used when system default is off: FlashRail picks the highest connected microphone from this list.".into()),
         div()
             .text_size(px(12.0))
             .text_color(t.text_muted)

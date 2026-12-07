@@ -29,7 +29,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let open_at_login = view.row_anchor(
         RowAnchor::GeneralOpenAtLogin,
         "Open at login",
-        Some("Start Flashrail automatically when you sign in to Windows.".into()),
+        Some("Start FlashRail automatically when you sign in to Windows.".into()),
         toggle(
             "general-open-at-login",
             prefs.general.open_at_login,
@@ -52,7 +52,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let show_in_tray = view.row_anchor(
         RowAnchor::GeneralShowInTray,
         "Show in the system tray",
-        Some("Keep a Flashrail icon in the Windows notification area.".into()),
+        Some("Keep a FlashRail icon in the Windows notification area.".into()),
         toggle(
             "general-show-in-tray",
             prefs.general.show_in_tray,
@@ -73,7 +73,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
 
     let startup_section = section(
         "Startup",
-        Some("How Flashrail starts and stays reachable in Windows.".into()),
+        Some("How FlashRail starts and stays reachable in Windows.".into()),
         vec![
             open_at_login.into_any_element(),
             show_in_tray.into_any_element(),
@@ -98,12 +98,12 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let e_winkey = cx.entity().downgrade();
     let windows_key_row = view.row_anchor(
         RowAnchor::GeneralWindowsKey,
-        "Open Flashrail with the Windows key",
+        "Open FlashRail with the Windows key",
         Some(if win_key_on {
-            "A lone tap of the Windows key opens Flashrail. Turning it off keeps a chord active so you always have a way in.".into()
+            "A lone tap of the Windows key opens FlashRail. Turning it off keeps a chord active so you always have a way in.".into()
         } else {
             format!(
-                "Off. Flashrail stays reachable through {}.",
+                "Off. FlashRail stays reachable through {}.",
                 if current_chord.is_empty() {
                     ALT_SPACE
                 } else {
@@ -128,7 +128,8 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
                                 let conflicts = brain.hotkey_conflicts().await;
                                 let _ = weak.update(cx, |view, cx| {
                                     if let Ok(next_prefs) = reloaded {
-                                        view.prefs.hotkey = next_prefs.hotkey;
+                                        view.prefs.hotkey = next_prefs.hotkey.clone();
+                                        view.last_saved_prefs.hotkey = next_prefs.hotkey;
                                     }
                                     view.conflicts = conflicts;
                                     match res {
@@ -163,7 +164,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         RowAnchor::GeneralSummonHotkey,
         "Summon hotkey",
         Some(
-            "Global Windows shortcut that opens Flashrail from any app, including elevated windows."
+            "Global Windows shortcut that opens FlashRail from any app, including elevated windows."
                 .into(),
         ),
         key_recorder(
@@ -222,7 +223,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let switcher_row = view.row_anchor(
         RowAnchor::GeneralSwitcherHotkey,
         "Window switcher hotkey",
-        Some("Open Flashrail straight into the open-window switcher in one press.".into()),
+        Some("Open FlashRail straight into the open-window switcher in one press.".into()),
         key_recorder(
             "general-switcher",
             &switcher_chord,
@@ -285,7 +286,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let double_tap_row = view.row_anchor(
         RowAnchor::GeneralDoubleTap,
         "Open with a double-tap",
-        Some("Double-tap a modifier key twice quickly to summon Flashrail.".into()),
+        Some("Double-tap a modifier key twice quickly to summon FlashRail.".into()),
         segmented(
             "general-double-tap",
             &tap_options,
@@ -482,9 +483,13 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         view.panel_button("general-import-btn", "Import...", move |_, cx| {
             if let Some(v) = e_imp.upgrade() {
                 v.update(cx, |view, cx| {
+                    let wait_save = view.cancel_pending_save_and_wait();
                     let brain = view.brain.clone();
                     cx.spawn(async move |weak, cx| {
                         polled("settings import preferences", async move {
+                            if let Some(rx) = wait_save {
+                                let _ = rx.recv().await;
+                            }
                             let res = brain.import_preferences().await;
                             let reloaded = brain.get_preferences().await;
                             let _ = weak.update(cx, |view, cx| {

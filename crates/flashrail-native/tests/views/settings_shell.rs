@@ -10,12 +10,14 @@ use flashrail_core::bus::Bus;
 use flashrail_core::commands::settings::PreferencesChanged;
 use flashrail_core::preferences::{Appearance, Theme};
 use flashrail_core::presenter::Look;
+use flashrail_core::registry::Alias;
 use flashrail_core::status::{StatusChanged, Trouble};
 use flashrail_core::RegistryUpdated;
 use flashrail_native::ui::launcher::gpui_key_input;
 use flashrail_native::ui::settings::brain::{FakeSettingsBrain, SettingsCall};
 use flashrail_native::ui::settings::controls::{OpenSelect, RecorderOutcome, SelectOption};
 use flashrail_native::ui::settings::events::SettingsEvents;
+use flashrail_native::ui::settings::panels::dictation::KEY_DICTATION_TRIGGER;
 use flashrail_native::ui::settings::search::{PanelId, RowAnchor};
 use flashrail_native::ui::settings::{intercept_settings_keys, OpenedSettings, SettingsView};
 use flashrail_native::ui::theme::{self, Loaded};
@@ -503,4 +505,235 @@ fn settings_close_fires_on_closed_once_and_drops_events_cleanly(cx: &mut TestApp
     harness2.cx.simulate_keystrokes("ctrl-w");
     harness2.cx.run_until_parked();
     assert_eq!(ctrl_w_closed.load(Ordering::SeqCst), 1);
+}
+
+#[gpui::test]
+fn settings_preload_edit_does_not_overwrite_saved_prefs_with_defaults(cx: &mut TestAppContext) {
+    let (gate_tx, gate_rx) = async_channel::bounded::<()>(1);
+    let brain = Arc::new(FakeSettingsBrain::new());
+    brain.with_state(|s| {
+        s.prefs.general.notes = true;
+        s.prefs.appearance.theme = Theme::FrostLight;
+        s.get_prefs_gate = Some(gate_rx);
+    });
+
+    let look = Look::of(&Appearance::default());
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply(look, Loaded::default(), cx);
+    });
+    let face = theme::typeface(look.font, Loaded::default());
+    let view_brain = brain.clone();
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        let mut view = SettingsView::new(view_brain, look, face, true, window, cx);
+        view.read_keys_with(gpui_key_input);
+        view
+    });
+
+    // Before get_preferences resolves, prefs_loaded is false and update_prefs is a no-op (C1).
+    assert!(!view.read_with(visual_cx, |v, _| v.prefs_loaded()));
+    visual_cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.update_prefs(|p| p.general.open_at_login = true, cx);
+        });
+    });
+    assert!(
+        !brain.calls().contains(&SettingsCall::SetPreferences),
+        "pre-load edits must never write default preferences to disk"
+    );
+    assert!(brain.prefs().general.notes);
+    assert!(!brain.prefs().general.open_at_login);
+
+    // Release get_preferences gate -> real user preferences hydrate cleanly.
+    let _ = gate_tx.try_send(());
+    visual_cx.run_until_parked();
+    assert!(view.read_with(visual_cx, |v, _| v.prefs_loaded()));
+    assert!(view.read_with(visual_cx, |v, _| v.prefs().general.notes));
+    assert_eq!(
+        view.read_with(visual_cx, |v, _| v.prefs().appearance.theme),
+        Theme::FrostLight
+    );
+    assert!(brain.prefs().general.notes);
+}
+
+#[gpui::test]
+fn settings_in_flight_save_merges_deferred_external_and_concurrent_alias(cx: &mut TestAppContext) {
+    let (save_tx, save_rx) = async_channel::bounded::<()>(1);
+    let brain = Arc::new(FakeSettingsBrain::new());
+    let harness = open_settings(cx, brain.clone());
+
+    brain.with_state(|s| {
+        s.save_gate = Some(save_rx);
+    });
+
+    // Start a local save (paused on save_gate).
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.update_prefs(|p| p.general.notes = true, cx);
+        });
+    });
+
+    // While in flight: Core receives an outside alias AND an external PreferencesChanged arrives.
+    brain.with_state(|s| {
+        s.prefs.aliases.push(Alias {
+            command: "git.commit".to_string(),
+            alias: "gc".to_string(),
+        });
+    });
+    let mut external = brain.prefs();
+    external.appearance.theme = Theme::Oilslick;
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.apply_preferences(external, cx);
+        });
+    });
+
+    // Release save_gate -> local edit persists, concurrent alias survives, and
+    // deferred external theme merges cleanly (M1).
+    let _ = save_tx.try_send(());
+    harness.cx.run_until_parked();
+
+    assert!(brain.prefs().general.notes);
+    assert_eq!(brain.prefs().aliases.len(), 1);
+    assert_eq!(brain.prefs().aliases[0].alias, "gc");
+    assert!(harness
+        .view
+        .read_with(harness.cx, |v, _| v.prefs().general.notes));
+    assert_eq!(
+        harness
+            .view
+            .read_with(harness.cx, |v, _| v.prefs().appearance.theme),
+        Theme::Oilslick
+    );
+}
+
+#[gpui::test]
+fn settings_reset_cancels_pending_save_and_waits_for_in_flight_save(cx: &mut TestAppContext) {
+    let (save_tx, save_rx) = async_channel::bounded::<()>(1);
+    let brain = Arc::new(FakeSettingsBrain::new());
+    brain.with_state(|s| {
+        s.prefs.general.notes = true;
+    });
+    let harness = open_settings(cx, brain.clone());
+
+    brain.with_state(|s| {
+        s.save_gate = Some(save_rx);
+    });
+
+    // Save #1 pauses in flight; edit #2 queues pending_save.
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.update_prefs(|p| p.general.open_at_login = true, cx);
+            view.update_prefs(|p| p.general.detailed_log = true, cx);
+        });
+    });
+
+    // Double-click Reset on General while save #1 is in flight (M3).
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.press_reset(cx);
+            view.press_reset(cx);
+        });
+    });
+
+    let _ = save_tx.try_send(());
+    harness.cx.run_until_parked();
+
+    assert!(
+        !brain.prefs().general.open_at_login,
+        "reset must not be undone by save #1"
+    );
+    assert!(
+        !brain.prefs().general.detailed_log,
+        "queued save #2 must be cancelled by reset"
+    );
+    assert!(!brain.prefs().general.notes);
+    assert!(!harness
+        .view
+        .read_with(harness.cx, |v, _| v.prefs().general.detailed_log));
+}
+
+#[gpui::test]
+fn settings_failed_save_rolls_back_control_and_shows_error_banner(cx: &mut TestAppContext) {
+    let brain = Arc::new(FakeSettingsBrain::new());
+    let harness = open_settings(cx, brain.clone());
+
+    brain.with_state(|s| {
+        s.save_error = Some("disk full".to_string());
+    });
+
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.update_prefs(|p| p.general.notes = true, cx);
+        });
+    });
+    harness.cx.run_until_parked();
+
+    assert!(
+        !harness
+            .view
+            .read_with(harness.cx, |v, _| v.prefs().general.notes),
+        "failed save must roll back UI state to last saved snapshot (M4)"
+    );
+    let err = harness
+        .view
+        .read_with(harness.cx, |v, _| v.save_error().map(str::to_string));
+    assert!(
+        err.as_deref().is_some_and(|e| e.contains("disk full")),
+        "persistent save error banner must report the failure, got {err:?}"
+    );
+}
+
+#[gpui::test]
+fn settings_recorder_clear_reports_restored_default_and_ctrl_w_closes_over_dropdown(
+    cx: &mut TestAppContext,
+) {
+    let brain = Arc::new(FakeSettingsBrain::new());
+    let harness = open_settings(cx, brain);
+
+    // m1: pressing Delete on dictation trigger restores Ctrl+Alt+D and says so accurately.
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.start_recording_key(KEY_DICTATION_TRIGGER, cx);
+        });
+    });
+    harness.cx.simulate_keystrokes("delete");
+    harness.cx.run_until_parked();
+    assert_eq!(
+        harness
+            .view
+            .read_with(harness.cx, |v, _| v.status_note().map(str::to_string))
+            .as_deref(),
+        Some("Restored default (Ctrl+Alt+D)")
+    );
+
+    // m2: Ctrl+W closes an open dropdown and falls through to closing Settings.
+    let closed_count = Arc::new(AtomicUsize::new(0));
+    let counter = closed_count.clone();
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.set_on_closed(Arc::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }));
+            view.show_select(
+                OpenSelect {
+                    key: "test.select".into(),
+                    options: vec![SelectOption {
+                        value: "a".into(),
+                        label: "Alpha".into(),
+                    }],
+                    selected: "a".into(),
+                    highlighted: 0,
+                    trigger_bounds: Bounds::new(
+                        point(px(20.0), px(20.0)),
+                        size(px(160.0), px(30.0)),
+                    ),
+                },
+                cx,
+            );
+        });
+    });
+    harness.cx.simulate_keystrokes("ctrl-w");
+    harness.cx.run_until_parked();
+    assert_eq!(closed_count.load(Ordering::SeqCst), 1);
 }

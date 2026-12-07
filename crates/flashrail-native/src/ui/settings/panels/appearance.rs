@@ -760,7 +760,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let summon_on_row = view.row_anchor(
         RowAnchor::AppearanceSummonOn,
         "Where it appears",
-        Some("Which display Flashrail centers on when summoned.".into()),
+        Some("Which display FlashRail centers on when summoned.".into()),
         select_trigger(
             "appearance-summon-on",
             SharedString::from(SELECT_SUMMON_ON),

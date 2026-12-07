@@ -37,7 +37,7 @@ pub fn render(
     let header_row = view.row_anchor(
         RowAnchor::AutomationsTriggers,
         "Triggers in Task Scheduler",
-        Some("Stored directly in Windows Task Scheduler (\\Flashrail) so scheduled runs survive restarts with zero idle CPU inside Flashrail.".into()),
+        Some("Stored directly in Windows Task Scheduler (\\Flashrail) so scheduled runs survive restarts with zero idle CPU inside FlashRail.".into()),
         div()
             .flex()
             .items_center()
@@ -498,7 +498,7 @@ pub fn render(
 
     let triggers_section = section(
         "Scheduled automations",
-        Some("Run safe Flashrail actions on a schedule via Windows Task Scheduler.".into()),
+        Some("Run safe FlashRail actions on a schedule via Windows Task Scheduler.".into()),
         vec![
             header_row.into_any_element(),
             list.into_any_element(),

@@ -59,7 +59,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         None,
         None,
         None,
-        "Keep Flashrail's own file index",
+        "Keep FlashRail's own file index",
         Some("Indexes your chosen folders locally so file search stays instant even without Everything.".into()),
         toggle(
             "files-own-index",
@@ -275,7 +275,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
 
     let skips_section = section(
         "What gets skipped",
-        Some("Keep Flashrail's file index fast and focused on files you actually work on.".into()),
+        Some("Keep FlashRail's file index fast and focused on files you actually work on.".into()),
         vec![
             ignore_rules_row.into_any_element(),
             skip_junk_row.into_any_element(),
@@ -288,7 +288,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let drives_header = view.row_anchor(
         RowAnchor::FilesDrives,
         "Drives",
-        Some("Toggle whole mounted drives in or out of Flashrail's local file index.".into()),
+        Some("Toggle whole mounted drives in or out of FlashRail's local file index.".into()),
         div().into_any_element(),
         true,
         false,
@@ -414,7 +414,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let roots_header = view.row_anchor(
         RowAnchor::FilesRoots,
         "Folders",
-        Some("Folders Flashrail indexes itself. Empty means your Windows home folder.".into()),
+        Some("Folders FlashRail indexes itself. Empty means your Windows home folder.".into()),
         div().into_any_element(),
         true,
         false,
@@ -485,7 +485,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let excluded_header = view.row_anchor(
         RowAnchor::FilesExcludedFolders,
         "Excluded folders",
-        Some("Folders never walked by Flashrail's file index (supports %ENV% variables).".into()),
+        Some("Folders never walked by FlashRail's file index (supports %ENV% variables).".into()),
         view.panel_button(
             "files-restore-excluded",
             "Restore defaults",

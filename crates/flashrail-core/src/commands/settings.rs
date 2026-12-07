@@ -92,6 +92,96 @@ pub async fn set_preferences(
         .map(drop)
 }
 
+/// Three-way JSON merge of `local` (edited from `base`) onto `authoritative`:
+/// every field unchanged between `base` and `local` keeps `authoritative`'s
+/// value, so concurrent outside writes (aliases, hidden commands, command
+/// hotkeys, launcher changes) are preserved atomically under `core.prefs.inner`.
+pub fn merge_preferences(
+    base: &preferences::Preferences,
+    local: &preferences::Preferences,
+    authoritative: &preferences::Preferences,
+) -> preferences::Preferences {
+    fn merge_value(
+        base: &serde_json::Value,
+        local: &serde_json::Value,
+        authoritative: &serde_json::Value,
+    ) -> serde_json::Value {
+        if local == base {
+            return authoritative.clone();
+        }
+        if authoritative == base {
+            return local.clone();
+        }
+        if let (Some(b), Some(l), Some(a)) = (
+            base.as_object(),
+            local.as_object(),
+            authoritative.as_object(),
+        ) {
+            let mut out = serde_json::Map::new();
+            let mut keys = std::collections::BTreeSet::new();
+            for k in b.keys().chain(l.keys()).chain(a.keys()) {
+                keys.insert(k.as_str());
+            }
+            for k in keys {
+                match (b.get(k), l.get(k), a.get(k)) {
+                    (Some(bv), Some(lv), Some(av)) => {
+                        out.insert(k.to_string(), merge_value(bv, lv, av));
+                    }
+                    (_, Some(lv), Some(av)) => {
+                        out.insert(
+                            k.to_string(),
+                            if lv == av { av.clone() } else { lv.clone() },
+                        );
+                    }
+                    (None, Some(lv), None) => {
+                        out.insert(k.to_string(), lv.clone());
+                    }
+                    (None, None, Some(av)) => {
+                        out.insert(k.to_string(), av.clone());
+                    }
+                    (Some(bv), Some(lv), None) => {
+                        if lv != bv {
+                            out.insert(k.to_string(), lv.clone());
+                        }
+                    }
+                    (Some(bv), None, Some(av)) => {
+                        if av != bv {
+                            out.insert(k.to_string(), av.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return serde_json::Value::Object(out);
+        }
+        local.clone()
+    }
+
+    let (Ok(b), Ok(l), Ok(a)) = (
+        serde_json::to_value(base),
+        serde_json::to_value(local),
+        serde_json::to_value(authoritative),
+    ) else {
+        return local.clone();
+    };
+    serde_json::from_value(merge_value(&b, &l, &a)).unwrap_or_else(|_| local.clone())
+}
+
+/// Applies only the fields changed between `base` and `next` onto the live
+/// preferences held by `core` under `core.prefs.inner`, preserving concurrent
+/// outside edits (aliases, hidden commands, command hotkeys, launcher updates),
+/// and returns the merged authoritative preferences.
+pub async fn patch_preferences(
+    core: &'static crate::core::Core,
+    base: preferences::Preferences,
+    next: preferences::Preferences,
+) -> Result<preferences::Preferences, String> {
+    change_preferences(core, move |held| {
+        *held = merge_preferences(&base, &next, held);
+    })
+    .await
+}
+
 /// Changes the preferences held now with `edit`, under their lock, then saves and applies the
 /// result exactly as [`set_preferences`] does, against what was held before the edit. Returns
 /// the preferences as changed.
@@ -1815,4 +1905,42 @@ pub async fn resettable_panels() -> Vec<&'static str> {
         .iter()
         .map(|panel| panel.id)
         .collect()
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    #[test]
+    fn merge_preferences_preserves_untouched_concurrent_changes() {
+        let base = preferences::Preferences::default();
+
+        // Settings toggled general.notes while untouched aliases/hidden/hotkey remain at base.
+        let mut local = base.clone();
+        local.general.notes = true;
+
+        // Meanwhile core received an alias, a hidden command, and a theme switch.
+        let mut authoritative = base.clone();
+        authoritative.aliases.push(crate::registry::Alias {
+            command: "calc".to_string(),
+            alias: "c".to_string(),
+        });
+        authoritative.sources.hidden.push("noise.cmd".to_string());
+        authoritative.appearance.theme = preferences::Theme::FrostLight;
+
+        let merged = merge_preferences(&base, &local, &authoritative);
+        assert!(merged.general.notes, "local toggle change is preserved");
+        assert_eq!(merged.aliases.len(), 1, "concurrent alias is preserved");
+        assert_eq!(merged.aliases[0].alias, "c");
+        assert_eq!(
+            merged.sources.hidden,
+            vec!["noise.cmd".to_string()],
+            "concurrent hidden command is preserved"
+        );
+        assert_eq!(
+            merged.appearance.theme,
+            preferences::Theme::FrostLight,
+            "concurrent theme change is preserved"
+        );
+    }
 }

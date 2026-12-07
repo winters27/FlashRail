@@ -389,7 +389,7 @@ pub fn render(
     let transfer_row = view.row_anchor(
         RowAnchor::SnippetsTransfer,
         "Import and export",
-        Some("Back up your snippets or import a Flashrail/Raycast snippets file.".into()),
+        Some("Back up your snippets or import a FlashRail/Raycast snippets file.".into()),
         div()
             .flex()
             .flex_wrap()

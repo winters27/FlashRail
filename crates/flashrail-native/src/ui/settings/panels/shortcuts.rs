@@ -363,7 +363,7 @@ pub fn render(
     let from_anywhere_row = view.row_anchor(
         RowAnchor::ShortcutsFromAnywhere,
         "From anywhere",
-        Some("Global shortcuts that act on your current selection, clipboard, or window without opening Flashrail.".into()),
+        Some("Global shortcuts that act on your current selection, clipboard, or window without opening FlashRail.".into()),
         view.panel_button("shortcuts-add-binding", "Add binding", move |_, cx| {
             if let Some(v) = e_add_bind.upgrade() {
                 v.update(cx, |view, cx| {

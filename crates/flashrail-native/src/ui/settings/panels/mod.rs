@@ -1900,7 +1900,8 @@ pub fn save_command_hotkey(
             let res = brain.set_command_hotkey(command, accelerator).await;
             let _ = weak.update(cx, |view, cx| {
                 if let Ok(prefs) = res {
-                    view.prefs.bindings = prefs.bindings;
+                    view.prefs.bindings = prefs.bindings.clone();
+                    view.last_saved_prefs.bindings = prefs.bindings;
                 }
                 refresh_index_rows(view, cx);
             });

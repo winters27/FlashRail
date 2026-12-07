@@ -105,7 +105,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         .progress
     {
         Progress::Unknown => (
-            "Signed updates are checked on demand when you summon Flashrail or press Check now."
+            "Signed updates are checked on demand when you summon FlashRail or press Check now."
                 .to_string(),
             view.panel_button("about-check-updates", "Check now", move |_, cx| {
                 if let Some(v) = e_check.upgrade() {

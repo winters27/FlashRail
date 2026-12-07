@@ -346,7 +346,7 @@ pub fn render(
 
     let servers_section = section(
         "MCP servers",
-        Some("Connect local Model Context Protocol tools into Flashrail actions.".into()),
+        Some("Connect local Model Context Protocol tools into FlashRail actions.".into()),
         vec![
             servers_header.into_any_element(),
             server_list.into_any_element(),
@@ -373,7 +373,7 @@ pub fn render(
     let actions_header = view.row_anchor(
         RowAnchor::McpActions,
         "Actions from a server",
-        Some("Expose specific MCP tools in the action panel for chosen Flashrail object kinds (e.g. file, text, url).".into()),
+        Some("Expose specific MCP tools in the action panel for chosen FlashRail object kinds (e.g. file, text, url).".into()),
         select_trigger(
             "mcp-action-server-select",
             SharedString::from(SELECT_MCP_SERVER),
@@ -640,7 +640,7 @@ pub fn render(
 
     let actions_section = section(
         "Action panel mapping",
-        Some("Map MCP server tools to Flashrail object kinds so they appear in the action panel without polling servers.".into()),
+        Some("Map MCP server tools to FlashRail object kinds so they appear in the action panel without polling servers.".into()),
         vec![
             actions_header.into_any_element(),
             action_rows.into_any_element(),

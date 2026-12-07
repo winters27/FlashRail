@@ -41,9 +41,9 @@ pub fn render(
     let e_clear_act = cx.entity().downgrade();
     let activity_header = view.row_anchor(
         RowAnchor::AdvancedActivity,
-        "What Flashrail has done",
+        "What FlashRail has done",
         Some(
-            "Per-run record of reversible actions. Cleared automatically when Flashrail exits."
+            "Per-run record of reversible actions. Cleared automatically when FlashRail exits."
                 .into(),
         ),
         div()
@@ -176,7 +176,7 @@ pub fn render(
 
     let activity_section = section(
         "Activity",
-        Some("Recent actions taken by Flashrail during this session.".into()),
+        Some("Recent actions taken by FlashRail during this session.".into()),
         vec![
             activity_header.into_any_element(),
             activity_list.into_any_element(),
@@ -199,7 +199,7 @@ pub fn render(
 
     let index_header = view.row_anchor(
         RowAnchor::AdvancedIndexList,
-        "What Flashrail found",
+        "What FlashRail found",
         Some(format!(
             "Showing {} of {} indexed command(s). Set aliases, bind direct hotkeys, or hide individual items.",
             page.rows.len(),
@@ -440,6 +440,12 @@ pub fn render(
                                                                                 .sources
                                                                                 .hidden = prefs
                                                                                 .sources
+                                                                                .hidden
+                                                                                .clone();
+                                                                            view.last_saved_prefs
+                                                                                .sources
+                                                                                .hidden = prefs
+                                                                                .sources
                                                                                 .hidden;
                                                                         }
                                                                         panels::refresh_index_rows(
@@ -499,6 +505,8 @@ pub fn render(
                                                             let _ = weak.update(cx, |view, cx| {
                                                                 if let Ok(prefs) = res {
                                                                     view.prefs.aliases =
+                                                                        prefs.aliases.clone();
+                                                                    view.last_saved_prefs.aliases =
                                                                         prefs.aliases;
                                                                 }
                                                                 panels::refresh_index_rows(

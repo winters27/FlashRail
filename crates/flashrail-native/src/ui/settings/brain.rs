@@ -6,7 +6,7 @@
 //! synchronous blocking command runs inside `core.threads.handle().spawn_blocking(...)`
 //! within `Core::run(...)` so it never blocks Tokio worker threads or the UI thread.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use flashrail_core::action::Capability;
 use flashrail_core::ai::ledger::Usage;
@@ -55,6 +55,11 @@ pub trait SettingsBrain: Send + Sync + 'static {
     // ------------------------------------------------- Core Preferences & Meta
     fn get_preferences(&self) -> Answer<Result<Preferences, String>>;
     fn set_preferences(&self, prefs: Preferences) -> Answer<Result<(), String>>;
+    fn patch_preferences(
+        &self,
+        base: Preferences,
+        next: Preferences,
+    ) -> Answer<Result<Preferences, String>>;
     fn flip_open_binding(&self, binding: OpenBinding) -> Answer<Result<String, String>>;
     fn reset_panel(&self, panel: String) -> Answer<Result<(), String>>;
     fn resettable_panels(&self) -> Answer<Vec<String>>;
@@ -230,6 +235,18 @@ impl SettingsBrain for CoreSettingsBrain {
         let core = self.0;
         let work = core.run(flashrail_core::commands::settings::set_preferences(
             core, prefs,
+        ));
+        Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
+    }
+
+    fn patch_preferences(
+        &self,
+        base: Preferences,
+        next: Preferences,
+    ) -> Answer<Result<Preferences, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::settings::patch_preferences(
+            core, base, next,
         ));
         Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
     }
@@ -980,6 +997,8 @@ pub struct FakeSettingsState {
     pub picked_folder: Option<String>,
     pub picked_file: Option<String>,
     pub save_error: Option<String>,
+    pub get_prefs_gate: Option<async_channel::Receiver<()>>,
+    pub save_gate: Option<async_channel::Receiver<()>>,
     pub calls: Vec<SettingsCall>,
 }
 
@@ -1020,6 +1039,8 @@ impl Default for FakeSettingsState {
             picked_folder: None,
             picked_file: None,
             save_error: None,
+            get_prefs_gate: None,
+            save_gate: None,
             calls: Vec::new(),
         }
     }
@@ -1028,7 +1049,7 @@ impl Default for FakeSettingsState {
 /// In-memory headless test double for [`SettingsBrain`].
 #[derive(Default)]
 pub struct FakeSettingsBrain {
-    state: Mutex<FakeSettingsState>,
+    state: Arc<Mutex<FakeSettingsState>>,
 }
 
 impl FakeSettingsBrain {
@@ -1068,6 +1089,16 @@ impl FakeSettingsBrain {
 
 impl SettingsBrain for FakeSettingsBrain {
     fn get_preferences(&self) -> Answer<Result<Preferences, String>> {
+        let gate = self.with_state(|s| s.get_prefs_gate.take());
+        let state = self.state.clone();
+        if let Some(rx) = gate {
+            return Box::pin(async move {
+                let _ = rx.recv().await;
+                let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
+                guard.calls.push(SettingsCall::GetPreferences);
+                Ok(guard.prefs.clone())
+            });
+        }
         let prefs = self.with_state(|s| {
             s.calls.push(SettingsCall::GetPreferences);
             s.prefs.clone()
@@ -1083,6 +1114,43 @@ impl SettingsBrain for FakeSettingsBrain {
             }
             s.prefs = prefs;
             Ok(())
+        });
+        Box::pin(std::future::ready(res))
+    }
+
+    fn patch_preferences(
+        &self,
+        base: Preferences,
+        next: Preferences,
+    ) -> Answer<Result<Preferences, String>> {
+        let gate = self.with_state(|s| s.save_gate.take());
+        let state = self.state.clone();
+        if let Some(rx) = gate {
+            return Box::pin(async move {
+                let _ = rx.recv().await;
+                let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
+                guard.calls.push(SettingsCall::SetPreferences);
+                if let Some(err) = &guard.save_error {
+                    return Err(err.clone());
+                }
+                let merged = flashrail_core::commands::settings::merge_preferences(
+                    &base,
+                    &next,
+                    &guard.prefs,
+                );
+                guard.prefs = merged.clone();
+                Ok(merged)
+            });
+        }
+        let res = self.with_state(|s| {
+            s.calls.push(SettingsCall::SetPreferences);
+            if let Some(err) = &s.save_error {
+                return Err(err.clone());
+            }
+            let merged =
+                flashrail_core::commands::settings::merge_preferences(&base, &next, &s.prefs);
+            s.prefs = merged.clone();
+            Ok(merged)
         });
         Box::pin(std::future::ready(res))
     }

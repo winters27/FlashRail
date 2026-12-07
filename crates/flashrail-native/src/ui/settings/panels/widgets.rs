@@ -500,7 +500,7 @@ pub fn render(
 
     let weather_section = section(
         "Weather",
-        Some("Only latitude and longitude are ever sent, and only for the place you name here. Flashrail never asks Windows where you are.".into()),
+        Some("Only latitude and longitude are ever sent, and only for the place you name here. FlashRail never asks Windows where you are.".into()),
         weather_rows,
         &t,
     );

@@ -26,7 +26,7 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow, SetWindowPos, ShowWindow,
-    HWND_TOPMOST, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW,
+    HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW,
 };
 
 use crate::shell::{is_visible, Command, NativeShell, Receiver, Sender};
@@ -187,6 +187,7 @@ pub fn spawn(
             let mut head: VecDeque<Command> = VecDeque::new();
             let mut pause = Duration::from_millis(1);
             loop {
+                reap_dead_settings(&mut presenter);
                 let command = match head.pop_front() {
                     Some(command) => command,
                     None => match receive.recv().await {
@@ -194,6 +195,7 @@ pub fn spawn(
                         Err(_) => break,
                     },
                 };
+                reap_dead_settings(&mut presenter);
                 match readiness(&presenter, &command, cx) {
                     Ready::Now => {}
                     Ready::Gone => {
@@ -214,6 +216,11 @@ pub fn spawn(
                     }
                 }
                 pause = Duration::from_millis(1);
+                if matches!(command, Command::Quit { .. }) {
+                    // Wait up to a bounded limit for any final Settings save on Quit
+                    // before shutting down GPUI (m6).
+                    close_settings_and_flush(&mut presenter, cx).await;
+                }
                 let (name, before) = (command.name(), driver.state());
                 guard("the drain", || {
                     apply(&mut driver, &mut presenter, command, cx)
@@ -617,12 +624,14 @@ fn open_or_focus_settings(presenter: &mut Presenter, section: Option<String>, cx
                 .then(|| flashrail_core::placement::own_area(presenter.hwnd))
                 .flatten()
         });
+    let scale = area.map(monitor_dpi_scale).unwrap_or(1.0);
     let work_logical = area
-        .map(|a| {
-            let scale = monitor_dpi_scale(a);
-            (f64::from(a.width()) / scale, f64::from(a.height()) / scale)
-        })
+        .map(|a| (f64::from(a.width()) / scale, f64::from(a.height()) / scale))
         .unwrap_or((1920.0, 1080.0));
+
+    // Subscribe to bus events BEFORE creating the window (which kicks off
+    // `load_initial`) so no preference or status change in that gap is missed (m3).
+    let events = SettingsEvents::subscribe(&core.bus);
 
     let shell_on_close = presenter.shell.clone();
     let send_on_close = presenter.send.clone();
@@ -631,11 +640,13 @@ fn open_or_focus_settings(presenter: &mut Presenter, section: Option<String>, cx
     let brain: Arc<dyn crate::ui::settings::brain::SettingsBrain> =
         Arc::new(CoreSettingsBrain(core));
     let opened = cx.update(|cx| {
+        let display_id = area.and_then(|a| display_id_for_area(a, cx));
         open_settings_window(
             brain,
             look,
             loaded,
             work_logical,
+            display_id,
             section.as_deref(),
             Some(Arc::new(move |closed_hwnd| {
                 shell_on_close.clear_settings(closed_hwnd);
@@ -649,7 +660,6 @@ fn open_or_focus_settings(presenter: &mut Presenter, section: Option<String>, cx
         Ok(mut opened) => {
             let s_hwnd = opened.hwnd;
             let weak_view = opened.view.downgrade();
-            let events = SettingsEvents::subscribe(&core.bus);
             opened.events = Some(events.clone());
             let shell_drop = presenter.shell.clone();
             cx.spawn(async move |cx: &mut AsyncApp| {
@@ -675,6 +685,32 @@ fn open_or_focus_settings(presenter: &mut Presenter, section: Option<String>, cx
             })
             .detach();
 
+            // Place the hidden window centered on the cursor's monitor in exact
+            // physical pixels before showing so multi-monitor mixed-DPI setups
+            // never open on the wrong monitor or scale (M2).
+            if let Some(a) = area {
+                let (log_w, log_h) = flashrail_core::commands::settings::fit(
+                    flashrail_core::commands::settings::SETTINGS_SIZE,
+                    work_logical,
+                    flashrail_core::commands::settings::SETTINGS_LEAST,
+                );
+                let w_phys = (log_w * scale).round() as i32;
+                let h_phys = (log_h * scale).round() as i32;
+                let (x, y) = flashrail_core::placement::centred_in(a, w_phys, h_phys);
+                // SAFETY: moves/resizes our own hidden Settings window outside any GPUI update.
+                let _ = unsafe {
+                    SetWindowPos(
+                        hwnd(s_hwnd),
+                        None,
+                        x,
+                        y,
+                        w_phys,
+                        h_phys,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    )
+                };
+            }
+
             presenter.shell.set_settings(s_hwnd);
             presenter.settings = Some(opened);
             // SAFETY: shows our newly opened Settings window outside any GPUI update.
@@ -682,9 +718,94 @@ fn open_or_focus_settings(presenter: &mut Presenter, section: Option<String>, cx
             let _ = flashrail_core::summon::force_foreground(hwnd(s_hwnd));
         }
         Err(why) => {
+            events.unsubscribe();
             flashrail_core::say!("could not open the Settings window: {why}");
         }
     }
+}
+
+/// Drops `presenter.settings` promptly if its Win32 window was destroyed
+/// unexpectedly without going through `on_window_should_close` (m4).
+fn reap_dead_settings(presenter: &mut Presenter) {
+    let Some(existing) = presenter.settings.as_ref() else {
+        return;
+    };
+    // SAFETY: read-only handle probe on our own Settings window handle.
+    let alive = existing.hwnd != 0 && unsafe { IsWindow(Some(hwnd(existing.hwnd))) }.as_bool();
+    if !alive {
+        let dead = existing.hwnd;
+        presenter.settings = None;
+        presenter.shell.clear_settings(dead);
+    }
+}
+
+/// Closes Settings during `Command::Quit` and waits up to 500 ms for any
+/// in-flight or final preference flush to finish before `cx.quit()` (m6).
+async fn close_settings_and_flush(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(opened) = presenter.settings.take() else {
+        return;
+    };
+    let s_hwnd = opened.hwnd;
+    let s_view = opened.view.clone();
+    let flush = opened
+        .window
+        .update(cx, |_, window, cx| {
+            let pending = s_view.update(cx, |view, cx| view.will_close_with_save(window, cx));
+            window.remove_window();
+            pending
+        })
+        .ok();
+    drop(opened);
+    presenter.shell.clear_settings(s_hwnd);
+
+    let Some((in_flight_wait, final_save)) = flush else {
+        return;
+    };
+    if in_flight_wait.is_none() && final_save.is_none() {
+        return;
+    }
+
+    let (done_tx, done_rx) = async_channel::bounded::<()>(1);
+    let done_save = done_tx.clone();
+    cx.background_executor()
+        .spawn(async move {
+            if let Some(rx) = in_flight_wait {
+                let _ = rx.recv().await;
+            }
+            if let Some(fut) = final_save {
+                let _ = fut.await;
+            }
+            let _ = done_save.try_send(());
+        })
+        .detach();
+    let timer = cx.background_executor().timer(Duration::from_millis(500));
+    cx.background_executor()
+        .spawn(async move {
+            timer.await;
+            let _ = done_tx.try_send(());
+        })
+        .detach();
+    let _ = done_rx.recv().await;
+}
+
+/// Resolves the GPUI [`gpui_pre::DisplayId`] matching the Win32 monitor covering `area` (M2).
+fn display_id_for_area(
+    area: flashrail_core::placement::Area,
+    cx: &App,
+) -> Option<gpui_pre::DisplayId> {
+    let rect = RECT {
+        left: area.left,
+        top: area.top,
+        right: area.right,
+        bottom: area.bottom,
+    };
+    // SAFETY: read-only monitor handle lookup on a valid local RECT.
+    let monitor = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) };
+    let target = gpui_pre::DisplayId::new(monitor.0 as usize as u64);
+    cx.displays()
+        .into_iter()
+        .find(|d| d.id() == target)
+        .map(|d| d.id())
 }
 
 /// Closes an open Settings window cleanly, flushing pending edits and dropping

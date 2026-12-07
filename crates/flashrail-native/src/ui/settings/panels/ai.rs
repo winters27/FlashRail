@@ -472,7 +472,7 @@ pub fn render(
     let e_toggle_key = cx.entity().downgrade();
     let e_save_key = cx.entity().downgrade();
     let key_hint = if is_cli {
-        "Uses your signed-in Claude Code session; Flashrail stores no key."
+        "Uses your signed-in Claude Code session; FlashRail stores no key."
     } else if is_local {
         "Optional for local or LAN endpoints. Sealed with Windows DPAPI if set."
     } else {

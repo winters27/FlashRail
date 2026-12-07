@@ -40,7 +40,7 @@ pub fn render(
     let run_row = view.row_anchor(
         RowAnchor::ScriptsRun,
         "Run script commands",
-        Some("Scan the folders below for PowerShell, batch, Python, and shell scripts you can run from Flashrail.".into()),
+        Some("Scan the folders below for PowerShell, batch, Python, and shell scripts you can run from FlashRail.".into()),
         toggle("scripts-enabled", sc.enabled, false, &t, move |next, _, cx| {
             if let Some(v) = e_run.upgrade() {
                 v.update(cx, |view, cx| {
@@ -107,7 +107,7 @@ pub fn render(
     let folders_header = view.row_anchor(
         RowAnchor::ScriptsFolders,
         "Folders scanned for scripts",
-        Some("Scanned one level deep. Flashrail never scans Documents or PATH unless you add a folder here.".into()),
+        Some("Scanned one level deep. FlashRail never scans Documents or PATH unless you add a folder here.".into()),
         div()
             .text_size(px(12.0))
             .text_color(t.text_muted)

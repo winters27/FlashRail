@@ -123,7 +123,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let learning_row = view.row_anchor(
         RowAnchor::EmojiLearning,
         "Learning what you call things",
-        Some("Flashrail remembers which emoji you pick for a word so your phrasing ranks first next time. Stored locally; cleared when you forget usage history in Advanced.".into()),
+        Some("FlashRail remembers which emoji you pick for a word so your phrasing ranks first next time. Stored locally; cleared when you forget usage history in Advanced.".into()),
         div()
             .text_size(px(12.0))
             .text_color(t.text_muted)
