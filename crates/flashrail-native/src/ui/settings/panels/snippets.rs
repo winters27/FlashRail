@@ -3,7 +3,9 @@
 //! two-click Delete confirmation, and Export/Import actions.
 
 use flashrail_core::snippets::store::Snippet;
-use gpui_kit::{div, prelude::*, px, AnyElement, Context, Div, FontWeight, SharedString};
+use gpui_kit::{
+    div, prelude::*, px, AnyElement, AppContext, Context, Div, FontWeight, SharedString,
+};
 
 use crate::ui::guard::polled;
 use crate::ui::settings::controls::{confirm_button, notice_banner, section, text_field, toggle};
@@ -557,20 +559,25 @@ pub fn save_snippet_draft(
         ..existing.unwrap_or_default()
     };
 
-    view.panels.clear_snippet_draft(window, cx);
+    let window_handle = window.window_handle();
     let brain = view.brain.clone();
     cx.spawn(async move |weak, cx| {
         polled("settings save snippet", async move {
             let res = brain.save_snippet(snippet).await;
             let list = brain.list_snippets().await;
-            let _ = weak.update(cx, |view, cx| {
-                view.panels.snippets = list;
-                if let Err(err) = res {
-                    view.panels.snippet_error = Some(format!("Save failed: {err}").into());
-                } else {
-                    view.panels.snippet_note = Some("Snippet saved.".into());
+            let _ = cx.update_window(window_handle, |_, window, cx| {
+                if let Some(view) = weak.upgrade() {
+                    view.update(cx, |view, cx| {
+                        view.panels.snippets = list;
+                        if let Err(err) = res {
+                            view.panels.snippet_error = Some(format!("Save failed: {err}").into());
+                        } else {
+                            view.panels.clear_snippet_draft(window, cx);
+                            view.panels.snippet_note = Some("Snippet saved.".into());
+                        }
+                        cx.notify();
+                    });
                 }
-                cx.notify();
             });
         })
         .await

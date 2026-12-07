@@ -148,7 +148,8 @@ pub fn render(
         "World clock cities",
         Some("Type city or zone names Windows recognizes (e.g. Tokyo, Paris, Eastern).".into()),
         div()
-            .w_full()
+            .when(narrow || compact, |this| this.w_full())
+            .when(!(narrow || compact), |this| this.w(px(280.0)))
             .child(text_field(
                 "widgets-city-input",
                 &view.panels.widget_city_input,
@@ -163,63 +164,79 @@ pub fn render(
         narrow || compact,
         !world_pinned,
     );
-    let cities_list = div()
-        .w_full()
-        .px(px(16.0))
-        .pb(px(14.0))
-        .child(editable_list(
-            "widgets-world-cities",
-            &w.clocks,
-            "No world clock cities added yet.",
-            "Add city",
-            &t,
-            move |window, cx| {
-                if let Some(v) = e_city_add.upgrade() {
-                    v.update(cx, |view, cx| {
-                        let city = view
-                            .panels
-                            .widget_city_input
-                            .read(cx)
-                            .value()
-                            .trim()
-                            .to_string();
-                        if city.is_empty() {
-                            return;
-                        }
-                        view.panels
-                            .widget_city_input
-                            .update(cx, |f, cx| f.set_value("", window, cx));
-                        view.update_prefs(
-                            |p| {
-                                if !p
-                                    .widgets
-                                    .clocks
-                                    .iter()
-                                    .any(|c| c.eq_ignore_ascii_case(&city))
-                                {
-                                    p.widgets.clocks.push(city);
-                                }
-                            },
-                            cx,
-                        );
-                    });
-                }
-            },
-            move |idx, _, cx| {
-                if let Some(v) = e_city_rm.upgrade() {
-                    v.update(cx, |view, cx| {
-                        view.update_prefs(
-                            |p| {
-                                if idx < p.widgets.clocks.len() {
-                                    p.widgets.clocks.remove(idx);
-                                }
-                            },
-                            cx,
-                        );
-                    });
-                }
-            },
-        ));
+    let cities_list = if world_pinned {
+        div()
+            .w_full()
+            .px(px(16.0))
+            .pb(px(14.0))
+            .child(editable_list(
+                "widgets-world-cities",
+                &w.clocks,
+                "No world clock cities added yet.",
+                "Add city",
+                &t,
+                move |window, cx| {
+                    if let Some(v) = e_city_add.upgrade() {
+                        v.update(cx, |view, cx| {
+                            let city = view
+                                .panels
+                                .widget_city_input
+                                .read(cx)
+                                .value()
+                                .trim()
+                                .to_string();
+                            if city.is_empty() {
+                                return;
+                            }
+                            view.panels
+                                .widget_city_input
+                                .update(cx, |f, cx| f.set_value("", window, cx));
+                            view.update_prefs(
+                                |p| {
+                                    if !p
+                                        .widgets
+                                        .clocks
+                                        .iter()
+                                        .any(|c| c.eq_ignore_ascii_case(&city))
+                                    {
+                                        p.widgets.clocks.push(city);
+                                    }
+                                },
+                                cx,
+                            );
+                        });
+                    }
+                },
+                move |idx, _, cx| {
+                    if let Some(v) = e_city_rm.upgrade() {
+                        v.update(cx, |view, cx| {
+                            view.update_prefs(
+                                |p| {
+                                    if idx < p.widgets.clocks.len() {
+                                        p.widgets.clocks.remove(idx);
+                                    }
+                                },
+                                cx,
+                            );
+                        });
+                    }
+                },
+            ))
+    } else {
+        let note = if w.clocks.is_empty() {
+            "Pin World clock above to add cities.".to_string()
+        } else {
+            format!("Saved cities (unpinned): {}", w.clocks.join(", "))
+        };
+        div()
+            .w_full()
+            .px(px(16.0))
+            .pb(px(14.0))
+            .text_size(px(12.0))
+            .text_color(t.fg_muted)
+            .opacity(0.6)
+            .child(note)
+    };
 
     let world_section = section(
         "World clock",
@@ -284,12 +301,13 @@ pub fn render(
         "Where the weather is for",
         Some(place_summary.into()),
         div()
-            .w_full()
+            .when(narrow || compact, |this| this.w_full())
+            .when(!(narrow || compact), |this| this.w(px(320.0)))
             .flex()
             .when(narrow || compact, |this| this.flex_col())
             .items_center()
             .gap(px(8.0))
-            .child(div().flex_1().min_w_0().child(text_field(
+            .child(div().flex_1().min_w_0().w_full().child(text_field(
                 "widgets-weather-search",
                 &view.panels.weather_search_input,
                 false,

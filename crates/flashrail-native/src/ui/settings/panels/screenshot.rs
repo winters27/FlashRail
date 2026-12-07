@@ -62,6 +62,16 @@ pub fn render(
     let hotkey = &view.prefs.hotkey;
 
     // -------------------------------------------------------------- Taking one
+    let capture_conflict = view
+        .conflicts
+        .iter()
+        .find(|c| {
+            !hotkey.capture.is_empty()
+                && c.to_ascii_lowercase()
+                    .contains(&hotkey.capture.to_ascii_lowercase())
+        })
+        .cloned()
+        .map(SharedString::from);
     let cap_rec = view
         .recording_key()
         .is_some_and(|r| r.key.as_ref() == KEY_CAPTURE);
@@ -76,7 +86,7 @@ pub fn render(
             "screenshot-capture",
             &hotkey.capture,
             cap_rec,
-            None,
+            capture_conflict,
             &t,
             move |_, cx| {
                 if let Some(v) = e_cap_start.upgrade() {
@@ -101,6 +111,16 @@ pub fn render(
         false,
     );
 
+    let capture_screen_conflict = view
+        .conflicts
+        .iter()
+        .find(|c| {
+            !hotkey.capture_screen.is_empty()
+                && c.to_ascii_lowercase()
+                    .contains(&hotkey.capture_screen.to_ascii_lowercase())
+        })
+        .cloned()
+        .map(SharedString::from);
     let scr_rec = view
         .recording_key()
         .is_some_and(|r| r.key.as_ref() == KEY_CAPTURE_SCREEN);
@@ -115,7 +135,7 @@ pub fn render(
             "screenshot-capture-screen",
             &hotkey.capture_screen,
             scr_rec,
-            None,
+            capture_screen_conflict,
             &t,
             move |_, cx| {
                 if let Some(v) = e_scr_start.upgrade() {
@@ -477,12 +497,13 @@ pub fn render(
                 .into(),
         ),
         div()
-            .w_full()
+            .when(narrow || compact, |this| this.w_full())
+            .when(!(narrow || compact), |this| this.w(px(340.0)))
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(8.0))
-            .child(div().flex_1().min_w_0().child(text_field(
+            .child(div().flex_1().min_w_0().w_full().child(text_field(
                 "screenshot-imgur-reveal",
                 &view.panels.screenshot_imgur_input,
                 true,
@@ -490,11 +511,14 @@ pub fn render(
                 Some(view.panels.screenshot_imgur_revealed),
                 None,
                 &t,
-                Some(Box::new(move |_, cx| {
+                Some(Box::new(move |window, cx| {
                     if let Some(v) = e_toggle_secret.upgrade() {
                         v.update(cx, |view, cx| {
-                            view.panels.screenshot_imgur_revealed =
-                                !view.panels.screenshot_imgur_revealed;
+                            let next = !view.panels.screenshot_imgur_revealed;
+                            view.panels.screenshot_imgur_revealed = next;
+                            view.panels
+                                .screenshot_imgur_input
+                                .update(cx, |f, cx| f.set_masked(!next, window, cx));
                             cx.notify();
                         });
                     }
@@ -520,18 +544,19 @@ pub fn render(
         "Upload address",
         Some("POST endpoint receiving the captured PNG file when Upload to is Custom.".into()),
         div()
-            .w_full()
+            .when(narrow || compact, |this| this.w_full())
+            .when(!(narrow || compact), |this| this.w(px(340.0)))
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(8.0))
-            .child(div().flex_1().min_w_0().child(text_field(
+            .child(div().flex_1().min_w_0().w_full().child(text_field(
                 "screenshot-custom-url",
                 &view.panels.screenshot_url_input,
                 true,
                 !is_custom,
                 None,
-                None,
+                view.panels.screenshot_upload_error.clone(),
                 &t,
                 None,
             )))
@@ -571,14 +596,19 @@ pub fn render(
         !is_custom,
     );
 
+    let e_save_json = cx.entity().downgrade();
     let custom_json_row = view.row_anchor(
         RowAnchor::ScreenshotUploadJsonPath,
         "JSON path",
         Some("Dotted path to the returned URL inside JSON (e.g. data.link), or blank if the response body is the URL.".into()),
         div()
-            .w(px(220.0))
-            .max_w_full()
-            .child(text_field(
+            .when(narrow || compact, |this| this.w_full())
+            .when(!(narrow || compact), |this| this.w(px(300.0)))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.0))
+            .child(div().flex_1().min_w_0().w_full().child(text_field(
                 "screenshot-custom-json",
                 &view.panels.screenshot_json_input,
                 true,
@@ -587,7 +617,16 @@ pub fn render(
                 None,
                 &t,
                 None,
-            ))
+            )))
+            .when(is_custom && view.panels.screenshot_upload_dirty, |this| {
+                this.child(
+                    view.panel_button("screenshot-custom-json-save", "Save", move |_, cx| {
+                        if let Some(v) = e_save_json.upgrade() {
+                            v.update(cx, |view, cx| view.flush_screenshot_upload(cx));
+                        }
+                    }),
+                )
+            })
             .into_any_element(),
         narrow || compact,
         !is_custom,

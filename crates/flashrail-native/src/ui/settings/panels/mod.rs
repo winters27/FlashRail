@@ -118,6 +118,7 @@ pub struct PanelsState {
     pub screenshot_field_input: Entity<InputState>,
     pub screenshot_json_input: Entity<InputState>,
     pub screenshot_upload_dirty: bool,
+    pub screenshot_upload_error: Option<SharedString>,
 }
 
 impl PanelsState {
@@ -166,8 +167,11 @@ impl PanelsState {
         let weather_lat_input = cx.new(|cx| InputState::new(window, cx).placeholder("Latitude"));
         let weather_lon_input = cx.new(|cx| InputState::new(window, cx).placeholder("Longitude"));
 
-        let screenshot_imgur_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Imgur Client ID"));
+        let screenshot_imgur_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Imgur Client ID")
+                .masked(true)
+        });
         let screenshot_url_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("https://uploads.example.com/upload")
         });
@@ -291,9 +295,17 @@ impl PanelsState {
         let quicklink_link_sub = cx.subscribe_in(
             &quicklink_link_input,
             window,
-            |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
+            |view: &mut SettingsView, field, event: &InputEvent, _, cx| {
                 guard("settings quicklink link input", || {
                     if matches!(event, InputEvent::Change) {
+                        let link = field.read(cx).value().trim().to_string();
+                        let needed = view.brain.quicklink_scheme_to_allow(link);
+                        let matches_allowed = needed.as_deref().is_some_and(|s| {
+                            s.eq_ignore_ascii_case(&view.panels.quicklink_allowed_scheme)
+                        });
+                        if !matches_allowed {
+                            view.panels.quicklink_allowed_scheme.clear();
+                        }
                         view.panels.quicklink_error = None;
                         cx.notify();
                     }
@@ -363,6 +375,7 @@ impl PanelsState {
                 guard("settings screenshot url input", || {
                     if matches!(event, InputEvent::Change) {
                         view.panels.screenshot_upload_dirty = true;
+                        view.panels.screenshot_upload_error = None;
                         cx.notify();
                     }
                 })
@@ -460,6 +473,7 @@ impl PanelsState {
             screenshot_field_input,
             screenshot_json_input,
             screenshot_upload_dirty: false,
+            screenshot_upload_error: None,
         };
         (
             state,

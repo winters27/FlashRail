@@ -223,12 +223,13 @@ pub fn render(
         "Open with",
         Some("Optional browser or app executable for the quicklink above (leave blank for Windows default).".into()),
         div()
-            .w_full()
+            .when(narrow || compact, |d| d.w_full())
+            .when(!(narrow || compact), |d| d.w(px(340.0)))
             .flex()
             .when(narrow || compact, |this| this.flex_col())
             .items_center()
             .gap(px(8.0))
-            .child(div().flex_1().min_w_0().child(text_field(
+            .child(div().flex_1().min_w_0().w_full().child(text_field(
                 "quicklinks-open-with-input",
                 &view.panels.quicklink_open_with_input,
                 true,
@@ -582,11 +583,12 @@ pub fn save_quicklink_draft(
         cx.notify();
         return;
     }
-    if let Some(scheme) = view.brain.quicklink_scheme_to_allow(link.clone()) {
+    let scheme_needed = view.brain.quicklink_scheme_to_allow(link.clone());
+    if let Some(scheme) = &scheme_needed {
         if !view
             .panels
             .quicklink_allowed_scheme
-            .eq_ignore_ascii_case(&scheme)
+            .eq_ignore_ascii_case(scheme)
         {
             view.panels.quicklink_error = Some(
                 format!("Toggle \"Allow {scheme}://\" above before saving this custom scheme.")
@@ -622,26 +624,32 @@ pub fn save_quicklink_draft(
         link,
         keyword,
         open_with,
-        allowed_scheme: view.panels.quicklink_allowed_scheme.clone(),
+        allowed_scheme: scheme_needed.unwrap_or_default(),
         ..existing.unwrap_or_default()
     };
 
-    view.panels.clear_quicklink_draft(window, cx);
+    let window_handle = window.window_handle();
     let brain = view.brain.clone();
     cx.spawn(async move |weak, cx| {
         polled("settings save quicklink", async move {
             let res = brain.save_quicklink(quicklink).await;
-            let _ = weak.update(cx, |view, cx| {
-                match res {
-                    Ok(list) => {
-                        view.panels.quicklinks = list;
-                        view.panels.quicklink_note = Some("Quicklink saved.".into());
-                    }
-                    Err(err) => {
-                        view.panels.quicklink_error = Some(format!("Save failed: {err}").into());
-                    }
+            let _ = cx.update_window(window_handle, |_, window, cx| {
+                if let Some(view) = weak.upgrade() {
+                    view.update(cx, |view, cx| {
+                        match res {
+                            Ok(list) => {
+                                view.panels.quicklinks = list;
+                                view.panels.clear_quicklink_draft(window, cx);
+                                view.panels.quicklink_note = Some("Quicklink saved.".into());
+                            }
+                            Err(err) => {
+                                view.panels.quicklink_error =
+                                    Some(format!("Save failed: {err}").into());
+                            }
+                        }
+                        cx.notify();
+                    });
                 }
-                cx.notify();
             });
         })
         .await

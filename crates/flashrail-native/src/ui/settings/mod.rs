@@ -849,6 +849,7 @@ impl SettingsView {
         self.panels.weather_dirty = false;
         self.panels.weather_error = None;
         self.panels.screenshot_upload_dirty = false;
+        self.panels.screenshot_upload_error = None;
         self.panels.custom_url_needs_sync = true;
         self.sync_look_from_prefs();
         cx.notify();
@@ -932,6 +933,7 @@ impl SettingsView {
         } else {
             name
         };
+        self.prefs.widgets.place.region.clear();
         self.prefs.widgets.place.latitude = lat;
         self.prefs.widgets.place.longitude = lon;
         self.dirty_prefs = true;
@@ -947,9 +949,26 @@ impl SettingsView {
         }
     }
 
-    /// Stages edited screenshot upload fields into `self.prefs`.
+    /// Stages edited screenshot upload fields into `self.prefs`, validating
+    /// non-empty custom upload URLs require `http://` or `https://` (M3).
     fn stage_screenshot_upload(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.panels.screenshot_upload_dirty {
+            return false;
+        }
+        let custom_url = self
+            .panels
+            .screenshot_url_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        if !custom_url.is_empty()
+            && !custom_url.starts_with("https://")
+            && !custom_url.starts_with("http://")
+        {
+            self.panels.screenshot_upload_error =
+                Some("Upload address must start with https:// or http://.".into());
+            cx.notify();
             return false;
         }
         self.prefs.screenshot.upload.imgur_client_id = self
@@ -959,13 +978,7 @@ impl SettingsView {
             .value()
             .trim()
             .to_string();
-        self.prefs.screenshot.upload.custom_url = self
-            .panels
-            .screenshot_url_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
+        self.prefs.screenshot.upload.custom_url = custom_url;
         self.prefs.screenshot.upload.custom_field = self
             .panels
             .screenshot_field_input
@@ -981,6 +994,7 @@ impl SettingsView {
             .trim()
             .to_string();
         self.panels.screenshot_upload_dirty = false;
+        self.panels.screenshot_upload_error = None;
         self.dirty_prefs = true;
         true
     }
@@ -1230,6 +1244,7 @@ impl SettingsView {
                                     view.panels.weather_dirty = false;
                                     view.panels.weather_error = None;
                                     view.panels.screenshot_upload_dirty = false;
+                                    view.panels.screenshot_upload_error = None;
                                     view.panels.custom_url_needs_sync = true;
                                     view.sync_look_from_prefs();
                                 }

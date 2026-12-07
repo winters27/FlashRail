@@ -802,14 +802,6 @@ pub fn text_field(
                 .text_color(tokens.text_muted)
                 .child("Disabled")
                 .into_any_element()
-        } else if secret_revealed == Some(false) {
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(tokens.text_secondary)
-                .child("\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}")
-                .into_any_element()
         } else {
             div()
                 .flex_1()

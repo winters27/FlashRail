@@ -243,12 +243,13 @@ pub fn render(
         "Ignored applications",
         Some("Copies made inside these programs are never recorded (password managers already opt out).".into()),
         div()
-            .w_full()
+            .when(narrow || compact, |d| d.w_full())
+            .when(!(narrow || compact), |d| d.w(px(280.0)))
             .flex()
             .when(narrow || compact, |this| this.flex_col())
             .items_center()
             .gap(px(8.0))
-            .child(div().flex_1().min_w_0().child(text_field(
+            .child(div().flex_1().min_w_0().w_full().child(text_field(
                 "clipboard-ignored-app-input",
                 &view.panels.clipboard_ignore_input,
                 false,
