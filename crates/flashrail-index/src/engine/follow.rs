@@ -540,7 +540,8 @@ impl Engine {
                 Option<BTreeMap<u64, u32>>,
             ),
         > = BTreeMap::new();
-        let mut after: BTreeMap<UnitId, (PendingSet, bool, Vec<u64>)> = BTreeMap::new();
+        let mut after: BTreeMap<UnitId, (PendingSet, bool, Vec<u64>, Vec<(u64, bool)>)> =
+            BTreeMap::new();
         for (id, chunk) in &mut chunks {
             let id = *id;
             let follow = &self.units[&id];
@@ -576,19 +577,55 @@ impl Engine {
             for (key, deep) in &outcome.busy {
                 overflowed |= pending.mark_busy(*key, *deep, now);
             }
+            // Detect placed, previously-listed folders whose `case_sensitive` flag flipped in
+            // this chunk (`true -> false` or `false -> true`): flipping `case_sensitive` can
+            // expose case-folded named roots whose children `cut()` previously stripped out of
+            // `Way` listings, or promote `Way -> Full` (V5 seed 754). Persist them in
+            // `COMMIT.pending` in this same batch so a crash right after `COMMIT` still recrawls
+            // their subtrees; guard on `tree.is_placed` + `outcome != Unlisted` to never trigger
+            // on unlisted or `Shut` folders.
+            let mut flipped_deep: Vec<(u64, bool)> = Vec::new();
+            if !outcome.listings.is_empty() {
+                if let (Some(tables), Some(tree)) = (self.index.tables(id), self.index.tree(id)) {
+                    let mut last_case: BTreeMap<u64, bool> = BTreeMap::new();
+                    for listed in &outcome.listings {
+                        last_case.insert(listed.header.key, listed.header.case_sensitive);
+                    }
+                    let _ = guarded(|| {
+                        let read = tables.read(io.stored())?;
+                        for (key, new_case) in last_case {
+                            if tree.is_placed(&read.base, key)
+                                && read.header(key).is_some_and(|header| {
+                                    header.outcome != Outcome::Unlisted
+                                        && header.case_sensitive != new_case
+                                })
+                            {
+                                flipped_deep.push((key, new_case));
+                            }
+                        }
+                        Ok(())
+                    });
+                }
+            }
             // Past `Bounds.pending` the unit is crawled whole: its `COMMIT` keeps the crawl flag
             // and no key (R7 5.1). Keep `deep_over` separate from `comparing`/`overflowed` so
             // merging `deep_roots` past `bounds.pending` persists `COMMIT_CRAWL` for crash
             // recovery without re-triggering an in-memory `compare()` loop (V5 seed 4).
             let pending_over = pending.len() > self.bounds.pending;
             let mut deep_over = false;
+            let deep_after = follow.crawl.deep_after(outcome) || !flipped_deep.is_empty();
             let keys = if pending_over {
                 Vec::new()
-            } else if follow.crawl.deep_after(outcome) {
-                // Any deep wake listing (rule change, deep pending retry, CREATE/RENAME_NEW)
-                // stays durable in `COMMIT.pending` until the unit's deep queue empties
-                // (D329, V5 seed 204).
-                let roots = follow.deep_owed.iter().chain(&outcome.deep_roots).copied();
+            } else if deep_after {
+                // Any deep wake listing (rule change, deep pending retry, CREATE/RENAME_NEW, or
+                // `case_sensitive` flip) stays durable in `COMMIT.pending` until the unit's deep
+                // queue empties (D329, V5 seeds 204, 754).
+                let roots = follow
+                    .deep_owed
+                    .iter()
+                    .chain(&outcome.deep_roots)
+                    .copied()
+                    .chain(flipped_deep.iter().map(|(key, _)| *key));
                 let merged = with_deep(pending.encode_keys(), roots);
                 if merged.len() > self.bounds.pending {
                     deep_over = true;
@@ -620,7 +657,6 @@ impl Engine {
             // `SCOPE` is durable (CHECK-DELTA-C5-3 C1). They take effect only once the batch
             // flushes, never on a refused write (D342, seed 459).
             let ends = follow.crawl.comparing() && !comparing;
-            let deep_after = follow.crawl.deep_after(outcome);
             let repos = if !comparing && !deep_after {
                 let current_repos: BTreeMap<u64, u32> = self
                     .repos
@@ -679,7 +715,7 @@ impl Engine {
                 });
                 kept.insert(id, (keep, force, crawled, repos));
             }
-            after.insert(id, (pending, overflowed, early));
+            after.insert(id, (pending, overflowed, early, flipped_deep));
         }
         // Snapshot any listed folder whose `case_sensitive` flag flipped before `batch_kept`
         // overwrites its header: a `watched` strict ancestor (`own_only: true`) or `missing`
@@ -746,8 +782,16 @@ impl Engine {
         let mut undone: Vec<(UnitId, Chunk)> = Vec::new();
         for (id, chunk) in chunks {
             if !batched.contains(&id) || outcome.committed.contains(&id) {
-                if let Some((pending, overflowed, early)) = after.remove(&id) {
-                    self.landed(io.stored(), id, chunk, pending, overflowed, early)?;
+                if let Some((pending, overflowed, early, flipped_deep)) = after.remove(&id) {
+                    self.landed(
+                        io.stored(),
+                        id,
+                        chunk,
+                        pending,
+                        overflowed,
+                        early,
+                        flipped_deep,
+                    )?;
                 }
             } else {
                 undone.push((id, chunk));
@@ -1112,6 +1156,7 @@ impl Engine {
     /// and what the publish leaves Shut leaves the pending set and the deep queue (3.4). A folder
     /// listed before its parent in the chunk (`early`) leaves the asked set: its stretch of being
     /// owed begins again if its parent's listing left it blind.
+    #[allow(clippy::too_many_arguments)]
     fn landed(
         &mut self,
         store: &dyn Storage,
@@ -1120,8 +1165,27 @@ impl Engine {
         pending: PendingSet,
         overflowed: bool,
         early: Vec<u64>,
+        flipped_deep: Vec<(u64, bool)>,
     ) -> Result<(), StoreError> {
         let parents = self.parents_of(store, id, &chunk.outcome.gone)?;
+        // Verify each `case_sensitive`-flipped folder actually persisted the new flag (excluding
+        // any folder whose header was dropped as `Shut`/`Unlisted`) before queuing a deep recrawl.
+        let mut confirmed_deep: Vec<u64> = Vec::new();
+        if !flipped_deep.is_empty() {
+            if let Some(tables) = self.index.tables(id) {
+                let _ = guarded(|| {
+                    let read = tables.read(store)?;
+                    for (key, new_case) in flipped_deep {
+                        if read.header(key).is_some_and(|header| {
+                            header.outcome != Outcome::Unlisted && header.case_sensitive == new_case
+                        }) {
+                            confirmed_deep.push(key);
+                        }
+                    }
+                    Ok(())
+                });
+            }
+        }
         let Some(follow) = self.units.get_mut(&id) else {
             return Ok(());
         };
@@ -1131,15 +1195,20 @@ impl Engine {
         if overflowed && !follow.crawl.comparing() {
             compare(&mut self.index, follow);
         }
+        for &key in &confirmed_deep {
+            follow.crawl.push_deep(key);
+        }
         follow.busy_paths.extend(chunk.outcome.busy_paths.iter().cloned());
         follow.owed.extend(parents.into_iter().map(|target| (target, false)));
         prune(&self.index, store, follow, false)?;
-        // Any deep wake listing (rule change, deep pending retry, CREATE/RENAME_NEW) stays in
-        // `deep_owed` until the unit's deep queue empties (D329, V5 seed 204).
+        // Any deep wake listing (rule change, deep pending retry, CREATE/RENAME_NEW, or
+        // `case_sensitive` flip) stays in `deep_owed` until the unit's deep queue empties
+        // (D329, V5 seeds 204, 754).
         if follow.crawl.deep_running() {
             follow
                 .deep_owed
                 .extend(chunk.outcome.deep_roots.iter().copied());
+            follow.deep_owed.extend(confirmed_deep);
         } else {
             follow.deep_owed.clear();
         }

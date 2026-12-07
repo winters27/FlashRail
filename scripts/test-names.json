@@ -6997,6 +6997,7 @@
         "a_busy_folder_s_record_survives_a_stop_in_the_pending_set",
         "a_carried_path_is_entered_from_any_placed_parent",
         "a_case_rename_keeps_a_busy_folder_s_rows",
+        "a_case_sensitive_flip_recrawls_its_subtree_across_power_loss",
         "a_case_sensitive_folder_cleared_without_a_record_is_asked_at_open",
         "a_case_variant_root_does_not_blind_its_case_sensitive_sibling",
         "a_case_variant_root_under_a_case_sensitive_folder_answers",

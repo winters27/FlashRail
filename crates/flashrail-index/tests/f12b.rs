@@ -6705,6 +6705,87 @@ fn a_placeholder_ignore_change_under_disk_full_still_relists_deep() {
     );
 }
 
+/// When a placed folder (`C:\Users\me`) flips `case_sensitive` from `true` to `false`, a child
+/// `Way` folder (`aPPdATA`) whose stored listing previously had `cut()` strip out a case-folded
+/// named root (`AppData\Octox`) must be re-crawled deep (both in-session AND across an immediate
+/// `PowerLoss` right after `Users\me`'s `COMMIT`) so `Octox` answers at quiet rest (V5 seed 754).
+#[test]
+fn a_case_sensitive_flip_recrawls_its_subtree_across_power_loss() {
+    for crash_after_commit in [false, true] {
+        let mut fake = small(SourceKind::Journal);
+        made(&mut fake, "Users", true, 1);
+        made(&mut fake, "Users\\me", true, 1);
+        made(&mut fake, "Users\\me\\aPPdATA", true, 1);
+        made(&mut fake, "Users\\me\\aPPdATA\\Local", true, 1);
+        made(&mut fake, "Users\\me\\aPPdATA\\Local\\keep.txt", false, 1);
+        made(&mut fake, "Users\\me\\aPPdATA\\Octox", true, 1);
+        made(&mut fake, "Users\\me\\aPPdATA\\Octox\\hit.bak", false, 1);
+        assert!(fake.disk.apply(
+            &FsOp::CaseSensitive {
+                unit: 0,
+                path: names_of("Users\\me"),
+                on: true,
+            },
+            1,
+        ));
+        let sc = Scope {
+            roots: vec![
+                "C:\\Users\\me\\aPPdATA\\Local".into(),
+                "C:\\Users\\me\\AppData\\Octox".into(),
+            ],
+            ..scope()
+        };
+        let mut engine = engine_on(&mut fake, sc.clone(), 16);
+        assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+        assert!(
+            paths(&engine.index, &fake)
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case("C:\\Users\\me\\aPPdATA\\Local\\keep.txt")),
+            "precondition: Local\\keep.txt must answer"
+        );
+        assert!(
+            !paths(&engine.index, &fake)
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case("C:\\Users\\me\\aPPdATA\\Octox\\hit.bak")),
+            "precondition: Octox\\hit.bak must not answer while Users\\me is case_sensitive"
+        );
+
+        // Flip `Users\me` to `case_sensitive = false` + touch a child in `Users\me` so `Users\me`
+        // is listed in this wake (seeing `case_sensitive: true -> false`).
+        assert!(fake.disk.apply(
+            &FsOp::CaseSensitive {
+                unit: 0,
+                path: names_of("Users\\me"),
+                on: false,
+            },
+            2,
+        ));
+        made(&mut fake, "Users\\me\\poke.txt", false, 2);
+
+        // First wake lists `Users\me`, commits the flip + durable `COMMIT.pending` deep key!
+        engine.wake(&mut fake);
+
+        if crash_after_commit {
+            drop(engine);
+            fake.store.stop(StopKind::PowerLoss);
+            fake.store.reopen();
+            fake.process_ended();
+            engine = engine_on(&mut fake, sc, 16);
+        }
+        assert!(
+            rested(&mut engine, &mut fake),
+            "recrawl after case_sensitive flip did not settle (crash={crash_after_commit})"
+        );
+        let answered = paths(&engine.index, &fake);
+        assert!(
+            answered
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case("C:\\Users\\me\\AppData\\Octox\\hit.bak")),
+            "Octox\\hit.bak missing after Users\\me flipped case_sensitive (crash={crash_after_commit}): {answered:?}"
+        );
+    }
+}
+
 /// `\G\.ignore` (`*.tmp`) and `\G\H\I\a.tmp`: keys 1 (the root), 2 (G), 3 (H) and 4 (I).
 fn ignored_tree() -> Fake {
     let mut ignore = leaf(".ignore");
