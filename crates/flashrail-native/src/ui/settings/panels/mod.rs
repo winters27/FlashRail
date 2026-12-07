@@ -17,7 +17,7 @@ use flashrail_core::commands::settings::{ActionShortcut, NavigationKey};
 use flashrail_core::keysheet::KeySection;
 use flashrail_core::websearch::Engine as SearchEngine;
 use gpui_kit::base::input::{InputEvent, InputState};
-use gpui_kit::{Context, Div, Entity, SharedString, Subscription, Window};
+use gpui_kit::{AppContext, Context, Div, Entity, SharedString, Subscription, Window};
 
 use crate::ui::guard::{guard, polled};
 use crate::ui::settings::search::PanelId;
@@ -51,6 +51,7 @@ pub struct PanelsState {
     pub browsers: Vec<KnownBrowser>,
     pub custom_url_input: Entity<InputState>,
     pub custom_url_dirty: bool,
+    pub custom_url_needs_sync: bool,
     pub custom_url_error: Option<SharedString>,
     pub fallback_name_input: Entity<InputState>,
     pub fallback_url_input: Entity<InputState>,
@@ -104,6 +105,32 @@ impl PanelsState {
             },
         );
 
+        let fallback_name_sub = cx.subscribe_in(
+            &fallback_name_input,
+            window,
+            |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
+                guard("settings web fallback name input", || {
+                    if matches!(event, InputEvent::Change) {
+                        view.panels.fallback_error = None;
+                        cx.notify();
+                    }
+                })
+            },
+        );
+
+        let fallback_url_sub = cx.subscribe_in(
+            &fallback_url_input,
+            window,
+            |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
+                guard("settings web fallback url input", || {
+                    if matches!(event, InputEvent::Change) {
+                        view.panels.fallback_error = None;
+                        cx.notify();
+                    }
+                })
+            },
+        );
+
         let state = Self {
             transfer_note: None,
             transfer_error: None,
@@ -124,12 +151,21 @@ impl PanelsState {
             browsers: Vec::new(),
             custom_url_input,
             custom_url_dirty: false,
+            custom_url_needs_sync: false,
             custom_url_error: None,
             fallback_name_input,
             fallback_url_input,
             fallback_error: None,
         };
-        (state, vec![action_filter_sub, custom_url_sub])
+        (
+            state,
+            vec![
+                action_filter_sub,
+                custom_url_sub,
+                fallback_name_sub,
+                fallback_url_sub,
+            ],
+        )
     }
 
     /// Synchronizes panel text inputs when preferences reload from disk or Reset.
@@ -152,15 +188,16 @@ impl PanelsState {
 pub fn render_panel(
     view: &mut SettingsView,
     narrow: bool,
+    compact: bool,
     cx: &mut Context<SettingsView>,
 ) -> Option<Div> {
     match view.active_panel() {
         PanelId::General => Some(general::render(view, narrow, cx)),
         PanelId::Appearance => Some(appearance::render(view, narrow, cx)),
-        PanelId::Shortcuts => Some(shortcuts::render(view, narrow, cx)),
+        PanelId::Shortcuts => Some(shortcuts::render(view, narrow, compact, cx)),
         PanelId::Sources => Some(sources::render(view, narrow, cx)),
         PanelId::Files => Some(files::render(view, narrow, cx)),
-        PanelId::WebSearch => Some(websearch::render(view, narrow, cx)),
+        PanelId::WebSearch => Some(websearch::render(view, narrow, compact, cx)),
         _ => None,
     }
 }

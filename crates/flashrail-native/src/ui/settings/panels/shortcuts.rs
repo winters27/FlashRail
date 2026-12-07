@@ -227,7 +227,12 @@ fn render_keymap(view: &SettingsView, cx: &mut Context<SettingsView>) -> Div {
 }
 
 /// Renders the Shortcuts panel with all 8 `RowAnchor`s painted cleanly.
-pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>) -> Div {
+pub fn render(
+    view: &SettingsView,
+    narrow: bool,
+    compact: bool,
+    cx: &mut Context<SettingsView>,
+) -> Div {
     let t = view.tokens;
     let prefs = &view.prefs;
 
@@ -326,7 +331,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let put_back_row = view.row_anchor(
         RowAnchor::ShortcutsPutResultBack,
         "Put the result back",
-        Some("Replace highlighted text in place when a selection binding runs (otherwise copies the result).".into()),
+        Some("Default for newly added global bindings: replace highlighted text in place instead of copying. Existing bindings have their own toggle below.".into()),
         toggle(
             "shortcuts-put-back-default",
             view.panels.default_replace_selection,
@@ -358,6 +363,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         let e_start = cx.entity().downgrade();
         let e_cancel = cx.entity().downgrade();
         let e_clear = cx.entity().downgrade();
+        let e_replace = cx.entity().downgrade();
         let e_rm = cx.entity().downgrade();
         let start_key = rec_key.clone();
 
@@ -367,6 +373,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
                 .px(px(16.0))
                 .py(px(10.0))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(px(12.0))
@@ -404,8 +411,41 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
                     div()
                         .flex_none()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(t.text_secondary)
+                                        .child("Replace"),
+                                )
+                                .child(toggle(
+                                    ("shortcuts-binding-replace", idx),
+                                    binding.replace,
+                                    false,
+                                    &t,
+                                    move |next, _, cx| {
+                                        if let Some(v) = e_replace.upgrade() {
+                                            v.update(cx, |view, cx| {
+                                                view.update_prefs(
+                                                    |p| {
+                                                        if let Some(b) = p.bindings.get_mut(idx) {
+                                                            b.replace = next;
+                                                        }
+                                                    },
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                    },
+                                )),
+                        )
                         .child(key_recorder(
                             &format!("shortcuts-binding-{idx}"),
                             &binding.accelerator,
@@ -647,15 +687,19 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         "Action keys",
         Some("Shortcuts that act on the selected launcher row. Filter by name or show unbound actions.".into()),
         div()
+            .w_full()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(10.0))
             .child(
                 div()
                     .w(px(200.0))
+                    .max_w_full()
                     .child(text_field(
                         "shortcuts-action-filter",
                         &view.panels.action_filter_input,
+                        false,
                         false,
                         None,
                         None,
@@ -690,7 +734,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
                     )),
             )
             .into_any_element(),
-        narrow,
+        narrow || compact,
         false,
     );
 
@@ -825,7 +869,9 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
                 v.update(cx, |view, cx| {
                     view.update_prefs(
                         |p| {
-                            let next_num = p.layouts.len() + 1;
+                            let next_num = (1usize..)
+                                .find(|n| !p.layouts.iter().any(|l| l.id == format!("layout-{n}")))
+                                .unwrap_or(1);
                             p.layouts.push(Layout {
                                 id: format!("layout-{next_num}"),
                                 name: format!("Centered {next_num}"),

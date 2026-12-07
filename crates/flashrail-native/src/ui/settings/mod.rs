@@ -251,6 +251,8 @@ pub struct SettingsView {
     active: PanelId,
     pub(crate) prefs: Preferences,
     dirty_prefs: bool,
+    save_in_flight: bool,
+    pending_save: bool,
     troubles: Vec<Trouble>,
     pub(crate) conflicts: Vec<String>,
     resettable: HashSet<String>,
@@ -360,6 +362,8 @@ impl SettingsView {
             active: PanelId::General,
             prefs: Preferences::default(),
             dirty_prefs: false,
+            save_in_flight: false,
+            pending_save: false,
             troubles: Vec::new(),
             conflicts: Vec::new(),
             resettable: HashSet::new(),
@@ -720,31 +724,58 @@ impl SettingsView {
     }
 
     /// Mutates `self.prefs`, immediately updates live `SettingsTokens` / font
-    /// when `appearance` changes, and persists asynchronously through `SettingsBrain`.
+    /// when `appearance` changes, and serializes persistence through
+    /// `SettingsBrain` so rapid slider drags never race out of order (C1).
     pub fn update_prefs(&mut self, mutate: impl FnOnce(&mut Preferences), cx: &mut Context<Self>) {
         mutate(&mut self.prefs);
         self.sync_look_from_prefs();
         self.dirty_prefs = false;
+        self.schedule_save(cx);
+        cx.notify();
+    }
 
-        let snapshot = self.prefs.clone();
+    fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        if self.save_in_flight {
+            self.pending_save = true;
+            return;
+        }
+        self.save_in_flight = true;
+        self.pending_save = false;
+        let mut snapshot = self.prefs.clone();
         let brain = self.brain.clone();
         cx.spawn(async move |weak, cx| {
             polled("settings save preferences", async move {
-                let res = brain.set_preferences(snapshot).await;
-                if let Err(err) = res {
-                    let _ = weak.update(cx, |view, cx| {
-                        view.status_note = Some(format!("Save failed: {err}").into());
-                        cx.notify();
-                    });
+                loop {
+                    let res = brain.set_preferences(snapshot).await;
+                    let next_snapshot = weak
+                        .update(cx, |view, cx| {
+                            if let Err(err) = res {
+                                view.status_note = Some(format!("Save failed: {err}").into());
+                                cx.notify();
+                            }
+                            if view.pending_save {
+                                view.pending_save = false;
+                                Some(view.prefs.clone())
+                            } else {
+                                view.save_in_flight = false;
+                                None
+                            }
+                        })
+                        .ok()
+                        .flatten();
+                    match next_snapshot {
+                        Some(next) => snapshot = next,
+                        None => break,
+                    }
                 }
             })
             .await
         })
         .detach();
-        cx.notify();
     }
 
-    /// Replaces `self.prefs` and immediately updates live `SettingsTokens` and font.
+    /// Replaces `self.prefs`, immediately updates live `SettingsTokens` and font,
+    /// and schedules panel input synchronization (M2).
     pub(crate) fn apply_preferences_and_restyle(
         &mut self,
         prefs: Preferences,
@@ -752,6 +783,9 @@ impl SettingsView {
     ) {
         self.prefs = prefs;
         self.dirty_prefs = false;
+        self.panels.custom_url_dirty = false;
+        self.panels.custom_url_error = None;
+        self.panels.custom_url_needs_sync = true;
         self.sync_look_from_prefs();
         cx.notify();
     }
@@ -766,21 +800,34 @@ impl SettingsView {
         }
     }
 
-    /// Flushes a valid edited custom web-search URL template into `self.prefs`.
-    pub(crate) fn flush_websearch_custom_url(&mut self, cx: &mut Context<Self>) {
+    /// Stages a valid edited custom web-search URL template into `self.prefs`
+    /// without spawning an async save (used for synchronous `will_close` flush, C2).
+    fn stage_websearch_custom_url(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.panels.custom_url_dirty {
-            return;
+            return false;
         }
         let raw = self.panels.custom_url_input.read(cx).value().to_string();
         if let Some(err) = panels::websearch::validate_template(&raw, true) {
             self.panels.custom_url_error = Some(err);
             cx.notify();
-            return;
+            return false;
         }
         let normalized = panels::websearch::normalize_template(&raw);
         self.panels.custom_url_dirty = false;
         self.panels.custom_url_error = None;
-        self.update_prefs(|p| p.web_search.custom_url = normalized, cx);
+        self.prefs.web_search.custom_url = normalized;
+        self.dirty_prefs = true;
+        true
+    }
+
+    /// Flushes a valid edited custom web-search URL template into `self.prefs`
+    /// and persists through the serialized save queue.
+    pub(crate) fn flush_websearch_custom_url(&mut self, cx: &mut Context<Self>) {
+        if self.stage_websearch_custom_url(cx) {
+            self.dirty_prefs = false;
+            self.schedule_save(cx);
+            cx.notify();
+        }
     }
 
     /// Builds a [`controls::row`] bound to `anchor`, live scroll tracking,
@@ -896,6 +943,7 @@ impl SettingsView {
     pub fn apply_preferences(&mut self, prefs: Preferences, cx: &mut Context<Self>) {
         self.prefs = prefs;
         self.dirty_prefs = false;
+        self.panels.custom_url_needs_sync = true;
         self.sync_look_from_prefs();
         cx.notify();
     }
@@ -1012,6 +1060,9 @@ impl SettingsView {
                             Ok(()) => {
                                 if let Ok(prefs) = reloaded {
                                     view.prefs = prefs;
+                                    view.panels.custom_url_dirty = false;
+                                    view.panels.custom_url_error = None;
+                                    view.panels.custom_url_needs_sync = true;
                                     view.sync_look_from_prefs();
                                 }
                                 view.status_note = Some("Reset to defaults".into());
@@ -1053,9 +1104,10 @@ impl SettingsView {
     /// edits and drops every cached `RenderImage` texture while the window is
     /// still alive so GPUI's texture atlas never leaks across open/close cycles (M7).
     pub fn will_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.flush_websearch_custom_url(cx);
-        if self.dirty_prefs {
+        self.stage_websearch_custom_url(cx);
+        if self.dirty_prefs || self.pending_save {
             self.dirty_prefs = false;
+            self.pending_save = false;
             let brain = self.brain.clone();
             let prefs = self.prefs.clone();
             drop(brain.set_preferences(prefs));
@@ -1281,6 +1333,7 @@ impl SettingsView {
                 let _ = weak.update(cx, |view, cx| {
                     if let Ok(prefs) = prefs {
                         view.prefs = prefs;
+                        view.panels.custom_url_needs_sync = true;
                         view.sync_look_from_prefs();
                     }
                     view.resettable = resettable.into_iter().collect();
@@ -2074,7 +2127,23 @@ impl Render for SettingsView {
                     }
                 });
 
-            let body = panels::render_panel(self, narrow, cx)
+            if self.panels.custom_url_needs_sync {
+                self.panels.custom_url_needs_sync = false;
+                let weak = cx.entity().downgrade();
+                window.defer(cx, move |window, cx| {
+                    guard("settings sync panel inputs", || {
+                        if let Some(view) = weak.upgrade() {
+                            view.update(cx, |view, cx| {
+                                let prefs = view.prefs.clone();
+                                view.panels.sync_from_prefs(&prefs, window, cx);
+                            });
+                        }
+                    })
+                });
+            }
+
+            let compact = width < BREAKPOINT_MEDIUM;
+            let body = panels::render_panel(self, narrow, compact, cx)
                 .unwrap_or_else(|| self.render_panel_body(narrow));
 
             // Schedule row-anchor scroll AFTER this frame's prepaint records row Y offsets (C1).

@@ -7,7 +7,7 @@
 //! inset `#202024` row hairlines, and >= 4.5:1 text contrast on every surface
 //! across Spectral and all 7 legacy themes (including Frost Light).
 
-use flashrail_core::preferences::{Effects, Theme};
+use flashrail_core::preferences::{Backdrop, Effects, Theme};
 use flashrail_core::presenter::Look;
 use gpui_kit::{hsla, rgb, Hsla};
 
@@ -134,6 +134,7 @@ impl SettingsTokens {
     /// Derives all Settings visual tokens from the active [`Look`] and whether
     /// the OS backdrop is actually showing (`frosted`).
     pub fn of(look: &Look, frosted: bool) -> Self {
+        let frosted = frosted && look.backdrop != Backdrop::None;
         match look.theme {
             Theme::Spectral => Self::spectral(look.effects, frosted),
             Theme::FrostLight => Self::frost_light(look, frosted),
@@ -404,7 +405,7 @@ pub fn icon_rgba(color: Hsla) -> (u8, u8, u8, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flashrail_core::preferences::{Appearance, Backdrop, InterfaceFont};
+    use flashrail_core::preferences::{Appearance, InterfaceFont};
 
     fn relative_luminance(color: Hsla) -> f64 {
         let c = color.to_rgb();

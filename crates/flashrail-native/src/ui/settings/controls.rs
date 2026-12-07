@@ -602,7 +602,11 @@ pub fn slider(
                 .when(!disabled, |this| {
                     this.cursor_pointer()
                         .on_click(move |_: &ClickEvent, window, cx| {
-                            guard("settings slider step", || cb(target, window, cx))
+                            guard("settings slider step", || {
+                                if (target - value).abs() > f32::EPSILON {
+                                    cb(target, window, cx);
+                                }
+                            })
                         })
                 })
                 .child(glyph)
@@ -680,7 +684,9 @@ pub fn slider(
                             max,
                             step,
                         );
-                        cb_down(next, window, cx);
+                        if (next - value).abs() > f32::EPSILON {
+                            cb_down(next, window, cx);
+                        }
                     })
                 },
             )
@@ -698,7 +704,9 @@ pub fn slider(
                             max,
                             step,
                         );
-                        cb_drag(next, window, cx);
+                        if (next - value).abs() > f32::EPSILON {
+                            cb_drag(next, window, cx);
+                        }
                     }
                 })
             })
@@ -719,7 +727,9 @@ pub fn slider(
                     };
                     if let Some(target) = next {
                         cx.stop_propagation();
-                        cb_key(target, window, cx);
+                        if (target - value).abs() > f32::EPSILON {
+                            cb_key(target, window, cx);
+                        }
                     }
                 })
             });
@@ -751,6 +761,7 @@ pub fn text_field(
     id: impl Into<ElementId>,
     state: &Entity<InputState>,
     mono: bool,
+    disabled: bool,
     secret_revealed: Option<bool>,
     error: Option<SharedString>,
     tokens: &SettingsTokens,
@@ -758,13 +769,17 @@ pub fn text_field(
 ) -> Div {
     let mut well = div()
         .w_full()
-        .min_w(px(200.0))
+        .min_w_0()
         .h(px(32.0))
         .px(px(10.0))
         .rounded(px(CONTROL_RADIUS))
-        .bg(tokens.control_bg)
+        .bg(if disabled {
+            tokens.switch_disabled_track
+        } else {
+            tokens.control_bg
+        })
         .border_1()
-        .border_color(if error.is_some() {
+        .border_color(if error.is_some() && !disabled {
             tokens.danger_accent
         } else {
             tokens.control_border
@@ -773,26 +788,46 @@ pub fn text_field(
         .items_center()
         .gap(px(6.0))
         .text_size(px(13.0))
-        .text_color(tokens.text_primary)
+        .text_color(if disabled {
+            tokens.text_muted
+        } else {
+            tokens.text_primary
+        })
         .when(mono, |this| this.font_family("Cascadia Mono"))
-        .child(div().flex_1().min_w_0().child(Input::new(state)));
-
-    if let (Some(revealed), Some(cb)) = (secret_revealed, on_toggle_secret) {
-        well = well.child(
+        .child(if disabled {
             div()
-                .id(id)
-                .flex_none()
-                .px(px(6.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
-                .text_size(px(11.5))
-                .text_color(tokens.text_secondary)
-                .cursor_pointer()
-                .on_click(move |_: &ClickEvent, window, cx| {
-                    guard("settings secret reveal toggle", || cb(window, cx))
-                })
-                .child(if revealed { "Hide" } else { "Show" }),
-        );
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(tokens.text_muted)
+                .child("Disabled")
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Input::new(state))
+                .into_any_element()
+        });
+
+    if !disabled {
+        if let (Some(revealed), Some(cb)) = (secret_revealed, on_toggle_secret) {
+            well = well.child(
+                div()
+                    .id(id)
+                    .flex_none()
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .text_size(px(11.5))
+                    .text_color(tokens.text_secondary)
+                    .cursor_pointer()
+                    .on_click(move |_: &ClickEvent, window, cx| {
+                        guard("settings secret reveal toggle", || cb(window, cx))
+                    })
+                    .child(if revealed { "Hide" } else { "Show" }),
+            );
+        }
     }
 
     div()

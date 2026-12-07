@@ -5,7 +5,7 @@
 
 use flashrail_core::preferences::Fallback;
 use flashrail_core::websearch::{ENGINES, QUICK_AI};
-use gpui_kit::{div, prelude::*, px, AnyElement, Context, Div, FontWeight, SharedString};
+use gpui_kit::{div, prelude::*, px, Context, Div, FontWeight, SharedString};
 
 use crate::ui::settings::controls::{
     notice_banner, section, select_trigger, slider, text_field, toggle, SelectOption,
@@ -70,7 +70,12 @@ fn engine_name(id: &str) -> &str {
 }
 
 /// Renders the Web Search panel with all 11 `RowAnchor`s painted cleanly.
-pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>) -> Div {
+pub fn render(
+    view: &SettingsView,
+    narrow: bool,
+    compact: bool,
+    cx: &mut Context<SettingsView>,
+) -> Div {
     let t = view.tokens;
     let browsers = &view.prefs.browsers;
     let search = &view.prefs.search;
@@ -507,21 +512,23 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
             div()
                 .w_full()
                 .flex()
-                .when(narrow, |this| this.flex_col())
+                .when(narrow || compact, |this| this.flex_col())
                 .gap(px(8.0))
-                .child(div().flex_1().child(text_field(
+                .child(div().flex_1().min_w_0().child(text_field(
                     "websearch-fb-name",
                     &view.panels.fallback_name_input,
+                    false,
                     false,
                     None,
                     None,
                     &t,
                     None,
                 )))
-                .child(div().flex_1().child(text_field(
+                .child(div().flex_1().min_w_0().child(text_field(
                     "websearch-fb-url",
                     &view.panels.fallback_url_input,
                     true,
+                    false,
                     None,
                     None,
                     &t,
@@ -661,19 +668,23 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         }),
         div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(8.0))
-            .child(div().w(px(260.0)).child(text_field(
+            .child(div().w(px(260.0)).max_w_full().child(text_field(
                 "websearch-custom-url",
                 &view.panels.custom_url_input,
                 true,
+                !web.enabled,
                 None,
                 view.panels.custom_url_error.clone(),
                 &t,
                 None,
             )))
             .when(
-                view.panels.custom_url_dirty && view.panels.custom_url_error.is_none(),
+                web.enabled
+                    && view.panels.custom_url_dirty
+                    && view.panels.custom_url_error.is_none(),
                 |this| {
                     this.child(view.panel_button(
                         "websearch-custom-url-save",

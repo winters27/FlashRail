@@ -128,7 +128,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
                                 let conflicts = brain.hotkey_conflicts().await;
                                 let _ = weak.update(cx, |view, cx| {
                                     if let Ok(next_prefs) = reloaded {
-                                        view.prefs = next_prefs;
+                                        view.prefs.hotkey = next_prefs.hotkey;
                                     }
                                     view.conflicts = conflicts;
                                     match res {
