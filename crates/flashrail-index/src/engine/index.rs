@@ -28,12 +28,12 @@ use super::records::{
 };
 use super::retry::RetryState;
 use super::scope::{
-    dates_after_written, in_force, named_by_names, opens, purge_paths, resolve, start, step,
+    dates_after_placed, in_force, named_by_names, opens, purge_paths, resolve, start, step,
     Context, Dated, Dates, Purge, Role, StoredScope,
 };
 use super::storage::{self, Current, Deletes, Replace};
 use super::tables::{Read, Tables};
-use super::tree::{current_tree, held_at, placed_at, placed_written, same_name, Tree, Work};
+use super::tree::{current_tree, held_at, placed_all, same_name, Tree, Work};
 use crate::platform::{Cursor, EngineIo, MapId, Point, Storage, StoreError};
 
 mod health;
@@ -802,40 +802,62 @@ fn switch_dates(
             .map(|name| folded(&String::from_utf8_lossy(name)))
             .collect()
     };
-    let named: HashSet<Vec<String>> = scope
+    let named_folded: HashSet<Vec<String>> = scope
         .scope
         .roots
         .iter()
         .map(|root| folded_path(&root.names))
         .collect();
+    let named_written: HashSet<&[Vec<u8>]> = scope
+        .scope
+        .roots
+        .iter()
+        .map(|root| root.names.as_slice())
+        .collect();
     let mut out = Dates::default();
     for entry in &scope.dates.entries {
         let low = entry.since <= floor && entry.marked <= floor;
-        let carried = entry.since < entry.marked && !named.contains(&entry.path);
-        if !low || (carried && !tree.path_current(&read, &entry.path)) {
+        let is_named = match entry.written.as_deref() {
+            Some(written) => named_written.contains(written),
+            None => named_folded.contains(&entry.path),
+        };
+        let carried = entry.since < entry.marked && !is_named;
+        if !low || (carried && !tree.path_current(&read, &entry.path, entry.written.as_deref())) {
             out.entries.push(entry.clone());
         }
     }
     for &at in &tree.ways {
-        let path = folded_path(&scope.scope.roots[usize::from(at)].names);
-        match out.entries.iter_mut().find(|entry| entry.path == path) {
-            Some(entry) => entry.marked = marked,
-            None => {
-                let since = scope
-                    .dates
-                    .entries
-                    .iter()
-                    .find(|entry| entry.path == path)
-                    .map_or(0, |entry| entry.since);
-                out.entries.push(Dated {
-                    path,
-                    since,
-                    marked,
-                });
+        let root_names = &scope.scope.roots[usize::from(at)].names;
+        let path = folded_path(root_names);
+        let mut bumped = false;
+        for entry in &mut out.entries {
+            if entry.path == path
+                && entry
+                    .written
+                    .as_ref()
+                    .is_none_or(|written| written == root_names)
+            {
+                entry.marked = entry.marked.max(marked);
+                bumped = true;
             }
         }
+        if !bumped {
+            let since = scope
+                .dates
+                .entries
+                .iter()
+                .find(|entry| entry.path == path && entry.written.is_none())
+                .map_or(0, |entry| entry.since);
+            out.entries.push(Dated {
+                path,
+                written: None,
+                since,
+                marked,
+            });
+        }
     }
-    out.entries.sort_by(|a, b| a.path.cmp(&b.path));
+    out.entries
+        .sort_by(|a, b| (&a.path, &a.written).cmp(&(&b.path, &b.written)));
     Ok(out)
 }
 
@@ -1339,17 +1361,13 @@ impl Index {
                 let tables = unit.tables.read(io.stored())?;
                 let old = &unit.scope;
                 let placed = |path: &[String]| {
-                    placed_at(&unit.tree, &tables, &old.scope, &old.dates, path)
+                    placed_all(&unit.tree, &tables, &old.scope, &old.dates, path)
                 };
-                let by_written = |written: &[Vec<u8>]| {
-                    placed_written(&unit.tree, &tables, &old.scope, &old.dates, written)
-                };
-                let dates = dates_after_written(
+                let dates = dates_after_placed(
                     &old.scope,
                     &resolved,
                     &old.dates,
                     &placed,
-                    &by_written,
                     stamp,
                 );
                 // 6.1: a purge entry goes where the change opens its path again, and comes for

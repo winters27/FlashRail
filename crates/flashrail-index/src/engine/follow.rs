@@ -1695,12 +1695,12 @@ impl Engine {
         let mut probed: Vec<(UnitId, Vec<Vec<u16>>)> = Vec::new();
         let mut there: Vec<(UnitId, Vec<Vec<u16>>)> = Vec::new();
         let is_own = |unit: UnitId, names: &[Vec<u16>]| {
-            own.is_some_and(|(one, held)| *one == unit && same_names(held, names))
+            own.is_some_and(|(one, held)| *one == unit && held.as_slice() == names)
         };
         let is_probed = |probed: &[(UnitId, Vec<Vec<u16>>)], unit: UnitId, names: &[Vec<u16>]| {
             probed
                 .iter()
-                .any(|(one, held)| *one == unit && same_names(held, names))
+                .any(|(one, held)| *one == unit && held.as_slice() == names)
         };
 
         for file in files {
@@ -1716,7 +1716,7 @@ impl Engine {
                     // Already probed with `own_only: false`; if it was found, we're covered.
                     if there
                         .iter()
-                        .any(|(one, held)| *one == unit && same_names(held, prefix))
+                        .any(|(one, held)| *one == unit && held.as_slice() == prefix)
                     {
                         break;
                     }
@@ -1782,7 +1782,12 @@ impl Engine {
             Found::Unknown => {
                 let old = before
                     .iter()
-                    .find(|one| one.unit == wanted.unit && same_names(&one.names, &wanted.names));
+                    .find(|one| one.unit == wanted.unit && one.names == wanted.names)
+                    .or_else(|| {
+                        before
+                            .iter()
+                            .find(|one| one.unit == wanted.unit && same_names(&one.names, &wanted.names))
+                    });
                 match old {
                     Some(old) => learned.push(wanted.at(old.key)),
                     None => self.unlearned.push(wanted),

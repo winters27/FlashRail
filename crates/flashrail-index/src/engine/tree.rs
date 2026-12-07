@@ -396,31 +396,50 @@ impl Tree {
         Some(context)
     }
 
-    /// Whether every folder above the one at `path` (folded names from the unit's root) is placed
-    /// and current: the unit's root and each folder on the way (2.5's clearing of a carried path).
-    pub fn path_current(&self, tables: &Read<'_>, path: &[String]) -> bool {
+    /// Whether every folder above the one at `path` (folded names from the unit's root, narrowed
+    /// by `written` when exact case matters under a `case_sensitive` ancestor) is placed and
+    /// current: the unit's root and each folder on the way (2.5's clearing of a carried path).
+    pub fn path_current(
+        &self,
+        tables: &Read<'_>,
+        path: &[String],
+        written: Option<&[Vec<u8>]>,
+    ) -> bool {
         let base = &tables.base;
-        let mut at = self.root;
-        for upper in path.iter().take(path.len().saturating_sub(1)) {
-            if !self.is_current(base, at) {
+        let mut frontier = vec![self.root];
+        for (depth, upper) in path
+            .iter()
+            .take(path.len().saturating_sub(1))
+            .enumerate()
+        {
+            let want = written.and_then(|names| names.get(depth));
+            let mut next = Vec::new();
+            for at in frontier {
+                if !self.is_current(base, at) {
+                    return false;
+                }
+                let Some(content) = tables.content(at) else {
+                    return false;
+                };
+                let case = self.case_of(base, at);
+                for entry in content {
+                    if entry.kind.placed()
+                        && text(&entry.name).is_some_and(|name| folded(name) == *upper)
+                        && want.is_none_or(|name| same_name(case, &entry.name, name))
+                        && self
+                            .place_of(base, entry.key)
+                            .is_some_and(|(parent, name)| parent == at && name == entry.name)
+                    {
+                        next.push(entry.key);
+                    }
+                }
+            }
+            if next.is_empty() {
                 return false;
             }
-            let Some(content) = tables.content(at) else {
-                return false;
-            };
-            let found = content.into_iter().find(|entry| {
-                entry.kind.placed()
-                    && text(&entry.name).is_some_and(|name| folded(name) == *upper)
-                    && self
-                        .place_of(base, entry.key)
-                        .is_some_and(|(parent, name)| parent == at && name == entry.name)
-            });
-            match found {
-                Some(entry) => at = entry.key,
-                None => return false,
-            }
+            frontier = next;
         }
-        self.is_current(base, at)
+        frontier.into_iter().all(|at| self.is_current(base, at))
     }
 
     /// The private bytes of the publish: the folder state, the dead bits, and the place of each
@@ -613,7 +632,8 @@ impl<'a> Rule<'a> {
         let parent_ctx = self.context(parent);
         let judged = scope::step(self.scope, self.dates, &parent_ctx, case, name, kind);
         let depth = parent.depth + 1;
-        let mut table: Option<(u64, u64)> = None;
+        let mut folded_table: Option<(u64, u64)> = None;
+        let mut written_table: Option<(u64, u64)> = None;
         let mut dated = NONE;
         if parent.dated != NONE {
             let upper = text(name).map(folded);
@@ -621,8 +641,26 @@ impl<'a> Rule<'a> {
             for &at in &self.dated[parent.dated as usize] {
                 let entry = &self.dates.entries[at as usize];
                 if upper.is_some() && entry.path.get(usize::from(parent.depth)) == upper.as_ref() {
+                    if let Some(written) = entry.written.as_deref() {
+                        let Some(want) = written.get(usize::from(parent.depth)) else {
+                            continue;
+                        };
+                        if !same_name(case, name, want) {
+                            continue;
+                        }
+                    }
                     if entry.path.len() == usize::from(depth) {
-                        table = Some((entry.since, entry.marked));
+                        let slot = if entry.written.is_some() {
+                            &mut written_table
+                        } else {
+                            &mut folded_table
+                        };
+                        *slot = Some(match *slot {
+                            Some((since, marked)) => {
+                                (since.max(entry.since), marked.max(entry.marked))
+                            }
+                            None => (entry.since, entry.marked),
+                        });
                     } else {
                         below.push(at);
                     }
@@ -633,6 +671,7 @@ impl<'a> Rule<'a> {
                 dated = self.dated.len() as u32 - 1;
             }
         }
+        let table = written_table.or(folded_table);
         let reach = parent.reach.max(placed);
         let own = parent.full.max(entered);
         let full = if !judged.named.is_empty() {
@@ -669,110 +708,104 @@ impl<'a> Rule<'a> {
     }
 }
 
-/// The role and `since` the tree gives the folder at `path` (folded names from the unit's root),
-/// when it places one there: what a change of scope dates by (2.3's `T0`).
-pub fn placed_at(
+/// Every placed folder at folded `path` (from the unit's root), paired with its exact on-disk
+/// name components, its role, and its date under `scope` and `dates`, plus whether any ancestor
+/// along `path` had `case_sensitive == true`: what a change of scope dates by (2.3's `T0`, V5
+/// seeds 202, 25, 727).
+pub fn placed_all(
     tree: &Tree,
     tables: &Read<'_>,
     scope: &UnitScope,
     dates: &Dates,
     path: &[String],
-) -> Option<(Role, u64)> {
+) -> (Vec<(Vec<Vec<u8>>, Role, u64)>, bool) {
     let base = &tables.base;
-    let mut rule = Rule::new(scope, dates, tables.dates, tables.floor);
-    let mut walk = rule.root();
-    let mut role = rule.ctxs[0].role;
-    let mut since = walk.reach.max(walk.full);
-    let mut at = tree.root;
-    if !tree.is_placed(base, at) {
-        return None;
+    if !tree.is_placed(base, tree.root) {
+        return (Vec::new(), false);
     }
+    let mut rule = Rule::new(scope, dates, tables.dates, tables.floor);
+    let walk = rule.root();
+    let role = rule.ctxs[0].role;
+    let since = walk.reach.max(walk.full);
+    let mut frontier: Vec<(u64, Walk, Role, u64, Vec<Vec<u8>>)> =
+        vec![(tree.root, walk, role, since, Vec::new())];
+    let mut case_sensitive = false;
     for upper in path {
-        let case = tree.case_of(base, at);
-        let content = tables.content(at)?;
-        let entry = content.into_iter().find(|entry| {
-            entry.kind.placed()
-                && entry.key != 0
-                && text(&entry.name).is_some_and(|name| folded(name) == *upper)
-                && tree
-                    .place_of(base, entry.key)
-                    .is_some_and(|(parent, name)| parent == at && name == entry.name)
-        })?;
-        let child = rule.child(&walk, case, &entry.name, entry.kind, entry.key);
-        walk = child.walk;
-        role = child.role;
-        since = child.since;
-        at = entry.key;
+        let mut next = Vec::new();
+        for (at, walk, _, _, names) in frontier {
+            let case = tree.case_of(base, at);
+            case_sensitive |= case;
+            let Some(content) = tables.content(at) else {
+                continue;
+            };
+            for entry in content {
+                if entry.kind.placed()
+                    && entry.key != 0
+                    && text(&entry.name).is_some_and(|name| folded(name) == *upper)
+                    && tree
+                        .place_of(base, entry.key)
+                        .is_some_and(|(parent, name)| parent == at && name == entry.name)
+                {
+                    let child = rule.child(&walk, case, &entry.name, entry.kind, entry.key);
+                    let mut child_names = names.clone();
+                    child_names.push(entry.name);
+                    next.push((entry.key, child.walk, child.role, child.since, child_names));
+                }
+            }
+        }
+        frontier = next;
+        if frontier.is_empty() {
+            break;
+        }
     }
-    Some((role, since))
-}
-
-/// Like [`placed_at`], walking exact written name components under each ancestor's actual
-/// `case_sensitive` flag (`same_name(case, &entry.name, component)`). Used by
-/// [`super::scope::dates_after_written`] so a newly-added case-variant written root prefix under a
-/// case-insensitive parent still finds its already-`Full` folder (V5 seed 25), while under a
-/// `case_sensitive` parent it returns `None` for an unplaced case sibling (V5 seed 202).
-pub fn placed_written(
-    tree: &Tree,
-    tables: &Read<'_>,
-    scope: &UnitScope,
-    dates: &Dates,
-    written: &[Vec<u8>],
-) -> Option<(Role, u64)> {
-    let base = &tables.base;
-    let mut rule = Rule::new(scope, dates, tables.dates, tables.floor);
-    let mut walk = rule.root();
-    let mut role = rule.ctxs[0].role;
-    let mut since = walk.reach.max(walk.full);
-    let mut at = tree.root;
-    if !tree.is_placed(base, at) {
-        return None;
-    }
-    for name in written {
-        let case = tree.case_of(base, at);
-        let content = tables.content(at)?;
-        let entry = content.into_iter().find(|entry| {
-            entry.kind.placed()
-                && entry.key != 0
-                && same_name(case, &entry.name, name)
-                && tree
-                    .place_of(base, entry.key)
-                    .is_some_and(|(parent, placed_name)| parent == at && placed_name == entry.name)
-        })?;
-        let child = rule.child(&walk, case, &entry.name, entry.kind, entry.key);
-        walk = child.walk;
-        role = child.role;
-        since = child.since;
-        at = entry.key;
-    }
-    Some((role, since))
+    let found = frontier
+        .into_iter()
+        .map(|(_, _, role, since, names)| (names, role, since))
+        .collect();
+    (found, case_sensitive)
 }
 
 /// Whether the store may hold content at `path` (folded names from the unit's root), for a purge
 /// (6.1): the tree places a folder there with content, or places none and no current folder above
-/// says it is absent (a parent blind or owed, whose base may hold it).
+/// says it is absent (a parent blind or owed, whose base may hold it). Walks every matching placed
+/// branch under `case_sensitive` ancestors.
 pub fn held_at(tree: &Tree, tables: &Read<'_>, path: &[String]) -> bool {
     let base = &tables.base;
-    let mut at = tree.root;
+    let mut frontier = vec![tree.root];
     for upper in path {
-        let Some(content) = tables.content(at) else {
-            return !tree.is_current(base, at);
-        };
-        let found = content.into_iter().find(|entry| {
-            entry.kind.placed() && text(&entry.name).is_some_and(|name| folded(name) == *upper)
-        });
-        let Some(entry) = found else {
-            return !tree.is_current(base, at);
-        };
-        let here = tree
-            .place_of(base, entry.key)
-            .is_some_and(|(parent, name)| parent == at && name == entry.name);
-        if !here {
-            return true;
+        let mut next = Vec::new();
+        for at in frontier {
+            let Some(content) = tables.content(at) else {
+                if !tree.is_current(base, at) {
+                    return true;
+                }
+                continue;
+            };
+            let mut matched = false;
+            for entry in content {
+                if entry.kind.placed()
+                    && text(&entry.name).is_some_and(|name| folded(name) == *upper)
+                {
+                    matched = true;
+                    let here = tree
+                        .place_of(base, entry.key)
+                        .is_some_and(|(parent, name)| parent == at && name == entry.name);
+                    if !here {
+                        return true;
+                    }
+                    next.push(entry.key);
+                }
+            }
+            if !matched && !tree.is_current(base, at) {
+                return true;
+            }
         }
-        at = entry.key;
+        if next.is_empty() {
+            return false;
+        }
+        frontier = next;
     }
-    tables.content(at).is_some()
+    frontier.into_iter().any(|at| tables.content(at).is_some())
 }
 
 /// The current tree of `tables` with `root` as the unit's root under `scope` and its table
@@ -1278,7 +1311,16 @@ pub fn current_tree(
             let marked = dates
                 .entries
                 .iter()
-                .find(|dated| dated.path == upper)
+                .find(|dated| {
+                    dated.path == upper
+                        && dated.written.as_deref() == Some(root_path.names.as_slice())
+                })
+                .or_else(|| {
+                    dates
+                        .entries
+                        .iter()
+                        .find(|dated| dated.path == upper && dated.written.is_none())
+                })
                 .map_or(0, |dated| dated.marked);
             // A refused `Probe` (`kib == 1`) is no debt (SECTION-SCOPE 3.2, D329 item 1, K21):
             // it rests and is asked once at each open by `refused_of`.
@@ -1352,49 +1394,59 @@ pub fn current_tree(
             continue;
         }
         let mut walk_rule = Rule::new(scope, dates, tables.dates, floor);
-        let mut walk = walk_rule.root();
-        let mut role = walk_rule.ctxs[0].role;
-        let mut at = root;
-        let mut ok = true;
-        for upper in above {
-            let case = tree.case_of(base, at);
-            let Some(content) = tables.content(at) else {
-                ok = false;
+        let start_walk = walk_rule.root();
+        let start_role = walk_rule.ctxs[0].role;
+        let mut frontier = vec![(root, start_walk, start_role)];
+        for (depth, upper) in above.iter().enumerate() {
+            let want = dated.written.as_deref().and_then(|names| names.get(depth));
+            let mut next = Vec::new();
+            for (at, walk, _) in frontier {
+                let case = tree.case_of(base, at);
+                let Some(content) = tables.content(at) else {
+                    continue;
+                };
+                for entry in content {
+                    if entry.kind.placed()
+                        && entry.key != 0
+                        && text(&entry.name).is_some_and(|name| folded(name) == *upper)
+                        && want.is_none_or(|name| same_name(case, &entry.name, name))
+                        && tree
+                            .place_of(base, entry.key)
+                            .is_some_and(|(parent, name)| parent == at && name == entry.name)
+                    {
+                        let child = walk_rule.child(&walk, case, &entry.name, entry.kind, entry.key);
+                        next.push((entry.key, child.walk, child.role));
+                    }
+                }
+            }
+            frontier = next;
+            if frontier.is_empty() {
                 break;
-            };
-            let found = content.into_iter().find(|entry| {
-                entry.kind.placed()
-                    && entry.key != 0
-                    && text(&entry.name).is_some_and(|name| folded(name) == *upper)
-                    && tree
-                        .place_of(base, entry.key)
-                        .is_some_and(|(parent, name)| parent == at && name == entry.name)
-            });
-            let Some(entry) = found else {
-                ok = false;
-                break;
-            };
-            let child = walk_rule.child(&walk, case, &entry.name, entry.kind, entry.key);
-            walk = child.walk;
-            role = child.role;
-            at = entry.key;
+            }
         }
-        if !ok || role != Role::Full || !tree.is_current(base, at) {
-            continue;
-        }
-        let case = tree.case_of(base, at);
-        let Some(content) = tables.content(at) else {
-            continue;
-        };
-        for entry in content {
-            if !matches!(entry.kind, Kind::Partial | Kind::Link)
-                || !text(&entry.name).is_some_and(|name| folded(name) == *last)
-            {
+        let leaf_want = dated
+            .written
+            .as_deref()
+            .and_then(|names| names.get(above.len()));
+        for (at, walk, role) in frontier {
+            if role != Role::Full || !tree.is_current(base, at) {
                 continue;
             }
-            let child = walk_rule.child(&walk, case, &entry.name, entry.kind, entry.key);
-            if child.shows && child.role == Role::Shut && durable(at) < child.since {
-                owed.push(at);
+            let case = tree.case_of(base, at);
+            let Some(content) = tables.content(at) else {
+                continue;
+            };
+            for entry in content {
+                if !matches!(entry.kind, Kind::Partial | Kind::Link)
+                    || !text(&entry.name).is_some_and(|name| folded(name) == *last)
+                    || !leaf_want.is_none_or(|name| same_name(case, &entry.name, name))
+                {
+                    continue;
+                }
+                let child = walk_rule.child(&walk, case, &entry.name, entry.kind, entry.key);
+                if child.shows && child.role == Role::Shut && durable(at) < child.since {
+                    owed.push(at);
+                }
             }
         }
     }

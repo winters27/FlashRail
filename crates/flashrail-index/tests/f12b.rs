@@ -391,6 +391,7 @@ fn full_scope() -> StoredScope {
         dates: Dates {
             entries: vec![Dated {
                 path: vec!["DOCS".into()],
+                written: None,
                 since: 900,
                 marked: 950,
             }],
@@ -423,6 +424,20 @@ fn a_scope_comes_back_whole_and_the_counter_passes_its_stamps() {
     let (read, _) = records::replay(&bytes);
     assert_eq!(read[0].1, Record::Scope(stored.clone()));
     assert_eq!(stored.newest_stamp(), 950);
+
+    // A `SCOPE` carrying a `written: Some(...)` override round-trips too (DATED_WRITTEN flag).
+    let mut with_written = stored.clone();
+    with_written.dates.entries.push(Dated {
+        path: vec!["APP".into(), ".GIT".into()],
+        written: Some(vec![b"APP".to_vec(), b".git".to_vec()]),
+        since: 120,
+        marked: 950,
+    });
+    let mut bytes_w = vec![0u8; HEADER];
+    bytes_w.extend(with_written.encode());
+    bytes_w.extend(Commit::default().encode());
+    let (read_w, _) = records::replay(&bytes_w);
+    assert_eq!(read_w[0].1, Record::Scope(with_written));
 
     let mut fake = Fake::new(1);
     let index = first(&mut fake, scope());
@@ -4303,6 +4318,7 @@ fn a_carried_path_is_entered_from_any_placed_parent() {
     let dated = |path: &str, since: u64, marked: u64| Dates {
         entries: vec![Dated {
             path: upper(path),
+            written: None,
             since,
             marked,
         }],
@@ -4342,6 +4358,7 @@ fn a_scope_change_dates_what_it_touches() {
             .iter()
             .map(|(path, since, marked)| Dated {
                 path: upper(path),
+                written: None,
                 since: *since,
                 marked: *marked,
             })
@@ -4455,6 +4472,7 @@ fn a_scope_change_dates_what_it_touches() {
     assert_eq!(undropped.entries.len(), SYSTEM.len());
     assert!(undropped.entries.contains(&Dated {
         path: vec!["WINDOWS".into()],
+        written: None,
         since: 70,
         marked: 70,
     }));
@@ -4468,6 +4486,7 @@ fn a_scope_change_dates_what_it_touches() {
     let alone = change(&outer, &inner, &none, &[("D\\Windows", Role::Full, 5)], 90);
     assert!(alone.entries.contains(&Dated {
         path: upper("D\\Windows"),
+        written: None,
         since: 5,
         marked: 90,
     }));
@@ -6276,6 +6295,90 @@ fn a_case_variant_subroot_on_a_case_insensitive_folder_keeps_it_current() {
             .iter()
             .any(|p| p.eq_ignore_ascii_case("C:\\wIDE\\keep.txt")),
         "C:\\wIDE\\keep.txt vanished immediately after apply_scope: {answered:?}"
+    );
+}
+
+/// Adding a case-variant root (`C:\A\WORK\sub`) under a `case_sensitive` folder (`C:\A`) while its
+/// placed sibling (`C:\A\work`) is already `Full` and current must NOT blind `work`: `work` keeps
+/// answering immediately after `apply_scope` (before any wake/re-list) AND even if `WORK` already
+/// exists as a sibling that sorts ahead of `work` in ASCII (V5 seed 727).
+#[test]
+fn a_case_variant_root_does_not_blind_its_case_sensitive_sibling() {
+    let mut fake = small(SourceKind::Journal);
+    assert!(fake.disk.apply(
+        &FsOp::CaseSensitive {
+            unit: 0,
+            path: names_of("A"),
+            on: true,
+        },
+        1,
+    ));
+    made(&mut fake, "A\\work", true, 1);
+    made(&mut fake, "A\\work\\keep.txt", false, 1);
+    let work_key = fake
+        .disk
+        .node(0, &names_of("A\\work"))
+        .expect("work on disk")
+        .key as u64;
+    let mut sc = scope();
+    let mut engine = engine_on(&mut fake, sc.clone(), 16);
+    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        paths(&engine.index, &fake).contains(&"C:\\A\\work\\keep.txt".to_string()),
+        "precondition: C:\\A\\work\\keep.txt must answer before scope change"
+    );
+
+    // 1. Add unplaced uppercase root `C:\A\WORK\sub` while `work` is already Full & current.
+    sc.roots.push("C:\\A\\WORK\\sub".into());
+    engine
+        .apply_scope(&mut fake, sc.clone(), Inputs::default().filters)
+        .expect("apply_scope");
+    {
+        let tree = engine.index.tree(0).expect("tree");
+        let read = engine
+            .index
+            .tables(0)
+            .expect("tables")
+            .read(&fake.store)
+            .expect("read");
+        assert!(
+            tree.is_current(&read.base, work_key),
+            "C:\\A\\work turned Blind after adding unplaced case-variant root C:\\A\\WORK\\sub"
+        );
+    }
+    let answered = paths(&engine.index, &fake);
+    assert!(
+        answered.contains(&"C:\\A\\work\\keep.txt".to_string()),
+        "C:\\A\\work\\keep.txt vanished immediately after adding C:\\A\\WORK\\sub: {answered:?}"
+    );
+
+    // 2. Also create uppercase `WORK` (which sorts before `work` in ASCII), settle, then add
+    //    `C:\A\WORK` directly; `work` must still stay current.
+    assert!(rested(&mut engine, &mut fake), "settle after WORK\\sub");
+    made(&mut fake, "A\\WORK", true, 2);
+    made(&mut fake, "A\\WORK\\upper.txt", false, 2);
+    assert!(rested(&mut engine, &mut fake), "settle after creating WORK");
+    sc.roots.push("C:\\A\\WORK".into());
+    engine
+        .apply_scope(&mut fake, sc, Inputs::default().filters)
+        .expect("apply_scope 2");
+    {
+        let tree = engine.index.tree(0).expect("tree");
+        let read = engine
+            .index
+            .tables(0)
+            .expect("tables")
+            .read(&fake.store)
+            .expect("read");
+        assert!(
+            tree.is_current(&read.base, work_key),
+            "C:\\A\\work turned Blind after adding C:\\A\\WORK root"
+        );
+    }
+    let answered = paths(&engine.index, &fake);
+    assert!(
+        answered.contains(&"C:\\A\\work\\keep.txt".to_string()),
+        "C:\\A\\work\\keep.txt vanished after adding C:\\A\\WORK root: {answered:?}"
     );
 }
 

@@ -6998,6 +6998,7 @@
         "a_carried_path_is_entered_from_any_placed_parent",
         "a_case_rename_keeps_a_busy_folder_s_rows",
         "a_case_sensitive_folder_cleared_without_a_record_is_asked_at_open",
+        "a_case_variant_root_does_not_blind_its_case_sensitive_sibling",
         "a_case_variant_root_under_a_case_sensitive_folder_answers",
         "a_case_variant_subroot_on_a_case_insensitive_folder_keeps_it_current",
         "a_changed_rule_file_lists_its_folder_deep",

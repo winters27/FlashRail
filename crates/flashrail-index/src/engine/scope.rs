@@ -158,10 +158,14 @@ impl UnitScope {
     }
 }
 
-/// One path's dates (folded names from the unit's root).
+/// One path's dates (folded names from the unit's root). When `written` is `Some`, this entry
+/// applies only to folders matching those exact written components under each ancestor's
+/// `case_sensitive` flag (`same_name(case, name, want)`), keeping a case-sensitive sibling's
+/// `since` untouched when a new case-variant root is added or upgraded (V5 seed 727).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Dated {
     pub path: Vec<String>,
+    pub written: Option<Vec<Vec<u8>>>,
     /// Content at or below with an older durable stamp is from a time it was not followed.
     pub since: u64,
     /// The last scope change that touched a mark at or above the path, or the roots below it.
@@ -215,6 +219,9 @@ const HIDDEN_OFF: u8 = 16;
 const GLOBAL: u8 = 32;
 /// Per-repository exclude digests follow `purge` (D329 item 2): omitted when empty.
 const REPOS: u8 = 64;
+/// Each `Dated` entry carries a 1-byte tag (`0` none, `1` + raw path) for `Dated::written`
+/// (V5 seed 727): omitted when every `Dated` has `written: None`.
+const DATED_WRITTEN: u8 = 128;
 const CLEARS: u8 = 1;
 
 fn put_path<N: AsRef<[u8]>>(out: &mut Vec<u8>, names: &[N]) {
@@ -248,6 +255,7 @@ impl StoredScope {
     pub fn encode(&self) -> Vec<u8> {
         let scope = &self.scope;
         let mut body = vec![KIND_SCOPE, 0];
+        let has_written = self.dates.entries.iter().any(|dated| dated.written.is_some());
         body.push(
             if scope.drop_system { DROP_SYSTEM } else { 0 }
                 | if scope.excluded.root() { ROOT_EXCLUDED } else { 0 }
@@ -255,7 +263,8 @@ impl StoredScope {
                 | if self.skips.junk { 0 } else { JUNK_OFF }
                 | if self.skips.hidden { 0 } else { HIDDEN_OFF }
                 | if self.global == 0 { 0 } else { GLOBAL }
-                | if self.repos.is_empty() { 0 } else { REPOS },
+                | if self.repos.is_empty() { 0 } else { REPOS }
+                | if has_written { DATED_WRITTEN } else { 0 },
         );
         body.extend(self.noise_version.to_le_bytes());
         body.extend(self.defaults_version.to_le_bytes());
@@ -283,6 +292,15 @@ impl StoredScope {
             body.extend(dated.since.to_le_bytes());
             body.extend(dated.marked.to_le_bytes());
             put_path(&mut body, &dated.path);
+            if has_written {
+                match &dated.written {
+                    Some(written) => {
+                        body.push(1);
+                        put_path(&mut body, written);
+                    }
+                    None => body.push(0),
+                }
+            }
         }
         body.extend((self.purge.len() as u16).to_le_bytes());
         for purge in &self.purge {
@@ -308,8 +326,14 @@ impl StoredScope {
             return None;
         }
         let flags = at.u8()?;
-        let known =
-            DROP_SYSTEM | ROOT_EXCLUDED | RULES_OFF | JUNK_OFF | HIDDEN_OFF | GLOBAL | REPOS;
+        let known = DROP_SYSTEM
+            | ROOT_EXCLUDED
+            | RULES_OFF
+            | JUNK_OFF
+            | HIDDEN_OFF
+            | GLOBAL
+            | REPOS
+            | DATED_WRITTEN;
         if flags & !known != 0 {
             return None;
         }
@@ -340,13 +364,34 @@ impl StoredScope {
         for _ in 0..at.u16()? {
             excluded.push(folded_path(&mut at)?);
         }
+        let has_written = flags & DATED_WRITTEN != 0;
+        let mut any_written = false;
         let mut dates = Dates::default();
         for _ in 0..at.u16()? {
+            let since = at.u64()?;
+            let marked = at.u64()?;
+            let path = folded_path(&mut at)?;
+            let written = if has_written {
+                match at.u8()? {
+                    0 => None,
+                    1 => {
+                        any_written = true;
+                        Some(raw_path(&mut at)?)
+                    }
+                    _ => return None,
+                }
+            } else {
+                None
+            };
             dates.entries.push(Dated {
-                since: at.u64()?,
-                marked: at.u64()?,
-                path: folded_path(&mut at)?,
+                path,
+                written,
+                since,
+                marked,
             });
+        }
+        if has_written && !any_written {
+            return None;
         }
         let mut purge = Vec::new();
         for _ in 0..at.u16()? {
@@ -682,10 +727,19 @@ pub fn start(scope: &UnitScope, dates: &Dates) -> Context {
         }
     }
     // A carried path: not a named root now, and followed as one until its newest scope change.
-    let named: BTreeSet<Vec<String>> = scope.roots.iter().map(folded_names).collect();
+    let named_folded: BTreeSet<Vec<String>> = scope.roots.iter().map(folded_names).collect();
+    let named_written: BTreeSet<&[Vec<u8>]> = scope
+        .roots
+        .iter()
+        .map(|root| root.names.as_slice())
+        .collect();
     let mut carried = PathSet::default();
     for (at, dated) in dates.entries.iter().enumerate() {
-        if dated.since < dated.marked && !dated.path.is_empty() && !named.contains(&dated.path) {
+        let is_named = match dated.written.as_deref() {
+            Some(written) => named_written.contains(written),
+            None => named_folded.contains(&dated.path),
+        };
+        if dated.since < dated.marked && !dated.path.is_empty() && !is_named {
             carried.insert(at);
         }
     }
@@ -760,10 +814,15 @@ pub fn step(
     let mut carried = PathSet::default();
     let mut is_carried = false;
     for at in parent.carried.iter() {
-        let path = &dates.entries[at].path;
-        if path[at_depth] == upper {
+        let entry = &dates.entries[at];
+        let matches = entry
+            .written
+            .as_deref()
+            .and_then(|written| written.get(at_depth))
+            .map_or(entry.path[at_depth] == upper, |want| same(want));
+        if matches {
             is_carried = true;
-            if path.len() > at_depth + 1 {
+            if entry.path.len() > at_depth + 1 {
                 carried.insert(at);
             }
         }
@@ -869,17 +928,6 @@ impl<'a> Marks<'a> {
             .collect()
     }
 
-    /// Whether any root at or below `path` carries the exact written prefix `prefix`.
-    fn has_written_prefix(&self, path: &[String], prefix: &[Vec<u8>]) -> bool {
-        self.written.iter().any(|(root, spellings)| {
-            root.len() >= path.len()
-                && root.starts_with(path)
-                && spellings
-                    .iter()
-                    .any(|names| names.len() >= prefix.len() && &names[..prefix.len()] == prefix)
-        })
-    }
-
     /// Whether `self` has a written root spelling at `path` that `other` does not.
     fn lost_written(&self, path: &[String], other: &Marks<'_>) -> bool {
         let Some(before) = self.written.get(path) else {
@@ -925,19 +973,32 @@ pub fn dates_after(
     placed: &dyn Fn(&[String]) -> Option<(Role, u64)>,
     stamp: u64,
 ) -> Dates {
-    dates_after_written(old, new, dates, placed, &|_| None, stamp)
+    let all = |path: &[String]| {
+        (
+            placed(path)
+                .into_iter()
+                .map(|(role, since)| (Vec::new(), role, since))
+                .collect(),
+            false,
+        )
+    };
+    dates_after_placed(old, new, dates, &all, stamp)
 }
 
-/// Like [`dates_after`], also taking `placed_written` so a newly-added case-variant written root
-/// prefix under a case-insensitive ancestor keeps its already-`Full` (or `Way`) `since` (V5 seed
-/// 25), while an unplaced case sibling under a `case_sensitive` ancestor takes `since = stamp`
-/// (V5 seed 202).
-pub fn dates_after_written(
+/// Like [`dates_after`], taking `placed_all` which returns every placed folder at folded `path`
+/// paired with its exact on-disk name components, role, and date under `old`, plus whether any
+/// ancestor along `path` had `case_sensitive == true`.
+///
+/// On ordinary case-insensitive paths (`!case_sensitive`), emits one folded `Dated` entry just
+/// like [`dates_after`]. Under a `case_sensitive` ancestor, keeps the folded baseline at `stamp`
+/// (so unplaced or previously-`Shut` case-variant siblings are dated `stamp`, V5 seed 202) and
+/// emits exact-written overrides for every already-placed sibling that stays current (V5 seeds
+/// 25, 727).
+pub fn dates_after_placed(
     old: &UnitScope,
     new: &UnitScope,
     dates: &Dates,
-    placed: &dyn Fn(&[String]) -> Option<(Role, u64)>,
-    placed_written: &dyn Fn(&[Vec<u8>]) -> Option<(Role, u64)>,
+    placed_all: &dyn Fn(&[String]) -> (Vec<(Vec<Vec<u8>>, Role, u64)>, bool),
     stamp: u64,
 ) -> Dates {
     let (before, after) = (Marks::of(old), Marks::of(new));
@@ -982,46 +1043,51 @@ pub fn dates_after_written(
             continue;
         };
         if !touched(&path) {
-            let held = dates.entries.iter().find(|dated| dated.path == path);
-            out.entries.extend(held.cloned());
+            out.entries.extend(
+                dates
+                    .entries
+                    .iter()
+                    .filter(|dated| dated.path == path)
+                    .cloned(),
+            );
             continue;
         }
-        let mut since = keep(placed(&path), used).unwrap_or(stamp);
-        if since != stamp
-            && !path.is_empty()
-            && before
-                .written
-                .keys()
-                .any(|root| root.len() >= path.len() && root.starts_with(&path))
-        {
-            for (root, spellings) in &after.written {
-                if root.len() < path.len() || !root.starts_with(&path) {
-                    continue;
-                }
-                for names in spellings {
-                    let prefix = &names[..path.len()];
-                    if before.has_written_prefix(&path, prefix) {
-                        continue;
-                    }
-                    match keep(placed_written(prefix), used) {
-                        Some(written_since) => since = since.max(written_since),
-                        None => {
-                            since = stamp;
-                            break;
-                        }
-                    }
-                }
-                if since == stamp {
-                    break;
+        let (found, case_sensitive) = placed_all(&path);
+        if !case_sensitive {
+            let since = found
+                .into_iter()
+                .filter_map(|(_, role, since)| keep(Some((role, since)), used))
+                .min()
+                .unwrap_or(stamp);
+            out.entries.push(Dated {
+                path,
+                written: None,
+                since,
+                marked: stamp,
+            });
+            continue;
+        }
+        out.entries.push(Dated {
+            path: path.clone(),
+            written: None,
+            since: stamp,
+            marked: stamp,
+        });
+        for (names, role, since) in found {
+            if let Some(kept) = keep(Some((role, since)), used) {
+                if kept < stamp {
+                    out.entries.push(Dated {
+                        path: path.clone(),
+                        written: Some(names),
+                        since: kept,
+                        marked: stamp,
+                    });
                 }
             }
         }
-        out.entries.push(Dated {
-            path,
-            since,
-            marked: stamp,
-        });
     }
+    out.entries
+        .sort_by(|a, b| (&a.path, &a.written).cmp(&(&b.path, &b.written)));
     out
 }
 
