@@ -2,9 +2,9 @@
 //! in the empty list's style, with nothing on the status line, until the next key, press, query,
 //! summon or hide.
 
-use gpui::{point, px, Modifiers, TestAppContext};
 use flashrail_core::launcher::enter::{not_drawn, Follow, Opened, NOT_DRAWN_HINT};
 use flashrail_native::ui::brain::{BrainCall, FakeBrain};
+use gpui::{point, px, Modifiers, TestAppContext};
 
 use crate::{open_over, row, Launcher};
 
@@ -44,10 +44,7 @@ fn a_view_enter_cannot_open_is_named_in_place_of_the_list_until_the_next_key(
         row("app", "Firefox", "", "Application"),
     ]);
     let refused = not_drawn("The clipboard history");
-    assert_eq!(
-        refused,
-        "The clipboard history is not in Flashrail yet"
-    );
+    assert_eq!(refused, "The clipboard history is not in FlashRail yet");
     assert_eq!(
         NOT_DRAWN_HINT,
         "It comes to this launcher in a later update."

@@ -37,11 +37,11 @@ use crate::threads::Stop;
 
 // The matcher, the operator parser and today's exclusion rule live in `flashrail-match`, so
 // the file index and its reference model judge with the same code.
-pub use flashrail_match::filters::{operators, Filters};
 use flashrail_match::filters::{now, operators_at};
+pub use flashrail_match::filters::{operators, Filters};
 use flashrail_match::matcher::{key, matches, word_starts};
-pub use flashrail_match::scope::{folded, Folded, Skips, NOISE, SYSTEM};
 use flashrail_match::scope::within;
+pub use flashrail_match::scope::{folded, Folded, Skips, NOISE, SYSTEM};
 
 /// What the file index covers: its roots, less the folders a person chose to leave out.
 ///
@@ -349,7 +349,9 @@ fn respelled(path: &Path, roots: &[PathBuf]) -> Option<Reported> {
     // The longest part that exists, from the whole path back to the first alias: above that
     // nothing needs a long name.
     for known in (first + 1..=parts.len()).rev() {
-        let asked = parts[..known].iter().fold(root.clone(), |at, part| at.join(part));
+        let asked = parts[..known]
+            .iter()
+            .fold(root.clone(), |at, part| at.join(part));
         let Some(answered) = long_path(&asked) else {
             continue;
         };
@@ -362,7 +364,11 @@ fn respelled(path: &Path, roots: &[PathBuf]) -> Option<Reported> {
         let long_below = &long[long.len().checked_sub(known)?..];
         let mut spelled = root.clone();
         for (at, &part) in parts.iter().enumerate() {
-            spelled.push(if at < known && aliased(part) { long_below[at] } else { part });
+            spelled.push(if at < known && aliased(part) {
+                long_below[at]
+            } else {
+                part
+            });
         }
         return Some(Reported::Path(spelled));
     }
@@ -383,7 +389,9 @@ fn long_path(path: &Path) -> Option<PathBuf> {
     if length == 0 || length >= buffer.len() {
         return None;
     }
-    Some(PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length])))
+    Some(PathBuf::from(std::ffi::OsString::from_wide(
+        &buffer[..length],
+    )))
 }
 
 #[cfg(not(windows))]
@@ -419,7 +427,10 @@ pub(crate) fn short_spelling(path: &Path, case: &str) -> Option<PathBuf> {
              {case} tests nothing",
             path.display()
         );
-        println!("NOT RUN: {case}: {} has no 8.3 name on this volume", path.display());
+        println!(
+            "NOT RUN: {case}: {} has no 8.3 name on this volume",
+            path.display()
+        );
     }
     short
 }
@@ -712,12 +723,7 @@ pub fn worth_watching_in(path: &Path, scope: &Scope) -> bool {
     worth_watching_with(path, &scope.roots, &scope.excluded, scope.skips)
 }
 
-fn worth_watching_with(
-    path: &Path,
-    roots: &[PathBuf],
-    excluded: &[PathBuf],
-    skips: Skips,
-) -> bool {
+fn worth_watching_with(path: &Path, roots: &[PathBuf], excluded: &[PathBuf], skips: Skips) -> bool {
     if !worth_indexing_with(path, roots, excluded, skips) {
         return false;
     }
@@ -759,12 +765,7 @@ pub fn worth_indexing_in(path: &Path, scope: &Scope) -> bool {
     worth_indexing_with(path, &scope.roots, &scope.excluded, scope.skips)
 }
 
-fn worth_indexing_with(
-    path: &Path,
-    roots: &[PathBuf],
-    excluded: &[PathBuf],
-    skips: Skips,
-) -> bool {
+fn worth_indexing_with(path: &Path, roots: &[PathBuf], excluded: &[PathBuf], skips: Skips) -> bool {
     // Judged from the root down, exactly as the walk judges it.
     //
     // The walk's filter only ever sees entries *below* a root, so a root of
@@ -1312,8 +1313,8 @@ impl Catalog {
             };
             let mut admitted = false;
             let mut walked_here = 0usize;
-            for found in walker_along(root, path, scope.folded(), scope.skips, stop.clone())
-                .flatten()
+            for found in
+                walker_along(root, path, scope.folded(), scope.skips, stop.clone()).flatten()
             {
                 let at = found.path();
                 if at != path.as_path() && path.starts_with(at) {
@@ -1506,11 +1507,148 @@ impl Catalog {
         self.search_at(query, limit, only_in, now())
     }
 
+    /// Like [`Self::search`], honouring the File Search `Matching` settings
+    /// (`match_path`, `match_case`, `regex`) natively with or without Everything (R1).
+    pub fn search_with_options(
+        &self,
+        query: &str,
+        limit: usize,
+        only_in: &[String],
+        options: MatchOptions,
+    ) -> Vec<FileHit> {
+        self.search_at_with_options(query, limit, only_in, options, now())
+    }
+
+    /// Testable variant of [`Self::search_with_options`] with an explicit clock.
+    pub fn search_at_with_options(
+        &self,
+        query: &str,
+        limit: usize,
+        only_in: &[String],
+        options: MatchOptions,
+        now: u32,
+    ) -> Vec<FileHit> {
+        if options == MatchOptions::default() {
+            return self.search_at(query, limit, only_in, now);
+        }
+        if self.entries.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let (asked, filters) = operators_at(query, now);
+        let query = asked.trim();
+        let filtering = !filters.asked_for_nothing();
+        if query.is_empty() && !filtering {
+            return Vec::new();
+        }
+        let inside: Vec<String> = only_in
+            .iter()
+            .map(|folder| folder.trim())
+            .filter(|folder| !folder.is_empty())
+            .map(|folder| {
+                let mut settled = settled(folder);
+                settled.push('\\');
+                settled
+            })
+            .collect();
+
+        let compiled_regex = if options.regex && !query.is_empty() {
+            match SimpleRegex::compile(query, options.match_case) {
+                Some(re) => Some(re),
+                None => return Vec::new(),
+            }
+        } else {
+            None
+        };
+        let needle_lower: Vec<char> = query.to_lowercase().chars().collect();
+        let mut scored: Vec<(Option<crate::registry::MatchClass>, usize, u32)> = Vec::new();
+
+        for (idx, slot) in self.entries.iter().enumerate() {
+            if !slot.live {
+                continue;
+            }
+            let name = self.name(slot);
+            if filtering && !filters.allows(slot.is_dir, slot.kib, slot.modified, name) {
+                continue;
+            }
+            let full_path = if !inside.is_empty() || options.match_path {
+                Some(self.path(slot))
+            } else {
+                None
+            };
+            if !inside.is_empty() && !under(full_path.as_deref().unwrap_or(""), &inside) {
+                continue;
+            }
+            if query.is_empty() {
+                let rank = match filters.content() {
+                    Some(_) => (u32::MAX - slot.modified) as usize,
+                    None => name.chars().count(),
+                };
+                scored.push((None, rank, idx as u32));
+                continue;
+            }
+            let haystack = if options.match_path {
+                full_path.as_deref().unwrap_or(name)
+            } else {
+                name
+            };
+            let matched = if let Some(re) = &compiled_regex {
+                re.is_match(haystack)
+                    .then_some(crate::registry::MatchClass::TitleSubstring)
+            } else if options.match_case {
+                match_case_sensitive(query, haystack)
+            } else if options.match_path {
+                matches(&needle_lower, haystack).or_else(|| {
+                    haystack
+                        .to_lowercase()
+                        .contains(&query.to_lowercase())
+                        .then_some(crate::registry::MatchClass::TitleSubstring)
+                })
+            } else {
+                matches(&needle_lower, haystack)
+            };
+            if let Some(class) = matched {
+                scored.push((Some(class), name.chars().count(), idx as u32));
+            }
+        }
+
+        let rank = |s: &(Option<crate::registry::MatchClass>, usize, u32)| (s.0, s.1);
+        if scored.len() > limit {
+            scored.select_nth_unstable_by(limit - 1, |a, b| rank(a).cmp(&rank(b)));
+            let cutoff = rank(&scored[limit - 1]);
+            scored.retain(|s| rank(s) <= cutoff);
+        }
+        let mut placed: Vec<_> = scored
+            .into_iter()
+            .map(|s| (rank(&s), self.path(&self.entries[s.2 as usize]), s.2))
+            .collect();
+        placed.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        placed.truncate(limit);
+
+        placed
+            .into_iter()
+            .map(|(_, path, at)| {
+                let slot = self.entries[at as usize];
+                FileHit {
+                    name: self.name(&slot).to_string(),
+                    path,
+                    is_dir: slot.is_dir,
+                    snippet: None,
+                }
+            })
+            .collect()
+    }
+
     /// The same, with the clock passed in, so `date:` can be tested. Public for the reference
     /// model's `model_equals_today` (`tests/reference_today.rs`), which holds the model's
     /// answers equal to these.
     #[doc(hidden)]
-    pub fn search_at(&self, query: &str, limit: usize, only_in: &[String], now: u32) -> Vec<FileHit> {
+    pub fn search_at(
+        &self,
+        query: &str,
+        limit: usize,
+        only_in: &[String],
+        now: u32,
+    ) -> Vec<FileHit> {
         if self.entries.is_empty() {
             return Vec::new();
         }
@@ -2250,6 +2388,306 @@ fn put_u32(out: &mut Vec<u8>, value: u32) {
     out.extend_from_slice(&value.to_le_bytes());
 }
 
+/// Matching switches shared between native File Search and Everything (R1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MatchOptions {
+    pub match_path: bool,
+    pub match_case: bool,
+    pub regex: bool,
+}
+
+fn match_case_sensitive(needle: &str, haystack: &str) -> Option<crate::registry::MatchClass> {
+    if haystack == needle {
+        Some(crate::registry::MatchClass::ExactTitle)
+    } else if haystack.starts_with(needle) {
+        Some(crate::registry::MatchClass::TitlePrefix)
+    } else if haystack.contains(needle) {
+        Some(crate::registry::MatchClass::TitleSubstring)
+    } else {
+        None
+    }
+}
+
+/// Zero-dependency linear-time regex matcher supporting common file search
+/// patterns (`^`, `$`, `.`, `*`, `+`, `?`, `[a-z]`, `[^a-z]`, `|`, `\.`, `\d`,
+/// `\w`, `\s`) without catastrophic backtracking.
+struct SimpleRegex {
+    branches: Vec<RegexBranch>,
+    case_sensitive: bool,
+}
+
+struct RegexBranch {
+    anchor_start: bool,
+    anchor_end: bool,
+    tokens: Vec<(RegexAtom, RegexQuant)>,
+}
+
+#[derive(Clone)]
+enum RegexAtom {
+    Any,
+    Lit(char),
+    Digit,
+    Word,
+    Space,
+    Class {
+        negated: bool,
+        ranges: Vec<(char, char)>,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum RegexQuant {
+    One,
+    ZeroOrMore,
+    OneOrMore,
+    Optional,
+}
+
+impl SimpleRegex {
+    fn compile(pattern: &str, case_sensitive: bool) -> Option<Self> {
+        if pattern.is_empty() {
+            return None;
+        }
+        let mut branches = Vec::new();
+        for part in split_unbracketed_pipes(pattern) {
+            branches.push(parse_branch(part, case_sensitive)?);
+        }
+        Some(Self {
+            branches,
+            case_sensitive,
+        })
+    }
+
+    fn is_match(&self, text: &str) -> bool {
+        let chars: Vec<char> = if self.case_sensitive {
+            text.chars().collect()
+        } else {
+            text.chars().flat_map(char::to_lowercase).collect()
+        };
+        self.branches.iter().any(|b| b.matches(&chars))
+    }
+}
+
+fn split_unbracketed_pipes(pattern: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut in_class = false;
+    let mut escaped = false;
+    for (idx, ch) in pattern.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '[' if !in_class => in_class = true,
+            ']' if in_class => in_class = false,
+            '|' if !in_class => {
+                parts.push(&pattern[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&pattern[start..]);
+    parts
+}
+
+fn fold_char(c: char, case_sensitive: bool) -> char {
+    if case_sensitive {
+        c
+    } else {
+        c.to_lowercase().next().unwrap_or(c)
+    }
+}
+
+fn parse_branch(mut part: &str, case_sensitive: bool) -> Option<RegexBranch> {
+    let anchor_start = if let Some(rest) = part.strip_prefix('^') {
+        part = rest;
+        true
+    } else {
+        false
+    };
+    let anchor_end = if part.ends_with('$') && !part.ends_with("\\$") {
+        part = &part[..part.len() - 1];
+        true
+    } else {
+        false
+    };
+    let chars: Vec<char> = part.chars().collect();
+    let mut i = 0;
+    let mut tokens = Vec::new();
+    while i < chars.len() {
+        let atom = match chars[i] {
+            '.' => {
+                i += 1;
+                RegexAtom::Any
+            }
+            '\\' => {
+                i += 1;
+                let esc = *chars.get(i)?;
+                i += 1;
+                match esc {
+                    'd' => RegexAtom::Digit,
+                    'w' => RegexAtom::Word,
+                    's' => RegexAtom::Space,
+                    other => RegexAtom::Lit(fold_char(other, case_sensitive)),
+                }
+            }
+            '[' => {
+                i += 1;
+                let negated = chars.get(i) == Some(&'^');
+                if negated {
+                    i += 1;
+                }
+                let mut ranges = Vec::new();
+                let mut closed = false;
+                while i < chars.len() {
+                    if chars[i] == ']' && !ranges.is_empty() {
+                        i += 1;
+                        closed = true;
+                        break;
+                    }
+                    let lo = if chars[i] == '\\' {
+                        i += 1;
+                        fold_char(*chars.get(i)?, case_sensitive)
+                    } else {
+                        fold_char(chars[i], case_sensitive)
+                    };
+                    i += 1;
+                    if i + 1 < chars.len() && chars[i] == '-' && chars[i + 1] != ']' {
+                        i += 1;
+                        let hi = fold_char(chars[i], case_sensitive);
+                        i += 1;
+                        ranges.push((lo, hi));
+                    } else {
+                        ranges.push((lo, lo));
+                    }
+                }
+                if !closed {
+                    return None;
+                }
+                RegexAtom::Class { negated, ranges }
+            }
+            '*' | '+' | '?' => return None,
+            other => {
+                i += 1;
+                RegexAtom::Lit(fold_char(other, case_sensitive))
+            }
+        };
+        let quant = match chars.get(i) {
+            Some('*') => {
+                i += 1;
+                RegexQuant::ZeroOrMore
+            }
+            Some('+') => {
+                i += 1;
+                RegexQuant::OneOrMore
+            }
+            Some('?') => {
+                i += 1;
+                RegexQuant::Optional
+            }
+            _ => RegexQuant::One,
+        };
+        tokens.push((atom, quant));
+    }
+    Some(RegexBranch {
+        anchor_start,
+        anchor_end,
+        tokens,
+    })
+}
+
+impl RegexAtom {
+    fn matches(&self, ch: char) -> bool {
+        match self {
+            RegexAtom::Any => true,
+            RegexAtom::Lit(expected) => ch == *expected,
+            RegexAtom::Digit => ch.is_ascii_digit(),
+            RegexAtom::Word => ch.is_alphanumeric() || ch == '_',
+            RegexAtom::Space => ch.is_whitespace(),
+            RegexAtom::Class { negated, ranges } => {
+                let hit = ranges.iter().any(|&(lo, hi)| ch >= lo && ch <= hi);
+                if *negated {
+                    !hit
+                } else {
+                    hit
+                }
+            }
+        }
+    }
+}
+
+impl RegexBranch {
+    fn matches(&self, text: &[char]) -> bool {
+        let starts: std::ops::RangeInclusive<usize> = if self.anchor_start {
+            0..=0
+        } else {
+            0..=text.len()
+        };
+        for start in starts {
+            if self.matches_from(text, start) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn matches_from(&self, text: &[char], start: usize) -> bool {
+        let n = self.tokens.len();
+        let mut states = vec![false; n + 1];
+        let mut next = vec![false; n + 1];
+        states[0] = true;
+        self.close_epsilon(&mut states);
+
+        if states[n] && (!self.anchor_end || start == text.len()) {
+            return true;
+        }
+        for (offset, &ch) in text[start..].iter().enumerate() {
+            next.fill(false);
+            for idx in 0..n {
+                if !states[idx] {
+                    continue;
+                }
+                let (ref atom, quant) = self.tokens[idx];
+                if atom.matches(ch) {
+                    match quant {
+                        RegexQuant::One | RegexQuant::Optional => next[idx + 1] = true,
+                        RegexQuant::ZeroOrMore | RegexQuant::OneOrMore => {
+                            next[idx] = true;
+                            next[idx + 1] = true;
+                        }
+                    }
+                }
+            }
+            self.close_epsilon(&mut next);
+            std::mem::swap(&mut states, &mut next);
+            let end_pos = start + offset + 1;
+            if states[n] && (!self.anchor_end || end_pos == text.len()) {
+                return true;
+            }
+            if !states.iter().any(|&s| s) {
+                break;
+            }
+        }
+        false
+    }
+
+    fn close_epsilon(&self, states: &mut [bool]) {
+        for idx in 0..self.tokens.len() {
+            if states[idx]
+                && matches!(
+                    self.tokens[idx].1,
+                    RegexQuant::ZeroOrMore | RegexQuant::Optional
+                )
+            {
+                states[idx + 1] = true;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2745,9 +3183,7 @@ mod tests {
         let (dir, one) = catalog_on_disk(&["before.txt"]);
         let (before, after) = (dir.path().join("before.txt"), dir.path().join("after.txt"));
         crate::files_ops::rename_just_written(&before, &after).expect("renamed");
-        let two = one
-            .apply(&[after], &[before])
-            .expect("a rename");
+        let two = one.apply(&[after], &[before]).expect("a rename");
 
         assert!(
             two.search("before", 10, &[]).is_empty(),
@@ -3187,12 +3623,21 @@ mod tests {
         let root = tempfile::tempdir().expect("temp dir");
         let root = root.path();
         std::fs::write(root.join(".ignore"), "out/\n").unwrap();
-        for folder in [".hidden stuff", "out", "node_modules", "$Recycle.Bin", "plain"] {
+        for folder in [
+            ".hidden stuff",
+            "out",
+            "node_modules",
+            "$Recycle.Bin",
+            "plain",
+        ] {
             std::fs::create_dir_all(root.join(folder)).unwrap();
         }
         let scope = Scope::roots(vec![root.to_path_buf()]);
         for folder in [".hidden stuff", "out", "node_modules", "$Recycle.Bin"] {
-            assert!(!walk_enters(&scope, &root.join(folder)), "{folder} was entered");
+            assert!(
+                !walk_enters(&scope, &root.join(folder)),
+                "{folder} was entered"
+            );
         }
         assert!(walk_enters(&scope, &root.join("plain")));
         assert!(walk_enters(&scope, root));
@@ -3206,7 +3651,10 @@ mod tests {
     fn an_exclusion_compares_names_as_ntfs_does() {
         let scope = Scope {
             roots: Vec::new(),
-            excluded: vec![PathBuf::from(r"C:\Users\me\Work"), PathBuf::from(r"C:\Users\me\Café")],
+            excluded: vec![
+                PathBuf::from(r"C:\Users\me\Work"),
+                PathBuf::from(r"C:\Users\me\Café"),
+            ],
             ..Default::default()
         };
         assert!(scope.excludes(Path::new(r"c:\users\ME\WORK\a.txt")));
@@ -3226,18 +3674,20 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let long = dir.path().join("A folder with a long name");
         std::fs::create_dir_all(&long).unwrap();
-        let Some(short) =
-            short_spelling(&long, "an_excluded_folder_not_made_yet_is_met_by_its_long_name")
-        else {
+        let Some(short) = short_spelling(
+            &long,
+            "an_excluded_folder_not_made_yet_is_met_by_its_long_name",
+        ) else {
             return;
         };
         let excluded = format!(r"{}\Scratch", short.display());
         let found = spellings(&excluded, &[]);
         let wanted = long.join("Scratch");
         assert!(
-            found
-                .iter()
-                .any(|one| one.to_str().unwrap().eq_ignore_ascii_case(wanted.to_str().unwrap())),
+            found.iter().any(|one| one
+                .to_str()
+                .unwrap()
+                .eq_ignore_ascii_case(wanted.to_str().unwrap())),
             "{found:?} does not hold {}",
             wanted.display()
         );
@@ -3248,7 +3698,13 @@ mod tests {
     /// disk nothing and walks nothing.
     #[test]
     fn an_alias_is_told_by_its_shape() {
-        for name in ["QUARTE~1.XLS", "AFOLDE~1", "PROGRA~2", "QU1A2B~1.XLS", "A~1"] {
+        for name in [
+            "QUARTE~1.XLS",
+            "AFOLDE~1",
+            "PROGRA~2",
+            "QU1A2B~1.XLS",
+            "A~1",
+        ] {
             assert!(looks_like_an_alias(name), "{name} is an alias");
         }
         for name in [
@@ -3295,12 +3751,20 @@ mod tests {
         let roots = [short_root.clone()];
         assert_eq!(
             as_walked(short_file.clone(), &roots),
-            Reported::Path(short_root.join(r"A folder with a long name\Quarterly report 2026.xlsx")),
+            Reported::Path(
+                short_root.join(r"A folder with a long name\Quarterly report 2026.xlsx")
+            ),
             "the root lost the spelling it is written in, or a part below it kept its alias"
         );
-        assert_eq!(as_walked(short_root.join("NOTHER~1.TXT"), &roots), Reported::GoneAlias);
+        assert_eq!(
+            as_walked(short_root.join("NOTHER~1.TXT"), &roots),
+            Reported::GoneAlias
+        );
         let plain = root.join("plain.txt");
-        assert_eq!(as_walked(plain.clone(), &[root.clone()]), Reported::Path(plain));
+        assert_eq!(
+            as_walked(plain.clone(), &[root.clone()]),
+            Reported::Path(plain)
+        );
     }
 
     /// What a watch that lost changes costs on this machine's home folder: the root's watch is
@@ -3316,7 +3780,11 @@ mod tests {
         let scope = Scope::roots(vec![home.clone()]);
         let at = std::time::Instant::now();
         let walked = Catalog::build_within(&scope, &Stop::default());
-        println!("the walk a loss costs: {} entries in {:?}", walked.len(), at.elapsed());
+        println!(
+            "the walk a loss costs: {} entries in {:?}",
+            walked.len(),
+            at.elapsed()
+        );
     }
 
     /// A folder holding more than a patch walks asks for the walk instead, and a quit raised
@@ -3460,10 +3928,7 @@ mod tests {
             excluded: spellings(link.to_str().unwrap(), &[top.path().to_path_buf()]),
             ..Default::default()
         };
-        for inside in [
-            target.join(r"inside\a.txt"),
-            link.join(r"inside\a.txt"),
-        ] {
+        for inside in [target.join(r"inside\a.txt"), link.join(r"inside\a.txt")] {
             assert!(
                 scope.excludes(&inside),
                 "{} is not left out: {scope:?}",
@@ -3477,7 +3942,10 @@ mod tests {
             ..Default::default()
         };
         std::fs::remove_dir(&link).expect("the junction is removed, not its target");
-        assert!(target.join(r"inside\a.txt").exists(), "removing the junction took its target");
+        assert!(
+            target.join(r"inside\a.txt").exists(),
+            "removing the junction took its target"
+        );
         let walked = Catalog::build_within(&scope, &Stop::default());
         let arrived = top.path().join("arrived");
         junction(&arrived, &target);
@@ -3496,7 +3964,11 @@ mod tests {
                 .cloned()
                 .collect::<Vec<_>>()
         };
-        assert_eq!(through(&found(&walked)), Vec::<String>::new(), "before the junction");
+        assert_eq!(
+            through(&found(&walked)),
+            Vec::<String>::new(),
+            "before the junction"
+        );
         let rebuilt = Catalog::build_within(&scope, &Stop::default());
         assert_eq!(
             through(&found(&rebuilt)),
@@ -3504,7 +3976,12 @@ mod tests {
             "a rebuild after the junction arrived indexed what is behind it"
         );
         let patched = walked
-            .apply_within(std::slice::from_ref(&arrived), &[], &scope, &Stop::default())
+            .apply_within(
+                std::slice::from_ref(&arrived),
+                &[],
+                &scope,
+                &Stop::default(),
+            )
             .map(|catalog| found(&catalog))
             .unwrap_or_default();
         assert_eq!(
@@ -4008,9 +4485,15 @@ mod tests {
         let built_junk_off = Catalog::build_within(&junk_off, &Stop::default());
         assert_eq!(built_junk_off.search("pkg", 10, &[]).len(), 1);
         assert!(built_junk_off.search("config", 10, &[]).is_empty());
-        assert!(worth_indexing_in(&root.join("node_modules/pkg.js"), &junk_off));
+        assert!(worth_indexing_in(
+            &root.join("node_modules/pkg.js"),
+            &junk_off
+        ));
         assert!(!worth_indexing_in(&root.join(".git/config"), &junk_off));
-        assert!(worth_watching_in(&root.join("node_modules/pkg.js"), &junk_off));
+        assert!(worth_watching_in(
+            &root.join("node_modules/pkg.js"),
+            &junk_off
+        ));
         assert!(!worth_watching_in(&root.join(".git/config"), &junk_off));
 
         let hidden_off = Scope {
@@ -4026,8 +4509,73 @@ mod tests {
         assert_eq!(built_hidden_off.search("config", 10, &[]).len(), 1);
         assert!(built_hidden_off.search("pkg", 10, &[]).is_empty());
         assert!(worth_indexing_in(&root.join(".git/config"), &hidden_off));
-        assert!(!worth_indexing_in(&root.join("node_modules/pkg.js"), &hidden_off));
+        assert!(!worth_indexing_in(
+            &root.join("node_modules/pkg.js"),
+            &hidden_off
+        ));
         assert!(worth_watching_in(&root.join(".git/config"), &hidden_off));
-        assert!(!worth_watching_in(&root.join("node_modules/pkg.js"), &hidden_off));
+        assert!(!worth_watching_in(
+            &root.join("node_modules/pkg.js"),
+            &hidden_off
+        ));
+    }
+
+    #[test]
+    fn native_file_search_honours_match_path_match_case_and_regex() {
+        let cat = catalog(&[
+            (r"C:\work\Invoices2026\Report_Q1.pdf", false),
+            (r"C:\work\Invoices2026\report_q2.txt", false),
+        ]);
+
+        // match_path matches parent folder names.
+        let path_hits = cat.search_with_options(
+            "Invoices2026",
+            10,
+            &[],
+            MatchOptions {
+                match_path: true,
+                match_case: false,
+                regex: false,
+            },
+        );
+        assert!(path_hits.iter().any(|h| h.name == "Report_Q1.pdf"));
+
+        // match_case distinguishes uppercase Report from lowercase report.
+        let case_hits = cat.search_with_options(
+            "Report",
+            10,
+            &[],
+            MatchOptions {
+                match_path: false,
+                match_case: true,
+                regex: false,
+            },
+        );
+        assert_eq!(
+            case_hits
+                .iter()
+                .map(|h| h.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Report_Q1.pdf"]
+        );
+
+        // regex matches anchored patterns cleanly without external crates.
+        let regex_hits = cat.search_with_options(
+            r"^report_q[0-9]+\.txt$",
+            10,
+            &[],
+            MatchOptions {
+                match_path: false,
+                match_case: false,
+                regex: true,
+            },
+        );
+        assert_eq!(
+            regex_hits
+                .iter()
+                .map(|h| h.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["report_q2.txt"]
+        );
     }
 }

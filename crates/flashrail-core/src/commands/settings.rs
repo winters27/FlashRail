@@ -1147,7 +1147,7 @@ pub async fn reference_sections(
     let summon_refused = refused.contains(&summon);
     for (at, chord) in chords.enumerate() {
         let taken = refused.contains(&chord);
-        anywhere.insert(at, (chord, "Open Flashrail".to_string(), taken));
+        anywhere.insert(at, (chord, "Open FlashRail".to_string(), taken));
     }
 
     let moving: Vec<(String, String, bool)> = crate::navigation::Move::ALL

@@ -473,7 +473,7 @@ pub fn builtins() -> Vec<CommandRecord> {
         builtin(
             "settings",
             "general",
-            "Flashrail Settings",
+            "FlashRail Settings",
             "Hotkey, appearance, sources and file search",
             &["preferences", "options", "configure", "hotkey"],
         ),
@@ -481,7 +481,7 @@ pub fn builtins() -> Vec<CommandRecord> {
             "mark:reindex",
             "reload",
             "advanced",
-            "Reload Flashrail Index",
+            "Reload FlashRail Index",
             "Rescan applications, settings and shortcuts",
             &["refresh", "rescan", "reindex"],
         ),
@@ -636,7 +636,14 @@ pub fn builtins() -> Vec<CommandRecord> {
             "Quit All Applications",
             "Ask every open program to close, the way its own close button does",
             &[
-                "quit", "close", "all", "everything", "apps", "programs", "windows", "exit",
+                "quit",
+                "close",
+                "all",
+                "everything",
+                "apps",
+                "programs",
+                "windows",
+                "exit",
             ],
         ),
         marked(
@@ -653,9 +660,7 @@ pub fn builtins() -> Vec<CommandRecord> {
             "screenshot",
             "Read a QR Code",
             "Drag a box over a code on screen and copy what it says",
-            &[
-                "qr", "code", "barcode", "scan", "decode", "read", "square",
-            ],
+            &["qr", "code", "barcode", "scan", "decode", "read", "square"],
         ),
         marked(
             "mark:colour",
@@ -1656,9 +1661,15 @@ mod script_marks {
 
     #[test]
     fn an_emoji_is_kept_as_the_character() {
-        assert_eq!(script_mark(Some("👋"), Path::new(SCRIPT)).as_deref(), Some("👋"));
+        assert_eq!(
+            script_mark(Some("👋"), Path::new(SCRIPT)).as_deref(),
+            Some("👋")
+        );
         // A flag is two code points and one character.
-        assert_eq!(script_mark(Some("🇬🇧"), Path::new(SCRIPT)).as_deref(), Some("🇬🇧"));
+        assert_eq!(
+            script_mark(Some("🇬🇧"), Path::new(SCRIPT)).as_deref(),
+            Some("🇬🇧")
+        );
     }
 
     #[test]
@@ -1957,11 +1968,7 @@ pub fn extensions_behind_record(count: usize, titles: &[String]) -> RankedComman
     let named = match titles.len() {
         0 => String::new(),
         1..=3 => titles.join(", "),
-        _ => format!(
-            "{} and {} more",
-            titles[..2].join(", "),
-            titles.len() - 2
-        ),
+        _ => format!("{} and {} more", titles[..2].join(", "), titles.len() - 2),
     };
 
     RankedCommand {
@@ -2453,10 +2460,10 @@ pub fn load_index(path: &Path) -> Vec<CommandRecord> {
 
 // `match_name`, `MatchClass` and the helpers they share with the classifier here live in
 // `flashrail-match`, so files and every other row judge with one copy.
-pub use flashrail_match::matcher::{match_name, MatchClass};
 use flashrail_match::matcher::{
     begins_a_word, find_run, fuzzy_with, initials, lower_one, widest_gap, MAX_GAP,
 };
+pub use flashrail_match::matcher::{match_name, MatchClass};
 
 // --------------------------------------------------------------- frecency
 
@@ -2575,7 +2582,11 @@ impl Frecency {
             .iter()
             .filter(|(_, (count, _))| *count > 0)
             .map(|(id, _)| id.as_str())
-            .chain(self.learned.values().flat_map(|ids| ids.keys().map(String::as_str)))
+            .chain(
+                self.learned
+                    .values()
+                    .flat_map(|ids| ids.keys().map(String::as_str)),
+            )
     }
 
     pub fn load(path: &Path) -> Self {
@@ -3654,32 +3665,34 @@ pub fn search_excluding<'a>(
         }
     };
 
-    scored.sort_by(|(a_class, a_weight, a, a_matched), (b_class, b_weight, b, b_matched)| {
-        pin_of(&a.id)
-            .cmp(&pin_of(&b.id))
-            .then_with(|| a_class.cmp(b_class))
-            .then_with(|| reach_of(a).cmp(&reach_of(b)))
-            /*
-             * The row whose own title carries the match, before a row reached
-             * through its extension's name.
-             *
-             * "gen" is the start of "Generate UUID" and the start of a word
-             * in "UUID Generator", and the second reaches "View History" too.
-             * Same class; but one of them is underlined and the other is a
-             * sibling that happens to share a parent. A title match is the
-             * one with positions to draw, which is what tells them apart.
-             */
-            .then_with(|| a_matched.is_empty().cmp(&b_matched.is_empty()))
-            .then_with(|| b_weight.cmp(a_weight))
-            .then_with(|| {
-                if typed {
-                    a.title.chars().count().cmp(&b.title.chars().count())
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
-            .then_with(|| a.title.cmp(&b.title))
-    });
+    scored.sort_by(
+        |(a_class, a_weight, a, a_matched), (b_class, b_weight, b, b_matched)| {
+            pin_of(&a.id)
+                .cmp(&pin_of(&b.id))
+                .then_with(|| a_class.cmp(b_class))
+                .then_with(|| reach_of(a).cmp(&reach_of(b)))
+                /*
+                 * The row whose own title carries the match, before a row reached
+                 * through its extension's name.
+                 *
+                 * "gen" is the start of "Generate UUID" and the start of a word
+                 * in "UUID Generator", and the second reaches "View History" too.
+                 * Same class; but one of them is underlined and the other is a
+                 * sibling that happens to share a parent. A title match is the
+                 * one with positions to draw, which is what tells them apart.
+                 */
+                .then_with(|| a_matched.is_empty().cmp(&b_matched.is_empty()))
+                .then_with(|| b_weight.cmp(a_weight))
+                .then_with(|| {
+                    if typed {
+                        a.title.chars().count().cmp(&b.title.chars().count())
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .then_with(|| a.title.cmp(&b.title))
+        },
+    );
     scored.truncate(limit);
 
     scored
@@ -3782,8 +3795,8 @@ pub(crate) fn root_found(
     }
     let mut best = (title > 0).then_some((title, FoundBy::Title, title));
     if let Some(name) = root_name(command) {
-        if let Some(by_name) =
-            root::root_points(needle, name, scratch).filter(|points| *points >= 1 && *points > title)
+        if let Some(by_name) = root::root_points(needle, name, scratch)
+            .filter(|points| *points >= 1 && *points > title)
         {
             best = Some((by_name, FoundBy::Name, title));
         }
@@ -3811,7 +3824,13 @@ pub(crate) fn root_found(
         && needle.chars.iter().copied().eq("game".chars());
     if by_keyword
         || category
-        || root::phrase_hit(needle, &command.title, &command.keywords, &command.tuning, area)
+        || root::phrase_hit(
+            needle,
+            &command.title,
+            &command.keywords,
+            &command.tuning,
+            area,
+        )
     {
         return Some((0, FoundBy::Keyword, 0));
     }
@@ -3946,7 +3965,28 @@ pub fn search_root<'a>(
         let aliased = aliases
             .for_command(&command.id)
             .is_some_and(|alias| alias.chars().eq(needle.chars.iter().copied()));
-        let found = root_found(&needle, command, &mut scratch);
+        let mut found = root_found(&needle, command, &mut scratch);
+        // Boost FlashRail Settings when the user types "settings" or "preferences"
+        // (or a >= 4-letter prefix) so it ranks #1/#2 right beside Windows Settings (R1).
+        if command.id == "flashrail:settings" {
+            let q_lower = query.to_ascii_lowercase();
+            let wants_settings = q_lower.len() >= 4
+                && ("settings".starts_with(&q_lower) || "preferences".starts_with(&q_lower));
+            if wants_settings {
+                let target_points = root::root_points(&needle, "Settings", &mut scratch)
+                    .or_else(|| root::root_points(&needle, "Preferences", &mut scratch))
+                    .unwrap_or(letters + 4);
+                let boosted = match found {
+                    Some((pts, _, own)) => (
+                        pts.max(target_points),
+                        FoundBy::Title,
+                        own.max(target_points),
+                    ),
+                    None => (target_points, FoundBy::Title, target_points),
+                };
+                found = Some(boosted);
+            }
+        }
         let picks = learned.get(command.id.as_str()).copied().unwrap_or(0);
         // A pick still needs the text to match: the root's rules, or the matcher the pick was
         // learned under, so one recorded before C-s keeps leading (R1 M6).
@@ -4402,7 +4442,16 @@ mod extensions_first {
     const NOW: i64 = 1_700_000_000;
 
     fn record(id: &str, title: &str, mode: &str) -> CommandRecord {
-        named(id, title, mode, if mode == "app" { "Application" } else { "LocalSend" })
+        named(
+            id,
+            title,
+            mode,
+            if mode == "app" {
+                "Application"
+            } else {
+                "LocalSend"
+            },
+        )
     }
 
     fn named(id: &str, title: &str, mode: &str, extension_title: &str) -> CommandRecord {
@@ -4466,9 +4515,18 @@ mod extensions_first {
         }
 
         let order = ranked("local", &frecency);
-        let program = order.iter().position(|id| id == "app:localsend").expect("the program matched");
-        let extension = order.iter().position(|id| id == "ext:localsend").expect("the extension matched");
-        assert!(extension < program, "thirty launches of the program outranked the extension: {order:?}");
+        let program = order
+            .iter()
+            .position(|id| id == "app:localsend")
+            .expect("the program matched");
+        let extension = order
+            .iter()
+            .position(|id| id == "ext:localsend")
+            .expect("the extension matched");
+        assert!(
+            extension < program,
+            "thirty launches of the program outranked the extension: {order:?}"
+        );
         assert!(
             order[..program].iter().all(|id| id.starts_with("ext:")),
             "something other than an extension sat above the program: {order:?}"
@@ -4533,10 +4591,19 @@ mod extensions_first {
         }
 
         let order = ranked("locals", &frecency);
-        let program = order.iter().position(|id| id == "app:localsend").expect("the program matched");
+        let program = order
+            .iter()
+            .position(|id| id == "app:localsend")
+            .expect("the program matched");
         for id in ["ext:send-files", "ext:receive"] {
-            let command = order.iter().position(|one| one == id).expect("the command matched");
-            assert!(command < program, "{id} sat below the program it belongs to: {order:?}");
+            let command = order
+                .iter()
+                .position(|one| one == id)
+                .expect("the command matched");
+            assert!(
+                command < program,
+                "{id} sat below the program it belongs to: {order:?}"
+            );
         }
     }
 
@@ -4741,8 +4808,14 @@ mod tags {
 
     #[test]
     fn a_tag_operator_is_taken_out_of_the_query() {
-        assert_eq!(tag_operator("gh tag:work"), ("gh".to_string(), Some("work".to_string())));
-        assert_eq!(tag_operator("tag:Work"), (String::new(), Some("work".to_string())));
+        assert_eq!(
+            tag_operator("gh tag:work"),
+            ("gh".to_string(), Some("work".to_string()))
+        );
+        assert_eq!(
+            tag_operator("tag:Work"),
+            (String::new(), Some("work".to_string()))
+        );
         assert_eq!(tag_operator("notepad"), ("notepad".to_string(), None));
         // A bare `tag:` is a word, and a second tag stays a word.
         assert_eq!(tag_operator("tag: gh"), ("tag: gh".to_string(), None));
@@ -4788,5 +4861,66 @@ mod tags {
         );
         assert!(tagged(&record, "docs"));
         assert!(!tagged(&record, "work"));
+    }
+
+    #[test]
+    fn flashrail_settings_ranks_top_two_on_settings_and_preferences() {
+        let mut corpus = builtins();
+        corpus.push(CommandRecord {
+            id: "setting:ms-settings".into(),
+            extension: "setting".into(),
+            extension_title: "Windows Settings".into(),
+            command: "ms-settings".into(),
+            title: "Settings".into(),
+            subtitle: "System".into(),
+            description: String::new(),
+            mode: "setting".into(),
+            entrypoint: "ms-settings:".into(),
+            keywords: Vec::new(),
+            icon: None,
+            toggle: None,
+            panel: None,
+            tuning: String::new(),
+        });
+        corpus.push(CommandRecord {
+            id: "setting:display".into(),
+            extension: "setting".into(),
+            extension_title: "Windows Settings".into(),
+            command: "display".into(),
+            title: "Display settings".into(),
+            subtitle: "System".into(),
+            description: String::new(),
+            mode: "setting".into(),
+            entrypoint: "ms-settings:display".into(),
+            keywords: Vec::new(),
+            icon: None,
+            toggle: None,
+            panel: None,
+            tuning: String::new(),
+        });
+        let frecency = Frecency::default();
+        let aliases = Aliases::default();
+        let learned = HashMap::new();
+        for query in ["settings", "preferences"] {
+            let hits = search_root(
+                corpus.iter(),
+                query,
+                &frecency,
+                &aliases,
+                &learned,
+                &[],
+                0,
+                10,
+            );
+            let pos = hits
+                .iter()
+                .position(|h| h.command.id == "flashrail:settings")
+                .expect("flashrail:settings should appear");
+            assert!(
+                pos <= 1,
+                "expected flashrail:settings in top 2 for {query:?}, got position {pos}: {:?}",
+                hits.iter().map(|h| &h.command.title).collect::<Vec<_>>()
+            );
+        }
     }
 }

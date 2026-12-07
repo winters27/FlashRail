@@ -274,7 +274,10 @@ pub fn gap_row(why: Missing) -> Row {
     let (title, subtitle) = match why {
         // One clause each: the row is read in passing, and the footer names the step.
         Missing::Indexing => ("Reading your files", "A first pass through your folders"),
-        Missing::Absent => ("Turn on file search", "Flashrail is not reading any folders yet"),
+        Missing::Absent => (
+            "Turn on file search",
+            "Flashrail is not reading any folders yet",
+        ),
         Missing::Asleep => (
             "Start file search",
             "Everything is installed but not running",
@@ -573,7 +576,9 @@ fn landed_above_the_section(
     // Every line in view stays where it is; what lands may fill the space below them.
     let keeps = |candidate: Vec<Row>| {
         let candidate = list::in_display_order(crate::launcher::rows::one_per_id(candidate));
-        in_view(&candidate).starts_with(&before).then_some(candidate)
+        in_view(&candidate)
+            .starts_with(&before)
+            .then_some(candidate)
     };
     let new: Vec<Row> = late
         .iter()
@@ -654,8 +659,10 @@ pub fn fallbacks(
         return Vec::new();
     }
     let heading = crate::websearch::heading(typed);
+    let hide_quick_ai = crate::launcher::rows::view_of_id("flashrail:ask").is_some();
     commands
         .iter()
+        .filter(|command| !(hide_quick_ai && matches!(command, Command::QuickAi)))
         .map(|command| {
             let (source, icon) = match command {
                 Command::Web { .. } => (
@@ -838,14 +845,32 @@ mod tests {
                 .map(|(_, c)| c)
                 .collect()
         };
-        let found = matched(vec![file(r"C:\Users\b\Projects\flashrail\notes.txt")], "flashrail");
+        let found = matched(
+            vec![file(r"C:\Users\b\Projects\flashrail\notes.txt")],
+            "flashrail",
+        );
         assert!(found[0].matched.is_empty(), "the name matched");
-        assert_eq!(marked(&found[0]), "flashrail", "{:?} in {}", found[0].source_matched, found[0].source);
-        let deep = matched(vec![file(r"C:\Users\b\Projects\flashrail\notes.txt")], "users");
-        assert!(deep[0].source_matched.is_empty(), "a match deep in the path was marked");
+        assert_eq!(
+            marked(&found[0]),
+            "flashrail",
+            "{:?} in {}",
+            found[0].source_matched,
+            found[0].source
+        );
+        let deep = matched(
+            vec![file(r"C:\Users\b\Projects\flashrail\notes.txt")],
+            "users",
+        );
+        assert!(
+            deep[0].source_matched.is_empty(),
+            "a match deep in the path was marked"
+        );
         let named = matched(vec![file(r"C:\Users\b\notes.txt")], "notes");
         assert!(!named[0].matched.is_empty());
-        assert!(named[0].source_matched.is_empty(), "a file found by its name marked its path");
+        assert!(
+            named[0].source_matched.is_empty(),
+            "a file found by its name marked its path"
+        );
     }
 
     /// Tabs read late take the place of the tab rows on screen, after the files and before the
@@ -858,7 +883,16 @@ mod tests {
             is_dir: false,
             snippet: None,
         });
-        let tab = |title: &str| tab_row(&format!("browser-tab:1:{title}"), title, "Edge", None, None, "1:0::x");
+        let tab = |title: &str| {
+            tab_row(
+                &format!("browser-tab:1:{title}"),
+                title,
+                "Edge",
+                None,
+                None,
+                "1:0::x",
+            )
+        };
         let page = page_row(&Hit {
             title: "A page".into(),
             url: "https://a.example/".into(),
@@ -871,7 +905,12 @@ mod tests {
         let ids = |rows: Vec<Row>| rows.into_iter().map(|row| row.id).collect::<Vec<_>>();
         let mut on_screen = vec![file.clone(), tab("Old"), page.clone()];
         on_screen.extend(web.clone());
-        let mut wanted = vec![file.id.clone(), tab("Mail").id, tab("Old").id, page.id.clone()];
+        let mut wanted = vec![
+            file.id.clone(),
+            tab("Mail").id,
+            tab("Old").id,
+            page.id.clone(),
+        ];
         wanted.extend(web.iter().map(|row| row.id.clone()));
         assert_eq!(
             ids(with_late_tabs(on_screen, vec![tab("Mail"), tab("Old")])),
@@ -972,7 +1011,16 @@ mod tests {
                 snippet: None,
             })
         };
-        let tab = |title: &str| tab_row(&format!("browser-tab:1:{title}"), title, "Edge", None, None, "1:0::x");
+        let tab = |title: &str| {
+            tab_row(
+                &format!("browser-tab:1:{title}"),
+                title,
+                "Edge",
+                None,
+                None,
+                "1:0::x",
+            )
+        };
         let page = page_row(&Hit {
             title: "A page".into(),
             url: "https://a.example/".into(),
@@ -1238,12 +1286,7 @@ mod tests {
         let offered = offers("paint.net", None, &defaults(), None);
         assert_eq!(
             ids(&offered),
-            [
-                "url:typed",
-                "fallback:google",
-                "fallback:duckduckgo",
-                "fallback:quickAi"
-            ]
+            ["url:typed", "fallback:google", "fallback:duckduckgo"]
         );
         let rows = with_typed_address(vec![command("app:web", "Web Browser")], "web.dev", None);
         assert_eq!(ids(&rows), ["url:typed", "app:web"]);
@@ -1273,7 +1316,6 @@ mod tests {
                 "url:typed",
                 "fallback:google",
                 "fallback:duckduckgo",
-                "fallback:quickAi"
             ]
         );
         let (_, moved) = typed_address_below_names(
@@ -1411,14 +1453,17 @@ mod tests {
     #[test]
     fn the_offers_come_address_path_then_the_web_search_last() {
         let ids = |rows: Vec<Row>| rows.into_iter().map(|r| r.id).collect::<Vec<_>>();
-        let quick_ai = [crate::websearch::Command::QuickAi];
+        let google = [crate::websearch::Command::Web {
+            id: "google".into(),
+            name: "Google".into(),
+        }];
         assert_eq!(
-            ids(offers(" example.com ", None, &quick_ai, None)),
-            ["url:typed", "fallback:quickAi"]
+            ids(offers(" example.com ", None, &google, None)),
+            ["url:typed", "fallback:google"]
         );
         assert_eq!(
-            ids(offers("C:\\Users", None, &quick_ai, None)),
-            ["file:typed", "fallback:quickAi"]
+            ids(offers("C:\\Users", None, &google, None)),
+            ["file:typed", "fallback:google"]
         );
         assert_eq!(
             ids(offers("notepad", None, &[], None)),
@@ -1428,7 +1473,7 @@ mod tests {
         let [address, _] = <[Row; 2]>::try_from(offers(
             "example.com",
             Some(r"C:\Edge\msedge.exe"),
-            &quick_ai,
+            &google,
             None,
         ))
         .unwrap();
@@ -1445,7 +1490,7 @@ mod tests {
             }
         );
 
-        let [path, _] = <[Row; 2]>::try_from(offers("D:/Music", None, &quick_ai, None)).unwrap();
+        let [path, _] = <[Row; 2]>::try_from(offers("D:/Music", None, &google, None)).unwrap();
         assert_eq!(path.title, "Open D:/Music");
         assert_eq!(
             (path.mode.as_str(), path.target.as_str()),
@@ -1494,13 +1539,6 @@ mod tests {
                     "Command",
                     "qqzzv"
                 ),
-                (
-                    "fallback:quickAi",
-                    "Quick AI",
-                    "AI Chat",
-                    "Command",
-                    "qqzzv"
-                ),
             ]
         );
         for row in &rows {
@@ -1537,7 +1575,10 @@ mod tests {
 
         // Alone: the section's heading, then its rows.
         let alone = lines_for(&rows, true);
-        assert_eq!(alone[0], Line::Heading("Use \u{201c}qqzzv\u{201d} with\u{2026}".into()));
+        assert_eq!(
+            alone[0],
+            Line::Heading("Use \u{201c}qqzzv\u{201d} with\u{2026}".into())
+        );
         assert_eq!(alone.len(), 4);
         // At the foot: a command, then the section under its own heading.
         let mut both = vec![command("app:q", "Qq app")];
@@ -1545,7 +1586,10 @@ mod tests {
         let both = crate::launcher::list::in_display_order(both);
         assert_eq!(both[0].id, "app:q");
         let lines = lines_for(&both, true);
-        assert_eq!(lines[2], Line::Heading("Use \u{201c}qqzzv\u{201d} with\u{2026}".into()));
+        assert_eq!(
+            lines[2],
+            Line::Heading("Use \u{201c}qqzzv\u{201d} with\u{2026}".into())
+        );
         assert_eq!(lines.last(), Some(&Line::Row(3)));
     }
 
@@ -1694,9 +1738,8 @@ mod tests {
         let mut later = first.clone();
         later.push(page);
         later.extend(offers("github.com", None, &defaults(), None));
-        let later = crate::launcher::list::in_display_order(crate::launcher::rows::one_per_id(
-            later,
-        ));
+        let later =
+            crate::launcher::list::in_display_order(crate::launcher::rows::one_per_id(later));
         assert_eq!(ids(&later)[..2], ids(&first)[..]);
         assert_eq!(
             later.iter().filter(|row| row.id == "url:typed").count(),

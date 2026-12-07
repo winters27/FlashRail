@@ -36,6 +36,7 @@ pub const WHOLE_WORD_FROM: usize = 4;
 const WORD_START: i16 = 1;
 const FIRST_LETTER: i16 = 1;
 const FOLLOWS: i16 = 1;
+const CONTIGUOUS_PREFIX: i16 = 2;
 const WHOLE_WORD: i16 = 2;
 const WHOLE_TITLE: i16 = 1;
 const NONE: i16 = i16::MIN / 2;
@@ -236,6 +237,9 @@ impl Scratch {
                 .map(|(d, _)| self.base[at + d])
                 .sum::<i16>()
                 + (n as i16 - 1) * FOLLOWS;
+            if self.starts[at] && letters >= WHOLE_WORD_FROM {
+                run += CONTIGUOUS_PREFIX;
+            }
             if self.whole_word_at(needle, letters, at) {
                 run += WHOLE_WORD;
                 if at == 0 && n == m {
@@ -263,6 +267,11 @@ impl Scratch {
                     .sum::<i16>()
                     + FIRST_LETTER
                     + (n as i16 - 1) * FOLLOWS
+                    + if letters >= WHOLE_WORD_FROM {
+                        CONTIGUOUS_PREFIX
+                    } else {
+                        0
+                    }
                     + WHOLE_WORD
                     + WHOLE_TITLE
             })
@@ -354,6 +363,9 @@ fn reading(s: &Scratch, needle: &[char], letters: usize) -> Option<(i16, Vec<usi
         .map(|at| {
             let mut points: i16 =
                 (0..n).map(|d| own(d, at + d)).sum::<i16>() + (n as i16 - 1) * FOLLOWS;
+            if s.starts[at] && letters >= WHOLE_WORD_FROM {
+                points += CONTIGUOUS_PREFIX;
+            }
             if s.whole_word_at(needle, letters, at) {
                 points += WHOLE_WORD;
                 if at == 0 && n == m {
@@ -598,16 +610,29 @@ mod tests {
 
     #[test]
     fn the_sums_by_how_the_query_lands() {
-        // n + 4, n + 3, n + 2 (from four letters), n + 1, n, n - 1.
-        assert_eq!(points("code", "Code"), Some(8));
-        assert_eq!(points("code", "Code Insiders"), Some(7));
-        assert_eq!(points("code", "Find Bugs in Code"), Some(6));
-        assert_eq!(points("code", "Codec Pack"), Some(5));
-        assert_eq!(points("code", "My Codec"), Some(4));
+        // Contiguous word-start matches of >= 4 letters earn CONTIGUOUS_PREFIX (+2),
+        // keeping contiguous prefixes strictly above scattered sentence matches.
+        assert_eq!(points("code", "Code"), Some(10));
+        assert_eq!(points("code", "Code Insiders"), Some(9));
+        assert_eq!(points("code", "Find Bugs in Code"), Some(8));
+        assert_eq!(points("code", "Codec Pack"), Some(7));
+        assert_eq!(points("code", "My Codec"), Some(6));
         assert_eq!(points("code", "Barcode Reader"), Some(3));
         assert_eq!(points("ch", "Clipboard History"), Some(3));
         assert_eq!(points("f", "Notepad"), None);
         assert_eq!(points("f", "7-Zip File Manager"), Some(1));
+    }
+
+    #[test]
+    fn contiguous_prefix_beats_scattered_sentence_on_clip() {
+        let clip_settings = points("clip", "Clipboard settings").expect("matches");
+        let clear_clip = points("clip", "Clear clipboard data").expect("matches");
+        let scattered =
+            points("clip", "Change what the lid does when on battery power").expect("matches");
+        assert!(
+            clip_settings > clear_clip && clear_clip > scattered,
+            "expected Clipboard settings ({clip_settings}) > Clear clipboard data ({clear_clip}) > scattered ({scattered})"
+        );
     }
 
     #[test]

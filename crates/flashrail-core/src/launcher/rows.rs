@@ -134,7 +134,11 @@ pub fn row(result: &SearchResult) -> Row {
         source_matched: Vec::new(),
         address: None,
         program: None,
-        shortcut: windows_shortcut(&result.mode, &result.entrypoint).map(str::to_string),
+        shortcut: if result.id == "flashrail:settings" {
+            Some("Ctrl+,".to_string())
+        } else {
+            windows_shortcut(&result.mode, &result.entrypoint).map(str::to_string)
+        },
     }
 }
 
@@ -170,13 +174,13 @@ pub fn heading_of(mode: &str) -> Option<&'static str> {
         "conversation" => "Continue",
         "past-conversation" => "Conversations",
         "store-listing" => "Extension Store",
-        "flashrail-setting" => "Flashrail Settings",
+        "flashrail-setting" => "FlashRail Settings",
         "extensions-behind" => "Updates",
         "terminal-profile" => "Terminals",
         "note" => "Notes",
         "reminder" | "reminder-shown" => "Reminders",
         "view" | "no-view" => "Extensions",
-        "builtin" => "Flashrail",
+        "builtin" => "FlashRail",
         "system" => "System Controls",
         "setting" => "Windows Settings",
         "file" | "file-setup" => "Files",
@@ -396,7 +400,7 @@ pub fn kind<'a>(mode: &str, extension_title: &'a str) -> &'a str {
             "Windows Tools" => "Windows Tool",
             _ => "Windows Setting",
         },
-        "flashrail-setting" => "Flashrail Setting",
+        "flashrail-setting" => "FlashRail Setting",
         "builtin" | "view" | "no-view" => "Command",
         // A game is an application whose category says so (D267 c).
         "app" if extension_title == "Game" => "Game",
@@ -698,7 +702,7 @@ mod tests {
             "Windows Setting",
             "Control Panel",
             "Windows Tool",
-            "Flashrail Setting",
+            "FlashRail Setting",
             "Game",
             "Snippet",
             "System Control",
@@ -793,7 +797,7 @@ mod tests {
         assert_eq!(kind("setting", "Windows Settings"), "Windows Setting");
         assert_eq!(kind("setting", "Control Panel"), "Control Panel");
         assert_eq!(kind("setting", "Windows Tools"), "Windows Tool");
-        assert_eq!(kind("flashrail-setting", "General"), "Flashrail Setting");
+        assert_eq!(kind("flashrail-setting", "General"), "FlashRail Setting");
         assert_eq!(kind("app", "Game"), "Game");
         assert_eq!(kind("cli", "Command Line"), "Application");
         assert_eq!(

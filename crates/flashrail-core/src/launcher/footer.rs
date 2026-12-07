@@ -196,7 +196,7 @@ pub fn enter_words(
         "Game" => "Open Game",
         "Command" if has_view => "Open Command",
         "Command" | "System Control" => "Run Command",
-        "Windows Setting" | "Flashrail Setting" => "Open Setting",
+        "Windows Setting" | "FlashRail Setting" | "Flashrail Setting" => "Open Setting",
         "Control Panel" => "Open Control Panel Item",
         "Windows Tool" => "Open Windows Tool",
         "File" => "Open File",
@@ -348,14 +348,14 @@ pub const MENU: &[MenuEntry] = &[
     },
     MenuEntry {
         item: MenuItem::About,
-        label: "About Flashrail",
+        label: "About FlashRail",
         keys: &[],
         after_a_line: false,
         danger: false,
     },
     MenuEntry {
         item: MenuItem::Quit,
-        label: "Quit Flashrail",
+        label: "Quit FlashRail",
         keys: &[],
         after_a_line: true,
         danger: true,
@@ -731,7 +731,7 @@ mod tests {
                 row(
                     "flashrail-setting:x",
                     "flashrail-setting",
-                    "Flashrail Setting",
+                    "FlashRail Setting",
                     "Width",
                 ),
                 "Open Setting",
@@ -849,7 +849,7 @@ mod tests {
                 "Open Command",
             ),
             (
-                row("x:12", "flashrail-setting", "Flashrail Setting"),
+                row("x:12", "flashrail-setting", "FlashRail Setting"),
                 "Open Setting",
             ),
         ];

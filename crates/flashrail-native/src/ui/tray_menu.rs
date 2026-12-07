@@ -182,10 +182,10 @@ unsafe extern "system" fn procedure(
             let Ok(menu) = CreatePopupMenu() else {
                 return LRESULT(0);
             };
-            let _ = AppendMenuW(menu, MF_STRING, OPEN, w!("Open Flashrail"));
+            let _ = AppendMenuW(menu, MF_STRING, OPEN, w!("Open FlashRail"));
             let _ = AppendMenuW(menu, MF_STRING, SETTINGS, w!("Settings..."));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Quit Flashrail"));
+            let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Quit FlashRail"));
             let _ = SetForegroundWindow(hwnd);
             held.open.store(true, Ordering::SeqCst);
             let chose = TrackPopupMenu(
