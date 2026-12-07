@@ -5895,6 +5895,81 @@ fn a_global_excludes_folder_recovered_by_case_flag_clear_is_followed() {
     );
 }
 
+/// A global excludes change read from unit 0 (`C:`) must run `reglobal` BEFORE any other unit
+/// (such as returning unit 1 `D:`) lists folders in the same wake, so unit 1 never flushes a
+/// listing filtered by stale `self.global` that drops a live file across a crash-reopen
+/// (V5 seed 868).
+#[test]
+fn a_global_excludes_change_applies_before_another_unit_lists() {
+    let model = seeds_world(None);
+    let mut fake = Fake::new(868);
+    common::world::fake_of(&model, &mut fake.disk);
+    assert!(fake.disk.apply(
+        &FsOp::Create {
+            unit: 1,
+            parent: Vec::new(),
+            name: utf16("keep.tmp"),
+            folder: false,
+            kib: 1,
+            hidden: false,
+            content: Vec::new(),
+        },
+        1_799_000_000,
+    ));
+    let mut engine = world_open(&mut fake, 16);
+    assert!(rested_in(&mut engine, &mut fake, 512), "initial crawl did not settle");
+    let keep = "D:\\keep.tmp".to_string();
+    assert!(
+        paths(&engine.index, &fake).contains(&keep),
+        "precondition: D:\\keep.tmp must answer initially"
+    );
+
+    // Take D: away, then enable `*.tmp` in C:'s global excludes while D: is absent.
+    assert!(fake.disk.apply(&FsOp::Present { unit: 1, on: false }, 1_800_000_000));
+    engine.volumes_changed(&mut fake).expect("volumes_changed gone");
+    assert!(fake.disk.apply(
+        &FsOp::Content {
+            unit: 0,
+            path: names_of("Users\\me\\.config\\git\\ignore"),
+            content: b"*.tmp\n".to_vec(),
+        },
+        1_800_000_001,
+    ));
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "settle with *.tmp active while D: absent"
+    );
+
+    // Bring D: back AND remove `*.tmp` from C:'s global excludes before the very next wake.
+    assert!(fake.disk.apply(&FsOp::Present { unit: 1, on: true }, 1_800_000_002));
+    engine.volumes_changed(&mut fake).expect("volumes_changed arrive");
+    assert!(fake.disk.apply(
+        &FsOp::Content {
+            unit: 0,
+            path: names_of("Users\\me\\.config\\git\\ignore"),
+            content: b"!keep.log\n".to_vec(),
+        },
+        1_800_000_003,
+    ));
+
+    // One wake must refresh `self.global` before listing D:\, so D:\keep.tmp stays answering
+    // both immediately and across an immediate Kill + reopen!
+    engine.wake(&mut fake);
+    assert!(
+        paths(&engine.index, &fake).contains(&keep),
+        "D:\\keep.tmp was dropped by stale global excludes in the same wake"
+    );
+    drop(engine);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+    let reopened = world_open(&mut fake, 16);
+    assert!(
+        paths(&reopened.index, &fake).contains(&keep),
+        "D:\\keep.tmp vanished on first publish after Kill + reopen"
+    );
+}
+
 /// A `watched` strict ancestor (`own_only: true`, e.g. `C:\Users`) whose `case_sensitive` flag
 /// flips when listed (e.g. `CasePair`: `CaseSensitive { on: true }` + child creates naming `Users`
 /// only as `parent`, V5 seed 145) must trigger `reglobal` so global excludes that no longer

@@ -134,6 +134,15 @@ struct Chunk {
     heard: bool,
 }
 
+/// Phase-1 result of reading one present unit's change source before any unit lists folders
+/// (V5 seed 868: lets `reglobal` refresh `self.global` and every unit's `RuleCache` before any
+/// other unit runs `step_chunk`).
+struct ReadUnit {
+    id: UnitId,
+    heard: bool,
+    asks: Vec<(Target, bool)>,
+}
+
 /// What an owed key asks now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ask {
@@ -474,10 +483,32 @@ impl Engine {
         self.relearn(io);
         io.begin_batch();
         let ids: Vec<UnitId> = self.units.keys().copied().collect();
+        // Phase 1: read change sources and judge records across all present units before any unit
+        // lists a folder.
+        let mut read_units: Vec<ReadUnit> = Vec::new();
+        for id in ids {
+            match self.unit_read(io, id, now) {
+                Ok(Some(ru)) => read_units.push(ru),
+                Ok(None) => {}
+                Err(error) => {
+                    self.undo_reads(io, read_units);
+                    return Err(error);
+                }
+            }
+        }
+        // Phase 2: refresh global rules before any unit runs `step_chunk`, so a global excludes
+        // change heard on one unit (e.g. `C:`) never leaves another unit (e.g. returning `D:`)
+        // listing folders with stale `self.global` (D334, V5 seed 868).
+        if std::mem::take(&mut self.global_heard) {
+            worked |= self.reglobal(io);
+        }
+        // Phase 3: run each unit's listing chunk with fresh `follow.cache`.
         let mut chunks: Vec<(UnitId, Chunk)> = Vec::new();
         let mut lost = false;
-        for id in ids {
-            match self.unit_chunk(io, id, now, &mut lost) {
+        let mut remaining = read_units.into_iter();
+        while let Some(ru) = remaining.next() {
+            let id = ru.id;
+            match self.unit_list(io, ru, now, &mut lost) {
                 Ok(Some(chunk)) => {
                     worked |= chunk.heard || !chunk.outcome.listings.is_empty();
                     chunks.push((id, chunk));
@@ -485,6 +516,7 @@ impl Engine {
                 Ok(None) => {}
                 Err(error) => {
                     self.undo(io, chunks);
+                    self.undo_reads(io, remaining.collect());
                     return Err(error);
                 }
             }
@@ -492,12 +524,6 @@ impl Engine {
         // What the listings met of repositories, before the batch: a deep listing it starts is
         // kept by that batch's `COMMIT` (D329).
         self.learn(io);
-        // A record named a folder a global input lies in, or a gap may have lost one: the inputs
-        // are read again before the batch, so the batch that carries the cursor past the record
-        // keeps the crawl flag their change starts (D334).
-        if std::mem::take(&mut self.global_heard) {
-            worked |= self.reglobal(io);
-        }
         // One batch for every unit (design 4.1): each `COMMIT` keeps what the unit's pending set
         // and crawl flag will be once it lands.
         let mut batches: Vec<UnitBatch> = Vec::new();
@@ -680,6 +706,32 @@ impl Engine {
                 Ok(())
             });
         }
+        // If a listed folder's `case_sensitive` flip affects a watched/missing global exclude
+        // path AND actually changes the read global rules, refresh `self.global` and undo this
+        // batch before committing so no other unit persists listings filtered by stale global
+        // rules (V5 seeds 145, 868).
+        if !case_flipped.is_empty() {
+            let flipped_global = case_flipped.iter().any(|(unit, key, names)| {
+                self.watched.iter().any(|watched| {
+                    watched.repo.is_none()
+                        && watched.unit == *unit
+                        && (watched.key == *key || same_names(names, &watched.names))
+                }) || self.missing.iter().any(|missing| {
+                    missing.repo.is_none()
+                        && missing.unit == *unit
+                        && (same_names(names, &missing.names)
+                            || (names.len() < missing.names.len()
+                                && same_names(names, &missing.names[..names.len()])))
+                })
+            });
+            if flipped_global && self.reglobal(io) {
+                self.undo(io, chunks);
+                if lost {
+                    self.volumes_changed(io)?;
+                }
+                return Ok(true);
+            }
+        }
         let batched: HashSet<UnitId> = batches.iter().map(|batch| batch.unit).collect();
         let outcome = if batches.is_empty() {
             BatchOutcome::default()
@@ -702,7 +754,6 @@ impl Engine {
         }
         if !case_flipped.is_empty() {
             let mut flipped_repos: Vec<(UnitId, u64)> = Vec::new();
-            let mut flipped_global = false;
             for (unit, key, names) in &case_flipped {
                 if !outcome.committed.contains(unit) {
                     continue;
@@ -711,12 +762,10 @@ impl Engine {
                     if watched.unit == *unit
                         && (watched.key == *key || same_names(names, &watched.names))
                     {
-                        match watched.repo {
-                            Some(repo) if !flipped_repos.contains(&repo) => {
-                                flipped_repos.push(repo)
+                        if let Some(repo) = watched.repo {
+                            if !flipped_repos.contains(&repo) {
+                                flipped_repos.push(repo);
                             }
-                            Some(_) => {}
-                            None => flipped_global = true,
                         }
                     }
                 }
@@ -726,19 +775,13 @@ impl Engine {
                             || (names.len() < missing.names.len()
                                 && same_names(names, &missing.names[..names.len()])))
                     {
-                        match missing.repo {
-                            Some(repo) if !flipped_repos.contains(&repo) => {
-                                flipped_repos.push(repo)
+                        if let Some(repo) = missing.repo {
+                            if !flipped_repos.contains(&repo) {
+                                flipped_repos.push(repo);
                             }
-                            Some(_) => {}
-                            None => flipped_global = true,
                         }
                     }
                 }
-            }
-            if flipped_global {
-                self.global_heard = true;
-                worked = true;
             }
             if !flipped_repos.is_empty() {
                 self.reread(io, flipped_repos);
@@ -768,18 +811,16 @@ impl Engine {
         Ok(worked || waits)
     }
 
-    /// One present unit's part of a wake up to its batch: its source read, then armed (before any
-    /// listing, so a change made while they run has a record: H3; a watch that overflowed is armed
-    /// again here, ORDER M13); its records judged; then one chunk of the wake's own listings (what
-    /// the records asked, each due retry, what the last wake left owed) and of the queues. `None`
-    /// for a unit absent, and for one whose root died under a failed listing (`lost` is set).
-    fn unit_chunk<P: Platform>(
+    /// Phase 1 of a wake for one present unit: read its change source, arm it (before any
+    /// listing, so a change made while listings run has a record: H3; a watch that overflowed is
+    /// armed again here, ORDER M13), check rule watches (including unlisted `own_only` strict
+    /// ancestors), and judge its records into `asks`.
+    fn unit_read<P: Platform>(
         &mut self,
         io: &mut P,
         id: UnitId,
         now: u64,
-        lost: &mut bool,
-    ) -> Result<Option<Chunk>, StoreError> {
+    ) -> Result<Option<ReadUnit>, StoreError> {
         let mode = self.mode();
         let Some(follow) = self.units.get_mut(&id) else {
             return Ok(None);
@@ -803,8 +844,8 @@ impl Engine {
                 Vec::new()
             }
             // History was lost: the source starts again at its end and the unit is listed whole,
-            // and the global inputs are read again before the batch, as a record in a folder they
-            // lie in would have them read: such a record may be among what was lost.
+            // and the global inputs are read again before any unit lists, as a record in a folder
+            // they lie in would have them read: such a record may be among what was lost.
             Change::Gap(_) => {
                 io.resume(id, None);
                 follow.read = None;
@@ -826,7 +867,18 @@ impl Engine {
         }
         self.global_heard |= global;
         self.reread(io, repos);
-        let asks = self.judged(io, id, &records)?;
+        let asks = match self.judged(io, id, &records) {
+            Ok(asks) => asks,
+            Err(error) => {
+                let durable = self.index.cursor(id);
+                if let Some(follow) = self.units.get_mut(&id) {
+                    io.resume(id, durable);
+                    follow.read = durable;
+                    told(&mut self.index, follow);
+                }
+                return Err(error);
+            }
+        };
         // An unlisted watched strict ancestor (`own_only: true`, e.g. `.config` or `.git`) is
         // never listed by `asks`, so a `CasePair` flipping its `case_sensitive` flag while only
         // naming it as `record.parent` is invisible to `case_flipped` (V5 seed 684). Check only
@@ -870,6 +922,20 @@ impl Engine {
                 self.reread_if_changed(io, unlisted_repos);
             }
         }
+        Ok(Some(ReadUnit { id, heard, asks }))
+    }
+
+    /// Phase 3 of a wake for one present unit: merge `asks`, due retries, and owed targets, sort
+    /// parents first by pointer depth, and run one chunk of `step_chunk` with fresh `follow.cache`.
+    /// `None` for a unit whose root died under a failed listing (`lost` is set).
+    fn unit_list<P: Platform>(
+        &mut self,
+        io: &mut P,
+        ru: ReadUnit,
+        now: u64,
+        lost: &mut bool,
+    ) -> Result<Option<Chunk>, StoreError> {
+        let ReadUnit { id, heard, asks } = ru;
         let Some(follow) = self.units.get_mut(&id) else {
             return Ok(None);
         };
@@ -901,7 +967,13 @@ impl Engine {
         let depths = match depths {
             Ok(depths) => depths,
             Err(error) => {
-                follow.owed = wake;
+                let durable = self.index.cursor(id);
+                if let Some(follow) = self.units.get_mut(&id) {
+                    follow.owed = wake;
+                    io.resume(id, durable);
+                    follow.read = durable;
+                    told(&mut self.index, follow);
+                }
                 return Err(error);
             }
         };
@@ -936,8 +1008,13 @@ impl Engine {
         let outcome = match chunked {
             Ok(outcome) => outcome,
             Err(error) => {
-                follow.owed = wake;
-                told(&mut self.index, follow);
+                let durable = self.index.cursor(id);
+                if let Some(follow) = self.units.get_mut(&id) {
+                    follow.owed = wake;
+                    io.resume(id, durable);
+                    follow.read = durable;
+                    told(&mut self.index, follow);
+                }
                 return Err(error);
             }
         };
@@ -1078,6 +1155,22 @@ impl Engine {
             let owed = std::mem::take(&mut follow.owed);
             follow.owed = merged([chunk.wake, owed].concat());
             io.resume(id, durable);
+            follow.read = durable;
+            told(&mut self.index, follow);
+        }
+    }
+
+    /// Rewinds units that finished Phase 1 (`unit_read`) when an error stops the wake before
+    /// Phase 3 lists them.
+    fn undo_reads<P: Platform>(&mut self, io: &mut P, reads: Vec<ReadUnit>) {
+        for ru in reads {
+            let durable = self.index.cursor(ru.id);
+            let Some(follow) = self.units.get_mut(&ru.id) else {
+                continue;
+            };
+            let owed = std::mem::take(&mut follow.owed);
+            follow.owed = merged([ru.asks, owed].concat());
+            io.resume(ru.id, durable);
             follow.read = durable;
             told(&mut self.index, follow);
         }
