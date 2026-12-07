@@ -6000,6 +6000,55 @@ fn a_case_sensitive_folder_cleared_without_a_record_is_asked_at_open() {
     );
 }
 
+/// Adding a second written root spelling with the same case-folded path under a `case_sensitive`
+/// folder (V5 seed 202) must mark the path touched in `dates_after` so the `Way` ancestor re-lists
+/// and the newly matched case-variant subtree answers.
+#[test]
+fn a_case_variant_root_under_a_case_sensitive_folder_answers() {
+    let mut fake = small(SourceKind::Journal);
+    made(&mut fake, "A\\ME", true, 1);
+    made(&mut fake, "A\\ME\\Apple", true, 1);
+    made(&mut fake, "A\\ME\\Apple\\keep.txt", false, 1);
+    made(&mut fake, "A\\ME\\work", true, 1);
+    made(&mut fake, "A\\ME\\work\\pair.txt", false, 1);
+    for folder in ["A", "A\\ME"] {
+        assert!(fake.disk.apply(
+            &FsOp::CaseSensitive {
+                unit: 0,
+                path: names_of(folder),
+                on: true,
+            },
+            1,
+        ));
+    }
+    let mut sc = scope();
+    sc.excluded.push("C:\\A".into());
+    // `C:\A\ME\Apple` keeps `A` and `ME` placed as `Role::Way`; `C:\A\me\WORK` has the same
+    // folded path as `C:\A\ME\work` but does not match under `case_sensitive` `A` / `ME`.
+    sc.roots.push("C:\\A\\ME\\Apple".into());
+    sc.roots.push("C:\\A\\me\\WORK".into());
+    let mut engine = engine_on(&mut fake, sc.clone(), 16);
+    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        !paths(&engine.index, &fake).contains(&"C:\\A\\ME\\work\\pair.txt".to_string()),
+        "precondition: C:\\A\\ME\\work\\pair.txt must not answer before matching-case root is added"
+    );
+    // Add the exact-case root spelling sharing the same folded path as `C:\A\me\WORK`.
+    sc.roots.push("C:\\A\\ME\\work".into());
+    engine
+        .apply_scope(&mut fake, sc, Inputs::default().filters)
+        .expect("apply_scope");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "scope change adding case-variant root did not settle"
+    );
+    let answered = paths(&engine.index, &fake);
+    assert!(
+        answered.contains(&"C:\\A\\ME\\work\\pair.txt".to_string()),
+        "matching-case root C:\\A\\ME\\work did not answer after settings_changed: {answered:?}"
+    );
+}
+
 /// `\G\.ignore` (`*.tmp`) and `\G\H\I\a.tmp`: keys 1 (the root), 2 (G), 3 (H) and 4 (I).
 fn ignored_tree() -> Fake {
     let mut ignore = leaf(".ignore");

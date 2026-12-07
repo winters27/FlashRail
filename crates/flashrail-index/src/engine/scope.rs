@@ -812,17 +812,29 @@ pub fn step(
 /// A scope's marks by folded path.
 struct Marks<'a> {
     scope: &'a UnitScope,
-    /// Each named root, and whether one there clears.
+    /// Each named root (folded path), and whether one there clears.
     roots: BTreeMap<Vec<String>, bool>,
+    /// Exact written root name spellings per folded path, so adding or removing a second
+    /// case-variant spelling under a `case_sensitive` folder marks the path touched even when
+    /// another spelling of the same folded path already existed (V5 seed 202). `clears` stays on
+    /// `roots` alone so flipping `clears` on a child root does not touch its parent's `below`.
+    written: BTreeMap<Vec<String>, BTreeSet<Vec<Vec<u8>>>>,
 }
 
 impl<'a> Marks<'a> {
     fn of(scope: &'a UnitScope) -> Self {
         let mut roots = BTreeMap::new();
+        let mut written: BTreeMap<Vec<String>, BTreeSet<Vec<Vec<u8>>>> = BTreeMap::new();
         for root in &scope.roots {
-            *roots.entry(folded_names(root)).or_insert(false) |= root.clears;
+            let key = folded_names(root);
+            *roots.entry(key.clone()).or_insert(false) |= root.clears;
+            written.entry(key).or_default().insert(root.names.clone());
         }
-        Marks { scope, roots }
+        Marks {
+            scope,
+            roots,
+            written,
+        }
     }
 
     /// The marks at exactly `path`: a root and whether it clears, and an exclusion.
@@ -833,12 +845,50 @@ impl<'a> Marks<'a> {
         )
     }
 
+    /// The written root spellings at exactly `path`.
+    fn written_at(&self, path: &[String]) -> Option<&BTreeSet<Vec<Vec<u8>>>> {
+        self.written.get(path)
+    }
+
     /// The roots below `path`.
     fn below(&self, path: &[String]) -> Vec<&Vec<String>> {
         self.roots
             .keys()
             .filter(|root| root.len() > path.len() && root.starts_with(path))
             .collect()
+    }
+
+    /// The written root spellings below `path`, paired with their folded path.
+    fn below_written(
+        &self,
+        path: &[String],
+    ) -> Vec<(&Vec<String>, &BTreeSet<Vec<Vec<u8>>>)> {
+        self.written
+            .iter()
+            .filter(|(root, _)| root.len() > path.len() && root.starts_with(path))
+            .collect()
+    }
+
+    /// Whether any root at or below `path` carries the exact written prefix `prefix`.
+    fn has_written_prefix(&self, path: &[String], prefix: &[Vec<u8>]) -> bool {
+        self.written.iter().any(|(root, spellings)| {
+            root.len() >= path.len()
+                && root.starts_with(path)
+                && spellings
+                    .iter()
+                    .any(|names| names.len() >= prefix.len() && &names[..prefix.len()] == prefix)
+        })
+    }
+
+    /// Whether `self` has a written root spelling at `path` that `other` does not.
+    fn lost_written(&self, path: &[String], other: &Marks<'_>) -> bool {
+        let Some(before) = self.written.get(path) else {
+            return false;
+        };
+        let after = other.written.get(path);
+        before
+            .iter()
+            .any(|names| after.is_none_or(|set| !set.contains(names)))
     }
 
     /// What the scope does with `path` by its names alone: Full when the last mark at or above it
@@ -877,9 +927,26 @@ pub fn dates_after(
 ) -> Dates {
     let (before, after) = (Marks::of(old), Marks::of(new));
     let touched = |path: &[String]| {
-        (0..=path.len()).any(|len| before.at(&path[..len]) != after.at(&path[..len]))
-            || before.below(path) != after.below(path)
+        (0..=path.len()).any(|len| {
+            let prefix = &path[..len];
+            before.at(prefix) != after.at(prefix)
+                || before.written_at(prefix) != after.written_at(prefix)
+        }) || before.below_written(path) != after.below_written(path)
             || before.dropped(path) != after.dropped(path)
+    };
+    // A new written root spelling whose exact prefix of length `path.len()` was not present in
+    // `before` may match a different sibling under a `case_sensitive` ancestor than the one
+    // `placed(&path)` measured, so it must take `since = stamp` rather than inheriting the other
+    // case-variant's `since` (V5 seed 202).
+    let new_case_prefix = |path: &[String]| -> bool {
+        !path.is_empty()
+            && after.written.iter().any(|(root, spellings)| {
+                root.len() >= path.len()
+                    && root.starts_with(path)
+                    && spellings
+                        .iter()
+                        .any(|names| !before.has_written_prefix(path, &names[..path.len()]))
+            })
     };
     let mut paths: BTreeSet<Vec<String>> = dates
         .entries
@@ -913,10 +980,14 @@ pub fn dates_after(
             out.entries.extend(held.cloned());
             continue;
         }
-        let since = match placed(&path) {
-            Some((Role::Full, since)) => since,
-            Some((Role::Way, since)) if used == Role::Way => since,
-            _ => stamp,
+        let since = if new_case_prefix(&path) {
+            stamp
+        } else {
+            match placed(&path) {
+                Some((Role::Full, since)) => since,
+                Some((Role::Way, since)) if used == Role::Way => since,
+                _ => stamp,
+            }
         };
         out.entries.push(Dated {
             path,
@@ -935,7 +1006,10 @@ pub fn purge_paths(old: &UnitScope, new: &UnitScope) -> Vec<Vec<String>> {
     paths.extend(before.roots.keys().cloned());
     paths
         .into_iter()
-        .filter(|path| before.used(path) == Some(Role::Full) && after.used(path) != Some(Role::Full))
+        .filter(|path| {
+            (before.used(path) == Some(Role::Full) && after.used(path) != Some(Role::Full))
+                || before.lost_written(path, &after)
+        })
         .collect()
 }
 
