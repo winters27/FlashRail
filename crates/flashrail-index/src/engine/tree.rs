@@ -1537,6 +1537,33 @@ pub fn current_tree(
             }
         }
     }
+    // An unplaced folder whose own strictly newer non-`Unlisted` listing disproves its base
+    // parent/name (e.g. moved under a named root that was later removed while its old parent was
+    // `Busy`) must not resurrect its stale base entry (V5 seed 2015).
+    for record in tables.folders.values() {
+        let key = record.header.key;
+        if record.header.outcome == Outcome::Unlisted || tree.is_placed(base, key) {
+            continue;
+        }
+        let Some(ordinal) = record.ordinal else {
+            continue;
+        };
+        let Some((parent, name)) = base.folder_parent(ordinal) else {
+            continue;
+        };
+        if tree.state_of(parent) & HERE == 0 {
+            continue;
+        }
+        let parent_key = base.folder_key(parent);
+        if record.header.stamp > tables.content_stamp(parent_key)
+            && !(record.header.parent == parent_key
+                && same_name(tree.case_of(base, parent_key), record.header.name, name))
+        {
+            if let Some(rank) = base.folder_entry(ordinal) {
+                kills.push(rank);
+            }
+        }
+    }
     for rank in kills {
         tree.kill(rank);
     }
@@ -1632,6 +1659,16 @@ pub fn current_tree(
                     Some(_) => {}
                     None if key == 0 => {}
                     None => {
+                        // Suppress an unplaced folder entry when the folder's own strictly newer
+                        // non-`Unlisted` listing disproves `(folder, name)` (V5 seed 2015).
+                        if tables.folders.get(&key).is_some_and(|record| {
+                            record.header.outcome != Outcome::Unlisted
+                                && record.header.stamp > tables.content_stamp(folder)
+                                && !(record.header.parent == folder
+                                    && same_name(case, record.header.name, name))
+                        }) {
+                            continue;
+                        }
                         let record = match source {
                             Source::Record { at, .. } => at + 1,
                             Source::Base(_) => 0,

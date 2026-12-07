@@ -7024,6 +7024,93 @@ fn a_deleted_pointer_cycle_does_not_livelock_parents_of() {
     );
 }
 
+/// When a folder moves out of a `Busy` parent (`downloads`) into a named root (`excl\sub`) and
+/// is listed there (`stamp > downloads.stamp`), removing that named root makes the moved folder
+/// unplaced (`tree.place_of == None`). Neither Step 4 (base entry after rebuild) nor Step 5
+/// (record/overlay entry) may resurrect the stale `C:\downloads\moved` entry (V5 seed 2015).
+#[test]
+fn a_moved_folder_made_unplaced_does_not_resurrect_at_its_old_parent() {
+    let has_row = |engine: &Engine, fake: &Fake, want: &str| {
+        engine
+            .search()
+            .rows(&fake.store)
+            .expect("rows")
+            .iter()
+            .any(|row| row.path == want)
+    };
+    for with_rebuild in [false, true] {
+        let mut fake = small(SourceKind::Journal);
+        made(&mut fake, "downloads", true, 10);
+        made(&mut fake, "downloads\\moved", true, 10);
+        made(&mut fake, "downloads\\moved\\a.txt", false, 10);
+        made(&mut fake, "excl", true, 10);
+        made(&mut fake, "excl\\sub", true, 10);
+        let mut sc = Scope {
+            roots: vec!["C:\\".into(), "C:\\excl\\sub".into()],
+            excluded: vec!["C:\\excl".into()],
+            ..scope()
+        };
+        let mut engine = engine_on(&mut fake, sc.clone(), 16);
+        assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+        if with_rebuild {
+            engine.index.start(true);
+            assert!(rested(&mut engine, &mut fake), "rebuild did not settle");
+        }
+        assert!(
+            has_row(&engine, &fake, "C:\\downloads\\moved"),
+            "precondition: C:\\downloads\\moved answers (rebuild={with_rebuild})"
+        );
+
+        // Hold `downloads` busy, move `downloads\moved` into `excl\sub\moved`, and wake so
+        // `moved` is listed at its new parent (`stamp > downloads.stamp`) and disappears from
+        // `downloads`.
+        assert!(
+            fake.disk
+                .hold_busy(0, &names_of("downloads"), u64::MAX, false)
+                .is_some(),
+            "hold downloads busy"
+        );
+        assert!(fake.disk.apply(
+            &FsOp::Rename {
+                unit: 0,
+                from: names_of("downloads\\moved"),
+                parent: names_of("excl\\sub"),
+                name: utf16("moved"),
+            },
+            20,
+        ));
+        for _ in 0..8 {
+            if engine.wake(&mut fake) == Woke::Idle {
+                break;
+            }
+        }
+        assert!(
+            !has_row(&engine, &fake, "C:\\downloads\\moved"),
+            "precondition: C:\\downloads\\moved must be gone once placed under excl\\sub"
+        );
+
+        // Remove named root `C:\excl\sub` (making `moved` unplaced) and reopen while `downloads`
+        // is still busy: `C:\downloads\moved` must NOT resurrect!
+        sc.roots.retain(|r| r != "C:\\excl\\sub");
+        engine
+            .apply_scope(&mut fake, sc.clone(), Inputs::default().filters)
+            .expect("apply_scope remove root");
+        assert!(
+            !has_row(&engine, &fake, "C:\\downloads\\moved"),
+            "C:\\downloads\\moved resurrected after RootRemove (rebuild={with_rebuild})"
+        );
+        drop(engine);
+        fake.store.stop(StopKind::PowerLoss);
+        fake.store.reopen();
+        fake.process_ended();
+        let reopened = engine_on(&mut fake, sc, 16);
+        assert!(
+            !has_row(&reopened, &fake, "C:\\downloads\\moved"),
+            "C:\\downloads\\moved resurrected on reopen (rebuild={with_rebuild})"
+        );
+    }
+}
+
 /// `\G\.ignore` (`*.tmp`) and `\G\H\I\a.tmp`: keys 1 (the root), 2 (G), 3 (H) and 4 (I).
 fn ignored_tree() -> Fake {
     let mut ignore = leaf(".ignore");
