@@ -1113,7 +1113,8 @@ impl Engine {
         let has_work = !follow.crawl.is_idle()
             || !follow.pending.is_empty()
             || !follow.owed.is_empty()
-            || !follow.busy_paths.is_empty();
+            || !follow.busy_paths.is_empty()
+            || self.global_heard;
         let watch = follow.info.source == SourceKind::Watch;
         let first = guarded(|| {
             let read = tables.read(io.stored())?;
@@ -1122,7 +1123,7 @@ impl Engine {
                 tree: &tree,
                 scope: &scope,
             };
-            Ok(look.asks(records, &queued, has_work, watch))
+            Ok(look.asks(records, &queued, has_work, self.global_heard, watch))
         })?;
         let Some((mut asks, mut files)) = first else {
             return Ok(Vec::new());
@@ -2561,18 +2562,24 @@ impl Look<'_, '_> {
         }
     }
 
-    /// Whether what the content says of `key` may change before its folder lists: `key`, or any
-    /// folder on its pointer chain up to `root`, is in `changed`, or is placed and owed or queued
-    /// for a listing, which judges again the kinds it holds below it; or the pointer chain stops
-    /// before `root` (an unknown/never-listed folder) while this unit still has work, a reshaping
-    /// record in this batch, or an owed listing in the tree (V5 seed 2709).
+    /// Whether what the content says of `key` may change before its folder lists: `global_heard`
+    /// is set (Phase 2 `reglobal` is about to re-evaluate global rules); `key`, or any folder on
+    /// its pointer chain up to `root`, is in `changed`, or is placed and owed or queued for a
+    /// listing; or the pointer chain stops before `root` (unknown/never-listed, disproven
+    /// pre-move pointer, or cyclic) while this unit still has work, a reshaping record in this
+    /// batch, or an owed listing in the tree (V5 seeds 2709 and 5974).
     fn changed_above(
         &self,
         key: u64,
         changed: &HashSet<u64>,
         queued: &dyn Fn(u64) -> bool,
         has_work: bool,
+        global_heard: bool,
     ) -> bool {
+        if global_heard {
+            return true;
+        }
+        let any_work = has_work || !changed.is_empty() || !self.tree.owed.is_empty();
         let mut seen: HashSet<u64> = HashSet::from([key]);
         let mut at = key;
         loop {
@@ -2586,13 +2593,22 @@ impl Look<'_, '_> {
                 return false;
             }
             let Some((parent, _)) = self.read.pointer(at) else {
-                return has_work || !changed.is_empty() || !self.tree.owed.is_empty();
+                return any_work;
             };
             if parent == 0 {
-                return has_work || !changed.is_empty() || !self.tree.owed.is_empty();
+                return any_work;
+            }
+            // A disproven pre-move pointer (`parent` is placed and current without holding `at`)
+            // tells nothing about where `at` actually lives now; treat it like `pointer == None`
+            // (V5 seed 5974).
+            if self.placed(parent)
+                && self.tree.is_current(&self.read.base, parent)
+                && self.held(parent, at).is_none()
+            {
+                return any_work;
             }
             if !seen.insert(parent) || seen.len() > CLIMB_LIMIT {
-                return false;
+                return any_work;
             }
             at = parent;
         }
@@ -2680,6 +2696,7 @@ impl Look<'_, '_> {
         records: &[Changed],
         queued: &dyn Fn(u64) -> bool,
         has_work: bool,
+        global_heard: bool,
         watch: bool,
     ) -> (Vec<(Target, bool)>, Vec<u128>) {
         let mut out: Vec<(Target, bool)> = Vec::new();
@@ -2721,7 +2738,7 @@ impl Look<'_, '_> {
                         // still owed will judge again, may be admitted now: its other names'
                         // folders are asked, as for a kept record.
                         if reasons.any(Reasons::DATA)
-                            && self.changed_above(parent, &changed, queued, has_work)
+                            && self.changed_above(parent, &changed, queued, has_work, global_heard)
                         {
                             files.extend(record.file);
                         }

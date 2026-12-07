@@ -7698,6 +7698,101 @@ fn a_rebuild_drops_an_unplaced_entry_disproven_by_its_newer_listing() {
     );
 }
 
+/// Writing through a hard link inside a folder that previously lived under a current parent,
+/// moved into an excluded folder (leaving a stale disproven pre-move pointer), and is now being
+/// rediscovered as excludes relax must still ask `io.links` so the other hard-linked name updates
+/// its `kib` and `time` at quiet rest (V5 seed 5974).
+#[test]
+fn a_write_through_a_moved_unplaced_folder_updates_its_hard_link() {
+    let row_of = |engine: &Engine, fake: &Fake, want: &str| {
+        engine
+            .search()
+            .rows(&fake.store)
+            .expect("rows")
+            .iter()
+            .find(|row| row.path == want)
+            .map(|row| (row.kib, row.time))
+    };
+    let mut fake = small(SourceKind::Journal);
+    made(&mut fake, "Users", true, 10);
+    made(&mut fake, "Users\\me", true, 10);
+    made(&mut fake, "Users\\me\\Private", true, 10);
+    made(&mut fake, "Users\\me\\Hidden", true, 10);
+    assert!(fake.disk.apply(
+        &FsOp::Create {
+            unit: 0,
+            parent: Vec::new(),
+            name: utf16("draft.md"),
+            folder: false,
+            kib: 4749,
+            hidden: false,
+            content: Vec::new(),
+        },
+        10,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Link {
+            unit: 0,
+            from: names_of("draft.md"),
+            parent: names_of("Users\\me\\Private"),
+            name: utf16("afk-2.bak"),
+        },
+        10,
+    ));
+    let mut sc = Scope {
+        roots: vec!["C:\\".into()],
+        excluded: vec!["C:\\Users\\me\\Hidden".into()],
+        ..scope()
+    };
+    let mut engine = engine_on(&mut fake, sc.clone(), 16);
+    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert_eq!(
+        row_of(&engine, &fake, "C:\\draft.md"),
+        Some((4749, 10)),
+        "precondition: C:\\draft.md starts at kib=4749, time=10"
+    );
+
+    // Move `Private` into excluded `Hidden\Private` and settle so `Users\me` re-lists without
+    // `Private`, leaving `Private` unplaced with a stale disproven pointer to `Users\me`.
+    assert!(fake.disk.apply(
+        &FsOp::Rename {
+            unit: 0,
+            from: names_of("Users\\me\\Private"),
+            parent: names_of("Users\\me\\Hidden"),
+            name: utf16("Private"),
+        },
+        20,
+    ));
+    assert!(
+        rested(&mut engine, &mut fake),
+        "move into excluded Hidden did not settle"
+    );
+
+    // Relax excludes on `Hidden` and, before waking, write `kib = 1456` at `time = 30` through
+    // `Users\me\Hidden\Private\afk-2.bak`.
+    sc.excluded.clear();
+    engine
+        .apply_scope(&mut fake, sc, Inputs::default().filters)
+        .expect("apply_scope relax");
+    assert!(fake.disk.apply(
+        &FsOp::Write {
+            unit: 0,
+            path: names_of("Users\\me\\Hidden\\Private\\afk-2.bak"),
+            kib: 1456,
+        },
+        30,
+    ));
+    assert!(
+        rested(&mut engine, &mut fake),
+        "wake after relax and write did not settle"
+    );
+    assert_eq!(
+        row_of(&engine, &fake, "C:\\draft.md"),
+        Some((1456, 30)),
+        "C:\\draft.md stayed stale after writing through moved unplaced folder"
+    );
+}
+
 /// `\G\.ignore` (`*.tmp`) and `\G\H\I\a.tmp`: keys 1 (the root), 2 (G), 3 (H) and 4 (I).
 fn ignored_tree() -> Fake {
     let mut ignore = leaf(".ignore");
