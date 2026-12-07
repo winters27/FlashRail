@@ -7275,6 +7275,7 @@
         "the_link_allowance_takes_a_write_through_a_dropped_name_until_its_folder_lists",
         "the_placeholder_allowance_takes_a_placeholder_with_no_pointer_until_its_parent_lists",
         "uncommitted_wake_listings_do_not_clear_the_link_allowance",
+        "versions_allows_link_and_placeholder_rows_across_ancestor_case_rename",
         "windows_come_from_the_model"
       ]
     },

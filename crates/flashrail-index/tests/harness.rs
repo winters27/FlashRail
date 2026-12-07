@@ -2138,6 +2138,38 @@ impl World {
             self.narrow_closed();
         }
         self.take_entries();
+        if quiet {
+            self.seed_quiet_rows();
+        }
+    }
+
+    /// A link-stale or placeholder row admitted at a quiet rest carries its stored facts under
+    /// its parent/folder key too, so an ancestor rename or move before the next quiet rest
+    /// reprojects it through `Versions` instead of failing a static path check (V5 seed 4565).
+    fn seed_quiet_rows(&mut self) {
+        for row in &self.link_rows {
+            if let Some((parents, last)) = self.since_quiet.parents(&self.model, row) {
+                for parent in parents {
+                    self.since_quiet.files.insert((
+                        row.unit,
+                        parent,
+                        last.to_string(),
+                        row.is_dir,
+                        row.kib,
+                        row.time,
+                    ));
+                }
+            }
+        }
+        for row in &self.placeholder_rows {
+            if row.kib == 0 {
+                for key in self.since_quiet.keys_at(&self.model, row) {
+                    self.since_quiet
+                        .folders
+                        .insert((row.unit, key, row.is_dir, row.time));
+                }
+            }
+        }
     }
 }
 
@@ -10285,6 +10317,223 @@ fn check_reopen_allows_row_reprojected_by_added_named_root() {
     assert!(
         w.failure.is_some(),
         "check_reopen allowed re-projected row even though before lacked the case-variant entry"
+    );
+}
+
+/// A link-stale or placeholder row admitted at a quiet rest must remain accepted by `check_rows`
+/// after an ancestor case-rename reprojects its path through `Versions`, while wrong leaf case,
+/// wrong `kib`, or wrong `demoted` bit are still rejected (V5 seed 4565).
+#[test]
+fn versions_allows_link_and_placeholder_rows_across_ancestor_case_rename() {
+    let generator = Generator::new(4565);
+    let model = world_for(&generator);
+    let path = |names: &[&str]| -> Rel { names.iter().map(|name| Name::new(name)).collect() };
+    let mut fake = Fake::new(4565);
+    let keys = fake_of(&model, &mut fake.disk);
+    let scope_now = Rc::new(RefCell::new(model.scope.clone()));
+    let mut w = World {
+        scope_now,
+        history: History::at_rest(&model),
+        model,
+        events: Vec::new(),
+        windows: Windows::default(),
+        keys,
+        since_quiet: Versions::default(),
+        closed: Vec::new(),
+        shut_since: HashSet::new(),
+        failure: None,
+        log: Vec::new(),
+        history_log: Vec::new(),
+        applied: 0,
+        step: 1,
+        order: Vec::new(),
+        in_burst: false,
+        reopen_before: None,
+        stopped_rows: None,
+        bounds: generator.bounds,
+        shown_since_rest: HashSet::new(),
+        shown_while_unadmitted: HashSet::new(),
+        roots_left: Vec::new(),
+        skips_off: false,
+        hidden_since_rest: Vec::new(),
+        returned_at: HashMap::new(),
+        roots_added: Vec::new(),
+        notify: Notify::default(),
+        owed: None,
+        held: HashMap::new(),
+        failed_row: None,
+        rest_windows: Vec::new(),
+        search: Rc::new(RefCell::new(None)),
+        rng: flashrail_match::reference::generator::Rng::new(4565),
+        stats: Stats::default(),
+        wakes: 0,
+        listed: HashMap::new(),
+        linked_writes: Vec::new(),
+        link_rows: HashSet::new(),
+        folder_moves: HashMap::new(),
+        moved_now: Vec::new(),
+        unpointed: HashMap::new(),
+        placeholder_rows: HashSet::new(),
+    };
+    let mut disk = fake.disk;
+    w.take_entries();
+    let now = 1_800_000_000u32;
+    let mut apply_one = |w: &mut World, kind: OpKind, action: Action, at: u32| {
+        let op = Op {
+            kind,
+            actions: vec![action],
+            platform: Vec::new(),
+            point: None,
+            classes: Vec::new(),
+            reused: false,
+        };
+        w.apply(0, &op, &mut disk, at);
+        w.history.changed([Reach::All]);
+        w.history.observe(&w.model);
+    };
+    apply_one(
+        &mut w,
+        OpKind::CreateFolder,
+        Action::Create {
+            unit: 1,
+            parent: Vec::new(),
+            name: Name::new("Box"),
+            kind: Kind::Folder,
+            kib: 0,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now,
+    );
+    apply_one(
+        &mut w,
+        OpKind::CreateFile,
+        Action::Create {
+            unit: 1,
+            parent: path(&["Box"]),
+            name: Name::new("item.dat"),
+            kind: Kind::File,
+            kib: 22,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now + 1,
+    );
+    apply_one(
+        &mut w,
+        OpKind::CreateFolder,
+        Action::Create {
+            unit: 1,
+            parent: path(&["Box"]),
+            name: Name::new("Cloud"),
+            kind: Kind::Folder,
+            kib: 0,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now + 2,
+    );
+    let stale_file = w
+        .model
+        .entries()
+        .into_iter()
+        .find(|row| row.path == "D:\\Box\\item.dat")
+        .expect("D:\\Box\\item.dat");
+    let stale_placeholder = w
+        .model
+        .entries()
+        .into_iter()
+        .find(|row| row.path == "D:\\Box\\Cloud")
+        .expect("D:\\Box\\Cloud");
+
+    // Advance model facts past the stale link/placeholder rows before the quiet rest resets
+    // `since_quiet`, so `since_quiet` only holds the newer facts until `seed_quiet_rows` runs.
+    apply_one(
+        &mut w,
+        OpKind::EditInPlace,
+        Action::Write {
+            unit: 1,
+            path: path(&["Box", "item.dat"]),
+            kib: 2283,
+        },
+        now + 10,
+    );
+    apply_one(
+        &mut w,
+        OpKind::TouchTime,
+        Action::Touch {
+            unit: 1,
+            path: path(&["Box", "Cloud"]),
+        },
+        now + 11,
+    );
+    w.link_rows.insert(stale_file.clone());
+    w.placeholder_rows.insert(stale_placeholder.clone());
+    w.since_quiet.restart(&HashSet::new());
+    w.take_entries();
+    w.seed_quiet_rows();
+
+    // Case-rename `D:\Box` -> `D:\bOX` after the quiet rest.
+    apply_one(
+        &mut w,
+        OpKind::CaseRenameFolder,
+        Action::Rename {
+            unit: 1,
+            from: path(&["Box"]),
+            parent: Vec::new(),
+            name: Name::new("bOX"),
+        },
+        now + 20,
+    );
+
+    // 1. Reprojected stale file & placeholder rows under `D:\bOX` must PASS `check_rows`.
+    let reprojected_file = Row {
+        path: "D:\\bOX\\item.dat".into(),
+        ..stale_file.clone()
+    };
+    let reprojected_placeholder = Row {
+        path: "D:\\bOX\\Cloud".into(),
+        ..stale_placeholder.clone()
+    };
+    assert!(
+        w.check_rows(
+            &[reprojected_file.clone(), reprojected_placeholder],
+            "reprojected link and placeholder rows"
+        ),
+        "check_rows rejected reprojected link/placeholder rows: {:?}",
+        w.failure
+    );
+
+    // 2. Wrong leaf case must still FAIL `check_rows`.
+    let wrong_leaf = Row {
+        path: "D:\\bOX\\ITEM.DAT".into(),
+        ..reprojected_file.clone()
+    };
+    assert!(
+        !w.check_rows(&[wrong_leaf], "wrong leaf case"),
+        "check_rows accepted wrong leaf case"
+    );
+    w.failure = None;
+
+    // 3. Wrong `kib` must still FAIL `check_rows`.
+    let wrong_kib = Row {
+        kib: 999,
+        ..reprojected_file.clone()
+    };
+    assert!(
+        !w.check_rows(&[wrong_kib], "wrong kib"),
+        "check_rows accepted wrong kib"
+    );
+    w.failure = None;
+
+    // 4. Wrong `demoted` bit must still FAIL `check_rows`.
+    let wrong_demoted = Row {
+        demoted: !reprojected_file.demoted,
+        ..reprojected_file
+    };
+    assert!(
+        !w.check_rows(&[wrong_demoted], "wrong demoted"),
+        "check_rows accepted wrong demoted bit"
     );
 }
 
