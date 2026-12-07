@@ -3,7 +3,8 @@
 //! Launches a real GPU-rendered GPUI `SettingsView` window backed by a richly
 //! seeded in-memory `FakeSettingsBrain` (zero writes to real user preferences),
 //! steps through representative panels, themes, and narrow drawer/search states,
-//! and writes real DWM-composed PNG captures using `tiny_skia::Pixmap::encode_png`.
+//! and writes real PNG captures via `flashrail_core::capture::window`
+//! (`PrintWindow(PW_RENDERFULLCONTENT)` cropped to `DWMWA_EXTENDED_FRAME_BOUNDS`).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -27,11 +28,6 @@ use flashrail_core::update::{Progress as UpdateProgress, UpdateState};
 use gpui_kit::{App, AsyncApp};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
-use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
-    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
-    HGDIOBJ, SRCCOPY,
-};
 use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
 use crate::ui::drain::{place_window_between_updates, show_window_between_updates};
@@ -315,41 +311,6 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
     Ok(())
 }
 
-struct ScreenDc(HDC);
-impl Drop for ScreenDc {
-    fn drop(&mut self) {
-        // SAFETY: `self.0` was returned by `GetDC(None)` and validated non-null.
-        let _ = unsafe { ReleaseDC(None, self.0) };
-    }
-}
-
-struct MemoryDc(HDC);
-impl Drop for MemoryDc {
-    fn drop(&mut self) {
-        // SAFETY: `self.0` was returned by `CreateCompatibleDC` and validated non-null.
-        let _ = unsafe { DeleteDC(self.0) };
-    }
-}
-
-struct OwnedBitmap(HBITMAP);
-impl Drop for OwnedBitmap {
-    fn drop(&mut self) {
-        // SAFETY: `self.0` was returned by `CreateCompatibleBitmap` and validated non-null.
-        let _ = unsafe { DeleteObject(self.0.into()) };
-    }
-}
-
-struct SelectedObject {
-    dc: HDC,
-    previous: HGDIOBJ,
-}
-impl Drop for SelectedObject {
-    fn drop(&mut self) {
-        // SAFETY: restores the prior GDI object into `self.dc` before the bitmap/DC drop.
-        let _ = unsafe { SelectObject(self.dc, self.previous) };
-    }
-}
-
 fn capture_window_png(hwnd_raw: isize, dest: &Path) -> Result<(u32, u32), String> {
     let h = HWND(hwnd_raw as *mut core::ffi::c_void);
     let mut rect = RECT::default();
@@ -373,95 +334,16 @@ fn capture_window_png(hwnd_raw: isize, dest: &Path) -> Result<(u32, u32), String
         return Err(format!("invalid window bounds {width}x{height}"));
     }
 
-    let mut bgra = vec![0u8; (width * height * 4) as usize];
-    {
-        // SAFETY: every GDI handle is validated on creation and released in reverse order
-        // by RAII drop guards on both success and error paths (M2).
-        let screen = unsafe { GetDC(None) };
-        if screen.is_invalid() {
-            return Err("GetDC(None) returned null".to_string());
-        }
-        let screen = ScreenDc(screen);
-
-        let memory = unsafe { CreateCompatibleDC(Some(screen.0)) };
-        if memory.is_invalid() {
-            return Err("CreateCompatibleDC returned null".to_string());
-        }
-        let memory = MemoryDc(memory);
-
-        let bitmap = unsafe { CreateCompatibleBitmap(screen.0, width, height) };
-        if bitmap.is_invalid() {
-            return Err("CreateCompatibleBitmap returned null".to_string());
-        }
-        let bitmap = OwnedBitmap(bitmap);
-
-        let previous = unsafe { SelectObject(memory.0, bitmap.0.into()) };
-        if previous.is_invalid() {
-            return Err("SelectObject failed".to_string());
-        }
-        let _selected = SelectedObject {
-            dc: memory.0,
-            previous,
-        };
-
-        unsafe {
-            BitBlt(
-                memory.0,
-                0,
-                0,
-                width,
-                height,
-                Some(screen.0),
-                rect.left,
-                rect.top,
-                SRCCOPY,
-            )
-            .map_err(|e| format!("BitBlt: {e}"))?;
-
-            let mut info = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: width,
-                    biHeight: -height,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let scanlines = GetDIBits(
-                memory.0,
-                bitmap.0,
-                0,
-                height as u32,
-                Some(bgra.as_mut_ptr().cast()),
-                &mut info,
-                DIB_RGB_COLORS,
-            );
-            if scanlines == 0 {
-                return Err("GetDIBits returned 0 scanlines".to_string());
-            }
-        }
-    }
-
-    let mut pixmap = tiny_skia::Pixmap::new(width as u32, height as u32)
-        .ok_or_else(|| "could not allocate Pixmap".to_string())?;
-    for (src, dst) in bgra
-        .chunks_exact(4)
-        .zip(pixmap.data_mut().chunks_exact_mut(4))
-    {
-        dst[0] = src[2];
-        dst[1] = src[1];
-        dst[2] = src[0];
-        dst[3] = 255;
-    }
-
-    let png = pixmap
-        .encode_png()
-        .map_err(|e| format!("encode_png failed: {e}"))?;
+    // Reuse flashrail-core's PrintWindow(PW_RENDERFULLCONTENT) window capture
+    // cropped to DWMWA_EXTENDED_FRAME_BOUNDS so invisible resize borders are
+    // stripped and overlapping windows never occlude the capture.
+    let privacy = flashrail_core::privacy::Privacy::default();
+    let allowed = flashrail_core::privacy::allow(&privacy)?;
+    let shot =
+        flashrail_core::capture::window(&allowed, hwnd_raw, (rect.left, rect.top, width, height))?;
+    let png = shot.to_png()?;
     std::fs::write(dest, png).map_err(|e| format!("write {}: {e}", dest.display()))?;
-    Ok((width as u32, height as u32))
+    Ok((shot.width as u32, shot.height as u32))
 }
 
 fn seeded_preview_brain() -> Arc<FakeSettingsBrain> {

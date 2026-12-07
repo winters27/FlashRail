@@ -519,6 +519,8 @@ pub fn current(cx: &gpui_kit::App) -> Option<Entity<LauncherView>> {
 }
 
 /// The launcher's view.
+type FooterBounds = Vec<(&'static str, gpui_kit::Bounds<gpui_kit::Pixels>)>;
+
 pub struct LauncherView {
     field: Entity<InputState>,
     colours: RowColours,
@@ -685,9 +687,8 @@ pub struct LauncherView {
     /// that knows where it is), and where the pointer is: a control is lit when the pointer is
     /// inside the bounds it was last painted at, never by a hover event that a control no longer
     /// drawn would never end.
-    footer_at:
-        std::rc::Rc<std::cell::RefCell<Vec<(&'static str, gpui_kit::Bounds<gpui_kit::Pixels>)>>>,
-    footer_drawn: Vec<(&'static str, gpui_kit::Bounds<gpui_kit::Pixels>)>,
+    footer_at: std::rc::Rc<std::cell::RefCell<FooterBounds>>,
+    footer_drawn: FooterBounds,
     footer_last: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
     mouse: gpui_kit::Point<gpui_kit::Pixels>,
     pointer_in_list: bool,
