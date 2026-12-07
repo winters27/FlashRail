@@ -198,6 +198,10 @@ pub struct Tree {
     pub roots: Vec<(u16, u64)>,
     /// The roots (their index in the unit's scope) whose walk owes a `look` on its way.
     pub ways: Vec<u16>,
+    /// Indices into `scope.dates.entries` whose `Kind::Partial` / `Kind::Link` `Shut` child
+    /// currently makes its `current == true` parent owe a listing (`durable(at) < child.since`),
+    /// so `switch_dates` preserves and bumps them past `floor` across a rebuild (V5 seed 422).
+    pub shut_dates: Vec<u16>,
     /// Placed, current Full parents holding a showing `Partial` placeholder (`(partial_key,
     /// parent_key)`), sorted, so `Look::placeholder` finds a placeholder with no pointer of its
     /// own (V5 seed 59).
@@ -1386,7 +1390,7 @@ pub fn current_tree(
     // is never entered by step 1 or 2, so its parent's entry for it (its own time, kind, or
     // presence) may predate the exclusion while records on it were dropped (D342, seed 990).
     // When its parent is open and older than the child's date, the parent owes a listing alone.
-    for dated in &dates.entries {
+    for (dated_at, dated) in dates.entries.iter().enumerate() {
         let Some((last, above)) = dated.path.split_last() else {
             continue;
         };
@@ -1446,6 +1450,7 @@ pub fn current_tree(
                 let child = walk_rule.child(&walk, case, &entry.name, entry.kind, entry.key);
                 if child.shows && child.role == Role::Shut && durable(at) < child.since {
                     owed.push(at);
+                    tree.shut_dates.push(dated_at as u16);
                 }
             }
         }
@@ -1460,6 +1465,9 @@ pub fn current_tree(
     tree.roots.dedup();
     tree.ways.sort_unstable();
     tree.ways.dedup();
+    tree.shut_dates.sort_unstable();
+    tree.shut_dates.dedup();
+    tree.shut_dates.shrink_to_fit();
     tree.partials.sort_unstable();
     tree.partials.dedup();
     tree.partials.shrink_to_fit();

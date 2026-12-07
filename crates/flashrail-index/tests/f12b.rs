@@ -6457,6 +6457,125 @@ fn a_case_variant_root_does_not_blind_its_case_sensitive_sibling() {
     );
 }
 
+/// Baking a `current == true` folder into `new_base` during a rebuild switch raises its effective
+/// `durable(folder)` to `floor`. `switch_dates` must preserve and bump any unpaid `ways` debt
+/// (V5 seed 422, e.g. a `Refused` folder with a new sub-root below it) and any unpaid dated
+/// `Partial`/`Link` `Shut` debt (sibling at `tree.rs:1448`) above `floor` so the folder stays
+/// owed after the switch and answers at quiet rest.
+#[test]
+fn a_switch_preserves_unpaid_way_and_dated_shut_debts_past_floor() {
+    // Part 1 (Seed 422): `Refused` folder `C:\R` (current == true) owes a way for `C:\R\sub\leaf`.
+    {
+        let mut fake = small(SourceKind::Journal);
+        made(&mut fake, "R", true, 1);
+        made(&mut fake, "R\\sub", true, 1);
+        made(&mut fake, "R\\sub\\leaf", true, 1);
+        made(&mut fake, "R\\sub\\leaf\\keep.txt", false, 1);
+        assert!(fake.disk.apply(
+            &FsOp::Refused {
+                unit: 0,
+                path: names_of("R"),
+                on: true,
+                record: false,
+            },
+            2,
+        ));
+        let r_key = fake
+            .disk
+            .node(0, &names_of("R"))
+            .expect("R on disk")
+            .key as u64;
+        let mut sc = scope();
+        let mut engine = engine_on(&mut fake, sc.clone(), 16);
+        assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+        // Add a named root below refused `C:\R`, making `C:\R` owed via `tree.ways`.
+        sc.roots.push("C:\\R\\sub\\leaf".into());
+        engine
+            .apply_scope(&mut fake, sc, Inputs::default().filters)
+            .expect("apply_scope");
+        assert!(
+            engine.index.tree(0).expect("tree").owes(r_key)
+                && !engine.index.tree(0).expect("tree").ways.is_empty(),
+            "precondition: C:\\R must be owed via tree.ways before rebuild"
+        );
+        // Run rebuild + switch directly without waking the follower (so `C:\R` stays un-relisted
+        // while `floor` rises above the scope-change stamp).
+        engine.index.start(true);
+        while engine.index.wants_a_step() {
+            engine.index.step(&mut fake).expect("rebuild step");
+        }
+        let tree_after = engine.index.tree(0).expect("tree after switch");
+        assert!(
+            tree_after.owes(r_key) && !tree_after.ways.is_empty(),
+            "switch erased unpaid way debt on C:\\R (ways={:?}, owed={:?})",
+            tree_after.ways,
+            tree_after.owed
+        );
+        // Once `C:\R` is readable again and the follower settles, `keep.txt` must answer.
+        assert!(fake.disk.apply(
+            &FsOp::Refused {
+                unit: 0,
+                path: names_of("R"),
+                on: false,
+                record: false,
+            },
+            3,
+        ));
+        assert!(rested(&mut engine, &mut fake), "settle after switch");
+        assert!(
+            paths(&engine.index, &fake).contains(&"C:\\R\\sub\\leaf\\keep.txt".to_string()),
+            "C:\\R\\sub\\leaf\\keep.txt did not answer after switch: {:?}",
+            paths(&engine.index, &fake)
+        );
+    }
+
+    // Part 2 (Sibling at tree.rs:1448): `Full` folder `C:\A` (current == true) holds a `Kind::Link`
+    // child `C:\A\lnk` whose exclusion is removed right before a rebuild switch.
+    {
+        let mut fake = small(SourceKind::Journal);
+        made(&mut fake, "A\\lnk", true, 1);
+        assert!(fake.disk.apply(
+            &FsOp::Reparse {
+                unit: 0,
+                path: names_of("A\\lnk"),
+                on: true,
+            },
+            2,
+        ));
+        let a_key = fake
+            .disk
+            .node(0, &names_of("A"))
+            .expect("A on disk")
+            .key as u64;
+        let mut sc = scope();
+        sc.excluded.push("C:\\A\\lnk".into());
+        let mut engine = engine_on(&mut fake, sc.clone(), 16);
+        assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+        // Remove the exclusion on `C:\A\lnk`: `C:\A` stays `current == true` and becomes owed via
+        // the dated `Kind::Link` loop (`shut_dates`).
+        sc.excluded.clear();
+        engine
+            .apply_scope(&mut fake, sc, Inputs::default().filters)
+            .expect("apply_scope unexclude");
+        assert!(
+            engine.index.tree(0).expect("tree").owes(a_key)
+                && !engine.index.tree(0).expect("tree").shut_dates.is_empty(),
+            "precondition: C:\\A must be owed via shut_dates before rebuild"
+        );
+        engine.index.start(true);
+        while engine.index.wants_a_step() {
+            engine.index.step(&mut fake).expect("rebuild step");
+        }
+        let tree_after = engine.index.tree(0).expect("tree after switch");
+        assert!(
+            tree_after.owes(a_key) && !tree_after.shut_dates.is_empty(),
+            "switch erased unpaid dated Partial/Link debt on C:\\A (shut_dates={:?}, owed={:?})",
+            tree_after.shut_dates,
+            tree_after.owed
+        );
+    }
+}
+
 /// `\G\.ignore` (`*.tmp`) and `\G\H\I\a.tmp`: keys 1 (the root), 2 (G), 3 (H) and 4 (I).
 fn ignored_tree() -> Fake {
     let mut ignore = leaf(".ignore");

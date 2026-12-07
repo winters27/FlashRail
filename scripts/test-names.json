@@ -7088,6 +7088,7 @@
         "a_stale_holder_of_a_folder_owed_elsewhere_is_asked",
         "a_stop_ends_every_read",
         "a_switch_carries_the_dates_above_its_floor",
+        "a_switch_preserves_unpaid_way_and_dated_shut_debts_past_floor",
         "a_system_folder_is_dropped_by_the_rule",
         "a_table_without_its_file_answers_from_memory",
         "a_table_write_failing_after_the_commit_keeps_the_index_whole",

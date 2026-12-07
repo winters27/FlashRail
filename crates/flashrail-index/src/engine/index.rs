@@ -769,15 +769,18 @@ fn unlisted_passing(
 }
 
 /// The table the switch's list carries (SECTION-SCOPE 2.5), by the new tree derived over the new
-/// base and the tail in memory: an entry goes when both its stamps are at or below the new floor
-/// and, for a carried path, every folder above it is current in the new tree; a root whose way
-/// the new tree still owes is marked `marked`, a stamp above the floor.
+/// base and the tail in memory (plus any unpaid `ways` / `shut_dates` debts from `old_tree` whose
+/// `current == true` folder was baked into `new_base`, inflating `durable()` to `floor`, V5 seed
+/// 422): an entry goes when both its stamps are at or below the new floor and, for a carried path,
+/// every folder above it is current in the new tree; a root whose way or dated `Partial`/`Link`
+/// child is still owed is bumped to `marked`, a stamp above the floor.
 fn switch_dates(
     io: &dyn Storage,
     base: &Arc<Base>,
     floor: u64,
     scope: &StoredScope,
     root: u64,
+    old_tree: &Tree,
     tail: &[Repl],
     marked: u64,
 ) -> Result<Dates, StoreError> {
@@ -814,19 +817,53 @@ fn switch_dates(
         .iter()
         .map(|root| root.names.as_slice())
         .collect();
+    // Union unpaid dated `Partial`/`Link` debts from `old_tree` (before `floor` inflated
+    // `durable(parent)` on baked `current == true` folders) and `tree`.
+    let mut shut_dates: Vec<u16> = old_tree
+        .shut_dates
+        .iter()
+        .chain(&tree.shut_dates)
+        .copied()
+        .collect();
+    shut_dates.sort_unstable();
+    shut_dates.dedup();
+    let shut_paths: HashSet<&[String]> = shut_dates
+        .iter()
+        .filter_map(|&at| scope.dates.entries.get(usize::from(at)))
+        .map(|entry| entry.path.as_slice())
+        .collect();
     let mut out = Dates::default();
-    for entry in &scope.dates.entries {
+    for (idx, entry) in scope.dates.entries.iter().enumerate() {
+        let is_shut = shut_dates.binary_search(&(idx as u16)).is_ok();
+        if is_shut {
+            out.entries.push(Dated {
+                since: entry.since.max(marked),
+                marked: entry.marked.max(marked),
+                ..entry.clone()
+            });
+            continue;
+        }
         let low = entry.since <= floor && entry.marked <= floor;
+        let keep_sibling_written =
+            entry.written.is_some() && shut_paths.contains(entry.path.as_slice());
         let is_named = match entry.written.as_deref() {
             Some(written) => named_written.contains(written),
             None => named_folded.contains(&entry.path),
         };
         let carried = entry.since < entry.marked && !is_named;
-        if !low || (carried && !tree.path_current(&read, &entry.path, entry.written.as_deref())) {
+        if !low
+            || keep_sibling_written
+            || (carried && !tree.path_current(&read, &entry.path, entry.written.as_deref()))
+        {
             out.entries.push(entry.clone());
         }
     }
-    for &at in &tree.ways {
+    // Union unpaid way debts from `old_tree` (before `floor` inflated `durable(folder)` on baked
+    // `current == true` folders, V5 seed 422) and `tree`.
+    let mut ways: Vec<u16> = old_tree.ways.iter().chain(&tree.ways).copied().collect();
+    ways.sort_unstable();
+    ways.dedup();
+    for at in ways {
         let root_names = &scope.scope.roots[usize::from(at)].names;
         let path = folded_path(root_names);
         let mut bumped = false;
@@ -2238,6 +2275,7 @@ impl Index {
                 floor,
                 &unit.scope,
                 unit.meta.root,
+                &unit.tree,
                 &tail,
                 marked,
             )
