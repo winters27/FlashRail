@@ -7290,6 +7290,95 @@ fn a_rewrite_and_reopen_keep_a_returned_placeholder_entry() {
     );
 }
 
+/// When a placed `Kind::Link` folder moves from a stale (`Busy`) base holder `src` into a current
+/// folder `dst`, a rebuild strips `lnk` out of `dst` in `new_base` because `tree.place_of` still
+/// points at `src`. `Index::switch` must carry `dst`'s stripped `lnk` entry in the tail so that
+/// once `src` un-busies and drops `lnk`, `C:\dst\lnk` still answers at rest and after reopen
+/// (V5 seed 2334).
+#[test]
+fn a_rebuild_keeps_a_placed_child_stripped_from_a_newer_holder() {
+    let has_row = |engine: &Engine, fake: &Fake, want: &str| {
+        engine
+            .search()
+            .rows(&fake.store)
+            .expect("rows")
+            .iter()
+            .any(|row| row.path == want)
+    };
+    let mut fake = small(SourceKind::Journal);
+    made(&mut fake, "src", true, 10);
+    made(&mut fake, "src\\lnk", true, 10);
+    made(&mut fake, "dst", true, 10);
+    assert!(fake.disk.apply(
+        &FsOp::Reparse {
+            unit: 0,
+            path: names_of("src\\lnk"),
+            on: true,
+        },
+        10,
+    ));
+    let mut sc = scope();
+    sc.roots.push("C:\\src\\lnk".into());
+    let mut engine = engine_on(&mut fake, sc.clone(), 16);
+    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    engine.index.start(true);
+    assert!(rested(&mut engine, &mut fake), "initial rebuild did not settle");
+    assert!(
+        has_row(&engine, &fake, "C:\\src\\lnk"),
+        "precondition: C:\\src\\lnk must answer after initial rebuild"
+    );
+
+    // Hold `src` busy, move `src\lnk` into `dst\lnk`, and wake so `dst` lists `lnk` while `src`
+    // remains stale and `base` still places `lnk` under `src`.
+    assert!(
+        fake.disk
+            .hold_busy(0, &names_of("src"), u64::MAX, false)
+            .is_some(),
+        "hold src busy"
+    );
+    assert!(fake.disk.apply(
+        &FsOp::Rename {
+            unit: 0,
+            from: names_of("src\\lnk"),
+            parent: names_of("dst"),
+            name: utf16("lnk"),
+        },
+        20,
+    ));
+    assert!(rested(&mut engine, &mut fake), "dst listing did not settle");
+
+    // Run a full rebuild + switch while `src` is still busy: `LiveTree::live` strips `lnk` out of
+    // `dst` in `new_base`, and `Index::switch` must preserve `lnk` in `dst`'s tail.
+    engine.index.start(true);
+    assert!(
+        rested_in(&mut engine, &mut fake, 128),
+        "rebuild while src busy did not settle"
+    );
+    assert!(
+        engine.index.job().is_none(),
+        "rebuild did not complete its switch"
+    );
+
+    // Un-busy `src`, nudge it so it re-lists and drops `lnk`, and settle: `C:\dst\lnk` must answer
+    // at quiet rest and survive a `Kill` reopen.
+    fake.disk.unit_mut(0).expect("unit 0").busy.clear();
+    made(&mut fake, "src\\poke.txt", false, 30);
+    assert!(rested(&mut engine, &mut fake), "un-busy src did not settle");
+    assert!(
+        has_row(&engine, &fake, "C:\\dst\\lnk"),
+        "C:\\dst\\lnk was lost after rebuild + src relist"
+    );
+    drop(engine);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+    let reopened = engine_on(&mut fake, sc, 16);
+    assert!(
+        has_row(&reopened, &fake, "C:\\dst\\lnk"),
+        "C:\\dst\\lnk was lost on Kill reopen"
+    );
+}
+
 /// `\G\.ignore` (`*.tmp`) and `\G\H\I\a.tmp`: keys 1 (the root), 2 (G), 3 (H) and 4 (I).
 fn ignored_tree() -> Fake {
     let mut ignore = leaf(".ignore");

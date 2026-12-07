@@ -330,6 +330,9 @@ pub struct Index {
     building: Option<rebuild::Building>,
     /// The new base a rebuild read back and checked, kept for its switch and every retry of it.
     built: Option<Arc<Base>>,
+    /// Per current folder, child keys stripped from `built` by `place_of` at `L`, kept for the
+    /// switch and every retry of it so `switch` carries them in the new tail (V5 seed 2334).
+    built_trimmed: HashMap<u64, HashSet<u64>>,
     /// Each unit's rebuilds that ended without an install, until one installs.
     retries: BTreeMap<u32, RetryState>,
     /// The one memory state, and how long a due rebuild waited for it last.
@@ -363,6 +366,8 @@ struct LiveTree<'a> {
     scope: &'a StoredScope,
     /// `kept_of` the tables and the tree, worked out at the build's first read.
     kept: &'a mut Option<HashMap<u64, u64>>,
+    /// Per current folder, child keys stripped from `new_base` by `place_of` (V5 seed 2334).
+    trimmed: &'a mut HashMap<u64, HashSet<u64>>,
 }
 
 impl Live for LiveTree<'_> {
@@ -443,10 +448,47 @@ impl LiveTree<'_> {
     /// A current folder: its content but the children placed elsewhere. A blind one: `Unlisted`,
     /// with its passing children, its probes and its rule files. One placed nowhere, or Shut:
     /// `None`, which the build writes `Unlisted` and empty.
-    fn live(&self, tables: &Read<'_>, key: u64) -> Option<FolderContent> {
+    fn live(&mut self, tables: &Read<'_>, key: u64) -> Option<FolderContent> {
         let base = &tables.base;
         if !self.tree.is_placed(base, key) {
             return None;
+        }
+        let content = tables.content(key).unwrap_or_default();
+        if self.tree.is_current(base, key) {
+            let header = tables.header(key)?;
+            let mut entries = Vec::with_capacity(content.len());
+            for entry in content {
+                if !entry.kind.placed() {
+                    entries.push(entry);
+                    continue;
+                }
+                match self.tree.place_of(base, entry.key) {
+                    Some((parent, name)) if parent == key && name == entry.name => {
+                        entries.push(entry);
+                    }
+                    Some(_) => {
+                        // Track `place_of`-stripped entries (never `kept_of`-stripped entries) so
+                        // `Index::switch` preserves them in the tail until the stale holder clears
+                        // (V5 seed 2334).
+                        self.trimmed.entry(key).or_default().insert(entry.key);
+                    }
+                    None => {
+                        let keep = self
+                            .kept
+                            .as_ref()
+                            .and_then(|kept| kept.get(&entry.key))
+                            .is_none_or(|at| *at == key);
+                        if keep {
+                            entries.push(entry);
+                        }
+                    }
+                }
+            }
+            return Some(FolderContent {
+                outcome: header.outcome,
+                case_sensitive: header.case_sensitive,
+                entries,
+            });
         }
         let here = |entry: &Entry| {
             !entry.kind.placed()
@@ -459,15 +501,6 @@ impl LiveTree<'_> {
                         .is_none_or(|at| *at == key),
                 }
         };
-        let content = tables.content(key).unwrap_or_default();
-        if self.tree.is_current(base, key) {
-            let header = tables.header(key)?;
-            return Some(FolderContent {
-                outcome: header.outcome,
-                case_sensitive: header.case_sensitive,
-                entries: content.into_iter().filter(|entry| here(entry)).collect(),
-            });
-        }
         let scope = &self.scope.scope;
         let dates = &self.scope.dates;
         let context = self.tree.context_of(base, scope, dates, key)?;
@@ -925,6 +958,7 @@ impl Index {
             blocked_by: None,
             building: None,
             built: None,
+            built_trimmed: HashMap::new(),
             retries: BTreeMap::new(),
             memory: MemoryState::new(Rules::Windows),
             memory_wait_ms: 0,
@@ -2228,16 +2262,43 @@ impl Index {
             let was = unit.tables.read(io.stored())?;
             let new = fresh.read(io.stored())?;
             let (tree, scope) = (&unit.tree, &unit.scope);
-            let mut keys: Vec<u64> = was.folders.keys().collect();
+            let mut keys: Vec<u64> = was
+                .folders
+                .keys()
+                .chain(self.built_trimmed.keys().copied())
+                .collect();
             keys.sort_unstable();
+            keys.dedup();
             for key in keys {
-                let Some(folder) = was.folders.get(&key) else {
-                    continue;
-                };
-                // Records written after L.
-                if folder.at < snapshot {
+                let folder = was.folders.get(&key);
+                // Records written after L. For a current folder whose snapshot content had a
+                // child stripped from `new_base` by `place_of`, carry those trimmed entries into
+                // the tail so `held_twice` and the child survive until the stale holder re-lists
+                // (V5 seed 2334).
+                let after_snapshot = folder.is_some_and(|folder| folder.at >= snapshot);
+                if !after_snapshot {
+                    if let Some(trimmed) = self.built_trimmed.get(&key) {
+                        if tree.is_placed(&was.base, key) && tree.is_current(&was.base, key) {
+                            if let Some(ordinal) = new.base.ordinal(key) {
+                                if let Some(mut repl) = was.rebased(&new, floor, key) {
+                                    repl.changed.retain(|entry| trimmed.contains(&entry.key));
+                                    repl.removed.clear();
+                                    repl.dates.clear();
+                                    if !repl.changed.is_empty() {
+                                        repl.header.stamp = repl.header.stamp.max(floor);
+                                        repl.total = new.base.child_count(ordinal) as u32
+                                            + repl.changed.len() as u32;
+                                        tail.push(repl);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     continue;
                 }
+                let Some(folder) = folder else {
+                    continue;
+                };
                 if !tree.is_placed(&was.base, key) && !tree.owes(key) {
                     // Unreached: a folder the new base holds keeps an `Unlisted` marker with its
                     // own record's parent, name and path, so a climb by pointers follows its last
@@ -2380,6 +2441,7 @@ impl Index {
         self.job = None;
         self.waiting = false;
         self.built = None;
+        self.built_trimmed.clear();
         self.retries.remove(&id);
         self.publish_retiring(io, old_maps, gone)?;
         old_tables.close(io.storage())?;

@@ -80,6 +80,7 @@ impl Index {
         if let Some(built) = self.built.take() {
             let_go(io, &built);
         }
+        self.built_trimmed.clear();
         self.job = None;
         self.waiting = false;
         self.blocked = false;

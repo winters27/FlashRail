@@ -741,8 +741,7 @@ impl<'a> Read<'a> {
     /// those dates, and its newest header. `None` when that is nothing and the header is the
     /// base's.
     pub fn rebased(&self, onto: &Read<'_>, floor: u64, key: u64) -> Option<Repl> {
-        let folder = self.folders.get(&key)?;
-        let header = folder.header.owned();
+        let header = self.header(key)?;
         let now = self.content(key).unwrap_or_default();
         let ordinal = onto.base.ordinal(key);
         let mut steps = 0;

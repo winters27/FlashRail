@@ -1,7 +1,7 @@
 //! The rebuild (design 6.1): begun at `L`, built a step at a time over tables of its own with
 //! batches between, flushed, read back, and handed to the switch.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::super::base::{self, Base, Mapping};
@@ -34,6 +34,9 @@ pub(super) struct Building {
     upto: u64,
     /// The folders the build writes in one holder alone (`kept_of`), once the snapshot is in.
     kept: Option<HashMap<u64, u64>>,
+    /// Per current folder, child keys stripped from `new_base` by `place_of` because another
+    /// (stale) holder still placed them at `L` (V5 seed 2334).
+    trimmed: HashMap<u64, HashSet<u64>>,
 }
 
 impl Building {
@@ -162,6 +165,7 @@ impl Index {
         tables.list = Some(list);
         self.deletes.forgive(&build::files_of(id, n));
         self.deletes.forgive(&[storage::list_name(id, n, 0)]);
+        self.built_trimmed.clear();
         self.building = Some(Building {
             job: BuildJob::new(plan),
             tables,
@@ -171,6 +175,7 @@ impl Index {
             at: HEADER as u64,
             upto: snapshot,
             kept: None,
+            trimmed: HashMap::new(),
         });
         self.job = Some(Job::Rebuild {
             unit: id,
@@ -200,6 +205,7 @@ impl Index {
                 Ok(())
             }
             Ok(Went::Built) => {
+                self.built_trimmed = std::mem::take(&mut building.trimmed);
                 building.close(io)?;
                 self.counts.rebuilds += 1;
                 self.job = built;
@@ -259,6 +265,7 @@ impl Index {
             tree: &building.tree,
             scope: &building.scope,
             kept: &mut building.kept,
+            trimmed: &mut building.trimmed,
         };
         let job = &mut building.job;
         let memory = &self.memory;
