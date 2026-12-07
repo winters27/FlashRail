@@ -737,3 +737,95 @@ fn settings_recorder_clear_reports_restored_default_and_ctrl_w_closes_over_dropd
     harness.cx.run_until_parked();
     assert_eq!(closed_count.load(Ordering::SeqCst), 1);
 }
+
+#[gpui::test]
+fn settings_multi_save_batch_keeps_save_one_when_earlier_external_arrives(cx: &mut TestAppContext) {
+    let (save_tx, save_rx) = async_channel::bounded::<()>(1);
+    let brain = Arc::new(FakeSettingsBrain::new());
+    let harness = open_settings(cx, brain.clone());
+
+    brain.with_state(|s| {
+        s.save_gate = Some(save_rx);
+    });
+
+    // Save #1 (paused) sets notes = true; edit #2 queues detailed_log = true.
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.update_prefs(|p| p.general.notes = true, cx);
+            view.update_prefs(|p| p.general.detailed_log = true, cx);
+        });
+    });
+
+    // An external PreferencesChanged captured BEFORE Save #1 (notes = false,
+    // theme = Oilslick) arrives while Save #1 is still in flight.
+    let mut external = flashrail_core::preferences::Preferences::default();
+    external.general.notes = false;
+    external.appearance.theme = Theme::Oilslick;
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.apply_preferences(external, cx);
+        });
+    });
+
+    // Release Save #1 -> Save #2 runs and finishes -> batch_base merge must keep
+    // BOTH Save #1 (notes = true) AND Save #2 (detailed_log = true) AND external theme (M1).
+    let _ = save_tx.try_send(());
+    harness.cx.run_until_parked();
+
+    assert!(harness
+        .view
+        .read_with(harness.cx, |v, _| v.prefs().general.notes));
+    assert!(harness
+        .view
+        .read_with(harness.cx, |v, _| v.prefs().general.detailed_log));
+    assert_eq!(
+        harness
+            .view
+            .read_with(harness.cx, |v, _| v.prefs().appearance.theme),
+        Theme::Oilslick
+    );
+}
+
+#[gpui::test]
+fn settings_close_awaits_in_flight_save_before_sending_final_patch(cx: &mut TestAppContext) {
+    let (save_tx, save_rx) = async_channel::bounded::<()>(1);
+    let brain = Arc::new(FakeSettingsBrain::new());
+    let harness = open_settings(cx, brain.clone());
+
+    brain.with_state(|s| {
+        s.save_gate = Some(save_rx);
+    });
+
+    // Save #1 pauses in flight; Edit #2 queues pending_save.
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.update_prefs(|p| p.general.notes = true, cx);
+            view.update_prefs(|p| p.general.detailed_log = true, cx);
+        });
+    });
+
+    // Close window while Save #1 is still blocked on save_gate (M2).
+    harness.cx.update(|window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.will_close(window, cx);
+        });
+    });
+
+    // Final patch MUST NOT have run while Save #1 is still blocked!
+    assert_eq!(
+        brain
+            .calls()
+            .iter()
+            .filter(|c| **c == SettingsCall::SetPreferences)
+            .count(),
+        0,
+        "deferred final save must wait for Save #1 before calling patch_preferences"
+    );
+
+    // Release Save #1 -> Save #1 finishes first, then deferred final patch persists Edit #2.
+    let _ = save_tx.try_send(());
+    harness.cx.run_until_parked();
+
+    assert!(brain.prefs().general.notes);
+    assert!(brain.prefs().general.detailed_log);
+}

@@ -71,6 +71,28 @@ const HIGHLIGHT_PULSE_DURATION: Duration = Duration::from_millis(900);
 /// Callback invoked by custom Windows caption buttons in the titlebar.
 type CaptionPress = Box<dyn Fn(&mut SettingsView, &mut Window, &mut Context<SettingsView>)>;
 
+/// Owned by the `schedule_save` async task so waiters are woken strictly when
+/// the in-flight `patch_preferences` future actually completes, even if
+/// `SettingsView` is dropped on window close (M2).
+struct SaveDoneGuard(Arc<std::sync::Mutex<Vec<async_channel::Sender<()>>>>);
+
+impl Drop for SaveDoneGuard {
+    fn drop(&mut self) {
+        let mut waiters = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        for tx in waiters.drain(..) {
+            let _ = tx.try_send(());
+        }
+    }
+}
+
+/// Deferred final save payload returned by [`SettingsView::will_close_with_save`]
+/// so the caller awaits any in-flight save BEFORE dispatching the final patch (M2).
+pub(crate) struct DeferredSave {
+    pub brain: Arc<dyn SettingsBrain>,
+    pub base: Preferences,
+    pub next: Preferences,
+}
+
 /// Active Tier-1 key recording session inside Settings.
 #[derive(Clone, Debug)]
 pub struct ActiveRecorder {
@@ -295,7 +317,7 @@ pub struct SettingsView {
     save_in_flight: bool,
     pending_save: bool,
     save_epoch: u64,
-    save_waiters: Vec<async_channel::Sender<()>>,
+    save_waiters: Arc<std::sync::Mutex<Vec<async_channel::Sender<()>>>>,
     save_error: Option<SharedString>,
     troubles: Vec<Trouble>,
     pub(crate) conflicts: Vec<String>,
@@ -415,7 +437,7 @@ impl SettingsView {
             save_in_flight: false,
             pending_save: false,
             save_epoch: 0,
-            save_waiters: Vec::new(),
+            save_waiters: Arc::new(std::sync::Mutex::new(Vec::new())),
             save_error: None,
             troubles: Vec::new(),
             conflicts: Vec::new(),
@@ -1029,24 +1051,32 @@ impl SettingsView {
     }
 
     /// Cancels any queued follow-up save and returns a receiver that fires once
-    /// any currently in-flight save settles (used by Reset, Import, and Quit so
-    /// a stale save can never undo a reset/import or race shutdown, M3/m6).
+    /// any currently in-flight save settles (used strictly by confirmed two-click
+    /// `press_reset` so a stale save can never undo a reset, M3).
     pub(crate) fn cancel_pending_save_and_wait(&mut self) -> Option<async_channel::Receiver<()>> {
         self.pending_save = false;
         self.dirty_prefs = false;
         self.save_epoch = self.save_epoch.wrapping_add(1);
-        if self.save_in_flight {
+        self.register_save_waiter()
+    }
+
+    /// Waits for any in-flight save AND any queued `pending_save` iterations to
+    /// finish naturally without cancelling them (used by `"Import..."` so
+    /// cancelling the file dialog never drops queued user edits, M3).
+    pub(crate) fn wait_for_saves(&mut self) -> Option<async_channel::Receiver<()>> {
+        self.register_save_waiter()
+    }
+
+    fn register_save_waiter(&self) -> Option<async_channel::Receiver<()>> {
+        if self.save_in_flight || self.pending_save {
             let (tx, rx) = async_channel::bounded(1);
-            self.save_waiters.push(tx);
+            self.save_waiters
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(tx);
             Some(rx)
         } else {
             None
-        }
-    }
-
-    fn wake_save_waiters(&mut self) {
-        for tx in self.save_waiters.drain(..) {
-            let _ = tx.try_send(());
         }
     }
 
@@ -1075,12 +1105,15 @@ impl SettingsView {
         }
         self.save_in_flight = true;
         self.pending_save = false;
+        let mut batch_base = self.last_saved_prefs.clone();
         let mut base = self.last_saved_prefs.clone();
         let mut snapshot = self.prefs.clone();
         let mut epoch = self.save_epoch;
         let brain = self.brain.clone();
+        let waiters = self.save_waiters.clone();
         cx.spawn(async move |weak, cx| {
             polled("settings save preferences", async move {
+                let _done_guard = SaveDoneGuard(waiters);
                 loop {
                     let res = brain
                         .patch_preferences(base.clone(), snapshot.clone())
@@ -1088,17 +1121,21 @@ impl SettingsView {
                     let next_step = weak
                         .update(cx, |view, cx| {
                             if view.save_epoch != epoch {
-                                // Reset or Import superseded this in-flight save (M3).
+                                // Keep `last_saved_prefs` accurate even when Reset or close
+                                // superseded this save (m2).
+                                if let Ok(saved) = res {
+                                    view.last_saved_prefs = saved;
+                                }
                                 if view.pending_save {
                                     view.pending_save = false;
                                     return Some((
+                                        view.last_saved_prefs.clone(),
                                         view.last_saved_prefs.clone(),
                                         view.prefs.clone(),
                                         view.save_epoch,
                                     ));
                                 }
                                 view.save_in_flight = false;
-                                view.wake_save_waiters();
                                 return None;
                             }
 
@@ -1113,16 +1150,19 @@ impl SettingsView {
                                             merge_preferences(&snapshot, &view.prefs, &saved);
                                         view.pending_save = false;
                                         return Some((
+                                            batch_base.clone(),
                                             view.last_saved_prefs.clone(),
                                             view.prefs.clone(),
                                             view.save_epoch,
                                         ));
                                     }
-                                    // Apply any external PreferencesChanged that arrived while
-                                    // this save was in flight onto untouched fields (M1).
+                                    // Merge any deferred external PreferencesChanged against the
+                                    // whole batch's original `batch_base` so an external event
+                                    // arriving during Save #1 can never revert Save #1's edits
+                                    // after Save #2 finishes (M1).
                                     let final_prefs =
                                         if let Some(ext) = view.deferred_external.take() {
-                                            merge_preferences(&base, &saved, &ext)
+                                            merge_preferences(&batch_base, &saved, &ext)
                                         } else {
                                             saved
                                         };
@@ -1131,24 +1171,27 @@ impl SettingsView {
                                     view.panels.custom_url_needs_sync = true;
                                     view.sync_look_from_prefs();
                                     view.save_in_flight = false;
-                                    view.wake_save_waiters();
                                     cx.notify();
                                     None
                                 }
                                 Err(err) => {
-                                    // Roll back to the last persisted snapshot and show a
-                                    // persistent in-panel error banner (M4).
-                                    view.prefs = view.last_saved_prefs.clone();
+                                    // Roll back to the latest authoritative external snapshot if
+                                    // one arrived while failing, otherwise `last_saved_prefs`,
+                                    // and show a persistent in-panel error banner (M4, m1).
+                                    let rollback = view
+                                        .deferred_external
+                                        .take()
+                                        .unwrap_or_else(|| view.last_saved_prefs.clone());
+                                    view.prefs = rollback.clone();
+                                    view.last_saved_prefs = rollback;
                                     view.dirty_prefs = false;
                                     view.pending_save = false;
-                                    view.deferred_external = None;
                                     view.panels.custom_url_needs_sync = true;
                                     view.sync_look_from_prefs();
                                     view.save_error =
                                         Some(format!("Could not save settings: {err}").into());
                                     view.status_note = Some(format!("Save failed: {err}").into());
                                     view.save_in_flight = false;
-                                    view.wake_save_waiters();
                                     cx.notify();
                                     None
                                 }
@@ -1157,7 +1200,8 @@ impl SettingsView {
                         .ok()
                         .flatten();
                     match next_step {
-                        Some((next_base, next_snap, next_epoch)) => {
+                        Some((next_batch_base, next_base, next_snap, next_epoch)) => {
+                            batch_base = next_batch_base;
                             base = next_base;
                             snapshot = next_snap;
                             epoch = next_epoch;
@@ -2106,24 +2150,36 @@ impl SettingsView {
     }
 
     /// Runs before `window.remove_window()` (and from `on_window_should_close`):
-    /// idempotently flushes any pending preference edits, drops cached icon
-    /// textures while the window is still alive, and fires `on_closed` exactly
-    /// once across X / Ctrl+W / Alt+F4 / CloseSettings (C1, M7, m5).
+    /// idempotently flushes any pending preference edits strictly AFTER any
+    /// in-flight save settles, drops cached icon textures while the window is
+    /// still alive, and fires `on_closed` exactly once across X / Ctrl+W /
+    /// Alt+F4 / CloseSettings (C1, M2, M7, m5).
     pub fn will_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = self.will_close_with_save(window, cx);
+        let (in_flight_wait, final_save) = self.will_close_with_save(window, cx);
+        if let Some(deferred) = final_save {
+            cx.background_executor()
+                .spawn(async move {
+                    if let Some(rx) = in_flight_wait {
+                        let _ = rx.recv().await;
+                    }
+                    let _ = deferred
+                        .brain
+                        .patch_preferences(deferred.base, deferred.next)
+                        .await;
+                })
+                .detach();
+        }
     }
 
-    /// Same as [`Self::will_close`], returning any in-flight save waiter plus
-    /// the final patch future so `Command::Quit` can wait up to a bounded limit
-    /// before calling `cx.quit()` (m6).
+    /// Same as [`Self::will_close`], returning the in-flight save waiter plus a
+    /// deferred final-save payload (without dispatching `patch_preferences` yet)
+    /// so `will_close` and `Command::Quit` always await Save #1 before sending
+    /// the final patch (M2, m6).
     pub(crate) fn will_close_with_save(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (
-        Option<async_channel::Receiver<()>>,
-        Option<brain::Answer<Result<Preferences, String>>>,
-    ) {
+    ) -> (Option<async_channel::Receiver<()>>, Option<DeferredSave>) {
         if self.closed {
             return (None, None);
         }
@@ -2138,9 +2194,15 @@ impl SettingsView {
             self.stage_extensions_token(cx);
             self.stage_scripts_timeout(cx);
         }
+        // Prevent any in-flight `schedule_save` loop from starting another
+        // iteration after its current await finishes (M2).
+        self.save_epoch = self.save_epoch.wrapping_add(1);
         let in_flight_wait = if self.save_in_flight {
             let (tx, rx) = async_channel::bounded(1);
-            self.save_waiters.push(tx);
+            self.save_waiters
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(tx);
             Some(rx)
         } else {
             None
@@ -2148,10 +2210,11 @@ impl SettingsView {
         let final_save = if self.prefs_loaded && (self.dirty_prefs || self.pending_save) {
             self.dirty_prefs = false;
             self.pending_save = false;
-            let brain = self.brain.clone();
-            let base = self.last_saved_prefs.clone();
-            let prefs = self.prefs.clone();
-            Some(brain.patch_preferences(base, prefs))
+            Some(DeferredSave {
+                brain: self.brain.clone(),
+                base: self.last_saved_prefs.clone(),
+                next: self.prefs.clone(),
+            })
         } else {
             None
         };

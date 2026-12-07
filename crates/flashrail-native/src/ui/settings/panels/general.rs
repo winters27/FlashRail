@@ -483,7 +483,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         view.panel_button("general-import-btn", "Import...", move |_, cx| {
             if let Some(v) = e_imp.upgrade() {
                 v.update(cx, |view, cx| {
-                    let wait_save = view.cancel_pending_save_and_wait();
+                    let wait_save = view.wait_for_saves();
                     let brain = view.brain.clone();
                     cx.spawn(async move |weak, cx| {
                         polled("settings import preferences", async move {

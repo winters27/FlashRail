@@ -772,8 +772,11 @@ async fn close_settings_and_flush(presenter: &mut Presenter, cx: &mut AsyncApp) 
             if let Some(rx) = in_flight_wait {
                 let _ = rx.recv().await;
             }
-            if let Some(fut) = final_save {
-                let _ = fut.await;
+            if let Some(deferred) = final_save {
+                let _ = deferred
+                    .brain
+                    .patch_preferences(deferred.base, deferred.next)
+                    .await;
             }
             let _ = done_save.try_send(());
         })
