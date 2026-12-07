@@ -14,7 +14,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use flashrail_core::ai::provider::{Provider, Wire};
 use flashrail_core::commands::settings::{fit, SETTINGS_LEAST, SETTINGS_SIZE};
+use flashrail_core::commands::system::VoiceDownloading;
+use flashrail_core::dictation::models::SetupProgress;
 use flashrail_core::launcher::keys::KeyInput;
 use flashrail_core::navigation::Move;
 use flashrail_core::preferences::{
@@ -23,6 +26,8 @@ use flashrail_core::preferences::{
 use flashrail_core::presenter::Look;
 use flashrail_core::settings_index::Setting;
 use flashrail_core::status::Trouble;
+use flashrail_core::store::updates::Standing as ExtensionUpdatesStanding;
+use flashrail_core::update::{Progress as UpdateProgress, UpdateState};
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     canvas, deferred, div, img, linear_color_stop, linear_gradient, point, prelude::*, px, size,
@@ -38,8 +43,8 @@ use crate::ui::icons::Icons;
 use crate::ui::material::{bevel, fringe as split_fringe, spill, Glow, Run};
 use crate::ui::settings::brain::SettingsBrain;
 use crate::ui::settings::controls::{
-    capture_windows_chord, confirm_button, empty_state, row, section, select_popover,
-    trouble_banner, OpenSelect, RecorderOutcome, RowOffsets, SelectOption, TriggerBounds,
+    capture_windows_chord, confirm_button, empty_state, row, select_popover, trouble_banner,
+    OpenSelect, RecorderOutcome, RowOffsets, SelectOption, TriggerBounds,
 };
 use crate::ui::settings::search::{search_settings, PanelId, RowAnchor, SearchMatch, SidebarGroup};
 use crate::ui::settings::tokens::{
@@ -270,8 +275,8 @@ pub struct SettingsView {
     armed_action: Option<(SharedString, Instant)>,
     pub(crate) status_note: Option<SharedString>,
     update_available_dot: bool,
-    whisper_update_dot: bool,
-    extension_update_dot: bool,
+    pub(crate) whisper_update_dot: bool,
+    pub(crate) extension_update_dot: bool,
 
     // Active overlays / recorders (M1, M2, M3)
     open_select: Option<OpenSelect>,
@@ -292,7 +297,7 @@ pub struct SettingsView {
     highlight_anchor: Option<(RowAnchor, Instant)>,
 
     // Assets & cleanup tracking (M7)
-    icons: Icons,
+    pub(crate) icons: Icons,
     grain: Option<SettingsGrain>,
     decoded_images: Vec<Arc<RenderImage>>,
 
@@ -616,6 +621,97 @@ impl SettingsView {
                     cx,
                 );
             }
+            panels::ai::SELECT_AI_MODEL => {
+                let chosen = value.to_string();
+                let active_id = panels::ai::active_provider(&self.prefs.ai)
+                    .map(|p| p.id.clone())
+                    .unwrap_or_default();
+                if !active_id.is_empty() {
+                    self.update_prefs(
+                        |p| {
+                            if let Some(prov) =
+                                p.ai.providers.iter_mut().find(|x| x.id == active_id)
+                            {
+                                prov.model = chosen;
+                            }
+                        },
+                        cx,
+                    );
+                    self.panels.ai_fields_dirty = false;
+                    self.panels.custom_url_needs_sync = true;
+                }
+            }
+            panels::ai::SELECT_AI_ADD_PROVIDER if !value.is_empty() => {
+                let new_provider = if value == "custom" {
+                    let mut n = 1usize;
+                    let id = loop {
+                        let candidate = format!("custom-{n}");
+                        if !self.prefs.ai.providers.iter().any(|p| p.id == candidate) {
+                            break candidate;
+                        }
+                        n += 1;
+                    };
+                    Provider {
+                        id: id.clone(),
+                        name: format!("Custom {n}"),
+                        wire: Wire::OpenAi,
+                        base_url: "https://api.example.com/v1".to_string(),
+                        api_key: String::new(),
+                        model: String::new(),
+                    }
+                } else if let Some(offer) = self
+                    .panels
+                    .ai_offers
+                    .iter()
+                    .find(|o| o.provider.id == value)
+                {
+                    offer.provider.clone()
+                } else {
+                    return;
+                };
+                let added_id = new_provider.id.clone();
+                self.update_prefs(
+                    |p| {
+                        if !p.ai.providers.iter().any(|x| x.id == added_id) {
+                            p.ai.providers.push(new_provider);
+                        }
+                        p.ai.provider = added_id;
+                    },
+                    cx,
+                );
+                self.panels.ai_fields_dirty = false;
+                self.panels.ai_models.clear();
+                self.panels.custom_url_needs_sync = true;
+            }
+            panels::dictation::SELECT_DICTATION_LANGUAGE => {
+                let lang = if value.is_empty() {
+                    None
+                } else {
+                    Some(value.to_string())
+                };
+                self.update_prefs(|p| p.dictation.language = lang, cx);
+            }
+            panels::dictation::SELECT_DICTATION_RETAIN => {
+                if let Ok(days) = value.parse::<u32>() {
+                    self.update_prefs(|p| p.dictation.retain_days = days, cx);
+                }
+            }
+            panels::mcp::SELECT_MCP_SERVER => {
+                self.panels.mcp_action_server = value.to_string();
+                cx.notify();
+            }
+            panels::automations::SELECT_AUTOMATION_ACTION => {
+                self.panels.auto_action = value.to_string();
+                cx.notify();
+            }
+            panels::advanced::SELECT_INDEX_MODE => {
+                self.panels.index_mode = if value.is_empty() {
+                    None
+                } else {
+                    Some(value.to_string())
+                };
+                panels::refresh_index_rows(self, cx);
+            }
             _ => {}
         }
     }
@@ -696,6 +792,63 @@ impl SettingsView {
                 _ => {}
             }
             panels::refresh_shortcuts(self, cx);
+        } else if key == panels::dictation::KEY_DICTATION_TRIGGER {
+            match outcome {
+                RecorderOutcome::Recorded(chord) => {
+                    let (modifier, key_tok) = panels::dictation::split_trigger_chord(chord);
+                    self.update_prefs(
+                        |p| {
+                            p.dictation.shortcut_modifier = modifier;
+                            p.dictation.shortcut_key = key_tok;
+                        },
+                        cx,
+                    );
+                }
+                RecorderOutcome::Reset | RecorderOutcome::Clear => {
+                    self.update_prefs(
+                        |p| {
+                            p.dictation.shortcut_modifier = "Control+Alt".to_string();
+                            p.dictation.shortcut_key = "D".to_string();
+                        },
+                        cx,
+                    );
+                }
+                _ => {}
+            }
+            panels::refresh_dictation(self, cx);
+        } else if key == panels::dictation::KEY_DICTATION_FINISH {
+            match outcome {
+                RecorderOutcome::Recorded(chord) => {
+                    let chosen = chord.clone();
+                    self.update_prefs(|p| p.dictation.finish_key = chosen, cx);
+                }
+                RecorderOutcome::Reset | RecorderOutcome::Clear => {
+                    self.update_prefs(|p| p.dictation.finish_key = "Enter".to_string(), cx);
+                }
+                _ => {}
+            }
+        } else if key == panels::dictation::KEY_DICTATION_CANCEL {
+            match outcome {
+                RecorderOutcome::Recorded(chord) => {
+                    let chosen = chord.clone();
+                    self.update_prefs(|p| p.dictation.cancel_key = chosen, cx);
+                }
+                RecorderOutcome::Reset | RecorderOutcome::Clear => {
+                    self.update_prefs(|p| p.dictation.cancel_key = "Escape".to_string(), cx);
+                }
+                _ => {}
+            }
+        } else if let Some(cmd_id) = key.strip_prefix(panels::advanced::KEY_INDEX_CMD_PREFIX) {
+            let cmd = cmd_id.to_string();
+            match outcome {
+                RecorderOutcome::Recorded(chord) => {
+                    panels::save_command_hotkey(self, cmd, chord.clone(), cx);
+                }
+                RecorderOutcome::Reset | RecorderOutcome::Clear => {
+                    panels::save_command_hotkey(self, cmd, String::new(), cx);
+                }
+                _ => {}
+            }
         } else if let Some(rest) = key.strip_prefix(panels::shortcuts::KEY_NAV_PREFIX) {
             if let Ok(idx) = rest.parse::<usize>() {
                 if let Some(&mv) = Move::ALL.get(idx) {
@@ -1008,6 +1161,326 @@ impl SettingsView {
         }
     }
 
+    /// Switches the active AI provider and re-syncs the AI text inputs.
+    pub(crate) fn select_ai_provider(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.stage_ai_fields(cx);
+        let chosen = id.to_string();
+        self.update_prefs(|p| p.ai.provider = chosen, cx);
+        self.panels.ai_fields_dirty = false;
+        self.panels.ai_models.clear();
+        self.panels.ai_address_error = None;
+        self.panels.ai_key_revealed = false;
+        self.panels
+            .ai_key_input
+            .update(cx, |f, cx| f.set_masked(true, window, cx));
+        let prefs = self.prefs.clone();
+        self.panels.sync_from_prefs(&prefs, window, cx);
+        cx.notify();
+    }
+
+    /// Removes an AI provider from `prefs.ai.providers` and re-syncs inputs.
+    pub(crate) fn remove_ai_provider(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = id.to_string();
+        self.update_prefs(
+            |p| {
+                p.ai.providers.retain(|x| x.id != target);
+                if p.ai.provider == target {
+                    p.ai.provider =
+                        p.ai.providers
+                            .first()
+                            .map(|x| x.id.clone())
+                            .unwrap_or_default();
+                }
+            },
+            cx,
+        );
+        self.panels.ai_fields_dirty = false;
+        self.panels.ai_models.clear();
+        self.panels.ai_address_error = None;
+        self.panels.ai_key_revealed = false;
+        self.panels
+            .ai_key_input
+            .update(cx, |f, cx| f.set_masked(true, window, cx));
+        let prefs = self.prefs.clone();
+        self.panels.sync_from_prefs(&prefs, window, cx);
+        cx.notify();
+    }
+
+    /// Stages edited AI provider & SearXNG fields into `self.prefs`.
+    fn stage_ai_fields(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        if self.panels.ai_fields_dirty {
+            let active_id = panels::ai::active_provider(&self.prefs.ai)
+                .map(|p| p.id.clone())
+                .unwrap_or_default();
+            if !active_id.is_empty() {
+                let addr = self
+                    .panels
+                    .ai_address_input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .to_string();
+                let is_cli = self
+                    .prefs
+                    .ai
+                    .providers
+                    .iter()
+                    .find(|p| p.id == active_id)
+                    .is_some_and(|p| p.wire == Wire::ClaudeCode);
+                if !is_cli {
+                    if let Some(err) = panels::ai::validate_http_url(&addr, "Address") {
+                        self.panels.ai_address_error = Some(err);
+                        cx.notify();
+                        return false;
+                    }
+                }
+                let model = self
+                    .panels
+                    .ai_model_input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .to_string();
+                let key = self.panels.ai_key_input.read(cx).value().trim().to_string();
+                if let Some(prov) = self
+                    .prefs
+                    .ai
+                    .providers
+                    .iter_mut()
+                    .find(|p| p.id == active_id)
+                {
+                    prov.model = model;
+                    if !is_cli {
+                        prov.base_url = addr;
+                        prov.api_key = key;
+                    }
+                    changed = true;
+                }
+            }
+            self.panels.ai_fields_dirty = false;
+            self.panels.ai_address_error = None;
+        }
+        if self.panels.ai_searxng_dirty {
+            let searx = self
+                .panels
+                .ai_searxng_input
+                .read(cx)
+                .value()
+                .trim()
+                .to_string();
+            if let Some(err) = panels::ai::validate_http_url(&searx, "SearXNG address") {
+                self.panels.ai_searxng_error = Some(err);
+                cx.notify();
+                return false;
+            }
+            self.prefs.ai.search = searx;
+            self.panels.ai_searxng_dirty = false;
+            self.panels.ai_searxng_error = None;
+            changed = true;
+        }
+        if changed {
+            self.dirty_prefs = true;
+        }
+        changed
+    }
+
+    /// Validates and persists edited AI fields through the serialized save queue.
+    pub(crate) fn flush_ai_fields(&mut self, cx: &mut Context<Self>) {
+        if self.stage_ai_fields(cx) {
+            self.dirty_prefs = false;
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
+    /// Stages edited Dictation text fields (cloud API key, endpoint, instructions, vocabulary).
+    fn stage_dictation_fields(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.panels.dictation_fields_dirty {
+            return false;
+        }
+        let ep = self
+            .panels
+            .dictation_endpoint_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        if let Some(err) = panels::ai::validate_http_url(&ep, "Custom endpoint") {
+            self.panels.dictation_endpoint_error = Some(err);
+            cx.notify();
+            return false;
+        }
+        let key = self
+            .panels
+            .dictation_key_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let inst = self
+            .panels
+            .dictation_instructions_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let vocab = self
+            .panels
+            .dictation_vocab_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        self.prefs.dictation.provider.api_key = if key.is_empty() { None } else { Some(key) };
+        self.prefs.dictation.provider.base_url = if ep.is_empty() { None } else { Some(ep) };
+        self.prefs.dictation.custom_instructions = inst;
+        self.prefs.dictation.vocabulary = vocab;
+        self.panels.dictation_fields_dirty = false;
+        self.panels.dictation_endpoint_error = None;
+        self.dirty_prefs = true;
+        true
+    }
+
+    /// Validates and persists edited Dictation fields through the serialized save queue.
+    pub(crate) fn flush_dictation_fields(&mut self, cx: &mut Context<Self>) {
+        if self.stage_dictation_fields(cx) {
+            self.dirty_prefs = false;
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
+    /// Stages edited HTTP Text-to-Speech fields into `self.prefs.tts`.
+    fn stage_tts_fields(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.panels.tts_dirty {
+            return false;
+        }
+        let addr = self
+            .panels
+            .tts_address_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        if let Some(err) = panels::ai::validate_http_url(&addr, "Address") {
+            self.panels.tts_address_error = Some(err);
+            cx.notify();
+            return false;
+        }
+        let voice = self
+            .panels
+            .tts_voice_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let key = self
+            .panels
+            .tts_key_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let model = self
+            .panels
+            .tts_model_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        self.prefs.tts.voice = voice;
+        self.prefs.tts.provider.base_url = if addr.is_empty() { None } else { Some(addr) };
+        self.prefs.tts.provider.api_key = if key.is_empty() { None } else { Some(key) };
+        self.prefs.tts.provider.last_model_id = if model.is_empty() { None } else { Some(model) };
+        self.panels.tts_dirty = false;
+        self.panels.tts_address_error = None;
+        self.dirty_prefs = true;
+        true
+    }
+
+    /// Validates and persists edited HTTP TTS fields through the serialized save queue.
+    pub(crate) fn flush_tts_fields(&mut self, cx: &mut Context<Self>) {
+        if self.stage_tts_fields(cx) {
+            self.dirty_prefs = false;
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
+    /// Stages an edited Extensions store GitHub token into `self.prefs.store`.
+    fn stage_extensions_token(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.panels.ext_token_dirty {
+            return false;
+        }
+        let tok = self
+            .panels
+            .ext_token_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        self.prefs.store.github_token = if tok.is_empty() { None } else { Some(tok) };
+        self.panels.ext_token_dirty = false;
+        self.dirty_prefs = true;
+        true
+    }
+
+    /// Persists an edited Extensions GitHub token through the serialized save queue.
+    pub(crate) fn flush_extensions_token(&mut self, cx: &mut Context<Self>) {
+        if self.stage_extensions_token(cx) {
+            self.dirty_prefs = false;
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
+    /// Stages and validates `prefs.scripts.timeout_seconds` (`1..=3600`).
+    fn stage_scripts_timeout(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.panels.scripts_timeout_dirty {
+            return false;
+        }
+        let raw = self
+            .panels
+            .scripts_timeout_input
+            .read(cx)
+            .value()
+            .to_string();
+        match panels::scripts::parse_timeout_seconds(&raw) {
+            Ok(secs) => {
+                self.prefs.scripts.timeout_seconds = secs;
+                self.panels.scripts_timeout_dirty = false;
+                self.panels.scripts_timeout_error = None;
+                self.dirty_prefs = true;
+                true
+            }
+            Err(err) => {
+                self.panels.scripts_timeout_error = Some(err);
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    /// Validates and persists `prefs.scripts.timeout_seconds`.
+    pub(crate) fn flush_scripts_timeout(&mut self, cx: &mut Context<Self>) {
+        if self.stage_scripts_timeout(cx) {
+            self.dirty_prefs = false;
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
     /// Builds a [`controls::row`] bound to `anchor`, live scroll tracking,
     /// highlight pulse, and `reduce_motion` state.
     pub(crate) fn row_anchor(
@@ -1132,6 +1605,58 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Applies a live `DictationSetup` progress payload.
+    pub fn apply_dictation_setup(&mut self, progress: SetupProgress, cx: &mut Context<Self>) {
+        self.panels.dictation_setup = Some(progress);
+        cx.notify();
+    }
+
+    /// Applies a live `VoiceDownload` progress payload for offline Piper voices.
+    pub fn apply_voice_download(&mut self, progress: VoiceDownloading, cx: &mut Context<Self>) {
+        self.panels.voice_download = Some(progress);
+        cx.notify();
+    }
+
+    /// Applies a full [`UpdateState`] snapshot and refreshes the About sidebar dot.
+    pub fn apply_update_state(&mut self, state: UpdateState, cx: &mut Context<Self>) {
+        self.update_available_dot = matches!(
+            state.progress,
+            UpdateProgress::Available { .. } | UpdateProgress::Ready { .. }
+        );
+        self.panels.update_state = state;
+        cx.notify();
+    }
+
+    /// Applies a live `UpdateChanged` progress event directly.
+    pub fn apply_update_progress(&mut self, progress: UpdateProgress, cx: &mut Context<Self>) {
+        self.update_available_dot = matches!(
+            progress,
+            UpdateProgress::Available { .. } | UpdateProgress::Ready { .. }
+        );
+        self.panels.update_state.progress = progress;
+        cx.notify();
+    }
+
+    /// Applies a live `ExtensionUpdatesChanged` standing snapshot.
+    pub fn apply_extension_updates(
+        &mut self,
+        standing: ExtensionUpdatesStanding,
+        cx: &mut Context<Self>,
+    ) {
+        self.extension_update_dot = !standing.behind.is_empty();
+        self.panels.extension_updates = standing;
+        cx.notify();
+    }
+
+    /// Applies a live `RegistryUpdated` event (refreshing Advanced index count if loaded).
+    pub fn apply_registry_updated(&mut self, total: usize, cx: &mut Context<Self>) {
+        self.panels.diagnostics.indexed_commands = total;
+        if self.panels.advanced_loaded {
+            panels::refresh_index_rows(self, cx);
+        }
+        cx.notify();
+    }
+
     /// Switches to `panel`, cancelling transient popovers, armed resets, and
     /// active key recorders, and resetting scroll to top before measuring any
     /// target [`RowAnchor`] (C1, M5).
@@ -1245,6 +1770,17 @@ impl SettingsView {
                                     view.panels.weather_error = None;
                                     view.panels.screenshot_upload_dirty = false;
                                     view.panels.screenshot_upload_error = None;
+                                    view.panels.ai_fields_dirty = false;
+                                    view.panels.ai_searxng_dirty = false;
+                                    view.panels.ai_address_error = None;
+                                    view.panels.ai_searxng_error = None;
+                                    view.panels.dictation_fields_dirty = false;
+                                    view.panels.dictation_endpoint_error = None;
+                                    view.panels.tts_dirty = false;
+                                    view.panels.tts_address_error = None;
+                                    view.panels.ext_token_dirty = false;
+                                    view.panels.scripts_timeout_dirty = false;
+                                    view.panels.scripts_timeout_error = None;
                                     view.panels.custom_url_needs_sync = true;
                                     view.sync_look_from_prefs();
                                 }
@@ -1290,6 +1826,11 @@ impl SettingsView {
         self.stage_websearch_custom_url(cx);
         self.stage_weather_place(cx);
         self.stage_screenshot_upload(cx);
+        self.stage_ai_fields(cx);
+        self.stage_dictation_fields(cx);
+        self.stage_tts_fields(cx);
+        self.stage_extensions_token(cx);
+        self.stage_scripts_timeout(cx);
         if self.dirty_prefs || self.pending_save {
             self.dirty_prefs = false;
             self.pending_save = false;
@@ -1529,9 +2070,9 @@ impl SettingsView {
                     view.conflicts = conflicts;
                     view.update_available_dot = matches!(
                         update.progress,
-                        flashrail_core::update::Progress::Available { .. }
-                            | flashrail_core::update::Progress::Ready { .. }
+                        UpdateProgress::Available { .. } | UpdateProgress::Ready { .. }
                     );
+                    view.panels.update_state = update;
                     cx.notify();
                 });
             })
@@ -2192,55 +2733,6 @@ impl SettingsView {
             )
     }
 
-    /// W9.1 placeholder panel body rendering every indexed setting row for the
-    /// active panel with its typed [`RowAnchor`] painted so Search jumping and
-    /// `M6` scroll offset tracking work across all 21 panels before W9.2-W9.4
-    /// replace each panel with its full interactive controls.
-    fn render_panel_body(&self, narrow: bool) -> Div {
-        let t = self.tokens;
-        let active_id = self.active.id();
-        let highlighted = self.highlighted_anchor();
-
-        let rows: Vec<AnyElement> = self
-            .catalogue
-            .iter()
-            .filter(|s| s.panel == active_id)
-            .map(|setting| {
-                let anchor = RowAnchor::for_setting(setting.panel, setting.title);
-                let is_hi = anchor.is_some() && anchor == highlighted;
-                row(
-                    anchor,
-                    Some(&self.row_offsets),
-                    Some(&self.scroll_viewport_y),
-                    Some(&self.scroll_handle),
-                    setting.title,
-                    Some(SharedString::from(format!(
-                        "{} setting",
-                        self.active.label()
-                    ))),
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(t.text_muted)
-                        .child("Ready in W9.2-W9.4")
-                        .into_any_element(),
-                    narrow,
-                    is_hi,
-                    self.reduce_motion,
-                    false,
-                    &t,
-                )
-                .into_any_element()
-            })
-            .collect();
-
-        div().w_full().flex().flex_col().child(section(
-            self.active.label(),
-            Some(SharedString::from(self.active.blurb())),
-            rows,
-            &t,
-        ))
-    }
-
     /// Slide-over navigation drawer mounted via `deferred(...).with_priority(10)`
     /// with `.occlude()` and `.on_mouse_down_out(...)` below `740 px` (M1).
     fn render_narrow_drawer(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -2332,8 +2824,7 @@ impl Render for SettingsView {
             }
 
             let compact = width < BREAKPOINT_MEDIUM;
-            let body = panels::render_panel(self, narrow, compact, cx)
-                .unwrap_or_else(|| self.render_panel_body(narrow));
+            let body = panels::render_panel(self, narrow, compact, cx);
 
             // Schedule row-anchor scroll AFTER this frame's prepaint records row Y offsets (C1).
             if self.pending_scroll.is_some() && !self.pending_scroll_scheduled {
