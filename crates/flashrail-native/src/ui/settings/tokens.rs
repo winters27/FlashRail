@@ -15,20 +15,24 @@ use crate::ui::material::{Light, Material, MATERIAL};
 use crate::ui::theme;
 
 /// Layout and spacing metrics for the Settings window.
+/// Tuned for Raycast-calm compact density: crisp 13 px titles, quiet 11.5 px
+/// descriptions, tight 216 px sidebar, and a calm 668 px reading column.
 pub const TITLEBAR_HEIGHT: f32 = 36.0;
 pub const CAPTION_BUTTON_WIDTH: f32 = 46.0;
-pub const SIDEBAR_WIDTH_WIDE: f32 = 236.0;
-pub const SIDEBAR_WIDTH_MEDIUM: f32 = 196.0;
+pub const SIDEBAR_WIDTH_WIDE: f32 = 216.0;
+pub const SIDEBAR_WIDTH_MEDIUM: f32 = 188.0;
 pub const BREAKPOINT_MEDIUM: f32 = 900.0;
 pub const BREAKPOINT_NARROW: f32 = 740.0;
-pub const CONTENT_MAX_WIDTH: f32 = 760.0;
-pub const SECTION_GAP: f32 = 24.0;
-pub const SECTION_RADIUS: f32 = 10.0;
+pub const CONTENT_MAX_WIDTH: f32 = 668.0;
+pub const SECTION_GAP: f32 = 18.0;
+pub const SECTION_RADIUS: f32 = 8.0;
+pub const CONTROL_HEIGHT: f32 = 28.0;
+pub const CONTROL_HEIGHT_COMPACT: f32 = 26.0;
 pub const CONTROL_RADIUS: f32 = 6.0;
 pub const POPOVER_RADIUS: f32 = 8.0;
 pub const KEYCAP_RADIUS: f32 = 4.0;
 pub const TOP_SPILL_HEIGHT: f32 = 88.0;
-pub const SLIDER_READOUT_WIDTH: f32 = 56.0;
+pub const SLIDER_READOUT_WIDTH: f32 = 52.0;
 
 /// Colour and material tokens for every surface and control in Settings.
 #[derive(Clone, Copy, Debug, PartialEq)]

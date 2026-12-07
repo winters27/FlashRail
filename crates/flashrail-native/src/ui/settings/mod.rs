@@ -49,8 +49,8 @@ use crate::ui::settings::controls::{
 use crate::ui::settings::search::{search_settings, PanelId, RowAnchor, SearchMatch, SidebarGroup};
 use crate::ui::settings::tokens::{
     icon_rgba, settings_material, SettingsTokens, BREAKPOINT_MEDIUM, BREAKPOINT_NARROW,
-    CAPTION_BUTTON_WIDTH, CONTENT_MAX_WIDTH, CONTROL_RADIUS, SIDEBAR_WIDTH_MEDIUM,
-    SIDEBAR_WIDTH_WIDE, TITLEBAR_HEIGHT, TOP_SPILL_HEIGHT,
+    CAPTION_BUTTON_WIDTH, CONTENT_MAX_WIDTH, CONTROL_HEIGHT, CONTROL_HEIGHT_COMPACT,
+    CONTROL_RADIUS, SIDEBAR_WIDTH_MEDIUM, SIDEBAR_WIDTH_WIDE, TITLEBAR_HEIGHT, TOP_SPILL_HEIGHT,
 };
 use crate::ui::theme::{self, Loaded, Typeface};
 
@@ -1513,8 +1513,8 @@ impl SettingsView {
         let t = self.tokens;
         div()
             .id(id)
-            .h(px(28.0))
-            .px(px(10.0))
+            .h(px(CONTROL_HEIGHT_COMPACT))
+            .px(px(9.0))
             .rounded(px(CONTROL_RADIUS))
             .bg(t.control_bg)
             .border_1()
@@ -1522,7 +1522,7 @@ impl SettingsView {
             .cursor_pointer()
             .flex()
             .items_center()
-            .text_size(px(12.5))
+            .text_size(px(12.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.text_primary)
             .on_click(move |_: &ClickEvent, window, cx| {
@@ -2341,15 +2341,15 @@ impl SettingsView {
 
         let search_box = div()
             .w_full()
-            .px(px(12.0))
-            .pt(px(12.0))
-            .pb(px(8.0))
+            .px(px(10.0))
+            .pt(px(10.0))
+            .pb(px(6.0))
             .flex_none()
             .child(
                 div()
                     .w_full()
-                    .h(px(30.0))
-                    .px(px(9.0))
+                    .h(px(CONTROL_HEIGHT))
+                    .px(px(8.0))
                     .rounded(px(CONTROL_RADIUS))
                     .bg(t.control_bg)
                     .border_1()
@@ -2496,13 +2496,13 @@ impl SettingsView {
                 if let Some(heading) = group.label() {
                     list = list.child(
                         div()
-                            .pt(px(18.0))
-                            .pb(px(6.0))
-                            .px(px(10.0))
+                            .pt(px(14.0))
+                            .pb(px(4.0))
+                            .px(px(9.0))
                             .text_size(px(11.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(t.text_muted)
-                            .child(heading.to_uppercase()),
+                            .child(heading),
                     );
                 }
 
@@ -2516,8 +2516,8 @@ impl SettingsView {
                     };
                     let mark = self.icons.tables.mark(panel.mark_name());
                     let glyph = (!mark.path.is_empty()).then(|| {
-                        let image = self.icons.line(mark.path, 16, icon_rgba(ink), !t.light);
-                        img(image).w(px(16.0)).h(px(16.0)).flex_none()
+                        let image = self.icons.line(mark.path, 15, icon_rgba(ink), !t.light);
+                        img(image).w(px(15.0)).h(px(15.0)).flex_none()
                     });
 
                     let nav_key = SharedString::from(format!("settings-nav-{}", panel.id()));
@@ -2528,8 +2528,8 @@ impl SettingsView {
                             .flex_none()
                             .relative()
                             .w_full()
-                            .h(px(32.0))
-                            .px(px(10.0))
+                            .h(px(28.0))
+                            .px(px(9.0))
                             .rounded(px(CONTROL_RADIUS))
                             .bg(if is_active {
                                 t.nav_active
@@ -2542,7 +2542,7 @@ impl SettingsView {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(8.0))
+                            .gap(px(7.0))
                             .on_hover(cx.listener(move |view, is_over: &bool, _, cx| {
                                 guard("settings sidebar hover", || {
                                     view.set_hovered(nav_key.clone(), *is_over, cx)
@@ -2558,8 +2558,8 @@ impl SettingsView {
                                     div()
                                         .absolute()
                                         .left_0()
-                                        .top(px(7.0))
-                                        .bottom(px(7.0))
+                                        .top(px(6.0))
+                                        .bottom(px(6.0))
                                         .w(px(2.0))
                                         .rounded(px(1.0))
                                         .bg(t.nav_pill),
@@ -2571,12 +2571,12 @@ impl SettingsView {
                                     .min_w_0()
                                     .flex()
                                     .items_center()
-                                    .gap(px(9.0))
+                                    .gap(px(8.0))
                                     .children(glyph)
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(13.0))
+                                            .text_size(px(12.5))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(ink)
                                             .child(panel.label()),
@@ -2629,24 +2629,24 @@ impl SettingsView {
 
         div()
             .w_full()
-            .pb(px(20.0))
+            .pb(px(14.0))
             .flex()
             .items_start()
             .justify_between()
-            .gap(px(16.0))
+            .gap(px(14.0))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(12.0))
+                    .gap(px(10.0))
                     .child(
                         div()
-                            .w(px(34.0))
-                            .h(px(34.0))
+                            .w(px(30.0))
+                            .h(px(30.0))
                             .flex_none()
-                            .rounded(px(8.0))
+                            .rounded(px(7.0))
                             .bg(t.control_bg)
                             .border_1()
                             .border_color(t.control_border_lit)
@@ -2664,16 +2664,16 @@ impl SettingsView {
                             .gap(px(2.0))
                             .child(
                                 div()
-                                    .text_size(px(20.0))
-                                    .font_weight(FontWeight::BOLD)
+                                    .text_size(px(18.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.text_primary)
                                     .truncate()
                                     .child(panel.label()),
                             )
                             .child(
                                 div()
-                                    .text_size(px(13.0))
-                                    .text_color(t.text_secondary)
+                                    .text_size(px(12.0))
+                                    .text_color(t.text_muted)
                                     .child(panel.blurb()),
                             ),
                     ),
@@ -2850,8 +2850,8 @@ impl Render for SettingsView {
                                 }
                             })
                         }))
-                        .px(px(if narrow { 18.0 } else { 32.0 }))
-                        .py(px(24.0))
+                        .px(px(if narrow { 16.0 } else { 28.0 }))
+                        .py(px(20.0))
                         .flex()
                         .flex_col()
                         .items_center()
@@ -2860,7 +2860,7 @@ impl Render for SettingsView {
                                 .w_full()
                                 .max_w(px(CONTENT_MAX_WIDTH))
                                 .flex_shrink_0()
-                                .pb(px(32.0))
+                                .pb(px(28.0))
                                 .flex()
                                 .flex_col()
                                 .child(header)

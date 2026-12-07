@@ -27,8 +27,8 @@ use crate::ui::guard::guard;
 use crate::ui::settings::search::{PanelId, RowAnchor};
 pub(crate) use crate::ui::settings::tokens::CONTROL_RADIUS;
 use crate::ui::settings::tokens::{
-    SettingsTokens, KEYCAP_RADIUS, POPOVER_RADIUS, SECTION_GAP, SECTION_RADIUS,
-    SLIDER_READOUT_WIDTH,
+    SettingsTokens, CONTROL_HEIGHT, CONTROL_HEIGHT_COMPACT, KEYCAP_RADIUS, POPOVER_RADIUS,
+    SECTION_GAP, SECTION_RADIUS, SLIDER_READOUT_WIDTH,
 };
 
 /// Shared callback taking `(window, app)` with no return value.
@@ -73,7 +73,7 @@ pub fn section(
             tray = tray.child(
                 div()
                     .w_full()
-                    .px(px(16.0))
+                    .px(px(14.0))
                     .child(div().h(px(1.0)).w_full().bg(tokens.row_hairline)),
             );
         }
@@ -86,22 +86,24 @@ pub fn section(
         .flex_col()
         .child(
             div()
-                .pb(px(8.0))
+                .pb(px(6.0))
+                .px(px(2.0))
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(px(14.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(tokens.text_primary)
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tokens.text_secondary)
                         .child(title.into()),
                 )
                 .when_some(description, |this, desc| {
                     this.child(
                         div()
-                            .text_size(px(12.5))
-                            .text_color(tokens.text_secondary)
+                            .text_size(px(11.5))
+                            .line_height(px(16.0))
+                            .text_color(tokens.text_muted)
                             .child(desc),
                     )
                 }),
@@ -168,10 +170,10 @@ pub fn row(
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(3.0))
+        .gap(px(2.0))
         .child(
             div()
-                .text_size(px(14.0))
+                .text_size(px(13.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(title_color)
                 .child(title.into()),
@@ -179,8 +181,8 @@ pub fn row(
         .when_some(hint, |this, text| {
             this.child(
                 div()
-                    .text_size(px(12.5))
-                    .line_height(px(18.0))
+                    .text_size(px(11.5))
+                    .line_height(px(16.0))
                     .text_color(hint_color)
                     .child(text),
             )
@@ -189,8 +191,9 @@ pub fn row(
     let mut container = div()
         .relative()
         .w_full()
-        .px(px(16.0))
-        .py(px(12.0))
+        .min_h(px(40.0))
+        .px(px(14.0))
+        .py(px(9.0))
         .when(highlighted, |this| this.bg(tokens.row_highlight))
         .when(highlighted && reduce_motion, |this| {
             this.child(
@@ -210,7 +213,7 @@ pub fn row(
         container = container
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(px(8.0))
             .child(label_col)
             .child(div().w_full().flex().items_center().child(control));
     } else {
@@ -218,7 +221,7 @@ pub fn row(
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(16.0))
+            .gap(px(14.0))
             .child(label_col)
             .child(div().flex_none().flex().items_center().child(control));
     }
@@ -306,13 +309,13 @@ pub fn segmented(
         let cb = on_change.clone();
         let mut btn = div()
             .id((id_prefix, idx))
-            .h(px(26.0))
-            .px(px(10.0))
-            .rounded(px(CONTROL_RADIUS))
+            .h(px(CONTROL_HEIGHT_COMPACT))
+            .px(px(9.0))
+            .rounded(px(CONTROL_RADIUS - 1.0))
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(12.5))
+            .text_size(px(12.0))
             .font_weight(if active {
                 FontWeight::MEDIUM
             } else {
@@ -391,9 +394,9 @@ pub fn select_trigger(
     div()
         .id(id)
         .relative()
-        .min_w(px(150.0))
-        .h(px(30.0))
-        .px(px(10.0))
+        .min_w(px(140.0))
+        .h(px(CONTROL_HEIGHT))
+        .px(px(9.0))
         .rounded(px(CONTROL_RADIUS))
         .bg(if open {
             tokens.control_hover
@@ -410,7 +413,7 @@ pub fn select_trigger(
         .items_center()
         .justify_between()
         .gap(px(8.0))
-        .text_size(px(13.0))
+        .text_size(px(12.5))
         .text_color(if disabled {
             tokens.text_muted
         } else {
@@ -771,8 +774,8 @@ pub fn text_field(
     let mut well = div()
         .w_full()
         .min_w_0()
-        .h(px(32.0))
-        .px(px(10.0))
+        .h(px(CONTROL_HEIGHT))
+        .px(px(9.0))
         .rounded(px(CONTROL_RADIUS))
         .bg(if disabled {
             tokens.switch_disabled_track
@@ -788,7 +791,7 @@ pub fn text_field(
         .flex()
         .items_center()
         .gap(px(6.0))
-        .text_size(px(13.0))
+        .text_size(px(12.5))
         .text_color(if disabled {
             tokens.text_muted
         } else {
@@ -1010,9 +1013,9 @@ pub fn key_recorder(
 ) -> Div {
     let mut pill = div()
         .id(SharedString::from(format!("{id_prefix}-pill")))
-        .min_w(px(136.0))
-        .h(px(30.0))
-        .px(px(10.0))
+        .min_w(px(126.0))
+        .h(px(CONTROL_HEIGHT))
+        .px(px(9.0))
         .rounded(px(CONTROL_RADIUS))
         .bg(if recording {
             tokens.control_pressed
@@ -1036,7 +1039,7 @@ pub fn key_recorder(
         })
         .child(if recording {
             div()
-                .text_size(px(12.5))
+                .text_size(px(12.0))
                 .text_color(tokens.text_primary)
                 .child("Press shortcut... (Esc cancels)")
                 .into_any_element()
@@ -1060,10 +1063,10 @@ pub fn key_recorder(
             top = top.child(
                 div()
                     .id(SharedString::from(format!("{id_prefix}-clear")))
-                    .h(px(28.0))
+                    .h(px(CONTROL_HEIGHT_COMPACT))
                     .px(px(8.0))
                     .rounded(px(CONTROL_RADIUS))
-                    .text_size(px(12.0))
+                    .text_size(px(11.5))
                     .text_color(tokens.text_secondary)
                     .cursor_pointer()
                     .flex()
@@ -1168,8 +1171,8 @@ pub fn editable_list(
         div()
             .id(SharedString::from(format!("{id_prefix}-add")))
             .self_start()
-            .h(px(28.0))
-            .px(px(10.0))
+            .h(px(CONTROL_HEIGHT_COMPACT))
+            .px(px(9.0))
             .rounded(px(CONTROL_RADIUS))
             .bg(tokens.control_bg)
             .border_1()
@@ -1177,7 +1180,7 @@ pub fn editable_list(
             .cursor_pointer()
             .flex()
             .items_center()
-            .text_size(px(12.5))
+            .text_size(px(12.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(tokens.text_primary)
             .on_click(move |_: &ClickEvent, window, cx| {
@@ -1198,8 +1201,8 @@ pub fn confirm_button(
 ) -> impl IntoElement {
     div()
         .id(id)
-        .h(px(28.0))
-        .px(px(10.0))
+        .h(px(CONTROL_HEIGHT_COMPACT))
+        .px(px(9.0))
         .rounded(px(CONTROL_RADIUS))
         .bg(if armed {
             tokens.danger_fill
@@ -1215,7 +1218,7 @@ pub fn confirm_button(
         .cursor_pointer()
         .flex()
         .items_center()
-        .text_size(px(12.5))
+        .text_size(px(12.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if armed {
             tokens.danger_text
@@ -1354,10 +1357,10 @@ pub fn notice_banner(
         .child(
             div()
                 .flex_1()
-                .px(px(12.0))
-                .py(px(9.0))
-                .text_size(px(12.5))
-                .line_height(px(18.0))
+                .px(px(10.0))
+                .py(px(7.0))
+                .text_size(px(12.0))
+                .line_height(px(16.0))
                 .text_color(ink)
                 .child(message.into()),
         )
