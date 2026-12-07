@@ -1451,7 +1451,7 @@ impl World {
     }
 
     /// Notes, before the settings the index reads move to the model's scope, the roots this
-    /// change removed and whether it turned a skip switch off (`unread_after_rescope`).
+    /// change removed and whether it relaxed any filter (`unread_after_rescope`).
     fn note_rescope(&mut self) {
         let old = self.scope_now.borrow().clone();
         let new = &self.model.scope;
@@ -1475,7 +1475,18 @@ impl World {
             }
         }
         let (was, now) = (old.skips, new.skips);
-        if (was.rules && !now.rules) || (was.junk && !now.junk) || (was.hidden && !now.hidden) {
+        let skip_off =
+            (was.rules && !now.rules) || (was.junk && !now.junk) || (was.hidden && !now.hidden);
+        let noise_relaxed = old.defaults_version != new.defaults_version
+            || old
+                .noise
+                .iter()
+                .any(|item| !new.noise.iter().any(|kept| folded(kept) == folded(item)));
+        let exclusion_removed = old
+            .excluded
+            .iter()
+            .any(|path| !new.excluded.iter().any(|kept| folded(kept) == folded(path)));
+        if skip_off || noise_relaxed || exclusion_removed {
             self.skips_off = true;
         }
     }
@@ -1504,6 +1515,9 @@ impl World {
         }
         self.notify.settings |= applied.settings;
         self.notify.volumes |= applied.volumes;
+        if relaxes_filter(op) {
+            self.skips_off = true;
+        }
         if op.actions.iter().any(|action| {
             matches!(
                 action,
@@ -2047,12 +2061,42 @@ fn kept_while_away<T: Clone>(
         .collect()
 }
 
+/// Whether `op` can relax a filter, rule file, exclusion, attribute, or case flag that may have
+/// caused a parent folder to store a formerly named root as `Kind::Chain` (D318, V5 seed 824).
+fn relaxes_filter(op: &Op) -> bool {
+    matches!(
+        op.kind,
+        OpKind::GlobalExcludesChange
+            | OpKind::GitconfigChange
+            | OpKind::IgnoreWrite
+            | OpKind::IgnoreRemove
+            | OpKind::InfoExcludeChange
+            | OpKind::GitVanish
+            | OpKind::Unhide
+            | OpKind::Hydrate
+            | OpKind::ReparseRemove
+            | OpKind::CasePair
+            | OpKind::CaseFlagClear
+    ) || op.actions.iter().any(|action| {
+        matches!(
+            action,
+            Action::Hidden { on: false, .. }
+                | Action::Recall { on: false, .. }
+                | Action::Reparse { on: false, .. }
+                | Action::CaseSensitive { .. }
+                | Action::Delete { .. }
+                | Action::Rename { .. }
+        )
+    })
+}
+
 /// Whether the first publish after a stop may lack a row the last publish showed because the
-/// scope moved under it since (D318 by analogy): a root above the row was removed and a skip
-/// switch turned off, so the model admits the row now through a folder the index last listed
-/// under the stricter switch, as a `Chain` entry. Such a folder shows nothing below it until it
-/// is read again, as a removed exclusion shows nothing until it is read; the next quiet rest
-/// holds the row exactly, so a loss that outlives the read is red there.
+/// scope moved under it since (D318 by analogy): a root above the row was removed and a filter
+/// (skip switch, gitignore/global excludes, noise/exclusion, or attribute/reparse/case flag)
+/// relaxed, so the model admits the row now through a folder the index last listed under the
+/// stricter filter as a `Chain` entry. Such a folder shows nothing below it until it is read
+/// again, as a removed exclusion shows nothing until it is read; the next quiet rest holds the
+/// row exactly, so a loss that outlives the read is red there.
 fn unread_after_rescope(roots_left: &[(UnitId, String)], skips_off: bool, row: &Row) -> bool {
     skips_off
         && roots_left
@@ -9269,6 +9313,27 @@ fn a_first_publish_reads_again_only_below_a_root_left_with_a_switch_off() {
         !unread_after_rescope(&other, true, &row),
         "a row below no root left is let go"
     );
+}
+
+/// Filter-relaxing ops beyond the three skip switches (such as `GlobalExcludesChange`,
+/// `IgnoreRemove`, `Unhide`, `ReparseRemove`) also mark a removed named root's `Chain` parent
+/// for D318 re-read across a stop, while ordinary file writes do not (V5 seed 824).
+#[test]
+fn a_filter_relaxation_op_marks_rescope_for_d318_chain_reread() {
+    let op_of = |kind: OpKind| Op {
+        kind,
+        actions: Vec::new(),
+        platform: Vec::new(),
+        point: None,
+        classes: Vec::new(),
+        reused: false,
+    };
+    assert!(relaxes_filter(&op_of(OpKind::GlobalExcludesChange)));
+    assert!(relaxes_filter(&op_of(OpKind::IgnoreRemove)));
+    assert!(relaxes_filter(&op_of(OpKind::GitVanish)));
+    assert!(relaxes_filter(&op_of(OpKind::Unhide)));
+    assert!(!relaxes_filter(&op_of(OpKind::EditInPlace)));
+    assert!(!relaxes_filter(&op_of(OpKind::TouchTime)));
 }
 
 /// The first publish after a stop may show a row the last publish lacked only within a path the
