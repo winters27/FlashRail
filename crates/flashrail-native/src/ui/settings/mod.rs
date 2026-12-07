@@ -1,0 +1,1753 @@
+//! Native GPUI Settings window shell, lifecycle helpers, sidebar, instant
+//! global search, 5-tier keyboard dispatch, and reusable control primitives.
+
+pub mod brain;
+pub mod controls;
+pub mod events;
+pub mod search;
+pub mod tokens;
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use flashrail_core::commands::settings::{fit, SETTINGS_LEAST, SETTINGS_SIZE};
+use flashrail_core::launcher::keys::KeyInput;
+use flashrail_core::preferences::{Effects, Preferences, Theme};
+use flashrail_core::presenter::Look;
+use flashrail_core::settings_index::Setting;
+use flashrail_core::status::Trouble;
+use gpui_kit::base::input::{Input, InputEvent, InputState};
+use gpui_kit::{
+    canvas, deferred, div, img, linear_color_stop, linear_gradient, point, prelude::*, px, size,
+    AnyElement, AnyWindowHandle, App, Bounds, BoxShadow, ClickEvent, Context, Div, Entity,
+    FocusHandle, Focusable, FontWeight, Hsla, KeystrokeEvent, MouseDownEvent, RenderImage,
+    ScrollHandle, SharedString, Subscription, TitlebarOptions, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowControlArea, WindowKind, WindowOptions,
+};
+
+use crate::ui::grain::{specks as grain_specks, Speck};
+use crate::ui::guard::{guard, polled};
+use crate::ui::icons::Icons;
+use crate::ui::material::{bevel, fringe as split_fringe, spill, Glow, Run};
+use crate::ui::settings::brain::SettingsBrain;
+use crate::ui::settings::controls::{
+    capture_windows_chord, confirm_button, empty_state, row, section, select_popover,
+    trouble_banner, OpenSelect, RecorderOutcome, RowOffsets, TriggerBounds,
+};
+use crate::ui::settings::search::{search_settings, PanelId, RowAnchor, SearchMatch, SidebarGroup};
+use crate::ui::settings::tokens::{
+    icon_rgba, settings_material, SettingsTokens, BREAKPOINT_MEDIUM, BREAKPOINT_NARROW,
+    CAPTION_BUTTON_WIDTH, CONTENT_MAX_WIDTH, CONTROL_RADIUS, SIDEBAR_WIDTH_MEDIUM,
+    SIDEBAR_WIDTH_WIDE, TITLEBAR_HEIGHT, TOP_SPILL_HEIGHT,
+};
+use crate::ui::theme::{self, Loaded, Typeface};
+
+/// The Settings window's accessible title.
+pub const SETTINGS_WINDOW_TITLE: &str = "Flashrail Settings";
+
+/// Share of monitor work area Settings may occupy at most (matches core `ROOM`).
+const WORK_ROOM: f64 = 0.92;
+
+/// Duration an armed two-click Reset button stays armed before auto-disarming.
+const RESET_ARM_DURATION: Duration = Duration::from_secs(4);
+
+/// Duration a jumped-to row keeps its subtle highlight pulse.
+const HIGHLIGHT_PULSE_DURATION: Duration = Duration::from_millis(900);
+
+/// Active Tier-1 key recording session inside Settings.
+#[derive(Clone, Debug)]
+pub struct ActiveRecorder {
+    pub key: SharedString,
+    pub last_outcome: Option<RecorderOutcome>,
+}
+
+/// Cached top-spill grain specks for Spectral Monochrome (strictly `y = 0..88 px`).
+struct SettingsGrain {
+    width: u32,
+    scale_bits: u32,
+    specks: Arc<[Speck]>,
+}
+
+/// Opened Settings window handle, view entity, HWND, and backdrop state.
+pub struct OpenedSettings {
+    pub window: AnyWindowHandle,
+    pub view: Entity<SettingsView>,
+    pub hwnd: isize,
+    pub backdrop_shown: bool,
+}
+
+/// Computes portrait-safe [`WindowOptions`] for the Settings window fitted
+/// against `work_logical` (already converted to logical pixels at the target
+/// monitor's DPI), clamping `window_min_size` to `work_logical * ROOM` (M2).
+pub fn settings_options(work_logical: (f64, f64), cx: &App) -> WindowOptions {
+    let (width, height) = fit(SETTINGS_SIZE, work_logical, SETTINGS_LEAST);
+    let cap_w = (work_logical.0 * WORK_ROOM).max(1.0);
+    let cap_h = (work_logical.1 * WORK_ROOM).max(1.0);
+    let min_w = SETTINGS_LEAST.0.min(cap_w);
+    let min_h = SETTINGS_LEAST.1.min(cap_h);
+
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(width as f32), px(height as f32)),
+            cx,
+        ))),
+        titlebar: Some(TitlebarOptions {
+            title: Some(SETTINGS_WINDOW_TITLE.into()),
+            appears_transparent: true,
+            traffic_light_position: None,
+        }),
+        kind: WindowKind::Normal,
+        focus: true,
+        show: false,
+        is_movable: true,
+        is_resizable: true,
+        is_minimizable: true,
+        window_min_size: Some(size(px(min_w as f32), px(min_h as f32))),
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    }
+}
+
+/// Opens a Settings window on the UI thread, installing window-scoped
+/// `observe_window_appearance` and `intercept_keystrokes` subscriptions held
+/// via `WeakEntity` inside [`SettingsView`] so closing releases everything (M7).
+pub fn open_settings_window(
+    brain: Arc<dyn SettingsBrain>,
+    look: Look,
+    loaded: Loaded,
+    work_logical: (f64, f64),
+    section: Option<&str>,
+    cx: &mut App,
+) -> Result<OpenedSettings, String> {
+    let mut hwnd = 0isize;
+    let face = theme::typeface(look.font, loaded);
+    let initial_section = section.map(str::to_string);
+    let view_brain = brain.clone();
+
+    let (window, view) =
+        gpui_kit::open_window(settings_options(work_logical, cx), cx, |window, cx| {
+            hwnd = crate::ui::hwnd_of(window).unwrap_or(0);
+            cx.new(|cx| {
+                let mut view = SettingsView::new(view_brain, look, face, true, window, cx);
+                if let Some(sec) = initial_section.as_deref() {
+                    view.navigate_deep_link(sec, window, cx);
+                }
+                view
+            })
+        })
+        .map_err(|e| e.to_string())?;
+
+    if hwnd == 0 {
+        return Err("GPUI's Settings window has no Win32 handle".to_string());
+    }
+
+    let mine = hwnd;
+    intercept_settings_keys(
+        &view,
+        move |window| crate::ui::hwnd_of(window) == Some(mine),
+        cx,
+    );
+
+    let backdrop_shown =
+        flashrail_core::summon::apply_backdrop(hwnd, look.backdrop, look.tint_alpha, look.theme);
+    if !backdrop_shown {
+        view.update(cx, |view, cx| view.set_frosted(false, cx));
+    }
+
+    // Store observe_window_appearance Subscription inside SettingsView via
+    // WeakEntity so closing Settings drops it cleanly (M7).
+    let weak_appearance = view.downgrade();
+    let appearance_sub = window
+        .update(cx, |_, window, _| {
+            window.observe_window_appearance(move |_, cx| {
+                guard("settings window appearance", || {
+                    let Some(view) = weak_appearance.upgrade() else {
+                        return;
+                    };
+                    let theme_choice = view.read(cx).theme();
+                    cx.spawn(async move |_: &mut gpui_kit::AsyncApp| {
+                        polled("settings dark sheet", async move {
+                            flashrail_core::summon::dark_sheet(mine, theme_choice);
+                        })
+                        .await
+                    })
+                    .detach();
+                })
+            })
+        })
+        .ok();
+    if let Some(sub) = appearance_sub {
+        view.update(cx, |view, _| view.hold(sub));
+    }
+
+    Ok(OpenedSettings {
+        window,
+        view,
+        hwnd,
+        backdrop_shown,
+    })
+}
+
+/// Attaches a window-scoped keystroke interceptor for [`SettingsView`] using a
+/// `WeakEntity` and stores the resulting [`Subscription`] inside the view (M3, M7).
+pub fn intercept_settings_keys(
+    view: &Entity<SettingsView>,
+    ours: impl Fn(&Window) -> bool + 'static,
+    cx: &mut App,
+) {
+    let weak = view.downgrade();
+    let sub = cx.intercept_keystrokes(move |event, window, cx| {
+        guard("settings keys", || {
+            if !ours(window) {
+                return;
+            }
+            let Some(view) = weak.upgrade() else {
+                return;
+            };
+            if view.update(cx, |view, cx| view.handle_keystroke(event, window, cx)) {
+                cx.stop_propagation();
+            }
+        })
+    });
+    view.update(cx, |view, _| view.hold(sub));
+}
+
+/// The native GPUI Settings root view.
+pub struct SettingsView {
+    brain: Arc<dyn SettingsBrain>,
+    look: Look,
+    tokens: SettingsTokens,
+    typeface: Typeface,
+    frosted: bool,
+    reduce_motion: bool,
+
+    active: PanelId,
+    prefs: Preferences,
+    dirty_prefs: bool,
+    troubles: Vec<Trouble>,
+    conflicts: Vec<String>,
+    resettable: HashSet<String>,
+    catalogue: Vec<Setting>,
+
+    // Global Search
+    search_input: Entity<InputState>,
+    search_query: String,
+    search_selected: usize,
+
+    // Responsive & transient shell state
+    drawer_open: bool,
+    pointer_here: Option<SharedString>,
+    reset_armed: Option<(PanelId, Instant)>,
+    status_note: Option<SharedString>,
+    update_available_dot: bool,
+    whisper_update_dot: bool,
+    extension_update_dot: bool,
+
+    // Active overlays / recorders (M1, M3)
+    open_select: Option<OpenSelect>,
+    recording_key: Option<ActiveRecorder>,
+    last_recorded: Option<RecorderOutcome>,
+    #[allow(dead_code)]
+    trigger_bounds: TriggerBounds,
+
+    // Row scroll & highlight tracking (M6)
+    scroll_handle: ScrollHandle,
+    scroll_viewport_y: Rc<RefCell<f32>>,
+    row_offsets: RowOffsets,
+    pending_scroll: Option<RowAnchor>,
+    highlight_anchor: Option<(RowAnchor, Instant)>,
+
+    // Assets & cleanup tracking (M7)
+    icons: Icons,
+    grain: Option<SettingsGrain>,
+    decoded_images: Vec<Arc<RenderImage>>,
+
+    // Keyboard & subscriptions
+    key_reader: fn(&KeystrokeEvent) -> KeyInput,
+    focus_handle: FocusHandle,
+    subscriptions: Vec<Subscription>,
+}
+
+impl Focusable for SettingsView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl SettingsView {
+    /// Creates a new `SettingsView`, subscribes to its Search input, and kicks
+    /// off initial async data hydration from `brain`.
+    pub fn new(
+        brain: Arc<dyn SettingsBrain>,
+        look: Look,
+        typeface: Typeface,
+        frosted: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let tokens = SettingsTokens::of(&look, frosted);
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search settings..."));
+        let search_sub = cx.subscribe_in(
+            &search_input,
+            window,
+            |view: &mut SettingsView, field, event: &InputEvent, _, cx| {
+                guard("settings search input", || {
+                    if matches!(event, InputEvent::Change) {
+                        let typed = field.read(cx).value().to_string();
+                        if view.search_query != typed {
+                            view.search_query = typed;
+                            view.search_selected = 0;
+                            cx.notify();
+                        }
+                    }
+                })
+            },
+        );
+
+        let catalogue = brain.list_own_settings();
+        let mut view = Self {
+            brain,
+            look,
+            tokens,
+            typeface,
+            frosted,
+            reduce_motion: false,
+            active: PanelId::General,
+            prefs: Preferences::default(),
+            dirty_prefs: false,
+            troubles: Vec::new(),
+            conflicts: Vec::new(),
+            resettable: HashSet::new(),
+            catalogue,
+            search_input,
+            search_query: String::new(),
+            search_selected: 0,
+            drawer_open: false,
+            pointer_here: None,
+            reset_armed: None,
+            status_note: None,
+            update_available_dot: false,
+            whisper_update_dot: false,
+            extension_update_dot: false,
+            open_select: None,
+            recording_key: None,
+            last_recorded: None,
+            trigger_bounds: Rc::new(RefCell::new(HashMap::new())),
+            scroll_handle: ScrollHandle::new(),
+            scroll_viewport_y: Rc::new(RefCell::new(0.0)),
+            row_offsets: Rc::new(RefCell::new(HashMap::new())),
+            pending_scroll: None,
+            highlight_anchor: None,
+            icons: Icons::default(),
+            grain: None,
+            decoded_images: Vec::new(),
+            key_reader: crate::ui::launcher::key_input,
+            focus_handle: cx.focus_handle(),
+            subscriptions: vec![search_sub],
+        };
+        view.load_initial(cx);
+        view
+    }
+
+    /// Stores a window-scoped [`Subscription`] so it drops cleanly with the view (M7).
+    pub fn hold(&mut self, sub: Subscription) {
+        self.subscriptions.push(sub);
+    }
+
+    /// Overrides the keystroke decoder (used by headless `#[gpui::test]` suites).
+    pub fn read_keys_with(&mut self, reader: fn(&KeystrokeEvent) -> KeyInput) {
+        self.key_reader = reader;
+    }
+
+    /// Active theme for `observe_window_appearance`.
+    pub fn theme(&self) -> Theme {
+        self.look.theme
+    }
+
+    /// Currently active panel.
+    pub fn active_panel(&self) -> PanelId {
+        self.active
+    }
+
+    /// Active preferences snapshot.
+    pub fn prefs(&self) -> &Preferences {
+        &self.prefs
+    }
+
+    /// Current search query text.
+    pub fn search_query(&self) -> &str {
+        &self.search_query
+    }
+
+    /// Current search matches for the query.
+    pub fn search_matches(&self) -> Vec<SearchMatch> {
+        search_settings(&self.search_query, &self.catalogue)
+    }
+
+    /// Whether the narrow `< 740 px` slide-over drawer is currently open.
+    pub fn is_drawer_open(&self) -> bool {
+        self.drawer_open
+    }
+
+    /// Whether the two-click Reset button is currently armed.
+    pub fn is_reset_armed(&self) -> bool {
+        self.reset_armed
+            .is_some_and(|(panel, at)| panel == self.active && at.elapsed() < RESET_ARM_DURATION)
+    }
+
+    /// Currently active troubles displayed in the Trouble banner.
+    pub fn troubles(&self) -> &[Trouble] {
+        &self.troubles
+    }
+
+    /// Current scroll offset (for headless `M6` scroll verification).
+    pub fn scroll_offset_y(&self) -> f32 {
+        f32::from(self.scroll_handle.offset().y)
+    }
+
+    /// Current highlighted row anchor, if any.
+    pub fn highlighted_anchor(&self) -> Option<RowAnchor> {
+        self.highlight_anchor
+            .and_then(|(anchor, at)| (at.elapsed() < HIGHLIGHT_PULSE_DURATION).then_some(anchor))
+    }
+
+    /// Active `KeyRecorder` state, if recording.
+    pub fn recording_key(&self) -> Option<&ActiveRecorder> {
+        self.recording_key.as_ref()
+    }
+
+    /// Last non-pending outcome captured by a `KeyRecorder` session.
+    pub fn last_recorded_key(&self) -> Option<&RecorderOutcome> {
+        self.last_recorded.as_ref()
+    }
+
+    /// Currently open `Select` popover, if any.
+    pub fn open_select(&self) -> Option<&OpenSelect> {
+        self.open_select.as_ref()
+    }
+
+    /// Starts a Tier-1 `KeyRecorder` capture session (for panels and tests).
+    pub fn start_recording_key(&mut self, key: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.open_select = None;
+        self.recording_key = Some(ActiveRecorder {
+            key: key.into(),
+            last_outcome: None,
+        });
+        cx.notify();
+    }
+
+    /// Opens a `Select` popover overlay (for panels and tests).
+    pub fn show_select(&mut self, select: OpenSelect, cx: &mut Context<Self>) {
+        self.recording_key = None;
+        self.open_select = Some(select);
+        cx.notify();
+    }
+
+    /// Updates live look/theme/font and refreshes [`SettingsTokens`].
+    pub fn set_look(&mut self, look: Look, typeface: Typeface, cx: &mut Context<Self>) {
+        self.look = look;
+        self.typeface = typeface;
+        self.tokens = SettingsTokens::of(&self.look, self.frosted);
+        self.grain = None;
+        cx.notify();
+    }
+
+    /// Updates whether the OS acrylic backdrop is visible.
+    pub fn set_frosted(&mut self, frosted: bool, cx: &mut Context<Self>) {
+        if self.frosted != frosted {
+            self.frosted = frosted;
+            self.tokens = SettingsTokens::of(&self.look, self.frosted);
+            cx.notify();
+        }
+    }
+
+    /// Updates OS reduced-motion setting.
+    pub fn set_reduce_motion(&mut self, reduce: bool, cx: &mut Context<Self>) {
+        if self.reduce_motion != reduce {
+            self.reduce_motion = reduce;
+            cx.notify();
+        }
+    }
+
+    /// Applies an external `PreferencesChanged` event cleanly.
+    pub fn apply_preferences(&mut self, prefs: Preferences, cx: &mut Context<Self>) {
+        self.prefs = prefs;
+        self.dirty_prefs = false;
+        cx.notify();
+    }
+
+    /// Applies a live `StatusChanged` trouble list.
+    pub fn apply_troubles(&mut self, troubles: Vec<Trouble>, cx: &mut Context<Self>) {
+        self.troubles = troubles;
+        cx.notify();
+    }
+
+    /// Switches to `panel`, cancelling transient popovers, armed resets, and
+    /// active key recorders, and resetting scroll to top unless `anchor` is set.
+    pub fn select_panel(
+        &mut self,
+        panel: PanelId,
+        anchor: Option<RowAnchor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active = panel;
+        self.drawer_open = false;
+        self.open_select = None;
+        self.recording_key = None;
+        self.reset_armed = None;
+        self.row_offsets.borrow_mut().clear();
+
+        if let Some(target) = anchor {
+            self.pending_scroll = Some(target);
+            self.highlight_anchor = Some((target, Instant::now()));
+            let weak = cx.entity().downgrade();
+            window.on_next_frame(move |_, cx| {
+                guard("settings scroll to anchor", || {
+                    if let Some(view) = weak.upgrade() {
+                        view.update(cx, |view, cx| view.apply_pending_scroll(cx));
+                    }
+                })
+            });
+        } else {
+            self.pending_scroll = None;
+            self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
+        }
+        cx.notify();
+    }
+
+    /// Resolves a deep-link string (normalizing `"history"` -> Dictation
+    /// Transcripts) and jumps there.
+    pub fn navigate_deep_link(
+        &mut self,
+        section: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((panel, anchor)) = PanelId::resolve_deep_link(section) {
+            self.select_panel(panel, anchor, window, cx);
+        }
+    }
+
+    /// Commits the currently selected search result, clears the search box,
+    /// switches to its panel, and schedules scrolling to its `RowAnchor` (M6).
+    pub fn commit_search_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let matches = self.search_matches();
+        let Some(chosen) = matches
+            .get(self.search_selected)
+            .or_else(|| matches.first())
+        else {
+            return false;
+        };
+        let panel = chosen.panel;
+        let anchor = chosen.anchor;
+        self.clear_search(window, cx);
+        self.select_panel(panel, anchor, window, cx);
+        true
+    }
+
+    /// Clears the Settings Search input and resets match selection.
+    pub fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_query.clear();
+        self.search_selected = 0;
+        self.search_input
+            .update(cx, |field, cx| field.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// Arms the two-click Reset button on first press, and triggers
+    /// `brain.reset_panel` on second press within 4 seconds.
+    pub fn press_reset(&mut self, cx: &mut Context<Self>) {
+        if self.is_reset_armed() {
+            let panel = self.active;
+            self.reset_armed = None;
+            let brain = self.brain.clone();
+            let panel_id = panel.id().to_string();
+            cx.spawn(async move |weak, cx| {
+                polled("settings reset panel", async move {
+                    let result = brain.reset_panel(panel_id).await;
+                    let reloaded = brain.get_preferences().await;
+                    let _ = weak.update(cx, |view, cx| {
+                        match result {
+                            Ok(()) => {
+                                if let Ok(prefs) = reloaded {
+                                    view.prefs = prefs;
+                                }
+                                view.status_note = Some("Reset to defaults".into());
+                            }
+                            Err(err) => {
+                                view.status_note = Some(format!("Reset failed: {err}").into());
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .await
+            })
+            .detach();
+            cx.notify();
+        } else {
+            let panel = self.active;
+            self.reset_armed = Some((panel, Instant::now()));
+            cx.spawn(async move |weak, cx| {
+                polled("settings reset auto-disarm", async move {
+                    cx.background_executor().timer(RESET_ARM_DURATION).await;
+                    let _ = weak.update(cx, |view, cx| {
+                        if let Some((armed_panel, at)) = view.reset_armed {
+                            if armed_panel == panel && at.elapsed() >= RESET_ARM_DURATION {
+                                view.reset_armed = None;
+                                cx.notify();
+                            }
+                        }
+                    });
+                })
+                .await
+            })
+            .detach();
+            cx.notify();
+        }
+    }
+
+    /// Runs before `window.remove_window()`: flushes any pending preference
+    /// edits and drops every cached `RenderImage` texture while the window is
+    /// still alive so GPUI's texture atlas never leaks across open/close cycles (M7).
+    pub fn will_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dirty_prefs {
+            self.dirty_prefs = false;
+            let brain = self.brain.clone();
+            let prefs = self.prefs.clone();
+            drop(brain.set_preferences(prefs));
+        }
+        for image in self.decoded_images.drain(..) {
+            cx.drop_image(image, Some(window));
+        }
+        for image in self.icons.forget_but(&HashSet::new()) {
+            cx.drop_image(image, Some(window));
+        }
+    }
+
+    /// 5-tier deterministic Settings keyboard dispatch (M3, m4):
+    /// 1. Active `KeyRecorder` (consumes ALL chords, Esc cancels, Backspace resets, Delete clears).
+    /// 2. Open `Select` popover (Up/Down/Enter/Space/Esc).
+    /// 3. Open narrow `< 740 px` drawer (Esc closes).
+    /// 4. Focused `Input` (Search handles Up/Down/Enter/Esc; other inputs receive typing keys).
+    /// 5. Window shortcuts (`Ctrl+F`, bare `/`, `Ctrl+B`, `Ctrl+W`, `Esc` disarms Reset).
+    pub fn handle_keystroke(
+        &mut self,
+        event: &KeystrokeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let input = (self.key_reader)(event);
+        let key_lower = input.key.to_ascii_lowercase();
+
+        // Tier 1: Active KeyRecorder consumes ALL keystrokes (including Ctrl+W / Ctrl+F / /).
+        if let Some(mut active) = self.recording_key.take() {
+            let outcome = capture_windows_chord(&input);
+            match outcome {
+                RecorderOutcome::Pending => {
+                    self.recording_key = Some(active);
+                }
+                RecorderOutcome::Cancel => {
+                    self.last_recorded = Some(RecorderOutcome::Cancel);
+                    self.status_note = Some("Shortcut recording cancelled".into());
+                }
+                RecorderOutcome::Reset | RecorderOutcome::Clear | RecorderOutcome::Recorded(_) => {
+                    active.last_outcome = Some(outcome.clone());
+                    self.last_recorded = Some(outcome.clone());
+                    self.status_note = match &outcome {
+                        RecorderOutcome::Recorded(chord) => {
+                            Some(format!("Recorded {chord}").into())
+                        }
+                        RecorderOutcome::Reset => Some("Shortcut reset to default".into()),
+                        RecorderOutcome::Clear => Some("Shortcut cleared".into()),
+                        _ => None,
+                    };
+                }
+            }
+            cx.notify();
+            return true;
+        }
+
+        // Tier 2: Open Select popover consumes Up/Down/Enter/Space/Esc.
+        if let Some(open) = self.open_select.as_mut() {
+            match key_lower.as_str() {
+                "escape" | "esc" => {
+                    self.open_select = None;
+                    cx.notify();
+                    return true;
+                }
+                "up" | "arrowup" => {
+                    if !open.options.is_empty() {
+                        open.highlighted = open.highlighted.saturating_sub(1);
+                        cx.notify();
+                    }
+                    return true;
+                }
+                "down" | "arrowdown" => {
+                    if !open.options.is_empty() {
+                        open.highlighted = (open.highlighted + 1).min(open.options.len() - 1);
+                        cx.notify();
+                    }
+                    return true;
+                }
+                "enter" | "return" | "space" | " " => {
+                    self.open_select = None;
+                    cx.notify();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
+        // Tier 3: Open narrow drawer closes on Esc.
+        if self.drawer_open && matches!(key_lower.as_str(), "escape" | "esc") {
+            self.drawer_open = false;
+            cx.notify();
+            return true;
+        }
+
+        // Tier 4: Focused Input (Search input handles Up/Down/Enter/Esc).
+        let search_focused = self
+            .search_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        if search_focused {
+            match key_lower.as_str() {
+                "down" | "arrowdown" if !self.search_query.trim().is_empty() => {
+                    let count = self.search_matches().len();
+                    if count > 0 {
+                        self.search_selected = (self.search_selected + 1).min(count - 1);
+                        cx.notify();
+                    }
+                    return true;
+                }
+                "up" | "arrowup" if !self.search_query.trim().is_empty() => {
+                    if self.search_selected > 0 {
+                        self.search_selected -= 1;
+                        cx.notify();
+                    }
+                    return true;
+                }
+                "enter" | "return" if !self.search_query.trim().is_empty() => {
+                    return self.commit_search_selection(window, cx);
+                }
+                "escape" | "esc" => {
+                    if !self.search_query.is_empty() {
+                        self.clear_search(window, cx);
+                    } else {
+                        window.focus(&self.focus_handle, cx);
+                        cx.notify();
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
+        // Tier 5: Window-level shortcuts.
+        if input.ctrl && !input.alt && !input.shift && !input.meta {
+            match key_lower.as_str() {
+                "f" => {
+                    self.focus_search(window, cx);
+                    return true;
+                }
+                "b" => {
+                    self.drawer_open = !self.drawer_open;
+                    cx.notify();
+                    return true;
+                }
+                "w" => {
+                    self.will_close(window, cx);
+                    window.remove_window();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
+        // Bare `/` focuses Search only when no Input is currently focused.
+        let any_input_focused = search_focused;
+        if !any_input_focused && !input.ctrl && !input.alt && !input.meta && key_lower == "/" {
+            self.focus_search(window, cx);
+            return true;
+        }
+
+        // Bare Esc disarms an armed Reset button.
+        if matches!(key_lower.as_str(), "escape" | "esc") && self.reset_armed.is_some() {
+            self.reset_armed = None;
+            cx.notify();
+            return true;
+        }
+
+        false
+    }
+
+    fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if f32::from(window.viewport_size().width) < BREAKPOINT_NARROW {
+            self.drawer_open = true;
+        }
+        self.search_input
+            .update(cx, |field, cx| field.focus(window, cx));
+        cx.notify();
+    }
+
+    fn apply_pending_scroll(&mut self, cx: &mut Context<Self>) {
+        let Some(anchor) = self.pending_scroll.take() else {
+            return;
+        };
+        let target_y = self.row_offsets.borrow().get(&anchor).copied();
+        if let Some(y) = target_y {
+            let clamped = (y - 16.0).max(0.0);
+            self.scroll_handle.set_offset(point(px(0.0), px(-clamped)));
+            cx.notify();
+        }
+    }
+
+    fn load_initial(&mut self, cx: &mut Context<Self>) {
+        let brain = self.brain.clone();
+        cx.spawn(async move |weak, cx| {
+            polled("settings initial load", async move {
+                brain.forget_unreadable().await;
+                let prefs = brain.get_preferences().await;
+                let resettable = brain.resettable_panels().await;
+                let troubles = brain.status_troubles().await;
+                let conflicts = brain.hotkey_conflicts().await;
+                let update = brain.update_state().await;
+
+                let _ = weak.update(cx, |view, cx| {
+                    if let Ok(prefs) = prefs {
+                        view.prefs = prefs;
+                    }
+                    view.resettable = resettable.into_iter().collect();
+                    view.troubles = troubles;
+                    view.conflicts = conflicts;
+                    view.update_available_dot = matches!(
+                        update.progress,
+                        flashrail_core::update::Progress::Available { .. }
+                            | flashrail_core::update::Progress::Ready { .. }
+                    );
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// Spectral Monochrome 15% restrained top-bevel light spill (`y = 0..88 px`)
+    /// with masked grain strictly inside the top light spill.
+    fn render_top_spill(&mut self, width: f32, scale: f32) -> Option<Div> {
+        if self.look.theme != Theme::Spectral || self.look.effects != Effects::Full {
+            return None;
+        }
+        let m = settings_material();
+        let s = theme::spectral_of(m);
+        let top_glows = spill(&m, width);
+        let width_px = (width * scale).round().max(1.0) as u32;
+        let max_rows = (TOP_SPILL_HEIGHT * scale).round().max(1.0) as u32;
+        let scale_bits = scale.to_bits();
+
+        let needs_rebuild = self
+            .grain
+            .as_ref()
+            .is_none_or(|g| g.width != width_px || g.scale_bits != scale_bits);
+        if needs_rebuild {
+            let specks = grain_specks(
+                &top_glows,
+                m.light.intensity,
+                &m,
+                width_px,
+                0..max_rows,
+                scale,
+            );
+            self.grain = Some(SettingsGrain {
+                width: width_px,
+                scale_bits,
+                specks: Arc::from(specks),
+            });
+        }
+
+        let grain_layer = self.grain.as_ref().map(|g| {
+            let specks = g.specks.clone();
+            let grain_side = m.grain_scale;
+            canvas(
+                |_, _, _| (),
+                move |_, _, window, _| {
+                    let side = px(grain_side.max(1.0).round() / scale);
+                    for speck in specks.iter() {
+                        let ink = if speck.light { 1.0 } else { 0.0 };
+                        let at = point(px(speck.x as f32 / scale), px(speck.y as f32 / scale));
+                        window.paint_quad(gpui_kit::fill(
+                            Bounds::new(at, size(side, side)),
+                            gpui_kit::hsla(0.0, 0.0, ink, speck.alpha * 0.7),
+                        ));
+                    }
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h(px(TOP_SPILL_HEIGHT))
+        });
+
+        let white = s.light;
+        let mut band = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h(px(TOP_SPILL_HEIGHT))
+            .overflow_hidden();
+
+        for glow in &top_glows {
+            band = band.child(settings_glow_element(glow, white));
+        }
+        if let Some(grain_el) = grain_layer {
+            band = band.child(grain_el);
+        }
+        for run in bevel(&m, width, 1.0)
+            .iter()
+            .chain(split_fringe(&m, width, 1.0).iter())
+        {
+            band = band.child(settings_bevel_element(&s, run, scale));
+        }
+        Some(band)
+    }
+
+    fn is_hovered(&self, key: &str) -> bool {
+        self.pointer_here.as_deref() == Some(key)
+    }
+
+    fn set_hovered(&mut self, key: SharedString, over: bool, cx: &mut Context<Self>) {
+        if over {
+            if self.pointer_here.as_ref() != Some(&key) {
+                self.pointer_here = Some(key);
+                cx.notify();
+            }
+        } else if self.pointer_here.as_ref() == Some(&key) {
+            self.pointer_here = None;
+            cx.notify();
+        }
+    }
+
+    /// Custom Windows 11 36 px frameless titlebar with `WindowControlArea::Drag`
+    /// and standard 46x36 px Min / Max / Close caption buttons (M7).
+    fn render_titlebar(&self, narrow: bool, window: &Window, cx: &mut Context<Self>) -> Div {
+        let t = self.tokens;
+        let maximized = window.is_maximized();
+        let hovered = self.pointer_here.clone();
+
+        let caption_btn = |cx: &mut Context<Self>,
+                           id: &'static str,
+                           area: WindowControlArea,
+                           glyph: &'static str,
+                           hover_bg: Hsla,
+                           hover_ink: Hsla,
+                           on_press: Box<
+            dyn Fn(&mut SettingsView, &mut Window, &mut Context<SettingsView>),
+        >| {
+            let over = hovered.as_deref() == Some(id);
+            let hover_key = SharedString::from(id);
+            div()
+                .id(id)
+                .window_control_area(area)
+                .w(px(CAPTION_BUTTON_WIDTH))
+                .h(px(TITLEBAR_HEIGHT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.0))
+                .bg(if over {
+                    hover_bg
+                } else {
+                    gpui_kit::transparent_black()
+                })
+                .text_color(if over { hover_ink } else { t.text_secondary })
+                .cursor_pointer()
+                .on_hover(cx.listener(move |view, is_over: &bool, _, cx| {
+                    guard("settings caption hover", || {
+                        view.set_hovered(hover_key.clone(), *is_over, cx)
+                    })
+                }))
+                .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                    guard("settings caption button", || on_press(view, window, cx))
+                }))
+                .child(glyph)
+        };
+
+        let min_btn = caption_btn(
+            cx,
+            "settings-cap-min",
+            WindowControlArea::Min,
+            "\u{2212}",
+            t.control_hover,
+            t.text_primary,
+            Box::new(|_, window, _| window.minimize_window()),
+        );
+        let max_btn = caption_btn(
+            cx,
+            "settings-cap-max",
+            WindowControlArea::Max,
+            if maximized { "\u{2750}" } else { "\u{25A1}" },
+            t.control_hover,
+            t.text_primary,
+            Box::new(|_, window, _| window.zoom_window()),
+        );
+        let close_btn = caption_btn(
+            cx,
+            "settings-cap-close",
+            WindowControlArea::Close,
+            "\u{2715}",
+            t.close_hover,
+            gpui_kit::rgb(0xFFFFFF).into(),
+            Box::new(|view, window, cx| {
+                view.will_close(window, cx);
+                window.remove_window();
+            }),
+        );
+        let drawer_hovered = self.is_hovered("settings-drawer-toggle");
+
+        div()
+            .w_full()
+            .h(px(TITLEBAR_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .border_b_1()
+            .border_color(t.sidebar_border)
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .pl(px(14.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .when(narrow, |this| {
+                        this.child(
+                            div()
+                                .id("settings-drawer-toggle")
+                                .h(px(24.0))
+                                .px(px(8.0))
+                                .rounded(px(CONTROL_RADIUS))
+                                .bg(if self.drawer_open {
+                                    t.control_pressed
+                                } else if drawer_hovered {
+                                    t.control_hover
+                                } else {
+                                    t.control_bg
+                                })
+                                .border_1()
+                                .border_color(t.control_border)
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.text_primary)
+                                .on_hover(cx.listener(|view, is_over: &bool, _, cx| {
+                                    guard("settings drawer hover", || {
+                                        view.set_hovered(
+                                            SharedString::from("settings-drawer-toggle"),
+                                            *is_over,
+                                            cx,
+                                        )
+                                    })
+                                }))
+                                .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                                    guard("settings drawer button", || {
+                                        view.drawer_open = !view.drawer_open;
+                                        cx.notify();
+                                    })
+                                }))
+                                .child(self.active.label()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .window_control_area(WindowControlArea::Drag)
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.text_secondary)
+                                    .child(SETTINGS_WINDOW_TITLE),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .child(min_btn)
+                    .child(max_btn)
+                    .child(close_btn),
+            )
+    }
+
+    fn panel_status_dot(&self, panel: PanelId) -> bool {
+        match panel {
+            PanelId::About => self.update_available_dot,
+            PanelId::Dictation => self.whisper_update_dot,
+            PanelId::Extensions => self.extension_update_dot,
+            _ => false,
+        }
+    }
+
+    /// Sidebar navigation rail (shared by desktop sidebar and `< 740 px` drawer).
+    fn render_sidebar_contents(&mut self, width: f32, cx: &mut Context<Self>) -> Div {
+        let t = self.tokens;
+        let query_trimmed = self.search_query.trim().to_string();
+        let searching = !query_trimmed.is_empty();
+        let matches = if searching {
+            self.search_matches()
+        } else {
+            Vec::new()
+        };
+
+        let search_box = div()
+            .w_full()
+            .px(px(12.0))
+            .pt(px(12.0))
+            .pb(px(8.0))
+            .flex_none()
+            .child(
+                div()
+                    .w_full()
+                    .h(px(30.0))
+                    .px(px(9.0))
+                    .rounded(px(CONTROL_RADIUS))
+                    .bg(t.control_bg)
+                    .border_1()
+                    .border_color(t.control_border)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_size(px(12.5))
+                    .text_color(t.text_primary)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.search_input)),
+                    )
+                    .when(searching, |this| {
+                        let clear_over = self.is_hovered("settings-search-clear");
+                        this.child(
+                            div()
+                                .id("settings-search-clear")
+                                .flex_none()
+                                .px(px(4.0))
+                                .rounded(px(3.0))
+                                .text_size(px(11.0))
+                                .text_color(if clear_over {
+                                    t.text_primary
+                                } else {
+                                    t.text_muted
+                                })
+                                .cursor_pointer()
+                                .on_hover(cx.listener(|view, is_over: &bool, _, cx| {
+                                    guard("settings search clear hover", || {
+                                        view.set_hovered(
+                                            SharedString::from("settings-search-clear"),
+                                            *is_over,
+                                            cx,
+                                        )
+                                    })
+                                }))
+                                .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
+                                    guard("settings search clear", || view.clear_search(window, cx))
+                                }))
+                                .child("\u{2715}"),
+                        )
+                    }),
+            );
+
+        let mut list = div()
+            .id("settings-sidebar-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(8.0))
+            .pb(px(12.0))
+            .flex()
+            .flex_col();
+
+        if searching {
+            let count_label = if matches.len() == 1 {
+                "1 result".to_string()
+            } else {
+                format!("{} results", matches.len())
+            };
+            list = list.child(
+                div()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.text_muted)
+                    .child(count_label),
+            );
+            if matches.is_empty() {
+                let clear_entity = cx.entity().downgrade();
+                list = list.child(empty_state(
+                    format!("No settings match \"{}\"", query_trimmed),
+                    "Try a setting title, panel name, or keyword.",
+                    Some((
+                        "settings-empty-clear",
+                        "Clear search".into(),
+                        Box::new(move |window, cx| {
+                            if let Some(view) = clear_entity.upgrade() {
+                                view.update(cx, |view, cx| view.clear_search(window, cx));
+                            }
+                        }),
+                    )),
+                    &t,
+                ));
+            } else {
+                for (idx, m) in matches.iter().enumerate() {
+                    let selected = idx == self.search_selected;
+                    let target_panel = m.panel;
+                    let target_anchor = m.anchor;
+                    let hit_key = SharedString::from(format!("settings-search-hit-{idx}"));
+                    let hit_over = self.is_hovered(hit_key.as_ref());
+                    list = list.child(
+                        div()
+                            .id(("settings-search-hit", idx))
+                            .w_full()
+                            .px(px(8.0))
+                            .py(px(7.0))
+                            .rounded(px(CONTROL_RADIUS))
+                            .bg(if selected {
+                                t.nav_active
+                            } else if hit_over {
+                                t.nav_hover
+                            } else {
+                                gpui_kit::transparent_black()
+                            })
+                            .cursor_pointer()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .on_hover(cx.listener(move |view, is_over: &bool, _, cx| {
+                                guard("settings search hit hover", || {
+                                    view.set_hovered(hit_key.clone(), *is_over, cx)
+                                })
+                            }))
+                            .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                                guard("settings search hit click", || {
+                                    view.clear_search(window, cx);
+                                    view.select_panel(target_panel, target_anchor, window, cx);
+                                })
+                            }))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.text_primary)
+                                    .truncate()
+                                    .child(m.title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(t.text_muted)
+                                    .child(m.panel_name),
+                            ),
+                    );
+                }
+            }
+        } else {
+            for group in SidebarGroup::ALL {
+                if let Some(heading) = group.label() {
+                    list = list.child(
+                        div()
+                            .pt(px(18.0))
+                            .pb(px(6.0))
+                            .px(px(10.0))
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text_muted)
+                            .child(heading.to_uppercase()),
+                    );
+                }
+
+                for panel in PanelId::ALL.into_iter().filter(|p| p.group() == group) {
+                    let is_active = panel == self.active;
+                    let dot = self.panel_status_dot(panel);
+                    let ink = if is_active {
+                        t.text_primary
+                    } else {
+                        t.text_secondary
+                    };
+                    let mark = self.icons.tables.mark(panel.mark_name());
+                    let glyph = (!mark.path.is_empty()).then(|| {
+                        let image = self.icons.line(mark.path, 16, icon_rgba(ink), !t.light);
+                        img(image).w(px(16.0)).h(px(16.0)).flex_none()
+                    });
+
+                    let nav_key = SharedString::from(format!("settings-nav-{}", panel.id()));
+                    let nav_over = self.is_hovered(nav_key.as_ref());
+                    list = list.child(
+                        div()
+                            .id(nav_key.clone())
+                            .relative()
+                            .w_full()
+                            .h(px(32.0))
+                            .px(px(10.0))
+                            .rounded(px(CONTROL_RADIUS))
+                            .bg(if is_active {
+                                t.nav_active
+                            } else if nav_over {
+                                t.nav_hover
+                            } else {
+                                gpui_kit::transparent_black()
+                            })
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .on_hover(cx.listener(move |view, is_over: &bool, _, cx| {
+                                guard("settings sidebar hover", || {
+                                    view.set_hovered(nav_key.clone(), *is_over, cx)
+                                })
+                            }))
+                            .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                                guard("settings sidebar click", || {
+                                    view.select_panel(panel, None, window, cx)
+                                })
+                            }))
+                            .when(is_active, |this| {
+                                this.child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .top(px(7.0))
+                                        .bottom(px(7.0))
+                                        .w(px(2.0))
+                                        .rounded(px(1.0))
+                                        .bg(t.nav_pill),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(9.0))
+                                    .children(glyph)
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(ink)
+                                            .child(panel.label()),
+                                    ),
+                            )
+                            .when(dot, |this| {
+                                this.child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(7.0))
+                                        .h(px(7.0))
+                                        .rounded(px(4.0))
+                                        .bg(t.info_dot),
+                                )
+                            }),
+                    );
+                }
+            }
+        }
+
+        div()
+            .w(px(width))
+            .h_full()
+            .flex_none()
+            .bg(t.sidebar_bg)
+            .border_r_1()
+            .border_color(t.sidebar_border)
+            .flex()
+            .flex_col()
+            .child(search_box)
+            .child(list)
+    }
+
+    /// Panel header (32 px icon tile + 20 px title + blurb + cap-height aligned
+    /// status readout and two-click Reset button when resettable).
+    fn render_panel_header(&mut self, cx: &mut Context<Self>) -> Div {
+        let t = self.tokens;
+        let panel = self.active;
+        let mark = self.icons.tables.mark(panel.mark_name());
+        let tile_glyph = (!mark.path.is_empty()).then(|| {
+            let image = self
+                .icons
+                .line(mark.path, 18, icon_rgba(t.text_primary), !t.light);
+            img(image).w(px(18.0)).h(px(18.0))
+        });
+
+        let show_reset = self.resettable.contains(panel.id());
+        let armed = self.is_reset_armed();
+        let reset_entity = cx.entity().downgrade();
+
+        div()
+            .w_full()
+            .pb(px(20.0))
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap(px(16.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .w(px(34.0))
+                            .h(px(34.0))
+                            .flex_none()
+                            .rounded(px(8.0))
+                            .bg(t.control_bg)
+                            .border_1()
+                            .border_color(t.control_border_lit)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .children(tile_glyph),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(20.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(t.text_primary)
+                                    .truncate()
+                                    .child(panel.label()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(t.text_secondary)
+                                    .child(panel.blurb()),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .pt(px(2.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .when_some(self.status_note.clone(), |this, note| {
+                        this.child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(t.text_secondary)
+                                .child(note),
+                        )
+                    })
+                    .when(show_reset, |this| {
+                        this.child(confirm_button(
+                            "settings-panel-reset",
+                            "Reset",
+                            "Reset defaults?",
+                            armed,
+                            &t,
+                            move |_, cx| {
+                                if let Some(view) = reset_entity.upgrade() {
+                                    view.update(cx, |view, cx| view.press_reset(cx));
+                                }
+                            },
+                        ))
+                    }),
+            )
+    }
+
+    /// W9.1 placeholder panel body rendering every indexed setting row for the
+    /// active panel with its typed [`RowAnchor`] painted so Search jumping and
+    /// `M6` scroll offset tracking work across all 21 panels before W9.2-W9.4
+    /// replace each panel with its full interactive controls.
+    fn render_panel_body(&self, narrow: bool) -> Div {
+        let t = self.tokens;
+        let active_id = self.active.id();
+        let scroll_origin_y = *self.scroll_viewport_y.borrow();
+        let scroll_offset_y = f32::from(self.scroll_handle.offset().y);
+        let highlighted = self.highlighted_anchor();
+
+        let rows: Vec<AnyElement> = self
+            .catalogue
+            .iter()
+            .filter(|s| s.panel == active_id)
+            .map(|setting| {
+                let anchor = RowAnchor::for_setting(setting.panel, setting.title);
+                let is_hi = anchor.is_some() && anchor == highlighted;
+                row(
+                    anchor,
+                    Some(&self.row_offsets),
+                    scroll_origin_y,
+                    scroll_offset_y,
+                    setting.title,
+                    Some(SharedString::from(format!(
+                        "{} setting",
+                        self.active.label()
+                    ))),
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(t.text_muted)
+                        .child("Ready in W9.2-W9.4")
+                        .into_any_element(),
+                    narrow,
+                    is_hi,
+                    false,
+                    &t,
+                )
+                .into_any_element()
+            })
+            .collect();
+
+        div().w_full().flex().flex_col().child(section(
+            self.active.label(),
+            Some(SharedString::from(self.active.blurb())),
+            rows,
+            &t,
+        ))
+    }
+
+    /// Slide-over navigation drawer mounted via `deferred(...).with_priority(10)`
+    /// with `.occlude()` and `.on_mouse_down_out(...)` below `740 px` (M1).
+    fn render_narrow_drawer(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let rail = self.render_sidebar_contents(SIDEBAR_WIDTH_WIDE, cx);
+        let close_entity = cx.entity().downgrade();
+
+        deferred(
+            div()
+                .id("settings-narrow-drawer-layer")
+                .absolute()
+                .top(px(TITLEBAR_HEIGHT))
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .bg(t.drawer_scrim)
+                .occlude()
+                .child(
+                    div()
+                        .id("settings-narrow-drawer-panel")
+                        .h_full()
+                        .w(px(SIDEBAR_WIDTH_WIDE))
+                        .occlude()
+                        .shadow(vec![BoxShadow {
+                            color: t.popover_shadow,
+                            offset: point(px(6.0), px(0.0)),
+                            blur_radius: px(20.0),
+                            spread_radius: px(0.0),
+                            inset: false,
+                        }])
+                        .on_mouse_down_out(move |_: &MouseDownEvent, _, cx| {
+                            guard("settings drawer outside dismiss", || {
+                                if let Some(view) = close_entity.upgrade() {
+                                    view.update(cx, |view, cx| {
+                                        view.drawer_open = false;
+                                        cx.notify();
+                                    });
+                                }
+                            })
+                        })
+                        .child(rail),
+                ),
+        )
+        .with_priority(10)
+        .into_any_element()
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        guard("settings render", || {
+            let t = self.tokens;
+            let viewport = window.viewport_size();
+            let width = f32::from(viewport.width).max(320.0);
+            let scale = window.scale_factor();
+            let narrow = width < BREAKPOINT_NARROW;
+            let sidebar_width = if width >= BREAKPOINT_MEDIUM {
+                SIDEBAR_WIDTH_WIDE
+            } else {
+                SIDEBAR_WIDTH_MEDIUM
+            };
+
+            let top_spill = self.render_top_spill(width, scale);
+            let titlebar = self.render_titlebar(narrow, window, cx);
+            let sidebar = (!narrow).then(|| self.render_sidebar_contents(sidebar_width, cx));
+            let header = self.render_panel_header(cx);
+
+            let jump_entity = cx.entity().downgrade();
+            let troubles =
+                trouble_banner(&self.troubles, self.active, &t, move |panel, window, cx| {
+                    if let Some(view) = jump_entity.upgrade() {
+                        view.update(cx, |view, cx| view.select_panel(panel, None, window, cx));
+                    }
+                });
+
+            let body = self.render_panel_body(narrow);
+
+            let viewport_tracker_cell = self.scroll_viewport_y.clone();
+            let viewport_tracker = canvas(
+                move |bounds, _, _| {
+                    *viewport_tracker_cell.borrow_mut() = f32::from(bounds.origin.y);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .w(px(1.0))
+            .h(px(1.0));
+
+            let content_pane = div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .bg(t.canvas_bg)
+                .relative()
+                .child(viewport_tracker)
+                .child(
+                    div()
+                        .id("settings-content-scroll")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll_handle)
+                        .px(px(if narrow { 18.0 } else { 32.0 }))
+                        .py(px(24.0))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .w_full()
+                                .max_w(px(CONTENT_MAX_WIDTH))
+                                .flex()
+                                .flex_col()
+                                .child(header)
+                                .children(troubles)
+                                .child(body),
+                        ),
+                );
+
+            let popover_overlay = self.open_select.as_ref().map(|open| {
+                let choose_entity = cx.entity().downgrade();
+                let dismiss_entity = cx.entity().downgrade();
+                select_popover(
+                    open,
+                    &t,
+                    move |_value, _, cx| {
+                        if let Some(view) = choose_entity.upgrade() {
+                            view.update(cx, |view, cx| {
+                                view.open_select = None;
+                                cx.notify();
+                            });
+                        }
+                    },
+                    move |_, cx| {
+                        if let Some(view) = dismiss_entity.upgrade() {
+                            view.update(cx, |view, cx| {
+                                view.open_select = None;
+                                cx.notify();
+                            });
+                        }
+                    },
+                )
+            });
+
+            let drawer_overlay =
+                (narrow && self.drawer_open).then(|| self.render_narrow_drawer(cx));
+
+            div()
+                .id("settings-root")
+                .track_focus(&self.focus_handle)
+                .relative()
+                .size_full()
+                .bg(t.window_bg)
+                .font_family(self.typeface.family.clone())
+                .text_color(t.text_primary)
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .children(top_spill)
+                .child(titlebar)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .children(sidebar)
+                        .child(content_pane),
+                )
+                .children(drawer_overlay)
+                .children(popover_overlay)
+        })
+    }
+}
+
+fn settings_glow_element(glow: &Glow, white: Hsla) -> Div {
+    div()
+        .absolute()
+        .left(px(glow.left))
+        .top(px(glow.top))
+        .w(px(glow.width))
+        .h(px(glow.height))
+        .shadow(vec![BoxShadow {
+            color: white.opacity(glow.alpha),
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(glow.sigma),
+            spread_radius: px(0.0),
+            inset: false,
+        }])
+}
+
+fn settings_bevel_element(s: &crate::ui::launcher::Spectral, run: &Run, scale: f32) -> Div {
+    let colour = run.colour.map_or(s.light, |at| s.fringe[at]);
+    let thickness = s.material.bevel_thickness.max(1.0);
+    let (inward, tall) = match run.row {
+        0 => (1.0, thickness),
+        row => (1.0 + thickness + (row - 1) as f32, 1.0),
+    };
+    div()
+        .absolute()
+        .left(px(run.left))
+        .top(px(inward / scale))
+        .w(px(run.width))
+        .h(px(tall / scale))
+        .bg(linear_gradient(
+            90.0,
+            linear_color_stop(colour.opacity(run.from), 0.0),
+            linear_color_stop(colour.opacity(run.to), 1.0),
+        ))
+}

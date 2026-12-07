@@ -16,6 +16,7 @@ pub mod material;
 pub mod motion;
 pub mod paint;
 pub mod placed;
+pub mod settings;
 pub mod subclass;
 pub mod theme;
 #[cfg(test)]

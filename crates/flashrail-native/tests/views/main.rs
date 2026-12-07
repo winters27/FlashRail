@@ -27,6 +27,7 @@ mod preview;
 mod question;
 mod route;
 mod scrollbar;
+mod settings_shell;
 mod tab;
 
 use std::sync::Arc;

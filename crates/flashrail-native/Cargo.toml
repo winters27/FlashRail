@@ -41,6 +41,8 @@ flashrail-supervisor = { path = "../flashrail-supervisor" }
 # The queue the brain's requests reach the UI thread through: unbounded, so a sender on any
 # thread never waits, and awaited by a GPUI task. The version already in the lock.
 async-channel = "2.5.0"
+# Reads and writes dynamic extension preference values and events.json tests. Already in the lock.
+serde_json = "1.0.151"
 # The launcher's HWND, read from GPUI's window. The version GPUI itself uses.
 raw-window-handle = "0.6.2"
 # Draws what GPUI cannot (radial gradients) into pictures: the chroma wash, a keycap's face.
@@ -77,8 +79,6 @@ windows-core = "0.62.2"
 # own `test-support` does not resolve against the lock (its optional second GPUI stack pins
 # another wgpu); GPUI's does, adding only dev-only packages, each named in scripts/lock-moves.json.
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
-# Reads scripts/events.json in the events tests. The version already in the lock.
-serde_json = "1.0.151"
 # The real-window suite starts Flashrail from pwsh under a pseudoconsole, as a terminal does, and
 # reads the screen as the display shows it (DXGI desktop duplication, `shot::shown`).
 windows = { version = "0.62.2", features = ["Win32_Security", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_Registry", "Win32_UI_Input_Ime", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_RestartManager"] }

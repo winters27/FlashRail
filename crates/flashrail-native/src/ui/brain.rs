@@ -177,6 +177,8 @@ pub trait Brain: Send + Sync + 'static {
     fn question(&self) -> Option<flashrail_core::questions::FrontQuestion>;
     /// Answers question `id` with a press of its card.
     fn answer_question(&self, id: u64, answer: flashrail_core::questions::Answer);
+    /// The Settings window's dedicated backend contract.
+    fn settings_brain(&self) -> std::sync::Arc<dyn crate::ui::settings::brain::SettingsBrain>;
 }
 
 /// The search outside the index under way: its files as soon as they are found, ahead of the
@@ -842,6 +844,10 @@ impl Brain for CoreBrain {
     fn answer_question(&self, id: u64, answer: flashrail_core::questions::Answer) {
         self.0.questions.answer(self.0, id, answer);
     }
+
+    fn settings_brain(&self) -> std::sync::Arc<dyn crate::ui::settings::brain::SettingsBrain> {
+        std::sync::Arc::new(crate::ui::settings::brain::CoreSettingsBrain(self.0))
+    }
 }
 
 /// Whether a forwarded command line asks for the memory readout rather than a summon.
@@ -954,6 +960,7 @@ pub struct FakeBrain {
     numeric: Mutex<bool>,
     emoji: Mutex<flashrail_core::emoji::Primary>,
     question: Mutex<Option<flashrail_core::questions::FrontQuestion>>,
+    settings_brain: std::sync::Arc<crate::ui::settings::brain::FakeSettingsBrain>,
 }
 
 impl Default for FakeBrain {
@@ -991,6 +998,7 @@ impl Default for FakeBrain {
             numeric: Mutex::new(false),
             emoji: Mutex::new(flashrail_core::emoji::Primary::default()),
             question: Mutex::new(None),
+            settings_brain: std::sync::Arc::new(crate::ui::settings::brain::FakeSettingsBrain::new()),
         }
     }
 }
@@ -1676,6 +1684,10 @@ impl Brain for FakeBrain {
         if front.as_ref().is_some_and(|front| front.id == id) {
             *front = None;
         }
+    }
+
+    fn settings_brain(&self) -> std::sync::Arc<dyn crate::ui::settings::brain::SettingsBrain> {
+        self.settings_brain.clone()
     }
 }
 

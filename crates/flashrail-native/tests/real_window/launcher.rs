@@ -1396,6 +1396,11 @@ impl Brain for Counting {
     fn answer_question(&self, id: u64, answer: flashrail_core::questions::Answer) {
         self.inner.answer_question(id, answer);
     }
+    fn settings_brain(
+        &self,
+    ) -> Arc<dyn flashrail_native::ui::settings::brain::SettingsBrain> {
+        self.inner.settings_brain()
+    }
 }
 
 /// Where the shots' found file and folder are made: in the build's own scratch folder.
