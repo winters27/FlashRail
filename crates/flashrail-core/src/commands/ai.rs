@@ -12,7 +12,7 @@ use crate::core::Core;
 /// and believes a model cannot touch their machine without their fingerprint,
 /// which on a machine with nothing enrolled is not true. The row says which it
 /// is, and the approval card says it again at the moment it matters.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HelloHere {
     /// Whether a person can actually be asked for.
@@ -390,7 +390,7 @@ async fn who_answers(core: &'static Core) -> Result<Provider, String> {
 }
 
 /// One model somebody can choose.
-#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Model {
     /// What goes into the request.
@@ -491,7 +491,7 @@ pub fn ai_known() -> Vec<Offer> {
 /// The note matters more here than anywhere: three of these have a
 /// subscription with the same name that does not pay for the thing being set
 /// up, and somebody about to paste a key should be told which.
-#[derive(serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Offer {
     #[serde(flatten)]

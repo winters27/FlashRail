@@ -498,8 +498,7 @@ impl CatalogState {
                     // one path the index wants and one it does not, and the second
                     // has no business being indexed because the first arrived
                     // beside it.
-                    if crate::catalog::worth_indexing_within(&path, &scope.roots, &scope.excluded)
-                    {
+                    if crate::catalog::worth_indexing_in(&path, &scope) {
                         added.push(path);
                     }
                 }
@@ -969,9 +968,11 @@ impl CatalogWatcher {
                 // index deliberately skips, judged by the path alone. Left unfiltered this
                 // rebuilt eight times in seven minutes on an idle machine, because `AppData`
                 // never stops changing.
-                if !event.paths.iter().any(|path| {
-                    crate::catalog::worth_watching(path, &watched.roots, &watched.excluded)
-                }) {
+                if !event
+                    .paths
+                    .iter()
+                    .any(|path| crate::catalog::worth_watching_in(path, &watched))
+                {
                     return;
                 }
 
@@ -1607,6 +1608,7 @@ mod tests {
         state.want(Scope {
             roots: vec![b.clone()],
             excluded: vec![excluded.clone()],
+            ..Default::default()
         });
         state.patch(threads, vec![inside], &Stop::default());
         assert!(
@@ -1634,6 +1636,7 @@ mod tests {
         let newer = Scope {
             roots: vec![root.clone()],
             excluded: vec![big.clone()],
+            ..Default::default()
         };
         state.want(first);
         {
@@ -1736,6 +1739,7 @@ mod tests {
         let newer = Scope {
             roots: vec![dir.path().to_path_buf()],
             excluded: vec![private.clone()],
+            ..Default::default()
         };
         {
             let (inner, wanted, newer) = (
@@ -2325,6 +2329,7 @@ mod tests {
         let leaving = crate::catalog::Scope {
             roots: vec![two.clone()],
             excluded: vec![two.join("KEPT APART")],
+            ..Default::default()
         };
         state.rebuild(threads, leaving);
         settle(&state);

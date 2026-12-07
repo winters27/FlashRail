@@ -1160,7 +1160,7 @@ pub fn cancel_marking(core: &'static crate::core::Core) {
 }
 
 /// Which downloaded voices are present, for the Speech settings panel.
-#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceStatus {
     pub id: String,

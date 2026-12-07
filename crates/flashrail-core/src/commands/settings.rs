@@ -332,14 +332,7 @@ pub(crate) async fn change_preferences(
     // The native launcher draws its whole palette, its glass and its face from the look, so a
     // theme, either strength or the face changing restyles it too.
     let (was, now) = (&previous.appearance, &prefs.appearance);
-    if was.backdrop != now.backdrop
-        || was.tint_alpha != now.tint_alpha
-        || was.theme.tint() != now.theme.tint()
-        || was.theme != now.theme
-        || was.glass_strength != now.glass_strength
-        || was.chroma_strength != now.chroma_strength
-        || was.font != now.font
-    {
+    if look_changed(was, now) {
         crate::apply_backdrops(core, now);
     }
 
@@ -380,6 +373,21 @@ pub(crate) async fn change_preferences(
     // The launcher window re-reads whatever it renders from.
     core.bus.publish::<PreferencesChanged>(prefs.clone());
     Ok(prefs)
+}
+
+/// Whether an appearance change alters the look sent to the presenter (`apply_backdrops`).
+pub(crate) fn look_changed(
+    was: &preferences::Appearance,
+    now: &preferences::Appearance,
+) -> bool {
+    was.backdrop != now.backdrop
+        || was.tint_alpha != now.tint_alpha
+        || was.theme.tint() != now.theme.tint()
+        || was.theme != now.theme
+        || was.glass_strength != now.glass_strength
+        || was.chroma_strength != now.chroma_strength
+        || was.font != now.font
+        || was.effects != now.effects
 }
 
 /// One of the open bindings a switch row flips.
@@ -481,15 +489,14 @@ pub async fn set_markup_defaults(
 
 /// The size the settings window asks for, in logical pixels.
 ///
-/// What Raycast opens its settings at, measured on a 2560x1440 display at
-/// 100%: about two thirds of the width and most of the height. A settings
-/// window is read slowly and wants air; 1180x800 read as cramped beside it.
-/// Whatever draws the window sizes it with [`fit`] on the work area of the
-/// screen under the cursor, and places it with [`centre_in`].
-pub const SETTINGS_SIZE: (f64, f64) = (1740.0, 1240.0);
+/// Calm, readable default that fits a 1440p monitor generously while scaling
+/// smoothly down to 1080p, 125%/150% laptops, and narrow portrait monitors via
+/// [`fit`] and [`centre_in`].
+pub const SETTINGS_SIZE: (f64, f64) = (1240.0, 840.0);
 
-/// The smallest it may be: where the right pane starts reading as a column.
-pub const SETTINGS_LEAST: (f64, f64) = (940.0, 620.0);
+/// The smallest it may be: where the narrow drawer breakpoint (`< 740 px`) and
+/// stacked row layout still read cleanly without horizontal scrollbars.
+pub const SETTINGS_LEAST: (f64, f64) = (620.0, 500.0);
 
 /// The share of the work area the window may take at most.
 const ROOM: f64 = 0.92;
@@ -497,16 +504,17 @@ const ROOM: f64 = 0.92;
 /**
 The size a window gets on a screen: what it wants, if the screen has room.
 
-1740x1240 is a comfortable size on a 1440p monitor and taller than the whole
-work area of a 1080p one, or of a laptop at 125% or 150%. There the window
-opened with its title bar above the top of the screen, and it has no Escape, so
-nothing could move or close it but Alt+F4. Capped at `ROOM` of the work area,
-and never below the minimum the window declares anyway.
+Capped at `ROOM` of the work area, and floored at `least` only while `least`
+itself fits inside `work * ROOM`. A portrait or small monitor whose work area
+is narrower than `least` (for example `720 x 1280` at 150% scale) caps `least`
+to `work * ROOM` too so the window never overflows off screen.
 */
 pub fn fit(wanted: (f64, f64), work: (f64, f64), least: (f64, f64)) -> (f64, f64) {
+    let cap_w = (work.0 * ROOM).max(1.0);
+    let cap_h = (work.1 * ROOM).max(1.0);
     (
-        wanted.0.min(work.0 * ROOM).max(least.0),
-        wanted.1.min(work.1 * ROOM).max(least.1),
+        wanted.0.min(cap_w).max(least.0.min(cap_w)),
+        wanted.1.min(cap_h).max(least.1.min(cap_h)),
     )
 }
 
@@ -552,6 +560,47 @@ pub fn settings_window(core: &'static crate::core::Core, section: Option<&str>) 
     summon::forget_foreground();
 
     Ok(())
+}
+
+/// Shows Windows' native folder picker and returns the chosen path, or `None` when cancelled.
+pub async fn pick_folder(core: &'static crate::core::Core, title: String) -> Option<String> {
+    crate::pickers::pick(
+        core,
+        crate::presenter::DialogRequest::pick_folder(&title),
+        crate::pickers::Back::Stay,
+    )
+    .await
+    .path()
+    .map(|path| path.to_string_lossy().into_owned())
+}
+
+/// Shows Windows' native file picker and returns the chosen path, or `None` when cancelled.
+pub async fn pick_file(
+    core: &'static crate::core::Core,
+    title: String,
+    filter: String,
+    extensions: Vec<String>,
+) -> Option<String> {
+    let filters = if extensions.is_empty() {
+        Vec::new()
+    } else {
+        vec![crate::presenter::Filter {
+            name: filter,
+            extensions,
+        }]
+    };
+    crate::pickers::pick(
+        core,
+        crate::presenter::DialogRequest::PickFiles {
+            title,
+            filters,
+            multiple: false,
+        },
+        crate::pickers::Back::Stay,
+    )
+    .await
+    .path()
+    .map(|path| path.to_string_lossy().into_owned())
 }
 
 /// Flashrail's own settings, for the settings window's filter box.
@@ -1148,7 +1197,28 @@ mod placing_the_settings_window {
 
     #[test]
     fn it_never_goes_below_its_minimum() {
-        assert_eq!(fit(SETTINGS_SIZE, (1280.0, 600.0), SETTINGS_LEAST).1, SETTINGS_LEAST.1);
+        assert_eq!(
+            fit((400.0, 300.0), (1280.0, 600.0), SETTINGS_LEAST),
+            SETTINGS_LEAST
+        );
+    }
+
+    #[test]
+    fn it_fits_a_narrow_portrait_screen_without_overflowing() {
+        let (w, h) = fit(SETTINGS_SIZE, (720.0, 1280.0), SETTINGS_LEAST);
+        assert!(w <= 720.0 * ROOM && h <= 1280.0 * ROOM, "{w}x{h} overflowed 720x1280");
+
+        let (w2, h2) = fit(SETTINGS_SIZE, (864.0, 1536.0), SETTINGS_LEAST);
+        assert!(
+            w2 <= 864.0 * ROOM && h2 <= 1536.0 * ROOM,
+            "{w2}x{h2} overflowed 864x1536"
+        );
+
+        let (w3, h3) = fit(SETTINGS_SIZE, (500.0, 400.0), SETTINGS_LEAST);
+        assert!(
+            w3 <= 500.0 * ROOM && h3 <= 400.0 * ROOM,
+            "{w3}x{h3} overflowed 500x400"
+        );
     }
 
     /// Centred, and on a second screen to the left of the first, not the

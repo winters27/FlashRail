@@ -793,6 +793,7 @@ mod tests {
         let scope = crate::catalog::Scope {
             roots: Vec::new(),
             excluded: vec![r"C:\Users\me\Apple\MobileSync".into()],
+            ..Default::default()
         };
         let limit = 10;
         let outside = [r"C:\Users\me\a.db", r"C:\Users\me\b.db", r"D:\c.db"];
@@ -843,6 +844,7 @@ mod tests {
         let scope = crate::catalog::Scope {
             roots: Vec::new(),
             excluded: vec![r"C:\Users\me\Apple\MobileSync".into()],
+            ..Default::default()
         };
         let limit = 10;
         let wanted = std::cell::Cell::new(true);
@@ -916,6 +918,7 @@ mod tests {
         let scope = crate::catalog::Scope {
             roots: Vec::new(),
             excluded: vec![left.clone()],
+            ..Default::default()
         };
         let found = from_recent(&traces(&recent, 10), "budget", 2, &[], &scope.folded());
         let found: Vec<String> = found.into_iter().map(|hit| hit.path).collect();
@@ -937,6 +940,7 @@ mod tests {
         let scope = crate::catalog::Scope {
             roots: vec![r"C:\Users\me".into(), r"D:\Phone dumps\Keep".into()],
             excluded: vec![r"C:\Users\me\apple\MobileSync".into(), r"D:\Phone dumps".into()],
+            ..Default::default()
         };
         let kept: Vec<String> = super::not_left_out(hits, &scope.folded())
             .into_iter()

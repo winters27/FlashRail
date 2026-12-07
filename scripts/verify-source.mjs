@@ -5295,7 +5295,19 @@ if (tracked.status !== 0) {
  * draw, so it cannot outlive a setting or excuse one Sill draws.
  */
 {
-  const FLASHRAIL_ONLY_SETTINGS = ["WinGet command-line tools"];
+  const FLASHRAIL_ONLY_SETTINGS = [
+    "WinGet command-line tools",
+    "Open Flashrail with the Windows key",
+    "Visual effects",
+    "Window mode",
+    "Show favorites in compact mode",
+    "Follow .gitignore and .ignore rules",
+    "Skip common junk folders",
+    "Skip hidden files and folders",
+    "Excluded folders",
+    "Fallback commands",
+    "Browser for web searches",
+  ];
 
   // Each indexed title neither drawn nor listed, and each listed title the index lacks or the
   // page draws, as `{ title, at, why }`.

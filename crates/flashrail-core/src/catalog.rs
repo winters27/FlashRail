@@ -40,7 +40,7 @@ use crate::threads::Stop;
 pub use flashrail_match::filters::{operators, Filters};
 use flashrail_match::filters::{now, operators_at};
 use flashrail_match::matcher::{key, matches, word_starts};
-pub use flashrail_match::scope::{folded, Folded, NOISE, SYSTEM};
+pub use flashrail_match::scope::{folded, Folded, Skips, NOISE, SYSTEM};
 use flashrail_match::scope::within;
 
 /// What the file index covers: its roots, less the folders a person chose to leave out.
@@ -57,6 +57,7 @@ use flashrail_match::scope::within;
 pub struct Scope {
     pub roots: Vec<PathBuf>,
     pub excluded: Vec<PathBuf>,
+    pub skips: Skips,
 }
 
 impl Scope {
@@ -65,6 +66,7 @@ impl Scope {
         Self {
             roots,
             excluded: Vec::new(),
+            skips: Skips::default(),
         }
     }
 
@@ -702,7 +704,21 @@ impl RootWatches {
 /// ([`SYSTEM`]), and nothing a person excluded. What passes is still judged by the walk itself
 /// before it is added (a folder hidden by its attribute, one an ignore file names).
 pub fn worth_watching(path: &Path, roots: &[PathBuf], excluded: &[PathBuf]) -> bool {
-    if !worth_indexing_within(path, roots, excluded) {
+    worth_watching_with(path, roots, excluded, Skips::default())
+}
+
+/// [`worth_watching`] obeying `scope.skips` (D332) as well as `scope.roots` and `scope.excluded`.
+pub fn worth_watching_in(path: &Path, scope: &Scope) -> bool {
+    worth_watching_with(path, &scope.roots, &scope.excluded, scope.skips)
+}
+
+fn worth_watching_with(
+    path: &Path,
+    roots: &[PathBuf],
+    excluded: &[PathBuf],
+    skips: Skips,
+) -> bool {
+    if !worth_indexing_with(path, roots, excluded, skips) {
         return false;
     }
     let Some(root) = root_of(roots, path) else {
@@ -714,7 +730,8 @@ pub fn worth_watching(path: &Path, roots: &[PathBuf], excluded: &[PathBuf]) -> b
     let drive_root = root.parent().is_none();
     !below.components().enumerate().any(|(depth, part)| {
         part.as_os_str().to_str().is_some_and(|name| {
-            name.starts_with('.') || (drive_root && depth == 0 && SYSTEM.contains(&name))
+            (skips.hidden && name.starts_with('.'))
+                || (drive_root && depth == 0 && SYSTEM.contains(&name))
         })
     })
 }
@@ -729,11 +746,25 @@ pub fn worth_watching(path: &Path, roots: &[PathBuf], excluded: &[PathBuf]) -> b
 /// deep inside `node_modules` is not interesting no matter how interesting its
 /// parent folder is.
 pub fn worth_indexing(path: &Path, roots: &[PathBuf]) -> bool {
-    worth_indexing_within(path, roots, &[])
+    worth_indexing_with(path, roots, &[], Skips::default())
 }
 
 /// [`worth_indexing`], and not left out by `excluded` ([`Scope::excludes`]).
 pub fn worth_indexing_within(path: &Path, roots: &[PathBuf], excluded: &[PathBuf]) -> bool {
+    worth_indexing_with(path, roots, excluded, Skips::default())
+}
+
+/// [`worth_indexing`] obeying `scope.skips` (D332) as well as `scope.roots` and `scope.excluded`.
+pub fn worth_indexing_in(path: &Path, scope: &Scope) -> bool {
+    worth_indexing_with(path, &scope.roots, &scope.excluded, scope.skips)
+}
+
+fn worth_indexing_with(
+    path: &Path,
+    roots: &[PathBuf],
+    excluded: &[PathBuf],
+    skips: Skips,
+) -> bool {
     // Judged from the root down, exactly as the walk judges it.
     //
     // The walk's filter only ever sees entries *below* a root, so a root of
@@ -751,9 +782,10 @@ pub fn worth_indexing_within(path: &Path, roots: &[PathBuf], excluded: &[PathBuf
 
     !Folded::new(roots, excluded).excludes(path)
         && !below.components().any(|part| {
-            part.as_os_str()
-                .to_str()
-                .is_some_and(|name| NOISE.contains(&name))
+            part.as_os_str().to_str().is_some_and(|name| {
+                (skips.junk && name != ".git" && NOISE.contains(&name))
+                    || (skips.hidden && name.starts_with('.'))
+            })
         })
 }
 
@@ -978,7 +1010,7 @@ impl Catalog {
                 continue;
             }
 
-            for found in walker(root, scope.folded(), stop.clone(), true).flatten() {
+            for found in walker(root, scope.folded(), scope.skips, stop.clone(), true).flatten() {
                 let is_dir = found.file_type().is_some_and(|kind| kind.is_dir());
 
                 // The root itself is not a result.
@@ -1280,7 +1312,9 @@ impl Catalog {
             };
             let mut admitted = false;
             let mut walked_here = 0usize;
-            for found in walker_along(root, path, scope.folded(), stop.clone()).flatten() {
+            for found in walker_along(root, path, scope.folded(), scope.skips, stop.clone())
+                .flatten()
+            {
                 let at = found.path();
                 if at != path.as_path() && path.starts_with(at) {
                     // One of its ancestors, walked only to reach it.
@@ -1332,7 +1366,14 @@ impl Catalog {
         // yields exactly the files the root's whole walk would. One the walk does not yield
         // (refused, or gone since it was reported) adds nothing.
         for (root, (folders, files)) in arrived_files {
-            let walk = walker_beside(&root, folders, files.clone(), scope.folded(), stop.clone());
+            let walk = walker_beside(
+                &root,
+                folders,
+                files.clone(),
+                scope.folded(),
+                scope.skips,
+                stop.clone(),
+            );
             for found in walk.flatten() {
                 if found.file_type().is_some_and(|kind| kind.is_dir()) {
                     continue;
@@ -1706,18 +1747,31 @@ fn facts(md: &std::fs::Metadata) -> Facts {
 /// developer already wrote, hidden entries, the noise names and what `left_out` excludes, and,
 /// when `from` is a root, the system folders directly in it. Sequential, so a folder is listed
 /// before what is in it.
-fn walker(from: &Path, left_out: Folded, quitting: Stop, is_root: bool) -> ignore::Walk {
-    walker_of(from, left_out, quitting, is_root, Along::All)
+fn walker(
+    from: &Path,
+    left_out: Folded,
+    skips: Skips,
+    quitting: Stop,
+    is_root: bool,
+) -> ignore::Walk {
+    walker_of(from, left_out, skips, quitting, is_root, Along::All)
 }
 
 /// [`walker`] of the root `root`, entering only `target`'s ancestors on the way to it, then
 /// `target` and all below it: `target` is judged by every rule the root's walk applies,
 /// including the ignore files above it, which a walk starting at `target` never reads (a
 /// walk's start is never filtered).
-fn walker_along(root: &Path, target: &Path, left_out: Folded, quitting: Stop) -> ignore::Walk {
+fn walker_along(
+    root: &Path,
+    target: &Path,
+    left_out: Folded,
+    skips: Skips,
+    quitting: Stop,
+) -> ignore::Walk {
     walker_of(
         root,
         left_out,
+        skips,
         quitting,
         true,
         Along::Into(target.to_path_buf()),
@@ -1733,9 +1787,17 @@ fn walker_beside(
     folders: HashSet<String>,
     named: HashSet<String>,
     left_out: Folded,
+    skips: Skips,
     quitting: Stop,
 ) -> ignore::Walk {
-    walker_of(root, left_out, quitting, true, Along::Beside(folders, named))
+    walker_of(
+        root,
+        left_out,
+        skips,
+        quitting,
+        true,
+        Along::Beside(folders, named),
+    )
 }
 
 /// A path as a patch compares it: `/` as `\`, ASCII case folded, as [`same_path`] compares.
@@ -1777,7 +1839,8 @@ pub fn walk_enters(scope: &Scope, folder: &Path) -> bool {
     if root.as_path() == folder {
         return true;
     }
-    for found in walker_along(root, folder, scope.folded(), Stop::default()).flatten() {
+    for found in walker_along(root, folder, scope.folded(), scope.skips, Stop::default()).flatten()
+    {
         if found.path() == folder {
             return found.file_type().is_some_and(|kind| kind.is_dir());
         }
@@ -1788,6 +1851,7 @@ pub fn walk_enters(scope: &Scope, folder: &Path) -> bool {
 fn walker_of(
     from: &Path,
     left_out: Folded,
+    skips: Skips,
     quitting: Stop,
     is_root: bool,
     along: Along,
@@ -1796,11 +1860,11 @@ fn walker_of(
     walker
         // The rules a developer already wrote down. Respecting them is
         // most of why this is forty thousand files and not two million.
-        .git_ignore(true)
-        .git_global(true)
-        .git_exclude(true)
-        .ignore(true)
-        .hidden(true)
+        .git_ignore(skips.rules)
+        .git_global(skips.rules)
+        .git_exclude(skips.rules)
+        .ignore(skips.rules)
+        .hidden(skips.hidden)
         .follow_links(false)
         .threads(threads())
         .filter_entry(move |entry| {
@@ -1828,7 +1892,9 @@ fn walker_of(
                 return false;
             };
 
-            if NOISE.contains(&name) {
+            // D332: `.git` is controlled solely by `skips.hidden`, while all other
+            // `NOISE` directories are controlled by `skips.junk`.
+            if skips.junk && name != ".git" && NOISE.contains(&name) {
                 return false;
             }
             // Folders only: leaving one out leaves out all below it.
@@ -2883,6 +2949,7 @@ mod tests {
                 home.join("CrossDevice"),
                 home.join("Documents/Backups/"),
             ],
+            ..Default::default()
         };
         let walked = Catalog::build_within(&scope, &Stop::default());
         let mut found: Vec<String> = walked
@@ -2946,11 +3013,13 @@ mod tests {
         let unset = Scope {
             roots: Vec::new(),
             excluded: vec![expand(r"%FLASHRAIL_NO_SUCH_VARIABLE%\x").into()],
+            ..Default::default()
         };
         assert!(!unset.excludes(Path::new(r"C:\Users\me\x")));
         let sale = Scope {
             roots: Vec::new(),
             excluded: vec![expand(r"D:\Sales 50% off").into()],
+            ..Default::default()
         };
         assert!(sale.excludes(Path::new(r"d:\sales 50% off\flyer.pdf")));
     }
@@ -2965,6 +3034,7 @@ mod tests {
         let scope = Scope {
             roots: vec![root.to_path_buf()],
             excluded: vec![root.join("Left out")],
+            ..Default::default()
         };
         let walked = Catalog::build_within(&scope, &Stop::default());
         std::fs::write(root.join(".ignore"), "out/\n").unwrap();
@@ -3074,6 +3144,7 @@ mod tests {
             let scope = Scope {
                 roots: vec![home.to_path_buf(), inner.clone()],
                 excluded,
+                ..Default::default()
             };
             let walked = Catalog::build_within(&scope, &Stop::default());
             let folder = inner.join("new folder");
@@ -3136,6 +3207,7 @@ mod tests {
         let scope = Scope {
             roots: Vec::new(),
             excluded: vec![PathBuf::from(r"C:\Users\me\Work"), PathBuf::from(r"C:\Users\me\Café")],
+            ..Default::default()
         };
         assert!(scope.excludes(Path::new(r"c:\users\ME\WORK\a.txt")));
         assert!(scope.excludes(Path::new(r"C:\Users\me\CAFÉ\a.txt")));
@@ -3289,6 +3361,7 @@ mod tests {
         let scope = Scope {
             roots: vec![keep.clone(), top.path().to_path_buf()],
             excluded: vec![dumps.clone(), keep.join("Junk")],
+            ..Default::default()
         };
         let walked = Catalog::build_within(&scope, &Stop::default());
         let found: Vec<String> = walked
@@ -3342,6 +3415,7 @@ mod tests {
             let scope = Scope {
                 roots: vec![top.path().to_path_buf()],
                 excluded: spellings(&text, &[top.path().to_path_buf()]),
+                ..Default::default()
             };
             assert!(
                 scope.excludes(&inside),
@@ -3384,6 +3458,7 @@ mod tests {
         let scope = Scope {
             roots: vec![top.path().to_path_buf()],
             excluded: spellings(link.to_str().unwrap(), &[top.path().to_path_buf()]),
+            ..Default::default()
         };
         for inside in [
             target.join(r"inside\a.txt"),
@@ -3399,6 +3474,7 @@ mod tests {
         let scope = Scope {
             roots: vec![top.path().to_path_buf()],
             excluded: spellings(target.to_str().unwrap(), &[top.path().to_path_buf()]),
+            ..Default::default()
         };
         std::fs::remove_dir(&link).expect("the junction is removed, not its target");
         assert!(target.join(r"inside\a.txt").exists(), "removing the junction took its target");
@@ -3884,5 +3960,74 @@ mod tests {
             vec!["latecomer.pdf"],
             "a file added without a walk has no size"
         );
+    }
+
+    #[test]
+    fn d332_skips_control_rules_junk_and_hidden_independently() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        std::fs::write(root.join(".ignore"), "ignored.txt\n").expect("ignore");
+        std::fs::write(root.join("ignored.txt"), b"x").expect("ignored file");
+        std::fs::create_dir_all(root.join("node_modules")).expect("junk dir");
+        std::fs::write(root.join("node_modules/pkg.js"), b"x").expect("junk file");
+        std::fs::create_dir_all(root.join(".git")).expect("git dir");
+        std::fs::write(root.join(".git/config"), b"x").expect("git file");
+        std::fs::write(root.join(".env"), b"x").expect("hidden file");
+        std::fs::write(root.join("kept.txt"), b"x").expect("kept file");
+
+        let default_scope = Scope::roots(vec![root.to_path_buf()]);
+        let default_built = Catalog::build_within(&default_scope, &Stop::default());
+        assert_eq!(default_built.search("kept", 10, &[]).len(), 1);
+        assert!(default_built.search("ignored", 10, &[]).is_empty());
+        assert!(default_built.search("pkg", 10, &[]).is_empty());
+        assert!(default_built.search("config", 10, &[]).is_empty());
+        assert!(default_built.search(".env", 10, &[]).is_empty());
+
+        let rules_off = Scope {
+            roots: vec![root.to_path_buf()],
+            excluded: Vec::new(),
+            skips: Skips {
+                rules: false,
+                junk: true,
+                hidden: true,
+            },
+        };
+        let built_rules_off = Catalog::build_within(&rules_off, &Stop::default());
+        assert_eq!(built_rules_off.search("ignored", 10, &[]).len(), 1);
+        assert!(built_rules_off.search("pkg", 10, &[]).is_empty());
+
+        let junk_off = Scope {
+            roots: vec![root.to_path_buf()],
+            excluded: Vec::new(),
+            skips: Skips {
+                rules: true,
+                junk: false,
+                hidden: true,
+            },
+        };
+        let built_junk_off = Catalog::build_within(&junk_off, &Stop::default());
+        assert_eq!(built_junk_off.search("pkg", 10, &[]).len(), 1);
+        assert!(built_junk_off.search("config", 10, &[]).is_empty());
+        assert!(worth_indexing_in(&root.join("node_modules/pkg.js"), &junk_off));
+        assert!(!worth_indexing_in(&root.join(".git/config"), &junk_off));
+        assert!(worth_watching_in(&root.join("node_modules/pkg.js"), &junk_off));
+        assert!(!worth_watching_in(&root.join(".git/config"), &junk_off));
+
+        let hidden_off = Scope {
+            roots: vec![root.to_path_buf()],
+            excluded: Vec::new(),
+            skips: Skips {
+                rules: true,
+                junk: true,
+                hidden: false,
+            },
+        };
+        let built_hidden_off = Catalog::build_within(&hidden_off, &Stop::default());
+        assert_eq!(built_hidden_off.search("config", 10, &[]).len(), 1);
+        assert!(built_hidden_off.search("pkg", 10, &[]).is_empty());
+        assert!(worth_indexing_in(&root.join(".git/config"), &hidden_off));
+        assert!(!worth_indexing_in(&root.join("node_modules/pkg.js"), &hidden_off));
+        assert!(worth_watching_in(&root.join(".git/config"), &hidden_off));
+        assert!(!worth_watching_in(&root.join("node_modules/pkg.js"), &hidden_off));
     }
 }

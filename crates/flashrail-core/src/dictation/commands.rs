@@ -225,7 +225,7 @@ pub fn remove_whisper_model(core: &'static Core, model_id: String) -> Result<boo
 }
 
 /// What the keyboard hook currently believes.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HookState {
     /// `SetWindowsHookExW` returned a handle and it has not been released.

@@ -1363,7 +1363,7 @@ pub async fn browser_profiles() -> Result<Vec<KnownBrowser>, String> {
 }
 
 /// A browser Flashrail found, and the program behind it.
-#[derive(serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KnownBrowser {
     pub name: String,
@@ -2362,7 +2362,7 @@ pub async fn index_folder(
         return Err("No folder given.".to_string());
     }
 
-    let (roots, change) = {
+    let (roots, snapshot, change) = {
         let mut prefs = state.inner.lock().await;
         let change = state
             .stamp(&prefs)
@@ -2402,7 +2402,7 @@ pub async fn index_folder(
             .save(&prefs, change)
             .map_err(|err| format!("Could not save: {err}"))?;
 
-        (prefs.files.clone(), change)
+        (prefs.files.clone(), prefs.clone(), change)
     };
 
     // Resolved against the disk on the blocking pool, not on a runtime worker. The watcher
@@ -2416,6 +2416,9 @@ pub async fn index_folder(
     })
     .await
     .map_err(|err| format!("Could not read the folders: {err}"))?;
+
+    core.bus
+        .publish::<crate::commands::settings::PreferencesChanged>(snapshot);
 
     Ok(listed)
 }

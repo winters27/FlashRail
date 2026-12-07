@@ -113,7 +113,7 @@ pub async fn install_extension(
 /// removes. What is running is per command, because an extension is not one
 /// program: "this one is using 47 MB" is half an answer when only one of its
 /// four commands is the reason.
-#[derive(serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionCost {
     pub extension: String,
@@ -205,14 +205,14 @@ fn gather_costs(
 /// The words come from `permission::plainly` rather than from a table in the
 /// settings window, so the screen that lists a permission and the card that
 /// asked for it cannot describe the same thing differently.
-#[derive(serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct Permission {
     pub capability: crate::action::Capability,
     pub plainly: &'static str,
 }
 
 /// What one extension has been allowed to reach.
-#[derive(serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct GrantedTo {
     pub extension: String,
     pub permissions: Vec<Permission>,

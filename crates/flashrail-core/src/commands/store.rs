@@ -442,7 +442,7 @@ pub async fn store_uninstall(core: &'static Core, extension: String) -> Result<S
 // ------------------------------------------------------- installed, in full
 
 /// One command an installed extension contributes.
-#[derive(Debug, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledCommand {
     pub id: String,
@@ -454,7 +454,7 @@ pub struct InstalledCommand {
 }
 
 /// One permission, and whether this extension has it.
-#[derive(Debug, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionState {
     pub capability: crate::action::Capability,
@@ -464,7 +464,7 @@ pub struct PermissionState {
 }
 
 /// Everything the settings screen needs about one installed extension.
-#[derive(Debug, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Installed {
     pub extension: String,
@@ -580,7 +580,7 @@ pub async fn installed_extensions(core: &'static Core) -> Result<Vec<Installed>,
 ///
 /// The declaration and the value together, in one row, because a screen that
 /// draws a control needs both and asking twice would be two calls per setting.
-#[derive(Debug, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionPreference {
     /// Which command it belongs to, or empty when the extension declares it.
@@ -775,7 +775,7 @@ pub async fn grant_extension_permission(
 /// For the settings panel, which shows provenance rather than a store. It
 /// reaches no network at all: pins are small files beside the bundles, so a
 /// panel that opens costs a directory listing.
-#[derive(Debug, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Pinned {
     pub extension: String,

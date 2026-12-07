@@ -953,6 +953,12 @@ pub struct FileSearch {
     /// this off leaves file search working through a whole-volume indexer if
     /// one is running, and stops Flashrail holding an index of its own.
     pub index: bool,
+    /// Follow `.gitignore` and `.ignore` rules when indexing files (D332).
+    pub follow_ignore_rules: bool,
+    /// Skip common junk/build folders like `node_modules` and `target` (D332).
+    pub skip_junk_folders: bool,
+    /// Skip hidden files and folders, including dotfiles and `.git` (D332).
+    pub skip_hidden: bool,
 }
 
 impl FileSearch {
@@ -983,6 +989,15 @@ impl FileSearch {
         home().into_iter().collect()
     }
 
+    /// What the file index skips besides excluded folders, from the three D332 switches.
+    pub fn skips(&self) -> flashrail_match::scope::Skips {
+        flashrail_match::scope::Skips {
+            rules: self.follow_ignore_rules,
+            junk: self.skip_junk_folders,
+            hidden: self.skip_hidden,
+        }
+    }
+
     /// What the index covers: [`Self::indexed_roots`], less the excluded folders, expanded now
     /// and written in every spelling the walk can meet each by (`catalog::spellings`). A folder
     /// naming a variable that is not set leaves nothing out.
@@ -1001,16 +1016,23 @@ impl FileSearch {
                 crate::catalog::spellings_among(&crate::catalog::expand(folder), &resolved)
             })
             .collect();
-        crate::catalog::Scope { roots, excluded }
+        crate::catalog::Scope {
+            roots,
+            excluded,
+            skips: self.skips(),
+        }
     }
 
     /// Whether what decides the index's scope is written differently, as text, which asks
-    /// nothing of the disk: every field [`Self::indexed_scope`] reads (`index`, the roots and
-    /// the excluded folders).
+    /// nothing of the disk: every field [`Self::indexed_scope`] reads (`index`, the roots,
+    /// the excluded folders, and the three D332 skip switches).
     pub fn scope_text_differs(&self, other: &Self) -> bool {
         self.index != other.index
             || self.roots != other.roots
             || self.excluded_folders != other.excluded_folders
+            || self.follow_ignore_rules != other.follow_ignore_rules
+            || self.skip_junk_folders != other.skip_junk_folders
+            || self.skip_hidden != other.skip_hidden
     }
 }
 
@@ -1453,6 +1475,9 @@ impl Default for FileSearch {
                 .map(|folder| (*folder).to_string())
                 .collect(),
             index: true,
+            follow_ignore_rules: true,
+            skip_junk_folders: true,
+            skip_hidden: true,
         }
     }
 }
@@ -3578,5 +3603,25 @@ mod sealed_paths {
             ["Ctrl+Space"],
             "and the rest of the file is untouched, which is the whole point"
         );
+    }
+
+    #[test]
+    fn d332_file_search_skips_default_true_and_round_trip() {
+        let legacy: FileSearch = serde_json::from_str("{}").expect("legacy json parses");
+        assert!(legacy.follow_ignore_rules);
+        assert!(legacy.skip_junk_folders);
+        assert!(legacy.skip_hidden);
+        assert_eq!(legacy.skips(), flashrail_match::scope::Skips::default());
+
+        let mut custom = FileSearch::default();
+        custom.follow_ignore_rules = false;
+        custom.skip_junk_folders = false;
+        custom.skip_hidden = false;
+        let json = serde_json::to_string(&custom).expect("serializes");
+        let back: FileSearch = serde_json::from_str(&json).expect("deserializes");
+        assert!(!back.follow_ignore_rules);
+        assert!(!back.skip_junk_folders);
+        assert!(!back.skip_hidden);
+        assert!(custom.scope_text_differs(&FileSearch::default()));
     }
 }
