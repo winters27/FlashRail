@@ -2083,14 +2083,21 @@ fn admits_path(model: &Model, unit: UnitId, path: &str) -> bool {
         .any(|row| folded(&row.path) == path)
 }
 
-/// Takes the fake's calls since the last time: each folder a listing read whole is noted as
-/// listed at `wake`, by unit and fake key.
+/// Takes the fake's calls since the last time: always drains them so aborted calls never leak into
+/// a later wake, and when `committed` is true notes each folder a listing read whole as listed at
+/// `wake`, by unit and fake key (V5 seed 20: a wake that died or failed to commit must not advance
+/// `listed` for `link_stale` / `placeholder_stale`).
 fn note_listings(
     calls: &mut Option<Vec<Called>>,
     wake: u64,
+    committed: bool,
     listed: &mut HashMap<(UnitId, u128), u64>,
 ) {
-    for call in calls.as_mut().map(std::mem::take).unwrap_or_default() {
+    let taken = calls.as_mut().map(std::mem::take).unwrap_or_default();
+    if !committed {
+        return;
+    }
+    for call in taken {
         if let Called::List {
             unit,
             key: Some(key),
@@ -5462,7 +5469,8 @@ fn rest<I: IndexUnderTest>(
         {
             let mut w = world.borrow_mut();
             let wake = w.wakes;
-            note_listings(&mut fake.calls, wake, &mut w.listed);
+            let committed = woke == Woke::Worked && !fake.store.stopped && !fake.store.full;
+            note_listings(&mut fake.calls, wake, committed, &mut w.listed);
             // The placeholder allowance's pointer, as the wake that read an action's records
             // left it: a later rebuild may give the index one again (`placeholder_stale`).
             for folder in std::mem::take(&mut w.moved_now) {
@@ -8340,7 +8348,8 @@ fn the_link_allowance_takes_a_write_through_a_dropped_name_until_its_folder_list
         for _ in 0..400 {
             *wakes += 1;
             let woke = index.wake(fake);
-            note_listings(&mut fake.calls, *wakes, listed);
+            let committed = woke == Woke::Worked && !fake.store.stopped && !fake.store.full;
+            note_listings(&mut fake.calls, *wakes, committed, listed);
             let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
             if woke != Woke::Worked && !news {
                 return;
@@ -8446,6 +8455,104 @@ fn the_link_allowance_takes_a_write_through_a_dropped_name_until_its_folder_list
     );
 }
 
+/// A folder listed during a wake that fails to commit (`Woke::Died` / `DiskFull`) must not advance
+/// `listed` in the harness, and its aborted calls must still be drained so they do not leak into a
+/// subsequent wake (V5 seed 20).
+#[test]
+fn uncommitted_wake_listings_do_not_clear_the_link_allowance() {
+    fn rest(
+        index: &mut Real,
+        fake: &mut Fake,
+        wakes: &mut u64,
+        listed: &mut HashMap<(UnitId, u128), u64>,
+        after: &str,
+    ) {
+        for _ in 0..400 {
+            *wakes += 1;
+            let woke = index.wake(fake);
+            let committed = woke == Woke::Worked && !fake.store.stopped && !fake.store.full;
+            note_listings(&mut fake.calls, *wakes, committed, listed);
+            let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
+            if woke != Woke::Worked && !news {
+                return;
+            }
+        }
+        panic!("the index never came to rest after {after}");
+    }
+    let generator = Generator::new(0);
+    let mut model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    let keys = fake_of(&model, &mut fake.disk);
+    fake.calls = Some(Vec::new());
+    let now = generator.now();
+    fake.clock.millis = u64::from(now) * 1000;
+    let settings = Rc::new(RefCell::new(model.scope.clone()));
+    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    let mut wakes = 0;
+    let mut listed: HashMap<(UnitId, u128), u64> = HashMap::new();
+    rest(&mut index, &mut fake, &mut wakes, &mut listed, "the open");
+    let path = |names: &[&str]| -> Rel { names.iter().map(|name| Name::new(name)).collect() };
+    let act = |model: &mut Model, fake: &mut Fake, action: &Action, at: u32| {
+        model.apply(action, at).expect("the model takes it");
+        fake.disk
+            .apply(&fs_op(action, false).expect("a change to the disk"), at);
+    };
+    let link = Action::Link {
+        unit: 0,
+        from: path(&["Users", "me", "Documents", "report final.docx"]),
+        parent: path(&["Users", "me", "Apple", "MobileSync"]),
+        name: Name::new("r.docx"),
+    };
+    act(&mut model, &mut fake, &link, now + 10);
+    rest(&mut index, &mut fake, &mut wakes, &mut listed, "the link");
+    let write = Action::Write {
+        unit: 0,
+        path: path(&["Users", "me", "Apple", "MobileSync", "r.docx"]),
+        kib: 99,
+    };
+    let (unit, group, written) = linked_write(&model, &write).expect("a write to a linked file");
+    let writes = vec![(unit, group, written, wakes, false)];
+    act(&mut model, &mut fake, &write, now + 20);
+    rest(&mut index, &mut fake, &mut wakes, &mut listed, "the write");
+    let docs_model = model
+        .node(0, &path(&["Users", "me", "Documents"]))
+        .expect("Documents in model")
+        .key;
+    let docs_key = *keys.fake.get(&(0, docs_model)).expect("Documents fake key");
+    let before = listed.get(&(0, docs_key)).copied();
+    // Simulate a listing of `Documents` during a wake that hits `DiskFull` / dies before commit:
+    // the call is drained so it cannot leak, yet `listed` does not advance past `writes[0].3`.
+    fake.calls.as_mut().expect("calls").push(Called::List {
+        unit: 0,
+        target: Target::Key(docs_key),
+        key: Some(docs_key),
+        outcome: Outcome::Listed,
+    });
+    wakes += 1;
+    note_listings(&mut fake.calls, wakes, false, &mut listed);
+    assert!(
+        fake.calls.as_ref().expect("calls").is_empty(),
+        "aborted wake calls were not drained"
+    );
+    assert_eq!(
+        listed.get(&(0, docs_key)).copied(),
+        before,
+        "uncommitted wake advanced `listed` for Documents"
+    );
+    let sorted = |mut rows: Vec<Row>| {
+        rows.sort();
+        rows
+    };
+    let rows = sorted(index.search().rows(&fake.store).expect("published"));
+    let model_rows = sorted(model.entries());
+    let allowed = link_stale(&model, &keys, &listed, &writes, &rows, &model_rows);
+    assert_eq!(
+        allowed.len(),
+        1,
+        "uncommitted listing wrongly cleared the link allowance: {allowed:?}"
+    );
+}
+
 /// A placeholder the index holds no pointer for is no folder a record in it can climb to: its
 /// row keeps the time its parent's last listing read until that parent lists again (D331's
 /// addition). The placeholder allowance takes such a row, not one the index holds a pointer
@@ -8463,7 +8570,8 @@ fn the_placeholder_allowance_takes_a_placeholder_with_no_pointer_until_its_paren
         for _ in 0..400 {
             *wakes += 1;
             let woke = index.wake(fake);
-            note_listings(&mut fake.calls, *wakes, listed);
+            let committed = woke == Woke::Worked && !fake.store.stopped && !fake.store.full;
+            note_listings(&mut fake.calls, *wakes, committed, listed);
             let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
             if woke != Woke::Worked && !news {
                 return;
