@@ -1200,6 +1200,13 @@ struct World {
     /// the last publish before a stop no longer showed had its removal published (card F1.1c,
     /// C2).
     shown_since_rest: HashSet<Row>,
+    /// Rows that a publish (or the rest snapshot) showed while not currently admitted in
+    /// `history.presence` (for example, kept under D335 while their unit was away at `rest_at`,
+    /// or transiently shown while excluded before a later re-admission). Cleared whenever
+    /// `history.rest_at(..., true)` restarts `presence`, so `check_reopen` never mistakes a
+    /// subsequent first admission (`presence.single() && presence.present`) for continuous
+    /// admission since `before` (V5 seed 414).
+    shown_while_unadmitted: HashSet<Row>,
     /// The roots removed since the last publish the harness saw, by unit and folded path, and
     /// whether a skip switch turned off since then (`unread_after_rescope`).
     roots_left: Vec<(UnitId, String)>,
@@ -1702,6 +1709,16 @@ impl World {
 
     /// Rows a publish showed: kept until the next rest for the crash check (card F1.1c, C2).
     fn shown(&mut self, rows: &[Row]) {
+        for row in rows {
+            if !self
+                .history
+                .presence
+                .get(row)
+                .is_some_and(|presence| presence.present)
+            {
+                self.shown_while_unadmitted.insert(row.clone());
+            }
+        }
         self.shown_since_rest.extend(rows.iter().cloned());
         self.roots_left.clear();
         self.skips_off = false;
@@ -1711,6 +1728,16 @@ impl World {
     fn check_in_step(&mut self, rows: &[Row], what: &str) {
         let _timer = Timer::new(1);
         self.observe();
+        for row in rows {
+            if !self
+                .history
+                .presence
+                .get(row)
+                .is_some_and(|presence| presence.present)
+            {
+                self.shown_while_unadmitted.insert(row.clone());
+            }
+        }
         self.check_rows(rows, what);
     }
 
@@ -1753,6 +1780,13 @@ impl World {
                 .get(row)
                 .is_some_and(|presence| presence.single() && presence.present)
             {
+                // A row previously published while unadmitted since `presence` restarted (e.g.
+                // kept while its unit was away under D335) was NOT continuously admitted since
+                // `before`, so a fresh listing may legally drop it before a later re-admission
+                // lands (V5 seed 414).
+                if self.shown_while_unadmitted.contains(row) {
+                    continue;
+                }
                 // A row the scope moved under since that publish is read again first (D318).
                 if unread_after_rescope(&self.roots_left, self.skips_off, row) {
                     self.stats.rescoped += 1;
@@ -1768,6 +1802,9 @@ impl World {
         // The newest admission of a row the last publish showed, per folder.
         let mut newest: HashMap<(UnitId, String), u64> = HashMap::new();
         for row in before {
+            if self.shown_while_unadmitted.contains(row) {
+                continue;
+            }
             if let Some(presence) = self
                 .history
                 .presence
@@ -2044,6 +2081,19 @@ impl World {
         let restart = quiet || !full;
         let model = self.model.clone();
         self.history.rest_at(&model, keyed, restart);
+        if restart {
+            self.shown_while_unadmitted.clear();
+        }
+        for row in &self.shown_since_rest {
+            if !self
+                .history
+                .presence
+                .get(row)
+                .is_some_and(|presence| presence.present)
+            {
+                self.shown_while_unadmitted.insert(row.clone());
+            }
+        }
         // A hold the fake still has is held since this rest too.
         let step = self.step;
         self.held.retain(|_, until| *until > step && !quiet);
@@ -5782,6 +5832,7 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
         stopped_rows: None,
         bounds: generator.bounds,
         shown_since_rest: HashSet::new(),
+        shown_while_unadmitted: HashSet::new(),
         roots_left: Vec::new(),
         skips_off: false,
         hidden_since_rest: Vec::new(),
@@ -9487,6 +9538,7 @@ fn check_reopen_allows_d318_stored_folder_time_across_a_non_quiet_rest() {
         stopped_rows: None,
         bounds: generator.bounds,
         shown_since_rest: HashSet::new(),
+        shown_while_unadmitted: HashSet::new(),
         roots_left: Vec::new(),
         skips_off: false,
         hidden_since_rest: Vec::new(),
@@ -9667,6 +9719,7 @@ fn check_reopen_allows_file_physically_returned_under_hidden_ancestor() {
         stopped_rows: None,
         bounds: generator.bounds,
         shown_since_rest: HashSet::new(),
+        shown_while_unadmitted: HashSet::new(),
         roots_left: Vec::new(),
         skips_off: false,
         hidden_since_rest: Vec::new(),
@@ -9833,6 +9886,175 @@ fn check_reopen_allows_file_physically_returned_under_hidden_ancestor() {
         w.failure.is_some(),
         "check_reopen failed to reject rolled-back self-hidden file"
     );
+}
+
+/// A row kept in `before` while unadmitted (for example, kept under D335 while its unit was away
+/// at `rest_at`) and then freshly admitted right before a stop has `presence.single() &&
+/// presence.present == true` even though it was NOT continuously admitted since `before`.
+/// `check_reopen` must allow `after` to omit it, while still rejecting the loss of a genuinely
+/// continuously admitted row (V5 seed 414).
+#[test]
+fn check_reopen_allows_row_shown_while_unadmitted_before_re_admission() {
+    let generator = Generator::new(414);
+    let model = world_for(&generator);
+    let path = |names: &[&str]| -> Rel { names.iter().map(|name| Name::new(name)).collect() };
+    let mut fake = Fake::new(414);
+    let keys = fake_of(&model, &mut fake.disk);
+    let scope_now = Rc::new(RefCell::new(model.scope.clone()));
+    let mut w = World {
+        scope_now,
+        history: History::at_rest(&model),
+        model,
+        events: Vec::new(),
+        windows: Windows::default(),
+        keys,
+        since_quiet: Versions::default(),
+        closed: Vec::new(),
+        shut_since: HashSet::new(),
+        failure: None,
+        log: Vec::new(),
+        history_log: Vec::new(),
+        applied: 0,
+        step: 1,
+        order: Vec::new(),
+        in_burst: false,
+        reopen_before: None,
+        stopped_rows: None,
+        bounds: generator.bounds,
+        shown_since_rest: HashSet::new(),
+        shown_while_unadmitted: HashSet::new(),
+        roots_left: Vec::new(),
+        skips_off: false,
+        hidden_since_rest: Vec::new(),
+        returned_at: HashMap::new(),
+        notify: Notify::default(),
+        owed: None,
+        held: HashMap::new(),
+        failed_row: None,
+        rest_windows: Vec::new(),
+        search: Rc::new(RefCell::new(None)),
+        rng: flashrail_match::reference::generator::Rng::new(414),
+        stats: Stats::default(),
+        wakes: 0,
+        listed: HashMap::new(),
+        linked_writes: Vec::new(),
+        link_rows: HashSet::new(),
+        folder_moves: HashMap::new(),
+        moved_now: Vec::new(),
+        unpointed: HashMap::new(),
+        placeholder_rows: HashSet::new(),
+    };
+    let mut disk = fake.disk;
+    let now = 1_800_000_000u32;
+    let mut apply_one = |w: &mut World, kind: OpKind, action: Action, at: u32| {
+        let op = Op {
+            kind,
+            actions: vec![action],
+            platform: Vec::new(),
+            point: None,
+            classes: Vec::new(),
+            reused: false,
+        };
+        w.apply(0, &op, &mut disk, at);
+        w.history.changed([Reach::All]);
+        w.history.observe(&w.model);
+    };
+    apply_one(
+        &mut w,
+        OpKind::CreateFile,
+        Action::Create {
+            unit: 1,
+            parent: Vec::new(),
+            name: Name::new("sbfa.txt"),
+            kind: Kind::File,
+            kib: 1,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now,
+    );
+    let sbfa = w
+        .model
+        .entries()
+        .into_iter()
+        .find(|row| row.path == "D:\\sbfa.txt")
+        .expect("D:\\sbfa.txt");
+    // Unit 1 goes away, then rest restarts `presence` (omitting `sbfa`) while index still keeps
+    // `sbfa` in `shown_since_rest` (D335).
+    apply_one(
+        &mut w,
+        OpKind::VolumeGone,
+        Action::Present {
+            unit: 1,
+            on: false,
+        },
+        now + 10,
+    );
+    let mut before = w.model.entries();
+    before.push(sbfa.clone());
+    w.shown_since_rest = before.iter().cloned().collect();
+    let keyed = w.model.entries_keyed();
+    w.rested(keyed, false, false);
+    assert!(
+        w.shown_while_unadmitted.contains(&sbfa),
+        "rested must record rows shown while unadmitted after presence restarts"
+    );
+
+    // Unit 1 returns -> `sbfa` enters `presence` for the first time (`entries == 1, present == true`).
+    // A reopen `after` that drops `sbfa` (from an earlier listing under a transient exclude) is legal.
+    apply_one(
+        &mut w,
+        OpKind::VolumeGone,
+        Action::Present { unit: 1, on: true },
+        now + 20,
+    );
+    let after: Vec<Row> = before
+        .iter()
+        .filter(|row| *row != &sbfa)
+        .cloned()
+        .collect();
+    w.check_reopen(&before, &after);
+    assert!(
+        w.failure.is_none(),
+        "check_reopen rejected row shown while unadmitted before re-admission: {:?}",
+        w.failure
+    );
+
+    // Contrast: a continuously admitted file (`steady.txt`, never shown while unadmitted) lost on
+    // reopen must still fail `check_reopen` (preserving `Flaw::PublishBeforeFlush`).
+    apply_one(
+        &mut w,
+        OpKind::CreateFile,
+        Action::Create {
+            unit: 1,
+            parent: Vec::new(),
+            name: Name::new("steady.txt"),
+            kind: Kind::File,
+            kib: 1,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now + 30,
+    );
+    let steady = w
+        .model
+        .entries()
+        .into_iter()
+        .find(|row| row.path == "D:\\steady.txt")
+        .expect("D:\\steady.txt");
+    let before2 = w.model.entries();
+    w.shown(&before2);
+    let after2: Vec<Row> = before2
+        .iter()
+        .filter(|row| *row != &steady)
+        .cloned()
+        .collect();
+    w.check_reopen(&before2, &after2);
+    assert!(
+        w.failure.is_some(),
+        "check_reopen failed to reject loss of a continuously admitted row"
+    );
+    let _ = path;
 }
 
 /// A write through a link name today's walk cannot spell (an unpaired surrogate, as the
