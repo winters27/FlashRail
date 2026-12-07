@@ -7091,6 +7091,7 @@
         "a_version_bump_s_crawl_is_kept_across_a_stop",
         "a_watch_placeholder_s_row_takes_its_own_time",
         "a_watch_record_is_walked_by_its_path",
+        "a_watched_ancestor_flipping_case_sensitive_rereads_global_excludes",
         "a_way_folder_keeps_a_rule_file_a_rule_admits",
         "a_way_folder_s_files_write_nothing",
         "a_way_folder_s_listing_is_cut",

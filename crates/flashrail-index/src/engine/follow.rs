@@ -639,6 +639,35 @@ impl Engine {
             }
             after.insert(id, (pending, overflowed, early));
         }
+        // Snapshot any listed folder whose `case_sensitive` flag flipped before `batch_kept`
+        // overwrites its header: a `watched` strict ancestor (`own_only: true`) or `missing`
+        // prefix flipping `case_sensitive` (e.g. `CasePair` on `C:\Users`, V5 seed 145) changes
+        // whether global/repo exclude paths resolve through it even when records only named it as
+        // `parent`. Zero extra probes when no folder flipped `case_sensitive`.
+        let mut case_flipped: Vec<(UnitId, u64, Vec<Vec<u16>>)> = Vec::new();
+        for batch in &batches {
+            let Some(tables) = self.index.tables(batch.unit) else {
+                continue;
+            };
+            let _ = guarded(|| {
+                let read = tables.read(io.stored())?;
+                for listed in &batch.listings {
+                    let prev = read
+                        .header(listed.header.key)
+                        .is_some_and(|header| header.case_sensitive);
+                    if listed.header.case_sensitive != prev {
+                        let names: Vec<Vec<u16>> = listed
+                            .header
+                            .names()
+                            .into_iter()
+                            .map(|part| String::from_utf8_lossy(&part).encode_utf16().collect())
+                            .collect();
+                        case_flipped.push((batch.unit, listed.header.key, names));
+                    }
+                }
+                Ok(())
+            });
+        }
         let landed = if batches.is_empty() {
             Ok(false)
         } else {
@@ -650,6 +679,48 @@ impl Engine {
                 for (id, chunk) in chunks {
                     if let Some((pending, overflowed, early)) = after.remove(&id) {
                         self.landed(io.stored(), id, chunk, pending, overflowed, early)?;
+                    }
+                }
+                if !case_flipped.is_empty() {
+                    let mut flipped_repos: Vec<(UnitId, u64)> = Vec::new();
+                    let mut flipped_global = false;
+                    for (unit, key, names) in &case_flipped {
+                        for watched in &self.watched {
+                            if watched.unit == *unit
+                                && (watched.key == *key || same_names(names, &watched.names))
+                            {
+                                match watched.repo {
+                                    Some(repo) if !flipped_repos.contains(&repo) => {
+                                        flipped_repos.push(repo)
+                                    }
+                                    Some(_) => {}
+                                    None => flipped_global = true,
+                                }
+                            }
+                        }
+                        for missing in &self.missing {
+                            if missing.unit == *unit
+                                && (same_names(names, &missing.names)
+                                    || (names.len() < missing.names.len()
+                                        && same_names(names, &missing.names[..names.len()])))
+                            {
+                                match missing.repo {
+                                    Some(repo) if !flipped_repos.contains(&repo) => {
+                                        flipped_repos.push(repo)
+                                    }
+                                    Some(_) => {}
+                                    None => flipped_global = true,
+                                }
+                            }
+                        }
+                    }
+                    if flipped_global {
+                        self.global_heard = true;
+                        worked = true;
+                    }
+                    if !flipped_repos.is_empty() {
+                        self.reread(io, flipped_repos);
+                        worked = true;
                     }
                 }
             }

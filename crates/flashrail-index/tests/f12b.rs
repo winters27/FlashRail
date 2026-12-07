@@ -5876,6 +5876,75 @@ fn a_global_excludes_folder_recovered_by_case_flag_clear_is_followed() {
     );
 }
 
+/// A `watched` strict ancestor (`own_only: true`, e.g. `C:\Users`) whose `case_sensitive` flag
+/// flips when listed (e.g. `CasePair`: `CaseSensitive { on: true }` + child creates naming `Users`
+/// only as `parent`, V5 seed 145) must trigger `reglobal` so global excludes that no longer
+/// resolve through `C:\Users\me` stop hiding files.
+#[test]
+fn a_watched_ancestor_flipping_case_sensitive_rereads_global_excludes() {
+    let model = seeds_world(None);
+    let mut fake = Fake::new(145);
+    common::world::fake_of(&model, &mut fake.disk);
+    // Rename `Users\me` -> `Users\ME` while `Users` is case-insensitive, and make global ignore
+    // hide `*.log`.
+    assert!(fake.disk.apply(
+        &FsOp::Rename {
+            unit: 0,
+            from: names_of("Users\\me"),
+            parent: names_of("Users"),
+            name: utf16("ME"),
+        },
+        1_799_000_000,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Content {
+            unit: 0,
+            path: names_of("Users\\ME\\.config\\git\\ignore"),
+            content: b"*.log\n".to_vec(),
+        },
+        1_799_000_001,
+    ));
+    let mut engine = world_open(&mut fake, 16);
+    assert!(rested_in(&mut engine, &mut fake, 512), "initial crawl did not settle");
+    let log = "C:\\Users\\ME\\Projects\\app-wt\\build.log".to_string();
+    assert!(
+        !paths(&engine.index, &fake).contains(&log),
+        "precondition: build.log must be hidden by global ignore while Users is case-insensitive"
+    );
+    // Apply `CasePair` on `C:\Users`: flips `case_sensitive = true` (0 USN records) + creates
+    // `Pair` and `pair` inside `Users` (USN records name `Users` only as `parent`).
+    assert!(fake.disk.apply(
+        &FsOp::CaseSensitive {
+            unit: 0,
+            path: names_of("Users"),
+            on: true,
+        },
+        1_800_000_000,
+    ));
+    for name in ["Pair", "pair"] {
+        assert!(fake.disk.apply(
+            &FsOp::Create {
+                unit: 0,
+                parent: names_of("Users"),
+                name: utf16(name),
+                folder: false,
+                kib: 1,
+                hidden: false,
+                content: Vec::new(),
+            },
+            1_800_000_000,
+        ));
+    }
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "CasePair on watched ancestor Users did not settle"
+    );
+    assert!(
+        paths(&engine.index, &fake).contains(&log),
+        "build.log stayed hidden after Users became case-sensitive and disconnected C:\\Users\\me\\.config\\git\\ignore"
+    );
+}
+
 /// Stops the process under `engine` and opens another over the same store, chunks of `chunk`.
 fn reopened(fake: &mut Fake, engine: Engine, chunk: u32) -> Engine {
     drop(engine);
