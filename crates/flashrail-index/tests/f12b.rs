@@ -7606,6 +7606,98 @@ fn a_gone_case_sensitive_sibling_with_a_tilde_child_does_not_livelock_busy_paths
     );
 }
 
+/// When an unplaced folder's own strictly newer listing disproves its stale `(parent, old_name)`
+/// entry while `parent` is `Busy`, a full rebuild + `switch` must also drop `old_name` from
+/// `new_base` instead of baking it in and resurrecting it after a `PowerLoss` reopen (V5 seed
+/// 4525).
+#[test]
+fn a_rebuild_drops_an_unplaced_entry_disproven_by_its_newer_listing() {
+    let has_row = |engine: &Engine, fake: &Fake, want: &str| {
+        engine
+            .search()
+            .rows(&fake.store)
+            .expect("rows")
+            .iter()
+            .any(|row| row.path == want)
+    };
+    let mut fake = small(SourceKind::Journal);
+    made(&mut fake, "parent", true, 10);
+    made(&mut fake, "parent\\old_name", true, 10);
+    made(&mut fake, "parent\\old_name\\a.txt", false, 10);
+    made(&mut fake, "excl", true, 10);
+    let sc = Scope {
+        roots: vec!["C:\\".into()],
+        excluded: vec!["C:\\excl".into()],
+        ..scope()
+    };
+    let mut engine = engine_on(&mut fake, sc.clone(), 16);
+    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        has_row(&engine, &fake, "C:\\parent\\old_name"),
+        "precondition: C:\\parent\\old_name must answer"
+    );
+
+    // Hold `parent` busy, move `old_name` into excluded `excl\new_name`, and touch its child so
+    // `old_name` is listed at `excl\new_name` (`Shut` -> `Outcome::Unlisted` with newer stamp),
+    // making it unplaced and disproven at `parent\old_name`.
+    assert!(
+        fake.disk
+            .hold_busy(0, &names_of("parent"), u64::MAX, false)
+            .is_some(),
+        "hold parent busy"
+    );
+    assert!(fake.disk.apply(
+        &FsOp::Rename {
+            unit: 0,
+            from: names_of("parent\\old_name"),
+            parent: names_of("excl"),
+            name: utf16("new_name"),
+        },
+        20,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Touch {
+            unit: 0,
+            path: names_of("excl\\new_name\\a.txt"),
+        },
+        21,
+    ));
+    assert!(
+        rested_in(&mut engine, &mut fake, 64),
+        "wake after move did not settle"
+    );
+    assert!(
+        !has_row(&engine, &fake, "C:\\parent\\old_name"),
+        "precondition: C:\\parent\\old_name must be suppressed before rebuild"
+    );
+
+    // Run a full rebuild + switch while `parent` is still busy: `LiveTree::live` must NOT bake
+    // the disproven `old_name` entry into `new_base`.
+    engine.index.start(true);
+    assert!(
+        rested_in(&mut engine, &mut fake, 128),
+        "rebuild while parent busy did not settle"
+    );
+    assert!(
+        engine.index.job().is_none(),
+        "rebuild did not complete its switch"
+    );
+    assert!(
+        !has_row(&engine, &fake, "C:\\parent\\old_name"),
+        "C:\\parent\\old_name resurrected right after rebuild switch"
+    );
+
+    drop(engine);
+    fake.store.stop(StopKind::PowerLoss);
+    fake.store.reopen();
+    fake.process_ended();
+    let reopened = engine_on(&mut fake, sc, 16);
+    assert!(
+        !has_row(&reopened, &fake, "C:\\parent\\old_name"),
+        "C:\\parent\\old_name resurrected on PowerLoss reopen after rebuild"
+    );
+}
+
 /// `\G\.ignore` (`*.tmp`) and `\G\H\I\a.tmp`: keys 1 (the root), 2 (G), 3 (H) and 4 (I).
 fn ignored_tree() -> Fake {
     let mut ignore = leaf(".ignore");

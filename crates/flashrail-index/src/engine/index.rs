@@ -402,6 +402,30 @@ impl Live for LiveTree<'_> {
     }
 }
 
+/// Whether an unplaced child entry `(parent, name, child)` is already disproven by `child`'s own
+/// strictly newer listing header (including `Outcome::Unlisted` with `parent != 0`), matching
+/// `tree.rs` Step 4 and Step 5 (V5 seeds 2015, 158, 940, and 4525).
+fn disproven_unplaced(
+    tables: &Read<'_>,
+    parent: u64,
+    case: bool,
+    name: &[u8],
+    child: u64,
+) -> bool {
+    if child == 0 {
+        return false;
+    }
+    let durable = tables
+        .folders
+        .get(&parent)
+        .map_or(tables.floor, |folder| folder.header.stamp);
+    tables.folders.get(&child).is_some_and(|record| {
+        record.header.parent != 0
+            && record.header.stamp > durable
+            && !(record.header.parent == parent && same_name(case, record.header.name, name))
+    })
+}
+
 /// Each folder the tree places nowhere that more than one current folder lists, with the one
 /// whose content is newest (the higher key on a tie): a folder has one parent, so the build
 /// writes it there alone, as a publish answers it there alone (`current_tree`'s step 6; seed 56:
@@ -416,8 +440,12 @@ fn kept_of(tables: &Read<'_>, tree: &Tree) -> HashMap<u64, u64> {
         if !tree.is_current(base, key) {
             continue;
         }
+        let case = tree.case_of(base, key);
         for entry in tables.content(key).unwrap_or_default() {
-            if entry.kind.placed() && !tree.is_placed(base, entry.key) {
+            if entry.kind.placed()
+                && !tree.is_placed(base, entry.key)
+                && !disproven_unplaced(tables, key, case, &entry.name, entry.key)
+            {
                 holders
                     .entry(entry.key)
                     .or_default()
@@ -430,7 +458,10 @@ fn kept_of(tables: &Read<'_>, tree: &Tree) -> HashMap<u64, u64> {
         let place = base.ordinal(key).and_then(|ordinal| base.folder_parent(ordinal));
         if let Some((parent, name)) = place {
             let parent = base.folder_key(parent);
-            let listed = tree.is_current(base, parent) && tables.lists(parent, name, key);
+            let case = tree.case_of(base, parent);
+            let listed = tree.is_current(base, parent)
+                && tables.lists(parent, name, key)
+                && !disproven_unplaced(tables, parent, case, name, key);
             if listed && held.iter().all(|(_, at)| *at != parent) {
                 held.push((tables.content_stamp(parent), parent));
             }
@@ -454,6 +485,7 @@ impl LiveTree<'_> {
             return None;
         }
         let content = tables.content(key).unwrap_or_default();
+        let case = self.tree.case_of(base, key);
         if self.tree.is_current(base, key) {
             let header = tables.header(key)?;
             let mut entries = Vec::with_capacity(content.len());
@@ -473,11 +505,12 @@ impl LiveTree<'_> {
                         self.trimmed.entry(key).or_default().insert(entry.key);
                     }
                     None => {
-                        let keep = self
-                            .kept
-                            .as_ref()
-                            .and_then(|kept| kept.get(&entry.key))
-                            .is_none_or(|at| *at == key);
+                        let keep = !disproven_unplaced(tables, key, case, &entry.name, entry.key)
+                            && self
+                                .kept
+                                .as_ref()
+                                .and_then(|kept| kept.get(&entry.key))
+                                .is_none_or(|at| *at == key);
                         if keep {
                             entries.push(entry);
                         }
@@ -494,17 +527,19 @@ impl LiveTree<'_> {
             !entry.kind.placed()
                 || match self.tree.place_of(base, entry.key) {
                     Some((parent, name)) => parent == key && name == entry.name,
-                    None => self
-                        .kept
-                        .as_ref()
-                        .and_then(|kept| kept.get(&entry.key))
-                        .is_none_or(|at| *at == key),
+                    None => {
+                        !disproven_unplaced(tables, key, case, &entry.name, entry.key)
+                            && self
+                                .kept
+                                .as_ref()
+                                .and_then(|kept| kept.get(&entry.key))
+                                .is_none_or(|at| *at == key)
+                    }
                 }
         };
         let scope = &self.scope.scope;
         let dates = &self.scope.dates;
         let context = self.tree.context_of(base, scope, dates, key)?;
-        let case = self.tree.case_of(base, key);
         let entries = content
             .into_iter()
             .filter(|entry| kept_in_a_way(self.scope, Some(&context), case, entry))
