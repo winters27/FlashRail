@@ -987,20 +987,32 @@ fn chunk<P: EngineIo + Lister>(
         let (item, did_expand) = expanded(&aliases, item);
         // When an alias's parent was `Busy` or `Failed` earlier in this chunk, its listing did not
         // populate `aliases`, so asking `io.list` for the unexpanded 8.3 alias would return `Gone`
-        // and discard it forever. Defer both the parent and the alias child to `out.busy_paths`
-        // until the parent frees (V5 seed 2824).
+        // and discard it forever. Defer the matched `Busy` parent (never a `Gone` case-sensitive
+        // sibling) and the alias child to `out.busy_paths` until the parent frees (V5 seeds 2824
+        // and 14).
         if !did_expand && !busy_parents.is_empty() {
             if let Target::Path(names) = &item.target {
                 if let Some((last, above)) = names.split_last() {
-                    if last.contains(&u16::from(b'~'))
-                        && busy_parents.iter().any(|p| same_path_folded(p, above))
-                    {
+                    let parent_gone = out
+                        .gone
+                        .iter()
+                        .any(|t| matches!(t, Target::Path(p) if p.as_slice() == above));
+                    let matched = if last.contains(&u16::from(b'~')) && !parent_gone {
+                        busy_parents
+                            .iter()
+                            .find(|p| p.as_slice() == above)
+                            .or_else(|| busy_parents.iter().find(|p| same_path_folded(p, above)))
+                            .cloned()
+                    } else {
+                        None
+                    };
+                    if let Some(busy_parent) = matched {
                         out.any_failed = true;
-                        let parent_target = Target::Path(above.to_vec());
+                        let parent_target = Target::Path(busy_parent);
                         if !out.busy_paths.iter().any(|(t, _)| t == &parent_target) {
                             out.busy_paths.push((parent_target, false));
                         }
-                        if !busy_parents.iter().any(|p| same_path_folded(p, names)) {
+                        if !busy_parents.iter().any(|p| p == names) {
                             busy_parents.push(names.clone());
                         }
                         out.busy_paths.push((item.target, item.deep));
@@ -1024,7 +1036,7 @@ fn chunk<P: EngineIo + Lister>(
                     None
                 };
                 if let Some(path) = path {
-                    if !busy_parents.iter().any(|p| same_path_folded(p, &path)) {
+                    if !busy_parents.iter().any(|p| p == &path) {
                         busy_parents.push(path);
                     }
                 }

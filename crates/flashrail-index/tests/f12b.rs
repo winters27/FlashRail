@@ -7525,6 +7525,87 @@ fn an_83_alias_watch_record_defers_when_its_parent_is_busy() {
     );
 }
 
+/// Under a `case_sensitive = true` parent on a `SourceKind::Watch` unit, when sibling `SUB`
+/// returns `Busy` while sibling `sub` returns `Gone`, a real child name `sub\b~child` containing
+/// `~` must not fold-match `SUB` and push the `Gone` spelling `sub` into `out.busy_paths`, which
+/// would livelock `Engine::wake` (V5 seed 14).
+#[test]
+fn a_gone_case_sensitive_sibling_with_a_tilde_child_does_not_livelock_busy_paths() {
+    let mut fake = small(SourceKind::Watch);
+    made(&mut fake, "dir", true, 10);
+    assert!(fake.disk.apply(
+        &FsOp::CaseSensitive {
+            unit: 0,
+            path: names_of("dir"),
+            on: true,
+        },
+        10,
+    ));
+    made(&mut fake, "dir\\sub", true, 10);
+    made(&mut fake, "dir\\sub\\b~child", true, 10);
+    made(&mut fake, "dir\\sub\\b~child\\x.txt", false, 10);
+    made(&mut fake, "dir\\SUB", true, 10);
+    made(&mut fake, "dir\\SUB\\keep.txt", false, 10);
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    let got = paths(&engine.index, &fake);
+    assert!(got.contains(&"C:\\dir\\sub\\b~child\\x.txt".to_string()));
+    assert!(got.contains(&"C:\\dir\\SUB\\keep.txt".to_string()));
+
+    // Hold `dir\SUB` busy, delete `dir\sub\b~child\x.txt`, `dir\sub\b~child`, and `dir\sub`,
+    // and emit Watch records touching `dir\SUB`, `dir\sub`, and `dir\sub\b~child`.
+    assert!(
+        fake.disk
+            .hold_busy(0, &names_of("dir\\SUB"), u64::MAX, false)
+            .is_some(),
+        "hold dir\\SUB busy"
+    );
+    for gone in ["dir\\sub\\b~child\\x.txt", "dir\\sub\\b~child", "dir\\sub"] {
+        assert!(fake.disk.apply(
+            &FsOp::Delete {
+                unit: 0,
+                path: names_of(gone),
+            },
+            20,
+        ));
+    }
+    let watch = &mut fake.disk.unit_mut(0).expect("unit 0").watch;
+    watch.push(
+        names_of("dir\\SUB\\keep.txt"),
+        flashrail_index::platform::fake::watch::WatchAction::Modified,
+        false,
+    );
+    watch.push(
+        names_of("dir\\sub"),
+        flashrail_index::platform::fake::watch::WatchAction::Modified,
+        true,
+    );
+    watch.push(
+        names_of("dir\\sub\\b~child"),
+        flashrail_index::platform::fake::watch::WatchAction::Modified,
+        true,
+    );
+
+    // Must settle cleanly while `dir\SUB` is still busy (no livelock on `dir\sub`).
+    assert!(
+        rested_in(&mut engine, &mut fake, 64),
+        "livelocked in busy_paths while dir\\SUB was busy"
+    );
+
+    // Once `dir\SUB` un-busies, quiet rest matches disk.
+    fake.disk.unit_mut(0).expect("unit 0").busy.clear();
+    assert!(rested(&mut engine, &mut fake), "un-busy wake did not settle");
+    let got = paths(&engine.index, &fake);
+    assert!(
+        got.contains(&"C:\\dir\\SUB\\keep.txt".to_string()),
+        "C:\\dir\\SUB\\keep.txt must still answer"
+    );
+    assert!(
+        !got.contains(&"C:\\dir\\sub\\b~child\\x.txt".to_string()),
+        "deleted C:\\dir\\sub\\b~child\\x.txt must not answer"
+    );
+}
+
 /// `\G\.ignore` (`*.tmp`) and `\G\H\I\a.tmp`: keys 1 (the root), 2 (G), 3 (H) and 4 (I).
 fn ignored_tree() -> Fake {
     let mut ignore = leaf(".ignore");
