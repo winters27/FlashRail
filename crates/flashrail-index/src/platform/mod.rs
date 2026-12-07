@@ -12,6 +12,9 @@ use std::time::Duration;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 
+#[cfg(windows)]
+pub mod windows;
+
 /// A unit: a volume, or a share or folder root, indexed as one.
 pub type UnitId = u32;
 

@@ -7213,6 +7213,30 @@
       ],
       "run": []
     },
+    "flashrail-index/test/f14_windows": {
+      "ignored": [],
+      "run": [
+        "added_and_removed_exclusion_handles_case_pairs_and_folder_mounts",
+        "crawl_classify_recall_and_projfs_as_partial",
+        "crawl_installs_past_a_busy_folder",
+        "crawl_real_ntfs_key_and_path_match_links_probe_and_hardlinks",
+        "crawl_thread_count_reduces_under_pressure_and_battery_saver",
+        "exclusion_in_8dot3_or_verbatim_for_folder_made_later_and_named_roots",
+        "exclusion_through_a_junction_made_later_and_retarget_moves_exclusion",
+        "fat_time_zone_change_writes_nothing",
+        "home_answers_before_the_full_base",
+        "implicit_home_root_wins_over_exclusion_above_and_excluding_drive_drops_it",
+        "t_remove_drains_counted_handles_and_reopens_with_identity_check",
+        "t_volumes_cached_sata_arriving_on_usb_leaves_membership",
+        "t_volumes_hanging_probe_on_non_system_d_never_blocks_derive",
+        "t_volumes_multi_extent_bus15_emmc_and_spaces_rules",
+        "t_volumes_real_machine_derives_c_and_root_alive",
+        "t_volumes_system_and_home_always_members_even_on_bus15_and_folder_mount",
+        "win_mapping_faults_records_and_clears_256_ranges",
+        "win_memory_probe_reads_real_physical_and_commit",
+        "win_port_and_waitable_timer_wake_alertable"
+      ]
+    },
     "flashrail-index/test/harness": {
       "ignored": [
         "discovery_real",

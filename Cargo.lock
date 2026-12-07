@@ -2232,6 +2232,7 @@ dependencies = [
  "flashrail-match",
  "fst",
  "ignore",
+ "windows 0.62.2",
 ]
 
 [[package]]
