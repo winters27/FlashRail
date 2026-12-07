@@ -10,7 +10,7 @@ use flashrail_core::dictation::history::Range as HistoryRange;
 use flashrail_core::dictation::models::{OutputMode, SetupProgress};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    div, px, relative, rgb, ClipboardItem, Context, Div, FontWeight, IntoElement, ParentElement,
+    div, px, relative, ClipboardItem, Context, Div, FontWeight, IntoElement, ParentElement,
     SharedString, Styled,
 };
 
@@ -183,6 +183,16 @@ pub fn render(
     );
 
     let trigger_chord = format_trigger_chord(&d.shortcut_modifier, &d.shortcut_key);
+    let trigger_conflict = view
+        .conflicts
+        .iter()
+        .find(|c| {
+            !trigger_chord.is_empty()
+                && c.to_ascii_lowercase()
+                    .contains(&trigger_chord.to_ascii_lowercase())
+        })
+        .cloned()
+        .map(SharedString::from);
     let trig_rec = view
         .recording_key()
         .is_some_and(|r| r.key.as_ref() == KEY_DICTATION_TRIGGER);
@@ -197,7 +207,7 @@ pub fn render(
             "dictation-trigger",
             &trigger_chord,
             trig_rec,
-            None,
+            trigger_conflict,
             &t,
             move |_, cx| {
                 if let Some(v) = e_trig_s.upgrade() {
@@ -548,7 +558,8 @@ pub fn render(
         "Language",
         Some("Hint the speech model for faster, cleaner transcription or auto-detect.".into()),
         select_trigger(
-            SELECT_DICTATION_LANGUAGE,
+            "dictation-language-select",
+            SharedString::from(SELECT_DICTATION_LANGUAGE),
             lang_label,
             lang_open,
             false,
@@ -1051,7 +1062,7 @@ pub fn render(
     }
 
     if let Some(err) = view.panels.dictation_error.clone() {
-        model_cards = model_cards.child(notice_banner(err, Some(rgb(0xFF7B72).into()), &t));
+        model_cards = model_cards.child(notice_banner(err, true, &t));
     }
 
     for m in &view.panels.whisper_models {
@@ -1080,31 +1091,41 @@ pub fn render(
                     },
                 ));
             }
-            btns = btns.child(view.panel_button(
-                SharedString::from(format!("dict-model-rm-{}", m.id)),
-                "Remove",
-                move |_, cx| {
-                    let id = mid_rm.clone();
-                    if let Some(v) = e_rm.upgrade() {
-                        v.update(cx, |view, cx| {
-                            let brain = view.brain.clone();
-                            cx.spawn(async move |weak, cx| {
-                                polled("settings remove whisper model", async move {
-                                    let res = brain.remove_whisper_model(id).await;
-                                    let _ = weak.update(cx, |view, cx| {
-                                        if let Err(err) = res {
-                                            view.panels.dictation_error = Some(err.into());
-                                        }
-                                        panels::refresh_dictation(view, cx);
-                                    });
-                                })
-                                .await
-                            })
-                            .detach();
-                        });
-                    }
-                },
-            ));
+            btns = btns.child({
+                let rm_key = format!("dict-model-rm-{}", m.id);
+                let armed = view.is_action_armed(&rm_key);
+                confirm_button(
+                    SharedString::from(format!("dict-model-rm-{}", m.id)),
+                    "Remove",
+                    "Remove model?",
+                    armed,
+                    &t,
+                    move |_, cx| {
+                        let id = mid_rm.clone();
+                        let key = rm_key.clone();
+                        if let Some(v) = e_rm.upgrade() {
+                            v.update(cx, |view, cx| {
+                                if view.confirm_or_arm(&key, cx) {
+                                    let brain = view.brain.clone();
+                                    cx.spawn(async move |weak, cx| {
+                                        polled("settings remove whisper model", async move {
+                                            let res = brain.remove_whisper_model(id).await;
+                                            let _ = weak.update(cx, |view, cx| {
+                                                if let Err(err) = res {
+                                                    view.panels.dictation_error = Some(err.into());
+                                                }
+                                                panels::refresh_dictation(view, cx);
+                                            });
+                                        })
+                                        .await
+                                    })
+                                    .detach();
+                                }
+                            });
+                        }
+                    },
+                )
+            });
         } else {
             btns = btns.child(view.panel_button(
                 SharedString::from(format!("dict-model-inst-{}", m.id)),
@@ -1350,7 +1371,8 @@ pub fn render(
             "Older transcripts are pruned on the next dictation. Forever keeps everything.".into(),
         ),
         select_trigger(
-            SELECT_DICTATION_RETAIN,
+            "dictation-retain-select",
+            SharedString::from(SELECT_DICTATION_RETAIN),
             retain_label,
             retain_open,
             !d.keep_history,

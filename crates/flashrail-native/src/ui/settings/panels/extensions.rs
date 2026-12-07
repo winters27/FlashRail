@@ -9,7 +9,7 @@
 use flashrail_core::store::updates::Doing;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    div, px, rgb, Context, Div, FontWeight, IntoElement, ParentElement, SharedString, Styled,
+    div, px, Context, Div, FontWeight, IntoElement, ParentElement, SharedString, Styled,
 };
 
 use crate::ui::guard::polled;
@@ -261,10 +261,10 @@ pub fn render(
         .gap(px(8.0));
 
     if let Some(err) = view.panels.ext_error.clone() {
-        installed_list = installed_list.child(notice_banner(err, Some(rgb(0xFF7B72).into()), &t));
+        installed_list = installed_list.child(notice_banner(err, true, &t));
     }
     if let Some(note) = view.panels.ext_note.clone() {
-        installed_list = installed_list.child(notice_banner(note, None, &t));
+        installed_list = installed_list.child(notice_banner(note, false, &t));
     }
 
     if installed.is_empty() {
@@ -488,7 +488,7 @@ pub fn render(
                             .w_full()
                             .pt(px(6.0))
                             .border_t_1()
-                            .border_color(t.hairline)
+                            .border_color(t.row_hairline)
                             .flex()
                             .flex_col()
                             .gap(px(6.0));

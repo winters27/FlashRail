@@ -847,6 +847,91 @@ impl PanelsState {
             },
         );
 
+        let mcp_name_sub = cx.subscribe_in(
+            &mcp_name_input,
+            window,
+            |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
+                guard("settings mcp name input", || {
+                    if matches!(event, InputEvent::Change) {
+                        view.panels.mcp_error = None;
+                        cx.notify();
+                    }
+                })
+            },
+        );
+        let mcp_cmd_sub = cx.subscribe_in(
+            &mcp_cmd_input,
+            window,
+            |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
+                guard("settings mcp cmd input", || {
+                    if matches!(event, InputEvent::Change) {
+                        view.panels.mcp_error = None;
+                        cx.notify();
+                    }
+                })
+            },
+        );
+        let mcp_act_tool_sub = cx.subscribe_in(
+            &mcp_act_tool_input,
+            window,
+            |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
+                guard("settings mcp action tool input", || {
+                    if matches!(event, InputEvent::Change) {
+                        view.panels.mcp_error = None;
+                        cx.notify();
+                    }
+                })
+            },
+        );
+        let auto_name_sub = cx.subscribe_in(
+            &auto_name_input,
+            window,
+            |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
+                guard("settings automations name input", || {
+                    if matches!(event, InputEvent::Change) {
+                        view.panels.auto_error = None;
+                        cx.notify();
+                    }
+                })
+            },
+        );
+        let auto_target_sub = cx.subscribe_in(
+            &auto_target_input,
+            window,
+            |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
+                guard("settings automations target input", || {
+                    if matches!(event, InputEvent::Change) {
+                        view.panels.auto_error = None;
+                        cx.notify();
+                    }
+                })
+            },
+        );
+        let auto_hour_sub = cx.subscribe_in(
+            &auto_hour_input,
+            window,
+            |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
+                guard("settings automations hour input", || {
+                    if matches!(event, InputEvent::Change) {
+                        view.panels.auto_error = None;
+                        cx.notify();
+                    }
+                })
+            },
+        );
+        let auto_min_sub = cx.subscribe_in(
+            &auto_min_input,
+            window,
+            |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
+                guard("settings automations minute input", || {
+                    if matches!(event, InputEvent::Change) {
+                        view.panels.auto_error = None;
+                        cx.notify();
+                    }
+                })
+            },
+        );
+
         let state = Self {
             transfer_note: None,
             transfer_error: None,
@@ -1065,8 +1150,42 @@ impl PanelsState {
                 ext_token_sub,
                 scripts_timeout_sub,
                 index_query_sub,
+                mcp_name_sub,
+                mcp_cmd_sub,
+                mcp_act_tool_sub,
+                auto_name_sub,
+                auto_target_sub,
+                auto_hour_sub,
+                auto_min_sub,
             ],
         )
+    }
+
+    /// Clears all per-panel dirty draft flags and inline validation errors when
+    /// preferences are replaced wholesale (Reset or Import Settings).
+    pub fn clear_dirty_and_errors(&mut self) {
+        self.custom_url_dirty = false;
+        self.custom_url_error = None;
+        self.weather_dirty = false;
+        self.weather_error = None;
+        self.screenshot_upload_dirty = false;
+        self.screenshot_upload_error = None;
+        self.ai_fields_dirty = false;
+        self.ai_searxng_dirty = false;
+        self.ai_address_error = None;
+        self.ai_searxng_error = None;
+        self.ai_error = None;
+        self.dictation_fields_dirty = false;
+        self.dictation_endpoint_error = None;
+        self.dictation_error = None;
+        self.tts_dirty = false;
+        self.tts_address_error = None;
+        self.tts_error = None;
+        self.ext_token_dirty = false;
+        self.ext_error = None;
+        self.scripts_timeout_dirty = false;
+        self.scripts_timeout_error = None;
+        self.custom_url_needs_sync = true;
     }
 
     /// Synchronizes panel text inputs when preferences reload from disk, Import, or Reset.
@@ -1781,7 +1900,7 @@ pub fn save_command_hotkey(
             let res = brain.set_command_hotkey(command, accelerator).await;
             let _ = weak.update(cx, |view, cx| {
                 if let Ok(prefs) = res {
-                    view.prefs = prefs;
+                    view.prefs.bindings = prefs.bindings;
                 }
                 refresh_index_rows(view, cx);
             });

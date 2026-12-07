@@ -997,13 +997,7 @@ impl SettingsView {
     ) {
         self.prefs = prefs;
         self.dirty_prefs = false;
-        self.panels.custom_url_dirty = false;
-        self.panels.custom_url_error = None;
-        self.panels.weather_dirty = false;
-        self.panels.weather_error = None;
-        self.panels.screenshot_upload_dirty = false;
-        self.panels.screenshot_upload_error = None;
-        self.panels.custom_url_needs_sync = true;
+        self.panels.clear_dirty_and_errors();
         self.sync_look_from_prefs();
         cx.notify();
     }
@@ -1764,24 +1758,7 @@ impl SettingsView {
                             Ok(()) => {
                                 if let Ok(prefs) = reloaded {
                                     view.prefs = prefs;
-                                    view.panels.custom_url_dirty = false;
-                                    view.panels.custom_url_error = None;
-                                    view.panels.weather_dirty = false;
-                                    view.panels.weather_error = None;
-                                    view.panels.screenshot_upload_dirty = false;
-                                    view.panels.screenshot_upload_error = None;
-                                    view.panels.ai_fields_dirty = false;
-                                    view.panels.ai_searxng_dirty = false;
-                                    view.panels.ai_address_error = None;
-                                    view.panels.ai_searxng_error = None;
-                                    view.panels.dictation_fields_dirty = false;
-                                    view.panels.dictation_endpoint_error = None;
-                                    view.panels.tts_dirty = false;
-                                    view.panels.tts_address_error = None;
-                                    view.panels.ext_token_dirty = false;
-                                    view.panels.scripts_timeout_dirty = false;
-                                    view.panels.scripts_timeout_error = None;
-                                    view.panels.custom_url_needs_sync = true;
+                                    view.panels.clear_dirty_and_errors();
                                     view.sync_look_from_prefs();
                                 }
                                 view.status_note = Some("Reset to defaults".into());

@@ -221,7 +221,9 @@ fn w94_dictation_deep_link_history_scrolls_to_transcripts_anchor(cx: &mut TestAp
     });
     harness.cx.run_until_parked();
     harness.cx.update(|window, cx| window.draw(cx).clear(cx));
-    harness.cx.simulate_next_frame();
+    harness.cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
     harness.cx.update(|window, cx| window.draw(cx).clear(cx));
     harness.cx.run_until_parked();
 

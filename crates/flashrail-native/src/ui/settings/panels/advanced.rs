@@ -9,7 +9,7 @@
 
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    div, px, rgb, Context, Div, FontWeight, IntoElement, ParentElement, SharedString, Styled,
+    div, px, Context, Div, FontWeight, IntoElement, ParentElement, SharedString, Styled,
 };
 
 use crate::ui::guard::polled;
@@ -223,7 +223,8 @@ pub fn render(
                 None,
             )))
             .child(select_trigger(
-                SELECT_INDEX_MODE,
+                "adv-index-mode-select",
+                SharedString::from(SELECT_INDEX_MODE),
                 mode_label,
                 mode_open,
                 false,
@@ -382,7 +383,7 @@ pub fn render(
                                         },
                                     ))
                                     .child(key_recorder(
-                                        SharedString::from(format!("adv-hk-{idx}")),
+                                        &format!("adv-hk-{idx}"),
                                         &cur_hotkey,
                                         recording,
                                         None,
@@ -435,7 +436,11 @@ pub fn render(
                                                                 let _ =
                                                                     weak.update(cx, |view, cx| {
                                                                         if let Ok(prefs) = res {
-                                                                            view.prefs = prefs;
+                                                                            view.prefs
+                                                                                .sources
+                                                                                .hidden = prefs
+                                                                                .sources
+                                                                                .hidden;
                                                                         }
                                                                         panels::refresh_index_rows(
                                                                             view, cx,
@@ -493,7 +498,8 @@ pub fn render(
                                                                 brain.set_alias(id, alias).await;
                                                             let _ = weak.update(cx, |view, cx| {
                                                                 if let Ok(prefs) = res {
-                                                                    view.prefs = prefs;
+                                                                    view.prefs.aliases =
+                                                                        prefs.aliases;
                                                                 }
                                                                 panels::refresh_index_rows(
                                                                     view, cx,
@@ -663,8 +669,9 @@ pub fn render(
                                     let res = brain.clear_usage_history().await;
                                     let _ = weak.update(cx, |view, cx| {
                                         match res {
-                                            Ok(msg) => {
-                                                view.panels.adv_note = Some(msg.into());
+                                            Ok(()) => {
+                                                view.panels.adv_note =
+                                                    Some("Usage history cleared.".into());
                                                 view.panels.adv_error = None;
                                             }
                                             Err(err) => {
@@ -893,7 +900,7 @@ pub fn render(
                 .w_full()
                 .px(px(16.0))
                 .pb(px(10.0))
-                .child(notice_banner(err, Some(rgb(0xFF7B72).into()), &t))
+                .child(notice_banner(err, true, &t))
                 .into_any_element(),
         );
     }
@@ -903,7 +910,7 @@ pub fn render(
                 .w_full()
                 .px(px(16.0))
                 .pb(px(10.0))
-                .child(notice_banner(note, None, &t))
+                .child(notice_banner(note, false, &t))
                 .into_any_element(),
         );
     }

@@ -8,8 +8,7 @@
 use flashrail_core::automation::{Trigger, When};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    div, px, rgb, AppContext, Context, Div, FontWeight, IntoElement, ParentElement, SharedString,
-    Styled,
+    div, px, AppContext, Context, Div, FontWeight, IntoElement, ParentElement, SharedString, Styled,
 };
 
 use crate::ui::guard::polled;
@@ -89,7 +88,7 @@ pub fn render(
                 .bg(t.control_bg)
                 .border_1()
                 .border_color(if row.suspect.is_some() {
-                    rgb(0xE3B341).into()
+                    t.warning_accent
                 } else {
                     t.control_border
                 })
@@ -149,10 +148,11 @@ pub fn render(
                                                         let res = brain.unschedule(name).await;
                                                         let _ = weak.update(cx, |view, cx| {
                                                             match res {
-                                                                Ok(msg) => {
+                                                                Ok(()) => {
                                                                     view.panels.auto_error = None;
-                                                                    view.panels.auto_note =
-                                                                        Some(msg.into());
+                                                                    view.panels.auto_note = Some(
+                                                                        "Trigger removed.".into(),
+                                                                    );
                                                                 }
                                                                 Err(err) => {
                                                                     view.panels.auto_error =
@@ -186,7 +186,7 @@ pub fn render(
             if let Some(suspect) = &row.suspect {
                 card = card.child(notice_banner(
                     format!("Unverified task: {suspect}"),
-                    Some(rgb(0xE3B341).into()),
+                    true,
                     &t,
                 ));
             }
@@ -265,7 +265,8 @@ pub fn render(
                     None,
                 )))
                 .child(select_trigger(
-                    SELECT_AUTOMATION_ACTION,
+                    "auto-action-select",
+                    SharedString::from(SELECT_AUTOMATION_ACTION),
                     chosen_action_label,
                     act_open,
                     offers.is_empty(),
@@ -479,10 +480,10 @@ pub fn render(
                 ),
         )
         .when_some(view.panels.auto_error.clone(), |d, err| {
-            d.child(notice_banner(err, Some(rgb(0xFF7B72).into()), &t))
+            d.child(notice_banner(err, true, &t))
         })
         .when_some(view.panels.auto_note.clone(), |d, note| {
-            d.child(notice_banner(note, None, &t))
+            d.child(notice_banner(note, false, &t))
         });
 
     let info = div()
@@ -491,7 +492,7 @@ pub fn render(
         .pb(px(14.0))
         .child(notice_banner(
             "Only actions that can run unattended without an approval prompt can be scheduled here. Shell scripts and file writes are intentionally excluded.",
-            None,
+            false,
             &t,
         ));
 

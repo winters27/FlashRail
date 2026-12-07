@@ -8,13 +8,14 @@
 use flashrail_core::ai::provider::{self, Provider, Wire};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    div, img, px, rgb, Context, Div, FontWeight, ImageSource, InteractiveElement, IntoElement,
+    div, img, px, Context, Div, FontWeight, ImageSource, InteractiveElement, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled,
 };
 
 use crate::ui::guard::{guard, polled};
 use crate::ui::settings::controls::{
-    notice_banner, section, select_trigger, text_field, toggle, SelectOption, CONTROL_RADIUS,
+    confirm_button, notice_banner, section, select_trigger, text_field, toggle, SelectOption,
+    CONTROL_RADIUS,
 };
 use crate::ui::settings::panels;
 use crate::ui::settings::search::RowAnchor;
@@ -72,7 +73,7 @@ pub fn render(
     cx: &mut Context<SettingsView>,
 ) -> Div {
     let t = view.tokens;
-    let ink = if t.is_light {
+    let ink = if t.light {
         (24u8, 24u8, 28u8)
     } else {
         (232u8, 232u8, 236u8)
@@ -155,25 +156,28 @@ pub fn render(
                                 .child(label),
                         ),
                 )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("ai-remove-{}", p.id)))
-                        .px(px(4.0))
-                        .cursor_pointer()
-                        .text_size(px(11.0))
-                        .text_color(t.text_muted)
-                        .on_click(move |_, window, cx| {
-                            guard("settings ai remove provider", || {
-                                let pid_rm = pid_rm.clone();
-                                if let Some(v) = e_rm.upgrade() {
-                                    v.update(cx, |view, cx| {
+                .child({
+                    let rm_key = format!("ai-remove-{}", p.id);
+                    let armed = view.is_action_armed(&rm_key);
+                    confirm_button(
+                        SharedString::from(format!("ai-remove-{}", p.id)),
+                        "Remove",
+                        "Remove?",
+                        armed,
+                        &t,
+                        move |window, cx| {
+                            let pid_rm = pid_rm.clone();
+                            let key = rm_key.clone();
+                            if let Some(v) = e_rm.upgrade() {
+                                v.update(cx, |view, cx| {
+                                    if view.confirm_or_arm(&key, cx) {
                                         view.remove_ai_provider(&pid_rm, window, cx);
-                                    });
-                                }
-                            });
-                        })
-                        .child("\u{2715}"),
-                ),
+                                    }
+                                });
+                            }
+                        },
+                    )
+                }),
         );
     }
 
@@ -188,7 +192,8 @@ pub fn render(
         .items_center()
         .gap(px(8.0))
         .child(select_trigger(
-            SELECT_AI_ADD_PROVIDER,
+            "ai-add-provider-select",
+            SharedString::from(SELECT_AI_ADD_PROVIDER),
             "Add provider...",
             add_open,
             false,
@@ -302,7 +307,8 @@ pub fn render(
         .gap(px(8.0))
         .when(!fetched_models.is_empty() && !model_disabled, |d| {
             d.child(select_trigger(
-                SELECT_AI_MODEL,
+                "ai-model-select",
+                SharedString::from(SELECT_AI_MODEL),
                 active_model_label.clone(),
                 model_open,
                 model_disabled,
@@ -495,7 +501,7 @@ pub fn render(
                 .w_full()
                 .px(px(16.0))
                 .pb(px(10.0))
-                .child(notice_banner(err, Some(rgb(0xFF7B72).into()), &t))
+                .child(notice_banner(err, true, &t))
                 .into_any_element(),
         );
     }

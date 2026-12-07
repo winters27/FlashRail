@@ -7,7 +7,7 @@
 use flashrail_core::preferences::{McpAction, McpServer};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    div, px, rgb, Context, Div, FontWeight, IntoElement, ParentElement, SharedString, Styled,
+    div, px, Context, Div, FontWeight, IntoElement, ParentElement, SharedString, Styled,
 };
 
 use crate::ui::guard::polled;
@@ -341,7 +341,7 @@ pub fn render(
                 ),
         )
         .when_some(view.panels.mcp_error.clone(), |d, err| {
-            d.child(notice_banner(err, Some(rgb(0xFF7B72).into()), &t))
+            d.child(notice_banner(err, true, &t))
         });
 
     let servers_section = section(
@@ -375,7 +375,8 @@ pub fn render(
         "Actions from a server",
         Some("Expose specific MCP tools in the action panel for chosen Flashrail object kinds (e.g. file, text, url).".into()),
         select_trigger(
-            SELECT_MCP_SERVER,
+            "mcp-action-server-select",
+            SharedString::from(SELECT_MCP_SERVER),
             if target_server.is_empty() {
                 "No server"
             } else {

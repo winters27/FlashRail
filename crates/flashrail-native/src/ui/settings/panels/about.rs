@@ -2,12 +2,11 @@
 //!
 //! Displays the FlashRail identity hero, current version, Rust + GPUI credits,
 //! live signed-update state machine (`Unknown` -> `UpToDate` -> `Available` ->
-//! `Downloading` -> `Ready` / `Failed`), and MIT licence details.
+//! `Downloading` -> `Ready` / `Failed`), and AGPL-3.0 licence details.
 
 use flashrail_core::update::Progress;
 use gpui_kit::{
-    div, px, relative, rgb, Context, Div, FontWeight, IntoElement, ParentElement, SharedString,
-    Styled,
+    div, px, relative, Context, Div, FontWeight, IntoElement, ParentElement, SharedString, Styled,
 };
 
 use crate::ui::guard::polled;
@@ -33,9 +32,9 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         .mb(px(16.0))
         .p(px(20.0))
         .rounded(px(10.0))
-        .bg(t.tray_bg)
+        .bg(t.section_bg)
         .border_1()
-        .border_color(t.tray_border)
+        .border_color(t.section_border)
         .flex()
         .flex_col()
         .gap(px(6.0))
@@ -326,11 +325,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
                 .w_full()
                 .px(px(16.0))
                 .pb(px(12.0))
-                .child(notice_banner(
-                    SharedString::from(err),
-                    Some(rgb(0xFF7B72).into()),
-                    &t,
-                ))
+                .child(notice_banner(SharedString::from(err), true, &t))
                 .into_any_element(),
         );
     }
@@ -338,12 +333,12 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let licence_row = view.row_anchor(
         RowAnchor::AboutLicence,
         "Licence",
-        Some("Open-source software licensed under the MIT Licence.".into()),
+        Some("GNU Affero General Public License v3 (AGPL-3.0-only).".into()),
         div()
             .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.text_primary)
-            .child("MIT")
+            .child("AGPL-3.0")
             .into_any_element(),
         narrow,
         false,

@@ -7,12 +7,12 @@
 use flashrail_core::tts::Engine;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    div, px, rgb, Context, Div, FontWeight, IntoElement, ParentElement, SharedString, Styled,
+    div, px, Context, Div, FontWeight, IntoElement, ParentElement, SharedString, Styled,
 };
 
 use crate::ui::guard::polled;
 use crate::ui::settings::controls::{
-    notice_banner, section, segmented, text_field, SegmentedOption, CONTROL_RADIUS,
+    confirm_button, notice_banner, section, segmented, text_field, SegmentedOption, CONTROL_RADIUS,
 };
 use crate::ui::settings::panels;
 use crate::ui::settings::search::RowAnchor;
@@ -117,7 +117,7 @@ pub fn render(
                 .w_full()
                 .px(px(16.0))
                 .pb(px(10.0))
-                .child(notice_banner(err, Some(rgb(0xFF7B72).into()), &t))
+                .child(notice_banner(err, true, &t))
                 .into_any_element(),
         );
     }
@@ -419,31 +419,41 @@ pub fn render(
                         }
                     },
                 ))
-                .child(view.panel_button(
-                    SharedString::from(format!("tts-piper-remove-{}", v.id)),
-                    "Remove",
-                    move |_, cx| {
-                        let id = vid_rm.clone();
-                        if let Some(v) = e_rm.upgrade() {
-                            v.update(cx, |view, cx| {
-                                let brain = view.brain.clone();
-                                cx.spawn(async move |weak, cx| {
-                                    polled("settings piper remove", async move {
-                                        let res = brain.remove_piper_voice(id).await;
-                                        let _ = weak.update(cx, |view, cx| {
-                                            if let Err(err) = res {
-                                                view.panels.tts_error = Some(err.into());
-                                            }
-                                            panels::refresh_tts(view, cx);
-                                        });
-                                    })
-                                    .await
-                                })
-                                .detach();
-                            });
-                        }
-                    },
-                ));
+                .child({
+                    let rm_key = format!("tts-piper-remove-{}", v.id);
+                    let armed = view.is_action_armed(&rm_key);
+                    confirm_button(
+                        SharedString::from(format!("tts-piper-remove-{}", v.id)),
+                        "Remove",
+                        "Remove voice?",
+                        armed,
+                        &t,
+                        move |_, cx| {
+                            let id = vid_rm.clone();
+                            let key = rm_key.clone();
+                            if let Some(v) = e_rm.upgrade() {
+                                v.update(cx, |view, cx| {
+                                    if view.confirm_or_arm(&key, cx) {
+                                        let brain = view.brain.clone();
+                                        cx.spawn(async move |weak, cx| {
+                                            polled("settings piper remove", async move {
+                                                let res = brain.remove_piper_voice(id).await;
+                                                let _ = weak.update(cx, |view, cx| {
+                                                    if let Err(err) = res {
+                                                        view.panels.tts_error = Some(err.into());
+                                                    }
+                                                    panels::refresh_tts(view, cx);
+                                                });
+                                            })
+                                            .await
+                                        })
+                                        .detach();
+                                    }
+                                });
+                            }
+                        },
+                    )
+                });
         } else {
             actions = actions.child(view.panel_button(
                 SharedString::from(format!("tts-piper-install-{}", v.id)),

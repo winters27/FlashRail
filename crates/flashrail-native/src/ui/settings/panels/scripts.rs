@@ -194,7 +194,7 @@ pub fn render(
         .pb(px(8.0))
         .child(notice_banner(
             "Only scripts explicitly added here may request administrator rights. A script's own header can ask for UAC, never grant it.",
-            None,
+            false,
             &t,
         ));
     let elevated_list = div()

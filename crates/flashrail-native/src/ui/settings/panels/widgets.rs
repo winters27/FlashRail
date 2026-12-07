@@ -233,7 +233,7 @@ pub fn render(
             .px(px(16.0))
             .pb(px(14.0))
             .text_size(px(12.0))
-            .text_color(t.fg_muted)
+            .text_color(t.text_muted)
             .opacity(0.6)
             .child(note)
     };

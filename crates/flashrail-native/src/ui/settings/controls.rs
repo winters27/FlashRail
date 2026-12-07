@@ -25,8 +25,9 @@ use gpui_kit::{
 
 use crate::ui::guard::guard;
 use crate::ui::settings::search::{PanelId, RowAnchor};
+pub(crate) use crate::ui::settings::tokens::CONTROL_RADIUS;
 use crate::ui::settings::tokens::{
-    SettingsTokens, CONTROL_RADIUS, KEYCAP_RADIUS, POPOVER_RADIUS, SECTION_GAP, SECTION_RADIUS,
+    SettingsTokens, KEYCAP_RADIUS, POPOVER_RADIUS, SECTION_GAP, SECTION_RADIUS,
     SLIDER_READOUT_WIDTH,
 };
 
