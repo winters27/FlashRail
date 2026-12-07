@@ -6,7 +6,7 @@
 //! synchronous blocking command runs inside `core.threads.handle().spawn_blocking(...)`
 //! within `Core::run(...)` so it never blocks Tokio worker threads or the UI thread.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use flashrail_core::action::Capability;
 use flashrail_core::ai::ledger::Usage;

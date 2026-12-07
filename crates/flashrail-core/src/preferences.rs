@@ -3613,10 +3613,12 @@ mod sealed_paths {
         assert!(legacy.skip_hidden);
         assert_eq!(legacy.skips(), flashrail_match::scope::Skips::default());
 
-        let mut custom = FileSearch::default();
-        custom.follow_ignore_rules = false;
-        custom.skip_junk_folders = false;
-        custom.skip_hidden = false;
+        let custom = FileSearch {
+            follow_ignore_rules: false,
+            skip_junk_folders: false,
+            skip_hidden: false,
+            ..FileSearch::default()
+        };
         let json = serde_json::to_string(&custom).expect("serializes");
         let back: FileSearch = serde_json::from_str(&json).expect("deserializes");
         assert!(!back.follow_ignore_rules);

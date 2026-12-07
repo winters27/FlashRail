@@ -243,7 +243,7 @@ impl SettingsTokens {
                 hex(0xDADBDF)
             },
             sidebar_bg: if frosted {
-                hsla(0., 0., 1., 0.45)
+                hex_alpha(0xE6E7EC, 0.88)
             } else {
                 hex(0xD8D9DE)
             },
@@ -278,7 +278,7 @@ impl SettingsTokens {
 
             text_primary: hex(0x111113),
             text_secondary: hex(0x46464E),
-            text_muted: hex(0x55555E),
+            text_muted: hex(0x4E4E56),
 
             focus_ring: hex(p.accent_bright),
             focus_left: hsla(0., 0., 0., 0.),
@@ -419,9 +419,16 @@ mod tests {
         0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
     }
 
+    const SHEET_OVER_BLACK: u32 = 0x363636;
+    const SHEET_OVER_WHITE: u32 = 0x929292;
+
     fn contrast(fg: Hsla, bg: Hsla) -> f64 {
+        contrast_over(fg, bg, hex(0x09090B))
+    }
+
+    fn contrast_over(fg: Hsla, bg: Hsla, backing: Hsla) -> f64 {
         let flat_bg = if bg.a < 1.0 {
-            theme::over(bg, hex(0x09090B))
+            theme::over(bg, backing)
         } else {
             bg
         };
@@ -466,23 +473,30 @@ mod tests {
                     ("section", t.section_bg),
                     ("sidebar", t.sidebar_bg),
                 ] {
-                    // On frosted Frost Light, sidebar sits over light desktop acrylic (~#D8D9DE).
-                    let resolved = if theme_choice == Theme::FrostLight && surface.a < 1.0 {
-                        theme::over(surface, hex(0xD8D9DE))
-                    } else {
-                        surface
-                    };
-                    for (ink_name, ink) in [
-                        ("primary", t.text_primary),
-                        ("secondary", t.text_secondary),
-                        ("muted", t.text_muted),
-                    ] {
-                        let ratio = contrast(ink, resolved);
-                        assert!(
-                            ratio >= 4.5,
-                            "{theme_choice:?} (frosted={frosted}) {ink_name} on {surface_name} \
-                             has contrast {ratio:.2}:1 (< 4.5:1)"
-                        );
+                    // Frosted Frost Light sidebar must stay >= 4.5:1 over both dark
+                    // and light desktop acrylic sheets (SHEET_OVER_BLACK / SHEET_OVER_WHITE).
+                    let backings: &[(&str, Hsla)] =
+                        if theme_choice == Theme::FrostLight && surface.a < 1.0 {
+                            &[
+                                ("dark-sheet", hex(SHEET_OVER_BLACK)),
+                                ("light-sheet", hex(SHEET_OVER_WHITE)),
+                            ]
+                        } else {
+                            &[("default", hex(0x09090B))]
+                        };
+                    for &(sheet_name, backing) in backings {
+                        for (ink_name, ink) in [
+                            ("primary", t.text_primary),
+                            ("secondary", t.text_secondary),
+                            ("muted", t.text_muted),
+                        ] {
+                            let ratio = contrast_over(ink, surface, backing);
+                            assert!(
+                                ratio >= 4.5,
+                                "{theme_choice:?} (frosted={frosted}, {sheet_name}) {ink_name} \
+                                 on {surface_name} has contrast {ratio:.2}:1 (< 4.5:1)"
+                            );
+                        }
                     }
                 }
                 assert!(
@@ -503,9 +517,11 @@ mod tests {
 
     #[test]
     fn spectral_reduced_effects_clears_chromatic_focus_sides() {
-        let mut app = Appearance::default();
-        app.theme = Theme::Spectral;
-        app.effects = Effects::Full;
+        let mut app = Appearance {
+            theme: Theme::Spectral,
+            effects: Effects::Full,
+            ..Appearance::default()
+        };
         let full = SettingsTokens::of(&Look::of(&app), true);
         assert!(full.focus_left.a > 0.0 && full.focus_right.a > 0.0);
 

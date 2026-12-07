@@ -9,7 +9,7 @@
 //! offset relative to the scroll viewport under its typed [`RowAnchor`] for
 //! accurate search jumping (M6).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -18,8 +18,8 @@ use flashrail_core::status::Trouble;
 use gpui_kit::base::input::{Input, InputState};
 use gpui_kit::{
     anchored, canvas, deferred, div, point, prelude::*, px, Anchor, AnyElement, App, Bounds,
-    BoxShadow, ClickEvent, Div, ElementId, Entity, FontWeight, MouseDownEvent, Pixels,
-    SharedString, Window,
+    BoxShadow, ClickEvent, Div, ElementId, Entity, FocusHandle, FontWeight, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollHandle, SharedString, Window,
 };
 
 use crate::ui::guard::guard;
@@ -29,6 +29,15 @@ use crate::ui::settings::tokens::{
     SLIDER_READOUT_WIDTH,
 };
 
+/// Shared callback taking `(window, app)` with no return value.
+pub type UnitCallback = Box<dyn Fn(&mut Window, &mut App) + 'static>;
+
+/// Shared callback invoked when a slider steps or drags to a new value.
+pub type SliderStepCallback = Box<dyn Fn(f32, &mut Window, &mut App) + 'static>;
+
+/// Optional action button tuple for [`empty_state`]: `(element_id, label, callback)`.
+pub type EmptyStateAction = (&'static str, SharedString, UnitCallback);
+
 /// Shared map recording each painted [`RowAnchor`]'s content-relative Y offset
 /// during prepaint/paint so Settings Search can jump via `scroll_handle.set_offset`.
 pub type RowOffsets = Rc<RefCell<HashMap<RowAnchor, f32>>>;
@@ -37,8 +46,8 @@ pub type RowOffsets = Rc<RefCell<HashMap<RowAnchor, f32>>>;
 /// deferred popover attaches cleanly to the trigger without clipping.
 pub type TriggerBounds = Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>;
 
-/// 1. `Section`: elevated `#161619` group surface with `1 px` border, `24 px`
-/// topic separation, and `1 px` inset `#202024` row hairlines between items.
+/// `Section` container: elevated `#161619` group surface with `1 px` border,
+/// `24 px` topic separation, and `1 px` inset `#202024` row hairlines.
 pub fn section(
     title: impl Into<SharedString>,
     description: Option<SharedString>,
@@ -98,20 +107,21 @@ pub fn section(
         .child(tray)
 }
 
-/// 2. `Row`: label + muted hint + right-aligned cap-height control, responsive
-/// vertical stacking under narrow widths, search highlight pulse, and painted
+/// `Row` primitive: label, muted hint, right-aligned cap-height control,
+/// responsive stacking at narrow widths, search highlight, and live prepaint
 /// Y-offset recording for M6 row scrolling.
 #[allow(clippy::too_many_arguments)]
 pub fn row(
     anchor: Option<RowAnchor>,
     offsets: Option<&RowOffsets>,
-    scroll_origin_y: f32,
-    scroll_offset_y: f32,
+    scroll_viewport_y: Option<&Rc<RefCell<f32>>>,
+    scroll_handle: Option<&ScrollHandle>,
     title: impl Into<SharedString>,
     hint: Option<SharedString>,
     control: AnyElement,
     narrow: bool,
     highlighted: bool,
+    reduce_motion: bool,
     disabled: bool,
     tokens: &SettingsTokens,
 ) -> Div {
@@ -126,23 +136,30 @@ pub fn row(
         tokens.text_secondary
     };
 
-    let tracker = anchor.zip(offsets.cloned()).map(|(row_anchor, map)| {
-        canvas(
-            move |bounds, _, _| {
-                // Convert painted window Y back into scroll-content Y:
-                // painted_y = scroll_viewport_top + content_y + scroll_offset_y
-                // => content_y = painted_y - scroll_viewport_top - scroll_offset_y
-                let content_y = f32::from(bounds.origin.y) - scroll_origin_y - scroll_offset_y;
-                map.borrow_mut().insert(row_anchor, content_y.max(0.0));
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .w(px(1.0))
-        .h(px(1.0))
-    });
+    let tracker = anchor
+        .zip(offsets.cloned())
+        .zip(scroll_viewport_y.cloned())
+        .zip(scroll_handle.cloned())
+        .map(|(((row_anchor, map), viewport_y), scroll)| {
+            canvas(
+                move |bounds, _, _| {
+                    // Read live prepaint viewport Y and scroll offset so switching panels
+                    // never records stale render-time values (C1).
+                    // painted_y = scroll_viewport_top + content_y + scroll_offset_y
+                    // => content_y = painted_y - scroll_viewport_top - scroll_offset_y
+                    let origin_y = *viewport_y.borrow();
+                    let offset_y = f32::from(scroll.offset().y);
+                    let content_y = f32::from(bounds.origin.y) - origin_y - offset_y;
+                    map.borrow_mut().insert(row_anchor, content_y.max(0.0));
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .w(px(1.0))
+            .h(px(1.0))
+        });
 
     let label_col = div()
         .flex_1()
@@ -173,6 +190,18 @@ pub fn row(
         .px(px(16.0))
         .py(px(12.0))
         .when(highlighted, |this| this.bg(tokens.row_highlight))
+        .when(highlighted && reduce_motion, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(6.0))
+                    .bottom(px(6.0))
+                    .w(px(2.0))
+                    .rounded(px(1.0))
+                    .bg(tokens.nav_pill),
+            )
+        })
         .children(tracker);
 
     if narrow {
@@ -194,7 +223,7 @@ pub fn row(
     container
 }
 
-/// 3. `Toggle`: crisp Spectral monochrome pill switch.
+/// `Toggle` switch: crisp Spectral monochrome pill switch.
 pub fn toggle(
     id: impl Into<ElementId>,
     checked: bool,
@@ -248,8 +277,8 @@ pub struct SegmentedOption {
     pub label: SharedString,
 }
 
-/// 4. `Segmented`: tactile single-height segmented control that wraps cleanly
-/// at narrow widths.
+/// `Segmented` control: tactile single-height segmented buttons that wrap
+/// cleanly at narrow widths.
 pub fn segmented(
     id_prefix: &'static str,
     options: &[SegmentedOption],
@@ -487,12 +516,36 @@ pub fn select_popover(
             .snap_to_window()
             .child(menu),
     )
-    .with_priority(10)
+    .with_priority(20)
     .into_any_element()
 }
 
-/// 6. `Slider`: precision track with fill indicator, step buttons, and a fixed
-/// 56 px right-aligned tabular readout box so sibling sliders align cleanly.
+/// Converts a pointer X coordinate over a slider track into a stepped value
+/// clamped to `min..=max`.
+pub fn slider_value_from_x(
+    click_x: f32,
+    track_left: f32,
+    track_width: f32,
+    min: f32,
+    max: f32,
+    step: f32,
+) -> f32 {
+    if track_width <= f32::EPSILON || max <= min {
+        return min;
+    }
+    let ratio = ((click_x - track_left) / track_width).clamp(0.0, 1.0);
+    let raw = min + ratio * (max - min);
+    if step > f32::EPSILON {
+        let steps = ((raw - min) / step).round();
+        (min + steps * step).clamp(min, max)
+    } else {
+        raw.clamp(min, max)
+    }
+}
+
+/// `Slider` control: clickable and draggable precision track with keyboard
+/// `Left`/`Right`/`Home`/`End` support, step buttons, and a fixed `56 px`
+/// right-aligned readout box so sibling sliders align cleanly.
 #[allow(clippy::too_many_arguments)]
 pub fn slider(
     id_prefix: &'static str,
@@ -502,6 +555,7 @@ pub fn slider(
     step: f32,
     readout: impl Into<SharedString>,
     disabled: bool,
+    focus_handle: Option<&FocusHandle>,
     tokens: &SettingsTokens,
     on_change: impl Fn(f32, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
@@ -512,79 +566,165 @@ pub fn slider(
     let dec_val = (value - step).clamp(min, max);
     let inc_val = (value + step).clamp(min, max);
     let cb_dec = on_change.clone();
-    let cb_inc = on_change;
+    let cb_inc = on_change.clone();
+    let cb_down = on_change.clone();
+    let cb_drag = on_change.clone();
+    let cb_key = on_change;
 
-    let step_btn = |suffix: &'static str,
-                    glyph: &'static str,
-                    target: f32,
-                    cb: Box<dyn Fn(f32, &mut Window, &mut App)>| {
-        div()
-            .id(SharedString::from(format!("{id_prefix}-{suffix}")))
-            .w(px(22.0))
-            .h(px(22.0))
-            .rounded(px(CONTROL_RADIUS - 1.0))
-            .bg(tokens.control_bg)
-            .border_1()
-            .border_color(tokens.control_border)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(12.0))
-            .text_color(if disabled {
-                tokens.text_muted
-            } else {
-                tokens.text_primary
-            })
-            .when(!disabled, |this| {
-                this.cursor_pointer()
-                    .on_click(move |_: &ClickEvent, window, cx| {
-                        guard("settings slider step", || cb(target, window, cx))
+    let track_bounds = Rc::new(Cell::new((0.0f32, track_width)));
+    let capture_bounds = track_bounds.clone();
+    let down_bounds = track_bounds.clone();
+    let drag_bounds = track_bounds;
+
+    let step_btn =
+        |suffix: &'static str, glyph: &'static str, target: f32, cb: SliderStepCallback| {
+            div()
+                .id(SharedString::from(format!("{id_prefix}-{suffix}")))
+                .w(px(22.0))
+                .h(px(22.0))
+                .rounded(px(CONTROL_RADIUS - 1.0))
+                .bg(tokens.control_bg)
+                .border_1()
+                .border_color(tokens.control_border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.0))
+                .text_color(if disabled {
+                    tokens.text_muted
+                } else {
+                    tokens.text_primary
+                })
+                .when(!disabled, |this| {
+                    this.cursor_pointer()
+                        .on_click(move |_: &ClickEvent, window, cx| {
+                            guard("settings slider step", || cb(target, window, cx))
+                        })
+                })
+                .child(glyph)
+        };
+
+    let track_tracker = canvas(
+        move |bounds, _, _| {
+            capture_bounds.set((f32::from(bounds.origin.x), f32::from(bounds.size.width)));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+
+    let mut track = div()
+        .id(SharedString::from(format!("{id_prefix}-track")))
+        .relative()
+        .w(px(track_width))
+        .h(px(18.0))
+        .flex()
+        .items_center()
+        .child(track_tracker)
+        .child(
+            div()
+                .w_full()
+                .h(px(4.0))
+                .rounded(px(2.0))
+                .bg(tokens.switch_off_track)
+                .overflow_hidden()
+                .child(div().h_full().w(px(fill_width)).bg(if disabled {
+                    tokens.text_muted
+                } else {
+                    tokens.accent
+                })),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px((fill_width - 6.0).clamp(0.0, track_width - 12.0)))
+                .w(px(12.0))
+                .h(px(12.0))
+                .rounded(px(6.0))
+                .bg(if disabled {
+                    tokens.text_muted
+                } else {
+                    tokens.text_primary
+                })
+                .border_1()
+                .border_color(tokens.control_border_lit),
+        );
+
+    if let Some(fh) = focus_handle {
+        track = track.track_focus(fh);
+    }
+
+    if !disabled {
+        let focus_on_click = focus_handle.cloned();
+        track = track
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                move |event: &MouseDownEvent, window, cx| {
+                    guard("settings slider track down", || {
+                        if let Some(fh) = &focus_on_click {
+                            window.focus(fh, cx);
+                        }
+                        let (left, width) = down_bounds.get();
+                        let next = slider_value_from_x(
+                            f32::from(event.position.x),
+                            left,
+                            width,
+                            min,
+                            max,
+                            step,
+                        );
+                        cb_down(next, window, cx);
                     })
+                },
+            )
+            .on_mouse_move(move |event: &MouseMoveEvent, window, cx| {
+                guard("settings slider track drag", || {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        let (left, width) = drag_bounds.get();
+                        let next = slider_value_from_x(
+                            f32::from(event.position.x),
+                            left,
+                            width,
+                            min,
+                            max,
+                            step,
+                        );
+                        cb_drag(next, window, cx);
+                    }
+                })
             })
-            .child(glyph)
-    };
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                guard("settings slider key", || {
+                    let next = match event.keystroke.key.to_ascii_lowercase().as_str() {
+                        "left" | "arrowleft" | "down" | "arrowdown" => {
+                            Some((value - step).clamp(min, max))
+                        }
+                        "right" | "arrowright" | "up" | "arrowup" => {
+                            Some((value + step).clamp(min, max))
+                        }
+                        "home" => Some(min),
+                        "end" => Some(max),
+                        "pageup" => Some((value + step * 5.0).clamp(min, max)),
+                        "pagedown" => Some((value - step * 5.0).clamp(min, max)),
+                        _ => None,
+                    };
+                    if let Some(target) = next {
+                        cx.stop_propagation();
+                        cb_key(target, window, cx);
+                    }
+                })
+            });
+    }
 
     div()
         .flex()
         .items_center()
         .gap(px(8.0))
         .child(step_btn("dec", "-", dec_val, Box::new(cb_dec)))
-        .child(
-            div()
-                .relative()
-                .w(px(track_width))
-                .h(px(18.0))
-                .flex()
-                .items_center()
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(4.0))
-                        .rounded(px(2.0))
-                        .bg(tokens.switch_off_track)
-                        .overflow_hidden()
-                        .child(div().h_full().w(px(fill_width)).bg(if disabled {
-                            tokens.text_muted
-                        } else {
-                            tokens.accent
-                        })),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px((fill_width - 6.0).clamp(0.0, track_width - 12.0)))
-                        .w(px(12.0))
-                        .h(px(12.0))
-                        .rounded(px(6.0))
-                        .bg(if disabled {
-                            tokens.text_muted
-                        } else {
-                            tokens.text_primary
-                        })
-                        .border_1()
-                        .border_color(tokens.control_border_lit),
-                ),
-        )
+        .child(track)
         .child(step_btn("inc", "+", inc_val, Box::new(cb_inc)))
         .child(
             div()
@@ -597,8 +737,9 @@ pub fn slider(
         )
 }
 
-/// 7. `TextField`: styled Spectral well wrapping `gpui_kit::base::input::Input`,
-/// supporting secret mask toggle, monospace font, and inline error messaging.
+/// `TextField` control: styled Spectral well wrapping
+/// `gpui_kit::base::input::Input`, supporting secret reveal toggle, monospace
+/// font, and inline error messaging.
 #[allow(clippy::too_many_arguments)]
 pub fn text_field(
     id: impl Into<ElementId>,
@@ -607,7 +748,7 @@ pub fn text_field(
     secret_revealed: Option<bool>,
     error: Option<SharedString>,
     tokens: &SettingsTokens,
-    on_toggle_secret: Option<Box<dyn Fn(&mut Window, &mut App) + 'static>>,
+    on_toggle_secret: Option<UnitCallback>,
 ) -> Div {
     let mut well = div()
         .w_full()
@@ -812,8 +953,8 @@ pub fn chord_keycaps(accelerator: &str, tokens: &SettingsTokens) -> Div {
     row
 }
 
-/// 8b. `KeyRecorder`: click-to-record Windows chord widget with conflict note
-/// and optional Reset / Clear affordances.
+/// `KeyRecorder` widget: click-to-record Windows chord control with conflict
+/// note, outside-click cancellation while armed (M4), and optional Clear action.
 #[allow(clippy::too_many_arguments)]
 pub fn key_recorder(
     id_prefix: &'static str,
@@ -822,9 +963,10 @@ pub fn key_recorder(
     conflict_note: Option<SharedString>,
     tokens: &SettingsTokens,
     on_start: impl Fn(&mut Window, &mut App) + 'static,
-    on_clear: Option<Box<dyn Fn(&mut Window, &mut App) + 'static>>,
+    on_cancel: Option<UnitCallback>,
+    on_clear: Option<UnitCallback>,
 ) -> Div {
-    let pill = div()
+    let mut pill = div()
         .id(SharedString::from(format!("{id_prefix}-pill")))
         .min_w(px(136.0))
         .h(px(30.0))
@@ -859,6 +1001,16 @@ pub fn key_recorder(
         } else {
             chord_keycaps(accelerator, tokens).into_any_element()
         });
+
+    if recording {
+        if let Some(cancel_cb) = on_cancel {
+            pill = pill.on_mouse_down_out(move |_: &MouseDownEvent, window, cx| {
+                guard("settings key recorder outside cancel", || {
+                    cancel_cb(window, cx)
+                })
+            });
+        }
+    }
 
     let mut top = div().flex().items_center().gap(px(6.0)).child(pill);
     if let Some(clear_cb) = on_clear {
@@ -898,8 +1050,8 @@ pub fn key_recorder(
         })
 }
 
-/// 9. `EditableList`: unified list primitive for folder roots, exclusions,
-/// ignored apps, and custom terms, with per-item remove and an Add action.
+/// `EditableList` primitive: unified list for folder roots, exclusions,
+/// ignored apps, and custom terms, with per-item Remove and Add actions.
 pub fn editable_list(
     id_prefix: &'static str,
     items: &[String],
@@ -993,7 +1145,7 @@ pub fn editable_list(
     )
 }
 
-/// 10. `ConfirmButton`: two-click armed destructive confirmation button.
+/// `ConfirmButton` primitive: two-click armed destructive confirmation button.
 pub fn confirm_button(
     id: impl Into<ElementId>,
     rest_label: impl Into<SharedString>,
@@ -1038,8 +1190,8 @@ pub fn confirm_button(
         })
 }
 
-/// 11. `NoticeBanner` / `TroubleBanner`: calm Spectral notice band showing
-/// active `status::Trouble` items with direct `"Go to <Panel>"` deep-link buttons.
+/// `TroubleBanner` primitive: calm Spectral notice band showing active
+/// `status::Trouble` items with direct `"Go to <Panel>"` deep-link buttons.
 pub fn trouble_banner(
     troubles: &[Trouble],
     active: PanelId,
@@ -1169,15 +1321,11 @@ pub fn notice_banner(
         )
 }
 
-/// 12b. `EmptyState`: composed headline + hint + optional action button.
+/// `EmptyState` primitive: composed headline, hint, and optional action button.
 pub fn empty_state(
     headline: impl Into<SharedString>,
     hint: impl Into<SharedString>,
-    action: Option<(
-        &'static str,
-        SharedString,
-        Box<dyn Fn(&mut Window, &mut App) + 'static>,
-    )>,
+    action: Option<EmptyStateAction>,
     tokens: &SettingsTokens,
 ) -> Div {
     div()
@@ -1297,5 +1445,25 @@ mod tests {
             capture_windows_chord(&key("k", true, true, true, true)),
             RecorderOutcome::Recorded("Ctrl+Alt+Shift+Win+K".to_string())
         );
+    }
+
+    #[test]
+    fn slider_value_from_x_quantizes_and_clamps_across_track() {
+        // Track from x = 100..244 (width 144), range 0..=100, step 5.
+        assert_eq!(
+            slider_value_from_x(50.0, 100.0, 144.0, 0.0, 100.0, 5.0),
+            0.0
+        );
+        assert_eq!(
+            slider_value_from_x(172.0, 100.0, 144.0, 0.0, 100.0, 5.0),
+            50.0
+        );
+        assert_eq!(
+            slider_value_from_x(300.0, 100.0, 144.0, 0.0, 100.0, 5.0),
+            100.0
+        );
+        // Fractional steps quantize cleanly.
+        let v = slider_value_from_x(136.0, 100.0, 144.0, 0.0, 1.0, 0.1);
+        assert!((v - 0.3).abs() < 0.01, "expected ~0.3, got {v}");
     }
 }

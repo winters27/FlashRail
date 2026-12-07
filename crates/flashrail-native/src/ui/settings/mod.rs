@@ -24,8 +24,8 @@ use gpui_kit::{
     canvas, deferred, div, img, linear_color_stop, linear_gradient, point, prelude::*, px, size,
     AnyElement, AnyWindowHandle, App, Bounds, BoxShadow, ClickEvent, Context, Div, Entity,
     FocusHandle, Focusable, FontWeight, Hsla, KeystrokeEvent, MouseDownEvent, RenderImage,
-    ScrollHandle, SharedString, Subscription, TitlebarOptions, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowControlArea, WindowKind, WindowOptions,
+    ScrollEvent, ScrollHandle, SharedString, Subscription, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind, WindowOptions,
 };
 
 use crate::ui::grain::{specks as grain_specks, Speck};
@@ -56,6 +56,9 @@ const RESET_ARM_DURATION: Duration = Duration::from_secs(4);
 
 /// Duration a jumped-to row keeps its subtle highlight pulse.
 const HIGHLIGHT_PULSE_DURATION: Duration = Duration::from_millis(900);
+
+/// Callback invoked by custom Windows caption buttons in the titlebar.
+type CaptionPress = Box<dyn Fn(&mut SettingsView, &mut Window, &mut Context<SettingsView>)>;
 
 /// Active Tier-1 key recording session inside Settings.
 #[derive(Clone, Debug)]
@@ -158,6 +161,20 @@ pub fn open_settings_window(
         view.update(cx, |view, cx| view.set_frosted(false, cx));
     }
 
+    // Register on_window_should_close so Win32 caption Close and Alt+F4 always
+    // flush dirty preferences and drop decoded RenderImages before teardown (C2, M7).
+    let weak_close = view.downgrade();
+    let _ = window.update(cx, |_, window, cx| {
+        window.on_window_should_close(cx, move |window, cx| {
+            guard("settings close", || {
+                if let Some(view) = weak_close.upgrade() {
+                    view.update(cx, |view, cx| view.will_close(window, cx));
+                }
+                true
+            })
+        })
+    });
+
     // Store observe_window_appearance Subscription inside SettingsView via
     // WeakEntity so closing Settings drops it cleanly (M7).
     let weak_appearance = view.downgrade();
@@ -247,18 +264,20 @@ pub struct SettingsView {
     whisper_update_dot: bool,
     extension_update_dot: bool,
 
-    // Active overlays / recorders (M1, M3)
+    // Active overlays / recorders (M1, M2, M3)
     open_select: Option<OpenSelect>,
+    last_select_choice: Option<(SharedString, SharedString)>,
     recording_key: Option<ActiveRecorder>,
     last_recorded: Option<RecorderOutcome>,
     #[allow(dead_code)]
     trigger_bounds: TriggerBounds,
 
-    // Row scroll & highlight tracking (M6)
+    // Row scroll & highlight tracking (C1, M5, M6)
     scroll_handle: ScrollHandle,
     scroll_viewport_y: Rc<RefCell<f32>>,
     row_offsets: RowOffsets,
-    pending_scroll: Option<RowAnchor>,
+    pending_scroll: Option<(RowAnchor, u8)>,
+    pending_scroll_scheduled: bool,
     highlight_anchor: Option<(RowAnchor, Instant)>,
 
     // Assets & cleanup tracking (M7)
@@ -309,6 +328,14 @@ impl SettingsView {
             },
         );
 
+        let activation_sub = cx.observe_window_activation(window, |view, window, cx| {
+            guard("settings window activation", || {
+                if !window.is_window_active() && view.recording_key.is_some() {
+                    view.cancel_recording_key(cx);
+                }
+            })
+        });
+
         let catalogue = brain.list_own_settings();
         let mut view = Self {
             brain,
@@ -335,6 +362,7 @@ impl SettingsView {
             whisper_update_dot: false,
             extension_update_dot: false,
             open_select: None,
+            last_select_choice: None,
             recording_key: None,
             last_recorded: None,
             trigger_bounds: Rc::new(RefCell::new(HashMap::new())),
@@ -342,13 +370,14 @@ impl SettingsView {
             scroll_viewport_y: Rc::new(RefCell::new(0.0)),
             row_offsets: Rc::new(RefCell::new(HashMap::new())),
             pending_scroll: None,
+            pending_scroll_scheduled: false,
             highlight_anchor: None,
             icons: Icons::default(),
             grain: None,
             decoded_images: Vec::new(),
             key_reader: crate::ui::launcher::key_input,
             focus_handle: cx.focus_handle(),
-            subscriptions: vec![search_sub],
+            subscriptions: vec![search_sub, activation_sub],
         };
         view.load_initial(cx);
         view
@@ -431,6 +460,19 @@ impl SettingsView {
         self.open_select.as_ref()
     }
 
+    /// Most recent `(key, value)` committed from a `Select` popover (M2).
+    pub fn last_select_choice(&self) -> Option<&(SharedString, SharedString)> {
+        self.last_select_choice.as_ref()
+    }
+
+    /// Commits `value` for the currently open `Select` popover and dismisses it.
+    fn commit_select(&mut self, value: SharedString, cx: &mut Context<Self>) {
+        if let Some(open) = self.open_select.take() {
+            self.last_select_choice = Some((open.key, value));
+            cx.notify();
+        }
+    }
+
     /// Starts a Tier-1 `KeyRecorder` capture session (for panels and tests).
     pub fn start_recording_key(&mut self, key: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.open_select = None;
@@ -439,6 +481,16 @@ impl SettingsView {
             last_outcome: None,
         });
         cx.notify();
+    }
+
+    /// Cancels an active `KeyRecorder` capture session (on Esc, outside click,
+    /// or window blur per M4).
+    pub fn cancel_recording_key(&mut self, cx: &mut Context<Self>) {
+        if self.recording_key.take().is_some() {
+            self.last_recorded = Some(RecorderOutcome::Cancel);
+            self.status_note = Some("Shortcut recording cancelled".into());
+            cx.notify();
+        }
     }
 
     /// Opens a `Select` popover overlay (for panels and tests).
@@ -488,12 +540,13 @@ impl SettingsView {
     }
 
     /// Switches to `panel`, cancelling transient popovers, armed resets, and
-    /// active key recorders, and resetting scroll to top unless `anchor` is set.
+    /// active key recorders, and resetting scroll to top before measuring any
+    /// target [`RowAnchor`] (C1, M5).
     pub fn select_panel(
         &mut self,
         panel: PanelId,
         anchor: Option<RowAnchor>,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.active = panel;
@@ -502,21 +555,34 @@ impl SettingsView {
         self.recording_key = None;
         self.reset_armed = None;
         self.row_offsets.borrow_mut().clear();
+        self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
+        self.pending_scroll_scheduled = false;
 
         if let Some(target) = anchor {
-            self.pending_scroll = Some(target);
-            self.highlight_anchor = Some((target, Instant::now()));
-            let weak = cx.entity().downgrade();
-            window.on_next_frame(move |_, cx| {
-                guard("settings scroll to anchor", || {
-                    if let Some(view) = weak.upgrade() {
-                        view.update(cx, |view, cx| view.apply_pending_scroll(cx));
-                    }
+            let stamped = Instant::now();
+            self.pending_scroll = Some((target, 2));
+            self.highlight_anchor = Some((target, stamped));
+            // Schedule a repaint after HIGHLIGHT_PULSE_DURATION so the highlight
+            // clears cleanly without waiting for unrelated pointer/key input (M5).
+            cx.spawn(async move |weak, cx| {
+                polled("settings highlight clear", async move {
+                    cx.background_executor()
+                        .timer(HIGHLIGHT_PULSE_DURATION)
+                        .await;
+                    let _ = weak.update(cx, |view, cx| {
+                        if let Some((_, at)) = view.highlight_anchor {
+                            if at == stamped {
+                                view.highlight_anchor = None;
+                                cx.notify();
+                            }
+                        }
+                    });
                 })
-            });
+                .await
+            })
+            .detach();
         } else {
             self.pending_scroll = None;
-            self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
         }
         cx.notify();
     }
@@ -674,7 +740,8 @@ impl SettingsView {
             return true;
         }
 
-        // Tier 2: Open Select popover consumes Up/Down/Enter/Space/Esc.
+        // Tier 2: Open Select popover consumes Up/Down/Enter/Space/Esc and
+        // blocks unrelated Tier-5 shortcuts while open (M2).
         if let Some(open) = self.open_select.as_mut() {
             match key_lower.as_str() {
                 "escape" | "esc" => {
@@ -697,11 +764,17 @@ impl SettingsView {
                     return true;
                 }
                 "enter" | "return" | "space" | " " => {
-                    self.open_select = None;
-                    cx.notify();
+                    let chosen = open
+                        .options
+                        .get(open.highlighted)
+                        .map(|opt| opt.value.clone())
+                        .unwrap_or_else(|| open.selected.clone());
+                    self.commit_select(chosen, cx);
                     return true;
                 }
-                _ => {}
+                _ => {
+                    return true;
+                }
             }
         }
 
@@ -760,6 +833,9 @@ impl SettingsView {
                 }
                 "b" => {
                     self.drawer_open = !self.drawer_open;
+                    if self.drawer_open {
+                        self.open_select = None;
+                    }
                     cx.notify();
                     return true;
                 }
@@ -772,8 +848,9 @@ impl SettingsView {
             }
         }
 
-        // Bare `/` focuses Search only when no Input is currently focused.
-        let any_input_focused = search_focused;
+        // Bare `/` focuses Search only when no other focusable Input/control holds focus (M1).
+        let any_input_focused =
+            search_focused || window.focused(cx).is_some_and(|h| h != self.focus_handle);
         if !any_input_focused && !input.ctrl && !input.alt && !input.meta && key_lower == "/" {
             self.focus_search(window, cx);
             return true;
@@ -790,6 +867,7 @@ impl SettingsView {
     }
 
     fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_select = None;
         if f32::from(window.viewport_size().width) < BREAKPOINT_NARROW {
             self.drawer_open = true;
         }
@@ -799,14 +877,21 @@ impl SettingsView {
     }
 
     fn apply_pending_scroll(&mut self, cx: &mut Context<Self>) {
-        let Some(anchor) = self.pending_scroll.take() else {
+        self.pending_scroll_scheduled = false;
+        let Some((anchor, retries)) = self.pending_scroll else {
             return;
         };
         let target_y = self.row_offsets.borrow().get(&anchor).copied();
         if let Some(y) = target_y {
+            self.pending_scroll = None;
             let clamped = (y - 16.0).max(0.0);
             self.scroll_handle.set_offset(point(px(0.0), px(-clamped)));
             cx.notify();
+        } else if retries > 0 {
+            self.pending_scroll = Some((anchor, retries - 1));
+            cx.notify();
+        } else {
+            self.pending_scroll = None;
         }
     }
 
@@ -951,9 +1036,7 @@ impl SettingsView {
                            glyph: &'static str,
                            hover_bg: Hsla,
                            hover_ink: Hsla,
-                           on_press: Box<
-            dyn Fn(&mut SettingsView, &mut Window, &mut Context<SettingsView>),
-        >| {
+                           on_press: CaptionPress| {
             let over = hovered.as_deref() == Some(id);
             let hover_key = SharedString::from(id);
             div()
@@ -1067,6 +1150,9 @@ impl SettingsView {
                                 .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
                                     guard("settings drawer button", || {
                                         view.drawer_open = !view.drawer_open;
+                                        if view.drawer_open {
+                                            view.open_select = None;
+                                        }
                                         cx.notify();
                                     })
                                 }))
@@ -1498,8 +1584,6 @@ impl SettingsView {
     fn render_panel_body(&self, narrow: bool) -> Div {
         let t = self.tokens;
         let active_id = self.active.id();
-        let scroll_origin_y = *self.scroll_viewport_y.borrow();
-        let scroll_offset_y = f32::from(self.scroll_handle.offset().y);
         let highlighted = self.highlighted_anchor();
 
         let rows: Vec<AnyElement> = self
@@ -1512,8 +1596,8 @@ impl SettingsView {
                 row(
                     anchor,
                     Some(&self.row_offsets),
-                    scroll_origin_y,
-                    scroll_offset_y,
+                    Some(&self.scroll_viewport_y),
+                    Some(&self.scroll_handle),
                     setting.title,
                     Some(SharedString::from(format!(
                         "{} setting",
@@ -1526,6 +1610,7 @@ impl SettingsView {
                         .into_any_element(),
                     narrow,
                     is_hi,
+                    self.reduce_motion,
                     false,
                     &t,
                 )
@@ -1618,6 +1703,19 @@ impl Render for SettingsView {
 
             let body = self.render_panel_body(narrow);
 
+            // Schedule row-anchor scroll AFTER this frame's prepaint records row Y offsets (C1).
+            if self.pending_scroll.is_some() && !self.pending_scroll_scheduled {
+                self.pending_scroll_scheduled = true;
+                let weak = cx.entity().downgrade();
+                window.on_next_frame(move |_, cx| {
+                    guard("settings scroll to anchor", || {
+                        if let Some(view) = weak.upgrade() {
+                            view.update(cx, |view, cx| view.apply_pending_scroll(cx));
+                        }
+                    })
+                });
+            }
+
             let viewport_tracker_cell = self.scroll_viewport_y.clone();
             let viewport_tracker = canvas(
                 move |bounds, _, _| {
@@ -1644,6 +1742,14 @@ impl Render for SettingsView {
                         .size_full()
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll_handle)
+                        .on_scroll(cx.listener(|view, _: &ScrollEvent, _, cx| {
+                            guard("settings scroll dismiss select", || {
+                                if view.open_select.is_some() {
+                                    view.open_select = None;
+                                    cx.notify();
+                                }
+                            })
+                        }))
                         .px(px(if narrow { 18.0 } else { 32.0 }))
                         .py(px(24.0))
                         .flex()
@@ -1666,12 +1772,9 @@ impl Render for SettingsView {
                 select_popover(
                     open,
                     &t,
-                    move |_value, _, cx| {
+                    move |value, _, cx| {
                         if let Some(view) = choose_entity.upgrade() {
-                            view.update(cx, |view, cx| {
-                                view.open_select = None;
-                                cx.notify();
-                            });
+                            view.update(cx, |view, cx| view.commit_select(value, cx));
                         }
                     },
                     move |_, cx| {

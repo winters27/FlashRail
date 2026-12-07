@@ -14,7 +14,8 @@ use flashrail_native::ui::settings::controls::{OpenSelect, RecorderOutcome, Sele
 use flashrail_native::ui::settings::search::{PanelId, RowAnchor};
 use flashrail_native::ui::settings::{intercept_settings_keys, SettingsView};
 use flashrail_native::ui::theme::{self, Loaded};
-use gpui::{point, px, size, Bounds, Entity, TestAppContext, VisualTestContext};
+use gpui::{point, px, size, Bounds, Entity, Focusable, TestAppContext, VisualTestContext};
+use gpui_kit::base::input::InputState;
 
 struct SettingsHarness<'a> {
     view: Entity<SettingsView>,
@@ -46,7 +47,7 @@ fn open_settings(cx: &mut TestAppContext, brain: Arc<FakeSettingsBrain>) -> Sett
 #[gpui::test]
 fn settings_navigates_all_twenty_one_panels_without_panic(cx: &mut TestAppContext) {
     let brain = Arc::new(FakeSettingsBrain::new());
-    let mut harness = open_settings(cx, brain);
+    let harness = open_settings(cx, brain);
 
     for panel in PanelId::ALL {
         harness.cx.update(|window, cx| {
@@ -60,12 +61,19 @@ fn settings_navigates_all_twenty_one_panels_without_panic(cx: &mut TestAppContex
             .read_with(harness.cx, |view, _| view.active_panel());
         assert_eq!(active, panel);
     }
+    assert!(
+        harness
+            .brain
+            .calls()
+            .contains(&SettingsCall::GetPreferences),
+        "initial load hydrates preferences from SettingsBrain"
+    );
 }
 
 #[gpui::test]
 fn settings_search_jumps_to_target_panel_and_highlights_row_anchor(cx: &mut TestAppContext) {
     let brain = Arc::new(FakeSettingsBrain::new());
-    let mut harness = open_settings(cx, brain);
+    let harness = open_settings(cx, brain);
 
     // Focus search via Ctrl+F, type "Transcripts", and commit with Enter.
     harness.cx.simulate_keystrokes("ctrl-f");
@@ -85,12 +93,19 @@ fn settings_search_jumps_to_target_panel_and_highlights_row_anchor(cx: &mut Test
 
     harness.cx.simulate_keystrokes("enter");
     harness.cx.run_until_parked();
+    harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+    harness.cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+    harness.cx.run_until_parked();
 
-    let (active, highlighted, query) = harness.view.read_with(harness.cx, |view, _| {
+    let (active, highlighted, query, scroll_y) = harness.view.read_with(harness.cx, |view, _| {
         (
             view.active_panel(),
             view.highlighted_anchor(),
             view.search_query().to_string(),
+            view.scroll_offset_y(),
         )
     });
     assert_eq!(active, PanelId::Dictation);
@@ -99,6 +114,10 @@ fn settings_search_jumps_to_target_panel_and_highlights_row_anchor(cx: &mut Test
         query.is_empty(),
         "committing a search jump clears the query"
     );
+    assert!(
+        scroll_y < 0.0,
+        "jumping to a deep RowAnchor must scroll the viewport down (got scroll_y={scroll_y})"
+    );
 }
 
 #[gpui::test]
@@ -106,7 +125,7 @@ fn settings_five_tier_keyboard_precedence_honors_recorder_select_and_reset(
     cx: &mut TestAppContext,
 ) {
     let brain = Arc::new(FakeSettingsBrain::new());
-    let mut harness = open_settings(cx, brain.clone());
+    let harness = open_settings(cx, brain);
 
     // Tier 1: Active KeyRecorder swallows Ctrl+W instead of closing Settings.
     harness.cx.update(|_, cx| {
@@ -124,6 +143,59 @@ fn settings_five_tier_keyboard_precedence_honors_recorder_select_and_reset(
     });
     assert!(recorded.0);
     assert_eq!(recorded.1, Some(RecorderOutcome::Recorded("Ctrl+W".into())));
+
+    // Tier 2: Open Select popover blocks unrelated Tier-5 keys (Ctrl+B),
+    // navigates with Down, and commits the chosen (key, value) on Enter (M2).
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.show_select(
+                OpenSelect {
+                    key: "theme".into(),
+                    options: vec![
+                        SelectOption {
+                            value: "spectral".into(),
+                            label: "Spectral".into(),
+                        },
+                        SelectOption {
+                            value: "frost".into(),
+                            label: "Frost".into(),
+                        },
+                    ],
+                    selected: "spectral".into(),
+                    highlighted: 0,
+                    trigger_bounds: Bounds::new(
+                        point(px(200.0), px(200.0)),
+                        size(px(160.0), px(30.0)),
+                    ),
+                },
+                cx,
+            );
+        });
+    });
+    harness.cx.run_until_parked();
+    harness.cx.simulate_keystrokes("ctrl-b");
+    harness.cx.run_until_parked();
+    assert!(
+        !harness
+            .view
+            .read_with(harness.cx, |view, _| view.is_drawer_open()),
+        "Tier 2 open Select popover blocks unrelated Tier-5 Ctrl+B"
+    );
+    harness.cx.simulate_keystrokes("down");
+    harness.cx.simulate_keystrokes("enter");
+    harness.cx.run_until_parked();
+    let (select_open_after_enter, choice) = harness.view.read_with(harness.cx, |view, _| {
+        (
+            view.open_select().is_some(),
+            view.last_select_choice().cloned(),
+        )
+    });
+    assert!(!select_open_after_enter, "Enter closes the Select popover");
+    assert_eq!(
+        choice,
+        Some(("theme".into(), "frost".into())),
+        "Enter commits the highlighted Select option"
+    );
 
     // Tier 2: Open Select popover consumes Esc without touching armed Reset.
     harness.cx.update(|_, cx| {
@@ -180,11 +252,53 @@ fn settings_five_tier_keyboard_precedence_honors_recorder_select_and_reset(
     });
     harness.cx.run_until_parked();
     assert!(
-        brain
+        harness
+            .brain
             .calls()
             .contains(&SettingsCall::ResetPanel("general".to_string())),
         "confirming armed Reset must call reset_panel"
     );
+}
+
+#[gpui::test]
+fn settings_slash_does_not_hijack_focus_from_panel_input(cx: &mut TestAppContext) {
+    let brain = Arc::new(FakeSettingsBrain::new());
+    let harness = open_settings(cx, brain);
+
+    // Focus an independent panel InputState and press `/`: Search must NOT steal focus (M1).
+    let (panel_input, panel_handle, root_handle) = harness.cx.update(|window, cx| {
+        let input = cx.new(|cx| InputState::new(window, cx));
+        input.update(cx, |field, cx| field.focus(window, cx));
+        let panel_handle = input.read(cx).focus_handle(cx);
+        let root_handle = harness.view.read(cx).focus_handle(cx);
+        (input, panel_handle, root_handle)
+    });
+    harness.cx.run_until_parked();
+
+    harness.cx.simulate_keystrokes("/");
+    harness.cx.run_until_parked();
+
+    let focused_after_panel_slash = harness.cx.update(|window, cx| window.focused(cx));
+    assert_eq!(
+        focused_after_panel_slash.as_ref(),
+        Some(&panel_handle),
+        "bare `/` must not hijack focus while a panel InputState is focused"
+    );
+
+    // Focusing the root view and pressing `/` DOES move focus into Search.
+    harness
+        .cx
+        .update(|window, cx| window.focus(&root_handle, cx));
+    harness.cx.simulate_keystrokes("/");
+    harness.cx.run_until_parked();
+    let focused_after_root_slash = harness.cx.update(|window, cx| window.focused(cx));
+    assert_ne!(
+        focused_after_root_slash.as_ref(),
+        Some(&root_handle),
+        "bare `/` from root focus must move focus to Settings Search"
+    );
+    assert_ne!(focused_after_root_slash.as_ref(), Some(&panel_handle));
+    drop(panel_input);
 }
 
 #[gpui::test]
@@ -195,7 +309,7 @@ fn settings_portrait_narrow_drawer_and_trouble_banner_work(cx: &mut TestAppConte
         message: "The dictation shortcut could not be armed.".into(),
         section: Some("dictation".into()),
     }]);
-    let mut harness = open_settings(cx, brain);
+    let harness = open_settings(cx, brain);
 
     // Resize into portrait `< 740 px` breakpoint.
     harness.cx.simulate_resize(size(px(640.0), px(900.0)));
