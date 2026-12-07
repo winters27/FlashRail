@@ -5945,6 +5945,119 @@ fn a_watched_ancestor_flipping_case_sensitive_rereads_global_excludes() {
     );
 }
 
+/// An unlisted `watched` strict ancestor (`own_only: true`, e.g. dot-folders `C:\Users\me\.config`
+/// or `app\.git`) is never listed by `asks`, so a `CasePair` flipping its `case_sensitive` flag
+/// while only naming it as `record.parent` must still re-read global and repository excludes
+/// (V5 seed 684).
+#[test]
+fn an_unlisted_watched_ancestor_flipping_case_sensitive_rereads_excludes() {
+    let model = seeds_world(None);
+    let mut fake = Fake::new(684);
+    common::world::fake_of(&model, &mut fake.disk);
+    // 1. Rename `.config\git` -> `.config\GIT` and `.git\info` -> `.git\INFO` while both
+    // dot-folder ancestors are case-insensitive, and make each ignore a file.
+    assert!(fake.disk.apply(
+        &FsOp::Rename {
+            unit: 0,
+            from: names_of("Users\\me\\.config\\git"),
+            parent: names_of("Users\\me\\.config"),
+            name: utf16("GIT"),
+        },
+        1_799_000_000,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Content {
+            unit: 0,
+            path: names_of("Users\\me\\.config\\GIT\\ignore"),
+            content: b"*.log\n".to_vec(),
+        },
+        1_799_000_001,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Rename {
+            unit: 0,
+            from: names_of("Users\\me\\Projects\\app\\.git\\info"),
+            parent: names_of("Users\\me\\Projects\\app\\.git"),
+            name: utf16("INFO"),
+        },
+        1_799_000_002,
+    ));
+    let mut engine = world_open(&mut fake, 16);
+    assert!(rested_in(&mut engine, &mut fake, 512), "initial crawl did not settle");
+    let log = "C:\\Users\\me\\Projects\\app-wt\\build.log".to_string();
+    let secret = "C:\\Users\\me\\Projects\\app\\src\\secret.key".to_string();
+    assert!(
+        !paths(&engine.index, &fake).contains(&log),
+        "precondition: build.log must be hidden by .config\\GIT\\ignore"
+    );
+    assert!(
+        !paths(&engine.index, &fake).contains(&secret),
+        "precondition: secret.key must be hidden by .git\\INFO\\exclude"
+    );
+    // 2. Apply `CasePair` on unplaced `C:\Users\me\.config`: disconnects `.config\GIT\ignore`.
+    assert!(fake.disk.apply(
+        &FsOp::CaseSensitive {
+            unit: 0,
+            path: names_of("Users\\me\\.config"),
+            on: true,
+        },
+        1_800_000_000,
+    ));
+    for name in ["Pair", "pair"] {
+        assert!(fake.disk.apply(
+            &FsOp::Create {
+                unit: 0,
+                parent: names_of("Users\\me\\.config"),
+                name: utf16(name),
+                folder: false,
+                kib: 1,
+                hidden: false,
+                content: Vec::new(),
+            },
+            1_800_000_000,
+        ));
+    }
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "CasePair on unlisted .config did not settle"
+    );
+    assert!(
+        paths(&engine.index, &fake).contains(&log),
+        "build.log stayed hidden after unlisted .config became case-sensitive"
+    );
+    // 3. Apply `CasePair` on unplaced `C:\Users\me\Projects\app\.git`: disconnects `.git\INFO\exclude`.
+    assert!(fake.disk.apply(
+        &FsOp::CaseSensitive {
+            unit: 0,
+            path: names_of("Users\\me\\Projects\\app\\.git"),
+            on: true,
+        },
+        1_800_000_001,
+    ));
+    for name in ["Pair", "pair"] {
+        assert!(fake.disk.apply(
+            &FsOp::Create {
+                unit: 0,
+                parent: names_of("Users\\me\\Projects\\app\\.git"),
+                name: utf16(name),
+                folder: false,
+                kib: 1,
+                hidden: false,
+                content: Vec::new(),
+            },
+            1_800_000_001,
+        ));
+    }
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "CasePair on unlisted .git did not settle"
+    );
+    assert!(
+        paths(&engine.index, &fake).contains(&secret),
+        "secret.key stayed hidden after unlisted .git became case-sensitive"
+    );
+}
+
 /// Stops the process under `engine` and opens another over the same store, chunks of `chunk`.
 fn reopened(fake: &mut Fake, engine: Engine, chunk: u32) -> Engine {
     drop(engine);

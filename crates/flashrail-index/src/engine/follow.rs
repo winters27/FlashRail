@@ -827,6 +827,49 @@ impl Engine {
         self.global_heard |= global;
         self.reread(io, repos);
         let asks = self.judged(io, id, &records)?;
+        // An unlisted watched strict ancestor (`own_only: true`, e.g. `.config` or `.git`) is
+        // never listed by `asks`, so a `CasePair` flipping its `case_sensitive` flag while only
+        // naming it as `record.parent` is invisible to `case_flipped` (V5 seed 684). Check only
+        // `record.parent` targets that match an `own_only` watch on `id` and will not be listed.
+        if !records.is_empty() {
+            let (mut unlisted_repos, mut unlisted_global) = (Vec::new(), false);
+            let follow_ref = self.units.get(&id);
+            for record in &records {
+                let will_list = asks.iter().any(|(target, _)| *target == record.parent)
+                    || match &record.parent {
+                        Target::Key(key) => follow_ref.is_some_and(|f| {
+                            let k = *key as u64;
+                            f.crawl.queued(k) || f.pending.get(k).is_some()
+                        }),
+                        Target::Path(_) => false,
+                    };
+                if will_list {
+                    continue;
+                }
+                for watched in self
+                    .watched
+                    .iter()
+                    .filter(|watched| watched.unit == id && watched.own_only)
+                {
+                    let named = match &record.parent {
+                        Target::Key(key) => *key as u64 == watched.key,
+                        Target::Path(names) => same_names(names, &watched.names),
+                    };
+                    if !named {
+                        continue;
+                    }
+                    match watched.repo {
+                        Some(repo) if !unlisted_repos.contains(&repo) => unlisted_repos.push(repo),
+                        Some(_) => {}
+                        None => unlisted_global = true,
+                    }
+                }
+            }
+            self.global_heard |= unlisted_global;
+            if !unlisted_repos.is_empty() {
+                self.reread_if_changed(io, unlisted_repos);
+            }
+        }
         let Some(follow) = self.units.get_mut(&id) else {
             return Ok(None);
         };
@@ -1421,6 +1464,41 @@ impl Engine {
             } else {
                 // Even when the exclude reads the same, advance fallback watches into any newly
                 // created/reachable folder along the chain (e.g. `mkdir .git\info`).
+                self.watch_repo(io, at, &path, &chain);
+            }
+        }
+    }
+
+    /// Like [`Engine::reread`], for records whose parent is an unlisted `own_only` watched
+    /// ancestor (e.g. `.git`, V5 seed 684): starts a deep crawl only when the exclude bytes or
+    /// chain actually changed (or `.git` vanished), preserving `repo.seeded` on no-op writes such
+    /// as `.git/index.lock` so routine git activity after open does not trigger spurious crawls.
+    fn reread_if_changed<P: Platform>(&mut self, io: &mut P, repos: Vec<(UnitId, u64)>) {
+        for at in repos {
+            let Some((path, seeded)) = self
+                .repos
+                .get(&at)
+                .map(|repo| (repo.path.clone(), repo.seeded))
+            else {
+                continue;
+            };
+            let read = {
+                let reader = OnDisk::new(&mut *io, &self.mounts);
+                exclude_read(&path, &reader)
+            };
+            if read.0.is_empty() {
+                self.let_go(at);
+                self.deep(at, true);
+                continue;
+            }
+            let chain = read.0.clone();
+            let changed = self.repo_read(io, at, path.clone(), read, seeded);
+            if changed {
+                if let Some(repo) = self.repos.get_mut(&at) {
+                    repo.seeded = false;
+                }
+                self.deep(at, true);
+            } else {
                 self.watch_repo(io, at, &path, &chain);
             }
         }
