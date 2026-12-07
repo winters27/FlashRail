@@ -7259,6 +7259,7 @@
         "bounds_reach_the_index",
         "check_reopen_allows_d318_stored_folder_time_across_a_non_quiet_rest",
         "check_reopen_allows_file_physically_returned_under_hidden_ancestor",
+        "check_reopen_allows_row_dropped_under_undelivered_prior_scope",
         "check_reopen_allows_row_reprojected_by_added_named_root",
         "check_reopen_allows_row_shown_while_unadmitted_before_re_admission",
         "crash_points_reach_every_write",

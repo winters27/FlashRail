@@ -1224,6 +1224,10 @@ struct World {
     /// paired with `history.version + 1`, so `check_reopen` allows an already-stored entry
     /// projected under a newly added named root's written case spelling (V5 seed 1981).
     roots_added: Vec<(UnitId, String, u64)>,
+    /// Prior scopes not yet delivered to the index before a stop: if a wake runs against the
+    /// updated disk under one of these scopes before `settings_changed`, it may lawfully drop a
+    /// row that the new scope admits (V5 seed 6289).
+    prior_scopes: Vec<Scope>,
     /// Events the index is told of before its next wake, each a call of its own: the settings
     /// changed, a unit came or went, the power changed (card F1.1c, C1).
     notify: Notify,
@@ -1471,6 +1475,9 @@ impl World {
     fn note_rescope(&mut self) {
         let old = self.scope_now.borrow().clone();
         let new = &self.model.scope;
+        if old != *new && !self.prior_scopes.contains(&old) {
+            self.prior_scopes.push(old.clone());
+        }
         for root in &old.roots {
             if new.roots.iter().any(|kept| folded(kept) == folded(root)) {
                 continue;
@@ -1738,6 +1745,9 @@ impl World {
         self.shown_since_rest.extend(rows.iter().cloned());
         self.roots_left.clear();
         self.skips_off = false;
+        if !self.notify.settings {
+            self.prior_scopes.clear();
+        }
     }
 
     /// An in-step check of what the index answers now.
@@ -1805,6 +1815,12 @@ impl World {
                 }
                 // A row the scope moved under since that publish is read again first (D318).
                 if unread_after_rescope(&self.roots_left, self.skips_off, row) {
+                    self.stats.rescoped += 1;
+                    continue;
+                }
+                // A wake running under an undelivered prior scope against the updated disk may
+                // lawfully drop a row that the new scope admits before a stop (V5 seed 6289).
+                if dropped_under_prior_scope(&self.prior_scopes, &self.model, row) {
                     self.stats.rescoped += 1;
                     continue;
                 }
@@ -2120,6 +2136,7 @@ impl World {
         let step = self.step;
         self.held.retain(|_, until| *until > step && !quiet);
         if quiet {
+            self.prior_scopes.clear();
             self.stats.widest_quiet_gap = self
                 .stats
                 .widest_quiet_gap
@@ -2296,6 +2313,28 @@ fn physically_returned_after(
         .iter()
         .any(|((unit, path), tick)| *unit == row.unit && *tick > left && within(&target, path));
     arrived && physically_matches_model(model, row)
+}
+
+/// Whether a row admitted under the model's current scope would be dropped under one of the
+/// undelivered prior scopes (`prior_scopes`), explaining why a wake running before
+/// `settings_changed` could lawfully drop it before a stop (V5 seed 6289).
+fn dropped_under_prior_scope(prior_scopes: &[Scope], model: &Model, row: &Row) -> bool {
+    if prior_scopes.is_empty() {
+        return false;
+    }
+    let units = BTreeSet::from([row.unit]);
+    for old in prior_scopes {
+        let mut copy = model.clone();
+        copy.scope = old.clone();
+        if !copy
+            .entries_keyed_of(&units)
+            .iter()
+            .any(|(admitted, _)| admitted == row)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether `row` in `after \ before` is merely an already-stored entry from `before` re-projected
@@ -5911,6 +5950,7 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
         hidden_since_rest: Vec::new(),
         returned_at: HashMap::new(),
         roots_added: Vec::new(),
+        prior_scopes: Vec::new(),
         notify: Notify::default(),
         owed: None,
         held: HashMap::new(),
@@ -9625,6 +9665,7 @@ fn check_reopen_allows_d318_stored_folder_time_across_a_non_quiet_rest() {
         hidden_since_rest: Vec::new(),
         returned_at: HashMap::new(),
         roots_added: Vec::new(),
+        prior_scopes: Vec::new(),
         notify: Notify::default(),
         owed: None,
         held: HashMap::new(),
@@ -9807,6 +9848,7 @@ fn check_reopen_allows_file_physically_returned_under_hidden_ancestor() {
         hidden_since_rest: Vec::new(),
         returned_at: HashMap::new(),
         roots_added: Vec::new(),
+        prior_scopes: Vec::new(),
         notify: Notify::default(),
         owed: None,
         held: HashMap::new(),
@@ -10011,6 +10053,7 @@ fn check_reopen_allows_row_shown_while_unadmitted_before_re_admission() {
         hidden_since_rest: Vec::new(),
         returned_at: HashMap::new(),
         roots_added: Vec::new(),
+        prior_scopes: Vec::new(),
         notify: Notify::default(),
         owed: None,
         held: HashMap::new(),
@@ -10181,6 +10224,7 @@ fn check_reopen_allows_row_reprojected_by_added_named_root() {
         hidden_since_rest: Vec::new(),
         returned_at: HashMap::new(),
         roots_added: Vec::new(),
+        prior_scopes: Vec::new(),
         notify: Notify::default(),
         owed: None,
         held: HashMap::new(),
@@ -10358,6 +10402,7 @@ fn versions_allows_link_and_placeholder_rows_across_ancestor_case_rename() {
         hidden_since_rest: Vec::new(),
         returned_at: HashMap::new(),
         roots_added: Vec::new(),
+        prior_scopes: Vec::new(),
         notify: Notify::default(),
         owed: None,
         held: HashMap::new(),
@@ -10534,6 +10579,200 @@ fn versions_allows_link_and_placeholder_rows_across_ancestor_case_rename() {
     assert!(
         !w.check_rows(&[wrong_demoted], "wrong demoted"),
         "check_rows accepted wrong demoted bit"
+    );
+}
+
+/// When `SkipFlip(Hidden, on: false)` and `Hide(MobileSync, on: true)` land before
+/// `settings_changed` is delivered, a wake running under the prior scope (`skips.hidden = true`)
+/// may lawfully drop `MobileSync` before a stop. `check_reopen` must accept `after` missing the
+/// hidden row under the undelivered prior scope while still rejecting `after` missing an unhidden
+/// sibling row, and once `settings_changed` clears `prior_scopes` it must reject dropping the
+/// hidden row too (V5 seed 6289).
+#[test]
+fn check_reopen_allows_row_dropped_under_undelivered_prior_scope() {
+    let generator = Generator::new(6289);
+    let mut model = world_for(&generator);
+    model.scope.skips.hidden = true;
+    let path = |names: &[&str]| -> Rel { names.iter().map(|name| Name::new(name)).collect() };
+    let mut fake = Fake::new(6289);
+    let keys = fake_of(&model, &mut fake.disk);
+    let scope_now = Rc::new(RefCell::new(model.scope.clone()));
+    let mut w = World {
+        scope_now,
+        history: History::at_rest(&model),
+        model,
+        events: Vec::new(),
+        windows: Windows::default(),
+        keys,
+        since_quiet: Versions::default(),
+        closed: Vec::new(),
+        shut_since: HashSet::new(),
+        failure: None,
+        log: Vec::new(),
+        history_log: Vec::new(),
+        applied: 0,
+        step: 1,
+        order: Vec::new(),
+        in_burst: false,
+        reopen_before: None,
+        stopped_rows: None,
+        bounds: generator.bounds,
+        shown_since_rest: HashSet::new(),
+        shown_while_unadmitted: HashSet::new(),
+        roots_left: Vec::new(),
+        skips_off: false,
+        hidden_since_rest: Vec::new(),
+        returned_at: HashMap::new(),
+        roots_added: Vec::new(),
+        prior_scopes: Vec::new(),
+        notify: Notify::default(),
+        owed: None,
+        held: HashMap::new(),
+        failed_row: None,
+        rest_windows: Vec::new(),
+        search: Rc::new(RefCell::new(None)),
+        rng: flashrail_match::reference::generator::Rng::new(6289),
+        stats: Stats::default(),
+        wakes: 0,
+        listed: HashMap::new(),
+        linked_writes: Vec::new(),
+        link_rows: HashSet::new(),
+        folder_moves: HashMap::new(),
+        moved_now: Vec::new(),
+        unpointed: HashMap::new(),
+        placeholder_rows: HashSet::new(),
+    };
+    let mut disk = fake.disk;
+    w.take_entries();
+    let now = 1_800_000_000u32;
+    let mut apply_one = |w: &mut World, kind: OpKind, action: Action, at: u32| {
+        let op = Op {
+            kind,
+            actions: vec![action],
+            platform: Vec::new(),
+            point: None,
+            classes: Vec::new(),
+            reused: false,
+        };
+        w.apply(0, &op, &mut disk, at);
+        w.history.changed([Reach::All]);
+        w.history.observe(&w.model);
+    };
+    apply_one(
+        &mut w,
+        OpKind::CreateFolder,
+        Action::Create {
+            unit: 1,
+            parent: Vec::new(),
+            name: Name::new("Box"),
+            kind: Kind::Folder,
+            kib: 0,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now,
+    );
+    apply_one(
+        &mut w,
+        OpKind::CreateFolder,
+        Action::Create {
+            unit: 1,
+            parent: path(&["Box"]),
+            name: Name::new("MobileSync"),
+            kind: Kind::Folder,
+            kib: 0,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now + 1,
+    );
+    apply_one(
+        &mut w,
+        OpKind::CreateFile,
+        Action::Create {
+            unit: 1,
+            parent: path(&["Box"]),
+            name: Name::new("keep.dat"),
+            kind: Kind::File,
+            kib: 7,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now + 2,
+    );
+    let before = w.model.entries();
+    assert!(
+        before.iter().any(|r| r.path == "D:\\Box\\MobileSync"),
+        "precondition: before has D:\\Box\\MobileSync"
+    );
+    assert!(
+        before.iter().any(|r| r.path == "D:\\Box\\keep.dat"),
+        "precondition: before has D:\\Box\\keep.dat"
+    );
+
+    // Flip `skips.hidden` OFF (sets `notify.settings = true`, records prior scope with
+    // `skips.hidden = true`) and hide `MobileSync` in the same burst before `settings_changed`.
+    apply_one(
+        &mut w,
+        OpKind::SkipFlip,
+        Action::Skip {
+            which: model::Skip::Hidden,
+            on: false,
+        },
+        now + 10,
+    );
+    apply_one(
+        &mut w,
+        OpKind::Hide,
+        Action::Hidden {
+            unit: 1,
+            path: path(&["Box", "MobileSync"]),
+            on: true,
+        },
+        now + 11,
+    );
+    assert!(w.notify.settings, "precondition: settings not yet delivered");
+    // A publish while `notify.settings` is still pending must keep `prior_scopes`.
+    w.shown(&before);
+    assert!(
+        !w.prior_scopes.is_empty(),
+        "shown cleared prior_scopes while notify.settings was still pending"
+    );
+
+    // 1. Dropping hidden `MobileSync` under the undelivered prior scope must PASS `check_reopen`.
+    let after_missing_hidden: Vec<Row> = before
+        .iter()
+        .filter(|r| r.path != "D:\\Box\\MobileSync")
+        .cloned()
+        .collect();
+    w.check_reopen(&before, &after_missing_hidden);
+    assert!(
+        w.failure.is_none(),
+        "check_reopen rejected hidden row dropped under undelivered prior scope: {:?}",
+        w.failure
+    );
+
+    // 2. Dropping unhidden sibling `keep.dat` must still FAIL `check_reopen`.
+    let after_missing_unhidden: Vec<Row> = before
+        .iter()
+        .filter(|r| r.path != "D:\\Box\\keep.dat")
+        .cloned()
+        .collect();
+    w.check_reopen(&before, &after_missing_unhidden);
+    assert!(
+        w.failure.is_some(),
+        "check_reopen failed to reject missing unhidden sibling row"
+    );
+    w.failure = None;
+
+    // 3. Once `settings_changed` has been delivered (`notify.settings = false`) and a publish
+    //    succeeds (`shown`), `prior_scopes` clears and dropping `MobileSync` must FAIL.
+    w.notify.settings = false;
+    w.shown(&before);
+    w.check_reopen(&before, &after_missing_hidden);
+    assert!(
+        w.failure.is_some(),
+        "check_reopen allowed dropping hidden row after prior_scopes cleared"
     );
 }
 
