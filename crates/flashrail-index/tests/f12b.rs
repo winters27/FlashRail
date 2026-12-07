@@ -12722,7 +12722,7 @@ mod k13 {
                     mount: &str,
                     parent_key: u128,
                     key: u128,
-                    prefixes: &[Vec<String>],
+                    prefixes: &[(Vec<String>, bool)],
                     folded_path: &mut Vec<String>,
                     role: WalkRole,
                     marks: u8,
@@ -12839,7 +12839,7 @@ mod k13 {
 
                         if !child.folder {
                             if answers_files && !child.hidden {
-                                for p in prefixes {
+                                for (p, _) in prefixes {
                                     let mut full_parts = p.clone();
                                     full_parts.push(child.name.clone());
                                     let full = format!("{mount}\\{}", full_parts.join("\\"));
@@ -12903,29 +12903,36 @@ mod k13 {
                                 !moved_to_free && (answers_files || passes) && pointed;
                             if can_enter {
                                 if let Some(nr) = next_role {
-                                    let mut child_prefixes: Vec<Vec<String>> = Vec::new();
+                                    let mut child_prefixes: Vec<(Vec<String>, bool)> = Vec::new();
                                     if ordinary || is_carried {
-                                        for p in prefixes {
+                                        for (p, sb) in prefixes {
+                                            let saw_blind = *sb || !answers_files;
+                                            // Mirror Seed 82 (`publish.rs:278-293`): an outer root
+                                            // that crossed a blind parent never shadows an active
+                                            // named root.
+                                            if named && !child.link && saw_blind {
+                                                continue;
+                                            }
                                             let mut np = p.clone();
                                             np.push(child.name.clone());
-                                            child_prefixes.push(np);
+                                            child_prefixes.push((np, saw_blind));
                                         }
                                     }
                                     if named && !child.link {
                                         // A named root spells rows under its own typed path
                                         // (e.g. `C:\E\D\R` even when disk has `d`).
                                         let typed: Vec<String> = folded_path.clone();
-                                        if !child_prefixes.contains(&typed) {
-                                            child_prefixes.push(typed);
+                                        if !child_prefixes.iter().any(|(p, _)| *p == typed) {
+                                            child_prefixes.push((typed, false));
                                         }
                                     }
                                     if nr == WalkRole::Way && child_prefixes.is_empty() {
                                         // Keep display path for carried descendants if parent was
                                         // broken/Way.
-                                        for p in prefixes {
+                                        for (p, sb) in prefixes {
                                             let mut np = p.clone();
                                             np.push(child.name.clone());
-                                            child_prefixes.push(np);
+                                            child_prefixes.push((np, *sb || !answers_files));
                                         }
                                     }
                                     walk(
@@ -12960,7 +12967,7 @@ mod k13 {
                     mount,
                     0,
                     1,
-                    &[Vec::new()],
+                    &[(Vec::new(), false)],
                     &mut Vec::new(),
                     WalkRole::Full,
                     self.marks,
@@ -13631,6 +13638,7 @@ mod k13 {
             (X2 as usize, &[10, 11, 23]),               // {x2}: toggle+undo x1 across stop, edit all, reopen
             (X1 as usize, &[14, 2, 0]),                 // {x1}: swap D/K while excluded, add R1 (Way cuts K), remove X1
             ((X1 | R2) as usize, &[20, 2, 3]),          // {x1, r2}: hold R, add R1, remove R2 (carried S below blind root R1)
+            (4, &[19, 10, 13]),                         // V6 witness: outer root crossing blind parent never shadows active named root (Seed 82)
         ];
         for &(start, ops) in witnesses {
             let d = run_history(start, ops).unwrap_or_else(|e| panic!("K13 witness: {e}"));
