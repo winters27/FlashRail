@@ -1206,7 +1206,7 @@ fn take<P: EngineIo + Lister>(
     let (context, above) = match carried {
         Some(carried) => (carried.context, carried.chain),
         None => {
-            let way = index.way_of(io.stored(), site.unit, &header)?;
+            let way = index.way_of(io.stored(), site.unit, &out.listings, &header)?;
             let chain = match &way {
                 _ if !rules => Vec::new(),
                 Some((_, keys)) => chain_above(io, site, cache, keys, &names, &mut out.cache_undo),

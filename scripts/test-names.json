@@ -7113,6 +7113,7 @@
         "a_way_folder_keeps_a_rule_file_a_rule_admits",
         "a_way_folder_s_files_write_nothing",
         "a_way_folder_s_listing_is_cut",
+        "a_way_probe_in_the_same_chunk_sees_its_parent_s_updated_case_flag",
         "a_worktree_s_exclude_is_read_again_when_a_folder_above_it_moves",
         "a_write_through_a_moved_unplaced_folder_updates_its_hard_link",
         "a_write_through_a_newly_rooted_unknown_folder_updates_its_hard_link",

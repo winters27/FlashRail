@@ -7793,6 +7793,87 @@ fn a_write_through_a_moved_unplaced_folder_updates_its_hard_link() {
     );
 }
 
+/// When a `Partial` parent folder flips `case_sensitive: true -> false` in an earlier listing of
+/// the same chunk, a Wake-queued `Link` child (`carried = None`) calling `Index::way_of` must see
+/// that parent's updated `case_sensitive` flag via `&out.listings` so it probes its named-root
+/// child instead of committing `entries = []` as `Role::Way, current: true` (V5 seed 7513).
+#[test]
+fn a_way_probe_in_the_same_chunk_sees_its_parent_s_updated_case_flag() {
+    let mut fake = small(SourceKind::Journal);
+    made(&mut fake, "Parent", true, 10);
+    made(&mut fake, "Parent\\Sub", true, 10);
+    made(&mut fake, "Parent\\Sub\\Root", true, 10);
+    made(&mut fake, "Parent\\Sub\\Root\\file.txt", false, 10);
+    assert!(fake.disk.apply(
+        &FsOp::CaseSensitive {
+            unit: 0,
+            path: names_of("Parent"),
+            on: true,
+        },
+        10,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Recall {
+            unit: 0,
+            path: names_of("Parent"),
+            on: true,
+        },
+        10,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Reparse {
+            unit: 0,
+            path: names_of("Parent\\Sub"),
+            on: true,
+        },
+        10,
+    ));
+    let sc = Scope {
+        roots: vec!["C:\\".into(), "C:\\Parent\\Sub\\Root".into()],
+        excluded: vec!["C:\\Parent".into()],
+        ..scope()
+    };
+    let mut engine = engine_on(&mut fake, sc, 16);
+    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        paths(&engine.index, &fake)
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case("C:\\Parent\\Sub\\Root\\file.txt")),
+        "precondition: C:\\Parent\\Sub\\Root\\file.txt must answer"
+    );
+
+    // Flip `Parent`'s `case_sensitive` flag to `false` and case-rename `Sub -> sub` in one burst
+    // so both `Parent` (`Partial`, lists empty -> `carried = None` for `sub`) and `sub` (`Link`)
+    // list in the same chunk.
+    assert!(fake.disk.apply(
+        &FsOp::CaseSensitive {
+            unit: 0,
+            path: names_of("Parent"),
+            on: false,
+        },
+        20,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Rename {
+            unit: 0,
+            from: names_of("Parent\\Sub"),
+            parent: names_of("Parent"),
+            name: utf16("sub"),
+        },
+        21,
+    ));
+    assert!(
+        rested(&mut engine, &mut fake),
+        "wake after case flag flip and case rename did not settle"
+    );
+    assert!(
+        paths(&engine.index, &fake)
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case("C:\\Parent\\Sub\\Root\\file.txt")),
+        "C:\\Parent\\Sub\\Root\\file.txt was lost because way_of ignored out.listings"
+    );
+}
+
 /// `\G\.ignore` (`*.tmp`) and `\G\H\I\a.tmp`: keys 1 (the root), 2 (G), 3 (H) and 4 (I).
 fn ignored_tree() -> Fake {
     let mut ignore = leaf(".ignore");

@@ -1592,13 +1592,14 @@ impl Index {
         self.units.get(&unit).map(|unit| unit.scope.clone())
     }
 
-    /// Where a listed folder stands as a batch holding no other listing judges it
+    /// Where a listed folder stands as a batch holding `listings` so far judges it
     /// (SECTION-SCOPE 4): its context, and the keys of the folders above it from the unit's root
     /// down. `None` when that is unknown, or the unit is not known or its bytes do not decode.
     pub fn way_of(
         &self,
         io: &dyn Storage,
         unit: u32,
+        listings: &[Listed],
         header: &Header,
     ) -> Result<Option<(Context, Vec<u64>)>, StoreError> {
         let Some(unit) = self.units.get(&unit) else {
@@ -1606,7 +1607,7 @@ impl Index {
         };
         let found = guarded(|| {
             let tables = unit.tables.read(io)?;
-            Ok(role_of(&tables, unit.meta.root, &unit.scope, &[], header))
+            Ok(role_of(&tables, unit.meta.root, &unit.scope, listings, header))
         })?;
         Ok(found.flatten().map(|(_, context, above)| (context, above)))
     }
