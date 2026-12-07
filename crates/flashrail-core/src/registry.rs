@@ -4880,7 +4880,9 @@ mod tags {
             icon: None,
             toggle: None,
             panel: None,
-            tuning: String::new(),
+            preferences: serde_json::Value::Null,
+            manifest: None,
+            tuning: String::new().into(),
         });
         corpus.push(CommandRecord {
             id: "setting:display".into(),
@@ -4896,21 +4898,22 @@ mod tags {
             icon: None,
             toggle: None,
             panel: None,
-            tuning: String::new(),
+            preferences: serde_json::Value::Null,
+            manifest: None,
+            tuning: String::new().into(),
         });
         let frecency = Frecency::default();
         let aliases = Aliases::default();
-        let learned = HashMap::new();
         for query in ["settings", "preferences"] {
             let hits = search_root(
                 corpus.iter(),
                 query,
                 &frecency,
                 &aliases,
-                &learned,
-                &[],
                 0,
                 10,
+                Excluded::none(),
+                &[],
             );
             let pos = hits
                 .iter()

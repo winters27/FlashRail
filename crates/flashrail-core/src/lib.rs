@@ -1407,6 +1407,8 @@ mod tests {
 
     #[test]
     fn index_with_settings_folds_duplicate_uwp_settings_app() {
+        use crate::{index_with_settings, CommandRecord};
+
         let uwp_settings = CommandRecord {
             id: "app:settings".into(),
             extension: "app".into(),
@@ -1423,7 +1425,9 @@ mod tests {
             keywords: Vec::new(),
             toggle: None,
             panel: None,
-            tuning: String::new(),
+            preferences: serde_json::Value::Null,
+            manifest: None,
+            tuning: String::new().into(),
         };
         let ms_settings = CommandRecord {
             id: "setting:ms-settings".into(),
@@ -1439,7 +1443,9 @@ mod tests {
             keywords: Vec::new(),
             toggle: None,
             panel: None,
-            tuning: String::new(),
+            preferences: serde_json::Value::Null,
+            manifest: None,
+            tuning: String::new().into(),
         };
         let combined = index_with_settings(vec![uwp_settings], vec![ms_settings]);
         let settings_rows: Vec<&str> = combined

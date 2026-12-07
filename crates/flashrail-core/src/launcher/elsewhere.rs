@@ -1454,8 +1454,9 @@ mod tests {
     fn the_offers_come_address_path_then_the_web_search_last() {
         let ids = |rows: Vec<Row>| rows.into_iter().map(|r| r.id).collect::<Vec<_>>();
         let google = [crate::websearch::Command::Web {
-            id: "google".into(),
+            key: "google".into(),
             name: "Google".into(),
+            url: "https://www.google.com/search?q={query}".into(),
         }];
         assert_eq!(
             ids(offers(" example.com ", None, &google, None)),

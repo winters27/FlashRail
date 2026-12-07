@@ -2400,7 +2400,7 @@ fn match_case_sensitive(needle: &str, haystack: &str) -> Option<crate::registry:
     if haystack == needle {
         Some(crate::registry::MatchClass::ExactTitle)
     } else if haystack.starts_with(needle) {
-        Some(crate::registry::MatchClass::TitlePrefix)
+        Some(crate::registry::MatchClass::TitleWord)
     } else if haystack.contains(needle) {
         Some(crate::registry::MatchClass::TitleSubstring)
     } else {

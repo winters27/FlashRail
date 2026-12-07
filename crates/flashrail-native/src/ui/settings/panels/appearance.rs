@@ -222,9 +222,7 @@ fn render_theme_card(
     let target_theme = meta.id;
     let hover_clone = hover_key.clone();
     let card_bg = if t.light {
-        if selected {
-            t.section_bg
-        } else if is_hovered {
+        if !selected && is_hovered {
             t.control_bg
         } else {
             t.section_bg

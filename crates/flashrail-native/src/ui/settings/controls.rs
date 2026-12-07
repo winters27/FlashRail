@@ -31,11 +31,14 @@ use crate::ui::settings::tokens::{
 };
 pub(crate) use crate::ui::settings::tokens::{CONTROL_RADIUS, ROW_PAD_X};
 
+pub(crate) type KbdActivate = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
+pub(crate) type KbdStep = Rc<dyn Fn(i32, &mut Window, &mut App) + 'static>;
+
 /// Keyboard-activatable control registered during synchronous Settings panel render (R1 M1).
 pub(crate) struct KbdControl {
     pub anchor: Option<RowAnchor>,
-    pub activate: Option<Rc<dyn Fn(&mut Window, &mut App) + 'static>>,
-    pub step: Option<Rc<dyn Fn(i32, &mut Window, &mut App) + 'static>>,
+    pub activate: Option<KbdActivate>,
+    pub step: Option<KbdStep>,
 }
 
 /// Shared list of keyboard-focusable controls collected in visual order on the active panel.
@@ -77,10 +80,7 @@ impl Drop for ScopedKbdRegistry {
 
 /// Registers an interactive control during panel render and returns `true` when it
 /// currently holds keyboard focus (`Tab` / `Shift+Tab`).
-pub(crate) fn register_kbd_control(
-    activate: Option<Rc<dyn Fn(&mut Window, &mut App) + 'static>>,
-    step: Option<Rc<dyn Fn(i32, &mut Window, &mut App) + 'static>>,
-) -> bool {
+pub(crate) fn register_kbd_control(activate: Option<KbdActivate>, step: Option<KbdStep>) -> bool {
     KBD_REGISTRY.with(|slot| {
         let borrow = slot.borrow();
         let Some(reg) = borrow.as_ref() else {
