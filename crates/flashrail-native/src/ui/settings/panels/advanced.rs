@@ -289,6 +289,7 @@ pub fn render(
             let init_alias = cur_alias.clone();
             let id_alias_save = cmd_id.clone();
             let id_hide = cmd_id.clone();
+            let next_hidden = !row.hidden;
             let rk_start = rec_key.clone();
             let id_clear_hk = cmd_id.clone();
 
@@ -422,7 +423,6 @@ pub fn render(
                                         if row.hidden { "Unhide" } else { "Hide" },
                                         move |_, cx| {
                                             let id = id_hide.clone();
-                                            let next_hidden = !row.hidden;
                                             if let Some(v) = e_hide.upgrade() {
                                                 v.update(cx, |view, cx| {
                                                     let brain = view.brain.clone();
