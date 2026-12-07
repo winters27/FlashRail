@@ -1,9 +1,9 @@
 //! The footer: the status line's words and when they go, and the Flashrail menu's keys.
 
-use gpui::TestAppContext;
 use flashrail_core::launcher::enter::{Follow, Opened};
 use flashrail_native::shell::Command;
 use flashrail_native::ui::brain::{BrainCall, FakeBrain};
+use gpui::TestAppContext;
 
 use crate::{open_over, row, Launcher};
 
@@ -40,10 +40,11 @@ fn the_actions_trigger_stays_lit_while_its_panel_is_open(cx: &mut TestAppContext
         (String::new(), None),
     );
     let mut launcher = open_over(cx, brain);
-    let lit = flashrail_native::ui::theme::row_colours(flashrail_core::preferences::Theme::Frost, 1.0)
-        .chip
-        .to_rgb()
-        .a;
+    let lit =
+        flashrail_native::ui::theme::row_colours(flashrail_core::preferences::Theme::Frost, 1.0)
+            .chip
+            .to_rgb()
+            .a;
     let fill = |launcher: &mut Launcher| {
         launcher
             .cx
@@ -175,17 +176,17 @@ fn the_flashrail_menu_takes_its_keys_and_runs_its_entry(cx: &mut TestAppContext)
     let before = launcher.calls().len();
     launcher.pressed("enter");
     assert_eq!(menu(&mut launcher), None);
-    // The extensions' settings are not drawn natively: named, and nothing asked of the brain.
+    // Extensions settings now open natively through the brain.
     assert_eq!(
         launcher
             .view
             .read_with(launcher.cx, |v, _| v.not_drawn().map(str::to_string)),
-        Some(flashrail_core::launcher::enter::settings_not_drawn())
+        None
     );
     assert_eq!(
         launcher.calls()[before..],
-        [],
-        "the menu's settings entry asked the brain for something"
+        [BrainCall::OpenSettings(Some("extensions".into()))],
+        "the menu's settings entry did not open the Extensions panel"
     );
     assert!(
         !launcher
@@ -212,9 +213,7 @@ fn the_flashrail_menu_takes_its_keys_and_runs_its_entry(cx: &mut TestAppContext)
 /// Every entry of the Flashrail menu that opens a settings section is named as not drawn
 /// natively, and asks the brain nothing: Settings, Appearance, Extensions and About alike.
 #[gpui::test]
-fn every_settings_entry_of_the_menu_is_named_and_asks_the_brain_nothing(
-    cx: &mut TestAppContext,
-) {
+fn every_settings_entry_of_the_menu_is_named_and_asks_the_brain_nothing(cx: &mut TestAppContext) {
     use flashrail_core::launcher::footer::{settings_section, MENU};
     let brain = std::sync::Arc::new(FakeBrain::new());
     brain.set_rows(vec![row("app", "Firefox", "", "Application")]);
@@ -226,7 +225,11 @@ fn every_settings_entry_of_the_menu_is_named_and_asks_the_brain_nothing(
         .filter(|(_, entry)| settings_section(entry.item).is_some())
         .map(|(at, _)| at)
         .collect();
-    assert_eq!(settings.len(), 4, "the entries that open a settings section");
+    assert_eq!(
+        settings.len(),
+        4,
+        "the entries that open a settings section"
+    );
     for at in settings {
         let label = MENU[at].label;
         summoned_again(&mut launcher);
@@ -250,17 +253,20 @@ fn every_settings_entry_of_the_menu_is_named_and_asks_the_brain_nothing(
         );
         let before = launcher.calls().len();
         launcher.pressed("enter");
+        let expected_section = settings_section(MENU[at].item)
+            .flatten()
+            .map(str::to_string);
         assert_eq!(
             launcher
                 .view
                 .read_with(launcher.cx, |v, _| v.not_drawn().map(str::to_string)),
-            Some(flashrail_core::launcher::enter::settings_not_drawn()),
-            "{label}: its settings are not named as not drawn"
+            None,
+            "{label}: native Settings should not show not-drawn"
         );
         assert_eq!(
             launcher.calls()[before..],
-            [],
-            "{label}: the entry asked the brain for something"
+            [BrainCall::OpenSettings(expected_section)],
+            "{label}: the entry did not ask the brain to open Settings"
         );
     }
 }
@@ -369,11 +375,18 @@ fn a_footer_control_drawn_again_away_from_the_pointer_is_not_lit(cx: &mut TestAp
     launcher
         .cx
         .simulate_mouse_move(open.center(), None, gpui::Modifiers::none());
-    assert_ne!(lit_fill(&mut launcher, "footer-open"), resting, "Open is not lit under the pointer");
+    assert_ne!(
+        lit_fill(&mut launcher, "footer-open"),
+        resting,
+        "Open is not lit under the pointer"
+    );
     brain.set_rows(Vec::new());
     launcher.typed("zzzz");
     launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(launcher.cx.debug_bounds("footer-open").is_none(), "Open is drawn with no row");
+    assert!(
+        launcher.cx.debug_bounds("footer-open").is_none(),
+        "Open is drawn with no row"
+    );
     pointer_to(&mut launcher, 40.0, 20.0);
     launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
     brain.set_rows(vec![row("app", "Firefox", "", "Application")]);
@@ -383,7 +396,10 @@ fn a_footer_control_drawn_again_away_from_the_pointer_is_not_lit(cx: &mut TestAp
     for _ in 0..3 {
         lit_fill(&mut launcher, "footer-open");
     }
-    assert!(launcher.cx.debug_bounds("footer-open").is_some(), "Open did not come back");
+    assert!(
+        launcher.cx.debug_bounds("footer-open").is_some(),
+        "Open did not come back"
+    );
     assert_eq!(
         lit_fill(&mut launcher, "footer-open"),
         resting,
@@ -413,16 +429,26 @@ fn the_update_pill_back_after_the_status_line_is_not_lit_by_a_pointer_that_left(
         lit_fill(&mut launcher, "update-pill");
     }
     let resting = lit_fill(&mut launcher, "update-pill");
-    let pill = launcher.cx.debug_bounds("update-pill").expect("the pill is drawn");
+    let pill = launcher
+        .cx
+        .debug_bounds("update-pill")
+        .expect("the pill is drawn");
     launcher
         .cx
         .simulate_mouse_move(pill.center(), None, gpui::Modifiers::none());
-    assert_ne!(lit_fill(&mut launcher, "update-pill"), resting, "the pill is not lit under the pointer");
+    assert_ne!(
+        lit_fill(&mut launcher, "update-pill"),
+        resting,
+        "the pill is not lit under the pointer"
+    );
     launcher
         .cx
         .update(|_, cx| view.update(cx, |view, cx| view.press_update(cx)));
     launcher.cx.run_until_parked();
-    assert_eq!(status(&mut launcher), "The update could not be installed: offline");
+    assert_eq!(
+        status(&mut launcher),
+        "The update could not be installed: offline"
+    );
     launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
     pointer_to(&mut launcher, 40.0, 20.0);
     summoned_again(&mut launcher);
@@ -532,7 +558,11 @@ fn the_updates_row_is_stacked_in_the_lines_before_any_frame_is_drawn(cx: &mut Te
     let view = launcher.view.clone();
     let stacked = |lines: &[Line]| lines.contains(&Line::Stacked(0));
     assert!(
-        !stacked(&launcher.view.read_with(launcher.cx, |view, _| view.lines().to_vec())),
+        !stacked(
+            &launcher
+                .view
+                .read_with(launcher.cx, |view, _| view.lines().to_vec())
+        ),
         "stacked at rest"
     );
     // Read inside the same update that says it, before anything is drawn.
@@ -551,7 +581,10 @@ fn the_updates_row_is_stacked_in_the_lines_before_any_frame_is_drawn(cx: &mut Te
             view.lines().to_vec()
         })
     });
-    assert!(stacked(&lines), "not stacked until a frame is drawn: {lines:?}");
+    assert!(
+        stacked(&lines),
+        "not stacked until a frame is drawn: {lines:?}"
+    );
 }
 
 /// A batch that cannot say how far it is sweeps a 40 % piece across its bar, and with less motion

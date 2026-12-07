@@ -531,6 +531,7 @@ impl Action for OpenFlashrailSetting {
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
         // The target IS the panel, so nothing has to be looked up.
         crate::commands::settings::settings_window(ctx.core, Some(&object.target))?;
+        crate::commands::system::dismiss(ctx.core);
         Ok(Outcome::done(format!("Opened {}", object.title)))
     }
 }
@@ -573,7 +574,8 @@ impl Action for RunBuiltin {
                 crate::commands::settings::settings_window(
                     core,
                     crate::launcher::rows::settings_section_of(target).flatten(),
-                )?
+                )?;
+                crate::commands::system::dismiss(core);
             }
             "ask" => crate::commands::ai::ask_window(core)?,
             "reload" => crate::reload_index(ctx.core),

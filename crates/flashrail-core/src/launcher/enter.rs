@@ -208,6 +208,11 @@ pub async fn open(core: &'static Core, row: Row, query: String) -> Result<Opened
                 Ok(Opened::not_drawn("A snippet's fields"))
             }
         }
+        Enter::OpenSettings(section) => {
+            count(core, &row, &query, true).await;
+            crate::commands::settings::open_settings(core, section).await?;
+            Ok(Opened::said(String::new(), Follow::Nothing))
+        }
         // Conversations opens only once something has been asked.
         Enter::View(view) => {
             if row.id == "flashrail:conversations"

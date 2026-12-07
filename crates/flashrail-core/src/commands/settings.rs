@@ -277,11 +277,7 @@ pub(crate) async fn change_preferences(
     }
 
     if previous.bindings != prefs.bindings {
-        crate::hotkey_host::apply_bindings(
-            core,
-            &previous.bindings,
-            &prefs.bindings,
-        );
+        crate::hotkey_host::apply_bindings(core, &previous.bindings, &prefs.bindings);
     }
 
     // The open bindings that are chords: one gone is released, one new is registered, one kept
@@ -298,8 +294,16 @@ pub(crate) async fn change_preferences(
     }
 
     let keys = [
-        (&previous.hotkey.switcher, &prefs.hotkey.switcher, Target::Switcher),
-        (&previous.hotkey.capture, &prefs.hotkey.capture, Target::Capture),
+        (
+            &previous.hotkey.switcher,
+            &prefs.hotkey.switcher,
+            Target::Switcher,
+        ),
+        (
+            &previous.hotkey.capture,
+            &prefs.hotkey.capture,
+            Target::Capture,
+        ),
         (
             &previous.hotkey.capture_screen,
             &prefs.hotkey.capture_screen,
@@ -376,10 +380,7 @@ pub(crate) async fn change_preferences(
 }
 
 /// Whether an appearance change alters the look sent to the presenter (`apply_backdrops`).
-pub(crate) fn look_changed(
-    was: &preferences::Appearance,
-    now: &preferences::Appearance,
-) -> bool {
+pub(crate) fn look_changed(was: &preferences::Appearance, now: &preferences::Appearance) -> bool {
     was.backdrop != now.backdrop
         || was.tint_alpha != now.tint_alpha
         || was.theme.tint() != now.theme.tint()
@@ -416,7 +417,9 @@ pub fn flip_open(hotkey: &mut preferences::Hotkey, binding: OpenBinding) -> Stri
     };
     match binding {
         OpenBinding::WindowsKey if hotkey.windows_key() => {
-            hotkey.open.retain(|one| !preferences::is_windows_key_tap(one));
+            hotkey
+                .open
+                .retain(|one| !preferences::is_windows_key_tap(one));
             if hotkey.open_chords().next().is_none() {
                 hotkey.open.push(preferences::ALT_SPACE.to_string());
                 return "The Windows key opens Start again. Alt + Space opens Flashrail now."
@@ -425,14 +428,18 @@ pub fn flip_open(hotkey: &mut preferences::Hotkey, binding: OpenBinding) -> Stri
             "The Windows key opens Start again.".to_string()
         }
         OpenBinding::WindowsKey => {
-            hotkey.open.insert(0, preferences::WINDOWS_KEY_TAP.to_string());
+            hotkey
+                .open
+                .insert(0, preferences::WINDOWS_KEY_TAP.to_string());
             "Tap the Windows key to open Flashrail. Every Windows key shortcut still works."
                 .to_string()
         }
         OpenBinding::AltSpace if hotkey.opens_with(preferences::ALT_SPACE) => {
             hotkey.open.retain(|one| !alt_space(one));
             if !hotkey.windows_key() && hotkey.open_chords().next().is_none() {
-                hotkey.open.insert(0, preferences::WINDOWS_KEY_TAP.to_string());
+                hotkey
+                    .open
+                    .insert(0, preferences::WINDOWS_KEY_TAP.to_string());
                 return "Alt + Space no longer opens Flashrail. Tap the Windows key to open it."
                     .to_string();
             }
@@ -536,7 +543,12 @@ pub async fn open_settings(
     core: &'static crate::core::Core,
     section: Option<String>,
 ) -> Result<(), String> {
-    settings_window(core, section.as_deref())
+    settings_window(core, section.as_deref())?;
+    // Dismiss the launcher strictly AFTER settings_window succeeds (and after
+    // summon::forget_foreground ran inside it) so Settings reliably receives
+    // foreground focus on Windows.
+    crate::commands::system::dismiss(core);
+    Ok(())
 }
 
 /// Opens the settings window at a section, or brings it forward and moves it
@@ -544,7 +556,10 @@ pub async fn open_settings(
 ///
 /// The section is carried in the route so a deep link lands where it means
 /// to. Without it "About" would open settings at whatever was last shown.
-pub fn settings_window(core: &'static crate::core::Core, section: Option<&str>) -> Result<(), String> {
+pub fn settings_window(
+    core: &'static crate::core::Core,
+    section: Option<&str>,
+) -> Result<(), String> {
     let route = match section {
         Some(name) if !name.is_empty() => format!("settings?section={name}"),
         _ => "settings".to_string(),
@@ -1136,7 +1151,12 @@ pub async fn welcome(
 
     let (windows_key, summon, tray, roots) = {
         let current = prefs.inner.lock().await;
-        let summon: String = current.hotkey.open_chords().next().unwrap_or_default().into();
+        let summon: String = current
+            .hotkey
+            .open_chords()
+            .next()
+            .unwrap_or_default()
+            .into();
         (
             current.hotkey.windows_key(),
             summon,
@@ -1187,12 +1207,18 @@ mod placing_the_settings_window {
     fn it_fits_a_screen_smaller_than_it_wants() {
         let (w, h) = fit(SETTINGS_SIZE, (1920.0, 1032.0), SETTINGS_LEAST);
 
-        assert!(w <= 1920.0 * ROOM && h <= 1032.0 * ROOM, "{w}x{h} does not fit");
+        assert!(
+            w <= 1920.0 * ROOM && h <= 1032.0 * ROOM,
+            "{w}x{h} does not fit"
+        );
     }
 
     #[test]
     fn it_keeps_its_size_where_there_is_room() {
-        assert_eq!(fit(SETTINGS_SIZE, (2560.0, 1400.0), SETTINGS_LEAST), SETTINGS_SIZE);
+        assert_eq!(
+            fit(SETTINGS_SIZE, (2560.0, 1400.0), SETTINGS_LEAST),
+            SETTINGS_SIZE
+        );
     }
 
     #[test]
@@ -1206,7 +1232,10 @@ mod placing_the_settings_window {
     #[test]
     fn it_fits_a_narrow_portrait_screen_without_overflowing() {
         let (w, h) = fit(SETTINGS_SIZE, (720.0, 1280.0), SETTINGS_LEAST);
-        assert!(w <= 720.0 * ROOM && h <= 1280.0 * ROOM, "{w}x{h} overflowed 720x1280");
+        assert!(
+            w <= 720.0 * ROOM && h <= 1280.0 * ROOM,
+            "{w}x{h} overflowed 720x1280"
+        );
 
         let (w2, h2) = fit(SETTINGS_SIZE, (864.0, 1536.0), SETTINGS_LEAST);
         assert!(
@@ -1225,7 +1254,10 @@ mod placing_the_settings_window {
     /// first screen's coordinates.
     #[test]
     fn it_is_centred_in_the_work_area_of_its_screen() {
-        assert_eq!(centre_in((1000, 800), (-1920, 0), (1920, 1040)), (-1460, 120));
+        assert_eq!(
+            centre_in((1000, 800), (-1920, 0), (1920, 1040)),
+            (-1460, 120)
+        );
     }
 
     /// Bigger than the work area, it is pinned to the top left rather than
@@ -1486,8 +1518,7 @@ pub async fn action_shortcuts(
     // The first kind each action applies to, in `ALL`'s order. That is the
     // group the panel files it under: an action on files and folders is a file
     // action, and a hundred rows in one alphabet was a list nobody could scan.
-    let mut first_kind: std::collections::HashMap<String, usize> =
-        std::collections::HashMap::new();
+    let mut first_kind: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
 
     for (position, kind) in crate::object::ObjectKind::ALL.iter().enumerate() {
         let shown: Vec<(String, String, Option<crate::action_keys::Shortcut>)> = actions
@@ -1600,7 +1631,9 @@ pub struct Imported {
 /// The dialog runs in Rust rather than in the window, which is why nothing in
 /// `capabilities/file-picker.json` grants a save: a window that could choose
 /// where to write is a window that could be talked into writing somewhere.
-pub async fn export_preferences(core: &'static crate::core::Core) -> Result<Option<String>, String> {
+pub async fn export_preferences(
+    core: &'static crate::core::Core,
+) -> Result<Option<String>, String> {
     let text = {
         let prefs = core.prefs.inner.lock().await;
         preferences_transfer::to_json(&prefs)?
@@ -1638,7 +1671,9 @@ pub async fn export_preferences(core: &'static crate::core::Core) -> Result<Opti
 /// not settings at all all end at a message with nothing written. Saving then
 /// goes through `set_preferences`, so an imported hotkey is rebound and an
 /// imported source list is rescanned, exactly as if it had been typed.
-pub async fn import_preferences(core: &'static crate::core::Core) -> Result<Option<Imported>, String> {
+pub async fn import_preferences(
+    core: &'static crate::core::Core,
+) -> Result<Option<Imported>, String> {
     let chosen = crate::pickers::pick(
         core,
         crate::presenter::DialogRequest::pick_file(

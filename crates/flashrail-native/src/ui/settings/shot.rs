@@ -1,0 +1,554 @@
+//! Dev/review visual screenshot capture mode (`--settings-shot [out_dir]`).
+//!
+//! Launches a real GPU-rendered GPUI `SettingsView` window backed by a richly
+//! seeded in-memory `FakeSettingsBrain` (zero writes to real user preferences),
+//! steps through representative panels, themes, and narrow drawer/search states,
+//! and writes real DWM-composed PNG captures using `tiny_skia::Pixmap::encode_png`.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use flashrail_core::ai::provider::{Provider, Wire};
+use flashrail_core::catalog::{Drive, Kind as DriveKind};
+use flashrail_core::commands::diagnostics::Diagnostics;
+use flashrail_core::commands::search::KnownBrowser;
+use flashrail_core::commands::store::{Installed, InstalledCommand, PermissionState};
+use flashrail_core::commands::system::VoiceStatus;
+use flashrail_core::dictation::assets::{Engine as DictationEngine, WhisperModel};
+use flashrail_core::dictation::history::{Entry as DictationEntry, Stats as DictationStats};
+use flashrail_core::dictation::models::AudioInputDevice;
+use flashrail_core::preferences::{Appearance, Theme};
+use flashrail_core::presenter::Look;
+use flashrail_core::quicklinks::store::Quicklink;
+use flashrail_core::snippets::store::Snippet;
+use flashrail_core::update::{Progress as UpdateProgress, UpdateState};
+use gpui_kit::{App, AsyncApp};
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Gdi::{
+    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
+    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
+};
+use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+
+use crate::ui::drain::{place_window_between_updates, show_window_between_updates};
+use crate::ui::guard::polled;
+use crate::ui::settings::brain::FakeSettingsBrain;
+use crate::ui::settings::search::PanelId;
+use crate::ui::settings::{open_settings_window, SettingsView};
+use crate::ui::theme;
+
+struct ShotSpec {
+    name: &'static str,
+    panel: PanelId,
+    theme: Theme,
+    width: i32,
+    height: i32,
+    drawer_open: bool,
+    search_query: Option<&'static str>,
+}
+
+const SHOTS: &[ShotSpec] = &[
+    ShotSpec {
+        name: "01_general_dark",
+        panel: PanelId::General,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 760,
+        drawer_open: false,
+        search_query: None,
+    },
+    ShotSpec {
+        name: "02_appearance_dark",
+        panel: PanelId::Appearance,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 760,
+        drawer_open: false,
+        search_query: None,
+    },
+    ShotSpec {
+        name: "03_appearance_light",
+        panel: PanelId::Appearance,
+        theme: Theme::FrostLight,
+        width: 1040,
+        height: 760,
+        drawer_open: false,
+        search_query: None,
+    },
+    ShotSpec {
+        name: "04_shortcuts_keymap",
+        panel: PanelId::Shortcuts,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 760,
+        drawer_open: false,
+        search_query: None,
+    },
+    ShotSpec {
+        name: "05_files_d332",
+        panel: PanelId::Files,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 760,
+        drawer_open: false,
+        search_query: None,
+    },
+    ShotSpec {
+        name: "06_websearch",
+        panel: PanelId::WebSearch,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 760,
+        drawer_open: false,
+        search_query: None,
+    },
+    ShotSpec {
+        name: "07_ai_provider",
+        panel: PanelId::Ai,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 760,
+        drawer_open: false,
+        search_query: None,
+    },
+    ShotSpec {
+        name: "08_dictation",
+        panel: PanelId::Dictation,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 760,
+        drawer_open: false,
+        search_query: None,
+    },
+    ShotSpec {
+        name: "09_about",
+        panel: PanelId::About,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 760,
+        drawer_open: false,
+        search_query: None,
+    },
+    ShotSpec {
+        name: "10_narrow_drawer_search",
+        panel: PanelId::General,
+        theme: Theme::Spectral,
+        width: 640,
+        height: 720,
+        drawer_open: true,
+        search_query: Some("theme"),
+    },
+];
+
+/// Runs the standalone Settings visual screenshot capture pass and exits cleanly.
+pub fn run(args: &[OsString]) -> Result<(), String> {
+    let mut out_dir = PathBuf::from("docs/media/settings-preview");
+    let mut only: Vec<String> = Vec::new();
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let s = arg.to_string_lossy();
+        if s == "--only" {
+            if let Some(val) = iter.next() {
+                for part in val.to_string_lossy().split(',') {
+                    let trimmed = part.trim();
+                    if !trimmed.is_empty() {
+                        only.push(trimmed.to_string());
+                    }
+                }
+            }
+        } else if !s.starts_with("--") {
+            out_dir = PathBuf::from(arg);
+        }
+    }
+
+    std::fs::create_dir_all(&out_dir)
+        .map_err(|e| format!("could not create screenshot directory: {e}"))?;
+
+    crate::enter_apartment().map_err(|e| e.to_string())?;
+    let brain = seeded_preview_brain();
+
+    gpui_kit::application().run(move |cx: &mut App| {
+        gpui_kit::init(cx);
+        cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+
+        let mut loaded = theme::Loaded::default();
+        for (family, outcome) in crate::fonts::register(cx) {
+            if outcome.is_ok() {
+                loaded.satoshi |= family == crate::fonts::SATOSHI_FAMILY;
+                loaded.inter |= family == crate::fonts::INTER_FAMILY;
+            }
+        }
+
+        let initial_look = Look::of(&Appearance::default());
+        theme::apply(initial_look, loaded, cx);
+
+        let opened = match open_settings_window(
+            brain.clone(),
+            initial_look,
+            loaded,
+            (1920.0, 1080.0),
+            Some("general"),
+            None,
+            cx,
+        ) {
+            Ok(opened) => opened,
+            Err(why) => {
+                eprintln!("settings-shot: could not open window: {why}");
+                cx.quit();
+                return;
+            }
+        };
+
+        let s_hwnd = opened.hwnd;
+        let window_handle = opened.window;
+        let view_handle = opened.view.clone();
+
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            polled("settings screenshot capture", async move {
+                show_window_between_updates(s_hwnd);
+                cx.background_executor()
+                    .timer(Duration::from_millis(450))
+                    .await;
+
+                let mut last_theme = Theme::Spectral;
+                for spec in SHOTS {
+                    if !only.is_empty() && !only.iter().any(|k| spec.name.contains(k.as_str())) {
+                        continue;
+                    }
+
+                    // Position and size window (in physical pixels scaled to monitor DPI).
+                    place_window_between_updates(s_hwnd, spec.width, spec.height);
+
+                    if spec.theme != last_theme {
+                        last_theme = spec.theme;
+                        let app = Appearance {
+                            theme: spec.theme,
+                            ..Appearance::default()
+                        };
+                        let look = Look::of(&app);
+                        let shown = flashrail_core::summon::apply_backdrop(
+                            s_hwnd,
+                            look.backdrop,
+                            look.tint_alpha,
+                            look.theme,
+                        );
+                        cx.update(|cx| theme::apply(look, loaded, cx));
+                        let face = theme::typeface(look.font, loaded);
+                        let _ = window_handle.update(cx, |_, _, cx| {
+                            view_handle.update(cx, |view: &mut SettingsView, cx| {
+                                view.set_frosted(shown, cx);
+                                view.set_look(look, face.clone(), cx);
+                            });
+                        });
+                    }
+
+                    let target_panel = spec.panel;
+                    let want_drawer = spec.drawer_open;
+                    let want_search = spec.search_query;
+                    let _ = window_handle.update(cx, |_, window, cx| {
+                        view_handle.update(cx, |view: &mut SettingsView, cx| {
+                            view.select_panel(target_panel, None, window, cx);
+                            view.set_drawer_open_for_preview(want_drawer, cx);
+                            view.set_search_query_for_preview(
+                                want_search.unwrap_or(""),
+                                window,
+                                cx,
+                            );
+                        });
+                    });
+
+                    // Allow GPUI layout, lazy FakeSettingsBrain hydration, and DWM composition to settle.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(420))
+                        .await;
+
+                    let dest = out_dir.join(format!("{}.png", spec.name));
+                    match capture_window_png(s_hwnd, &dest) {
+                        Ok((w, h)) => {
+                            println!("settings-shot: {} ({w}x{h})", dest.display());
+                        }
+                        Err(why) => {
+                            eprintln!("settings-shot: failed {}: {why}", spec.name);
+                        }
+                    }
+                }
+
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    view_handle.update(cx, |view: &mut SettingsView, cx| {
+                        view.will_close(window, cx);
+                    });
+                    window.remove_window();
+                });
+                cx.update(|cx| cx.quit());
+            })
+            .await
+        })
+        .detach();
+    });
+
+    Ok(())
+}
+
+fn capture_window_png(hwnd_raw: isize, dest: &Path) -> Result<(u32, u32), String> {
+    let h = HWND(hwnd_raw as *mut core::ffi::c_void);
+    let mut rect = RECT::default();
+    // SAFETY: local RECT written by DwmGetWindowAttribute / GetWindowRect.
+    unsafe {
+        let dwm_ok = DwmGetWindowAttribute(
+            h,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut rect as *mut RECT).cast(),
+            size_of::<RECT>() as u32,
+        )
+        .is_ok();
+        if !dwm_ok {
+            GetWindowRect(h, &mut rect).map_err(|e| format!("GetWindowRect: {e}"))?;
+        }
+    }
+
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    if width <= 0 || height <= 0 {
+        return Err(format!("invalid window bounds {width}x{height}"));
+    }
+
+    let mut bgra = vec![0u8; (width * height * 4) as usize];
+    // SAFETY: GDI DC and bitmap created and destroyed within this frame; buffer sized to match.
+    unsafe {
+        let screen = GetDC(None);
+        let memory = CreateCompatibleDC(Some(screen));
+        let bitmap = CreateCompatibleBitmap(screen, width, height);
+        let previous = SelectObject(memory, bitmap.into());
+        BitBlt(
+            memory,
+            0,
+            0,
+            width,
+            height,
+            Some(screen),
+            rect.left,
+            rect.top,
+            SRCCOPY,
+        )
+        .map_err(|e| format!("BitBlt: {e}"))?;
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        GetDIBits(
+            memory,
+            bitmap,
+            0,
+            height as u32,
+            Some(bgra.as_mut_ptr().cast()),
+            &mut info,
+            DIB_RGB_COLORS,
+        );
+        SelectObject(memory, previous);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(memory);
+        ReleaseDC(None, screen);
+    }
+
+    let mut pixmap = tiny_skia::Pixmap::new(width as u32, height as u32)
+        .ok_or_else(|| "could not allocate Pixmap".to_string())?;
+    for (src, dst) in bgra
+        .chunks_exact(4)
+        .zip(pixmap.data_mut().chunks_exact_mut(4))
+    {
+        dst[0] = src[2];
+        dst[1] = src[1];
+        dst[2] = src[0];
+        dst[3] = 255;
+    }
+
+    let png = pixmap
+        .encode_png()
+        .map_err(|e| format!("encode_png failed: {e}"))?;
+    std::fs::write(dest, png).map_err(|e| format!("write {}: {e}", dest.display()))?;
+    Ok((width as u32, height as u32))
+}
+
+fn seeded_preview_brain() -> Arc<FakeSettingsBrain> {
+    let brain = Arc::new(FakeSettingsBrain::new());
+    brain.with_state(|s| {
+        s.prefs.ai.provider = "openai".to_string();
+        s.prefs.ai.providers = vec![
+            Provider {
+                id: "openai".to_string(),
+                name: "OpenAI".to_string(),
+                wire: Wire::OpenAi,
+                base_url: "https://api.openai.com/v1".to_string(),
+                api_key: "sk-preview-masked-key".to_string(),
+                model: "gpt-5.2".to_string(),
+            },
+            Provider {
+                id: "claudeCode".to_string(),
+                name: "Claude Code".to_string(),
+                wire: Wire::ClaudeCode,
+                base_url: String::new(),
+                api_key: String::new(),
+                model: String::new(),
+            },
+        ];
+        s.prefs.files.roots = vec![r"C:\Users\Brandon\Projects".to_string()];
+        s.drives = vec![
+            Drive {
+                root: r"C:\".to_string(),
+                label: "Windows SSD".to_string(),
+                kind: DriveKind::Fixed,
+                indexed: true,
+            },
+            Drive {
+                root: r"D:\".to_string(),
+                label: "Media".to_string(),
+                kind: DriveKind::Fixed,
+                indexed: false,
+            },
+        ];
+        s.browsers = vec![
+            KnownBrowser {
+                name: "Chrome".to_string(),
+                program: Some("chrome.exe".to_string()),
+            },
+            KnownBrowser {
+                name: "Edge".to_string(),
+                program: Some("msedge.exe".to_string()),
+            },
+        ];
+        s.snippets = vec![
+            Snippet {
+                id: "s1".into(),
+                name: "Email sign-off".into(),
+                keyword: ";sig".into(),
+                content: "Best,\nBrandon".into(),
+                whole_word: true,
+                ..Snippet::default()
+            },
+            Snippet {
+                id: "s2".into(),
+                name: "Today ISO date".into(),
+                keyword: ";date".into(),
+                content: "{date}".into(),
+                whole_word: true,
+                ..Snippet::default()
+            },
+        ];
+        s.quicklinks = vec![
+            Quicklink {
+                id: "q1".into(),
+                name: "Rust Docs".into(),
+                link: "https://docs.rs/{query}".into(),
+                keyword: "rs".into(),
+                ..Quicklink::default()
+            },
+            Quicklink {
+                id: "q2".into(),
+                name: "GitHub Issues".into(),
+                link: "https://github.com/issues?q={query}".into(),
+                keyword: "gh".into(),
+                ..Quicklink::default()
+            },
+        ];
+        s.devices = vec![
+            AudioInputDevice {
+                id: "mic-1".into(),
+                name: "Shure MV7 USB".into(),
+                is_default: true,
+            },
+            AudioInputDevice {
+                id: "mic-2".into(),
+                name: "AirPods Pro Hands-Free".into(),
+                is_default: false,
+            },
+        ];
+        s.whisper_models = vec![
+            WhisperModel {
+                id: "small.en".into(),
+                label: "Small (recommended)".into(),
+                size_bytes: 487_614_201,
+                installed: true,
+                engine: DictationEngine::Whisper,
+            },
+            WhisperModel {
+                id: "parakeet-v3".into(),
+                label: "Parakeet v3 (fast, punctuates)".into(),
+                size_bytes: 652_183_999,
+                installed: false,
+                engine: DictationEngine::Parakeet,
+            },
+        ];
+        s.dictation_history = vec![DictationEntry {
+            at: 1_700_000_000,
+            text: "Ship the Raycast-calm compact Settings layout after visual review.".into(),
+            words: 10,
+            spoken_ms: 3_200,
+            transcribe_ms: 280,
+            provider: "local".into(),
+            model: "small.en".into(),
+            app: Some("Code.exe".into()),
+        }];
+        s.dictation_stats = DictationStats {
+            dictations: 48,
+            total_words: 3_420,
+            spoken_seconds: 1_180,
+            words_per_minute: 174,
+            seconds_saved: 3_950,
+        };
+        s.piper_voices = vec![VoiceStatus {
+            id: "en_US-amy-medium".into(),
+            label: "Amy".into(),
+            locale: "English (US)".into(),
+            note: "Warm and even. The one to try first.".into(),
+            installed: true,
+            bytes: 63_201_294,
+        }];
+        s.installed_extensions = vec![Installed {
+            extension: "github".into(),
+            title: "GitHub".into(),
+            icon: None,
+            commands: vec![InstalledCommand {
+                id: "github.search".into(),
+                title: "Search Repositories".into(),
+                subtitle: "GitHub".into(),
+                mode: "view".into(),
+                runnable: true,
+            }],
+            source: "store".into(),
+            revision: "a1b2c3d".into(),
+            path: String::new(),
+            installed_at: 1_700_000_000,
+            permissions: vec![PermissionState {
+                capability: flashrail_core::action::Capability::Network,
+                plainly: "Reach the network",
+                granted: true,
+            }],
+        }];
+        s.diagnostics = Diagnostics {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            data_dir: r"C:\Users\Brandon\AppData\Roaming\Flashrail".into(),
+            everything_running: true,
+            indexed_commands: 1_428,
+            launched_entries: 94,
+            node_installed: true,
+            ..Diagnostics::default()
+        };
+        s.update_state = UpdateState {
+            progress: UpdateProgress::UpToDate,
+            current: env!("CARGO_PKG_VERSION").to_string(),
+            checked_recently: true,
+        };
+    });
+    brain
+}

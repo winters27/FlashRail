@@ -61,6 +61,10 @@ pub enum Command {
     /// A compact launcher's field went from empty to typed (`true`) or back: open the results
     /// downward from the bar, or close them up to it.
     Fold(bool),
+    /// Open or focus the native Settings window, optionally navigating to a deep-link section.
+    OpenSettings(Option<String>),
+    /// Close the native Settings window cleanly if open and answer once closed.
+    CloseSettings(Done),
 }
 
 impl Command {
@@ -86,6 +90,8 @@ impl Command {
             Command::Trim(_) => "trim",
             Command::PressureOver => "pressure over",
             Command::Fold(_) => "fold",
+            Command::OpenSettings(_) => "open settings",
+            Command::CloseSettings(_) => "close settings",
         }
     }
 }
@@ -109,6 +115,8 @@ impl std::fmt::Debug for Command {
             Command::Trim(level) => write!(f, "Trim({level:?})"),
             Command::PressureOver => f.write_str("PressureOver"),
             Command::Fold(open) => write!(f, "Fold({open})"),
+            Command::OpenSettings(section) => write!(f, "OpenSettings({section:?})"),
+            Command::CloseSettings(_) => f.write_str("CloseSettings"),
         }
     }
 }
@@ -194,6 +202,8 @@ pub struct NativeShell {
     send: Sender,
     /// The launcher's HWND, 0 while it has no window.
     launcher: AtomicIsize,
+    /// The Settings window's HWND, 0 while closed.
+    settings: AtomicIsize,
     /// The last commands the drain applied, newest last, so a real-window case that waits in
     /// vain can say how the driver got where it is (CB2 M5). A few bytes a command, no
     /// allocation once full; nothing runs to keep it.
@@ -205,6 +215,7 @@ impl NativeShell {
         NativeShell {
             send,
             launcher: AtomicIsize::new(0),
+            settings: AtomicIsize::new(0),
             applied: std::sync::Mutex::new(std::collections::VecDeque::with_capacity(APPLIED_KEPT)),
         }
     }
@@ -246,6 +257,30 @@ impl NativeShell {
         let hwnd = self.launcher.load(Ordering::SeqCst);
         (hwnd != 0).then_some(hwnd)
     }
+
+    /// Records the native Settings window handle, or 0 once closed.
+    pub fn set_settings(&self, hwnd: isize) {
+        self.settings.store(hwnd, Ordering::SeqCst);
+    }
+
+    fn settings(&self) -> Option<isize> {
+        let hwnd = self.settings.load(Ordering::SeqCst);
+        (hwnd != 0).then_some(hwnd)
+    }
+}
+
+/// Parses an optional `section=<id>` query parameter from a Settings route.
+pub fn parse_settings_route(route: &str) -> Option<String> {
+    let (_, query) = route.split_once('?')?;
+    for pair in query.split('&') {
+        if let Some(value) = pair.strip_prefix("section=") {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// Whether the window `hwnd` is on the screen.
@@ -273,13 +308,13 @@ impl Shell for NativeShell {
     fn visible(&self, window: Window) -> bool {
         match window {
             Window::Launcher => self.launcher().is_some_and(is_visible),
-            // No other window is drawn natively yet, so none is on the screen.
+            Window::Settings => self.settings().is_some_and(is_visible),
             _ => false,
         }
     }
 
     fn anything_visible(&self) -> bool {
-        self.visible(Window::Launcher)
+        self.visible(Window::Launcher) || self.visible(Window::Settings)
     }
 
     fn launcher_hwnd(&self) -> Option<isize> {
@@ -287,7 +322,7 @@ impl Shell for NativeShell {
     }
 
     fn own_windows(&self) -> Vec<isize> {
-        self.launcher().into_iter().collect()
+        self.launcher().into_iter().chain(self.settings()).collect()
     }
 
     fn resize_launcher(&self, size: LauncherSize) {
@@ -310,17 +345,32 @@ impl Shell for NativeShell {
         self.send.send(Command::TrayMenu(at));
     }
 
-    fn can_open(&self, _window: Window) -> bool {
-        false
+    fn can_open(&self, window: Window) -> bool {
+        matches!(window, Window::Settings)
     }
 
-    fn open(&self, window: Window, _route: &str) -> Result<(), NotNative> {
-        Err(NotNative(window))
+    fn open(&self, window: Window, route: &str) -> Result<(), NotNative> {
+        match window {
+            Window::Settings => {
+                self.send
+                    .send(Command::OpenSettings(parse_settings_route(route)));
+                Ok(())
+            }
+            other => Err(NotNative(other)),
+        }
     }
 
-    fn put_away(&self, _window: Window) -> PutAway {
-        // Nothing but the launcher is drawn, and it is put away by `dismiss`.
-        Box::pin(std::future::ready(()))
+    fn put_away(&self, window: Window) -> PutAway {
+        match window {
+            Window::Settings => {
+                let (done, closed) = async_channel::bounded(1);
+                self.send.send(Command::CloseSettings(done));
+                Box::pin(async move {
+                    let _ = closed.recv().await;
+                })
+            }
+            _ => Box::pin(std::future::ready(())),
+        }
     }
 
     fn dialog(&self, request: DialogRequest) -> DialogFuture {
@@ -451,5 +501,42 @@ mod tests {
             dropped.as_mut().poll(&mut context).is_ready(),
             "a quit left it waiting"
         );
+    }
+
+    #[test]
+    fn settings_window_is_native_and_routes_sections_cleanly() {
+        let (send, receive) = queue();
+        let shell = NativeShell::new(send);
+        assert!(shell.can_open(Window::Settings));
+        assert!(!shell.can_open(Window::Ask));
+        assert!(shell.open(Window::Settings, "settings").is_ok());
+        assert!(shell
+            .open(Window::Settings, "settings?section=appearance")
+            .is_ok());
+        assert!(shell.open(Window::Ask, "ask").is_err());
+
+        let read: Vec<String> = std::iter::from_fn(|| receive.try_recv().ok())
+            .map(|c| format!("{c:?}"))
+            .collect();
+        assert_eq!(
+            read,
+            ["OpenSettings(None)", "OpenSettings(Some(\"appearance\"))"]
+        );
+
+        shell.set_launcher(0x10);
+        shell.set_settings(0x20);
+        assert_eq!(shell.own_windows(), vec![0x10, 0x20]);
+        shell.set_settings(0);
+        assert_eq!(shell.own_windows(), vec![0x10]);
+
+        let mut close_fut = shell.put_away(Window::Settings);
+        let waker = std::task::Waker::noop();
+        let mut ctx = std::task::Context::from_waker(waker);
+        assert!(close_fut.as_mut().poll(&mut ctx).is_pending());
+        let Ok(Command::CloseSettings(done)) = receive.try_recv() else {
+            panic!("CloseSettings was not queued");
+        };
+        done.try_send(()).expect("done signal sent");
+        assert!(close_fut.as_mut().poll(&mut ctx).is_ready());
     }
 }

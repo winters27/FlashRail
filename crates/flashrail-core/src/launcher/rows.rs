@@ -226,6 +226,8 @@ pub enum Enter {
     OpenFile,
     /// A snippet: with holes to fill it is a view of its own, without it is a launch.
     Snippet,
+    /// Opens the native Settings window, optionally scrolled/routed to a section.
+    OpenSettings(Option<String>),
     /// A view of its own the launcher does not draw natively yet, named.
     View(&'static str),
     /// What was typed, asked of the AI as Tab asks it: Quick AI's fallback command (D235).
@@ -268,12 +270,6 @@ pub fn view_of_id(id: &str) -> Option<&'static str> {
         "flashrail:clipboard" => "the clipboard history",
         "flashrail:store" | "flashrail:store-updates" => "the store",
         "flashrail:ask" => "AI Chat",
-        id if id
-            .strip_prefix("flashrail:")
-            .is_some_and(|target| settings_section_of(target).is_some()) =>
-        {
-            "Settings"
-        }
         _ => return None,
     })
 }
@@ -319,9 +315,19 @@ pub fn enter(row: &Row) -> Enter {
         "note" | "reminder" | "font" | "display-mode" => return Enter::KindPrimary,
         "extensions-behind" => return Enter::ApplyUpdates,
         "file-setup" => return Enter::SetUpFileSearch,
-        // A setting's row opens its panel of Flashrail's settings.
-        "flashrail-setting" => return Enter::View("Settings"),
+        // A setting's row opens its panel of Flashrail's settings natively.
+        "flashrail-setting" => {
+            let section = (!row.target.trim().is_empty()).then(|| row.target.clone());
+            return Enter::OpenSettings(section);
+        }
         _ => {}
+    }
+    if let Some(section) = row
+        .id
+        .strip_prefix("flashrail:")
+        .and_then(settings_section_of)
+    {
+        return Enter::OpenSettings(section.map(str::to_string));
     }
     if let Some(view) = view_of_id(&row.id) {
         return Enter::View(view);
@@ -614,14 +620,22 @@ mod tests {
             source("view", "Notion", "Search pages", "Extensions"),
             "Notion \u{b7} Search pages"
         );
-        assert_eq!(source("no-view", "Notion", "Notion", "Extensions"), "Notion");
+        assert_eq!(
+            source("no-view", "Notion", "Notion", "Extensions"),
+            "Notion"
+        );
         assert_eq!(source("view", "Notion", "", "Extensions"), "Notion");
     }
 
     #[test]
     fn an_application_and_an_emoji_say_nothing_after_their_title() {
         assert_eq!(
-            source("app", "Applications", "C:\\Program Files\\x.exe", "Applications"),
+            source(
+                "app",
+                "Applications",
+                "C:\\Program Files\\x.exe",
+                "Applications"
+            ),
             ""
         );
         assert_eq!(source("emoji", "Emoji", "\u{1f525}", "Emoji"), "");
@@ -632,7 +646,10 @@ mod tests {
                 source("setting", "Windows Settings", "Display", heading),
                 "Display"
             );
-            assert_eq!(source("setting", "Control Panel", "Mouse", heading), "Mouse");
+            assert_eq!(
+                source("setting", "Control Panel", "Mouse", heading),
+                "Mouse"
+            );
         }
     }
 
@@ -806,11 +823,20 @@ mod tests {
             strong: false,
         };
         let shown = row(&recent);
-        assert_eq!((shown.group.as_str(), shown.source.as_str()), ("Recents", "System"));
+        assert_eq!(
+            (shown.group.as_str(), shown.source.as_str()),
+            ("Recents", "System")
+        );
         assert_eq!(shown.kind, "Windows Setting");
-        let own = crate::registry::SearchResult { heading: None, ..recent };
+        let own = crate::registry::SearchResult {
+            heading: None,
+            ..recent
+        };
         let shown = row(&own);
-        assert_eq!((shown.group.as_str(), shown.source.as_str()), ("Windows Settings", "System"));
+        assert_eq!(
+            (shown.group.as_str(), shown.source.as_str()),
+            ("Windows Settings", "System")
+        );
     }
 
     /// A row's shortcut is Windows' own for what it opens (D274): File Explorer's Win+E by its
@@ -833,13 +859,19 @@ mod tests {
             heading: None,
             strong: false,
         };
-        let shortcut = |mode: &str, title: &str, target: &str| row(&result(mode, title, target)).shortcut;
+        let shortcut =
+            |mode: &str, title: &str, target: &str| row(&result(mode, title, target)).shortcut;
         assert_eq!(
             shortcut("app", "File Explorer", r"C:\Windows\explorer.exe").as_deref(),
             Some("Win+E")
         );
         assert_eq!(
-            shortcut("app", "Files", r"shell:AppsFolder\Microsoft.Windows.Explorer").as_deref(),
+            shortcut(
+                "app",
+                "Files",
+                r"shell:AppsFolder\Microsoft.Windows.Explorer"
+            )
+            .as_deref(),
             Some("Win+E"),
             "by its target, whatever it is titled"
         );
@@ -862,8 +894,12 @@ mod tests {
             Some("Ctrl+Shift+Escape")
         );
         assert_eq!(
-            shortcut("app", "Snipping Tool", r"shell:AppsFolder\Microsoft.ScreenSketch_8wekyb3d8bbwe!App")
-                .as_deref(),
+            shortcut(
+                "app",
+                "Snipping Tool",
+                r"shell:AppsFolder\Microsoft.ScreenSketch_8wekyb3d8bbwe!App"
+            )
+            .as_deref(),
             Some("Win+Shift+S")
         );
         assert_eq!(shortcut("app", "Notepad", r"C:\Windows\notepad.exe"), None);
@@ -879,9 +915,19 @@ mod tests {
             replace: true,
             argument: None,
         }];
-        let mine = bound(row(&result("app", "File Explorer", r"C:\Windows\explorer.exe")), &bindings);
-        assert_eq!(mine.shortcut.as_deref(), Some("Ctrl+Shift+F"), "the person's binding wins");
-        let other = bound(row(&result("app", "Notepad", r"C:\Windows\notepad.exe")), &bindings);
+        let mine = bound(
+            row(&result("app", "File Explorer", r"C:\Windows\explorer.exe")),
+            &bindings,
+        );
+        assert_eq!(
+            mine.shortcut.as_deref(),
+            Some("Ctrl+Shift+F"),
+            "the person's binding wins"
+        );
+        let other = bound(
+            row(&result("app", "Notepad", r"C:\Windows\notepad.exe")),
+            &bindings,
+        );
         assert_eq!(other.shortcut, None);
         assert_eq!(
             crate::launcher::footer::keycaps("Ctrl+Shift+Escape"),
@@ -1059,7 +1105,10 @@ mod tests {
         // The heading, what follows the title, the kind on the right.
         assert_eq!(heading_of("cli"), Some("Applications"));
         assert_eq!(heading_of("cli"), heading_of("app"));
-        assert_eq!(source("cli", "Application", "C:\\x\\rg.exe", "Applications"), "");
+        assert_eq!(
+            source("cli", "Application", "C:\\x\\rg.exe", "Applications"),
+            ""
+        );
         assert_eq!(kind("cli", "Application"), "Application");
         // A path is not its source: the row says what it is and not where it lives.
         assert!(!keeps_tail("cli"));
@@ -1072,7 +1121,14 @@ mod tests {
         assert_ne!(root_kind("cli"), root_kind("exe"));
         // The icon: a file to draw from, as an application's.
         assert_eq!(
-            icon_of("cli", Some("C:\\t\\rg.exe"), None, "", "C:\\l\\rg.exe", "rg"),
+            icon_of(
+                "cli",
+                Some("C:\\t\\rg.exe"),
+                None,
+                "",
+                "C:\\l\\rg.exe",
+                "rg"
+            ),
             Icon::File {
                 path: "C:\\t\\rg.exe".into(),
                 letter: "R".into()
@@ -1086,14 +1142,13 @@ mod tests {
         assert_eq!(open_word(Some(&own)), Some("Open in Browser"));
     }
 
-    /// Every route to Flashrail's settings names the Settings view the native launcher does not draw
-    /// yet: Enter on each builtin whose command opens the settings window (the table the builtin
-    /// action opens it from), Enter on a setting's row, a command run by its id, and the action
-    /// panel's entries that open a settings panel.
+    /// Every route to Flashrail's settings opens the native Settings window:
+    /// Enter on each builtin in `SETTINGS_BUILTINS`, Enter on a `flashrail-setting` row,
+    /// a summon running one by id, and the action panel's entries that open Settings.
     #[test]
     fn every_route_to_the_settings_names_the_settings_view() {
         let builtins = crate::registry::builtins();
-        for (target, _) in SETTINGS_BUILTINS {
+        for (target, expected_section) in SETTINGS_BUILTINS {
             let record = builtins
                 .iter()
                 .find(|record| record.entrypoint == *target)
@@ -1104,12 +1159,15 @@ mod tests {
                 target: record.entrypoint.clone(),
                 ..Row::default()
             };
-            assert_eq!(enter(&opened), Enter::View("Settings"), "{target}");
             assert_eq!(
-                crate::launcher::enter::summoned(&crate::presenter::Summon::Run(record.id.clone()))
-                    .as_deref(),
-                Some("Settings is not in Flashrail yet"),
-                "a run of {target}"
+                enter(&opened),
+                Enter::OpenSettings(expected_section.map(str::to_string)),
+                "{target}"
+            );
+            assert_eq!(
+                crate::launcher::enter::summoned(&crate::presenter::Summon::Run(record.id.clone())),
+                None,
+                "a run of {target} should launch natively, not say not drawn"
             );
         }
         let setting = Row {
@@ -1118,17 +1176,16 @@ mod tests {
             target: "appearance".into(),
             ..Row::default()
         };
-        assert_eq!(enter(&setting), Enter::View("Settings"));
+        assert_eq!(
+            enter(&setting),
+            Enter::OpenSettings(Some("appearance".to_string()))
+        );
         for action in [
             "flashrail.openOwnSetting",
             "flashrail.row.preferences",
             "flashrail.row.shortcut",
         ] {
-            assert_eq!(
-                crate::launcher::panel::view_of(action),
-                Some("Settings"),
-                "{action}"
-            );
+            assert_eq!(crate::launcher::panel::view_of(action), None, "{action}");
         }
         assert_eq!(view_of_id("flashrail:ask"), Some("AI Chat"));
     }

@@ -21,8 +21,8 @@ use flashrail_core::launcher::panel::{self, PanelKey};
 use flashrail_core::launcher::preview;
 use flashrail_core::launcher::question::{self, Button, CardStep};
 use flashrail_core::launcher::rows::{moved, selection_after, Row};
-use flashrail_core::questions::FrontQuestion;
 use flashrail_core::navigation::Move;
+use flashrail_core::questions::FrontQuestion;
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     div, img, point, prelude::*, px, AnyElement, BoxShadow, ClickEvent, Context, Entity,
@@ -685,7 +685,8 @@ pub struct LauncherView {
     /// that knows where it is), and where the pointer is: a control is lit when the pointer is
     /// inside the bounds it was last painted at, never by a hover event that a control no longer
     /// drawn would never end.
-    footer_at: std::rc::Rc<std::cell::RefCell<Vec<(&'static str, gpui_kit::Bounds<gpui_kit::Pixels>)>>>,
+    footer_at:
+        std::rc::Rc<std::cell::RefCell<Vec<(&'static str, gpui_kit::Bounds<gpui_kit::Pixels>)>>>,
     footer_drawn: Vec<(&'static str, gpui_kit::Bounds<gpui_kit::Pixels>)>,
     footer_last: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
     mouse: gpui_kit::Point<gpui_kit::Pixels>,
@@ -1778,12 +1779,13 @@ impl LauncherView {
         .detach();
     }
 
-    /// A route to Flashrail's settings (Ctrl and comma, the Flashrail menu's entries, the unset chip's
-    /// press): named in place of the list, and nothing asked of the brain, as for every view
-    /// the native launcher does not draw yet. `section` is where the route would land.
-    fn settings(&mut self, section: Option<String>, cx: &mut Context<Self>) {
-        let _ = section;
-        self.refused(flashrail_core::launcher::enter::settings_not_drawn(), cx);
+    /// Opens the native GPUI Settings window (Ctrl+, the Flashrail menu's entries,
+    /// or clicking an unconfigured AI chip), routing directly to `section` when given.
+    /// Does not send `Command::Hide`: `commands::settings::open_settings` calls
+    /// `summon::forget_foreground()` and `dismiss()` strictly after opening Settings
+    /// so Windows foreground focus lands cleanly on the Settings window.
+    fn settings(&mut self, section: Option<String>, _cx: &mut Context<Self>) {
+        self.brain.open_settings(section);
     }
 
     /// The field focused, and its text selected so the next key replaces it, unless
@@ -2685,7 +2687,12 @@ impl LauncherView {
                         let drawn = self.icons.mark(
                             SPARKLE,
                             QUICK_AI_MARK as u32,
-                            (fill_of(colour).0, fill_of(colour).1, fill_of(colour).2, alpha),
+                            (
+                                fill_of(colour).0,
+                                fill_of(colour).1,
+                                fill_of(colour).2,
+                                alpha,
+                            ),
                         );
                         copies.push(
                             img(drawn)
@@ -2706,7 +2713,13 @@ impl LauncherView {
                     .relative()
                     .size(px(QUICK_AI_MARK))
                     .children(copies)
-                    .child(img(white).absolute().top_0().left_0().size(px(QUICK_AI_MARK)))
+                    .child(
+                        img(white)
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size(px(QUICK_AI_MARK)),
+                    )
                     .into_any_element()
             }
         };
@@ -2995,10 +3008,15 @@ impl LauncherView {
             return None;
         };
         let device = |logical: f32| (logical * scale).round().max(0.0) as u32;
-        let (w, h, s) = (device(width), device(height), (scale * 1000.0).round() as u32);
-        let same = self.grain.as_ref().is_some_and(|g| {
-            (g.width, g.height, g.scale) == (w, h, s) && g.material == m
-        });
+        let (w, h, s) = (
+            device(width),
+            device(height),
+            (scale * 1000.0).round() as u32,
+        );
+        let same = self
+            .grain
+            .as_ref()
+            .is_some_and(|g| (g.width, g.height, g.scale) == (w, h, s) && g.material == m);
         if !same {
             use crate::ui::material::{reflection, spill};
             let peak = m.light.intensity;
@@ -3065,8 +3083,8 @@ impl LauncherView {
         let Some(since) = self.light_since else {
             return (1.0, 1.0);
         };
-        let t = (now.saturating_duration_since(since).as_secs_f32() * 1000.0 / RISE_MS)
-            .clamp(0.0, 1.0);
+        let t =
+            (now.saturating_duration_since(since).as_secs_f32() * 1000.0 / RISE_MS).clamp(0.0, 1.0);
         // Out of the summon on an ease that settles: quick at first, gentle at the end.
         let eased = 1.0 - (1.0 - t).powi(3);
         (0.4 + 0.6 * eased, 2.0 - eased)
@@ -3184,10 +3202,8 @@ impl LauncherView {
                                 view.status = footer::sentence(&why);
                                 cx.notify();
                             }
-                            Ok(asker) if asker.ready => view.refused(
-                                flashrail_core::launcher::enter::not_drawn("AI Chat"),
-                                cx,
-                            ),
+                            Ok(asker) if asker.ready => view
+                                .refused(flashrail_core::launcher::enter::not_drawn("AI Chat"), cx),
                             Ok(_) => view.chip_pressed(cx),
                         });
                     })
@@ -4169,7 +4185,9 @@ impl LauncherView {
 
     /// The question card drawn, and its state: the question's id and the focused button.
     pub fn card(&self) -> Option<(u64, Button)> {
-        self.card.as_ref().map(|(front, card)| (front.id, card.focus))
+        self.card
+            .as_ref()
+            .map(|(front, card)| (front.id, card.focus))
     }
 
     /// The card's buttons as the last frame drew them: each one's id, face, words, and whether
@@ -4186,7 +4204,12 @@ impl LauncherView {
     /// The card over the search row and the list, on its scrim (SECTION-CS3 4.2): its title,
     /// its text, the countdown or the questions waiting behind it, and its two buttons in
     /// Windows' order. Nothing about it animates.
-    fn card_element(&mut self, frame_height: f32, across: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn card_element(
+        &mut self,
+        frame_height: f32,
+        across: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let (front, card) = self.card.clone()?;
         let inks = self.colours.card;
         let now = cx.background_executor().now();
@@ -4204,7 +4227,11 @@ impl LauncherView {
             .debug_selector(|| "card".to_string())
             .track_focus(&self.card_focus)
             .role(Role::Dialog)
-            .aria_label(question::announced(&front.title, &front.text, &front.cancel))
+            .aria_label(question::announced(
+                &front.title,
+                &front.text,
+                &front.cancel,
+            ))
             .w(px(width))
             .relative()
             .flex()
@@ -4217,7 +4244,9 @@ impl LauncherView {
             .bg(inks.face)
             // The ring is a 1 px spread drawn behind the face, not a border: a border is painted
             // over the card's children, and it hid the lit top edge drawn on it.
-            .shadow(vec![BoxShadow::new(px(0.), px(0.), inks.ring).spread_radius(px(1.))])
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(0.), inks.ring).spread_radius(px(1.))
+            ])
             // A press on the card's body answers nothing, and reaches nothing under it.
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 guard("a press on the card", || cx.stop_propagation())
@@ -4357,10 +4386,13 @@ impl LauncherView {
             .text_color(ink)
             .whitespace_nowrap()
             .child(words);
-        self.pointed_at(id, element, cx)
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                guard("a press on the card's button", || view.card_clicked(which, cx))
-            }))
+        self.pointed_at(id, element, cx).on_click(cx.listener(
+            move |view, _: &ClickEvent, _, cx| {
+                guard("a press on the card's button", || {
+                    view.card_clicked(which, cx)
+                })
+            },
+        ))
     }
 
     /// The footer while a card is up: `Tab` Choose, then `Enter` and the focused button's word,
@@ -4373,7 +4405,9 @@ impl LauncherView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
         let colours = self.colours;
-        let split = colours.spectral.map_or(colours.hairline_strong, |s| s.border);
+        let split = colours
+            .spectral
+            .map_or(colours.hairline_strong, |s| s.border);
         let choose = self.hint_element(
             "card-tab",
             vec![footer::legend("Tab")],
@@ -4813,7 +4847,11 @@ fn bevel_element(
         row => (ring + thickness + (row - 1) as f32, 1.0),
     };
     let (inward, tall) = (inward / scale, tall / scale);
-    let y = if at_top { inward } else { height - inward - tall };
+    let y = if at_top {
+        inward
+    } else {
+        height - inward - tall
+    };
     light_run(
         90.,
         colour.opacity(run.from * strength),
@@ -4896,7 +4934,11 @@ fn window_light(
             .overflow_hidden()
     };
     let top = band("window-light")
-        .children(spill(&m, width).iter().map(|glow| glow_element(glow, white, 0.0)))
+        .children(
+            spill(&m, width)
+                .iter()
+                .map(|glow| glow_element(glow, white, 0.0)),
+        )
         .children(grain.map(|g| grain_element(g.top.clone(), m.grain_scale, rise, scale)))
         .children(
             bevel(&m, width, 1.0)
@@ -5256,7 +5298,8 @@ fn engine_badge(engine: &str, colours: RowColours, selected: bool) -> gpui_kit::
 /// A plain globe in `colour` filling `bounds`: its rim, a meridian and the equator, as strokes.
 fn paint_globe(bounds: gpui_kit::Bounds<gpui_kit::Pixels>, colour: Hsla, window: &mut Window) {
     let unit = bounds.size.width / 24.0;
-    let at = |x: f32, y: f32| gpui_kit::point(bounds.origin.x + unit * x, bounds.origin.y + unit * y);
+    let at =
+        |x: f32, y: f32| gpui_kit::point(bounds.origin.x + unit * x, bounds.origin.y + unit * y);
     let mut stroke = gpui_kit::PathBuilder::stroke(unit * 2.0);
     let rim = gpui_kit::point(unit * 10.5, unit * 10.5);
     stroke.move_to(at(1.5, 12.0));
@@ -5573,9 +5616,7 @@ impl LauncherView {
                                 .child(img(image).size_full().object_fit(ObjectFit::Contain)),
                         )
                     }
-                    Held::Answered(None) | Held::Failed => {
-                        slot.child(lettered(&letter, colours))
-                    }
+                    Held::Answered(None) | Held::Failed => slot.child(lettered(&letter, colours)),
                     Held::Asking | Held::Unknown => slot,
                 }
             }
@@ -5729,7 +5770,9 @@ impl LauncherView {
                 .rounded(px(TILE_RADIUS))
                 .bg(colours.chip)
                 .when_some(colours.spectral, |this, s| {
-                    this.rounded(px(KEY_RADIUS)).border_1().border_color(s.border)
+                    this.rounded(px(KEY_RADIUS))
+                        .border_1()
+                        .border_color(s.border)
                 })
                 .text_size(px(CHIP_SIZE))
                 .font_features(crate::ui::theme::tracked(face, TRACK_MICRO))
@@ -5775,7 +5818,11 @@ impl LauncherView {
                 .line_height(px(meta_line))
                 .text_color(secondary)
                 // A page's or a tab's address marked where it matched (D217 d), as a title is.
-                .child(highlighted(&row.source, &row.source_matched, colours.matched));
+                .child(highlighted(
+                    &row.source,
+                    &row.source_matched,
+                    colours.matched,
+                ));
             if row.keep_tail {
                 text.text_ellipsis_start()
             } else {
@@ -5961,9 +6008,7 @@ impl LauncherView {
                 .pb(px(HEADING_BELOW))
                 .text_size(px(META_SIZE))
                 .map(|this| match self.colours.spectral {
-                    Some(s) => this
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(s.heading),
+                    Some(s) => this.font_weight(FontWeight::SEMIBOLD).text_color(s.heading),
                     None => this
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(self.colours.meta),
@@ -6560,19 +6605,18 @@ impl LauncherView {
         let asker = self.ai_chip(window, cx);
         // In the bar while the field is empty, and still there when something said below it
         // opened the fold.
-        let favorites = if self.compact.is_some_and(|compact| compact.favorites)
-            && self.query(cx).is_empty()
-        {
-            // As many as fit beside the prompt and the chip.
-            self.favorites_fit = flashrail_core::launcher::fold::favorites_that_fit(
-                f64::from(window.viewport_size().width),
-                self.favorites.len(),
-            );
-            self.favorite_icons(cx)
-        } else {
-            self.favorite_at = None;
-            Vec::new()
-        };
+        let favorites =
+            if self.compact.is_some_and(|compact| compact.favorites) && self.query(cx).is_empty() {
+                // As many as fit beside the prompt and the chip.
+                self.favorites_fit = flashrail_core::launcher::fold::favorites_that_fit(
+                    f64::from(window.viewport_size().width),
+                    self.favorites.len(),
+                );
+                self.favorite_icons(cx)
+            } else {
+                self.favorite_at = None;
+                Vec::new()
+            };
         // While the scrollbar's thumb or track is held, every move and the release anywhere in
         // the window are its.
         let holding = (self.thumb_drag.is_some() || self.track_held.is_some()).then(|| {
@@ -7002,13 +7046,15 @@ impl LauncherView {
             .font_weight(weight)
             .text_color(if on { lit } else { ink })
             // Keys pressed one or the other (the arrows) are a cap each; a chord is one cap.
-            .children(if keys.len() > 1 && keys.iter().all(|key| key.chars().count() == 1) {
-                keys.iter()
-                    .flat_map(|key| chord_caps(std::slice::from_ref(key), colours, false))
-                    .collect()
-            } else {
-                chord_caps(&keys, colours, false)
-            })
+            .children(
+                if keys.len() > 1 && keys.iter().all(|key| key.chars().count() == 1) {
+                    keys.iter()
+                        .flat_map(|key| chord_caps(std::slice::from_ref(key), colours, false))
+                        .collect()
+                } else {
+                    chord_caps(&keys, colours, false)
+                },
+            )
             .child(div().whitespace_nowrap().child(words));
         let element = self.pointed_at(id, element, cx);
         match pressed {
@@ -7132,13 +7178,7 @@ impl LauncherView {
                 cx,
             )
         });
-        let split = || {
-            div()
-                .w(px(1.))
-                .h(px(SPLIT_HEIGHT))
-                .flex_none()
-                .bg(s.border)
-        };
+        let split = || div().w(px(1.)).h(px(SPLIT_HEIGHT)).flex_none().bg(s.border);
         // A room kept for a hint not drawn now: its width, drawn as nothing and taking no press.
         let room = |name: &'static str, keys: Vec<String>, words: &'static str| {
             div()
@@ -7269,14 +7309,14 @@ impl LauncherView {
         let open_row = verb
             .filter(|_| self.search_failed.is_none() && self.not_drawn.is_none())
             .map(|verb| {
-            self.segment(
-                "footer-open",
-                verb,
-                vec!["\u{21b5}".to_string()],
-                |view, cx| view.open_selected(cx),
-                cx,
-            )
-        });
+                self.segment(
+                    "footer-open",
+                    verb,
+                    vec!["\u{21b5}".to_string()],
+                    |view, cx| view.open_selected(cx),
+                    cx,
+                )
+            });
         let actions_segment = (!self.actions.is_empty() && self.not_drawn.is_none()).then(|| {
             let caps = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
             self.segment(
@@ -7540,7 +7580,14 @@ impl LauncherView {
                 outline,
                 MENU_GLYPH_BOX,
                 MENU_GLYPH_BOX,
-                (if entry.danger { words } else { colours.tile_text }, words),
+                (
+                    if entry.danger {
+                        words
+                    } else {
+                        colours.tile_text
+                    },
+                    words,
+                ),
                 lit,
             );
             let caps = entry
@@ -7904,7 +7951,8 @@ fn mark_path(
     bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
 ) -> Option<gpui_kit::Path<gpui_kit::Pixels>> {
     let unit = bounds.size.width / 256.0;
-    let at = |x: f32, y: f32| gpui_kit::point(bounds.origin.x + unit * x, bounds.origin.y + unit * y);
+    let at =
+        |x: f32, y: f32| gpui_kit::point(bounds.origin.x + unit * x, bounds.origin.y + unit * y);
     let mut path = gpui_kit::PathBuilder::fill();
     let mut numbers: Vec<f32> = Vec::new();
     let mut command = ' ';

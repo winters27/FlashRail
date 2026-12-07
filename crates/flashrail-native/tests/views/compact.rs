@@ -130,7 +130,10 @@ fn the_results_stay_drawn_until_the_window_has_shrunk_to_the_bar(cx: &mut TestAp
     sized(&mut launcher, compact(false), 475.0);
     launcher.typed("fi");
     drawn(&mut launcher);
-    assert!(launcher.cx.debug_bounds("row-0").is_some(), "no row is drawn");
+    assert!(
+        launcher.cx.debug_bounds("row-0").is_some(),
+        "no row is drawn"
+    );
     launcher.pressed("backspace backspace");
     drawn(&mut launcher);
     assert!(
@@ -338,31 +341,26 @@ fn a_favorite_that_fails_to_open_opens_the_fold_and_says_why(cx: &mut TestAppCon
     assert_eq!(folds(&launcher), ["Fold(false)"]);
 }
 
-/// Ctrl and comma in the bar names the settings view below it, opening the fold, and the next
-/// key closes it again.
+/// Ctrl and comma in the compact bar opens the native Settings window via the brain
+/// without unfolding a not-drawn placeholder.
 #[gpui::test]
 fn the_settings_chord_in_the_bar_opens_the_fold_and_names_the_view(cx: &mut TestAppContext) {
     let mut launcher = open_over(cx, brain());
     sized(&mut launcher, compact(false), 61.0);
+    let before = launcher.calls().len();
     let _ = launcher.commands();
     launcher.pressed("ctrl-,");
     drawn(&mut launcher);
     let named = launcher
         .view
         .read_with(launcher.cx, |view, _| view.not_drawn().map(str::to_string));
+    assert_eq!(named, None);
     assert_eq!(
-        named,
-        Some(flashrail_core::launcher::enter::settings_not_drawn())
+        launcher.calls()[before..],
+        [BrainCall::OpenSettings(None)],
+        "Ctrl+, in compact bar should open native Settings"
     );
-    assert_eq!(
-        folds(&launcher),
-        ["Fold(true)"],
-        "the view's name was left unseen"
-    );
-    assert!(launcher.cx.debug_bounds("not-drawn").is_some());
-    launcher.pressed("down");
-    drawn(&mut launcher);
-    assert_eq!(folds(&launcher), ["Fold(false)"]);
+    assert!(launcher.cx.debug_bounds("not-drawn").is_none());
 }
 
 /// A summon whose restart notice the brain hands over opens the fold over the empty field and
@@ -434,9 +432,10 @@ fn no_key_reaches_a_row_the_bar_does_not_show(cx: &mut TestAppContext) {
     launcher.typed("fi");
     launcher.pressed("enter");
     assert!(
-        brain
-            .calls()
-            .contains(&BrainCall::Open("app:Firefox".to_string(), "fi".to_string())),
+        brain.calls().contains(&BrainCall::Open(
+            "app:Firefox".to_string(),
+            "fi".to_string()
+        )),
         "Enter with rows showing opened nothing: {:?}",
         brain.calls()
     );
@@ -456,7 +455,10 @@ fn no_key_reaches_a_row_the_bar_does_not_show(cx: &mut TestAppContext) {
     let (kept, bar) = launcher.view.read_with(launcher.cx, |view, cx| {
         (view.rows().0.len(), view.bar_only(cx))
     });
-    assert!(kept > 0 && bar, "no row was kept under the bar alone ({kept} rows, bar alone {bar})");
+    assert!(
+        kept > 0 && bar,
+        "no row was kept under the bar alone ({kept} rows, bar alone {bar})"
+    );
     let before = launcher.calls().len();
     launcher.pressed("enter ctrl-1 down ctrl-k");
     let after = launcher.calls()[before..].to_vec();
@@ -470,7 +472,11 @@ fn no_key_reaches_a_row_the_bar_does_not_show(cx: &mut TestAppContext) {
     let (selected, panel) = launcher.view.read_with(launcher.cx, |view, _| {
         (view.rows().1, view.panel().1.is_some())
     });
-    assert_eq!((selected, panel), (0, false), "a key moved or opened on a row not shown");
+    assert_eq!(
+        (selected, panel),
+        (0, false),
+        "a key moved or opened on a row not shown"
+    );
 }
 
 /// A mode change searches again: expanded to compact empties the answer, back fills it with the
@@ -491,7 +497,11 @@ fn a_mode_switch_searches_again(cx: &mut TestAppContext) {
     let first = searches(&launcher).len();
     sized(&mut launcher, compact(false), 61.0);
     assert!(launcher.ids().is_empty());
-    assert_eq!(searches(&launcher).len(), first, "the bar asked for nothing");
+    assert_eq!(
+        searches(&launcher).len(),
+        first,
+        "the bar asked for nothing"
+    );
     let expanded = LauncherSize {
         compact: None,
         ..compact(false)
@@ -610,8 +620,18 @@ fn a_bar_of_many_pins_draws_the_ones_that_fit(cx: &mut TestAppContext) {
     use flashrail_core::launcher::fold;
     use flashrail_native::ui::launcher::{FAVORITE_BOX, LEAD_BOX, SEARCH_GAP, SEARCH_INSET};
     assert_eq!(
-        (SEARCH_INSET as f64, LEAD_BOX as f64, SEARCH_GAP as f64, FAVORITE_BOX as f64),
-        (fold::ROW_INSET, fold::LEAD_BOX, fold::ROW_GAP, fold::FAVORITE_BOX),
+        (
+            SEARCH_INSET as f64,
+            LEAD_BOX as f64,
+            SEARCH_GAP as f64,
+            FAVORITE_BOX as f64
+        ),
+        (
+            fold::ROW_INSET,
+            fold::LEAD_BOX,
+            fold::ROW_GAP,
+            fold::FAVORITE_BOX
+        ),
         "the core's room for favorites is not the view's layout"
     );
     let brain = brain();
@@ -633,7 +653,8 @@ fn a_bar_of_many_pins_draws_the_ones_that_fit(cx: &mut TestAppContext) {
     let fit = fold::favorites_that_fit(750.0, 40);
     assert!(fit > 0 && fit < 40, "{fit} of 40 fit");
     // Selectors are `'static`: the few this case names are leaked.
-    let selector = |at: usize| -> &'static str { Box::leak(format!("favorite-{at}").into_boxed_str()) };
+    let selector =
+        |at: usize| -> &'static str { Box::leak(format!("favorite-{at}").into_boxed_str()) };
     let last = launcher
         .cx
         .debug_bounds(selector(fit - 1))

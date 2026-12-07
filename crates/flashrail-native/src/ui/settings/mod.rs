@@ -6,6 +6,7 @@ pub mod controls;
 pub mod events;
 pub mod panels;
 pub mod search;
+pub mod shot;
 pub mod tokens;
 
 use std::cell::RefCell;
@@ -133,6 +134,7 @@ pub fn open_settings_window(
     loaded: Loaded,
     work_logical: (f64, f64),
     section: Option<&str>,
+    on_closed: Option<Arc<dyn Fn() + Send + Sync>>,
     cx: &mut App,
 ) -> Result<OpenedSettings, String> {
     let mut hwnd = 0isize;
@@ -179,6 +181,9 @@ pub fn open_settings_window(
             guard("settings close", || {
                 if let Some(view) = weak_close.upgrade() {
                     view.update(cx, |view, cx| view.will_close(window, cx));
+                }
+                if let Some(cb) = &on_closed {
+                    cb();
                 }
                 true
             })
@@ -1584,13 +1589,50 @@ impl SettingsView {
         }
     }
 
-    /// Applies an external `PreferencesChanged` event cleanly.
+    /// Applies an external `PreferencesChanged` event cleanly, guarding against
+    /// overwriting in-progress local edits while `save_in_flight || pending_save || dirty_prefs`.
     pub fn apply_preferences(&mut self, prefs: Preferences, cx: &mut Context<Self>) {
+        if self.save_in_flight || self.pending_save || self.dirty_prefs {
+            return;
+        }
         self.prefs = prefs;
-        self.dirty_prefs = false;
         self.panels.custom_url_needs_sync = true;
         self.sync_look_from_prefs();
         cx.notify();
+    }
+
+    /// Exposes `save_in_flight` state for headless tests verifying the external
+    /// `PreferencesChanged` guard.
+    pub fn set_save_in_flight_for_test(&mut self, in_flight: bool) {
+        self.save_in_flight = in_flight;
+    }
+
+    /// Applies a drained batch of window-scoped bus [`events::SettingsChanges`].
+    pub fn apply_changes(&mut self, changes: events::SettingsChanges, cx: &mut Context<Self>) {
+        if let Some(prefs) = changes.preferences {
+            self.apply_preferences(prefs, cx);
+        }
+        if let Some(troubles) = changes.status {
+            self.apply_troubles(troubles, cx);
+        }
+        if let Some(progress) = changes.update {
+            self.apply_update_progress(progress, cx);
+        }
+        if let Some(standing) = changes.extension_updates {
+            self.apply_extension_updates(standing, cx);
+        }
+        if let Some(total) = changes.registry {
+            self.apply_registry_updated(total, cx);
+        }
+        if let Some(setup) = changes.dictation_setup {
+            self.apply_dictation_setup(setup, cx);
+        }
+        if let Some(dl) = changes.voice_download {
+            self.apply_voice_download(dl, cx);
+        }
+        if let Some(sys) = changes.system_settings {
+            self.set_reduce_motion(sys.reduce_motion, cx);
+        }
     }
 
     /// Applies a live `StatusChanged` trouble list.
@@ -1738,6 +1780,27 @@ impl SettingsView {
         self.search_selected = 0;
         self.search_input
             .update(cx, |field, cx| field.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// Sets the narrow drawer open/closed state (used by visual preview capture).
+    pub fn set_drawer_open_for_preview(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.drawer_open = open;
+        cx.notify();
+    }
+
+    /// Sets the Settings Search query directly (used by visual preview capture).
+    pub fn set_search_query_for_preview(
+        &mut self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.search_query = query.to_string();
+        self.search_selected = 0;
+        let owned = query.to_string();
+        self.search_input
+            .update(cx, |field, cx| field.set_value(owned, window, cx));
         cx.notify();
     }
 

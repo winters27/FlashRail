@@ -33,9 +33,10 @@ use crate::shell::{Command, Sender};
 /// The private message that shows the menu; `lParam` carries the point.
 pub const SHOW: u32 = WM_APP + 0x51;
 
-/// The two items' ids.
+/// The menu items' ids.
 const OPEN: usize = 1;
 const QUIT: usize = 2;
+const SETTINGS: usize = 3;
 
 /// What the owner's procedure reaches, through the window's own data.
 struct Held {
@@ -146,6 +147,7 @@ pub fn chosen(id: usize) -> Option<Command> {
         OPEN => Some(Command::Summon(Summon::Show {
             pressed_at: Instant::now(),
         })),
+        SETTINGS => Some(Command::OpenSettings(None)),
         QUIT => Some(Command::Quit { restart: false }),
         _ => None,
     }
@@ -181,6 +183,7 @@ unsafe extern "system" fn procedure(
                 return LRESULT(0);
             };
             let _ = AppendMenuW(menu, MF_STRING, OPEN, w!("Open Flashrail"));
+            let _ = AppendMenuW(menu, MF_STRING, SETTINGS, w!("Settings..."));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Quit Flashrail"));
             let _ = SetForegroundWindow(hwnd);
@@ -223,6 +226,10 @@ mod tests {
         assert!(matches!(
             chosen(OPEN),
             Some(Command::Summon(Summon::Show { .. }))
+        ));
+        assert!(matches!(
+            chosen(SETTINGS),
+            Some(Command::OpenSettings(None))
         ));
         assert!(matches!(
             chosen(QUIT),

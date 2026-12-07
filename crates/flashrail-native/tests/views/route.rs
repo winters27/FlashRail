@@ -1,10 +1,10 @@
 //! Routes that leave the root: a summon for a view the native launcher does not draw, a command
 //! run by its id, and the settings, each named in place of the list or done.
 
-use gpui::TestAppContext;
-use flashrail_core::launcher::enter::{not_drawn, settings_not_drawn};
+use flashrail_core::launcher::enter::not_drawn;
 use flashrail_core::presenter::Summon;
 use flashrail_native::ui::brain::{BrainCall, FakeBrain};
+use gpui::TestAppContext;
 
 use crate::{open_over, Launcher};
 
@@ -42,16 +42,16 @@ fn a_summon_names_what_is_not_drawn_and_launches_the_rest(cx: &mut TestAppContex
         .contains(&BrainCall::Launch("app:notepad".into())));
 }
 
-/// Ctrl and comma names the settings in place of the list and asks the brain for nothing.
+/// Ctrl and comma opens the native Settings window via the brain.
 #[gpui::test]
 fn the_settings_chord_names_the_settings(cx: &mut TestAppContext) {
     let mut launcher = open_over(cx, std::sync::Arc::new(FakeBrain::new()));
     let before = launcher.calls().len();
     launcher.pressed("ctrl-,");
-    assert_eq!(named(&mut launcher), Some(settings_not_drawn()));
+    assert_eq!(named(&mut launcher), None);
     assert_eq!(
         launcher.calls()[before..],
-        [],
-        "the settings chord asked the brain for something"
+        [BrainCall::OpenSettings(None)],
+        "the settings chord did not ask the brain to open Settings"
     );
 }

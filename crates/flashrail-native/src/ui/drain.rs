@@ -22,8 +22,10 @@ use flashrail_core::presenter::{Dismiss, LauncherSize, Look, Summon};
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, Entity, Task, Window};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowThreadProcessId, IsWindow, ShowWindow, SW_HIDE, SW_SHOW,
+    GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow, SetWindowPos, ShowWindow,
+    HWND_TOPMOST, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW,
 };
 
 use crate::shell::{is_visible, Command, NativeShell, Receiver, Sender};
@@ -32,6 +34,9 @@ use crate::ui::driver::{Driver, Input, Ops};
 use crate::ui::fold;
 use crate::ui::guard::guard;
 use crate::ui::launcher::LauncherView;
+use crate::ui::settings::{
+    brain::CoreSettingsBrain, events::SettingsEvents, open_settings_window, OpenedSettings,
+};
 use crate::ui::{theme, tray_menu};
 
 /// How many frames a summon waits for the field to be focused in an active
@@ -76,6 +81,8 @@ pub struct Presenter {
     /// When the key of the summon being applied was heard, for the summon's line; set only
     /// while its command is fed.
     pressed_at: Option<Instant>,
+    /// On-demand native Settings window (created when requested, destroyed on close).
+    settings: Option<OpenedSettings>,
 }
 
 impl Presenter {
@@ -107,6 +114,7 @@ impl Presenter {
             restart: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             folding: fold::at_rest(),
             pressed_at: None,
+            settings: None,
         }
     }
 
@@ -254,8 +262,12 @@ enum Ready {
 }
 
 fn readiness(presenter: &Presenter, command: &Command, cx: &mut AsyncApp) -> Ready {
-    // Letting go of a window needs no update.
-    if matches!(command, Command::Destroyed { .. }) {
+    // Letting go of a window and managing the separate Settings window never wait
+    // on the launcher's own window handle (M7).
+    if matches!(
+        command,
+        Command::Destroyed { .. } | Command::OpenSettings(_) | Command::CloseSettings(_)
+    ) {
         return Ready::Now;
     }
     let Some(window) = presenter.window else {
@@ -373,7 +385,13 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
             }
         }
         Command::Dialog(request, answer) => crate::ui::dialog::ask(presenter.core, request, answer),
+        Command::OpenSettings(section) => open_or_focus_settings(presenter, section, cx),
+        Command::CloseSettings(done) => {
+            close_settings(presenter, cx);
+            let _ = done.try_send(());
+        }
         Command::Quit { restart } => {
+            close_settings(presenter, cx);
             presenter
                 .restart
                 .store(restart, std::sync::atomic::Ordering::SeqCst);
@@ -440,8 +458,8 @@ fn with_view<R>(
 /// bar, its top edge where the open window's goes, and its view told the open window's height.
 fn place_on(presenter: &Presenter, area: flashrail_core::placement::Area, cx: &mut AsyncApp) {
     let compact = presenter.size.compact.is_some();
-    let bar = compact
-        && with_view(presenter, cx, |view, _, cx| view.placed_as_bar(cx)).unwrap_or(false);
+    let bar =
+        compact && with_view(presenter, cx, |view, _, cx| view.placed_as_bar(cx)).unwrap_or(false);
     let window = presenter.window;
     let mut scale = || window.and_then(|w| w.update(cx, |_, window, _| window.scale_factor()).ok());
     let shown = bar.then_some(flashrail_core::launcher::fold::BAR);
@@ -469,7 +487,12 @@ fn backdrop_restyled(
     hwnd: isize,
     before: &Look,
     after: &Look,
-    apply: &mut dyn FnMut(isize, flashrail_core::preferences::Backdrop, u8, flashrail_core::preferences::Theme) -> bool,
+    apply: &mut dyn FnMut(
+        isize,
+        flashrail_core::preferences::Backdrop,
+        u8,
+        flashrail_core::preferences::Theme,
+    ) -> bool,
 ) -> Option<bool> {
     let changed = after.backdrop != before.backdrop
         || after.tint_alpha != before.tint_alpha
@@ -499,6 +522,185 @@ fn restyle(presenter: &mut Presenter, before: &Look, cx: &mut AsyncApp) {
         view.set_colours(theme::colours_shown(&look, shown), cx);
         view.set_look(look, theme::typeface(look.font, loaded), cx);
     });
+    if let Some(settings) = presenter.settings.as_mut() {
+        if let Some(shown) = backdrop_restyled(
+            settings.hwnd,
+            before,
+            &look,
+            &mut flashrail_core::summon::apply_backdrop,
+        ) {
+            settings.backdrop_shown = shown;
+        }
+        let s_shown = settings.backdrop_shown;
+        let s_view = settings.view.clone();
+        let _ = settings.window.update(cx, |_, _, cx| {
+            s_view.update(cx, |view, cx| {
+                view.set_frosted(s_shown, cx);
+                view.set_look(look, theme::typeface(look.font, loaded), cx);
+            });
+        });
+    }
+}
+
+/// Opens the native Settings window on demand, or brings the existing single
+/// instance to the front and routes it to `section` (M7).
+fn open_or_focus_settings(presenter: &mut Presenter, section: Option<String>, cx: &mut AsyncApp) {
+    if let Some(existing) = presenter.settings.as_ref() {
+        // SAFETY: read-only handle probe; returns false if the user closed Settings.
+        let alive = existing.hwnd != 0 && unsafe { IsWindow(Some(hwnd(existing.hwnd))) }.as_bool();
+        if alive {
+            let s_view = existing.view.clone();
+            let s_hwnd = existing.hwnd;
+            let updated = existing
+                .window
+                .update(cx, |_, window, cx| {
+                    if let Some(sec) = section.as_deref() {
+                        s_view.update(cx, |view, cx| view.navigate_deep_link(sec, window, cx));
+                    }
+                })
+                .is_ok();
+            if updated {
+                // SAFETY: restores a minimized window owned by this process.
+                if unsafe { IsIconic(hwnd(s_hwnd)) }.as_bool() {
+                    let _ = unsafe { ShowWindow(hwnd(s_hwnd), SW_RESTORE) };
+                } else {
+                    let _ = unsafe { ShowWindow(hwnd(s_hwnd), SW_SHOW) };
+                }
+                let _ = flashrail_core::summon::force_foreground(hwnd(s_hwnd));
+                return;
+            }
+        }
+        presenter.settings = None;
+        presenter.shell.set_settings(0);
+    }
+
+    let Some(core) = presenter.core else {
+        flashrail_core::say!("settings window requested with no core attached");
+        return;
+    };
+
+    let area = flashrail_core::placement::area_for(flashrail_core::preferences::SummonOn::Cursor)
+        .or_else(|| {
+            (presenter.hwnd != 0)
+                .then(|| flashrail_core::placement::own_area(presenter.hwnd))
+                .flatten()
+        });
+    let work_logical = area
+        .map(|a| {
+            let scale = if presenter.hwnd != 0 {
+                // SAFETY: read-only DPI query on our own launcher handle; falls back to 96 DPI.
+                let dpi =
+                    unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd(presenter.hwnd)) };
+                if dpi > 0 {
+                    f64::from(dpi) / 96.0
+                } else {
+                    1.0
+                }
+            } else {
+                1.0
+            };
+            (f64::from(a.width()) / scale, f64::from(a.height()) / scale)
+        })
+        .unwrap_or((1920.0, 1080.0));
+
+    let shell_on_close = presenter.shell.clone();
+    let look = presenter.look;
+    let loaded = presenter.loaded;
+    let brain: Arc<dyn crate::ui::settings::brain::SettingsBrain> =
+        Arc::new(CoreSettingsBrain(core));
+    let opened = cx.update(|cx| {
+        open_settings_window(
+            brain,
+            look,
+            loaded,
+            work_logical,
+            section.as_deref(),
+            Some(Arc::new(move || shell_on_close.set_settings(0))),
+            cx,
+        )
+    });
+
+    match opened {
+        Ok(opened) => {
+            let s_hwnd = opened.hwnd;
+            let weak_view = opened.view.downgrade();
+            let events = SettingsEvents::subscribe(&core.bus);
+            let shell_drop = presenter.shell.clone();
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                crate::ui::guard::polled("settings bus bridge", async move {
+                    while events.changed().await {
+                        let changes = events.take();
+                        if changes.is_empty() {
+                            continue;
+                        }
+                        if weak_view
+                            .update(cx, |view, cx| view.apply_changes(changes, cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    events.unsubscribe();
+                    if weak_view.upgrade().is_none() {
+                        shell_drop.set_settings(0);
+                    }
+                })
+                .await
+            })
+            .detach();
+
+            presenter.shell.set_settings(s_hwnd);
+            presenter.settings = Some(opened);
+            // SAFETY: shows our newly opened Settings window outside any GPUI update.
+            let _ = unsafe { ShowWindow(hwnd(s_hwnd), SW_SHOW) };
+            let _ = flashrail_core::summon::force_foreground(hwnd(s_hwnd));
+        }
+        Err(why) => {
+            flashrail_core::say!("could not open the Settings window: {why}");
+        }
+    }
+}
+
+/// Closes an open Settings window cleanly, flushing pending edits and dropping
+/// decoded `RenderImage`s before `remove_window()` (M7).
+fn close_settings(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(opened) = presenter.settings.take() else {
+        return;
+    };
+    let s_view = opened.view.clone();
+    let _ = opened.window.update(cx, |_, window, cx| {
+        s_view.update(cx, |view, cx| view.will_close(window, cx));
+        window.remove_window();
+    });
+    presenter.shell.set_settings(0);
+}
+
+/// Shows and focuses a standalone GPUI window between GPUI updates (used by
+/// the `--settings-shot` capture loop, which runs its own async task outside updates).
+pub(crate) fn show_window_between_updates(hwnd_raw: isize) {
+    // SAFETY: shows our own GPUI window outside any GPUI update.
+    let _ = unsafe { ShowWindow(hwnd(hwnd_raw), SW_SHOW) };
+    let _ = flashrail_core::summon::force_foreground(hwnd(hwnd_raw));
+}
+
+/// Moves and resizes a standalone GPUI window (scaled to monitor DPI) between
+/// GPUI updates, keeping it topmost so DWM screen capture is unoccluded.
+pub(crate) fn place_window_between_updates(hwnd_raw: isize, logical_w: i32, logical_h: i32) {
+    let h = hwnd(hwnd_raw);
+    // SAFETY: read-only DPI query and move/resize on our own window handle outside any GPUI update.
+    unsafe {
+        let dpi = GetDpiForWindow(h);
+        let scale = if dpi > 0 { dpi as f64 / 96.0 } else { 1.0 };
+        let w = (f64::from(logical_w) * scale).round() as i32;
+        let height = (f64::from(logical_h) * scale).round() as i32;
+        let area =
+            flashrail_core::placement::area_for(flashrail_core::preferences::SummonOn::Primary);
+        let (x, y) = match area {
+            Some(a) => flashrail_core::placement::centred_in(a, w, height),
+            None => (120, 80),
+        };
+        let _ = SetWindowPos(h, Some(HWND_TOPMOST), x, y, w, height, SWP_SHOWWINDOW);
+    }
 }
 
 /// Gives the launcher the keyboard and its field the focus, its text selected.
@@ -702,29 +904,74 @@ mod tests {
         };
         assert_eq!(applied(1, base), 0, "the same look");
         assert_eq!(
-            applied(1, Look { font: InterfaceFont::System, ..base }),
+            applied(
+                1,
+                Look {
+                    font: InterfaceFont::System,
+                    ..base
+                }
+            ),
             0,
             "a font"
         );
         assert_eq!(
-            applied(1, Look { glass_strength: 0.3, chroma_strength: 0.2, ..base }),
+            applied(
+                1,
+                Look {
+                    glass_strength: 0.3,
+                    chroma_strength: 0.2,
+                    ..base
+                }
+            ),
             0,
             "a glass or a chroma strength"
         );
         assert_eq!(
-            applied(1, Look { tint_alpha: base.tint_alpha.wrapping_add(10), ..base }),
+            applied(
+                1,
+                Look {
+                    tint_alpha: base.tint_alpha.wrapping_add(10),
+                    ..base
+                }
+            ),
             1,
             "a tint"
         );
         assert_eq!(
-            applied(1, Look { theme: Theme::Oilslick, ..base }),
+            applied(
+                1,
+                Look {
+                    theme: Theme::Oilslick,
+                    ..base
+                }
+            ),
             1,
             "a theme"
         );
-        let other = if base.backdrop == Backdrop::Acrylic { Backdrop::Blur } else { Backdrop::Acrylic };
-        assert_eq!(applied(1, Look { backdrop: other, ..base }), 1, "a backdrop");
+        let other = if base.backdrop == Backdrop::Acrylic {
+            Backdrop::Blur
+        } else {
+            Backdrop::Acrylic
+        };
         assert_eq!(
-            applied(0, Look { backdrop: other, ..base }),
+            applied(
+                1,
+                Look {
+                    backdrop: other,
+                    ..base
+                }
+            ),
+            1,
+            "a backdrop"
+        );
+        assert_eq!(
+            applied(
+                0,
+                Look {
+                    backdrop: other,
+                    ..base
+                }
+            ),
             0,
             "no window to apply to"
         );

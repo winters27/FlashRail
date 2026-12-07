@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use flashrail_core::preferences::Appearance;
+use flashrail_core::preferences::{Appearance, Theme};
 use flashrail_core::presenter::Look;
 use flashrail_core::status::Trouble;
 use flashrail_native::ui::launcher::gpui_key_input;
@@ -355,5 +355,79 @@ fn settings_portrait_narrow_drawer_and_trouble_banner_work(cx: &mut TestAppConte
             .view
             .read_with(harness.cx, |view, _| view.troubles().len()),
         1
+    );
+}
+
+#[gpui::test]
+fn settings_external_preferences_guard_preserves_in_flight_saves_and_refocus_deep_links(
+    cx: &mut TestAppContext,
+) {
+    let brain = Arc::new(FakeSettingsBrain::new());
+    let harness = open_settings(cx, brain);
+
+    // Local edit sets notes = true while save_in_flight is simulated active.
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.update_prefs(|p| p.general.notes = true, cx);
+            view.set_save_in_flight_for_test(true);
+        });
+    });
+
+    // External PreferencesChanged with notes = false must NOT clobber while save_in_flight.
+    let mut external = flashrail_core::preferences::Preferences::default();
+    external.general.notes = false;
+    external.appearance.theme = Theme::FrostLight;
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.apply_preferences(external.clone(), cx);
+        });
+    });
+    assert!(
+        harness
+            .view
+            .read_with(harness.cx, |view, _| view.prefs().general.notes),
+        "PreferencesChanged must not clobber local prefs while save_in_flight"
+    );
+
+    // Once save settles, external PreferencesChanged applies and restyles cleanly.
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.set_save_in_flight_for_test(false);
+            view.apply_preferences(external, cx);
+        });
+    });
+    assert!(
+        !harness
+            .view
+            .read_with(harness.cx, |view, _| view.prefs().general.notes),
+        "PreferencesChanged applies cleanly once saves settle"
+    );
+    assert_eq!(
+        harness.view.read_with(harness.cx, |view, _| view.theme()),
+        Theme::FrostLight
+    );
+
+    // Single-instance refocus deep-link moves cleanly between sections on the same view.
+    harness.cx.update(|window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.navigate_deep_link("shortcuts", window, cx);
+        });
+    });
+    assert_eq!(
+        harness
+            .view
+            .read_with(harness.cx, |view, _| view.active_panel()),
+        PanelId::Shortcuts
+    );
+    harness.cx.update(|window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.navigate_deep_link("about", window, cx);
+        });
+    });
+    assert_eq!(
+        harness
+            .view
+            .read_with(harness.cx, |view, _| view.active_panel()),
+        PanelId::About
     );
 }

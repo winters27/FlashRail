@@ -50,7 +50,8 @@ pub fn entries(actions: &[ActionInfo]) -> Vec<Entry> {
 
 /// The panel's header: what it acts on, the row's title (D217 b); none with no row.
 pub fn header(row: Option<&Row>) -> Option<String> {
-    row.map(|row| row.title.clone()).filter(|title| !title.is_empty())
+    row.map(|row| row.title.clone())
+        .filter(|title| !title.is_empty())
 }
 
 /// The entries the filter shows, as indices into `entries`: those whose title holds the
@@ -208,8 +209,6 @@ pub fn view_of(action: &str) -> Option<&'static str> {
         "flashrail.window.layout" => "A window's layout",
         "flashrail.row.alias" => "Naming a row",
         "flashrail.file.rename" => "Renaming a file",
-        // Each opens a panel of Flashrail's settings.
-        "flashrail.openOwnSetting" | "flashrail.row.preferences" | "flashrail.row.shortcut" => "Settings",
         _ => return None,
     })
 }
@@ -253,7 +252,10 @@ mod tests {
             toggle: Some(true),
             ..Row::default()
         };
-        assert_eq!(after_run("flashrail.copyPath", &plain), Vec::<Follow>::new());
+        assert_eq!(
+            after_run("flashrail.copyPath", &plain),
+            Vec::<Follow>::new()
+        );
         assert_eq!(
             after_run("flashrail.copyPath", &switch),
             [Follow::RefreshSwitches]
@@ -311,10 +313,7 @@ mod tests {
             action("open", "Open", true, Some(ctrl("o"))),
             action("copy", "Copy Path", false, Some(ctrl("c"))),
         ]);
-        assert_eq!(
-            keycaps(found[0].shortcut.as_ref().unwrap()),
-            vec!["Enter"]
-        );
+        assert_eq!(keycaps(found[0].shortcut.as_ref().unwrap()), vec!["Enter"]);
         assert_eq!(
             keycaps(found[1].shortcut.as_ref().unwrap()),
             vec!["Ctrl", "C"]
