@@ -254,12 +254,11 @@ pub fn render(
         !browsers.tabs,
     );
 
-    let tabs_section = section(
-        "Open tabs",
-        Some("Jump straight to live tabs across your running browser windows.".into()),
-        vec![tabs_row.into_any_element(), firefox_row.into_any_element()],
-        &t,
-    );
+    let mut tabs_rows = vec![tabs_row.into_any_element()];
+    if browsers.tabs {
+        tabs_rows.push(firefox_row.into_any_element());
+    }
+    let tabs_section = section("Open tabs", None, tabs_rows, &t);
 
     // ----------------------------------------------- Fallback commands & Web
     let browser_label = if search.web_browser.trim().is_empty() {

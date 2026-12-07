@@ -73,7 +73,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
 
     let startup_section = section(
         "Startup",
-        Some("How FlashRail starts and stays reachable in Windows.".into()),
+        None,
         vec![
             open_at_login.into_any_element(),
             show_in_tray.into_any_element(),
@@ -160,13 +160,16 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let e_summon_start = cx.entity().downgrade();
     let e_summon_cancel = cx.entity().downgrade();
     let e_summon_clear = cx.entity().downgrade();
+    let summon_hint: SharedString = if current_chord.eq_ignore_ascii_case(ALT_SPACE) {
+        "Replaces Windows' Alt+Space window menu to open FlashRail from any app.".into()
+    } else {
+        "Global Windows shortcut that opens FlashRail from any app, including elevated windows."
+            .into()
+    };
     let summon_row = view.row_anchor(
         RowAnchor::GeneralSummonHotkey,
         "Summon hotkey",
-        Some(
-            "Global Windows shortcut that opens FlashRail from any app, including elevated windows."
-                .into(),
-        ),
+        Some(summon_hint),
         key_recorder(
             "general-summon",
             &current_chord,
@@ -260,7 +263,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         Some(TapModifier::Shift) => "shift",
         Some(TapModifier::Win) => "win",
     };
-    let tap_options = [
+    let mut tap_options = vec![
         SegmentedOption {
             value: "off".into(),
             label: "Off".into(),
@@ -277,16 +280,23 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
             value: "shift".into(),
             label: "Shift".into(),
         },
-        SegmentedOption {
+    ];
+    if !win_key_on {
+        tap_options.push(SegmentedOption {
             value: "win".into(),
             label: "Win".into(),
-        },
-    ];
+        });
+    }
+    let tap_hint: SharedString = if win_key_on {
+        "Tap a modifier key twice quickly to open FlashRail. Turn off single-tap Windows key above to use Double-tap: Win.".into()
+    } else {
+        "Tap a modifier key twice quickly to open FlashRail.".into()
+    };
     let e_tap = cx.entity().downgrade();
     let double_tap_row = view.row_anchor(
         RowAnchor::GeneralDoubleTap,
         "Open with a double-tap",
-        Some("Double-tap a modifier key twice quickly to summon FlashRail.".into()),
+        Some(tap_hint),
         segmented(
             "general-double-tap",
             &tap_options,
@@ -298,7 +308,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
                     "ctrl" => Some(TapModifier::Control),
                     "alt" => Some(TapModifier::Alt),
                     "shift" => Some(TapModifier::Shift),
-                    "win" => Some(TapModifier::Win),
+                    "win" if !win_key_on => Some(TapModifier::Win),
                     _ => None,
                 };
                 if let Some(v) = e_tap.upgrade() {

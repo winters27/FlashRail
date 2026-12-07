@@ -71,6 +71,7 @@ pub struct PanelsState {
     pub navigation_keys: Vec<NavigationKey>,
     pub action_shortcuts: Vec<ActionShortcut>,
     pub keymap_filter: Option<&'static str>,
+    pub keymap_selected_key: Option<SharedString>,
     pub action_filter_input: Entity<InputState>,
     pub action_filter: String,
     pub show_unbound_actions: bool,
@@ -336,7 +337,7 @@ impl PanelsState {
                 .masked(true)
         });
         let ai_searxng_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("https://search.example.com (optional)")
+            InputState::new(window, cx).placeholder("https://search.example.com")
         });
 
         // Dictation inputs
@@ -940,6 +941,7 @@ impl PanelsState {
             navigation_keys: Vec::new(),
             action_shortcuts: Vec::new(),
             keymap_filter: None,
+            keymap_selected_key: None,
             action_filter_input,
             action_filter: String::new(),
             show_unbound_actions: false,

@@ -160,7 +160,9 @@ impl PanelId {
             PanelId::Widgets => "Clock, world clock, and weather pinned to the launcher",
             PanelId::Sources => "Installed apps, WinGet tools, games, and custom folders",
             PanelId::Files => "Drives, folders, ignore rules, and match behavior",
-            PanelId::WebSearch => "Browser history, open tabs, fallback searches, and browser",
+            PanelId::WebSearch => {
+                "Browser history, open tabs, fallback searches, and default browser"
+            }
             PanelId::Clipboard => "History retention, image locking, and password protection",
             PanelId::Snippets => "Reusable text templates and keyword expansion",
             PanelId::Quicklinks => "Direct URL shortcuts with query placeholders",
@@ -821,8 +823,29 @@ pub struct SearchMatch {
     pub score: u32,
 }
 
+/// Extra plain-language synonyms per panel so everyday searches like "dark",
+/// "light", "color", "colour", "accent", "glass", or "font" always find the right panel (R1).
+fn panel_synonyms(panel: PanelId) -> &'static str {
+    match panel {
+        PanelId::Appearance => {
+            "dark light mode color colour accent glass acrylic blur frost font typeface size theme"
+        }
+        PanelId::General => {
+            "startup boot login hotkey summon windows key alt space backup export import"
+        }
+        PanelId::Shortcuts => "hotkey keybind binding chord hyper vim emacs keyboard map",
+        PanelId::Files => "search drive folder everything regex case path gitignore",
+        PanelId::WebSearch => "google duckduckgo bing browser firefox chrome edge tabs history",
+        PanelId::Ai => "chat llm openai claude anthropic gemini model searxng windows hello",
+        PanelId::Dictation => "voice speech microphone mic whisper transcript audio",
+        PanelId::Tts => "read aloud speak voice piper sapi",
+        PanelId::About => "version update license credits",
+        _ => "",
+    }
+}
+
 /// Searches `settings` against `query`, ranking exact/prefix title matches
-/// highest, followed by title substring, panel name, and keyword matches.
+/// highest, followed by title substring, panel name, keywords, panel blurb, and synonyms.
 pub fn search_settings(query: &str, settings: &[Setting]) -> Vec<SearchMatch> {
     let trimmed = query.trim().to_ascii_lowercase();
     if trimmed.is_empty() {
@@ -840,6 +863,8 @@ pub fn search_settings(query: &str, settings: &[Setting]) -> Vec<SearchMatch> {
             let title_lower = setting.title.to_ascii_lowercase();
             let panel_lower = setting.panel_name.to_ascii_lowercase();
             let keywords_lower = setting.keywords.to_ascii_lowercase();
+            let blurb_lower = panel.blurb().to_ascii_lowercase();
+            let synonyms = panel_synonyms(panel);
 
             // Every whitespace-separated term must match at least one field.
             let mut score = 0u32;
@@ -863,6 +888,16 @@ pub fn search_settings(query: &str, settings: &[Setting]) -> Vec<SearchMatch> {
                     score += 65;
                 } else if keywords_lower.contains(term) {
                     score += 40;
+                } else if blurb_lower
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|w| !w.is_empty() && w.starts_with(term))
+                {
+                    score += 32;
+                } else if synonyms
+                    .split_whitespace()
+                    .any(|w| w == *term || w.starts_with(term))
+                {
+                    score += 24;
                 } else {
                     return None;
                 }

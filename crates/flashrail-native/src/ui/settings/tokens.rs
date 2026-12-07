@@ -30,7 +30,7 @@ pub const ROW_PAD_X: f32 = 14.0;
 pub const CONTROL_HEIGHT: f32 = 28.0;
 pub const CONTROL_HEIGHT_COMPACT: f32 = 26.0;
 pub const CONTROL_RADIUS: f32 = 6.0;
-pub const POPOVER_RADIUS: f32 = 8.0;
+pub const POPOVER_RADIUS: f32 = 10.0;
 pub const KEYCAP_RADIUS: f32 = 4.0;
 pub const TOP_SPILL_HEIGHT: f32 = 88.0;
 pub const SLIDER_READOUT_WIDTH: f32 = 34.0;
@@ -89,10 +89,12 @@ pub struct SettingsTokens {
     pub focus_left: Hsla,
     pub focus_right: Hsla,
 
-    // Keycaps
+    // Keycaps & top-edge bevel highlights
     pub keycap_bg: Hsla,
     pub keycap_border: Hsla,
     pub keycap_text: Hsla,
+    pub top_bevel: Hsla,
+    pub keycap_bevel: Hsla,
 
     // Semantic statuses (troubles, confirm danger, warnings, updates)
     pub danger_accent: Hsla,
@@ -119,19 +121,20 @@ fn hex_alpha(code: u32, alpha: f32) -> Hsla {
     c
 }
 
-/// Spectral top-bevel light material tuned for Settings: gentle smoked-glass
-/// top atmosphere without a harsh top-center white hot spot and zero bottom
-/// reflection so reading surfaces stay calm (W9-m4).
+/// Spectral top-bevel light material tuned for Settings at 15% intensity:
+/// calm smoked-glass top atmosphere flowing from y = 0..88 px with zero bottom
+/// reflection so reading surfaces stay composed (R1).
 pub fn settings_material() -> Material {
     let base = MATERIAL;
     Material {
         light: Light {
-            intensity: base.light.intensity * 0.42,
-            falloff: base.light.falloff * 0.8,
+            intensity: base.light.intensity * 0.72,
+            spread: base.light.spread * 1.25,
+            falloff: base.light.falloff * 1.05,
             ..base.light
         },
         bottom_reflection: 0.0,
-        spectral_intensity: base.spectral_intensity * 0.50,
+        spectral_intensity: base.spectral_intensity * 0.70,
         ..base
     }
 }
@@ -156,27 +159,27 @@ impl SettingsTokens {
             effects,
             frosted,
 
-            // Calibrated smoked obsidian-graphite ladder: rich Spectral soul lifted
-            // cleanly off stark straight-black so extended reading is easy on the eyes.
+            // Calibrated smoked obsidian-graphite ladder (R1): clean elevation step
+            // from sidebar (#141418) -> canvas (#17171C) -> section tray (#1F1F25).
             window_bg: if frosted {
-                hex_alpha(0x141417, 0.94)
+                hex_alpha(0x141418, 0.94)
             } else {
-                hex(0x141417)
+                hex(0x141418)
             },
             sidebar_bg: if frosted {
-                hex_alpha(0x141417, 0.90)
+                hex_alpha(0x141418, 0.90)
             } else {
-                hex(0x141417)
+                hex(0x141418)
             },
-            drawer_bg: hex(0x141417),
+            drawer_bg: hex(0x18181D),
             sidebar_border: hex(0x27272E),
             canvas_bg: if frosted {
-                hex_alpha(0x17171B, 0.98)
+                hex_alpha(0x17171C, 0.98)
             } else {
-                hex(0x17171B)
+                hex(0x17171C)
             },
-            section_bg: hex(0x1D1D22),
-            section_border: hex(0x2B2B32),
+            section_bg: hex(0x1F1F25),
+            section_border: hex(0x2E2E36),
             row_hairline: hsla(0., 0., 1., 0.055),
             row_highlight: hex_alpha(0xF2F2F5, 0.11),
 
@@ -188,23 +191,23 @@ impl SettingsTokens {
             popover_bg: hex(0x232329),
             popover_border: hex(0x36363F),
             popover_shadow: hsla(0., 0., 0., 0.62),
-            drawer_scrim: hex_alpha(0x09090B, 0.56),
+            drawer_scrim: hex_alpha(0x09090B, 0.42),
 
             nav_hover: hex(0x1E1E24),
             nav_active: hex(0x26262C),
             nav_pill: hex(0xF2F2F5),
 
             accent: hex(0xF2F2F5),
-            accent_text: hex(0x141417),
+            accent_text: hex(0x141418),
             switch_on_track: hex(0xE4E4E7),
-            switch_on_thumb: hex(0x141417),
+            switch_on_thumb: hex(0x141418),
             switch_off_track: hex(0x2E2E36),
             switch_off_thumb: hex(0xB2B2BA),
             switch_disabled_track: hex(0x24242B),
 
             text_primary: hex(0xF2F2F5),
-            text_secondary: hex(0xB2B2BA),
-            text_muted: hex(0x94949C),
+            text_secondary: hex(0xB6B6BE),
+            text_muted: hex(0x9A9AA2),
 
             focus_ring: hex_alpha(0xF2F2F5, 0.85),
             focus_left: if full {
@@ -221,6 +224,8 @@ impl SettingsTokens {
             keycap_bg: hex(0x27272E),
             keycap_border: hex(0x3B3B45),
             keycap_text: hex(0xDDDDE4),
+            top_bevel: hsla(0., 0., 1., 0.09),
+            keycap_bevel: hsla(0., 0., 1., 0.16),
 
             danger_accent: hex(0xEF4444),
             danger_text: hex(0xFCA5A5),
@@ -239,22 +244,22 @@ impl SettingsTokens {
 
     fn frost_light(look: &Look, frosted: bool) -> Self {
         let p = theme::palette(Theme::FrostLight);
-        let canvas = hex(0xF4F5F8);
+        let canvas = hex(0xF5F5F6);
         Self {
             theme: Theme::FrostLight,
             light: true,
             effects: look.effects,
             frosted,
 
-            // Crisp airy daylight hierarchy (W9-C3): clean #ECEEF2 chrome & rail,
-            // #F4F5F8 canvas, and elevated pure #FFFFFF section cards.
-            window_bg: hex(0xECEEF2),
+            // Neutralized daylight hierarchy (R1): #EDEDEF chrome & rail,
+            // #F5F5F6 canvas, and elevated pure #FFFFFF section cards.
+            window_bg: hex(0xEDEDEF),
             sidebar_bg: if frosted {
-                hex_alpha(0xECEEF2, 0.94)
+                hex_alpha(0xEDEDEF, 0.94)
             } else {
-                hex(0xECEEF2)
+                hex(0xEDEDEF)
             },
-            drawer_bg: hex(0xECEEF2),
+            drawer_bg: hex(0xEDEDEF),
             sidebar_border: hsla(0., 0., 0., 0.09),
             canvas_bg: canvas,
             section_bg: hex(0xFFFFFF),
@@ -295,6 +300,8 @@ impl SettingsTokens {
             keycap_bg: hex(0xF2F3F6),
             keycap_border: hsla(0., 0., 0., 0.18),
             keycap_text: hex(0x222228),
+            top_bevel: hsla(0., 0., 1., 0.85),
+            keycap_bevel: hsla(0., 0., 1., 0.90),
 
             danger_accent: hex(0xB91C1C),
             danger_text: hex(0x991B1B),
@@ -381,6 +388,8 @@ impl SettingsTokens {
             keycap_bg: control_bg,
             keycap_border: hsla(0., 0., 1., 0.18),
             keycap_text: hex(0xDDDDE4),
+            top_bevel: hsla(0., 0., 1., 0.09),
+            keycap_bevel: hsla(0., 0., 1., 0.16),
 
             danger_accent: hex(0xEF4444),
             danger_text: hex(0xFCA5A5),

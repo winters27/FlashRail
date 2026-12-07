@@ -119,7 +119,7 @@ pub fn render(
                 })
                 .border_1()
                 .border_color(if selected {
-                    t.focus_ring
+                    t.control_border_lit
                 } else {
                     t.control_border
                 })
@@ -224,6 +224,7 @@ pub fn render(
         .is_some_and(|o| o.key.as_ref() == SELECT_AI_ADD_PROVIDER);
     let e_add = cx.entity().downgrade();
     let e_chat = cx.entity().downgrade();
+    let can_open_ask = view.brain.can_open_ask();
     let provider_controls = div()
         .flex()
         .flex_wrap()
@@ -271,28 +272,30 @@ pub fn render(
                 }
             },
         ))
-        .child(
-            view.panel_button("ai-open-chat", "Open Chat", move |_, cx| {
-                if let Some(v) = e_chat.upgrade() {
-                    v.update(cx, |view, cx| {
-                        let brain = view.brain.clone();
-                        cx.spawn(async move |weak, cx| {
-                            polled("settings open ai chat", async move {
-                                let res = brain.open_ask().await;
-                                let _ = weak.update(cx, |view, cx| {
-                                    if let Err(err) = res {
-                                        view.panels.ai_error = Some(err.into());
-                                        cx.notify();
-                                    }
-                                });
+        .when(can_open_ask, |this| {
+            this.child(
+                view.panel_button("ai-open-chat", "Open Chat", move |_, cx| {
+                    if let Some(v) = e_chat.upgrade() {
+                        v.update(cx, |view, cx| {
+                            let brain = view.brain.clone();
+                            cx.spawn(async move |weak, cx| {
+                                polled("settings open ai chat", async move {
+                                    let res = brain.open_ask().await;
+                                    let _ = weak.update(cx, |view, cx| {
+                                        if let Err(err) = res {
+                                            view.panels.ai_error = Some(err.into());
+                                            cx.notify();
+                                        }
+                                    });
+                                })
+                                .await
                             })
-                            .await
-                        })
-                        .detach();
-                    });
-                }
-            }),
-        );
+                            .detach();
+                        });
+                    }
+                }),
+            )
+        });
 
     let provider_hint = match &chosen {
         Some(p) => {
@@ -609,12 +612,7 @@ pub fn render(
         );
     }
 
-    let provider_section = section(
-        "AI provider",
-        Some("Who answers when you press Tab in the launcher or open AI Chat.".into()),
-        provider_rows,
-        &t,
-    );
+    let provider_section = section("AI provider", None, provider_rows, &t);
 
     // ------------------------------------------------------------- Tools & safety
     let e_save_searx = cx.entity().downgrade();

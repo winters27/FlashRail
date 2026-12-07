@@ -6,11 +6,14 @@
 
 use flashrail_core::update::Progress;
 use gpui_kit::{
-    div, px, relative, Context, Div, FontWeight, IntoElement, ParentElement, SharedString, Styled,
+    div, linear_color_stop, linear_gradient, px, relative, Context, Div, FontWeight, IntoElement,
+    ParentElement, SharedString, Styled,
 };
 
 use crate::ui::guard::polled;
-use crate::ui::settings::controls::{notice_banner, section, CONTROL_RADIUS, ROW_PAD_X};
+use crate::ui::settings::controls::{
+    notice_banner, section, top_bevel_shadow, CONTROL_RADIUS, ROW_PAD_X,
+};
 use crate::ui::settings::panels;
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::SettingsView;
@@ -28,6 +31,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     };
 
     let hero = div()
+        .relative()
         .w_full()
         .mb(px(14.0))
         .p(px(16.0))
@@ -35,9 +39,28 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         .bg(t.section_bg)
         .border_1()
         .border_color(t.section_border)
+        .shadow(vec![top_bevel_shadow(t.top_bevel)])
+        .overflow_hidden()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(px(8.0))
+        // Subtle 1 px spectral top hairline along the About hero card (R1).
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left(px(16.0))
+                .right(px(16.0))
+                .h(px(1.0))
+                .bg(linear_gradient(
+                    90.0,
+                    linear_color_stop(t.focus_left.opacity(if t.light { 0.0 } else { 0.45 }), 0.0),
+                    linear_color_stop(
+                        t.focus_right.opacity(if t.light { 0.0 } else { 0.45 }),
+                        1.0,
+                    ),
+                )),
+        )
         .child(
             div()
                 .flex()
@@ -45,39 +68,23 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
                 .gap(px(10.0))
                 .child(
                     div()
-                        .w(px(32.0))
-                        .h(px(32.0))
-                        .rounded(px(7.0))
-                        .bg(t.control_bg)
-                        .border_1()
-                        .border_color(t.control_border_lit)
+                        .size(px(28.0))
+                        .flex_none()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(crate::ui::launcher::mark_vector(t.text_primary, 18.0)),
+                        .child(crate::ui::launcher::mark_vector(t.text_primary, 28.0)),
                 )
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .text_size(px(16.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.text_primary)
-                                .child("FlashRail"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(t.text_muted)
-                                .child(format!("Version {version}")),
-                        ),
+                        .text_size(px(17.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child("FlashRail"),
                 ),
         )
         .child(
             div()
-                .pt(px(2.0))
                 .text_size(px(12.0))
                 .text_color(t.text_secondary)
                 .child("Written in Rust with GPUI. Extensions run on a bundled Node, each command in its own worker."),

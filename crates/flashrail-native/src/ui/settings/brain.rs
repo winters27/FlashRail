@@ -124,6 +124,10 @@ pub trait SettingsBrain: Send + Sync + 'static {
     fn ai_usage(&self) -> Answer<Vec<Usage>>;
     fn ai_usage_reset(&self, provider: String) -> Answer<Vec<Usage>>;
     fn open_ask(&self) -> Answer<Result<(), String>>;
+    /// Whether the native shell can actually open the AI Chat window (`Window::Ask`).
+    fn can_open_ask(&self) -> bool {
+        false
+    }
 
     fn list_audio_input_devices(&self) -> Answer<Result<Vec<AudioInputDevice>, String>>;
     fn list_whisper_models(&self) -> Answer<Vec<WhisperModel>>;
@@ -547,6 +551,12 @@ impl SettingsBrain for CoreSettingsBrain {
         let core = self.0;
         let work = core.run(flashrail_core::commands::ai::open_ask(core));
         Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
+    }
+
+    fn can_open_ask(&self) -> bool {
+        self.0
+            .shell
+            .can_open(flashrail_core::presenter::Window::Ask)
     }
 
     fn list_audio_input_devices(&self) -> Answer<Result<Vec<AudioInputDevice>, String>> {

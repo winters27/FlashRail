@@ -113,7 +113,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
 
     let searching_section = section(
         "Searching",
-        Some("Enable file search and tune how many results appear.".into()),
+        None,
         vec![
             enabled_row.into_any_element(),
             own_index_row.into_any_element(),
@@ -194,7 +194,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
 
     let matching_section = section(
         "Matching",
-        Some("Control how file queries are matched.".into()),
+        Some("Applies to both FlashRail's native index and Everything.".into()),
         vec![
             match_path_row.into_any_element(),
             match_case_row.into_any_element(),

@@ -31,6 +31,133 @@ use crate::ui::settings::tokens::{
 };
 pub(crate) use crate::ui::settings::tokens::{CONTROL_RADIUS, ROW_PAD_X};
 
+/// Keyboard-activatable control registered during synchronous Settings panel render (R1 M1).
+pub(crate) struct KbdControl {
+    pub anchor: Option<RowAnchor>,
+    pub activate: Option<Rc<dyn Fn(&mut Window, &mut App) + 'static>>,
+    pub step: Option<Rc<dyn Fn(i32, &mut Window, &mut App) + 'static>>,
+}
+
+/// Shared list of keyboard-focusable controls collected in visual order on the active panel.
+pub(crate) type KbdControls = Rc<RefCell<Vec<KbdControl>>>;
+
+struct ActiveKbdRegistry {
+    controls: KbdControls,
+    focused_index: Option<usize>,
+}
+
+thread_local! {
+    static KBD_REGISTRY: RefCell<Option<ActiveKbdRegistry>> = const { RefCell::new(None) };
+}
+
+/// RAII scope active while rendering the active Settings panel so controls register
+/// themselves in visual order without changing any panel signatures.
+pub(crate) struct ScopedKbdRegistry;
+
+impl ScopedKbdRegistry {
+    pub fn enter(controls: KbdControls, focused_index: Option<usize>) -> Self {
+        controls.borrow_mut().clear();
+        KBD_REGISTRY.with(|slot| {
+            *slot.borrow_mut() = Some(ActiveKbdRegistry {
+                controls,
+                focused_index,
+            });
+        });
+        Self
+    }
+}
+
+impl Drop for ScopedKbdRegistry {
+    fn drop(&mut self) {
+        KBD_REGISTRY.with(|slot| {
+            *slot.borrow_mut() = None;
+        });
+    }
+}
+
+/// Registers an interactive control during panel render and returns `true` when it
+/// currently holds keyboard focus (`Tab` / `Shift+Tab`).
+pub(crate) fn register_kbd_control(
+    activate: Option<Rc<dyn Fn(&mut Window, &mut App) + 'static>>,
+    step: Option<Rc<dyn Fn(i32, &mut Window, &mut App) + 'static>>,
+) -> bool {
+    KBD_REGISTRY.with(|slot| {
+        let borrow = slot.borrow();
+        let Some(reg) = borrow.as_ref() else {
+            return false;
+        };
+        let mut list = reg.controls.borrow_mut();
+        let idx = list.len();
+        list.push(KbdControl {
+            anchor: None,
+            activate,
+            step,
+        });
+        reg.focused_index == Some(idx)
+    })
+}
+
+/// Tags the most recently registered keyboard control with its enclosing [`RowAnchor`]
+/// so Settings Search commit can transfer keyboard focus straight to the target row.
+pub(crate) fn tag_last_kbd_anchor(anchor: RowAnchor) {
+    KBD_REGISTRY.with(|slot| {
+        let borrow = slot.borrow();
+        let Some(reg) = borrow.as_ref() else {
+            return;
+        };
+        if let Some(last) = reg.controls.borrow_mut().last_mut() {
+            if last.anchor.is_none() {
+                last.anchor = Some(anchor);
+            }
+        }
+    });
+}
+
+/// 1 px inset top-edge specular bevel highlight (Raycast/Spectral surface craft).
+pub(crate) fn top_bevel_shadow(color: Hsla) -> BoxShadow {
+    BoxShadow {
+        color,
+        offset: point(px(0.0), px(1.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(0.0),
+        inset: true,
+    }
+}
+
+/// Crisp 1 px outset keyboard focus ring with zero layout shift (R1 M1).
+pub(crate) fn focus_ring_shadow(tokens: &SettingsTokens) -> BoxShadow {
+    BoxShadow {
+        color: tokens.focus_ring,
+        offset: point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(1.0),
+        inset: false,
+    }
+}
+
+fn inset_focus_outline(tokens: &SettingsTokens) -> BoxShadow {
+    BoxShadow {
+        color: tokens.focus_ring,
+        offset: point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(1.0),
+        inset: true,
+    }
+}
+
+fn is_warning_hint(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("ram")
+        || lower.contains("windows hello")
+        || lower.contains("accessibility")
+        || lower.contains("elevated")
+        || lower.contains("permission")
+        || lower.contains("admin")
+        || lower.contains("warning")
+        || lower.contains("replaces windows")
+        || lower.contains("turn off")
+}
+
 /// Crisp 12 px vector chevron (`caret-down` / `caret-up`) for `Select` triggers (W9-M2).
 fn caret_glyph(up: bool, colour: Hsla) -> impl IntoElement {
     canvas(
@@ -113,9 +240,11 @@ pub fn anchor_wrapper(
 
     let mut container = div().relative().w_full().child(tracker).child(inner);
     if highlighted {
-        container = container.bg(tokens.row_highlight);
+        container = container
+            .bg(tokens.row_highlight)
+            .rounded(px(SECTION_RADIUS));
         if reduce_motion {
-            container = container.border_l_2().border_color(tokens.focus_ring);
+            container = container.shadow(vec![inset_focus_outline(tokens)]);
         }
     }
     container
@@ -138,8 +267,8 @@ pub type RowOffsets = Rc<RefCell<HashMap<RowAnchor, f32>>>;
 /// deferred popover attaches cleanly to the trigger without clipping.
 pub type TriggerBounds = Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>;
 
-/// `Section` container: elevated `#161619` group surface with `1 px` border,
-/// `24 px` topic separation, and `1 px` inset `#202024` row hairlines.
+/// `Section` container: elevated `#1F1F25` group surface with `1 px` border,
+/// `1 px` inset top bevel, topic separation, and `1 px` inset row hairlines.
 pub fn section(
     title: impl Into<SharedString>,
     description: Option<SharedString>,
@@ -152,6 +281,7 @@ pub fn section(
         .bg(tokens.section_bg)
         .border_1()
         .border_color(tokens.section_border)
+        .shadow(vec![top_bevel_shadow(tokens.top_bevel)])
         .overflow_hidden()
         .flex()
         .flex_col();
@@ -199,6 +329,46 @@ pub fn section(
                 }),
         )
         .child(tray)
+}
+
+/// Bare section container without an outer bordered tray so already-bordered
+/// cards (such as the Appearance theme gallery) sit directly on `canvas_bg` (R1).
+pub fn section_bare(
+    title: impl Into<SharedString>,
+    description: Option<SharedString>,
+    content: impl IntoElement,
+    tokens: &SettingsTokens,
+) -> Div {
+    div()
+        .w_full()
+        .mb(px(SECTION_GAP))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .pb(px(8.0))
+                .px(px(2.0))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tokens.text_secondary)
+                        .child(title.into()),
+                )
+                .when_some(description, |this, desc| {
+                    this.child(
+                        div()
+                            .text_size(px(11.5))
+                            .line_height(px(16.0))
+                            .text_color(tokens.text_muted)
+                            .child(desc),
+                    )
+                }),
+        )
+        .child(content)
 }
 
 /// `Row` primitive: label, muted hint, right-aligned cap-height control,
@@ -269,11 +439,13 @@ pub fn row(
                 .child(title.into()),
         )
         .when_some(hint, |this, text| {
+            let allow_wrap = is_warning_hint(text.as_ref());
             this.child(
                 div()
                     .text_size(px(11.5))
                     .line_height(px(16.0))
                     .text_color(hint_color)
+                    .when(!allow_wrap, |d| d.truncate())
                     .child(text),
             )
         });
@@ -286,16 +458,7 @@ pub fn row(
         .py(px(9.0))
         .when(highlighted, |this| this.bg(tokens.row_highlight))
         .when(highlighted && reduce_motion, |this| {
-            this.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(6.0))
-                    .bottom(px(6.0))
-                    .w(px(2.0))
-                    .rounded(px(1.0))
-                    .bg(tokens.nav_pill),
-            )
+            this.shadow(vec![inset_focus_outline(tokens)])
         })
         .children(tracker);
 
@@ -318,7 +481,8 @@ pub fn row(
     container
 }
 
-/// `Toggle` switch: crisp Spectral monochrome pill switch.
+/// `Toggle` switch: crisp Spectral monochrome pill switch with high-contrast OFF
+/// track inset well and distinct disabled-ON vs disabled-OFF rendering (R1).
 pub fn toggle(
     id: impl Into<ElementId>,
     checked: bool,
@@ -326,21 +490,61 @@ pub fn toggle(
     tokens: &SettingsTokens,
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let track = if disabled {
-        tokens.switch_disabled_track
-    } else if checked {
-        tokens.switch_on_track
-    } else {
-        tokens.switch_off_track
-    };
-    let thumb = if disabled {
-        tokens.text_muted.opacity(0.65)
-    } else if checked {
-        tokens.switch_on_thumb
-    } else {
-        tokens.switch_off_thumb
-    };
+    let cb = Rc::new(on_toggle);
     let next = !checked;
+    let kbd_focused = if disabled {
+        false
+    } else {
+        let cb_kbd = cb.clone();
+        register_kbd_control(
+            Some(Rc::new(move |window, cx| cb_kbd(next, window, cx))),
+            None,
+        )
+    };
+
+    let (track, thumb, border, mut shadows) = if disabled && checked {
+        (
+            tokens.switch_on_track.opacity(0.35),
+            tokens.switch_on_thumb.opacity(0.85),
+            tokens.control_border,
+            Vec::new(),
+        )
+    } else if disabled {
+        (
+            tokens.switch_off_track.opacity(0.45),
+            tokens.text_muted.opacity(0.55),
+            tokens.control_border,
+            Vec::new(),
+        )
+    } else if checked {
+        (
+            tokens.switch_on_track,
+            tokens.switch_on_thumb,
+            tokens.switch_on_track,
+            Vec::new(),
+        )
+    } else {
+        let well_shadow = BoxShadow {
+            color: if tokens.light {
+                gpui_kit::hsla(0.0, 0.0, 0.0, 0.14)
+            } else {
+                gpui_kit::hsla(0.0, 0.0, 0.0, 0.38)
+            },
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(2.0),
+            spread_radius: px(0.0),
+            inset: true,
+        };
+        (
+            tokens.switch_off_track,
+            tokens.switch_off_thumb,
+            tokens.control_border_lit,
+            vec![well_shadow],
+        )
+    };
+    if kbd_focused {
+        shadows.push(focus_ring_shadow(tokens));
+    }
 
     div()
         .id(id)
@@ -349,11 +553,8 @@ pub fn toggle(
         .rounded(px(10.0))
         .bg(track)
         .border_1()
-        .border_color(if checked && !disabled {
-            track
-        } else {
-            tokens.control_border
-        })
+        .border_color(border)
+        .when(!shadows.is_empty(), |this| this.shadow(shadows))
         .px(px(2.0))
         .flex()
         .items_center()
@@ -362,7 +563,7 @@ pub fn toggle(
         .when(!disabled, |this| {
             this.cursor_pointer()
                 .on_click(move |_: &ClickEvent, window, cx| {
-                    guard("settings toggle click", || on_toggle(next, window, cx))
+                    guard("settings toggle click", || cb(next, window, cx))
                 })
         })
         .child(div().w(px(14.0)).h(px(14.0)).rounded(px(7.0)).bg(thumb))
@@ -384,16 +585,45 @@ pub fn segmented(
     tokens: &SettingsTokens,
     on_change: impl Fn(SharedString, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
+    let kbd_focused = if disabled || options.is_empty() {
+        false
+    } else {
+        let values: Vec<SharedString> = options.iter().map(|o| o.value.clone()).collect();
+        let current_idx = values
+            .iter()
+            .position(|v| v.as_ref() == selected)
+            .unwrap_or(0);
+        let values_step = values.clone();
+        let cb_act = on_change.clone();
+        let cb_step = on_change.clone();
+        register_kbd_control(
+            Some(Rc::new(move |window, cx| {
+                let next = (current_idx + 1) % values.len();
+                cb_act(values[next].clone(), window, cx);
+            })),
+            Some(Rc::new(move |delta, window, cx| {
+                let len = values_step.len() as isize;
+                let next = ((current_idx as isize + delta as isize).clamp(0, len - 1)) as usize;
+                if next != current_idx {
+                    cb_step(values_step[next].clone(), window, cx);
+                }
+            })),
+        )
+    };
+
     let mut group = div()
         .flex()
         .flex_wrap()
         .items_center()
         .gap(px(2.0))
         .p(px(2.0))
-        .rounded(px(CONTROL_RADIUS + 2.0))
+        .rounded(px(SECTION_RADIUS))
         .bg(tokens.control_bg)
         .border_1()
-        .border_color(tokens.control_border);
+        .border_color(tokens.control_border)
+        .when(kbd_focused, |this| {
+            this.shadow(vec![focus_ring_shadow(tokens)])
+        });
 
     for (idx, opt) in options.iter().enumerate() {
         let active = opt.value.as_ref() == selected;
@@ -403,7 +633,7 @@ pub fn segmented(
             .id((id_prefix, idx))
             .h(px(CONTROL_HEIGHT_COMPACT))
             .px(px(9.0))
-            .rounded(px(CONTROL_RADIUS - 1.0))
+            .rounded(px(CONTROL_RADIUS))
             .flex()
             .items_center()
             .justify_center()
@@ -417,6 +647,9 @@ pub fn segmented(
                 tokens.control_pressed
             } else {
                 gpui_kit::transparent_black()
+            })
+            .when(active, |this| {
+                this.shadow(vec![top_bevel_shadow(tokens.top_bevel)])
             })
             .text_color(if disabled {
                 tokens.text_muted
@@ -483,6 +716,18 @@ pub fn select_trigger(
     .left_0()
     .size_full();
 
+    let cb = Rc::new(on_toggle);
+    let kbd_focused = if disabled {
+        false
+    } else {
+        let cb_kbd = cb.clone();
+        register_kbd_control(Some(Rc::new(move |window, cx| cb_kbd(window, cx))), None)
+    };
+    let mut shadows = vec![top_bevel_shadow(tokens.top_bevel)];
+    if kbd_focused {
+        shadows.push(focus_ring_shadow(tokens));
+    }
+
     div()
         .id(id)
         .relative()
@@ -501,6 +746,7 @@ pub fn select_trigger(
         } else {
             tokens.control_border
         })
+        .shadow(shadows)
         .flex()
         .items_center()
         .justify_between()
@@ -517,7 +763,7 @@ pub fn select_trigger(
         .when(!disabled, |this| {
             this.cursor_pointer()
                 .on_click(move |_: &ClickEvent, window, cx| {
-                    guard("settings select trigger", || on_toggle(window, cx))
+                    guard("settings select trigger", || cb(window, cx))
                 })
         })
 }
@@ -544,13 +790,16 @@ pub fn select_popover(
         .bg(tokens.popover_bg)
         .border_1()
         .border_color(tokens.popover_border)
-        .shadow(vec![BoxShadow {
-            color: tokens.popover_shadow,
-            offset: point(px(0.0), px(6.0)),
-            blur_radius: px(16.0),
-            spread_radius: px(-2.0),
-            inset: false,
-        }])
+        .shadow(vec![
+            top_bevel_shadow(tokens.top_bevel),
+            BoxShadow {
+                color: tokens.popover_shadow,
+                offset: point(px(0.0), px(6.0)),
+                blur_radius: px(16.0),
+                spread_radius: px(-2.0),
+                inset: false,
+            },
+        ])
         .on_mouse_down_out(move |_: &MouseDownEvent, window, cx| {
             guard("settings select dismiss", || on_dismiss(window, cx))
         })
@@ -569,7 +818,7 @@ pub fn select_popover(
                 .w_full()
                 .h(px(28.0))
                 .px(px(8.0))
-                .rounded(px(CONTROL_RADIUS - 1.0))
+                .rounded(px(CONTROL_RADIUS))
                 .bg(if is_highlighted {
                     tokens.control_hover
                 } else {
@@ -664,7 +913,22 @@ pub fn slider(
     let cb_inc = on_change.clone();
     let cb_down = on_change.clone();
     let cb_drag = on_change.clone();
+    let cb_kbd = on_change.clone();
     let cb_key = on_change;
+
+    let kbd_focused = if disabled {
+        false
+    } else {
+        register_kbd_control(
+            None,
+            Some(Rc::new(move |delta, window, cx| {
+                let target = (value + delta as f32 * step).clamp(min, max);
+                if (target - value).abs() > f32::EPSILON {
+                    cb_kbd(target, window, cx);
+                }
+            })),
+        )
+    };
 
     let track_bounds = Rc::new(Cell::new((0.0f32, track_width)));
     let capture_bounds = track_bounds.clone();
@@ -676,10 +940,11 @@ pub fn slider(
                 .id(SharedString::from(format!("{id_prefix}-{suffix}")))
                 .w(px(22.0))
                 .h(px(22.0))
-                .rounded(px(CONTROL_RADIUS - 1.0))
+                .rounded(px(CONTROL_RADIUS))
                 .bg(tokens.control_bg)
                 .border_1()
                 .border_color(tokens.control_border)
+                .shadow(vec![top_bevel_shadow(tokens.top_bevel)])
                 .flex()
                 .items_center()
                 .justify_center()
@@ -713,20 +978,39 @@ pub fn slider(
     .left_0()
     .size_full();
 
+    let well_inset = BoxShadow {
+        color: if tokens.light {
+            gpui_kit::hsla(0.0, 0.0, 0.0, 0.14)
+        } else {
+            gpui_kit::hsla(0.0, 0.0, 0.0, 0.42)
+        },
+        offset: point(px(0.0), px(1.0)),
+        blur_radius: px(2.0),
+        spread_radius: px(0.0),
+        inset: true,
+    };
+
     let mut track = div()
         .id(SharedString::from(format!("{id_prefix}-track")))
         .relative()
         .w(px(track_width))
-        .h(px(18.0))
+        .h(px(20.0))
+        .rounded(px(4.0))
+        .when(kbd_focused, |this| {
+            this.shadow(vec![focus_ring_shadow(tokens)])
+        })
         .flex()
         .items_center()
         .child(track_tracker)
         .child(
             div()
                 .w_full()
-                .h(px(4.0))
-                .rounded(px(2.0))
+                .h(px(6.0))
+                .rounded(px(3.0))
                 .bg(tokens.switch_off_track)
+                .border_1()
+                .border_color(tokens.control_border)
+                .shadow(vec![well_inset])
                 .overflow_hidden()
                 .child(div().h_full().w(px(fill_width)).bg(if disabled {
                     tokens.text_muted
@@ -737,10 +1021,10 @@ pub fn slider(
         .child(
             div()
                 .absolute()
-                .left(px((fill_width - 5.0).clamp(0.0, track_width - 10.0)))
-                .w(px(10.0))
-                .h(px(16.0))
-                .rounded(px(5.0))
+                .left(px((fill_width - 7.0).clamp(0.0, track_width - 14.0)))
+                .w(px(14.0))
+                .h(px(14.0))
+                .rounded_full()
                 .bg(if disabled {
                     tokens.text_muted
                 } else if tokens.light {
@@ -754,13 +1038,16 @@ pub fn slider(
                 } else {
                     tokens.control_border_lit
                 })
-                .shadow(vec![BoxShadow {
-                    color: tokens.popover_shadow.opacity(0.35),
-                    offset: point(px(0.0), px(1.0)),
-                    blur_radius: px(3.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }]),
+                .shadow(vec![
+                    top_bevel_shadow(tokens.top_bevel),
+                    BoxShadow {
+                        color: tokens.popover_shadow.opacity(0.45),
+                        offset: point(px(0.0), px(1.0)),
+                        blur_radius: px(3.0),
+                        spread_radius: px(0.0),
+                        inset: false,
+                    },
+                ]),
         );
 
     if let Some(fh) = focus_handle {
@@ -842,15 +1129,23 @@ pub fn slider(
         .flex()
         .items_center()
         .gap(px(8.0))
-        .child(step_btn("dec", "-", dec_val, Box::new(cb_dec)))
+        .child(step_btn("dec", "\u{2212}", dec_val, Box::new(cb_dec)))
         .child(track)
         .child(step_btn("inc", "+", inc_val, Box::new(cb_inc)))
         .child(
             div()
-                .w(px(SLIDER_READOUT_WIDTH))
+                .min_w(px(SLIDER_READOUT_WIDTH + 8.0))
+                .h(px(22.0))
+                .px(px(6.0))
+                .rounded(px(KEYCAP_RADIUS))
+                .bg(tokens.control_bg)
+                .border_1()
+                .border_color(tokens.control_border)
                 .flex()
+                .items_center()
                 .justify_end()
-                .text_size(px(12.5))
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(tokens.text_secondary)
                 .child(readout.into()),
         )
@@ -1062,6 +1357,7 @@ pub fn keycap(label: impl Into<SharedString>, tokens: &SettingsTokens) -> Div {
         .bg(tokens.keycap_bg)
         .border_1()
         .border_color(tokens.keycap_border)
+        .shadow(vec![top_bevel_shadow(tokens.keycap_bevel)])
         .flex()
         .items_center()
         .justify_center()
@@ -1078,9 +1374,9 @@ pub fn chord_keycaps(accelerator: &str, tokens: &SettingsTokens) -> Div {
     if parts.is_empty() {
         return row.child(
             div()
-                .text_size(px(12.5))
+                .text_size(px(12.0))
                 .text_color(tokens.text_muted)
-                .child("Not set"),
+                .child("Record shortcut..."),
         );
     }
     for (idx, part) in parts.into_iter().enumerate() {
@@ -1110,31 +1406,58 @@ pub fn key_recorder(
     on_cancel: Option<UnitCallback>,
     on_clear: Option<UnitCallback>,
 ) -> Div {
+    let start_cb = Rc::new(on_start);
+    let start_kbd = start_cb.clone();
+    let kbd_focused =
+        register_kbd_control(Some(Rc::new(move |window, cx| start_kbd(window, cx))), None);
+    let empty = accelerator.trim().is_empty();
+    let mut shadows = Vec::new();
+    if !recording && empty {
+        shadows.push(BoxShadow {
+            color: if tokens.light {
+                gpui_kit::hsla(0.0, 0.0, 0.0, 0.08)
+            } else {
+                gpui_kit::hsla(0.0, 0.0, 0.0, 0.30)
+            },
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(2.0),
+            spread_radius: px(0.0),
+            inset: true,
+        });
+    }
+    if kbd_focused {
+        shadows.push(focus_ring_shadow(tokens));
+    }
     let mut pill = div()
         .id(SharedString::from(format!("{id_prefix}-pill")))
-        .min_w(px(126.0))
+        .min_w(px(96.0))
         .h(px(CONTROL_HEIGHT))
-        .px(px(9.0))
+        .px(px(if empty || recording { 9.0 } else { 6.0 }))
         .rounded(px(CONTROL_RADIUS))
         .bg(if recording {
             tokens.control_pressed
+        } else if empty {
+            tokens.canvas_bg
         } else {
-            tokens.control_bg
+            gpui_kit::transparent_black()
         })
         .border_1()
         .border_color(if recording {
             tokens.focus_ring
         } else if conflict_note.is_some() {
             tokens.warning_accent
-        } else {
+        } else if empty {
             tokens.control_border
+        } else {
+            gpui_kit::transparent_black()
         })
+        .when(!shadows.is_empty(), |this| this.shadow(shadows))
         .cursor_pointer()
         .flex()
         .items_center()
         .justify_center()
         .on_click(move |_: &ClickEvent, window, cx| {
-            guard("settings key recorder click", || on_start(window, cx))
+            guard("settings key recorder click", || start_cb(window, cx))
         })
         .child(if recording {
             div()
@@ -1168,6 +1491,7 @@ pub fn key_recorder(
                     .bg(tokens.control_bg)
                     .border_1()
                     .border_color(tokens.control_border)
+                    .shadow(vec![top_bevel_shadow(tokens.top_bevel)])
                     .text_size(px(11.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(tokens.text_secondary)
@@ -1280,6 +1604,7 @@ pub fn editable_list(
             .bg(tokens.control_bg)
             .border_1()
             .border_color(tokens.control_border)
+            .shadow(vec![top_bevel_shadow(tokens.top_bevel)])
             .cursor_pointer()
             .flex()
             .items_center()
@@ -1302,6 +1627,14 @@ pub fn confirm_button(
     tokens: &SettingsTokens,
     on_press: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let cb = Rc::new(on_press);
+    let cb_kbd = cb.clone();
+    let kbd_focused =
+        register_kbd_control(Some(Rc::new(move |window, cx| cb_kbd(window, cx))), None);
+    let mut shadows = vec![top_bevel_shadow(tokens.top_bevel)];
+    if kbd_focused {
+        shadows.push(focus_ring_shadow(tokens));
+    }
     div()
         .id(id)
         .h(px(CONTROL_HEIGHT_COMPACT))
@@ -1318,6 +1651,7 @@ pub fn confirm_button(
         } else {
             tokens.control_border
         })
+        .shadow(shadows)
         .cursor_pointer()
         .flex()
         .items_center()
@@ -1329,7 +1663,7 @@ pub fn confirm_button(
             tokens.text_secondary
         })
         .on_click(move |_: &ClickEvent, window, cx| {
-            guard("settings confirm button click", || on_press(window, cx))
+            guard("settings confirm button click", || cb(window, cx))
         })
         .child(if armed {
             armed_label.into()

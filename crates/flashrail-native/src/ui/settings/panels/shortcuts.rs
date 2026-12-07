@@ -18,7 +18,7 @@ use crate::ui::settings::controls::{
     toggle, SegmentedOption, SelectOption, ROW_PAD_X,
 };
 use crate::ui::settings::search::RowAnchor;
-use crate::ui::settings::tokens::{CONTROL_RADIUS, KEYCAP_RADIUS};
+use crate::ui::settings::tokens::KEYCAP_RADIUS;
 use crate::ui::settings::SettingsView;
 
 /// Select key for the Hyper key dropdown.
@@ -175,90 +175,188 @@ fn bound_key_labels(view: &SettingsView) -> HashSet<String> {
     keys
 }
 
+/// Collects chords using `key_cap` under the active KeyMap filter for the 1-line readout (R1).
+fn chords_for_key(view: &SettingsView, key_cap: &str) -> Vec<String> {
+    let wanted_upper = if key_cap == "Bksp" {
+        "BACKSPACE".to_string()
+    } else {
+        key_cap.to_ascii_uppercase()
+    };
+    let filter = view.panels.keymap_filter;
+    let mut out = Vec::new();
+    let mut consider = |chord: &str, title: &str| {
+        if chord_parts(chord)
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(&wanted_upper))
+        {
+            let entry = if title.is_empty() {
+                chord.to_string()
+            } else {
+                format!("{chord} ({title})")
+            };
+            if !out.contains(&entry) {
+                out.push(entry);
+            }
+        }
+    };
+
+    for section in &view.panels.keyboard_reference {
+        if let Some(wanted) = filter {
+            if section.title != wanted {
+                continue;
+            }
+        }
+        for line in &section.keys {
+            consider(&line.chord, &line.does);
+        }
+    }
+    if filter.is_none() || filter == Some(OPENING) {
+        for open in &view.prefs.hotkey.open {
+            consider(open, "Open FlashRail");
+        }
+        if !view.prefs.hotkey.switcher.is_empty() {
+            consider(&view.prefs.hotkey.switcher, "Window switcher");
+        }
+    }
+    if filter.is_none() || filter == Some(ANYWHERE) {
+        for b in &view.prefs.bindings {
+            consider(&b.accelerator, &b.action);
+        }
+    }
+    if key_cap == "Caps" && view.prefs.hyper.key == Some(20) {
+        out.push("Caps Lock (Hyper key)".to_string());
+    }
+    out
+}
+
 /// Renders the visual Windows ANSI KeyMap overview at the top of Shortcuts.
 fn render_keymap(view: &SettingsView, cx: &mut Context<SettingsView>) -> Div {
     let t = view.tokens;
     let bound = bound_key_labels(view);
     let current_filter = view.panels.keymap_filter;
 
-    let filters: [(&'static str, Option<&'static str>); 5] = [
-        ("All", None),
-        ("Opening", Some(OPENING)),
-        ("Global", Some(ANYWHERE)),
-        ("Moving", Some(MOVING)),
-        ("Actions", Some(ACTING)),
+    let filter_val = match current_filter {
+        None => "all",
+        Some(OPENING) => "opening",
+        Some(ANYWHERE) => "global",
+        Some(MOVING) => "moving",
+        Some(ACTING) => "actions",
+        _ => "all",
+    };
+    let filter_opts = [
+        SegmentedOption {
+            value: "all".into(),
+            label: "All".into(),
+        },
+        SegmentedOption {
+            value: "opening".into(),
+            label: "Opening".into(),
+        },
+        SegmentedOption {
+            value: "global".into(),
+            label: "Global".into(),
+        },
+        SegmentedOption {
+            value: "moving".into(),
+            label: "Moving".into(),
+        },
+        SegmentedOption {
+            value: "actions".into(),
+            label: "Actions".into(),
+        },
     ];
+    let e_filter = cx.entity().downgrade();
+    let tabs = segmented(
+        "shortcuts-keymap-filter",
+        &filter_opts,
+        filter_val,
+        false,
+        &t,
+        move |chosen, _, cx| {
+            let target = match chosen.as_ref() {
+                "opening" => Some(OPENING),
+                "global" => Some(ANYWHERE),
+                "moving" => Some(MOVING),
+                "actions" => Some(ACTING),
+                _ => None,
+            };
+            if let Some(v) = e_filter.upgrade() {
+                v.update(cx, |view, cx| {
+                    view.panels.keymap_filter = target;
+                    cx.notify();
+                });
+            }
+        },
+    );
 
-    let mut tabs = div().flex().flex_wrap().items_center().gap(px(6.0));
-    for (idx, (label, target)) in filters.into_iter().enumerate() {
-        let active = current_filter == target;
-        tabs = tabs.child(
-            div()
-                .id(("shortcuts-keymap-filter", idx))
-                .h(px(24.0))
-                .px(px(9.0))
-                .rounded(px(CONTROL_RADIUS))
-                .bg(if active {
-                    t.control_pressed
-                } else {
-                    t.control_bg
-                })
-                .border_1()
-                .border_color(if active {
-                    t.control_border_lit
-                } else {
-                    t.control_border
-                })
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .text_size(px(11.5))
-                .font_weight(if active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if active {
-                    t.text_primary
-                } else {
-                    t.text_secondary
-                })
-                .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                    guard("shortcuts keymap filter click", || {
-                        view.panels.keymap_filter = target;
-                        cx.notify();
-                    })
-                }))
-                .child(label),
-        );
-    }
+    // Smoked-silver bound slabs + high-legibility unbound legends (R1).
+    let bound_bg: gpui_kit::Hsla = if t.light {
+        gpui_kit::rgb(0xE4E6EC).into()
+    } else {
+        gpui_kit::rgb(0x34343D).into()
+    };
+    let unbound_ink: gpui_kit::Hsla = if t.light {
+        t.text_secondary
+    } else {
+        gpui_kit::rgb(0xA4A4AE).into()
+    };
 
+    let selected_key = view.panels.keymap_selected_key.clone();
     let mut board = div().w_full().flex().flex_col().gap(px(5.0));
-    for row_keys in KEYMAP_ROWS {
+    for (row_idx, row_keys) in KEYMAP_ROWS.iter().enumerate() {
         let mut line = div().w_full().flex().items_center();
-        for &(cap, units) in row_keys {
+        for (col_idx, &(cap, units)) in row_keys.iter().enumerate() {
             let lit = bound.contains(&cap.to_ascii_uppercase())
                 || (cap == "Bksp" && bound.contains("BACKSPACE"))
                 || (cap == "Caps" && view.prefs.hyper.key == Some(20));
+            let cap_id = SharedString::from(format!("keymap-key-{row_idx}-{col_idx}"));
+            let cap_hover = cap_id.clone();
+            let cap_label = SharedString::from(cap);
+            let cap_click_label = cap_label.clone();
+            let is_selected = selected_key.as_deref() == Some(cap);
+            let is_hovered = view.is_hovered(cap_id.as_ref());
             let key_el = div()
+                .id(cap_id)
                 .w_full()
                 .h(px(26.0))
                 .px(px(3.0))
                 .rounded(px(KEYCAP_RADIUS))
-                .bg(if lit { t.control_pressed } else { t.keycap_bg })
+                .bg(if lit { bound_bg } else { t.keycap_bg })
                 .border_1()
-                .border_color(if lit { t.focus_ring } else { t.keycap_border })
+                .border_color(if is_selected || is_hovered {
+                    t.focus_ring
+                } else if lit {
+                    t.control_border_lit
+                } else {
+                    t.keycap_border
+                })
+                .cursor_pointer()
                 .flex()
                 .items_center()
                 .justify_center()
                 .text_size(px(10.5))
                 .font_weight(if lit {
-                    FontWeight::BOLD
+                    FontWeight::MEDIUM
                 } else {
                     FontWeight::NORMAL
                 })
-                .text_color(if lit { t.text_primary } else { t.text_muted })
+                .text_color(if lit { t.text_primary } else { unbound_ink })
                 .truncate()
+                .on_hover(cx.listener(move |view, over: &bool, _, cx| {
+                    guard("shortcuts keymap key hover", || {
+                        view.set_hovered(cap_hover.clone(), *over, cx);
+                        if *over {
+                            view.panels.keymap_selected_key = Some(cap_label.clone());
+                            cx.notify();
+                        }
+                    })
+                }))
+                .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                    guard("shortcuts keymap key click", || {
+                        view.panels.keymap_selected_key = Some(cap_click_label.clone());
+                        cx.notify();
+                    })
+                }))
                 .child(cap);
             line = line.child(
                 div()
@@ -271,17 +369,96 @@ fn render_keymap(view: &SettingsView, cx: &mut Context<SettingsView>) -> Div {
         board = board.child(line);
     }
 
+    let readout_text = match selected_key.as_deref() {
+        Some(key_cap) => {
+            let chords = chords_for_key(view, key_cap);
+            if chords.is_empty() {
+                format!("{key_cap}: unbound")
+            } else {
+                format!("{key_cap}: {}", chords.join(" | "))
+            }
+        }
+        None => "Hover or click a key to inspect its active shortcuts.".to_string(),
+    };
+
+    let legend = div()
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .w(px(10.0))
+                        .h(px(10.0))
+                        .rounded(px(3.0))
+                        .bg(bound_bg)
+                        .border_1()
+                        .border_color(t.control_border_lit),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(t.text_secondary)
+                        .child("Bound"),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .w(px(10.0))
+                        .h(px(10.0))
+                        .rounded(px(3.0))
+                        .bg(t.keycap_bg)
+                        .border_1()
+                        .border_color(t.keycap_border),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(t.text_muted)
+                        .child("Unbound"),
+                ),
+        );
+
     section(
         "Keyboard map",
-        Some("Visual overview of every Windows shortcut currently active in FlashRail.".into()),
+        None,
         vec![div()
             .w_full()
             .py(px(14.0))
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .child(div().w_full().px(px(ROW_PAD_X)).child(tabs))
+            .child(
+                div()
+                    .w_full()
+                    .px(px(ROW_PAD_X))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(tabs)
+                    .child(legend),
+            )
             .child(div().w_full().px(px(ROW_PAD_X - 2.0)).child(board))
+            .child(
+                div()
+                    .w_full()
+                    .px(px(ROW_PAD_X))
+                    .text_size(px(11.5))
+                    .text_color(t.text_secondary)
+                    .truncate()
+                    .child(readout_text),
+            )
             .into_any_element()],
         &t,
     )
@@ -391,8 +568,8 @@ pub fn render(
     let e_replace_def = cx.entity().downgrade();
     let put_back_row = view.row_anchor(
         RowAnchor::ShortcutsPutResultBack,
-        "Put the result back",
-        Some("Default for newly added global bindings: replace highlighted text in place instead of copying. Existing bindings have their own toggle below.".into()),
+        "Replace selected text in place",
+        Some("Default for newly added global bindings: replace highlighted text in place instead of copying.".into()),
         toggle(
             "shortcuts-put-back-default",
             view.panels.default_replace_selection,
@@ -415,8 +592,10 @@ pub fn render(
     let mut global_rows: Vec<AnyElement> = vec![
         hyper_row.into_any_element(),
         from_anywhere_row.into_any_element(),
-        put_back_row.into_any_element(),
     ];
+    if !prefs.bindings.is_empty() {
+        global_rows.push(put_back_row.into_any_element());
+    }
 
     for (idx, binding) in prefs.bindings.iter().enumerate() {
         let rec_key = SharedString::from(format!("{KEY_BINDING_PREFIX}{idx}"));
@@ -563,12 +742,7 @@ pub fn render(
         );
     }
 
-    let global_section = section(
-        "Global shortcuts",
-        Some("Hyper key and system-wide action bindings.".into()),
-        global_rows,
-        &t,
-    );
+    let global_section = section("Global shortcuts", None, global_rows, &t);
 
     // -------------------------------------------------------------- Navigation
     let preset_val = match prefs.navigation.preset {
@@ -593,7 +767,7 @@ pub fn render(
     let e_preset = cx.entity().downgrade();
     let moving_row = view.row_anchor(
         RowAnchor::ShortcutsMovingAround,
-        "Moving around",
+        "Navigation preset",
         Some("Preset keys for moving through launcher lists; individual keys below can be overridden.".into()),
         segmented(
             "shortcuts-nav-preset",

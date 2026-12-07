@@ -14,12 +14,14 @@ use flashrail_core::registry::Alias;
 use flashrail_core::status::{StatusChanged, Trouble};
 use flashrail_core::RegistryUpdated;
 use flashrail_native::ui::launcher::gpui_key_input;
-use flashrail_native::ui::settings::brain::{FakeSettingsBrain, SettingsCall};
+use flashrail_native::ui::settings::brain::{FakeSettingsBrain, SettingsBrain, SettingsCall};
 use flashrail_native::ui::settings::controls::{OpenSelect, RecorderOutcome, SelectOption};
 use flashrail_native::ui::settings::events::SettingsEvents;
 use flashrail_native::ui::settings::panels::dictation::KEY_DICTATION_TRIGGER;
-use flashrail_native::ui::settings::search::{PanelId, RowAnchor};
-use flashrail_native::ui::settings::{intercept_settings_keys, OpenedSettings, SettingsView};
+use flashrail_native::ui::settings::search::{search_settings, PanelId, RowAnchor};
+use flashrail_native::ui::settings::{
+    intercept_settings_keys, FocusZone, OpenedSettings, SettingsView,
+};
 use flashrail_native::ui::theme::{self, Loaded};
 use gpui::{
     point, px, size, AppContext, Bounds, Entity, Focusable, TestAppContext, VisualTestContext,
@@ -691,13 +693,33 @@ fn settings_recorder_clear_reports_restored_default_and_ctrl_w_closes_over_dropd
     let brain = Arc::new(FakeSettingsBrain::new());
     let harness = open_settings(cx, brain);
 
-    // m1: pressing Delete on dictation trigger restores Ctrl+Alt+D and says so accurately.
+    // R1: pressing Delete on dictation trigger clears the shortcut honestly to "",
+    // while Backspace restores the Ctrl+Alt+D default.
     harness.cx.update(|_, cx| {
         harness.view.update(cx, |view, cx| {
             view.start_recording_key(KEY_DICTATION_TRIGGER, cx);
         });
     });
     harness.cx.simulate_keystrokes("delete");
+    harness.cx.run_until_parked();
+    assert_eq!(
+        harness
+            .view
+            .read_with(harness.cx, |v, _| v.status_note().map(str::to_string))
+            .as_deref(),
+        Some("Shortcut cleared")
+    );
+    harness.view.read_with(harness.cx, |v, _| {
+        assert!(v.prefs().dictation.shortcut_modifier.is_empty());
+        assert!(v.prefs().dictation.shortcut_key.is_empty());
+    });
+
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.start_recording_key(KEY_DICTATION_TRIGGER, cx);
+        });
+    });
+    harness.cx.simulate_keystrokes("backspace");
     harness.cx.run_until_parked();
     assert_eq!(
         harness
@@ -828,4 +850,116 @@ fn settings_close_awaits_in_flight_save_before_sending_final_patch(cx: &mut Test
 
     assert!(brain.prefs().general.notes);
     assert!(brain.prefs().general.detailed_log);
+}
+
+#[gpui::test]
+fn settings_keyboard_navigation_tabs_sidebar_and_activates_panel_controls(cx: &mut TestAppContext) {
+    let brain = Arc::new(FakeSettingsBrain::new());
+    let harness = open_settings(cx, brain);
+    harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+    harness.cx.run_until_parked();
+
+    // Tab enters sidebar focus on active panel (General = index 0).
+    harness.cx.simulate_keystrokes("tab");
+    harness.cx.run_until_parked();
+    assert_eq!(
+        harness.view.read_with(harness.cx, |v, _| v.focus_zone()),
+        FocusZone::Sidebar(0)
+    );
+
+    // Down moves to the next panel in sidebar order (Appearance).
+    harness.cx.simulate_keystrokes("down");
+    harness.cx.run_until_parked();
+    assert_eq!(
+        harness.view.read_with(harness.cx, |v, _| v.active_panel()),
+        PanelId::Appearance
+    );
+    assert_eq!(
+        harness.view.read_with(harness.cx, |v, _| v.focus_zone()),
+        FocusZone::Sidebar(1)
+    );
+
+    // Up returns to General; Tab enters Panel(0) (Open at login toggle) and Space toggles it.
+    harness.cx.simulate_keystrokes("up");
+    harness.cx.run_until_parked();
+    harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+    harness.cx.run_until_parked();
+    assert_eq!(
+        harness.view.read_with(harness.cx, |v, _| v.active_panel()),
+        PanelId::General
+    );
+    let before = harness
+        .view
+        .read_with(harness.cx, |v, _| v.prefs().general.open_at_login);
+    harness.cx.simulate_keystrokes("tab");
+    harness.cx.run_until_parked();
+    assert_eq!(
+        harness.view.read_with(harness.cx, |v, _| v.focus_zone()),
+        FocusZone::Panel(0)
+    );
+    harness.cx.simulate_keystrokes("space");
+    harness.cx.run_until_parked();
+    let after = harness
+        .view
+        .read_with(harness.cx, |v, _| v.prefs().general.open_at_login);
+    assert_ne!(
+        before, after,
+        "Space on focused toggle must flip open_at_login"
+    );
+}
+
+#[gpui::test]
+fn settings_reset_undo_and_search_synonyms_work(cx: &mut TestAppContext) {
+    let brain = Arc::new(FakeSettingsBrain::new());
+    let catalogue = brain.list_own_settings();
+    for query in [
+        "dark", "light", "color", "colour", "accent", "glass", "font",
+    ] {
+        let hits = search_settings(query, &catalogue);
+        assert!(
+            hits.iter().any(|m| m.panel == PanelId::Appearance),
+            "Settings search for {query:?} must find Appearance"
+        );
+    }
+
+    brain.with_state(|s| {
+        s.prefs.general.open_at_login = true;
+    });
+    let harness = open_settings(cx, brain);
+    assert!(harness
+        .view
+        .read_with(harness.cx, |v, _| v.prefs().general.open_at_login));
+
+    // Two-click Reset arms with panel name, resets, and exposes Undo to restore pre-reset prefs.
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.press_reset(cx);
+            view.press_reset(cx);
+        });
+    });
+    harness.cx.run_until_parked();
+    assert!(
+        !harness
+            .view
+            .read_with(harness.cx, |v, _| v.prefs().general.open_at_login),
+        "Reset must reset general.open_at_login back to default"
+    );
+    assert!(
+        harness
+            .view
+            .read_with(harness.cx, |v, _| v.has_reset_undo()),
+        "Undo must be offered right after Reset"
+    );
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.undo_reset(cx);
+        });
+    });
+    harness.cx.run_until_parked();
+    assert!(
+        harness
+            .view
+            .read_with(harness.cx, |v, _| v.prefs().general.open_at_login),
+        "Undo must restore pre-reset preferences"
+    );
 }

@@ -226,11 +226,12 @@ pub fn render(
                     v.update(cx, |view, cx| {
                         view.update_prefs(
                             |p| {
-                                p.dictation.shortcut_modifier = "Control+Alt".to_string();
-                                p.dictation.shortcut_key = "D".to_string();
+                                p.dictation.shortcut_modifier.clear();
+                                p.dictation.shortcut_key.clear();
                             },
                             cx,
                         );
+                        view.status_note = Some("Shortcut cleared".into());
                     });
                 }
             })),
@@ -291,16 +292,12 @@ pub fn render(
         false,
     );
 
-    let trigger_section = section(
-        "Trigger & output",
-        Some("Start dictating from anywhere and choose where finished text lands.".into()),
-        vec![
-            enabled_row.into_any_element(),
-            trigger_row.into_any_element(),
-            output_row.into_any_element(),
-        ],
-        &t,
-    );
+    let mut trigger_rows = vec![enabled_row.into_any_element()];
+    if d.enabled {
+        trigger_rows.push(trigger_row.into_any_element());
+        trigger_rows.push(output_row.into_any_element());
+    }
+    let trigger_section = section("Trigger & output", None, trigger_rows, &t);
 
     // ------------------------------------------------------------- Microphone
     let default_mic_name = view
@@ -508,16 +505,12 @@ pub fn render(
         }
     }
 
-    let mic_section = section(
-        "Microphone",
-        Some("Follow Windows default or rank headsets so plugging one in takes priority.".into()),
-        vec![
-            sys_mic_row.into_any_element(),
-            mic_prio_header.into_any_element(),
-            mic_list.into_any_element(),
-        ],
-        &t,
-    );
+    let mut mic_rows = vec![sys_mic_row.into_any_element()];
+    if !d.use_system_microphone {
+        mic_rows.push(mic_prio_header.into_any_element());
+        mic_rows.push(mic_list.into_any_element());
+    }
+    let mic_section = section("Microphone", None, mic_rows, &t);
 
     // -------------------------------------------------------------- Listening
     let e_mute = cx.entity().downgrade();
@@ -1684,14 +1677,13 @@ pub fn render(
         &t,
     );
 
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .child(trigger_section)
-        .child(mic_section)
-        .child(listening_section)
-        .child(engine_section)
-        .child(personalization_section)
-        .child(history_section)
+    let mut root = div().w_full().flex().flex_col().child(trigger_section);
+    if d.enabled {
+        root = root
+            .child(mic_section)
+            .child(listening_section)
+            .child(engine_section)
+            .child(personalization_section);
+    }
+    root.child(history_section)
 }

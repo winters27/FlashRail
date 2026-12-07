@@ -10,7 +10,8 @@ use gpui_kit::{
 
 use crate::ui::guard::guard;
 use crate::ui::settings::controls::{
-    section, segmented, select_trigger, slider, toggle, SegmentedOption, SelectOption, ROW_PAD_X,
+    section, section_bare, segmented, select_trigger, slider, toggle, top_bevel_shadow,
+    SegmentedOption, SelectOption,
 };
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::tokens::{CONTROL_RADIUS, SECTION_RADIUS};
@@ -224,38 +225,40 @@ fn render_theme_card(
         if selected {
             t.section_bg
         } else if is_hovered {
-            t.control_hover
-        } else {
             t.control_bg
+        } else {
+            t.section_bg
         }
     } else if selected {
         t.control_pressed
     } else if is_hovered {
         t.control_hover
     } else {
-        t.control_bg
+        t.section_bg
     };
-    let mut card = div()
+    let card = div()
         .id(hover_key)
         .w_full()
         .p(px(10.0))
-        .rounded(px(SECTION_RADIUS - 2.0))
+        .rounded(px(SECTION_RADIUS))
         .bg(card_bg)
+        .border_1()
+        .border_color(if selected {
+            if t.light {
+                t.accent
+            } else {
+                t.focus_ring
+            }
+        } else if is_hovered {
+            t.control_border_lit
+        } else {
+            t.section_border
+        })
+        .shadow(vec![top_bevel_shadow(t.top_bevel)])
         .cursor_pointer()
         .flex()
         .flex_col()
         .gap(px(8.0));
-    if selected && t.light {
-        card = card.border_2().border_color(t.accent);
-    } else {
-        card = card.border_1().border_color(if selected {
-            t.focus_ring
-        } else if is_hovered {
-            t.control_border_lit
-        } else {
-            t.control_border
-        });
-    }
     card.on_hover(cx.listener(move |view, over: &bool, _, cx| {
         guard("appearance theme card hover", || {
             view.set_hovered(hover_clone.clone(), *over, cx)
@@ -350,17 +353,9 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         }
     }
 
-    // Anchor AppearanceTheme directly on the gallery wrapper (eliminating the
-    // redundant inner "Theme" title row inside "Theme & Type", W9-m5).
-    let theme_gallery = view.anchor_block(
-        RowAnchor::AppearanceTheme,
-        div()
-            .w_full()
-            .px(px(ROW_PAD_X))
-            .pt(px(14.0))
-            .pb(px(14.0))
-            .child(grid),
-    );
+    // Render theme cards directly on canvas_bg via section_bare (no outer tray container, R1).
+    let theme_gallery = view.anchor_block(RowAnchor::AppearanceTheme, div().w_full().child(grid));
+    let theme_section = section_bare("Theme", None, theme_gallery, &t);
 
     let has_chroma = matches!(app.theme, Theme::Oilslick | Theme::Aberration);
     let e_chroma = cx.entity().downgrade();
@@ -443,14 +438,10 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         false,
     );
 
-    let theme_section = section(
-        "Theme & Type",
-        Some("Visual palette and typography.".into()),
-        vec![
-            theme_gallery.into_any_element(),
-            chroma_row.into_any_element(),
-            font_row.into_any_element(),
-        ],
+    let typography_section = section(
+        "Typography & color",
+        None,
+        vec![chroma_row.into_any_element(), font_row.into_any_element()],
         &t,
     );
 
@@ -614,7 +605,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
 
     let material_section = section(
         "Material",
-        Some("Glass translucency, backdrop depth, and Spectral lighting.".into()),
+        None,
         vec![
             backdrop_row.into_any_element(),
             depth_row.into_any_element(),
@@ -802,7 +793,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
 
     let window_section = section(
         "Window",
-        Some("Launcher size, density, and multi-monitor placement.".into()),
+        None,
         vec![
             mode_row.into_any_element(),
             compact_favs_row.into_any_element(),
@@ -818,6 +809,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         .flex()
         .flex_col()
         .child(theme_section)
+        .child(typography_section)
         .child(material_section)
         .child(window_section)
 }

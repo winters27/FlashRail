@@ -44,9 +44,10 @@ use crate::ui::icons::Icons;
 use crate::ui::material::{bevel, fringe as split_fringe, spill, Glow, Run};
 use crate::ui::settings::brain::SettingsBrain;
 use crate::ui::settings::controls::{
-    anchor_wrapper, capture_windows_chord, confirm_button, empty_state, notice_banner, row,
-    select_popover, sidebar_glyph, trouble_banner, OpenSelect, RecorderOutcome, RowOffsets,
-    SelectOption, TriggerBounds,
+    anchor_wrapper, capture_windows_chord, confirm_button, empty_state, focus_ring_shadow,
+    notice_banner, register_kbd_control, row, select_popover, sidebar_glyph, tag_last_kbd_anchor,
+    top_bevel_shadow, trouble_banner, KbdControls, OpenSelect, RecorderOutcome, RowOffsets,
+    ScopedKbdRegistry, SelectOption, TriggerBounds,
 };
 use crate::ui::settings::search::{search_settings, PanelId, RowAnchor, SearchMatch, SidebarGroup};
 use crate::ui::settings::tokens::{
@@ -64,6 +65,16 @@ const WORK_ROOM: f64 = 0.92;
 
 /// Duration an armed two-click Reset button stays armed before auto-disarming.
 const RESET_ARM_DURATION: Duration = Duration::from_secs(4);
+/// Duration the post-reset Undo action remains visible in the panel header.
+const RESET_UNDO_DURATION: Duration = Duration::from_secs(8);
+
+/// Keyboard focus location inside the Settings window (`Tab` / `Shift+Tab` / arrows).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusZone {
+    None,
+    Sidebar(usize),
+    Panel(usize),
+}
 
 /// Duration a jumped-to row keeps its subtle highlight pulse.
 const HIGHLIGHT_PULSE_DURATION: Duration = Duration::from_millis(900);
@@ -333,6 +344,7 @@ pub struct SettingsView {
     drawer_open: bool,
     pointer_here: Option<SharedString>,
     reset_armed: Option<(PanelId, Instant)>,
+    reset_undo: Option<(PanelId, Preferences, Instant)>,
     armed_action: Option<(SharedString, Instant)>,
     pub(crate) status_note: Option<SharedString>,
     update_available_dot: bool,
@@ -365,6 +377,9 @@ pub struct SettingsView {
     // Keyboard & subscriptions
     key_reader: fn(&KeystrokeEvent) -> KeyInput,
     focus_handle: FocusHandle,
+    kbd_focus: FocusZone,
+    kbd_controls: KbdControls,
+    pending_focus_anchor: Option<RowAnchor>,
     subscriptions: Vec<Subscription>,
     on_closed: Option<Arc<dyn Fn() + Send + Sync>>,
     closed: bool,
@@ -449,6 +464,7 @@ impl SettingsView {
             drawer_open: false,
             pointer_here: None,
             reset_armed: None,
+            reset_undo: None,
             armed_action: None,
             status_note: None,
             update_available_dot: false,
@@ -471,6 +487,9 @@ impl SettingsView {
             grain: None,
             key_reader: crate::ui::launcher::key_input,
             focus_handle: cx.focus_handle(),
+            kbd_focus: FocusZone::None,
+            kbd_controls: Rc::new(RefCell::new(Vec::new())),
+            pending_focus_anchor: None,
             subscriptions,
             on_closed: None,
             closed: false,
@@ -527,6 +546,18 @@ impl SettingsView {
     /// Persistent save error banner text, if the last save failed (M4).
     pub fn save_error(&self) -> Option<&str> {
         self.save_error.as_deref()
+    }
+
+    /// Current keyboard focus zone inside the Settings window (for tests).
+    pub fn focus_zone(&self) -> FocusZone {
+        self.kbd_focus
+    }
+
+    /// Whether an inline post-reset Undo action is currently available.
+    pub fn has_reset_undo(&self) -> bool {
+        self.reset_undo
+            .as_ref()
+            .is_some_and(|(panel, _, at)| *panel == self.active && at.elapsed() < RESET_UNDO_DURATION)
     }
 
     /// Current transient status note (for headless tests asserting recorder copy).
@@ -911,7 +942,7 @@ impl SettingsView {
                         cx,
                     );
                 }
-                RecorderOutcome::Reset | RecorderOutcome::Clear => {
+                RecorderOutcome::Reset => {
                     self.update_prefs(
                         |p| {
                             p.dictation.shortcut_modifier = "Control+Alt".to_string();
@@ -920,6 +951,16 @@ impl SettingsView {
                         cx,
                     );
                     note = Some("Restored default (Ctrl+Alt+D)".into());
+                }
+                RecorderOutcome::Clear => {
+                    self.update_prefs(
+                        |p| {
+                            p.dictation.shortcut_modifier.clear();
+                            p.dictation.shortcut_key.clear();
+                        },
+                        cx,
+                    );
+                    note = Some("Shortcut cleared".into());
                 }
                 _ => {}
             }
@@ -1717,6 +1758,7 @@ impl SettingsView {
         narrow: bool,
         disabled: bool,
     ) -> Div {
+        tag_last_kbd_anchor(anchor);
         let is_hi = self.highlighted_anchor() == Some(anchor);
         row(
             Some(anchor),
@@ -1758,6 +1800,16 @@ impl SettingsView {
         on_press: impl Fn(&mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
         let t = self.tokens;
+        let cb = Rc::new(on_press);
+        let cb_kbd = cb.clone();
+        let kbd_focused = register_kbd_control(
+            Some(Rc::new(move |window, cx| cb_kbd(window, cx))),
+            None,
+        );
+        let mut shadows = vec![top_bevel_shadow(t.top_bevel)];
+        if kbd_focused {
+            shadows.push(focus_ring_shadow(&t));
+        }
         div()
             .id(id)
             .h(px(CONTROL_HEIGHT_COMPACT))
@@ -1766,6 +1818,7 @@ impl SettingsView {
             .bg(t.control_bg)
             .border_1()
             .border_color(t.control_border)
+            .shadow(shadows)
             .cursor_pointer()
             .flex()
             .items_center()
@@ -1773,7 +1826,7 @@ impl SettingsView {
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.text_primary)
             .on_click(move |_: &ClickEvent, window, cx| {
-                guard("settings panel button click", || on_press(window, cx))
+                guard("settings panel button click", || cb(window, cx))
             })
             .child(label.into())
     }
@@ -1956,7 +2009,12 @@ impl SettingsView {
         self.open_select = None;
         self.recording_key = None;
         self.reset_armed = None;
+        self.reset_undo = None;
         self.armed_action = None;
+        if !matches!(self.kbd_focus, FocusZone::Sidebar(_)) {
+            self.kbd_focus = FocusZone::None;
+        }
+        self.pending_focus_anchor = None;
         self.row_offsets.borrow_mut().clear();
         self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
         self.scroll_sidebar_to_active(panel);
@@ -2057,6 +2115,11 @@ impl SettingsView {
         let anchor = chosen.anchor;
         self.clear_search(window, cx);
         self.select_panel(panel, anchor, window, cx);
+        window.focus(&self.focus_handle, cx);
+        self.pending_focus_anchor = anchor;
+        if anchor.is_none() {
+            self.kbd_focus = FocusZone::Panel(0);
+        }
         true
     }
 
@@ -2098,6 +2161,7 @@ impl SettingsView {
         if self.is_reset_armed() {
             let panel = self.active;
             self.reset_armed = None;
+            let pre_reset = self.prefs.clone();
             let wait_save = self.cancel_pending_save_and_wait();
             let brain = self.brain.clone();
             let panel_id = panel.id().to_string();
@@ -2114,7 +2178,25 @@ impl SettingsView {
                                 if let Ok(prefs) = reloaded {
                                     view.apply_preferences_and_restyle(prefs, cx);
                                 }
-                                view.status_note = Some("Reset to defaults".into());
+                                let stamped = Instant::now();
+                                view.reset_undo = Some((panel, pre_reset, stamped));
+                                view.status_note =
+                                    Some(format!("Reset {} to defaults", panel.label()).into());
+                                cx.spawn(async move |weak_undo, cx| {
+                                    polled("settings reset undo expire", async move {
+                                        cx.background_executor().timer(RESET_UNDO_DURATION).await;
+                                        let _ = weak_undo.update(cx, |view, cx| {
+                                            if let Some((_, _, at)) = &view.reset_undo {
+                                                if *at == stamped {
+                                                    view.reset_undo = None;
+                                                    cx.notify();
+                                                }
+                                            }
+                                        });
+                                    })
+                                    .await
+                                })
+                                .detach();
                             }
                             Err(err) => {
                                 view.status_note = Some(format!("Reset failed: {err}").into());
@@ -2147,6 +2229,25 @@ impl SettingsView {
             .detach();
             cx.notify();
         }
+    }
+
+    /// Restores the pre-reset preferences snapshot captured before `reset_panel`.
+    pub fn undo_reset(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, saved, _)) = self.reset_undo.take() {
+            self.update_prefs(|p| *p = saved.clone(), cx);
+            self.status_note = Some("Restored previous settings".into());
+            cx.notify();
+        }
+    }
+
+    fn sidebar_panel_order() -> Vec<PanelId> {
+        let mut order = Vec::with_capacity(PanelId::ALL.len());
+        for group in SidebarGroup::ALL {
+            for panel in PanelId::ALL.into_iter().filter(|p| p.group() == group) {
+                order.push(panel);
+            }
+        }
+        order
     }
 
     /// Runs before `window.remove_window()` (and from `on_window_should_close`):
@@ -2349,6 +2450,23 @@ impl SettingsView {
                     }
                     return true;
                 }
+                "tab" if !input.ctrl && !input.alt && !input.meta => {
+                    window.focus(&self.focus_handle, cx);
+                    let order = Self::sidebar_panel_order();
+                    let active_idx = order.iter().position(|&p| p == self.active).unwrap_or(0);
+                    let count = self.kbd_controls.borrow().len();
+                    self.kbd_focus = if input.shift {
+                        if count > 0 {
+                            FocusZone::Panel(count - 1)
+                        } else {
+                            FocusZone::Sidebar(active_idx)
+                        }
+                    } else {
+                        FocusZone::Sidebar(active_idx)
+                    };
+                    cx.notify();
+                    return true;
+                }
                 _ => {}
             }
         }
@@ -2393,6 +2511,142 @@ impl SettingsView {
             self.armed_action = None;
             cx.notify();
             return true;
+        }
+
+        // Full panel-ordered keyboard navigation (R1 M1): Tab/Shift+Tab across
+        // Sidebar <-> Panel controls, Up/Down in sidebar, Space/Enter to activate,
+        // Left/Right on segmented controls and sliders.
+        if !any_input_focused && !input.ctrl && !input.alt && !input.meta {
+            let order = Self::sidebar_panel_order();
+            let active_idx = order.iter().position(|&p| p == self.active).unwrap_or(0);
+            let control_count = self.kbd_controls.borrow().len();
+
+            match key_lower.as_str() {
+                "tab" => {
+                    if input.shift {
+                        self.kbd_focus = match self.kbd_focus {
+                            FocusZone::None => {
+                                if control_count > 0 {
+                                    FocusZone::Panel(control_count - 1)
+                                } else {
+                                    FocusZone::Sidebar(active_idx)
+                                }
+                            }
+                            FocusZone::Panel(0) => FocusZone::Sidebar(active_idx),
+                            FocusZone::Panel(i) => FocusZone::Panel(i - 1),
+                            FocusZone::Sidebar(_) => {
+                                self.focus_search(window, cx);
+                                FocusZone::None
+                            }
+                        };
+                    } else {
+                        self.kbd_focus = match self.kbd_focus {
+                            FocusZone::None => FocusZone::Sidebar(active_idx),
+                            FocusZone::Sidebar(_) => {
+                                if control_count > 0 {
+                                    FocusZone::Panel(0)
+                                } else {
+                                    self.focus_search(window, cx);
+                                    FocusZone::None
+                                }
+                            }
+                            FocusZone::Panel(i) if i + 1 < control_count => FocusZone::Panel(i + 1),
+                            FocusZone::Panel(_) => {
+                                self.focus_search(window, cx);
+                                FocusZone::None
+                            }
+                        };
+                    }
+                    if let FocusZone::Panel(i) = self.kbd_focus {
+                        if let Some(anchor) = self.kbd_controls.borrow().get(i).and_then(|c| c.anchor) {
+                            if let Some(&y) = self.row_offsets.borrow().get(&anchor) {
+                                let target = (y - 48.0).max(0.0);
+                                self.scroll_handle.set_offset(point(px(0.0), px(-target)));
+                            }
+                        }
+                    }
+                    cx.notify();
+                    return true;
+                }
+                "up" | "arrowup" => {
+                    if let FocusZone::Sidebar(i) = self.kbd_focus {
+                        if !order.is_empty() {
+                            let next = (i + order.len() - 1) % order.len();
+                            self.kbd_focus = FocusZone::Sidebar(next);
+                            self.select_panel(order[next], None, window, cx);
+                        }
+                        return true;
+                    }
+                }
+                "down" | "arrowdown" => {
+                    if let FocusZone::Sidebar(i) = self.kbd_focus {
+                        if !order.is_empty() {
+                            let next = (i + 1) % order.len();
+                            self.kbd_focus = FocusZone::Sidebar(next);
+                            self.select_panel(order[next], None, window, cx);
+                        }
+                        return true;
+                    }
+                }
+                "right" | "arrowright" => match self.kbd_focus {
+                    FocusZone::Sidebar(_) if control_count > 0 => {
+                        self.kbd_focus = FocusZone::Panel(0);
+                        cx.notify();
+                        return true;
+                    }
+                    FocusZone::Panel(i) => {
+                        let step = self
+                            .kbd_controls
+                            .borrow()
+                            .get(i)
+                            .and_then(|c| c.step.clone());
+                        if let Some(cb) = step {
+                            window.defer(cx, move |window, cx| {
+                                guard("settings kbd step right", || cb(1, window, cx))
+                            });
+                            return true;
+                        }
+                    }
+                    _ => {}
+                },
+                "left" | "arrowleft" => {
+                    if let FocusZone::Panel(i) = self.kbd_focus {
+                        let step = self
+                            .kbd_controls
+                            .borrow()
+                            .get(i)
+                            .and_then(|c| c.step.clone());
+                        if let Some(cb) = step {
+                            window.defer(cx, move |window, cx| {
+                                guard("settings kbd step left", || cb(-1, window, cx))
+                            });
+                            return true;
+                        }
+                    }
+                }
+                "space" | " " | "enter" | "return" => match self.kbd_focus {
+                    FocusZone::Sidebar(_) if control_count > 0 => {
+                        self.kbd_focus = FocusZone::Panel(0);
+                        cx.notify();
+                        return true;
+                    }
+                    FocusZone::Panel(i) => {
+                        let activate = self
+                            .kbd_controls
+                            .borrow()
+                            .get(i)
+                            .and_then(|c| c.activate.clone());
+                        if let Some(cb) = activate {
+                            window.defer(cx, move |window, cx| {
+                                guard("settings kbd activate", || cb(window, cx))
+                            });
+                            return true;
+                        }
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
         }
 
         false
@@ -2478,9 +2732,92 @@ impl SettingsView {
     }
 
     /// Spectral Monochrome 15% restrained top-bevel light spill (`y = 0..88 px`)
-    /// with masked grain strictly inside the top light spill.
+    /// with masked grain, plus Frost Light daylight bevel & spill (`y = 0..56 px`).
+    /// Painted as a non-interactive overlay above `sidebar_bg`/`canvas_bg` fills
+    /// so opaque surfaces never bury the top-edge beam (R1).
     fn render_top_spill(&mut self, width: f32, scale: f32) -> Option<Div> {
-        if self.look.theme != Theme::Spectral || self.look.effects != Effects::Full {
+        if self.look.effects != Effects::Full {
+            return None;
+        }
+        if self.look.theme == Theme::FrostLight {
+            let white: Hsla = gpui_kit::rgb(0xFFFFFF).into();
+            let cyan: Hsla = gpui_kit::rgb(0x5EA8C8).into();
+            let amber: Hsla = gpui_kit::rgb(0xD49B6A).into();
+            let head_w = (width * 0.56).max(220.0);
+            let head_left = ((width - head_w) * 0.5).max(0.0);
+            let fringe_w = (width * 0.22).max(90.0);
+            return Some(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(56.0))
+                    .overflow_hidden()
+                    // 56 px soft white daylight spill (0.30 -> 0.0)
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w_full()
+                            .h(px(56.0))
+                            .bg(linear_gradient(
+                                180.0,
+                                linear_color_stop(white.opacity(0.30), 0.0),
+                                linear_color_stop(white.opacity(0.0), 1.0),
+                            )),
+                    )
+                    // 1 px top specular white bevel (0.95) tapering smoothly at both edges
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(1.0 / scale))
+                            .left(px(head_left))
+                            .w(px(head_w))
+                            .h(px(1.0 / scale))
+                            .flex()
+                            .child(div().flex_1().h_full().bg(linear_gradient(
+                                90.0,
+                                linear_color_stop(white.opacity(0.0), 0.0),
+                                linear_color_stop(white.opacity(0.95), 1.0),
+                            )))
+                            .child(div().flex_1().h_full().bg(linear_gradient(
+                                90.0,
+                                linear_color_stop(white.opacity(0.95), 0.0),
+                                linear_color_stop(white.opacity(0.0), 1.0),
+                            ))),
+                    )
+                    // Subtle left/right prism fringes at 0.18 alpha
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(2.0 / scale))
+                            .left(px(head_left))
+                            .w(px(fringe_w))
+                            .h(px(1.0 / scale))
+                            .bg(linear_gradient(
+                                90.0,
+                                linear_color_stop(cyan.opacity(0.0), 0.0),
+                                linear_color_stop(cyan.opacity(0.18), 1.0),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(2.0 / scale))
+                            .left(px(head_left + head_w - fringe_w))
+                            .w(px(fringe_w))
+                            .h(px(1.0 / scale))
+                            .bg(linear_gradient(
+                                90.0,
+                                linear_color_stop(amber.opacity(0.18), 0.0),
+                                linear_color_stop(amber.opacity(0.0), 1.0),
+                            )),
+                    ),
+            );
+        }
+        if self.look.theme != Theme::Spectral {
             return None;
         }
         let m = settings_material();
@@ -2522,7 +2859,7 @@ impl SettingsView {
                         let at = point(px(speck.x as f32 / scale), px(speck.y as f32 / scale));
                         window.paint_quad(gpui_kit::fill(
                             Bounds::new(at, size(side, side)),
-                            gpui_kit::hsla(0.0, 0.0, ink, speck.alpha * 0.7),
+                            gpui_kit::hsla(0.0, 0.0, ink, speck.alpha * 0.90),
                         ));
                     }
                 },
@@ -2649,20 +2986,22 @@ impl SettingsView {
         );
         let drawer_hovered = self.is_hovered("settings-drawer-toggle");
 
+        let soften_beam = self.look.effects == Effects::Full
+            && matches!(self.look.theme, Theme::Spectral | Theme::FrostLight);
+
         div()
+            .relative()
             .w_full()
             .h(px(TITLEBAR_HEIGHT))
             .flex_none()
             .flex()
             .items_center()
             .justify_between()
-            .border_b_1()
-            .border_color(t.sidebar_border)
             .child(
                 div()
                     .flex_1()
                     .h_full()
-                    .pl(px(14.0))
+                    .pl(px(10.0))
                     .flex()
                     .items_center()
                     .gap(px(10.0))
@@ -2682,6 +3021,7 @@ impl SettingsView {
                                 })
                                 .border_1()
                                 .border_color(t.control_border)
+                                .shadow(vec![top_bevel_shadow(t.top_bevel)])
                                 .cursor_pointer()
                                 .flex()
                                 .items_center()
@@ -2717,7 +3057,17 @@ impl SettingsView {
                             .h_full()
                             .flex()
                             .items_center()
+                            .gap(px(7.0))
                             .window_control_area(WindowControlArea::Drag)
+                            .child(
+                                div()
+                                    .size(px(13.0))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(crate::ui::launcher::mark_vector(t.text_muted, 13.0)),
+                            )
                             .child(
                                 div()
                                     .text_size(px(12.5))
@@ -2736,6 +3086,42 @@ impl SettingsView {
                     .child(min_btn)
                     .child(max_btn)
                     .child(close_btn),
+            )
+            // Soften center of titlebar hairline so it never slices the top light beam (R1).
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(1.0))
+                    .flex()
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .when(soften_beam, |d| {
+                                d.bg(linear_gradient(
+                                    90.0,
+                                    linear_color_stop(t.sidebar_border, 0.0),
+                                    linear_color_stop(t.sidebar_border.opacity(0.32), 1.0),
+                                ))
+                            })
+                            .when(!soften_beam, |d| d.bg(t.sidebar_border)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .when(soften_beam, |d| {
+                                d.bg(linear_gradient(
+                                    90.0,
+                                    linear_color_stop(t.sidebar_border.opacity(0.32), 0.0),
+                                    linear_color_stop(t.sidebar_border, 1.0),
+                                ))
+                            })
+                            .when(!soften_beam, |d| d.bg(t.sidebar_border)),
+                    ),
             )
     }
 
@@ -2837,7 +3223,7 @@ impl SettingsView {
             .overflow_y_scroll()
             .track_scroll(&self.sidebar_scroll_handle)
             .px(px(10.0))
-            .pb(px(18.0))
+            .pb(px(36.0))
             .flex()
             .flex_col();
 
@@ -2884,7 +3270,7 @@ impl SettingsView {
                             .id(("settings-search-hit", idx))
                             .w_full()
                             .px(px(8.0))
-                            .py(px(7.0))
+                            .py(px(5.0))
                             .rounded(px(CONTROL_RADIUS))
                             .bg(if selected {
                                 t.nav_active
@@ -2926,6 +3312,7 @@ impl SettingsView {
                 }
             }
         } else {
+            let mut sidebar_idx = 0usize;
             for group in SidebarGroup::ALL {
                 if let Some(heading) = group.label() {
                     list = list.child(
@@ -2942,6 +3329,8 @@ impl SettingsView {
 
                 for panel in PanelId::ALL.into_iter().filter(|p| p.group() == group) {
                     let is_active = panel == self.active;
+                    let is_kbd_focused = self.kbd_focus == FocusZone::Sidebar(sidebar_idx);
+                    sidebar_idx += 1;
                     let dot = self.panel_status_dot(panel);
                     let ink = if is_active {
                         t.text_primary
@@ -2977,6 +3366,9 @@ impl SettingsView {
                             } else {
                                 gpui_kit::transparent_black()
                             })
+                            .when(is_kbd_focused, |this| {
+                                this.shadow(vec![focus_ring_shadow(&t)])
+                            })
                             .cursor_pointer()
                             .flex()
                             .items_center()
@@ -2989,6 +3381,7 @@ impl SettingsView {
                             }))
                             .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
                                 guard("settings sidebar click", || {
+                                    view.kbd_focus = FocusZone::None;
                                     view.select_panel(panel, None, window, cx)
                                 })
                             }))
@@ -3030,7 +3423,11 @@ impl SettingsView {
             .flex_none()
             .bg(rail_bg)
             .border_r_1()
-            .border_color(t.sidebar_border)
+            .border_color(if opaque_drawer {
+                t.popover_border
+            } else {
+                t.sidebar_border
+            })
             .flex()
             .flex_col()
             .child(search_box)
@@ -3043,38 +3440,41 @@ impl SettingsView {
                     .overflow_hidden()
                     .child(list)
                     .child(
-                        // Subtle bottom fade cue indicating scrollable panels below (W9-M3).
+                        // Deepened 32 px bottom fade cue indicating scrollable panels below (R1).
                         div()
                             .absolute()
                             .left_0()
                             .right_0()
                             .bottom_0()
-                            .h(px(18.0))
+                            .h(px(32.0))
                             .bg(linear_gradient(
                                 180.0,
                                 linear_color_stop(fade_bg.opacity(0.0), 0.0),
-                                linear_color_stop(fade_bg.opacity(0.92), 1.0),
+                                linear_color_stop(fade_bg.opacity(0.95), 1.0),
                             )),
                     ),
             )
     }
 
-    /// Panel header (32 px icon tile + 20 px title + blurb + cap-height aligned
-    /// status readout and two-click Reset button when resettable).
+    /// Panel header: free-floating 19 px inline glyph before title, blurb aligned
+    /// flush left with section titles/cards below, inline post-reset Undo action,
+    /// and panel-named two-click Reset button (R1).
     fn render_panel_header(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.tokens;
         let panel = self.active;
         let mark = self.icons.tables.mark(panel.mark_name());
-        let tile_glyph = (!mark.path.is_empty()).then(|| {
+        let header_glyph = (!mark.path.is_empty()).then(|| {
             let image = self
                 .icons
-                .line(mark.path, 18, icon_rgba(t.text_primary), !t.light);
-            img(image).w(px(18.0)).h(px(18.0))
+                .line(mark.path, 19, icon_rgba(t.text_secondary), !t.light);
+            img(image).w(px(19.0)).h(px(19.0)).flex_none()
         });
 
         let show_reset = self.resettable.contains(panel.id());
         let armed = self.is_reset_armed();
+        let show_undo = self.has_reset_undo();
         let reset_entity = cx.entity().downgrade();
+        let undo_entity = cx.entity().downgrade();
 
         div()
             .w_full()
@@ -3088,30 +3488,14 @@ impl SettingsView {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .items_start()
-                    .gap(px(10.0))
+                    .flex_col()
+                    .gap(px(3.0))
                     .child(
                         div()
-                            .mt(px(2.0))
-                            .w(px(30.0))
-                            .h(px(30.0))
-                            .flex_none()
-                            .rounded(px(7.0))
-                            .bg(t.control_bg)
-                            .border_1()
-                            .border_color(t.control_border_lit)
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .children(tile_glyph),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
+                            .gap(px(8.0))
+                            .children(header_glyph)
                             .child(
                                 div()
                                     .text_size(px(18.0))
@@ -3119,13 +3503,13 @@ impl SettingsView {
                                     .text_color(t.text_primary)
                                     .truncate()
                                     .child(panel.label()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(t.text_muted)
-                                    .child(panel.blurb()),
                             ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(t.text_muted)
+                            .child(panel.blurb()),
                     ),
             )
             .child(
@@ -3143,11 +3527,38 @@ impl SettingsView {
                                 .child(note),
                         )
                     })
+                    .when(show_undo, |this| {
+                        this.child(
+                            div()
+                                .id("settings-panel-reset-undo")
+                                .h(px(CONTROL_HEIGHT_COMPACT))
+                                .px(px(8.0))
+                                .rounded(px(CONTROL_RADIUS))
+                                .bg(t.control_bg)
+                                .border_1()
+                                .border_color(t.control_border_lit)
+                                .shadow(vec![top_bevel_shadow(t.top_bevel)])
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.text_primary)
+                                .on_click(move |_: &ClickEvent, _, cx| {
+                                    guard("settings reset undo click", || {
+                                        if let Some(view) = undo_entity.upgrade() {
+                                            view.update(cx, |view, cx| view.undo_reset(cx));
+                                        }
+                                    })
+                                })
+                                .child("Undo"),
+                        )
+                    })
                     .when(show_reset, |this| {
                         this.child(confirm_button(
                             "settings-panel-reset",
                             "Reset",
-                            "Reset defaults?",
+                            format!("Reset {}?", panel.label()),
                             armed,
                             &t,
                             move |_, cx| {
@@ -3274,9 +3685,16 @@ impl Render for SettingsView {
                         },
                     ))
             });
+            let focused_panel_idx = match self.kbd_focus {
+                FocusZone::Panel(i) => Some(i),
+                _ => None,
+            };
             let body = if self.prefs_loaded {
+                let _kbd_scope =
+                    ScopedKbdRegistry::enter(self.kbd_controls.clone(), focused_panel_idx);
                 panels::render_panel(self, narrow, compact, cx)
             } else {
+                self.kbd_controls.borrow_mut().clear();
                 div()
                     .w_full()
                     .py(px(32.0))
@@ -3292,6 +3710,16 @@ impl Render for SettingsView {
                     .text_color(t.text_muted)
                     .child("Loading settings...")
             };
+            if let Some(target_anchor) = self.pending_focus_anchor.take() {
+                if let Some(idx) = self
+                    .kbd_controls
+                    .borrow()
+                    .iter()
+                    .position(|c| c.anchor == Some(target_anchor))
+                {
+                    self.kbd_focus = FocusZone::Panel(idx);
+                }
+            }
 
             // Schedule row-anchor scroll AFTER this frame's prepaint records row Y offsets (C1).
             if self.pending_scroll.is_some() && !self.pending_scroll_scheduled {
@@ -3319,6 +3747,7 @@ impl Render for SettingsView {
             .w(px(1.0))
             .h(px(1.0));
 
+            let content_scrolled = f32::from(self.scroll_handle.offset().y) < -2.0;
             let content_pane = div()
                 .flex_1()
                 .min_w_0()
@@ -3350,7 +3779,7 @@ impl Render for SettingsView {
                                 .w_full()
                                 .max_w(px(CONTENT_MAX_WIDTH))
                                 .flex_shrink_0()
-                                .pb(px(28.0))
+                                .pb(px(36.0))
                                 .flex()
                                 .flex_col()
                                 .child(header)
@@ -3358,6 +3787,34 @@ impl Render for SettingsView {
                                 .children(troubles)
                                 .child(body),
                         ),
+                )
+                .when(content_scrolled, |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(18.0))
+                            .bg(linear_gradient(
+                                180.0,
+                                linear_color_stop(t.canvas_bg.opacity(0.92), 0.0),
+                                linear_color_stop(t.canvas_bg.opacity(0.0), 1.0),
+                            )),
+                    )
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(28.0))
+                        .bg(linear_gradient(
+                            180.0,
+                            linear_color_stop(t.canvas_bg.opacity(0.0), 0.0),
+                            linear_color_stop(t.canvas_bg.opacity(0.94), 1.0),
+                        )),
                 );
 
             let popover_overlay = self.open_select.as_ref().map(|open| {
@@ -3396,7 +3853,6 @@ impl Render for SettingsView {
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .children(top_spill)
                 .child(titlebar)
                 .child(
                     div()
@@ -3407,6 +3863,8 @@ impl Render for SettingsView {
                         .children(sidebar)
                         .child(content_pane),
                 )
+                // Painted above sidebar_bg/canvas_bg fills as a non-interactive light overlay (R1).
+                .children(top_spill)
                 .children(drawer_overlay)
                 .children(popover_overlay)
         })
