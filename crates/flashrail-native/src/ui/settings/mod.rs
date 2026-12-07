@@ -4,6 +4,7 @@
 pub mod brain;
 pub mod controls;
 pub mod events;
+pub mod panels;
 pub mod search;
 pub mod tokens;
 
@@ -15,15 +16,18 @@ use std::time::{Duration, Instant};
 
 use flashrail_core::commands::settings::{fit, SETTINGS_LEAST, SETTINGS_SIZE};
 use flashrail_core::launcher::keys::KeyInput;
-use flashrail_core::preferences::{Effects, Preferences, Theme};
+use flashrail_core::navigation::Move;
+use flashrail_core::preferences::{
+    is_windows_key_tap, Effects, Fallback, Preferences, SummonOn, Theme, ALT_SPACE,
+};
 use flashrail_core::presenter::Look;
 use flashrail_core::settings_index::Setting;
 use flashrail_core::status::Trouble;
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     canvas, deferred, div, img, linear_color_stop, linear_gradient, point, prelude::*, px, size,
-    AnyElement, AnyWindowHandle, App, Bounds, BoxShadow, ClickEvent, Context, Div, Entity,
-    FocusHandle, Focusable, FontWeight, Hsla, KeystrokeEvent, MouseDownEvent, RenderImage,
+    AnyElement, AnyWindowHandle, App, Bounds, BoxShadow, ClickEvent, Context, Div, ElementId,
+    Entity, FocusHandle, Focusable, FontWeight, Hsla, KeystrokeEvent, MouseDownEvent, RenderImage,
     ScrollEvent, ScrollHandle, SharedString, Subscription, TitlebarOptions, Window,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind, WindowOptions,
 };
@@ -35,7 +39,7 @@ use crate::ui::material::{bevel, fringe as split_fringe, spill, Glow, Run};
 use crate::ui::settings::brain::SettingsBrain;
 use crate::ui::settings::controls::{
     capture_windows_chord, confirm_button, empty_state, row, section, select_popover,
-    trouble_banner, OpenSelect, RecorderOutcome, RowOffsets, TriggerBounds,
+    trouble_banner, OpenSelect, RecorderOutcome, RowOffsets, SelectOption, TriggerBounds,
 };
 use crate::ui::settings::search::{search_settings, PanelId, RowAnchor, SearchMatch, SidebarGroup};
 use crate::ui::settings::tokens::{
@@ -136,6 +140,7 @@ pub fn open_settings_window(
             hwnd = crate::ui::hwnd_of(window).unwrap_or(0);
             cx.new(|cx| {
                 let mut view = SettingsView::new(view_brain, look, face, true, window, cx);
+                view.set_loaded(loaded);
                 if let Some(sec) = initial_section.as_deref() {
                     view.navigate_deep_link(sec, window, cx);
                 }
@@ -235,18 +240,19 @@ pub fn intercept_settings_keys(
 
 /// The native GPUI Settings root view.
 pub struct SettingsView {
-    brain: Arc<dyn SettingsBrain>,
+    pub(crate) brain: Arc<dyn SettingsBrain>,
     look: Look,
-    tokens: SettingsTokens,
+    pub(crate) tokens: SettingsTokens,
     typeface: Typeface,
+    loaded: Loaded,
     frosted: bool,
-    reduce_motion: bool,
+    pub(crate) reduce_motion: bool,
 
     active: PanelId,
-    prefs: Preferences,
+    pub(crate) prefs: Preferences,
     dirty_prefs: bool,
     troubles: Vec<Trouble>,
-    conflicts: Vec<String>,
+    pub(crate) conflicts: Vec<String>,
     resettable: HashSet<String>,
     catalogue: Vec<Setting>,
 
@@ -259,7 +265,7 @@ pub struct SettingsView {
     drawer_open: bool,
     pointer_here: Option<SharedString>,
     reset_armed: Option<(PanelId, Instant)>,
-    status_note: Option<SharedString>,
+    pub(crate) status_note: Option<SharedString>,
     update_available_dot: bool,
     whisper_update_dot: bool,
     extension_update_dot: bool,
@@ -269,8 +275,10 @@ pub struct SettingsView {
     last_select_choice: Option<(SharedString, SharedString)>,
     recording_key: Option<ActiveRecorder>,
     last_recorded: Option<RecorderOutcome>,
-    #[allow(dead_code)]
-    trigger_bounds: TriggerBounds,
+    pub(crate) trigger_bounds: TriggerBounds,
+
+    // Per-panel state (W9.2+)
+    pub(crate) panels: panels::PanelsState,
 
     // Row scroll & highlight tracking (C1, M5, M6)
     scroll_handle: ScrollHandle,
@@ -336,12 +344,17 @@ impl SettingsView {
             })
         });
 
+        let (panels, mut panel_subs) = panels::PanelsState::new(window, cx);
+        let mut subscriptions = vec![search_sub, activation_sub];
+        subscriptions.append(&mut panel_subs);
+
         let catalogue = brain.list_own_settings();
         let mut view = Self {
             brain,
             look,
             tokens,
             typeface,
+            loaded: Loaded::default(),
             frosted,
             reduce_motion: cx.reduce_motion(),
             active: PanelId::General,
@@ -366,6 +379,7 @@ impl SettingsView {
             recording_key: None,
             last_recorded: None,
             trigger_bounds: Rc::new(RefCell::new(HashMap::new())),
+            panels,
             scroll_handle: ScrollHandle::new(),
             scroll_viewport_y: Rc::new(RefCell::new(0.0)),
             row_offsets: Rc::new(RefCell::new(HashMap::new())),
@@ -377,7 +391,7 @@ impl SettingsView {
             decoded_images: Vec::new(),
             key_reader: crate::ui::launcher::key_input,
             focus_handle: cx.focus_handle(),
-            subscriptions: vec![search_sub, activation_sub],
+            subscriptions,
         };
         view.load_initial(cx);
         view
@@ -391,6 +405,16 @@ impl SettingsView {
     /// Overrides the keystroke decoder (used by headless `#[gpui::test]` suites).
     pub fn read_keys_with(&mut self, reader: fn(&KeystrokeEvent) -> KeyInput) {
         self.key_reader = reader;
+    }
+
+    /// Records which bundled fonts loaded so live font switches pick the right face.
+    pub fn set_loaded(&mut self, loaded: Loaded) {
+        self.loaded = loaded;
+    }
+
+    /// Active visual tokens (for headless tests asserting live theme re-skinning).
+    pub fn tokens(&self) -> SettingsTokens {
+        self.tokens
     }
 
     /// Active theme for `observe_window_appearance`.
@@ -468,9 +492,351 @@ impl SettingsView {
     /// Commits `value` for the currently open `Select` popover and dismisses it.
     fn commit_select(&mut self, value: SharedString, cx: &mut Context<Self>) {
         if let Some(open) = self.open_select.take() {
-            self.last_select_choice = Some((open.key, value));
+            let key = open.key;
+            self.last_select_choice = Some((key.clone(), value.clone()));
+            self.apply_select_choice(key.as_ref(), value.as_ref(), cx);
             cx.notify();
         }
+    }
+
+    /// Toggles a panel [`Select`] popover anchored to its measured trigger bounds.
+    pub(crate) fn toggle_select(
+        &mut self,
+        key: SharedString,
+        options: Vec<SelectOption>,
+        selected: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        if self.open_select.as_ref().is_some_and(|o| o.key == key) {
+            self.open_select = None;
+            cx.notify();
+            return;
+        }
+        let trigger_bounds = self
+            .trigger_bounds
+            .borrow()
+            .get(&key)
+            .copied()
+            .unwrap_or_else(|| Bounds::new(point(px(280.0), px(120.0)), size(px(180.0), px(30.0))));
+        let highlighted = options
+            .iter()
+            .position(|o| o.value == selected)
+            .unwrap_or(0);
+        self.recording_key = None;
+        self.open_select = Some(OpenSelect {
+            key,
+            options,
+            selected,
+            highlighted,
+            trigger_bounds,
+        });
+        cx.notify();
+    }
+
+    /// Applies a chosen `Select` option to `self.prefs` and saves via `SettingsBrain`.
+    fn apply_select_choice(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
+        match key {
+            panels::appearance::SELECT_SUMMON_ON => {
+                let summon = match value {
+                    "activeWindow" => SummonOn::ActiveWindow,
+                    "primary" => SummonOn::Primary,
+                    _ => SummonOn::Cursor,
+                };
+                self.update_prefs(|p| p.appearance.summon_on = summon, cx);
+            }
+            panels::shortcuts::SELECT_HYPER_KEY => {
+                let vk = value.parse::<u32>().ok().filter(|&v| v != 0);
+                self.update_prefs(|p| p.hyper.key = vk, cx);
+                panels::refresh_shortcuts(self, cx);
+            }
+            panels::websearch::SELECT_BROWSER => {
+                let chosen = value.to_string();
+                self.update_prefs(|p| p.search.web_browser = chosen, cx);
+            }
+            panels::websearch::SELECT_ENGINE => {
+                let engine = value.to_string();
+                self.update_prefs(|p| p.web_search.engine = engine, cx);
+            }
+            panels::websearch::SELECT_ADD_FALLBACK => {
+                if !value.is_empty() {
+                    let id = value.to_string();
+                    self.update_prefs(
+                        |p| {
+                            if !p
+                                .search
+                                .fallbacks
+                                .iter()
+                                .any(|fb| matches!(fb, Fallback::BuiltIn(b) if b == &id))
+                            {
+                                p.search.fallbacks.push(Fallback::BuiltIn(id));
+                            }
+                        },
+                        cx,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Applies a completed Tier-1 `KeyRecorder` outcome to `self.prefs`.
+    fn apply_recorded_key(&mut self, key: &str, outcome: &RecorderOutcome, cx: &mut Context<Self>) {
+        if key == panels::general::KEY_SUMMON {
+            match outcome {
+                RecorderOutcome::Recorded(chord) => {
+                    let chord = chord.clone();
+                    self.update_prefs(
+                        |p| {
+                            let keep_win = p.hotkey.windows_key();
+                            p.hotkey.open.retain(|b| keep_win && is_windows_key_tap(b));
+                            p.hotkey.open.push(chord);
+                        },
+                        cx,
+                    );
+                }
+                RecorderOutcome::Reset => {
+                    self.update_prefs(
+                        |p| {
+                            let keep_win = p.hotkey.windows_key();
+                            p.hotkey.open.retain(|b| keep_win && is_windows_key_tap(b));
+                            p.hotkey.open.push(ALT_SPACE.to_string());
+                        },
+                        cx,
+                    );
+                }
+                RecorderOutcome::Clear => {
+                    if self.prefs.hotkey.windows_key() {
+                        self.update_prefs(|p| p.hotkey.open.retain(|b| is_windows_key_tap(b)), cx);
+                    } else {
+                        self.status_note = Some(
+                            "Keep Windows key enabled to clear the chord (at least one way to open stays active).".into(),
+                        );
+                    }
+                }
+                _ => {}
+            }
+            panels::refresh_shortcuts(self, cx);
+        } else if key == panels::general::KEY_SWITCHER {
+            match outcome {
+                RecorderOutcome::Recorded(chord) => {
+                    let chord = chord.clone();
+                    self.update_prefs(|p| p.hotkey.switcher = chord, cx);
+                }
+                RecorderOutcome::Reset => {
+                    self.update_prefs(|p| p.hotkey.switcher = "Ctrl+Alt+W".to_string(), cx);
+                }
+                RecorderOutcome::Clear => {
+                    self.update_prefs(|p| p.hotkey.switcher.clear(), cx);
+                }
+                _ => {}
+            }
+            panels::refresh_shortcuts(self, cx);
+        } else if let Some(rest) = key.strip_prefix(panels::shortcuts::KEY_NAV_PREFIX) {
+            if let Ok(idx) = rest.parse::<usize>() {
+                if let Some(&mv) = Move::ALL.get(idx) {
+                    match outcome {
+                        RecorderOutcome::Recorded(chord) => {
+                            let chord = chord.clone();
+                            self.update_prefs(
+                                |p| {
+                                    p.navigation.overrides.insert(mv, chord);
+                                },
+                                cx,
+                            );
+                        }
+                        RecorderOutcome::Reset | RecorderOutcome::Clear => {
+                            self.update_prefs(
+                                |p| {
+                                    p.navigation.overrides.remove(&mv);
+                                },
+                                cx,
+                            );
+                        }
+                        _ => {}
+                    }
+                    panels::refresh_shortcuts(self, cx);
+                }
+            }
+        } else if let Some(act_id) = key.strip_prefix(panels::shortcuts::KEY_ACTION_PREFIX) {
+            let id = act_id.to_string();
+            match outcome {
+                RecorderOutcome::Recorded(chord) => {
+                    let chord = chord.clone();
+                    self.update_prefs(
+                        |p| {
+                            p.action_keys.overrides.insert(id, chord);
+                        },
+                        cx,
+                    );
+                }
+                RecorderOutcome::Reset => {
+                    self.update_prefs(
+                        |p| {
+                            p.action_keys.overrides.remove(&id);
+                        },
+                        cx,
+                    );
+                }
+                RecorderOutcome::Clear => {
+                    self.update_prefs(
+                        |p| {
+                            p.action_keys.overrides.insert(id, String::new());
+                        },
+                        cx,
+                    );
+                }
+                _ => {}
+            }
+            panels::refresh_shortcuts(self, cx);
+        } else if let Some(rest) = key.strip_prefix(panels::shortcuts::KEY_BINDING_PREFIX) {
+            if let Ok(idx) = rest.parse::<usize>() {
+                match outcome {
+                    RecorderOutcome::Recorded(chord) => {
+                        let chord = chord.clone();
+                        self.update_prefs(
+                            |p| {
+                                if let Some(b) = p.bindings.get_mut(idx) {
+                                    b.accelerator = chord;
+                                }
+                            },
+                            cx,
+                        );
+                    }
+                    RecorderOutcome::Reset | RecorderOutcome::Clear => {
+                        self.update_prefs(
+                            |p| {
+                                if let Some(b) = p.bindings.get_mut(idx) {
+                                    b.accelerator.clear();
+                                }
+                            },
+                            cx,
+                        );
+                    }
+                    _ => {}
+                }
+                panels::refresh_shortcuts(self, cx);
+            }
+        }
+    }
+
+    /// Mutates `self.prefs`, immediately updates live `SettingsTokens` / font
+    /// when `appearance` changes, and persists asynchronously through `SettingsBrain`.
+    pub fn update_prefs(&mut self, mutate: impl FnOnce(&mut Preferences), cx: &mut Context<Self>) {
+        mutate(&mut self.prefs);
+        self.sync_look_from_prefs();
+        self.dirty_prefs = false;
+
+        let snapshot = self.prefs.clone();
+        let brain = self.brain.clone();
+        cx.spawn(async move |weak, cx| {
+            polled("settings save preferences", async move {
+                let res = brain.set_preferences(snapshot).await;
+                if let Err(err) = res {
+                    let _ = weak.update(cx, |view, cx| {
+                        view.status_note = Some(format!("Save failed: {err}").into());
+                        cx.notify();
+                    });
+                }
+            })
+            .await
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Replaces `self.prefs` and immediately updates live `SettingsTokens` and font.
+    pub(crate) fn apply_preferences_and_restyle(
+        &mut self,
+        prefs: Preferences,
+        cx: &mut Context<Self>,
+    ) {
+        self.prefs = prefs;
+        self.dirty_prefs = false;
+        self.sync_look_from_prefs();
+        cx.notify();
+    }
+
+    fn sync_look_from_prefs(&mut self) {
+        let next_look = Look::of(&self.prefs.appearance);
+        if next_look != self.look {
+            self.look = next_look;
+            self.tokens = SettingsTokens::of(&self.look, self.frosted);
+            self.typeface = theme::typeface(self.look.font, self.loaded);
+            self.grain = None;
+        }
+    }
+
+    /// Flushes a valid edited custom web-search URL template into `self.prefs`.
+    pub(crate) fn flush_websearch_custom_url(&mut self, cx: &mut Context<Self>) {
+        if !self.panels.custom_url_dirty {
+            return;
+        }
+        let raw = self.panels.custom_url_input.read(cx).value().to_string();
+        if let Some(err) = panels::websearch::validate_template(&raw, true) {
+            self.panels.custom_url_error = Some(err);
+            cx.notify();
+            return;
+        }
+        let normalized = panels::websearch::normalize_template(&raw);
+        self.panels.custom_url_dirty = false;
+        self.panels.custom_url_error = None;
+        self.update_prefs(|p| p.web_search.custom_url = normalized, cx);
+    }
+
+    /// Builds a [`controls::row`] bound to `anchor`, live scroll tracking,
+    /// highlight pulse, and `reduce_motion` state.
+    pub(crate) fn row_anchor(
+        &self,
+        anchor: RowAnchor,
+        title: impl Into<SharedString>,
+        hint: Option<SharedString>,
+        control: AnyElement,
+        narrow: bool,
+        disabled: bool,
+    ) -> Div {
+        let is_hi = self.highlighted_anchor() == Some(anchor);
+        row(
+            Some(anchor),
+            Some(&self.row_offsets),
+            Some(&self.scroll_viewport_y),
+            Some(&self.scroll_handle),
+            title,
+            hint,
+            control,
+            narrow,
+            is_hi,
+            self.reduce_motion,
+            disabled,
+            &self.tokens,
+        )
+    }
+
+    /// Compact secondary action button used across Settings panels.
+    pub(crate) fn panel_button(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        on_press: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
+        let t = self.tokens;
+        div()
+            .id(id)
+            .h(px(28.0))
+            .px(px(10.0))
+            .rounded(px(CONTROL_RADIUS))
+            .bg(t.control_bg)
+            .border_1()
+            .border_color(t.control_border)
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(t.text_primary)
+            .on_click(move |_: &ClickEvent, window, cx| {
+                guard("settings panel button click", || on_press(window, cx))
+            })
+            .child(label.into())
     }
 
     /// Starts a Tier-1 `KeyRecorder` capture session (for panels and tests).
@@ -530,6 +896,7 @@ impl SettingsView {
     pub fn apply_preferences(&mut self, prefs: Preferences, cx: &mut Context<Self>) {
         self.prefs = prefs;
         self.dirty_prefs = false;
+        self.sync_look_from_prefs();
         cx.notify();
     }
 
@@ -546,7 +913,7 @@ impl SettingsView {
         &mut self,
         panel: PanelId,
         anchor: Option<RowAnchor>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.active = panel;
@@ -557,6 +924,8 @@ impl SettingsView {
         self.row_offsets.borrow_mut().clear();
         self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
         self.pending_scroll_scheduled = false;
+        panels::ensure_loaded(self, panel, cx);
+        self.panels.sync_from_prefs(&self.prefs, window, cx);
 
         if let Some(target) = anchor {
             let stamped = Instant::now();
@@ -643,6 +1012,7 @@ impl SettingsView {
                             Ok(()) => {
                                 if let Ok(prefs) = reloaded {
                                     view.prefs = prefs;
+                                    view.sync_look_from_prefs();
                                 }
                                 view.status_note = Some("Reset to defaults".into());
                             }
@@ -683,6 +1053,7 @@ impl SettingsView {
     /// edits and drops every cached `RenderImage` texture while the window is
     /// still alive so GPUI's texture atlas never leaks across open/close cycles (M7).
     pub fn will_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_websearch_custom_url(cx);
         if self.dirty_prefs {
             self.dirty_prefs = false;
             let brain = self.brain.clone();
@@ -734,6 +1105,7 @@ impl SettingsView {
                         RecorderOutcome::Clear => Some("Shortcut cleared".into()),
                         _ => None,
                     };
+                    self.apply_recorded_key(active.key.as_ref(), &outcome, cx);
                 }
             }
             cx.notify();
@@ -909,6 +1281,7 @@ impl SettingsView {
                 let _ = weak.update(cx, |view, cx| {
                     if let Ok(prefs) = prefs {
                         view.prefs = prefs;
+                        view.sync_look_from_prefs();
                     }
                     view.resettable = resettable.into_iter().collect();
                     view.troubles = troubles;
@@ -1007,11 +1380,11 @@ impl SettingsView {
         Some(band)
     }
 
-    fn is_hovered(&self, key: &str) -> bool {
+    pub(crate) fn is_hovered(&self, key: &str) -> bool {
         self.pointer_here.as_deref() == Some(key)
     }
 
-    fn set_hovered(&mut self, key: SharedString, over: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_hovered(&mut self, key: SharedString, over: bool, cx: &mut Context<Self>) {
         if over {
             if self.pointer_here.as_ref() != Some(&key) {
                 self.pointer_here = Some(key);
@@ -1701,7 +2074,8 @@ impl Render for SettingsView {
                     }
                 });
 
-            let body = self.render_panel_body(narrow);
+            let body = panels::render_panel(self, narrow, cx)
+                .unwrap_or_else(|| self.render_panel_body(narrow));
 
             // Schedule row-anchor scroll AFTER this frame's prepaint records row Y offsets (C1).
             if self.pending_scroll.is_some() && !self.pending_scroll_scheduled {

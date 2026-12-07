@@ -963,7 +963,7 @@ pub fn chord_keycaps(accelerator: &str, tokens: &SettingsTokens) -> Div {
 /// note, outside-click cancellation while armed (M4), and optional Clear action.
 #[allow(clippy::too_many_arguments)]
 pub fn key_recorder(
-    id_prefix: &'static str,
+    id_prefix: &str,
     accelerator: &str,
     recording: bool,
     conflict_note: Option<SharedString>,
