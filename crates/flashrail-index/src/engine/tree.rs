@@ -372,6 +372,43 @@ impl Tree {
         Some(names)
     }
 
+    /// Whether `header_path` matches a placed folder `parent`'s path plus `name`, comparing each
+    /// placed ancestor name the way its own parent compares names (`case_of`, matching § 5.3
+    /// currency: skips non-case renames and case-sensitive ancestor renames while allowing
+    /// case-only renames under case-insensitive ancestors; V5 seeds 58, 1100).
+    pub fn matches_child_path(
+        &self,
+        base: &BaseView<'_>,
+        parent: u64,
+        name: &[u8],
+        header_path: &[u8],
+    ) -> bool {
+        let mut chain: Vec<(bool, Vec<u8>)> = Vec::new();
+        let mut at = parent;
+        let mut guard = 0;
+        while at != self.root {
+            let Some((above, own)) = self.place_of(base, at) else {
+                return false;
+            };
+            chain.push((self.case_of(base, above), own));
+            at = above;
+            guard += 1;
+            if guard > 4096 {
+                return false;
+            }
+        }
+        chain.reverse();
+        let parts = split_path(header_path);
+        if parts.len() != chain.len() + 1 {
+            return false;
+        }
+        chain
+            .iter()
+            .zip(&parts[..chain.len()])
+            .all(|((case, own), got)| same_name(*case, own, got))
+            && parts[chain.len()] == name
+    }
+
     /// The scope's context of a placed folder (4): `step` from the unit's root down its places,
     /// each name with the kind its parent gives it, compared as its parent compares names.
     pub fn context_of(

@@ -7013,6 +7013,7 @@
         "a_crawl_reads_the_rules_above_a_folder_it_lists_cold",
         "a_crawl_s_stamps_end_with_its_switch",
         "a_critical_reading_mid_build_abandons_it_and_waits",
+        "a_d330_parent_time_update_runs_across_case_insensitive_ancestor_case_rename",
         "a_d330_parent_time_update_skips_when_an_ancestor_was_renamed",
         "a_debt_is_paid_once",
         "a_debt_moved_below_a_sibling_is_asked_again",

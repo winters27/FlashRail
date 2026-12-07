@@ -6786,15 +6786,25 @@ fn a_case_sensitive_flip_recrawls_its_subtree_across_power_loss() {
     }
 }
 
-/// D330's parent-time update must check that the listed child's exact `header.path` matches its
-/// parent's current placed path + `header.name`: if an ancestor was renamed (including a
-/// case-only rename) while a grandparent is `Busy`, writing the child's post-rename mtime onto
-/// the parent's old path would publish a hybrid row the model never had (V5 seed 1100).
+/// D330's parent-time update must check `Tree::matches_child_path` (`case_of` at each placed
+/// ancestor): a non-case ancestor rename (`old -> new`) OR a case-only rename under a
+/// `case_sensitive` ancestor (`old -> OLD`) skips D330 so post-rename mtime is never hybridized
+/// onto the parent's pre-rename placed path (V5 seed 1100).
 #[test]
 fn a_d330_parent_time_update_skips_when_an_ancestor_was_renamed() {
-    for new_name in ["new", "OLD"] {
+    for (new_name, case_sensitive) in [("new", false), ("OLD", true)] {
         let mut fake = small(SourceKind::Journal);
         made(&mut fake, "docs", true, 10);
+        if case_sensitive {
+            assert!(fake.disk.apply(
+                &FsOp::CaseSensitive {
+                    unit: 0,
+                    path: names_of("docs"),
+                    on: true,
+                },
+                10,
+            ));
+        }
         made(&mut fake, "docs\\old", true, 10);
         made(&mut fake, "docs\\old\\child", true, 10);
         made(&mut fake, "docs\\old\\child\\a.txt", false, 10);
@@ -6854,7 +6864,7 @@ fn a_d330_parent_time_update_skips_when_an_ancestor_was_renamed() {
         let stale = rows.iter().find(|r| r.path == "C:\\docs\\old\\child");
         assert!(
             stale.is_none_or(|r| r.time == 10),
-            "D330 hybridized old path C:\\docs\\old\\child with post-rename mtime (rename={new_name}): {stale:?}"
+            "D330 hybridized old path C:\\docs\\old\\child with post-rename mtime (rename={new_name}, cs={case_sensitive}): {stale:?}"
         );
 
         // Once `docs` frees, settling must answer `C:\docs\{new_name}\child` at mtime 200.
@@ -6871,6 +6881,78 @@ fn a_d330_parent_time_update_skips_when_an_ancestor_was_renamed() {
             .expect("renamed child answers after docs frees");
         assert_eq!(after.time, 200);
     }
+}
+
+/// Across a case-only rename (`docs\old -> docs\OLD`) under a case-insensitive `Busy` ancestor
+/// (`docs`), `Tree::matches_child_path` agrees with § 5.3 currency (`same_name(false, ...)`), so
+/// D330 MUST update `child`'s mtime in `docs\old` so `C:\docs\OLD\child` is not left stale after
+/// `docs` un-busies (V5 seed 58).
+#[test]
+fn a_d330_parent_time_update_runs_across_case_insensitive_ancestor_case_rename() {
+    let mut fake = small(SourceKind::Journal);
+    made(&mut fake, "docs", true, 10);
+    made(&mut fake, "docs\\old", true, 10);
+    made(&mut fake, "docs\\old\\child", true, 10);
+    made(&mut fake, "docs\\old\\child\\a.txt", false, 10);
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+
+    // Hold ONLY `docs` (`case_sensitive = false`) busy; leave `docs\old` readable.
+    assert!(
+        fake.disk
+            .hold_busy(0, &names_of("docs"), u64::MAX, false)
+            .is_some(),
+        "hold docs busy"
+    );
+    assert!(fake.disk.apply(
+        &FsOp::Rename {
+            unit: 0,
+            from: names_of("docs\\old"),
+            parent: names_of("docs"),
+            name: utf16("OLD"),
+        },
+        100,
+    ));
+    for _ in 0..8 {
+        if engine.wake(&mut fake) == Woke::Idle {
+            break;
+        }
+    }
+    // Now mutate inside `docs\OLD\child` (bumping `child` to mtime 200 without re-listing `OLD`):
+    // D330 must run even though `docs` still spells `old` while `header.path` spells `OLD`.
+    assert!(fake.disk.apply(
+        &FsOp::Create {
+            unit: 0,
+            parent: names_of("docs\\OLD\\child"),
+            name: utf16("b.txt"),
+            folder: false,
+            kib: 1,
+            hidden: false,
+            content: Vec::new(),
+        },
+        200,
+    ));
+    for _ in 0..8 {
+        if engine.wake(&mut fake) == Woke::Idle {
+            break;
+        }
+    }
+    // Un-busy `docs` and settle: `C:\docs\OLD\child` must answer with mtime 200!
+    fake.disk.unit_mut(0).unwrap().busy.clear();
+    fake.clock.advance(60_000);
+    assert!(rested(&mut engine, &mut fake), "settle after un-busying docs");
+    let rows = engine
+        .search()
+        .rows(&fake.store)
+        .expect("rows after settle");
+    let child = rows
+        .iter()
+        .find(|r| r.path == "C:\\docs\\OLD\\child")
+        .expect("C:\\docs\\OLD\\child answers after settle");
+    assert_eq!(
+        child.time, 200,
+        "C:\\docs\\OLD\\child stuck at stale mtime after case-insensitive ancestor case-rename"
+    );
 }
 
 /// `\G\.ignore` (`*.tmp`) and `\G\H\I\a.tmp`: keys 1 (the root), 2 (G), 3 (H) and 4 (I).

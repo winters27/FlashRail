@@ -1790,14 +1790,11 @@ impl Index {
                 if !tree.is_current(&tables.base, parent) {
                     continue;
                 }
-                // Do not hybridize a child's post-rename mtime onto a parent whose own placed
-                // path still reflects an ancestor's pre-rename spelling (e.g. a busy grandparent;
-                // V5 seed 1100). Exact byte equality also guards case-only ancestor renames.
-                let Some(mut expected) = tree.path(&tables.base, parent) else {
-                    continue;
-                };
-                expected.push(header.name.clone());
-                if records::join_path(&expected) != header.path {
+                // Do not hybridize a child's post-rename mtime onto a parent whose placed path
+                // disagrees with `header.path` under each ancestor's actual `case_of` (skips
+                // non-case renames and case-sensitive ancestor renames while preserving D330
+                // across case-insensitive ancestor case-renames; V5 seeds 58, 1100).
+                if !tree.matches_child_path(&tables.base, parent, &header.name, &header.path) {
                     continue;
                 }
                 let held = tables.child(parent, &header.name).filter(|entry| {
