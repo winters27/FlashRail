@@ -1220,6 +1220,10 @@ struct World {
     /// `check_reopen` allows a file or folder physically moved back on disk under a crawl-filtered
     /// ancestor that masks it from `model.entries_keyed()` (V5 seed 325).
     returned_at: HashMap<(UnitId, String), u64>,
+    /// Named roots added since the last rest whose exact written spelling was not in `old.roots`,
+    /// paired with `history.version + 1`, so `check_reopen` allows an already-stored entry
+    /// projected under a newly added named root's written case spelling (V5 seed 1981).
+    roots_added: Vec<(UnitId, String, u64)>,
     /// Events the index is told of before its next wake, each a call of its own: the settings
     /// changed, a unit came or went, the power changed (card F1.1c, C1).
     notify: Notify,
@@ -1475,6 +1479,18 @@ impl World {
                 self.roots_left.push((unit, folded(root)));
                 self.hidden_since_rest
                     .push((unit, folded(root.trim_end_matches('\\'))));
+            }
+        }
+        for root in &new.roots {
+            if old.roots.iter().any(|was| was == root) {
+                continue;
+            }
+            if let Some(unit) = unit_of_path(&self.model, root) {
+                self.roots_added.push((
+                    unit,
+                    root.trim_end_matches('\\').to_string(),
+                    self.history.version + 1,
+                ));
             }
         }
         for path in &new.excluded {
@@ -1816,6 +1832,10 @@ impl World {
                 *at = (*at).max(presence.first_in);
             }
         }
+        let before_folded: HashSet<(UnitId, String, bool, u32, u32)> = before
+            .iter()
+            .map(|r| (r.unit, folded(&r.path), r.is_dir, r.kib, r.time))
+            .collect();
         for row in after {
             if before_set.contains(row) {
                 continue;
@@ -1836,6 +1856,7 @@ impl World {
             if hidden_by_scope(&self.hidden_since_rest, row)
                 || shows_its_stored_time(&self.shut_since, &self.since_quiet, &self.model, row)
                 || physically_returned_after(&self.returned_at, &self.model, row, left)
+                || reprojected_by_added_root(&self.roots_added, &before_folded, row, left)
             {
                 self.stats.unhidden += 1;
                 continue;
@@ -1902,6 +1923,7 @@ impl World {
         self.shown_since_rest = rows.iter().flatten().cloned().collect();
         self.hidden_since_rest.clear();
         self.returned_at.clear();
+        self.roots_added.clear();
         let mut model_rows: Vec<Row> = keyed.iter().map(|(row, _)| row.clone()).collect();
         model_rows.sort();
         if let Some(mut rows) = rows.clone() {
@@ -2242,6 +2264,25 @@ fn physically_returned_after(
         .iter()
         .any(|((unit, path), tick)| *unit == row.unit && *tick > left && within(&target, path));
     arrived && physically_matches_model(model, row)
+}
+
+/// Whether `row` in `after \ before` is merely an already-stored entry from `before` re-projected
+/// under a newly added named root's written case spelling after `left` (V5 seed 1981).
+fn reprojected_by_added_root(
+    roots_added: &[(UnitId, String, u64)],
+    before_folded: &HashSet<(UnitId, String, bool, u32, u32)>,
+    row: &Row,
+    left: u64,
+) -> bool {
+    let under_added = roots_added.iter().any(|(unit, root, added_at)| {
+        *unit == row.unit
+            && *added_at > left
+            && (row.path == *root
+                || (row.path.starts_with(root.as_str())
+                    && row.path.as_bytes().get(root.len()) == Some(&b'\\')))
+    });
+    under_added
+        && before_folded.contains(&(row.unit, folded(&row.path), row.is_dir, row.kib, row.time))
 }
 
 /// A write to a linked file, before the model takes it (the link allowance, SECTION-SCOPE 3.6):
@@ -5837,6 +5878,7 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
         skips_off: false,
         hidden_since_rest: Vec::new(),
         returned_at: HashMap::new(),
+        roots_added: Vec::new(),
         notify: Notify::default(),
         owed: None,
         held: HashMap::new(),
@@ -8068,7 +8110,14 @@ fn the_batch_past_a_global_input_s_record_keeps_the_crawl_flag() {
     let now = generator.now();
     fake.clock.millis = u64::from(now) * 1000;
     let settings = Rc::new(RefCell::new(model.scope.clone()));
-    let mut index = Real::open(&mut fake, 1, settings, Bounds::FULL, &()).expect("opens");
+    // Small chunk bound so the compare crawl started by `reglobal` in Phase 2 of `wake_inner`
+    // spans more than one chunk and keeps `COMMIT_CRAWL` on disk across the first wake's `COMMIT`
+    // (D334, V5 seed 868).
+    let bounds = Bounds {
+        chunk: 2,
+        ..Bounds::FULL
+    };
+    let mut index = Real::open(&mut fake, 1, settings, bounds, &()).expect("opens");
     for _ in 0..400 {
         let woke = index.wake(&mut fake);
         let news = fake.disk.units.iter().any(|unit| fake.has_news(unit.id));
@@ -9543,6 +9592,7 @@ fn check_reopen_allows_d318_stored_folder_time_across_a_non_quiet_rest() {
         skips_off: false,
         hidden_since_rest: Vec::new(),
         returned_at: HashMap::new(),
+        roots_added: Vec::new(),
         notify: Notify::default(),
         owed: None,
         held: HashMap::new(),
@@ -9724,6 +9774,7 @@ fn check_reopen_allows_file_physically_returned_under_hidden_ancestor() {
         skips_off: false,
         hidden_since_rest: Vec::new(),
         returned_at: HashMap::new(),
+        roots_added: Vec::new(),
         notify: Notify::default(),
         owed: None,
         held: HashMap::new(),
@@ -9927,6 +9978,7 @@ fn check_reopen_allows_row_shown_while_unadmitted_before_re_admission() {
         skips_off: false,
         hidden_since_rest: Vec::new(),
         returned_at: HashMap::new(),
+        roots_added: Vec::new(),
         notify: Notify::default(),
         owed: None,
         held: HashMap::new(),
@@ -10055,6 +10107,185 @@ fn check_reopen_allows_row_shown_while_unadmitted_before_re_admission() {
         "check_reopen failed to reject loss of a continuously admitted row"
     );
     let _ = path;
+}
+
+/// Adding a named root with an older case spelling right before a stop lets reopen project an
+/// already-stored entry from `before` under BOTH its current case spelling and the added root's
+/// written spelling. `check_reopen` must allow that re-projection when `roots_added` recorded the
+/// root after `left` AND `before` held the same entry case-folded, while still rejecting when
+/// `before` lacked the entry or when no root was added (V5 seed 1981).
+#[test]
+fn check_reopen_allows_row_reprojected_by_added_named_root() {
+    let generator = Generator::new(1981);
+    let model = world_for(&generator);
+    let path = |names: &[&str]| -> Rel { names.iter().map(|name| Name::new(name)).collect() };
+    let mut fake = Fake::new(1981);
+    let keys = fake_of(&model, &mut fake.disk);
+    let scope_now = Rc::new(RefCell::new(model.scope.clone()));
+    let mut w = World {
+        scope_now,
+        history: History::at_rest(&model),
+        model,
+        events: Vec::new(),
+        windows: Windows::default(),
+        keys,
+        since_quiet: Versions::default(),
+        closed: Vec::new(),
+        shut_since: HashSet::new(),
+        failure: None,
+        log: Vec::new(),
+        history_log: Vec::new(),
+        applied: 0,
+        step: 1,
+        order: Vec::new(),
+        in_burst: false,
+        reopen_before: None,
+        stopped_rows: None,
+        bounds: generator.bounds,
+        shown_since_rest: HashSet::new(),
+        shown_while_unadmitted: HashSet::new(),
+        roots_left: Vec::new(),
+        skips_off: false,
+        hidden_since_rest: Vec::new(),
+        returned_at: HashMap::new(),
+        roots_added: Vec::new(),
+        notify: Notify::default(),
+        owed: None,
+        held: HashMap::new(),
+        failed_row: None,
+        rest_windows: Vec::new(),
+        search: Rc::new(RefCell::new(None)),
+        rng: flashrail_match::reference::generator::Rng::new(1981),
+        stats: Stats::default(),
+        wakes: 0,
+        listed: HashMap::new(),
+        linked_writes: Vec::new(),
+        link_rows: HashSet::new(),
+        folder_moves: HashMap::new(),
+        moved_now: Vec::new(),
+        unpointed: HashMap::new(),
+        placeholder_rows: HashSet::new(),
+    };
+    let mut disk = fake.disk;
+    w.take_entries();
+    let now = 1_800_000_000u32;
+    let mut apply_one = |w: &mut World, kind: OpKind, action: Action, at: u32| {
+        let op = Op {
+            kind,
+            actions: vec![action],
+            platform: Vec::new(),
+            point: None,
+            classes: Vec::new(),
+            reused: false,
+        };
+        w.apply(0, &op, &mut disk, at);
+        w.history.changed([Reach::All]);
+        w.history.observe(&w.model);
+    };
+    apply_one(
+        &mut w,
+        OpKind::CreateFolder,
+        Action::Create {
+            unit: 1,
+            parent: Vec::new(),
+            name: Name::new("Box"),
+            kind: Kind::Folder,
+            kib: 0,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now,
+    );
+    apply_one(
+        &mut w,
+        OpKind::CreateFile,
+        Action::Create {
+            unit: 1,
+            parent: path(&["Box"]),
+            name: Name::new("item.dat"),
+            kind: Kind::File,
+            kib: 7,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now + 1,
+    );
+    let old_row = w
+        .model
+        .entries()
+        .into_iter()
+        .find(|row| row.path == "D:\\Box\\item.dat")
+        .expect("D:\\Box\\item.dat");
+    w.shown_since_rest.insert(old_row.clone());
+
+    // Case-rename `D:\Box` -> `D:\bOX` so `old_row` leaves `presence` (`last_out = Some(left)`).
+    apply_one(
+        &mut w,
+        OpKind::CaseRenameFolder,
+        Action::Rename {
+            unit: 1,
+            from: path(&["Box"]),
+            parent: Vec::new(),
+            name: Name::new("bOX"),
+        },
+        now + 10,
+    );
+    let before = w.model.entries();
+    assert!(
+        before
+            .iter()
+            .any(|r| r.path == "D:\\bOX\\item.dat" && r.time == old_row.time),
+        "precondition: before has case-variant row"
+    );
+
+    // 1. Without `AddRoot`, resurrecting `old_row` must FAIL `check_reopen`.
+    let mut after = before.clone();
+    after.push(old_row.clone());
+    w.check_reopen(&before, &after);
+    assert!(
+        w.failure.is_some(),
+        "check_reopen failed to reject old-case row without an added named root"
+    );
+    w.failure = None;
+
+    // 2. Bump `item.dat`'s time on disk first (so `AddRoot("D:\\Box")` does not re-admit
+    //    `old_row` at its old time in `presence`), then `AddRoot("D:\\Box")`: re-projecting
+    //    `old_row` while `before` holds `D:\bOX\item.dat` must PASS `check_reopen`.
+    apply_one(
+        &mut w,
+        OpKind::TouchTime,
+        Action::Touch {
+            unit: 1,
+            path: path(&["bOX", "item.dat"]),
+        },
+        now + 20,
+    );
+    apply_one(
+        &mut w,
+        OpKind::RootAdd,
+        Action::AddRoot("D:\\Box".into()),
+        now + 30,
+    );
+    w.check_reopen(&before, &after);
+    assert!(
+        w.failure.is_none(),
+        "check_reopen rejected row legally re-projected by added named root: {:?}",
+        w.failure
+    );
+
+    // 3. If `before` did NOT hold the case-variant row (`D:\bOX\item.dat`), must still FAIL.
+    let before_without: Vec<Row> = before
+        .iter()
+        .filter(|r| !r.path.eq_ignore_ascii_case("D:\\Box\\item.dat"))
+        .cloned()
+        .collect();
+    let mut after_without = before_without.clone();
+    after_without.push(old_row);
+    w.check_reopen(&before_without, &after_without);
+    assert!(
+        w.failure.is_some(),
+        "check_reopen allowed re-projected row even though before lacked the case-variant entry"
+    );
 }
 
 /// A write through a link name today's walk cannot spell (an unpaired surrogate, as the
