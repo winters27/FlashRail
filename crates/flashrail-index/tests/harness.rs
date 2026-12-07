@@ -1735,18 +1735,24 @@ impl World {
             else {
                 continue;
             };
+            // A row hidden by scope alone (this rest's `hidden_since_rest`, or a D318 folder own
+            // row kept in `shut_since` across a non-quiet rest) still has its entry stored until
+            // re-listed, so reopening before that listing may legally show it even when siblings
+            // in the same folder changed (V5 seed 105). The next quiet rest still holds it exact.
+            if hidden_by_scope(&self.hidden_since_rest, row)
+                || shows_its_stored_time(&self.shut_since, &self.since_quiet, &self.model, row)
+            {
+                self.stats.unhidden += 1;
+                continue;
+            }
             // A publish showed it, and the last one no longer did: its removal was published,
             // so it was durable.
             if self.shown_since_rest.contains(row) {
-                // Unless the last publish hid it by scope alone, its entry still stored.
-                if !hidden_by_scope(&self.hidden_since_rest, row) {
-                    self.failed_row.get_or_insert_with(|| row.clone());
-                    self.fail(format!(
-                        "the first publish after a stop shows a row the last publish had removed: {row:?}"
-                    ));
-                    return;
-                }
-                self.stats.unhidden += 1;
+                self.failed_row.get_or_insert_with(|| row.clone());
+                self.fail(format!(
+                    "the first publish after a stop shows a row the last publish had removed: {row:?}"
+                ));
+                return;
             }
             let parent = folded(row.path.rsplit_once('\\').map_or("", |(above, _)| above));
             if newest
@@ -9281,6 +9287,186 @@ fn a_first_publish_shows_a_hidden_row_again_only_within_a_path_the_scope_hid() {
     assert!(
         !hidden_by_scope(&sibling, &row),
         "a path whose name only begins the row's is held"
+    );
+}
+
+/// D318 keeps an excluded folder's own entry stored until re-listed. When a sibling in the same
+/// parent updates across a non-quiet rest (clearing `hidden_since_rest` while `shut_since` keeps
+/// the folder) and `RootAdd` + crash-reopen reveals the stored entry at its earlier time,
+/// `check_reopen` must allow it without tripping the sibling `newest > left` check (V5 seed 105),
+/// while still rejecting a genuinely deleted row.
+#[test]
+fn check_reopen_allows_d318_stored_folder_time_across_a_non_quiet_rest() {
+    let generator = Generator::new(0);
+    let model = world_for(&generator);
+    let mut fake = Fake::new(0);
+    let keys = fake_of(&model, &mut fake.disk);
+    let now = generator.now();
+    let scope_now = Rc::new(RefCell::new(model.scope.clone()));
+    let mut w = World {
+        scope_now,
+        history: History::at_rest(&model),
+        model,
+        events: Vec::new(),
+        windows: Windows::default(),
+        keys,
+        since_quiet: Versions::default(),
+        closed: Vec::new(),
+        shut_since: HashSet::new(),
+        failure: None,
+        log: Vec::new(),
+        history_log: Vec::new(),
+        applied: 0,
+        step: 1,
+        order: Vec::new(),
+        in_burst: false,
+        reopen_before: None,
+        stopped_rows: None,
+        bounds: generator.bounds,
+        shown_since_rest: HashSet::new(),
+        roots_left: Vec::new(),
+        skips_off: false,
+        hidden_since_rest: Vec::new(),
+        notify: Notify::default(),
+        owed: None,
+        held: HashMap::new(),
+        failed_row: None,
+        rest_windows: Vec::new(),
+        search: Rc::new(RefCell::new(None)),
+        rng: flashrail_match::reference::generator::Rng::new(1),
+        stats: Stats::default(),
+        wakes: 0,
+        listed: HashMap::new(),
+        linked_writes: Vec::new(),
+        link_rows: HashSet::new(),
+        folder_moves: HashMap::new(),
+        moved_now: Vec::new(),
+        unpointed: HashMap::new(),
+        placeholder_rows: HashSet::new(),
+    };
+    let path = |names: &[&str]| -> Rel { names.iter().map(|name| Name::new(name)).collect() };
+    let apply_one = |w: &mut World, action: Action, at: u32| {
+        w.model.apply(&action, at).expect("model accepts action");
+        w.history.changed([Reach::All]);
+        w.history.observe(&w.model);
+        w.take_entries();
+    };
+    // Create `D:\CR` (quiet start already recorded after create).
+    apply_one(
+        &mut w,
+        Action::Create {
+            unit: 1,
+            parent: Vec::new(),
+            name: Name::new("CR"),
+            kind: Kind::Folder,
+            kib: 0,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now + 10,
+    );
+    w.since_quiet = Versions::default();
+    w.take_entries();
+    w.shut_since = w.excluded_now();
+    let old_cr = w
+        .model
+        .entries()
+        .into_iter()
+        .find(|row| row.path == "D:\\CR")
+        .expect("D:\\CR answers at old time");
+    // Step 1: exclude `D:\CR`, and mutate inside it so its true time advances while hidden.
+    apply_one(&mut w, Action::AddExclusion("D:\\CR".into()), now + 20);
+    w.shut_since.insert((1, folded("D:\\CR")));
+    apply_one(
+        &mut w,
+        Action::Create {
+            unit: 1,
+            parent: path(&["CR"]),
+            name: Name::new("in.txt"),
+            kind: Kind::File,
+            kib: 1,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now + 30,
+    );
+    // Step 2: create a sibling in `D:\` (bumping `newest[(1, "d:")] > old_cr.last_out`), then a
+    // non-quiet rest clears `hidden_since_rest` while `shut_since` keeps `D:\CR`.
+    apply_one(
+        &mut w,
+        Action::Create {
+            unit: 1,
+            parent: Vec::new(),
+            name: Name::new("sib.txt"),
+            kind: Kind::File,
+            kib: 1,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now + 40,
+    );
+    let before = w.model.entries();
+    w.hidden_since_rest.clear();
+    // Step 3: `RootAdd("D:\CR")` unhides `D:\CR` at its newer time; crash-reopen serves `old_cr`.
+    apply_one(&mut w, Action::AddRoot("D:\\CR".into()), now + 50);
+    let mut after = before.clone();
+    after.push(old_cr.clone());
+    w.check_reopen(&before, &after);
+    assert!(
+        w.failure.is_none(),
+        "check_reopen rejected legal D318 stored folder row: {:?}",
+        w.failure
+    );
+    assert_eq!(w.stats.unhidden, 1, "unhidden stat should count the D318 row");
+
+    // Contrast: a genuinely deleted sibling resurrected before a newer sibling must still fail.
+    apply_one(
+        &mut w,
+        Action::Create {
+            unit: 1,
+            parent: Vec::new(),
+            name: Name::new("gone.txt"),
+            kind: Kind::File,
+            kib: 1,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now + 60,
+    );
+    let gone = w
+        .model
+        .entries()
+        .into_iter()
+        .find(|row| row.path == "D:\\gone.txt")
+        .expect("D:\\gone.txt");
+    apply_one(
+        &mut w,
+        Action::Delete {
+            unit: 1,
+            path: path(&["gone.txt"]),
+        },
+        now + 70,
+    );
+    apply_one(
+        &mut w,
+        Action::Create {
+            unit: 1,
+            parent: Vec::new(),
+            name: Name::new("newer.txt"),
+            kind: Kind::File,
+            kib: 1,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now + 80,
+    );
+    let before2 = w.model.entries();
+    let mut after2 = before2.clone();
+    after2.push(gone);
+    w.check_reopen(&before2, &after2);
+    assert!(
+        w.failure.is_some(),
+        "check_reopen failed to reject a genuinely deleted row resurrected before a newer sibling"
     );
 }
 

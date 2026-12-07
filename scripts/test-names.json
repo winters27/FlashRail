@@ -7231,6 +7231,7 @@
         "an_exclusion_s_own_row_may_show_its_stored_time",
         "an_unlisted_folder_the_index_knows_is_listed_again",
         "bounds_reach_the_index",
+        "check_reopen_allows_d318_stored_folder_time_across_a_non_quiet_rest",
         "crash_points_reach_every_write",
         "global_inputs_changed_before_a_stop_crawl_at_the_start",
         "harness_catches_each_new_rule",
