@@ -547,9 +547,12 @@ impl Engine {
                 overflowed |= pending.mark_busy(*key, *deep, now);
             }
             // Past `Bounds.pending` the unit is crawled whole: its `COMMIT` keeps the crawl flag
-            // and no key (R7 5.1).
-            let mut over = pending.len() > self.bounds.pending;
-            let keys = if over {
+            // and no key (R7 5.1). Keep `deep_over` separate from `comparing`/`overflowed` so
+            // merging `deep_roots` past `bounds.pending` persists `COMMIT_CRAWL` for crash
+            // recovery without re-triggering an in-memory `compare()` loop (V5 seed 4).
+            let pending_over = pending.len() > self.bounds.pending;
+            let mut deep_over = false;
+            let keys = if pending_over {
                 Vec::new()
             } else if follow.crawl.deep_after(outcome) {
                 // Any deep wake listing (rule change, deep pending retry, CREATE/RENAME_NEW)
@@ -558,7 +561,7 @@ impl Engine {
                 let roots = follow.deep_owed.iter().chain(&outcome.deep_roots).copied();
                 let merged = with_deep(pending.encode_keys(), roots);
                 if merged.len() > self.bounds.pending {
-                    over = true;
+                    deep_over = true;
                     Vec::new()
                 } else {
                     merged
@@ -566,10 +569,11 @@ impl Engine {
             } else {
                 pending.encode_keys()
             };
-            let comparing = over || follow.crawl.comparing_after(outcome);
+            let comparing = pending_over || follow.crawl.comparing_after(outcome);
+            let keep_crawl = comparing || deep_over;
             let keep = Kept {
-                flags: if comparing { COMMIT_CRAWL } else { 0 },
-                since: if comparing { follow.since } else { 0 },
+                flags: if keep_crawl { COMMIT_CRAWL } else { 0 },
+                since: if keep_crawl { follow.since } else { 0 },
                 pending: keys,
             };
             let durable = self.index.kept(id).unwrap_or_default();
@@ -645,7 +649,7 @@ impl Engine {
                 });
                 kept.insert(id, (keep, force, crawled, repos));
             }
-            after.insert(id, (pending, overflowed || over, early));
+            after.insert(id, (pending, overflowed, early));
         }
         // Snapshot any listed folder whose `case_sensitive` flag flipped before `batch_kept`
         // overwrites its header: a `watched` strict ancestor (`own_only: true`) or `missing`
