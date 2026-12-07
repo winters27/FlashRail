@@ -646,6 +646,71 @@ fn fake_journal_gap_after_a_roll_back_and_a_truncation() {
     );
 }
 
+/// `Fake::roll_back_journal` must truncate (producing a visible gap) rather than roll back and
+/// silently erase records whenever the process ended, the unit is absent, or the durable cursor
+/// lags the journal's end (V5 seed 798).
+#[test]
+fn fake_roll_back_journal_truncates_when_durable_cursor_lags_or_process_ended() {
+    let mut fake = Fake::new(798);
+    fake.disk
+        .add_unit(0, "C:", SourceKind::Journal, FakeNode::new(Vec::new(), true, 1));
+    let journal_id = fake.disk.unit(0).unwrap().journal.id;
+    let first = fake.disk.unit(0).unwrap().journal.first;
+    // Push 3 records and advance in-memory cursor to end, while durable cursor lags behind.
+    {
+        let u = fake.disk.unit_mut(0).unwrap();
+        for at in 0..3u128 {
+            u.journal
+                .push(at + 10, 1, false, Reasons::CREATE, Vec::new(), at + 10, 100);
+        }
+    }
+    let durable_behind = Cursor {
+        journal: journal_id,
+        usn: first,
+        fingerprint: None,
+    };
+    fake.resume(0, Some(durable_behind));
+    assert!(matches!(fake.step(0, 10), Change::Records { .. }));
+    let next_before = fake.disk.unit(0).unwrap().journal.next;
+
+    // 1. Durable cursor lags in-memory cursor -> must truncate (first == next, next unchanged).
+    fake.roll_back_journal(0, 2, Some(durable_behind));
+    {
+        let j = &fake.disk.unit(0).unwrap().journal;
+        assert_eq!(
+            (j.first, j.next),
+            (next_before, next_before),
+            "roll_back_journal rolled back past an uncommitted durable cursor instead of truncating"
+        );
+    }
+
+    // 2. Process ended clears stale in-memory cursor -> even if durable matches end, must truncate.
+    {
+        let u = fake.disk.unit_mut(0).unwrap();
+        for at in 0..2u128 {
+            u.journal
+                .push(at + 20, 1, false, Reasons::CREATE, Vec::new(), at + 20, 200);
+        }
+    }
+    fake.resume(0, None);
+    let next_before_2 = fake.disk.unit(0).unwrap().journal.next;
+    let caught = Cursor {
+        journal: journal_id,
+        usn: next_before_2,
+        fingerprint: None,
+    };
+    fake.process_ended();
+    fake.roll_back_journal(0, 1, Some(caught));
+    {
+        let j = &fake.disk.unit(0).unwrap().journal;
+        assert_eq!(
+            (j.first, j.next),
+            (next_before_2, next_before_2),
+            "roll_back_journal used a stale in-memory cursor after process_ended"
+        );
+    }
+}
+
 #[test]
 fn sabotage_journal_never_drops() {
     red(

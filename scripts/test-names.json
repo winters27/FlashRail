@@ -7276,6 +7276,7 @@
         "fake_person_is_idle_by_the_fake_clock",
         "fake_points_count_what_the_index_reached",
         "fake_probe_answers_as_the_disk_is",
+        "fake_roll_back_journal_truncates_when_durable_cursor_lags_or_process_ended",
         "fake_store_counts_its_heap",
         "fake_store_fails_one_table_write",
         "fake_store_fails_one_write",

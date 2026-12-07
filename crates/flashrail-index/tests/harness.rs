@@ -222,6 +222,11 @@ trait IndexUnderTest: Sized {
     fn points_to(&self, _store: &dyn Storage, _unit: UnitId, _key: u128) -> bool {
         true
     }
+    /// The unit's durable (committed) journal cursor, used by `Fake::roll_back_journal` so a
+    /// rollback never erases records not yet committed on disk (V5 seed 798).
+    fn durable_cursor(&self, _unit: UnitId) -> Option<Cursor> {
+        None
+    }
 }
 
 /// An index that claims nothing about how it answers: every rest asks it every query.
@@ -284,6 +289,9 @@ impl<I: IndexUnderTest> IndexUnderTest for Opaque<I> {
     }
     fn store_check(&self, store: &dyn Storage) -> Result<(), String> {
         self.0.store_check(store)
+    }
+    fn durable_cursor(&self, unit: UnitId) -> Option<Cursor> {
+        self.0.durable_cursor(unit)
     }
 }
 
@@ -3055,6 +3063,10 @@ impl IndexUnderTest for Toy {
         })
     }
 
+    fn durable_cursor(&self, unit: UnitId) -> Option<Cursor> {
+        self.committed_cursors.get(&unit).copied()
+    }
+
     /// A job that can take its next step asks for a wake now; nothing else of the toy has a
     /// timer (design 5.1: no retry timer exists). A job step the store refused, a switch that
     /// waits for a scanner, and a rebuild under the battery saver wait for a wake that happens
@@ -5057,6 +5069,10 @@ impl IndexUnderTest for Real {
         self.engine.settled()
     }
 
+    fn durable_cursor(&self, unit: UnitId) -> Option<Cursor> {
+        self.engine.index.cursor(unit)
+    }
+
     fn store_check(&self, store: &dyn Storage) -> Result<(), String> {
         // Nothing here damages a byte: a unit withdrawn is the engine's own panic.
         let index = &self.engine.index;
@@ -5895,7 +5911,11 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
                     }
                     Platform::JournalGap { .. } if !config.gaps => {}
                     Platform::JournalGap { unit, roll_back } => match roll_back {
-                        Some(records) => fake.roll_back_journal(*unit, *records as usize),
+                        Some(records) => fake.roll_back_journal(
+                            *unit,
+                            *records as usize,
+                            index.durable_cursor(*unit),
+                        ),
                         None => {
                             if let Some(fake_unit) = fake.disk.unit_mut(*unit) {
                                 fake_unit.journal.truncate();
@@ -9879,6 +9899,9 @@ impl<I: IndexUnderTest> IndexUnderTest for Bounded<I> {
     }
     fn store_check(&self, store: &dyn Storage) -> Result<(), String> {
         self.0.store_check(store)
+    }
+    fn durable_cursor(&self, unit: UnitId) -> Option<Cursor> {
+        self.0.durable_cursor(unit)
     }
 }
 

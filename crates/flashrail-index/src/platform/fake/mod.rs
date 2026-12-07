@@ -146,17 +146,27 @@ impl Fake {
 
     /// The volume restored under the same journal id, as far as the fake can make it: a restore
     /// rolls the disk back with its journal, and the fake's disk stays, so only records the
-    /// index has already read are rolled back (their USNs then go to new records). With records
-    /// it has not read, the journal is truncated instead: a gap the index can see, never a
-    /// change on disk with no record.
-    pub fn roll_back_journal(&mut self, unit: UnitId, records: usize) {
+    /// index has already read AND committed durably while the unit is present are rolled back
+    /// (their USNs then go to new records). With records it has not read or committed durably,
+    /// the journal is truncated instead: a gap the index can see, never a change on disk with
+    /// no record (V5 seed 798).
+    pub fn roll_back_journal(
+        &mut self,
+        unit: UnitId,
+        records: usize,
+        durable: Option<Cursor>,
+    ) {
         let cursor = self.cursors.get(&unit).copied();
         let Some(fake) = self.disk.unit_mut(unit) else {
             return;
         };
-        let read_all = cursor.is_some_and(|cursor| {
-            cursor.journal == fake.journal.id && cursor.usn >= fake.journal.next
-        });
+        let read_all = fake.present
+            && cursor.is_some_and(|cursor| {
+                cursor.journal == fake.journal.id && cursor.usn >= fake.journal.next
+            })
+            && durable.is_some_and(|cursor| {
+                cursor.journal == fake.journal.id && cursor.usn >= fake.journal.next
+            });
         if read_all {
             fake.journal.roll_back(records);
             // The reads waiting past the journal's new end wait at that end: the next record
@@ -175,11 +185,12 @@ impl Fake {
 
     /// The index's process ended: its watches end with it (a watch is a handle the process
     /// held), so nothing is recorded until the next process arms them again, and so do the ranges
-    /// its fault handler knew.
+    /// its fault handler knew and its in-memory journal read cursors.
     pub fn process_ended(&mut self) {
         for fake in &mut self.disk.units {
             fake.watch.disarm();
         }
+        self.cursors.clear();
         self.reached.clear();
         self.parked.clear();
         self.faults.process_ended();
