@@ -6049,6 +6049,54 @@ fn a_case_variant_root_under_a_case_sensitive_folder_answers() {
     );
 }
 
+/// Adding a case-variant child root (`C:\wIDE\.GIT`) under a case-insensitive parent when
+/// `C:\Wide` already existed must keep `C:\wIDE` current (not `Blind`) immediately after
+/// `apply_scope`, so its already-published files stay answering across a crash-reopen before any
+/// re-listing runs (V5 seed 25).
+#[test]
+fn a_case_variant_subroot_on_a_case_insensitive_folder_keeps_it_current() {
+    let mut fake = small(SourceKind::Journal);
+    made(&mut fake, "wIDE", true, 1);
+    made(&mut fake, "wIDE\\keep.txt", false, 1);
+    let wide_key = fake
+        .disk
+        .node(0, &names_of("wIDE"))
+        .expect("wIDE on disk")
+        .key as u64;
+    let mut sc = scope();
+    sc.roots.push("C:\\Wide".into());
+    let mut engine = engine_on(&mut fake, sc.clone(), 16);
+    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        paths(&engine.index, &fake).contains(&"C:\\Wide\\keep.txt".to_string())
+            || paths(&engine.index, &fake).contains(&"C:\\wIDE\\keep.txt".to_string()),
+        "precondition: wIDE\\keep.txt must answer before subroot addition"
+    );
+    sc.roots.push("C:\\wIDE\\.GIT".into());
+    engine
+        .apply_scope(&mut fake, sc, Inputs::default().filters)
+        .expect("apply_scope");
+    // Immediately after `apply_scope` (before any wake/re-list), `wIDE` must remain current!
+    let tree = engine.index.tree(0).expect("tree");
+    let read = engine
+        .index
+        .tables(0)
+        .expect("tables")
+        .read(&fake.store)
+        .expect("read");
+    assert!(
+        tree.is_current(&read.base, wide_key),
+        "C:\\wIDE turned Blind after adding case-variant subroot C:\\wIDE\\.GIT on case-insensitive C:\\"
+    );
+    let answered = paths(&engine.index, &fake);
+    assert!(
+        answered
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case("C:\\wIDE\\keep.txt")),
+        "C:\\wIDE\\keep.txt vanished immediately after apply_scope: {answered:?}"
+    );
+}
+
 /// `\G\.ignore` (`*.tmp`) and `\G\H\I\a.tmp`: keys 1 (the root), 2 (G), 3 (H) and 4 (I).
 fn ignored_tree() -> Fake {
     let mut ignore = leaf(".ignore");

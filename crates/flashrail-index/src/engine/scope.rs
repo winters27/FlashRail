@@ -925,6 +925,21 @@ pub fn dates_after(
     placed: &dyn Fn(&[String]) -> Option<(Role, u64)>,
     stamp: u64,
 ) -> Dates {
+    dates_after_written(old, new, dates, placed, &|_| None, stamp)
+}
+
+/// Like [`dates_after`], also taking `placed_written` so a newly-added case-variant written root
+/// prefix under a case-insensitive ancestor keeps its already-`Full` (or `Way`) `since` (V5 seed
+/// 25), while an unplaced case sibling under a `case_sensitive` ancestor takes `since = stamp`
+/// (V5 seed 202).
+pub fn dates_after_written(
+    old: &UnitScope,
+    new: &UnitScope,
+    dates: &Dates,
+    placed: &dyn Fn(&[String]) -> Option<(Role, u64)>,
+    placed_written: &dyn Fn(&[Vec<u8>]) -> Option<(Role, u64)>,
+    stamp: u64,
+) -> Dates {
     let (before, after) = (Marks::of(old), Marks::of(new));
     let touched = |path: &[String]| {
         (0..=path.len()).any(|len| {
@@ -933,24 +948,6 @@ pub fn dates_after(
                 || before.written_at(prefix) != after.written_at(prefix)
         }) || before.below_written(path) != after.below_written(path)
             || before.dropped(path) != after.dropped(path)
-    };
-    // A new written root spelling whose exact prefix of length `path.len()` was not present in
-    // `before` may match a different sibling under a `case_sensitive` ancestor than the one
-    // `placed(&path)` measured, so it must take `since = stamp` rather than inheriting the other
-    // case-variant's `since` (V5 seed 202).
-    let new_case_prefix = |path: &[String]| -> bool {
-        !path.is_empty()
-            && before
-                .written
-                .keys()
-                .any(|root| root.len() >= path.len() && root.starts_with(path))
-            && after.written.iter().any(|(root, spellings)| {
-                root.len() >= path.len()
-                    && root.starts_with(path)
-                    && spellings
-                        .iter()
-                        .any(|names| !before.has_written_prefix(path, &names[..path.len()]))
-            })
     };
     let mut paths: BTreeSet<Vec<String>> = dates
         .entries
@@ -974,6 +971,11 @@ pub fn dates_after(
         }
         paths.extend(marks.scope.excluded.paths());
     }
+    let keep = |found: Option<(Role, u64)>, used: Role| match found {
+        Some((Role::Full, since)) => Some(since),
+        Some((Role::Way, since)) if used == Role::Way => Some(since),
+        _ => None,
+    };
     let mut out = Dates::default();
     for path in paths {
         let Some(used) = after.used(&path) else {
@@ -984,15 +986,36 @@ pub fn dates_after(
             out.entries.extend(held.cloned());
             continue;
         }
-        let since = if new_case_prefix(&path) {
-            stamp
-        } else {
-            match placed(&path) {
-                Some((Role::Full, since)) => since,
-                Some((Role::Way, since)) if used == Role::Way => since,
-                _ => stamp,
+        let mut since = keep(placed(&path), used).unwrap_or(stamp);
+        if since != stamp
+            && !path.is_empty()
+            && before
+                .written
+                .keys()
+                .any(|root| root.len() >= path.len() && root.starts_with(&path))
+        {
+            for (root, spellings) in &after.written {
+                if root.len() < path.len() || !root.starts_with(&path) {
+                    continue;
+                }
+                for names in spellings {
+                    let prefix = &names[..path.len()];
+                    if before.has_written_prefix(&path, prefix) {
+                        continue;
+                    }
+                    match keep(placed_written(prefix), used) {
+                        Some(written_since) => since = since.max(written_since),
+                        None => {
+                            since = stamp;
+                            break;
+                        }
+                    }
+                }
+                if since == stamp {
+                    break;
+                }
             }
-        };
+        }
         out.entries.push(Dated {
             path,
             since,

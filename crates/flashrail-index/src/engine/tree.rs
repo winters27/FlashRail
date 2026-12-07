@@ -707,6 +707,47 @@ pub fn placed_at(
     Some((role, since))
 }
 
+/// Like [`placed_at`], walking exact written name components under each ancestor's actual
+/// `case_sensitive` flag (`same_name(case, &entry.name, component)`). Used by
+/// [`super::scope::dates_after_written`] so a newly-added case-variant written root prefix under a
+/// case-insensitive parent still finds its already-`Full` folder (V5 seed 25), while under a
+/// `case_sensitive` parent it returns `None` for an unplaced case sibling (V5 seed 202).
+pub fn placed_written(
+    tree: &Tree,
+    tables: &Read<'_>,
+    scope: &UnitScope,
+    dates: &Dates,
+    written: &[Vec<u8>],
+) -> Option<(Role, u64)> {
+    let base = &tables.base;
+    let mut rule = Rule::new(scope, dates, tables.dates, tables.floor);
+    let mut walk = rule.root();
+    let mut role = rule.ctxs[0].role;
+    let mut since = walk.reach.max(walk.full);
+    let mut at = tree.root;
+    if !tree.is_placed(base, at) {
+        return None;
+    }
+    for name in written {
+        let case = tree.case_of(base, at);
+        let content = tables.content(at)?;
+        let entry = content.into_iter().find(|entry| {
+            entry.kind.placed()
+                && entry.key != 0
+                && same_name(case, &entry.name, name)
+                && tree
+                    .place_of(base, entry.key)
+                    .is_some_and(|(parent, placed_name)| parent == at && placed_name == entry.name)
+        })?;
+        let child = rule.child(&walk, case, &entry.name, entry.kind, entry.key);
+        walk = child.walk;
+        role = child.role;
+        since = child.since;
+        at = entry.key;
+    }
+    Some((role, since))
+}
+
 /// Whether the store may hold content at `path` (folded names from the unit's root), for a purge
 /// (6.1): the tree places a folder there with content, or places none and no current folder above
 /// says it is absent (a parent blind or owed, whose base may hold it).

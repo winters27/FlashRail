@@ -28,12 +28,12 @@ use super::records::{
 };
 use super::retry::RetryState;
 use super::scope::{
-    dates_after, in_force, named_by_names, opens, purge_paths, resolve, start, step, Context,
-    Dated, Dates, Purge, Role, StoredScope,
+    dates_after_written, in_force, named_by_names, opens, purge_paths, resolve, start, step,
+    Context, Dated, Dates, Purge, Role, StoredScope,
 };
 use super::storage::{self, Current, Deletes, Replace};
 use super::tables::{Read, Tables};
-use super::tree::{current_tree, held_at, placed_at, same_name, Tree, Work};
+use super::tree::{current_tree, held_at, placed_at, placed_written, same_name, Tree, Work};
 use crate::platform::{Cursor, EngineIo, MapId, Point, Storage, StoreError};
 
 mod health;
@@ -1330,7 +1330,17 @@ impl Index {
                 let placed = |path: &[String]| {
                     placed_at(&unit.tree, &tables, &old.scope, &old.dates, path)
                 };
-                let dates = dates_after(&old.scope, &resolved, &old.dates, &placed, stamp);
+                let by_written = |written: &[Vec<u8>]| {
+                    placed_written(&unit.tree, &tables, &old.scope, &old.dates, written)
+                };
+                let dates = dates_after_written(
+                    &old.scope,
+                    &resolved,
+                    &old.dates,
+                    &placed,
+                    &by_written,
+                    stamp,
+                );
                 // 6.1: a purge entry goes where the change opens its path again, and comes for
                 // each path it takes out of Full over what the store may hold.
                 let mut purge: Vec<Purge> = old
