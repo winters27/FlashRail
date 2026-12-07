@@ -7111,6 +7111,92 @@ fn a_moved_folder_made_unplaced_does_not_resurrect_at_its_old_parent() {
     }
 }
 
+/// Moving a listed folder out of a `Busy` parent into an excluded (`Shut`) folder writes a
+/// header-only `Outcome::Unlisted` record carrying the folder's new `(parent, name)` and newer
+/// `stamp`. Neither Step 4 (base entry) nor Step 5 (overlay entry) may ignore that
+/// `Outcome::Unlisted` header and resurrect the stale old-parent entry (V5 seed 158).
+#[test]
+fn a_moved_folder_relisted_unlisted_does_not_resurrect_at_its_old_parent() {
+    let has_row = |engine: &Engine, fake: &Fake, want: &str| {
+        engine
+            .search()
+            .rows(&fake.store)
+            .expect("rows")
+            .iter()
+            .any(|row| row.path == want)
+    };
+    for with_rebuild in [false, true] {
+        let mut fake = small(SourceKind::Journal);
+        made(&mut fake, "downloads", true, 10);
+        made(&mut fake, "downloads\\moved", true, 10);
+        made(&mut fake, "downloads\\moved\\a.txt", false, 10);
+        made(&mut fake, "excl", true, 10);
+        let sc = Scope {
+            roots: vec!["C:\\".into()],
+            excluded: vec!["C:\\excl".into()],
+            ..scope()
+        };
+        let mut engine = engine_on(&mut fake, sc.clone(), 16);
+        assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+        if with_rebuild {
+            engine.index.start(true);
+            assert!(rested(&mut engine, &mut fake), "rebuild did not settle");
+        }
+        assert!(
+            has_row(&engine, &fake, "C:\\downloads\\moved"),
+            "precondition: C:\\downloads\\moved answers (rebuild={with_rebuild})"
+        );
+
+        // Hold `downloads` busy and move `downloads\moved` into excluded `excl\moved`. Waking
+        // lists `moved` at `excl\moved`, which walks to `Shut` and records a header-only
+        // `Outcome::Unlisted` listing with `parent = excl` and `stamp > downloads.stamp`.
+        assert!(
+            fake.disk
+                .hold_busy(0, &names_of("downloads"), u64::MAX, false)
+                .is_some(),
+            "hold downloads busy"
+        );
+        assert!(fake.disk.apply(
+            &FsOp::Rename {
+                unit: 0,
+                from: names_of("downloads\\moved"),
+                parent: names_of("excl"),
+                name: utf16("moved"),
+            },
+            20,
+        ));
+        // Touch a child inside `moved` so `Look::asks` asks `moved` directly (its USN record's
+        // `parent` is `moved`, which is still placed under `Busy` `downloads`). Listing `moved`
+        // finds it at `excl\moved` (`Shut`) and writes a header-only `Outcome::Unlisted` record.
+        assert!(fake.disk.apply(
+            &FsOp::Touch {
+                unit: 0,
+                path: names_of("excl\\moved\\a.txt"),
+            },
+            21,
+        ));
+        for _ in 0..8 {
+            if engine.wake(&mut fake) == Woke::Idle {
+                break;
+            }
+        }
+        assert!(
+            !has_row(&engine, &fake, "C:\\downloads\\moved"),
+            "C:\\downloads\\moved must stay suppressed after Outcome::Unlisted (rebuild={with_rebuild})"
+        );
+
+        drop(engine);
+        fake.store.stop(StopKind::Kill);
+        fake.store.reopen();
+        fake.process_ended();
+        let reopened = engine_on(&mut fake, sc, 16);
+        assert!(
+            !has_row(&reopened, &fake, "C:\\downloads\\moved"),
+            "C:\\downloads\\moved resurrected on Kill reopen after Outcome::Unlisted (rebuild={with_rebuild})"
+        );
+    }
+}
+
 /// `\G\.ignore` (`*.tmp`) and `\G\H\I\a.tmp`: keys 1 (the root), 2 (G), 3 (H) and 4 (I).
 fn ignored_tree() -> Fake {
     let mut ignore = leaf(".ignore");

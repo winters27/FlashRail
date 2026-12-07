@@ -7050,6 +7050,7 @@
         "a_mapped_base_reads_as_its_files",
         "a_marked_rebuild_abandoned_for_memory_arms_no_timer",
         "a_moved_folder_made_unplaced_does_not_resurrect_at_its_old_parent",
+        "a_moved_folder_relisted_unlisted_does_not_resurrect_at_its_old_parent",
         "a_nested_root_stays_through_every_scope_change",
         "a_paid_region_folds_while_it_pays",
         "a_panic_in_a_build_ends_it",

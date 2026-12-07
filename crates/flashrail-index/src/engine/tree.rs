@@ -1537,15 +1537,16 @@ pub fn current_tree(
             }
         }
     }
-    // An unplaced folder whose own strictly newer non-`Unlisted` listing disproves its base
-    // parent/name (e.g. moved under a named root that was later removed while its old parent was
-    // `Busy`) must not resurrect its stale base entry (V5 seed 2015).
+    // An unplaced folder whose own strictly newer listing header (including header-only
+    // `Outcome::Unlisted` records from `shut_listing` / `unlisted_passing`, which still carry the
+    // folder's live `parent` and `name`) disproves its base parent/name must not resurrect its
+    // stale base entry (V5 seeds 2015 and 158).
     for record in tables.folders.values() {
         let key = record.header.key;
-        if record.header.outcome == Outcome::Unlisted || tree.is_placed(base, key) {
+        if record.header.parent == 0 || tree.is_placed(base, key) {
             continue;
         }
-        let Some(ordinal) = record.ordinal else {
+        let Some(ordinal) = base.ordinal(key) else {
             continue;
         };
         let Some((parent, name)) = base.folder_parent(ordinal) else {
@@ -1660,9 +1661,10 @@ pub fn current_tree(
                     None if key == 0 => {}
                     None => {
                         // Suppress an unplaced folder entry when the folder's own strictly newer
-                        // non-`Unlisted` listing disproves `(folder, name)` (V5 seed 2015).
+                        // listing header (including `Outcome::Unlisted` with `parent != 0`)
+                        // disproves `(folder, name)` (V5 seeds 2015 and 158).
                         if tables.folders.get(&key).is_some_and(|record| {
-                            record.header.outcome != Outcome::Unlisted
+                            record.header.parent != 0
                                 && record.header.stamp > tables.content_stamp(folder)
                                 && !(record.header.parent == folder
                                     && same_name(case, record.header.name, name))
