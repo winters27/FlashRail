@@ -3,16 +3,21 @@
 //! 5-tier keyboard precedence (M3), two-click Reset arming/disarming, live
 //! Trouble banner deep-link jump, and `< 740 px` portrait drawer open/dismiss.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use flashrail_core::bus::Bus;
+use flashrail_core::commands::settings::PreferencesChanged;
 use flashrail_core::preferences::{Appearance, Theme};
 use flashrail_core::presenter::Look;
-use flashrail_core::status::Trouble;
+use flashrail_core::status::{StatusChanged, Trouble};
+use flashrail_core::RegistryUpdated;
 use flashrail_native::ui::launcher::gpui_key_input;
 use flashrail_native::ui::settings::brain::{FakeSettingsBrain, SettingsCall};
 use flashrail_native::ui::settings::controls::{OpenSelect, RecorderOutcome, SelectOption};
+use flashrail_native::ui::settings::events::SettingsEvents;
 use flashrail_native::ui::settings::search::{PanelId, RowAnchor};
-use flashrail_native::ui::settings::{intercept_settings_keys, SettingsView};
+use flashrail_native::ui::settings::{intercept_settings_keys, OpenedSettings, SettingsView};
 use flashrail_native::ui::theme::{self, Loaded};
 use gpui::{
     point, px, size, AppContext, Bounds, Entity, Focusable, TestAppContext, VisualTestContext,
@@ -430,4 +435,72 @@ fn settings_external_preferences_guard_preserves_in_flight_saves_and_refocus_dee
             .read_with(harness.cx, |view, _| view.active_panel()),
         PanelId::About
     );
+}
+
+#[gpui::test]
+fn settings_close_fires_on_closed_once_and_drops_events_cleanly(cx: &mut TestAppContext) {
+    let brain = Arc::new(FakeSettingsBrain::new());
+    let harness = open_settings(cx, brain);
+
+    let closed_count = Arc::new(AtomicUsize::new(0));
+    let counter = closed_count.clone();
+    let window_handle = harness.cx.update(|window, cx| {
+        harness.view.update(cx, |view, _| {
+            view.set_on_closed(Arc::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }));
+        });
+        window.window_handle()
+    });
+
+    // Attach SettingsEvents via OpenedSettings, mirroring drain.rs.
+    let bus = Bus::new();
+    let events = SettingsEvents::subscribe(&bus);
+    assert_eq!(bus.subscribers::<PreferencesChanged>(), 1);
+    assert_eq!(bus.subscribers::<StatusChanged>(), 1);
+
+    let opened = OpenedSettings {
+        window: window_handle,
+        view: harness.view.clone(),
+        hwnd: 0x5555,
+        backdrop_shown: true,
+        events: Some(events.clone()),
+    };
+
+    // Repeated close triggers (X / Alt+F4 / CloseSettings) must fire on_closed exactly once.
+    harness.cx.update(|window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.will_close(window, cx);
+            view.will_close(window, cx);
+        });
+    });
+    assert_eq!(closed_count.load(Ordering::SeqCst), 1);
+
+    // Ctrl+W on an already-closed view must remain idempotent and never double-fire on_closed.
+    harness.cx.simulate_keystrokes("ctrl-w");
+    harness.cx.run_until_parked();
+    assert_eq!(closed_count.load(Ordering::SeqCst), 1);
+
+    // Dropping OpenedSettings must unsubscribe all 8 bus channels immediately (C1).
+    drop(opened);
+    assert_eq!(bus.subscribers::<PreferencesChanged>(), 0);
+    assert_eq!(bus.subscribers::<StatusChanged>(), 0);
+    bus.publish::<RegistryUpdated>(77);
+    assert!(!events.pending());
+    assert!(events.take().is_empty());
+
+    // Fresh view: Ctrl+W triggers will_close -> on_closed exactly once.
+    let ctrl_w_closed = Arc::new(AtomicUsize::new(0));
+    let counter2 = ctrl_w_closed.clone();
+    let harness2 = open_settings(cx, Arc::new(FakeSettingsBrain::new()));
+    harness2.cx.update(|_, cx| {
+        harness2.view.update(cx, |view, _| {
+            view.set_on_closed(Arc::new(move || {
+                counter2.fetch_add(1, Ordering::SeqCst);
+            }));
+        });
+    });
+    harness2.cx.simulate_keystrokes("ctrl-w");
+    harness2.cx.run_until_parked();
+    assert_eq!(ctrl_w_closed.load(Ordering::SeqCst), 1);
 }

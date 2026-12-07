@@ -84,12 +84,23 @@ struct SettingsGrain {
     specks: Arc<[Speck]>,
 }
 
-/// Opened Settings window handle, view entity, HWND, and backdrop state.
+/// Opened Settings window handle, view entity, HWND, backdrop state, and
+/// window-scoped bus subscriptions. Dropping `OpenedSettings` unsubscribes
+/// every bus channel immediately so the bridge task exits cleanly.
 pub struct OpenedSettings {
     pub window: AnyWindowHandle,
     pub view: Entity<SettingsView>,
     pub hwnd: isize,
     pub backdrop_shown: bool,
+    pub events: Option<Arc<events::SettingsEvents>>,
+}
+
+impl Drop for OpenedSettings {
+    fn drop(&mut self) {
+        if let Some(events) = self.events.take() {
+            events.unsubscribe();
+        }
+    }
 }
 
 /// Computes portrait-safe [`WindowOptions`] for the Settings window fitted
@@ -134,7 +145,7 @@ pub fn open_settings_window(
     loaded: Loaded,
     work_logical: (f64, f64),
     section: Option<&str>,
-    on_closed: Option<Arc<dyn Fn() + Send + Sync>>,
+    on_closed: Option<Arc<dyn Fn(isize) + Send + Sync>>,
     cx: &mut App,
 ) -> Result<OpenedSettings, String> {
     let mut hwnd = 0isize;
@@ -161,6 +172,12 @@ pub fn open_settings_window(
     }
 
     let mine = hwnd;
+    if let Some(cb) = on_closed {
+        view.update(cx, |view, _| {
+            view.set_on_closed(Arc::new(move || cb(mine)));
+        });
+    }
+
     intercept_settings_keys(
         &view,
         move |window| crate::ui::hwnd_of(window) == Some(mine),
@@ -174,16 +191,14 @@ pub fn open_settings_window(
     }
 
     // Register on_window_should_close so Win32 caption Close and Alt+F4 always
-    // flush dirty preferences and drop decoded RenderImages before teardown (C2, M7).
+    // run the same idempotent `will_close` teardown and `on_closed` callback
+    // as caption X, Ctrl+W, and CloseSettings (C1, C2, M7).
     let weak_close = view.downgrade();
     let _ = window.update(cx, |_, window, cx| {
         window.on_window_should_close(cx, move |window, cx| {
             guard("settings close", || {
                 if let Some(view) = weak_close.upgrade() {
                     view.update(cx, |view, cx| view.will_close(window, cx));
-                }
-                if let Some(cb) = &on_closed {
-                    cb();
                 }
                 true
             })
@@ -221,6 +236,7 @@ pub fn open_settings_window(
         view,
         hwnd,
         backdrop_shown,
+        events: None,
     })
 }
 
@@ -310,6 +326,8 @@ pub struct SettingsView {
     key_reader: fn(&KeystrokeEvent) -> KeyInput,
     focus_handle: FocusHandle,
     subscriptions: Vec<Subscription>,
+    on_closed: Option<Arc<dyn Fn() + Send + Sync>>,
+    closed: bool,
 }
 
 impl Focusable for SettingsView {
@@ -408,6 +426,8 @@ impl SettingsView {
             key_reader: crate::ui::launcher::key_input,
             focus_handle: cx.focus_handle(),
             subscriptions,
+            on_closed: None,
+            closed: false,
         };
         view.load_initial(cx);
         view
@@ -416,6 +436,11 @@ impl SettingsView {
     /// Stores a window-scoped [`Subscription`] so it drops cleanly with the view (M7).
     pub fn hold(&mut self, sub: Subscription) {
         self.subscriptions.push(sub);
+    }
+
+    /// Registers a one-shot teardown callback fired exactly once from [`Self::will_close`].
+    pub fn set_on_closed(&mut self, cb: Arc<dyn Fn() + Send + Sync>) {
+        self.on_closed = Some(cb);
     }
 
     /// Overrides the keystroke decoder (used by headless `#[gpui::test]` suites).
@@ -1859,10 +1884,15 @@ impl SettingsView {
         }
     }
 
-    /// Runs before `window.remove_window()`: flushes any pending preference
-    /// edits and drops every cached `RenderImage` texture while the window is
-    /// still alive so GPUI's texture atlas never leaks across open/close cycles (M7).
+    /// Runs before `window.remove_window()` (and from `on_window_should_close`):
+    /// idempotently flushes any pending preference edits, drops every cached
+    /// `RenderImage` texture while the window is still alive, and fires
+    /// `on_closed` exactly once across X / Ctrl+W / Alt+F4 / CloseSettings (C1, M7).
     pub fn will_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
         self.stage_websearch_custom_url(cx);
         self.stage_weather_place(cx);
         self.stage_screenshot_upload(cx);
@@ -1883,6 +1913,9 @@ impl SettingsView {
         }
         for image in self.icons.forget_but(&HashSet::new()) {
             cx.drop_image(image, Some(window));
+        }
+        if let Some(cb) = self.on_closed.take() {
+            cb();
         }
     }
 

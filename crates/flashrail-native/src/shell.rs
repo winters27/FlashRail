@@ -65,6 +65,9 @@ pub enum Command {
     OpenSettings(Option<String>),
     /// Close the native Settings window cleanly if open and answer once closed.
     CloseSettings(Done),
+    /// The native Settings window was closed (X, Ctrl+W, Alt+F4, or WM_CLOSE):
+    /// release the strong view entity and bus subscriptions if `hwnd` still matches.
+    SettingsClosed { hwnd: isize },
 }
 
 impl Command {
@@ -92,6 +95,7 @@ impl Command {
             Command::Fold(_) => "fold",
             Command::OpenSettings(_) => "open settings",
             Command::CloseSettings(_) => "close settings",
+            Command::SettingsClosed { .. } => "settings closed",
         }
     }
 }
@@ -117,6 +121,7 @@ impl std::fmt::Debug for Command {
             Command::Fold(open) => write!(f, "Fold({open})"),
             Command::OpenSettings(section) => write!(f, "OpenSettings({section:?})"),
             Command::CloseSettings(_) => f.write_str("CloseSettings"),
+            Command::SettingsClosed { hwnd } => write!(f, "SettingsClosed {{ hwnd: {hwnd:#x} }}"),
         }
     }
 }
@@ -261,6 +266,13 @@ impl NativeShell {
     /// Records the native Settings window handle, or 0 once closed.
     pub fn set_settings(&self, hwnd: isize) {
         self.settings.store(hwnd, Ordering::SeqCst);
+    }
+
+    /// Clears the stored Settings window handle only if it still matches `hwnd`.
+    pub fn clear_settings(&self, hwnd: isize) {
+        let _ = self
+            .settings
+            .compare_exchange(hwnd, 0, Ordering::SeqCst, Ordering::SeqCst);
     }
 
     fn settings(&self) -> Option<isize> {
