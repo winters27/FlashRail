@@ -6993,6 +6993,7 @@
         "a_build_abandons_at_critical_and_holds_nothing",
         "a_build_in_steps_equals_one_at_once",
         "a_build_under_pressure_takes_smaller_runs",
+        "a_busy_deep_retry_survives_a_power_loss_mid_chunk",
         "a_busy_folder_s_record_survives_a_stop_in_the_pending_set",
         "a_carried_path_is_entered_from_any_placed_parent",
         "a_case_rename_keeps_a_busy_folder_s_rows",

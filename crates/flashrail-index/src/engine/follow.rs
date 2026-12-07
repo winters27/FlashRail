@@ -548,17 +548,25 @@ impl Engine {
             }
             // Past `Bounds.pending` the unit is crawled whole: its `COMMIT` keeps the crawl flag
             // and no key (R7 5.1).
-            let over = pending.len() > self.bounds.pending;
-            let comparing = over || follow.crawl.comparing_after(outcome);
+            let mut over = pending.len() > self.bounds.pending;
             let keys = if over {
                 Vec::new()
             } else if follow.crawl.deep_after(outcome) {
-                // A rule change's deep listing is kept until the unit's deep queue empties (D329).
-                let roots = follow.deep_owed.iter().chain(&outcome.moved).copied();
-                with_deep(pending.encode_keys(), roots)
+                // Any deep wake listing (rule change, deep pending retry, CREATE/RENAME_NEW)
+                // stays durable in `COMMIT.pending` until the unit's deep queue empties
+                // (D329, V5 seed 204).
+                let roots = follow.deep_owed.iter().chain(&outcome.deep_roots).copied();
+                let merged = with_deep(pending.encode_keys(), roots);
+                if merged.len() > self.bounds.pending {
+                    over = true;
+                    Vec::new()
+                } else {
+                    merged
+                }
             } else {
                 pending.encode_keys()
             };
+            let comparing = over || follow.crawl.comparing_after(outcome);
             let keep = Kept {
                 flags: if comparing { COMMIT_CRAWL } else { 0 },
                 since: if comparing { follow.since } else { 0 },
@@ -637,7 +645,7 @@ impl Engine {
                 });
                 kept.insert(id, (keep, force, crawled, repos));
             }
-            after.insert(id, (pending, overflowed, early));
+            after.insert(id, (pending, overflowed || over, early));
         }
         // Snapshot any listed folder whose `case_sensitive` flag flipped before `batch_kept`
         // overwrites its header: a `watched` strict ancestor (`own_only: true`) or `missing`
@@ -991,9 +999,13 @@ impl Engine {
         follow.busy_paths.extend(chunk.outcome.busy_paths.iter().cloned());
         follow.owed.extend(parents.into_iter().map(|target| (target, false)));
         prune(&self.index, store, follow, false)?;
-        // A rule change's deep listing is kept until the unit's deep queue empties (D329).
-        follow.deep_owed.extend(chunk.outcome.moved.iter().copied());
-        if !follow.crawl.deep_running() {
+        // Any deep wake listing (rule change, deep pending retry, CREATE/RENAME_NEW) stays in
+        // `deep_owed` until the unit's deep queue empties (D329, V5 seed 204).
+        if follow.crawl.deep_running() {
+            follow
+                .deep_owed
+                .extend(chunk.outcome.deep_roots.iter().copied());
+        } else {
             follow.deep_owed.clear();
         }
         told(&mut self.index, follow);

@@ -6231,6 +6231,99 @@ fn a_rule_change_s_deep_listing_survives_a_stop() {
     );
 }
 
+/// A `pending` `deep = true` retry freed after a `Compare` crawl (e.g. a busy folder during a
+/// `Skip { Hidden }` flip) must keep its root key durable in `COMMIT.pending` across a
+/// `PowerLoss` between Chunk 1 and Chunk 2 so children left in `crawl.deep` are not permanently
+/// dropped after reopen (V5 seed 204).
+#[test]
+fn a_busy_deep_retry_survives_a_power_loss_mid_chunk() {
+    let mut fake = small(SourceKind::Journal);
+    made(&mut fake, "A\\sub", true, 1);
+    made(&mut fake, "A\\sub\\.gitignore", false, 1);
+    let a_key = fake.disk.node(0, &names_of("A")).expect("A on disk").key;
+    let hidden_off = Inputs {
+        filters: Filters {
+            skips: Skips {
+                hidden: false,
+                ..Skips::default()
+            },
+            ..Filters::default()
+        },
+        ..Inputs::default()
+    };
+    let bounds = Bounds {
+        growth: 4096,
+        chunk_folders: 1,
+        ..Bounds::FULL
+    };
+    let mut engine = Engine::open(&mut fake, 1, scope(), hidden_off, bounds).expect("open");
+    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    let dot = "C:\\A\\sub\\.gitignore".to_string();
+    assert!(
+        paths(&engine.index, &fake).contains(&dot),
+        "precondition: .gitignore must answer while skips.hidden is false"
+    );
+    // Hold `C:\A` busy while `Skip { Hidden: true }` runs `Compare` so `A` lands in `pending`
+    // (`deep = true`) and `Compare` finishes under `skips.hidden = true`.
+    assert!(
+        fake.disk.hold_busy(0, &names_of("A"), u64::MAX, false).is_some(),
+        "C:\\A was not held busy"
+    );
+    engine
+        .apply_scope(&mut fake, scope(), Inputs::default().filters)
+        .expect("apply_scope");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "compare with busy A did not settle"
+    );
+    assert_eq!(
+        engine.index.kept(0).expect("kept").pending,
+        [(a_key as u64, true)],
+        "busy A should be durable as pending deep = true"
+    );
+    // Reopen while A is still busy, then trigger a wake on B so `deep_owed` clears while A stays
+    // in `pending` (matching Seed 204 step 103).
+    drop(engine);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+    let mut engine =
+        Engine::open(&mut fake, 1, scope(), Inputs::default(), bounds).expect("reopen while busy");
+    made(&mut fake, "B\\tick.txt", false, 2);
+    assert!(rested(&mut engine, &mut fake), "tick while A busy did not settle");
+
+    // Free `C:\A` and advance clock past backoff so the next wake retries `A` (`deep = true`).
+    // With `chunk_folders = 1`, Chunk 1 lists `A` alone and leaves `A\sub` in `crawl.deep`.
+    fake.disk.unit_mut(0).expect("unit 0").busy.clear();
+    fake.clock.millis += 600_000;
+    assert_eq!(engine.wake(&mut fake), Woke::Worked);
+    assert_eq!(
+        engine.index.kept(0).expect("kept after chunk 1").pending,
+        [(a_key as u64, true)],
+        "A must remain durable in COMMIT.pending while A\\sub is still queued in crawl.deep"
+    );
+
+    // PowerLoss right after Chunk 1, before Chunk 2 lists `A\sub`.
+    drop(engine);
+    fake.store.stop(StopKind::PowerLoss);
+    fake.store.reopen();
+    fake.process_ended();
+    let mut engine = Engine::open(&mut fake, 1, scope(), Inputs::default(), bounds)
+        .expect("reopen after power loss");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "reopen after mid-chunk power loss did not settle"
+    );
+    assert!(
+        !paths(&engine.index, &fake).contains(&dot),
+        "C:\\A\\sub\\.gitignore survived a mid-chunk PowerLoss because deep retry was not durable"
+    );
+    assert!(
+        engine.index.kept(0).expect("kept at rest").pending.is_empty(),
+        "COMMIT.pending must clear once deep retry finishes"
+    );
+}
+
 /// The repositories the index holds are followed from a start (D330): after a stop, an open with
 /// a cursor lists nothing, and an exclude emptied then is read again from its record. A
 /// repository whose re-read finds no `.git` is let go (its own folder held busy, so no listing of

@@ -768,8 +768,10 @@ pub struct ChunkOutcome {
     pub gone: Vec<Target>,
     /// Whether a listing failed or was gone: the unit's root is checked before the batch (5.1).
     pub any_failed: bool,
-    /// Folders a wake's listing found a changed rule file in and listed deep (P14).
-    pub moved: Vec<u64>,
+    /// Folders listed with `origin == Origin::Wake && deep` (rule-file changes, deep pending
+    /// retries, `CREATE`/`RENAME_NEW`, watch deep wakes), kept durable in `COMMIT.pending` until
+    /// the unit's deep queue empties (D329, V5 seed 204).
+    pub deep_roots: Vec<u64>,
     /// What the chunk took from the queues, for `rollback`.
     popped: Vec<(Origin, u64)>,
     /// Folders found and not listed, for `apply`.
@@ -1177,9 +1179,11 @@ fn take<P: EngineIo + Lister>(
             || rules_moved(index, io.stored(), site.unit, key, &listing.children, case)?);
     if moved {
         listed.insert(key, (true, *rules_gen));
-        out.moved.push(key);
     }
     let deep = deep || moved;
+    if origin == Origin::Wake && deep {
+        out.deep_roots.push(key);
+    }
     out.resolved.push((key, deep));
     let below = if origin == Origin::Compare {
         Origin::Compare
