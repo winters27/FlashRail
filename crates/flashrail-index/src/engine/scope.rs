@@ -940,6 +940,10 @@ pub fn dates_after(
     // case-variant's `since` (V5 seed 202).
     let new_case_prefix = |path: &[String]| -> bool {
         !path.is_empty()
+            && before
+                .written
+                .keys()
+                .any(|root| root.len() >= path.len() && root.starts_with(path))
             && after.written.iter().any(|(root, spellings)| {
                 root.len() >= path.len()
                     && root.starts_with(path)
@@ -1007,8 +1011,8 @@ pub fn purge_paths(old: &UnitScope, new: &UnitScope) -> Vec<Vec<String>> {
     paths
         .into_iter()
         .filter(|path| {
-            (before.used(path) == Some(Role::Full) && after.used(path) != Some(Role::Full))
-                || before.lost_written(path, &after)
+            before.used(path) == Some(Role::Full)
+                && (after.used(path) != Some(Role::Full) || before.lost_written(path, &after))
         })
         .collect()
 }
