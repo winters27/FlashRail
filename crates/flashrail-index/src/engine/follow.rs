@@ -1110,6 +1110,10 @@ impl Engine {
             return Ok(Vec::new());
         };
         let queued = |key: u64| follow.crawl.queued(key) || follow.pending.get(key).is_some();
+        let has_work = !follow.crawl.is_idle()
+            || !follow.pending.is_empty()
+            || !follow.owed.is_empty()
+            || !follow.busy_paths.is_empty();
         let watch = follow.info.source == SourceKind::Watch;
         let first = guarded(|| {
             let read = tables.read(io.stored())?;
@@ -1118,7 +1122,7 @@ impl Engine {
                 tree: &tree,
                 scope: &scope,
             };
-            Ok(look.asks(records, &queued, watch))
+            Ok(look.asks(records, &queued, has_work, watch))
         })?;
         let Some((mut asks, mut files)) = first else {
             return Ok(Vec::new());
@@ -2557,29 +2561,41 @@ impl Look<'_, '_> {
         }
     }
 
-    /// Whether what the content says of `key` may change before its folder lists: `key`, or a
-    /// folder on its pointers up to the first placed one, is in `changed`, or that placed folder
-    /// is owed or waits for a listing, which judges again the kinds it holds below it.
+    /// Whether what the content says of `key` may change before its folder lists: `key`, or any
+    /// folder on its pointer chain up to `root`, is in `changed`, or is placed and owed or queued
+    /// for a listing, which judges again the kinds it holds below it; or the pointer chain stops
+    /// before `root` (an unknown/never-listed folder) while this unit still has work, a reshaping
+    /// record in this batch, or an owed listing in the tree (V5 seed 2709).
     fn changed_above(
         &self,
         key: u64,
         changed: &HashSet<u64>,
         queued: &dyn Fn(u64) -> bool,
+        has_work: bool,
     ) -> bool {
+        let mut seen: HashSet<u64> = HashSet::from([key]);
         let mut at = key;
-        for _ in 0..CLIMB_LIMIT {
+        loop {
             if changed.contains(&at) {
                 return true;
             }
-            if self.placed(at) {
-                return self.tree.owes(at) || queued(at);
+            if self.placed(at) && (self.tree.owes(at) || queued(at)) {
+                return true;
+            }
+            if at == self.tree.root {
+                return false;
             }
             let Some((parent, _)) = self.read.pointer(at) else {
-                return false;
+                return has_work || !changed.is_empty() || !self.tree.owed.is_empty();
             };
+            if parent == 0 {
+                return has_work || !changed.is_empty() || !self.tree.owed.is_empty();
+            }
+            if !seen.insert(parent) || seen.len() > CLIMB_LIMIT {
+                return false;
+            }
             at = parent;
         }
-        false
     }
 
     /// Whether the last publish leaves a pending or queued key Shut (3.4): the climb from its
@@ -2663,6 +2679,7 @@ impl Look<'_, '_> {
         &self,
         records: &[Changed],
         queued: &dyn Fn(u64) -> bool,
+        has_work: bool,
         watch: bool,
     ) -> (Vec<(Target, bool)>, Vec<u128>) {
         let mut out: Vec<(Target, bool)> = Vec::new();
@@ -2704,7 +2721,7 @@ impl Look<'_, '_> {
                         // still owed will judge again, may be admitted now: its other names'
                         // folders are asked, as for a kept record.
                         if reasons.any(Reasons::DATA)
-                            && self.changed_above(parent, &changed, queued)
+                            && self.changed_above(parent, &changed, queued, has_work)
                         {
                             files.extend(record.file);
                         }

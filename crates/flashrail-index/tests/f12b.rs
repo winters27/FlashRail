@@ -7379,6 +7379,79 @@ fn a_rebuild_keeps_a_placed_child_stripped_from_a_newer_holder() {
     );
 }
 
+/// Writing through a hard link inside a newly added named root whose folder was previously
+/// excluded and never listed (`pointer(sub) == None`) before the index crawls the new root's
+/// way must still ask `io.links` so the other hard-linked name updates its size (V5 seed 2709).
+#[test]
+fn a_write_through_a_newly_rooted_unknown_folder_updates_its_hard_link() {
+    let kib_of = |engine: &Engine, fake: &Fake, want: &str| {
+        engine
+            .search()
+            .rows(&fake.store)
+            .expect("rows")
+            .iter()
+            .find(|row| row.path == want)
+            .map(|row| row.kib)
+    };
+    let mut fake = small(SourceKind::Journal);
+    made(&mut fake, "excl", true, 10);
+    made(&mut fake, "excl\\sub", true, 10);
+    assert!(fake.disk.apply(
+        &FsOp::Create {
+            unit: 0,
+            parent: Vec::new(),
+            name: utf16("b.txt"),
+            folder: false,
+            kib: 10,
+            hidden: false,
+            content: Vec::new(),
+        },
+        10,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Link {
+            unit: 0,
+            from: names_of("b.txt"),
+            parent: names_of("excl\\sub"),
+            name: utf16("a.txt"),
+        },
+        10,
+    ));
+    let mut sc = Scope {
+        roots: vec!["C:\\".into()],
+        excluded: vec!["C:\\excl".into()],
+        ..scope()
+    };
+    let mut engine = engine_on(&mut fake, sc.clone(), 16);
+    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert_eq!(
+        kib_of(&engine, &fake, "C:\\b.txt"),
+        Some(10),
+        "precondition: C:\\b.txt starts at kib=10"
+    );
+
+    // Admit `C:\excl\sub` as a named root (creating a way debt on `C:\excl`), and BEFORE waking
+    // the index to crawl `excl`, write `kib = 99` through `C:\excl\sub\a.txt`.
+    sc.roots.push("C:\\excl\\sub".into());
+    engine
+        .apply_scope(&mut fake, sc, Inputs::default().filters)
+        .expect("apply_scope add root");
+    assert!(fake.disk.apply(
+        &FsOp::Write {
+            unit: 0,
+            path: names_of("excl\\sub\\a.txt"),
+            kib: 99,
+        },
+        20,
+    ));
+    assert!(rested(&mut engine, &mut fake), "wake after write did not settle");
+    assert_eq!(
+        kib_of(&engine, &fake, "C:\\b.txt"),
+        Some(99),
+        "C:\\b.txt stayed stale after writing through newly rooted unknown folder"
+    );
+}
+
 /// `\G\.ignore` (`*.tmp`) and `\G\H\I\a.tmp`: keys 1 (the root), 2 (G), 3 (H) and 4 (I).
 fn ignored_tree() -> Fake {
     let mut ignore = leaf(".ignore");
