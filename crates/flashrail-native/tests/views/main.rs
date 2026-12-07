@@ -28,6 +28,7 @@ mod question;
 mod route;
 mod scrollbar;
 mod settings_core_panels;
+mod settings_productivity_panels;
 mod settings_shell;
 mod tab;
 

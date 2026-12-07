@@ -267,6 +267,7 @@ pub struct SettingsView {
     drawer_open: bool,
     pointer_here: Option<SharedString>,
     reset_armed: Option<(PanelId, Instant)>,
+    armed_action: Option<(SharedString, Instant)>,
     pub(crate) status_note: Option<SharedString>,
     update_available_dot: bool,
     whisper_update_dot: bool,
@@ -374,6 +375,7 @@ impl SettingsView {
             drawer_open: false,
             pointer_here: None,
             reset_armed: None,
+            armed_action: None,
             status_note: None,
             update_available_dot: false,
             whisper_update_dot: false,
@@ -455,6 +457,43 @@ impl SettingsView {
     pub fn is_reset_armed(&self) -> bool {
         self.reset_armed
             .is_some_and(|(panel, at)| panel == self.active && at.elapsed() < RESET_ARM_DURATION)
+    }
+
+    /// Whether a two-click panel confirm button (`key`) is currently armed.
+    pub(crate) fn is_action_armed(&self, key: &str) -> bool {
+        self.armed_action
+            .as_ref()
+            .is_some_and(|(k, at)| k.as_ref() == key && at.elapsed() < RESET_ARM_DURATION)
+    }
+
+    /// Two-click confirmation helper: first click arms `key` for 4 seconds and
+    /// returns `false`; second click within 4 seconds disarms and returns `true`.
+    pub(crate) fn confirm_or_arm(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        if self.is_action_armed(key) {
+            self.armed_action = None;
+            cx.notify();
+            return true;
+        }
+        let target = SharedString::from(key.to_string());
+        let stamped = Instant::now();
+        self.armed_action = Some((target.clone(), stamped));
+        cx.spawn(async move |weak, cx| {
+            polled("settings confirm action auto-disarm", async move {
+                cx.background_executor().timer(RESET_ARM_DURATION).await;
+                let _ = weak.update(cx, |view, cx| {
+                    if let Some((k, at)) = &view.armed_action {
+                        if k == &target && *at == stamped {
+                            view.armed_action = None;
+                            cx.notify();
+                        }
+                    }
+                });
+            })
+            .await
+        })
+        .detach();
+        cx.notify();
+        false
     }
 
     /// Currently active troubles displayed in the Trouble banner.
@@ -561,23 +600,21 @@ impl SettingsView {
                 let engine = value.to_string();
                 self.update_prefs(|p| p.web_search.engine = engine, cx);
             }
-            panels::websearch::SELECT_ADD_FALLBACK => {
-                if !value.is_empty() {
-                    let id = value.to_string();
-                    self.update_prefs(
-                        |p| {
-                            if !p
-                                .search
-                                .fallbacks
-                                .iter()
-                                .any(|fb| matches!(fb, Fallback::BuiltIn(b) if b == &id))
-                            {
-                                p.search.fallbacks.push(Fallback::BuiltIn(id));
-                            }
-                        },
-                        cx,
-                    );
-                }
+            panels::websearch::SELECT_ADD_FALLBACK if !value.is_empty() => {
+                let id = value.to_string();
+                self.update_prefs(
+                    |p| {
+                        if !p
+                            .search
+                            .fallbacks
+                            .iter()
+                            .any(|fb| matches!(fb, Fallback::BuiltIn(b) if b == &id))
+                        {
+                            p.search.fallbacks.push(Fallback::BuiltIn(id));
+                        }
+                    },
+                    cx,
+                );
             }
             _ => {}
         }
@@ -631,6 +668,30 @@ impl SettingsView {
                 }
                 RecorderOutcome::Clear => {
                     self.update_prefs(|p| p.hotkey.switcher.clear(), cx);
+                }
+                _ => {}
+            }
+            panels::refresh_shortcuts(self, cx);
+        } else if key == panels::screenshot::KEY_CAPTURE {
+            match outcome {
+                RecorderOutcome::Recorded(chord) => {
+                    let chord = chord.clone();
+                    self.update_prefs(|p| p.hotkey.capture = chord, cx);
+                }
+                RecorderOutcome::Reset | RecorderOutcome::Clear => {
+                    self.update_prefs(|p| p.hotkey.capture.clear(), cx);
+                }
+                _ => {}
+            }
+            panels::refresh_shortcuts(self, cx);
+        } else if key == panels::screenshot::KEY_CAPTURE_SCREEN {
+            match outcome {
+                RecorderOutcome::Recorded(chord) => {
+                    let chord = chord.clone();
+                    self.update_prefs(|p| p.hotkey.capture_screen = chord, cx);
+                }
+                RecorderOutcome::Reset | RecorderOutcome::Clear => {
+                    self.update_prefs(|p| p.hotkey.capture_screen.clear(), cx);
                 }
                 _ => {}
             }
@@ -785,6 +846,9 @@ impl SettingsView {
         self.dirty_prefs = false;
         self.panels.custom_url_dirty = false;
         self.panels.custom_url_error = None;
+        self.panels.weather_dirty = false;
+        self.panels.weather_error = None;
+        self.panels.screenshot_upload_dirty = false;
         self.panels.custom_url_needs_sync = true;
         self.sync_look_from_prefs();
         cx.notify();
@@ -824,6 +888,106 @@ impl SettingsView {
     /// and persists through the serialized save queue.
     pub(crate) fn flush_websearch_custom_url(&mut self, cx: &mut Context<Self>) {
         if self.stage_websearch_custom_url(cx) {
+            self.dirty_prefs = false;
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
+    /// Stages edited direct weather coordinates (`Called`, `Latitude`, `Longitude`)
+    /// into `self.prefs` with `-90..=90` / `-180..=180` range validation.
+    fn stage_weather_place(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.panels.weather_dirty {
+            return false;
+        }
+        let name = self
+            .panels
+            .weather_name_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let lat_raw = self.panels.weather_lat_input.read(cx).value().to_string();
+        let lon_raw = self.panels.weather_lon_input.read(cx).value().to_string();
+        let lat = match panels::widgets::parse_coordinate(&lat_raw, true) {
+            Ok(v) => v,
+            Err(err) => {
+                self.panels.weather_error = Some(err);
+                cx.notify();
+                return false;
+            }
+        };
+        let lon = match panels::widgets::parse_coordinate(&lon_raw, false) {
+            Ok(v) => v,
+            Err(err) => {
+                self.panels.weather_error = Some(err);
+                cx.notify();
+                return false;
+            }
+        };
+        self.panels.weather_dirty = false;
+        self.panels.weather_error = None;
+        self.prefs.widgets.place.name = if name.is_empty() {
+            format!("{lat:.2}, {lon:.2}")
+        } else {
+            name
+        };
+        self.prefs.widgets.place.latitude = lat;
+        self.prefs.widgets.place.longitude = lon;
+        self.dirty_prefs = true;
+        true
+    }
+
+    /// Validates and persists edited weather coordinates through the serialized save queue.
+    pub(crate) fn flush_weather_place(&mut self, cx: &mut Context<Self>) {
+        if self.stage_weather_place(cx) {
+            self.dirty_prefs = false;
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
+    /// Stages edited screenshot upload fields into `self.prefs`.
+    fn stage_screenshot_upload(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.panels.screenshot_upload_dirty {
+            return false;
+        }
+        self.prefs.screenshot.upload.imgur_client_id = self
+            .panels
+            .screenshot_imgur_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        self.prefs.screenshot.upload.custom_url = self
+            .panels
+            .screenshot_url_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        self.prefs.screenshot.upload.custom_field = self
+            .panels
+            .screenshot_field_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        self.prefs.screenshot.upload.custom_json_path = self
+            .panels
+            .screenshot_json_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        self.panels.screenshot_upload_dirty = false;
+        self.dirty_prefs = true;
+        true
+    }
+
+    /// Persists edited screenshot upload fields through the serialized save queue.
+    pub(crate) fn flush_screenshot_upload(&mut self, cx: &mut Context<Self>) {
+        if self.stage_screenshot_upload(cx) {
             self.dirty_prefs = false;
             self.schedule_save(cx);
             cx.notify();
@@ -969,6 +1133,7 @@ impl SettingsView {
         self.open_select = None;
         self.recording_key = None;
         self.reset_armed = None;
+        self.armed_action = None;
         self.row_offsets.borrow_mut().clear();
         self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
         self.pending_scroll_scheduled = false;
@@ -1062,6 +1227,9 @@ impl SettingsView {
                                     view.prefs = prefs;
                                     view.panels.custom_url_dirty = false;
                                     view.panels.custom_url_error = None;
+                                    view.panels.weather_dirty = false;
+                                    view.panels.weather_error = None;
+                                    view.panels.screenshot_upload_dirty = false;
                                     view.panels.custom_url_needs_sync = true;
                                     view.sync_look_from_prefs();
                                 }
@@ -1105,6 +1273,8 @@ impl SettingsView {
     /// still alive so GPUI's texture atlas never leaks across open/close cycles (M7).
     pub fn will_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stage_websearch_custom_url(cx);
+        self.stage_weather_place(cx);
+        self.stage_screenshot_upload(cx);
         if self.dirty_prefs || self.pending_save {
             self.dirty_prefs = false;
             self.pending_save = false;
@@ -1280,9 +1450,12 @@ impl SettingsView {
             return true;
         }
 
-        // Bare Esc disarms an armed Reset button.
-        if matches!(key_lower.as_str(), "escape" | "esc") && self.reset_armed.is_some() {
+        // Bare Esc disarms an armed Reset or destructive panel confirm button.
+        if matches!(key_lower.as_str(), "escape" | "esc")
+            && (self.reset_armed.is_some() || self.armed_action.is_some())
+        {
             self.reset_armed = None;
+            self.armed_action = None;
             cx.notify();
             return true;
         }
@@ -1819,6 +1992,7 @@ impl SettingsView {
                     list = list.child(
                         div()
                             .id(nav_key.clone())
+                            .flex_none()
                             .relative()
                             .w_full()
                             .h(px(32.0))
@@ -2196,11 +2370,14 @@ impl Render for SettingsView {
                         .px(px(if narrow { 18.0 } else { 32.0 }))
                         .py(px(24.0))
                         .flex()
-                        .justify_center()
+                        .flex_col()
+                        .items_center()
                         .child(
                             div()
                                 .w_full()
                                 .max_w(px(CONTENT_MAX_WIDTH))
+                                .flex_shrink_0()
+                                .pb(px(32.0))
                                 .flex()
                                 .flex_col()
                                 .child(header)
