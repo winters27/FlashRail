@@ -1026,6 +1026,7 @@ impl Engine {
             // The unit went under its listings (5.1): nothing of the chunk is appended, and the
             // units are derived again.
             follow.crawl.rollback(&outcome);
+            follow.cache.rollback(&outcome);
             follow.owed = wake;
             told(&mut self.index, follow);
             *lost = true;
@@ -1156,8 +1157,15 @@ impl Engine {
                 continue;
             };
             follow.crawl.rollback(&chunk.outcome);
+            follow.cache.rollback(&chunk.outcome);
+            let promoted: Vec<(Target, bool)> = chunk
+                .outcome
+                .deep_roots
+                .iter()
+                .map(|&key| (Target::Key(u128::from(key)), true))
+                .collect();
             let owed = std::mem::take(&mut follow.owed);
-            follow.owed = merged([chunk.wake, owed].concat());
+            follow.owed = merged([chunk.wake, promoted, owed].concat());
             io.resume(id, durable);
             follow.read = durable;
             told(&mut self.index, follow);

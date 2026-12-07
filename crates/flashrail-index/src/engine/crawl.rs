@@ -535,13 +535,41 @@ impl RuleCache {
         built
     }
 
-    /// Records a folder's rule files, and tells the follower whether they hold a repository's.
-    fn note(&mut self, key: u64, rules: Option<Arc<Rules>>) {
+    /// Records a folder's rule files, snapshots its pre-chunk entry once into `undo` for
+    /// transactional rollback, and tells the follower whether they hold a repository's.
+    fn note(
+        &mut self,
+        key: u64,
+        rules: Option<Arc<Rules>>,
+        undo: &mut HashMap<u64, Option<Option<Arc<Rules>>>>,
+    ) {
+        undo.entry(key)
+            .or_insert_with(|| self.dirs.get(&key).cloned());
         let repository = rules.as_ref().filter(|found| !found.chain.is_empty()).cloned();
         self.met.push((key, repository));
         self.dirs.insert(key, rules);
         if self.dirs.len() > RULES_HELD {
             self.dirs.retain(|_, rules| rules.is_some());
+        }
+    }
+
+    /// Reverts every `dirs` entry modified during `outcome` back to its pre-chunk state and drops
+    /// any compiled matchers for those keys, so a retried chunk (after `DiskFull`, a mid-chunk
+    /// error, or a vanishing root) re-detects rule-file changes cleanly (V5 seed 1026).
+    pub fn rollback(&mut self, outcome: &ChunkOutcome) {
+        for (&key, prior) in &outcome.cache_undo {
+            match prior {
+                Some(was) => {
+                    self.dirs.insert(key, was.clone());
+                }
+                None => {
+                    self.dirs.remove(&key);
+                }
+            }
+            self.built.remove(&key);
+        }
+        if self.met.len() > outcome.met_before {
+            self.met.truncate(outcome.met_before);
         }
     }
 
@@ -780,6 +808,10 @@ pub struct ChunkOutcome {
     /// key and by path: the chunk lists none of them (a folder a record made, `.git` or
     /// `node_modules`, is not crawled only to be dropped).
     skipped: HashSet<Target>,
+    /// Pre-chunk `RuleCache::dirs` snapshot for each key first mutated during this chunk, plus
+    /// `RuleCache::met.len()` at chunk start, for `RuleCache::rollback` (V5 seed 1026).
+    cache_undo: HashMap<u64, Option<Option<Arc<Rules>>>>,
+    met_before: usize,
 }
 
 /// The unit a chunk lists.
@@ -840,11 +872,15 @@ pub fn step_chunk<P: EngineIo + Lister>(
     filters: &Filters,
     wake: Vec<(Target, bool)>,
 ) -> Result<ChunkOutcome, StoreError> {
-    let mut out = ChunkOutcome::default();
+    let mut out = ChunkOutcome {
+        met_before: cache.met.len(),
+        ..ChunkOutcome::default()
+    };
     match chunk(io, index, site, crawl, cache, filters, wake, &mut out) {
         Ok(()) => Ok(out),
         Err(error) => {
             crawl.rollback(&out);
+            cache.rollback(&out);
             Err(error)
         }
     }
@@ -1118,7 +1154,7 @@ fn take<P: EngineIo + Lister>(
             let way = index.way_of(io.stored(), site.unit, &header)?;
             let chain = match &way {
                 _ if !rules => Vec::new(),
-                Some((_, keys)) => chain_above(io, site, cache, keys, &names),
+                Some((_, keys)) => chain_above(io, site, cache, keys, &names, &mut out.cache_undo),
                 None => chain_by_path(io, site, &names),
             };
             let context = match way {
@@ -1159,7 +1195,7 @@ fn take<P: EngineIo + Lister>(
             None => own.is_some(),
         };
     if !empty || !leads.is_empty() {
-        cache.note(key, own.clone());
+        cache.note(key, own.clone(), &mut out.cache_undo);
     }
     if cache_moved {
         *rules_gen += 1;
@@ -1381,6 +1417,7 @@ fn chain_above<P: Lister>(
     cache: &mut RuleCache,
     above: &[u64],
     names: &[Vec<u16>],
+    cache_undo: &mut HashMap<u64, Option<Option<Arc<Rules>>>>,
 ) -> Vec<Arc<Built>> {
     let mut chain = Vec::new();
     for (depth, key) in above.iter().enumerate() {
@@ -1392,7 +1429,7 @@ fn chain_above<P: Lister>(
             Some(found) => found.clone(),
             None => {
                 let found = rules_read(io, site, &Target::Key(u128::from(*key)), &path);
-                cache.note(*key, found.clone());
+                cache.note(*key, found.clone(), cache_undo);
                 found
             }
         };

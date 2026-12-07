@@ -6635,6 +6635,76 @@ fn a_scope_change_reasks_a_folder_with_a_stale_look_debt() {
     );
 }
 
+/// When a `Kind::Partial` placeholder `P` on the way to a named root `R` has its `.ignore`
+/// changed while `DiskFull` rejects the batch, `Engine::undo` must roll back `follow.cache` AND
+/// preserve promoted `deep_roots` so the retried wake after `DiskFull` clears still descends deep
+/// into `R` and reveals newly unignored files (V5 seed 1026).
+#[test]
+fn a_placeholder_ignore_change_under_disk_full_still_relists_deep() {
+    let mut fake = small(SourceKind::Journal);
+    made(&mut fake, "P", true, 1);
+    assert!(fake.disk.apply(
+        &FsOp::Create {
+            unit: 0,
+            parent: names_of("P"),
+            name: utf16(".ignore"),
+            folder: false,
+            kib: 1,
+            hidden: false,
+            content: b"Octo*\n".to_vec(),
+        },
+        1,
+    ));
+    made(&mut fake, "P\\R", true, 1);
+    made(&mut fake, "P\\R\\Octo.txt", false, 1);
+    made(&mut fake, "P\\R\\keep.txt", false, 1);
+    assert!(fake.disk.apply(
+        &FsOp::Recall {
+            unit: 0,
+            path: names_of("P"),
+            on: true,
+        },
+        1,
+    ));
+    let mut sc = scope();
+    sc.roots.push("C:\\P\\R".into());
+    let mut engine = engine_on(&mut fake, sc, 16);
+    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        paths(&engine.index, &fake).contains(&"C:\\P\\R\\keep.txt".to_string()),
+        "precondition: C:\\P\\R\\keep.txt must answer"
+    );
+    assert!(
+        !paths(&engine.index, &fake).contains(&"C:\\P\\R\\Octo.txt".to_string()),
+        "precondition: C:\\P\\R\\Octo.txt must be hidden by P\\.ignore"
+    );
+
+    // Clear `P\.ignore` while `DiskFull` rejects the batch so `Engine::undo` runs.
+    fake.store.full = true;
+    assert!(fake.disk.apply(
+        &FsOp::Content {
+            unit: 0,
+            path: names_of("P\\.ignore"),
+            content: Vec::new(),
+        },
+        2,
+    ));
+    assert_ne!(engine.wake(&mut fake), Woke::Died);
+
+    // Clear `DiskFull` and let the engine settle: `P` must re-list deep into `P\R` so `Octo.txt`
+    // answers at quiet rest!
+    fake.store.full = false;
+    assert!(
+        rested(&mut engine, &mut fake),
+        "retry after DiskFull did not settle"
+    );
+    let answered = paths(&engine.index, &fake);
+    assert!(
+        answered.contains(&"C:\\P\\R\\Octo.txt".to_string()),
+        "C:\\P\\R\\Octo.txt missing after DiskFull undo of placeholder .ignore change: {answered:?}"
+    );
+}
+
 /// `\G\.ignore` (`*.tmp`) and `\G\H\I\a.tmp`: keys 1 (the root), 2 (G), 3 (H) and 4 (I).
 fn ignored_tree() -> Fake {
     let mut ignore = leaf(".ignore");
