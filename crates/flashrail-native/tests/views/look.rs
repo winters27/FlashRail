@@ -1,10 +1,10 @@
 //! The look: a theme's chroma wash drawn under the launcher's contents where the theme has one,
 //! at its strength, and the face the preferences name.
 
-use gpui::TestAppContext;
 use flashrail_core::preferences::{Appearance, InterfaceFont, Theme};
 use flashrail_core::presenter::Look;
 use flashrail_native::ui::theme::{typeface, Loaded};
+use gpui::TestAppContext;
 
 use crate::{open, Launcher};
 
@@ -181,7 +181,8 @@ fn a_fonts_row_shows_a_line_in_its_own_face(cx: &mut TestAppContext) {
     let middle =
         |b: gpui::Bounds<gpui::Pixels>| f32::from(b.origin.y) + f32::from(b.size.height) / 2.0;
     assert!(
-        (middle(sample) - middle(row) - flashrail_native::ui::launcher::FONT_SAMPLE_DROP).abs() <= 0.5,
+        (middle(sample) - middle(row) - flashrail_native::ui::launcher::FONT_SAMPLE_DROP).abs()
+            <= 0.5,
         "the sample is not just under the row's middle: {} against {}",
         middle(sample),
         middle(row)
@@ -201,16 +202,35 @@ fn the_footer_mark_is_the_vector_in_the_themes_ink(cx: &mut TestAppContext) {
     use flashrail_native::ui::launcher::{MARK, MARK_32, MENU_MARK};
     let mut launcher = open(cx, Vec::new());
     let inks = |launcher: &mut Launcher| {
-        launcher
-            .view
-            .read_with(launcher.cx, |view, _| view.icons().inks_of(MARK, MENU_MARK as u32))
+        launcher.view.read_with(launcher.cx, |view, _| {
+            view.icons().inks_of(MARK, MENU_MARK as u32)
+        })
     };
     for path in [MARK, MARK_32] {
-        assert!(path.starts_with('M') && path.matches('M').count() == 3, "three strokes");
+        assert!(
+            path.starts_with('M') && path.matches('M').count() == 3,
+            "three strokes"
+        );
     }
-    restyled(&mut launcher, Appearance { theme: Theme::Frost, ..Appearance::default() });
-    assert_eq!(inks(&mut launcher), vec![[255, 255, 255, 127]], "dark: white at half");
-    restyled(&mut launcher, Appearance { theme: Theme::FrostLight, ..Appearance::default() });
+    restyled(
+        &mut launcher,
+        Appearance {
+            theme: Theme::Frost,
+            ..Appearance::default()
+        },
+    );
+    assert_eq!(
+        inks(&mut launcher),
+        vec![[255, 255, 255, 127]],
+        "dark: white at half"
+    );
+    restyled(
+        &mut launcher,
+        Appearance {
+            theme: Theme::FrostLight,
+            ..Appearance::default()
+        },
+    );
     assert_eq!(
         inks(&mut launcher),
         vec![[0, 0, 0, 158], [255, 255, 255, 127]],
@@ -250,7 +270,10 @@ fn the_empty_marks_contrast_is_the_same_on_light_and_dark() {
     };
     let dark = contrast(Theme::Frost);
     let light = contrast(Theme::FrostLight);
-    assert!(dark >= 2.0 && light >= 2.0, "dark {dark:.2}:1, light {light:.2}:1");
+    assert!(
+        dark >= 2.0 && light >= 2.0,
+        "dark {dark:.2}:1, light {light:.2}:1"
+    );
     assert!(
         (dark - light).abs() <= 0.25,
         "the mark reads at {light:.2}:1 on light against {dark:.2}:1 on dark"
@@ -289,7 +312,10 @@ fn spectral_inks_are_opaque_and_one_per_role() {
     for (role, ink) in inks {
         assert_eq!(ink.a, 1.0, "{role} is not opaque");
     }
-    assert_eq!(c.meta, c.text_2, "the secondary words change on the selected row");
+    assert_eq!(
+        c.meta, c.text_2,
+        "the secondary words change on the selected row"
+    );
     assert_eq!(c.meta, c.footer);
     for (a, b) in [(c.text, c.meta), (c.meta, s.heading), (c.text, c.matched)] {
         assert_ne!(a, b, "two roles share an ink");
@@ -355,7 +381,10 @@ fn the_selected_row_is_a_clean_slab_with_a_delicate_edge_and_no_light_of_its_own
     ];
     let mut launcher = open(cx, rows);
     spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
-    assert!(launcher.cx.debug_bounds("slab").is_some(), "the slab is not drawn");
+    assert!(
+        launcher.cx.debug_bounds("slab").is_some(),
+        "the slab is not drawn"
+    );
     for gone in [
         "slab-edge-top",
         "slab-edge-left",
@@ -370,8 +399,14 @@ fn the_selected_row_is_a_clean_slab_with_a_delicate_edge_and_no_light_of_its_own
     let slab = launcher.cx.debug_bounds("slab").expect("the slab");
     let second = launcher.cx.debug_bounds("row-1").expect("the second row");
     assert_eq!(slab.size, second.size, "the slab is not a row");
-    assert!(slab.origin.y < second.origin.y, "the slab is not the first row");
-    assert!(launcher.cx.debug_bounds("row-0").is_none(), "the first row is not the slab");
+    assert!(
+        slab.origin.y < second.origin.y,
+        "the slab is not the first row"
+    );
+    assert!(
+        launcher.cx.debug_bounds("row-0").is_none(),
+        "the first row is not the slab"
+    );
     // One flat fill: a gradient is dithered, which reads as grain on a slab this quiet.
     assert_eq!(
         launcher.painted_fills("slab"),
@@ -382,25 +417,38 @@ fn the_selected_row_is_a_clean_slab_with_a_delicate_edge_and_no_light_of_its_own
     let grains = grain_painted(&mut launcher);
     assert!(!grains.is_empty(), "no grain in the light");
     let rows_top = f32::from(slab.origin.y);
-    let window = launcher.cx.debug_bounds("window-light").expect("the window's light");
+    let window = launcher
+        .cx
+        .debug_bounds("window-light")
+        .expect("the window's light");
     let chin_top = f32::from(window.origin.y + window.size.height)
         - flashrail_native::ui::launcher::CHIN_HEIGHT;
     let on_rows: Vec<_> = grains
         .iter()
         .filter(|(at, _)| at.y + at.side > rows_top && at.y < chin_top)
         .collect();
-    assert!(on_rows.is_empty(), "grain on the rows: {:?}", &on_rows[..on_rows.len().min(4)]);
+    assert!(
+        on_rows.is_empty(),
+        "grain on the rows: {:?}",
+        &on_rows[..on_rows.len().min(4)]
+    );
     // Moved off, the first row is no slab.
     launcher.pressed("down");
     let moved = launcher.cx.debug_bounds("slab").expect("the slab moved");
-    assert_eq!(moved.origin, second.origin, "the slab did not move with the selection");
+    assert_eq!(
+        moved.origin, second.origin,
+        "the slab did not move with the selection"
+    );
     assert!(
         launcher.cx.debug_bounds("row-0").is_some(),
         "the first row is still the slab"
     );
     // With effects reduced the slab is the same slab.
     spectral(&mut launcher, flashrail_core::preferences::Effects::Reduced);
-    let reduced = launcher.cx.debug_bounds("slab").expect("no slab with effects reduced");
+    let reduced = launcher
+        .cx
+        .debug_bounds("slab")
+        .expect("no slab with effects reduced");
     assert_eq!(reduced, moved, "the slab changed with effects reduced");
 }
 
@@ -425,17 +473,29 @@ fn the_window_is_lit_at_the_top_bevels_head_with_a_weaker_reflection_below(
         "window-reflection",
         "bevel-bottom",
     ] {
-        assert!(launcher.cx.debug_bounds(drawn).is_some(), "{drawn} is not drawn");
+        assert!(
+            launcher.cx.debug_bounds(drawn).is_some(),
+            "{drawn} is not drawn"
+        );
     }
     let scale = launcher.cx.update(|window, _| window.scale_factor());
     let run = launcher.cx.debug_bounds("bevel-top").expect("the top run");
     assert_eq!(
-        (f32::from(run.origin.y) * scale, f32::from(run.size.height) * scale),
+        (
+            f32::from(run.origin.y) * scale,
+            f32::from(run.size.height) * scale
+        ),
         (1.0, 1.0),
         "the top run is not the device pixel row inside DWM's ring"
     );
-    let foot = launcher.cx.debug_bounds("bevel-bottom").expect("the bottom run");
-    let window = launcher.cx.debug_bounds("window-light").expect("the window's light");
+    let foot = launcher
+        .cx
+        .debug_bounds("bevel-bottom")
+        .expect("the bottom run");
+    let window = launcher
+        .cx
+        .debug_bounds("window-light")
+        .expect("the window's light");
     let bottom = f32::from(window.origin.y + window.size.height);
     // DWM's ring lies just under the client's last row: the bottom run is that last row.
     assert!(
@@ -445,21 +505,43 @@ fn the_window_is_lit_at_the_top_bevels_head_with_a_weaker_reflection_below(
     );
     let grains = grain_painted(&mut launcher);
     let (upper, lower): (Vec<_>, Vec<_>) = grains.iter().partition(|(at, _)| at.y < bottom / 2.0);
-    assert!(!upper.is_empty() && !lower.is_empty(), "{} and {}", upper.len(), lower.len());
     assert!(
-        upper.iter().all(|(at, _)| at.y + at.side <= SEARCH_HEIGHT + 0.01),
+        !upper.is_empty() && !lower.is_empty(),
+        "{} and {}",
+        upper.len(),
+        lower.len()
+    );
+    assert!(
+        upper
+            .iter()
+            .all(|(at, _)| at.y + at.side <= SEARCH_HEIGHT + 0.01),
         "grain past the search row's line"
     );
     assert!(
-        lower.iter().all(|(at, _)| at.y >= bottom - flashrail_native::ui::launcher::CHIN_HEIGHT),
+        lower
+            .iter()
+            .all(|(at, _)| at.y >= bottom - flashrail_native::ui::launcher::CHIN_HEIGHT),
         "the reflection's grain outside the footer's band"
     );
-    assert!(lower.len() * 3 < upper.len(), "the reflection grains as much as the light");
-    let held = launcher.view.read_with(launcher.cx, |view, _| view.grain_held());
-    assert_eq!(held, (upper.len(), lower.len()), "painted grain is not the held grain");
+    assert!(
+        lower.len() * 3 < upper.len(),
+        "the reflection grains as much as the light"
+    );
+    let held = launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.grain_held());
+    assert_eq!(
+        held,
+        (upper.len(), lower.len()),
+        "painted grain is not the held grain"
+    );
     // Mostly specks of light, some of shade.
     let light = upper.iter().filter(|(_, c)| c.l == 1.0).count();
-    assert!(light * 2 > upper.len() && light < upper.len(), "{light} of {}", upper.len());
+    assert!(
+        light * 2 > upper.len() && light < upper.len(),
+        "{light} of {}",
+        upper.len()
+    );
 }
 
 /// "Reduce effects" draws no light, no grain and no fringe, and lets the grain go; the slab
@@ -469,7 +551,12 @@ fn reduced_effects_draw_no_light_grain_or_fringe(cx: &mut TestAppContext) {
     let rows = vec![crate::row("app", "Firefox", "", "Application")];
     let mut launcher = open(cx, rows);
     spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
-    assert_ne!(launcher.view.read_with(launcher.cx, |view, _| view.grain_held()), (0, 0));
+    assert_ne!(
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.grain_held()),
+        (0, 0)
+    );
     spectral(&mut launcher, flashrail_core::preferences::Effects::Reduced);
     let light = [
         "window-light",
@@ -486,10 +573,18 @@ fn reduced_effects_draw_no_light_grain_or_fringe(cx: &mut TestAppContext) {
             "{gone} drawn with effects reduced"
         );
     }
-    assert!(grain_painted(&mut launcher).is_empty(), "grain painted with effects reduced");
-    assert!(launcher.cx.debug_bounds("slab").is_some(), "the slab is missing with effects reduced");
+    assert!(
+        grain_painted(&mut launcher).is_empty(),
+        "grain painted with effects reduced"
+    );
+    assert!(
+        launcher.cx.debug_bounds("slab").is_some(),
+        "the slab is missing with effects reduced"
+    );
     assert_eq!(
-        launcher.view.read_with(launcher.cx, |view, _| view.grain_held()),
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.grain_held()),
         (0, 0),
         "the grain is held with effects reduced"
     );
@@ -501,7 +596,10 @@ fn reduced_effects_draw_no_light_grain_or_fringe(cx: &mut TestAppContext) {
         },
     );
     for gone in light.iter().chain(&["slab"]) {
-        assert!(launcher.cx.debug_bounds(gone).is_none(), "{gone} drawn in Frost");
+        assert!(
+            launcher.cx.debug_bounds(gone).is_none(),
+            "{gone} drawn in Frost"
+        );
     }
     assert!(
         launcher.cx.debug_bounds("window-ring").is_some(),
@@ -536,24 +634,49 @@ fn the_hints_pair_each_key_with_its_word_and_no_arrow_hint_is_drawn(cx: &mut Tes
             .map(|(_, words)| words.clone())
     };
     let empty = hints(&mut launcher);
-    assert_eq!(words(&empty, "footer-navigate"), None, "an arrow-key hint is drawn");
+    assert_eq!(
+        words(&empty, "footer-navigate"),
+        None,
+        "an arrow-key hint is drawn"
+    );
     assert!(launcher.cx.debug_bounds("footer-navigate").is_none());
     // Nothing beside the menu button with no status line or update chip to show.
-    let side = launcher.cx.debug_bounds("footer-side").expect("the footer's left side");
-    let menu = launcher.cx.debug_bounds("flashrail-menu").expect("the menu button");
-    assert!(side.contains(&menu.center()), "the menu button left its side");
-    assert_eq!(words(&empty, "footer-open").as_deref(), Some("Open Application"));
+    let side = launcher
+        .cx
+        .debug_bounds("footer-side")
+        .expect("the footer's left side");
+    let menu = launcher
+        .cx
+        .debug_bounds("flashrail-menu")
+        .expect("the menu button");
+    assert!(
+        side.contains(&menu.center()),
+        "the menu button left its side"
+    );
+    assert_eq!(
+        words(&empty, "footer-open").as_deref(),
+        Some("Open Application")
+    );
     assert_eq!(words(&empty, "footer-esc"), None, "an Escape hint is drawn");
     assert!(launcher.cx.debug_bounds("footer-esc").is_none());
     // Enter, then Actions at the right edge, the room for Actions kept with nothing to act on.
-    let open = launcher.cx.debug_bounds("footer-open").expect("the Enter hint");
+    let open = launcher
+        .cx
+        .debug_bounds("footer-open")
+        .expect("the Enter hint");
     let actions = launcher
         .cx
         .debug_bounds("footer-actions")
         .or_else(|| launcher.cx.debug_bounds("footer-actions-room"))
         .expect("the Actions hint or its room");
-    assert!(open.origin.x < actions.origin.x, "Enter is not before Actions");
-    let keys = launcher.cx.debug_bounds("footer-keys").expect("the footer's keys");
+    assert!(
+        open.origin.x < actions.origin.x,
+        "Enter is not before Actions"
+    );
+    let keys = launcher
+        .cx
+        .debug_bounds("footer-keys")
+        .expect("the footer's keys");
     assert_eq!(
         actions.origin.x + actions.size.width,
         keys.origin.x + keys.size.width,
@@ -561,9 +684,19 @@ fn the_hints_pair_each_key_with_its_word_and_no_arrow_hint_is_drawn(cx: &mut Tes
     );
     launcher.pressed("enter");
     let said = hints(&mut launcher);
-    assert_eq!(words(&said, "footer-navigate"), None, "an arrow-key hint beside the status line");
-    let status = launcher.cx.debug_bounds("footer-status").expect("the status line");
-    assert!(status.origin.x > menu.origin.x, "the status line is not after the menu button");
+    assert_eq!(
+        words(&said, "footer-navigate"),
+        None,
+        "an arrow-key hint beside the status line"
+    );
+    let status = launcher
+        .cx
+        .debug_bounds("footer-status")
+        .expect("the status line");
+    assert!(
+        status.origin.x > menu.origin.x,
+        "the status line is not after the menu button"
+    );
 }
 
 /// With the action panel open the footer names its highlighted entry, which Enter runs; with it
@@ -599,13 +732,29 @@ fn the_footer_names_the_panels_entry_and_follows_the_emoji_preference(cx: &mut T
                 .map(|(_, words)| words.clone())
         })
     };
-    assert_eq!(enter(&mut launcher).as_deref(), Some("Copy"), "the emoji preference");
+    assert_eq!(
+        enter(&mut launcher).as_deref(),
+        Some("Copy"),
+        "the emoji preference"
+    );
     launcher.pressed("ctrl-k");
-    assert_eq!(enter(&mut launcher).as_deref(), Some("Paste Emoji"), "the panel's first entry");
+    assert_eq!(
+        enter(&mut launcher).as_deref(),
+        Some("Paste Emoji"),
+        "the panel's first entry"
+    );
     launcher.pressed("down");
-    assert_eq!(enter(&mut launcher).as_deref(), Some("Copy Emoji"), "the panel's highlighted entry");
+    assert_eq!(
+        enter(&mut launcher).as_deref(),
+        Some("Copy Emoji"),
+        "the panel's highlighted entry"
+    );
     launcher.pressed("escape");
-    assert_eq!(enter(&mut launcher).as_deref(), Some("Copy"), "the row's again once it closes");
+    assert_eq!(
+        enter(&mut launcher).as_deref(),
+        Some("Copy"),
+        "the row's again once it closes"
+    );
 }
 
 /// A list long enough to scroll, in Spectral with its effects on.
@@ -632,13 +781,19 @@ fn the_scrollbar_never_lies_over_the_selected_row(cx: &mut TestAppContext) {
                 ..Appearance::default()
             },
         );
-        let track = launcher.cx.debug_bounds("scroll-track").expect("the list scrolls");
+        let track = launcher
+            .cx
+            .debug_bounds("scroll-track")
+            .expect("the list scrolls");
         let thumb = launcher.cx.debug_bounds("scroll-thumb").expect("the thumb");
         let lit = launcher
             .cx
             .debug_bounds(highlight)
             .unwrap_or_else(|| panic!("{theme:?}: the selected row's {highlight}"));
-        let kind = launcher.cx.debug_bounds("kind-0").expect("the selected row's kind");
+        let kind = launcher
+            .cx
+            .debug_bounds("kind-0")
+            .expect("the selected row's kind");
         let start = f32::from(track.origin.x);
         assert!(
             right(lit) <= start,
@@ -657,15 +812,18 @@ fn the_scrollbar_never_lies_over_the_selected_row(cx: &mut TestAppContext) {
     }
 }
 
-/// The footer casts no shadow over the list in Spectral: rows running on under it are cut at its
-/// hairline with no darker band laid over them (D287); a theme of the other kind keeps its fade.
+/// Both Spectral and the glass themes dissolve overflowing rows softly at the bottom edge so no
+/// row is cut hard at the footer hairline (R1).
 #[gpui::test]
 fn the_footer_casts_no_shadow_over_the_list(cx: &mut TestAppContext) {
     let mut launcher = a_long_spectral_list(cx);
-    assert!(launcher.cx.debug_bounds("scroll-thumb").is_some(), "the list does not run on");
     assert!(
-        launcher.cx.debug_bounds("list-fade-foot").is_none(),
-        "a shadow along the footer's top edge in Spectral"
+        launcher.cx.debug_bounds("scroll-thumb").is_some(),
+        "the list does not run on"
+    );
+    assert!(
+        launcher.cx.debug_bounds("list-fade-foot").is_some(),
+        "Spectral should fade overflowing rows softly into its smoked-glass fill"
     );
     restyled(
         &mut launcher,
@@ -686,10 +844,22 @@ fn the_footer_casts_no_shadow_over_the_list(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_enter_hint_names_each_rows_action_as_the_selection_moves(cx: &mut TestAppContext) {
     let kinds = [
-        (crate::row("app", "Firefox", "", "Application"), "Open Application"),
-        (crate::row("setting", "Display", "System", "Windows Setting"), "Open Setting"),
-        (crate::row("setting", "Mouse", "Hardware", "Control Panel"), "Open Control Panel Item"),
-        (crate::row("builtin", "Lock Screen", "", "Command"), "Run Command"),
+        (
+            crate::row("app", "Firefox", "", "Application"),
+            "Open Application",
+        ),
+        (
+            crate::row("setting", "Display", "System", "Windows Setting"),
+            "Open Setting",
+        ),
+        (
+            crate::row("setting", "Mouse", "Hardware", "Control Panel"),
+            "Open Control Panel Item",
+        ),
+        (
+            crate::row("builtin", "Lock Screen", "", "Command"),
+            "Run Command",
+        ),
         (crate::row("file", "notes.txt", "", "File"), "Open File"),
         (crate::row("file", "Projects", "", "Folder"), "Open Folder"),
         (crate::row("answer", "4", "2+2", "Answer"), "Copy"),
@@ -704,7 +874,8 @@ fn the_enter_hint_names_each_rows_action_as_the_selection_moves(cx: &mut TestApp
         ),
         (
             {
-                let mut google = crate::row("websearch", "Google Search", "Web Searches", "Command");
+                let mut google =
+                    crate::row("websearch", "Google Search", "Web Searches", "Command");
                 google.id = "fallback:google".into();
                 google
             },
@@ -733,7 +904,13 @@ fn the_enter_hint_names_each_rows_action_as_the_selection_moves(cx: &mut TestApp
                 .find(|(id, _)| *id == "footer-open")
                 .map(|(_, words)| words.clone())
         });
-        assert_eq!(drawn.as_deref(), Some(*said), "{} ({})", row.title, row.kind);
+        assert_eq!(
+            drawn.as_deref(),
+            Some(*said),
+            "{} ({})",
+            row.title,
+            row.kind
+        );
     }
 }
 
@@ -782,13 +959,19 @@ fn nothing_animates_at_rest_in_spectral(cx: &mut TestAppContext) {
             view.read(cx).light_rising(now)
         })
     };
-    assert!(rising(&mut launcher), "the light did not rise at the summon");
+    assert!(
+        rising(&mut launcher),
+        "the light did not rise at the summon"
+    );
     launcher
         .cx
         .executor()
         .advance_clock(std::time::Duration::from_millis(130));
     launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(!rising(&mut launcher), "the light still rising after 120 ms");
+    assert!(
+        !rising(&mut launcher),
+        "the light still rising after 120 ms"
+    );
     assert!(
         !launcher
             .view
@@ -806,11 +989,21 @@ fn a_shortcut_chip_sits_left_of_the_kind_and_gives_way_last(cx: &mut TestAppCont
     let notepad = crate::row("app", "Notepad", "", "Application");
     let mut launcher = open(cx, vec![explorer, notepad]);
     spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
-    let chip = launcher.cx.debug_bounds("shortcut-0").expect("the shortcut chip");
+    let chip = launcher
+        .cx
+        .debug_bounds("shortcut-0")
+        .expect("the shortcut chip");
     let kind = launcher.cx.debug_bounds("kind-0").expect("the kind label");
     let gap = f32::from(kind.origin.x) - f32::from(chip.origin.x + chip.size.width);
-    assert!((gap - 12.0).abs() < 0.5, "the chip ends {gap} px before the kind");
-    assert_eq!(f32::from(chip.size.height), 20.0, "the chip is not one quiet cap");
+    assert!(
+        (gap - 12.0).abs() < 0.5,
+        "the chip ends {gap} px before the kind"
+    );
+    assert_eq!(
+        f32::from(chip.size.height),
+        flashrail_native::ui::launcher::KEY_HEIGHT,
+        "the chip is not one quiet cap"
+    );
     let other = launcher.cx.debug_bounds("kind-1").expect("the second kind");
     assert_eq!(
         kind.origin.x + kind.size.width,
@@ -828,21 +1021,34 @@ fn the_field_leads_with_the_mark_and_the_menu_button_is_a_menu_glyph(cx: &mut Te
     use flashrail_native::ui::launcher::{LEAD_GLYPH, MARK, MENU_MARK};
     let mut launcher = open(cx, vec![crate::row("app", "Firefox", "", "Application")]);
     spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
-    assert!(launcher.cx.debug_bounds("lead-mark").is_some(), "no mark leads the field");
-    assert!(launcher.cx.debug_bounds("menu-lines").is_some(), "no menu glyph in the footer");
+    assert!(
+        launcher.cx.debug_bounds("lead-mark").is_some(),
+        "no mark leads the field"
+    );
+    assert!(
+        launcher.cx.debug_bounds("menu-lines").is_some(),
+        "no menu glyph in the footer"
+    );
     let s = flashrail_native::ui::theme::spectral();
     let ink = |colour: gpui::Hsla| {
         let (r, g, b, a) = flashrail_native::ui::launcher::fill_of(colour);
         [r, g, b, (a * 255.0) as u8]
     };
     // The mark is a vector path in the field, no picture of it anywhere: the footer draws none.
-    let marks = launcher
-        .view
-        .read_with(launcher.cx, |view, _| view.icons().inks_of(MARK, MENU_MARK as u32));
+    let marks = launcher.view.read_with(launcher.cx, |view, _| {
+        view.icons().inks_of(MARK, MENU_MARK as u32)
+    });
     let lines = launcher.painted_fills("menu-line");
     let lead = launcher.cx.debug_bounds("lead-mark").expect("the mark");
-    assert_eq!(f32::from(lead.size.width), LEAD_GLYPH, "the mark is not at the lead's size");
-    assert_eq!(LEAD_GLYPH, MENU_MARK, "the mark is drawn at the footer's old size");
+    assert_eq!(
+        f32::from(lead.size.width),
+        LEAD_GLYPH,
+        "the mark is not at the lead's size"
+    );
+    assert_eq!(
+        LEAD_GLYPH, MENU_MARK,
+        "the mark is drawn at the footer's old size"
+    );
     assert!(
         !marks.contains(&ink(s.heading)),
         "the mark is drawn in the footer too: {marks:?}"
@@ -855,7 +1061,10 @@ fn the_field_leads_with_the_mark_and_the_menu_button_is_a_menu_glyph(cx: &mut Te
             ..Appearance::default()
         },
     );
-    assert!(launcher.cx.debug_bounds("lead-mark").is_none(), "Frost lost its magnifier");
+    assert!(
+        launcher.cx.debug_bounds("lead-mark").is_none(),
+        "Frost lost its magnifier"
+    );
 }
 
 /// Spectral's keys are quiet caps, one a chord, 20 px tall: the footer's `Ctrl + K` is one cap,
@@ -866,8 +1075,13 @@ fn keycaps_are_one_quiet_cap_per_chord(cx: &mut TestAppContext) {
     let mut launcher = open(cx, rows);
     spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
     let cap = launcher.cx.debug_bounds("keycap").expect("a keycap");
-    assert_eq!(f32::from(cap.size.height), 20.0, "a keycap is 20 px tall");
-    assert!(f32::from(cap.size.width) >= 20.0);
+    let expected = flashrail_native::ui::launcher::KEY_HEIGHT;
+    assert_eq!(
+        f32::from(cap.size.height),
+        expected,
+        "a keycap is {expected} px tall"
+    );
+    assert!(f32::from(cap.size.width) >= expected);
     let chord = ["Ctrl".to_string(), "K".to_string()];
     let colours = flashrail_native::ui::theme::row_colours(Theme::Spectral, 1.0);
     assert_eq!(
@@ -876,7 +1090,10 @@ fn keycaps_are_one_quiet_cap_per_chord(cx: &mut TestAppContext) {
         "a chord is more than one cap"
     );
     let frost = flashrail_native::ui::theme::row_colours(Theme::Frost, 1.0);
-    assert_eq!(flashrail_native::ui::launcher::chord_caps(&chord, frost, false).len(), 2);
+    assert_eq!(
+        flashrail_native::ui::launcher::chord_caps(&chord, frost, false).len(),
+        2
+    );
 }
 
 /// A web search row wears its engine's badge at the icon's bottom right (D240 a, E7): the
@@ -903,8 +1120,15 @@ fn a_web_search_wears_its_engines_badge_and_a_custom_one_the_globe(cx: &mut Test
     spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
     for key in ["google", "bing", "custom:https://example.org/?q={query}"] {
         let selector: &'static str = Box::leak(format!("engine-badge-{key}").into_boxed_str());
-        let badge = launcher.cx.debug_bounds(selector).unwrap_or_else(|| panic!("{key}: no badge"));
-        assert_eq!(f32::from(badge.size.width), BADGE, "{key}: the badge's size");
+        let badge = launcher
+            .cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{key}: no badge"));
+        assert_eq!(
+            f32::from(badge.size.width),
+            BADGE,
+            "{key}: the badge's size"
+        );
         assert_eq!(f32::from(badge.size.height), BADGE);
     }
     assert!(
@@ -912,7 +1136,10 @@ fn a_web_search_wears_its_engines_badge_and_a_custom_one_the_globe(cx: &mut Test
         "Quick AI wears an engine's badge"
     );
     // At the icon's bottom right: its centre BADGE_INSET inside the icon's corner.
-    let google = launcher.cx.debug_bounds("engine-badge-google").expect("Google's badge");
+    let google = launcher
+        .cx
+        .debug_bounds("engine-badge-google")
+        .expect("Google's badge");
     let row = launcher.cx.debug_bounds("slab").expect("the selected row");
     let centre = f32::from(google.origin.x) + BADGE / 2.0;
     let corner = f32::from(row.origin.x) + flashrail_native::ui::launcher::ROW_INSET + TILE;
@@ -922,7 +1149,11 @@ fn a_web_search_wears_its_engines_badge_and_a_custom_one_the_globe(cx: &mut Test
     );
     let colours = flashrail_native::ui::theme::row_colours(Theme::Spectral, 1.0);
     let (_, ink, path) = badge_inks("google", colours);
-    assert_eq!(ink, gpui::rgb(0x4285f4).into(), "Google's mark is not in its colour");
+    assert_eq!(
+        ink,
+        gpui::rgb(0x4285f4).into(),
+        "Google's mark is not in its colour"
+    );
     assert!(path.is_some());
     // Ringed in the ground it sits on: the slab over the glass on the selected row.
     let s = colours.spectral.expect("Spectral");
@@ -934,10 +1165,17 @@ fn a_web_search_wears_its_engines_badge_and_a_custom_one_the_globe(cx: &mut Test
         "the selected row's badge is ringed in the glass, a dark halo on the slab"
     );
     let (_, ink, _) = badge_inks("wikipedia", colours);
-    assert_eq!(ink, colours.text, "Wikipedia's black mark is not lifted to the primary ink");
+    assert_eq!(
+        ink, colours.text,
+        "Wikipedia's black mark is not lifted to the primary ink"
+    );
     for globe in ["bing", "custom:https://example.org/?q={query}"] {
         let (_, ink, path) = badge_inks(globe, colours);
-        assert_eq!((ink, path), (colours.text_2, None), "{globe} is not the globe");
+        assert_eq!(
+            (ink, path),
+            (colours.text_2, None),
+            "{globe} is not the globe"
+        );
     }
     let unmarked: Vec<&str> = flashrail_core::websearch::ENGINES
         .iter()
@@ -946,17 +1184,72 @@ fn a_web_search_wears_its_engines_badge_and_a_custom_one_the_globe(cx: &mut Test
         .collect();
     assert_eq!(unmarked, ["bing"], "an engine lost or gained its mark");
     for mark in MARKS {
-        assert!(mark.path.starts_with('M') && mark.path.ends_with('Z'), "{}", mark.id);
+        assert!(
+            mark.path.starts_with('M') && mark.path.ends_with('Z'),
+            "{}",
+            mark.id
+        );
         assert!(
             mark.path.chars().all(|c| "MLCZ0123456789.,- ".contains(c)),
             "{}: a command the reader does not take",
             mark.id
         );
     }
-    let notice = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../resources/NOTICE"))
-        .expect("the notices");
+    let notice = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../resources/NOTICE"
+    ))
+    .expect("the notices");
     assert!(
         notice.contains(&format!("Search engine marks (Simple Icons {VERSION},")),
         "the notices do not name Simple Icons {VERSION}"
+    );
+}
+
+/// While the FlashRail footer menu is open, the footer Enter hint follows the highlighted menu
+/// entry and hides Actions; Calculator answers wear a monochrome rounded tile and Windows Setting
+/// rows render monochrome glyph tiles instead of raw Control Panel bitmaps (R1 Batch 2).
+#[gpui::test]
+fn footer_menu_drives_enter_hint_and_tiles_stay_monochrome(cx: &mut TestAppContext) {
+    use flashrail_core::launcher::marks::Icon;
+    let mut answer = crate::row("answer", "4", "2+2", "Answer");
+    answer.answer = true;
+    answer.icon = Icon::Equals;
+    let mut setting = crate::row(
+        "setting",
+        "Mouse Properties",
+        "Control Panel",
+        "Control Panel",
+    );
+    setting.icon = Icon::File {
+        path: r"C:\Windows\System32\main.cpl".into(),
+        letter: "M".into(),
+    };
+    let mut launcher = open(cx, vec![answer, setting]);
+    spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
+    assert!(
+        launcher.cx.debug_bounds("answer-equals-tile").is_some(),
+        "calculator equals should render inside a matching monochrome tile"
+    );
+    assert!(
+        launcher.cx.debug_bounds("mono-tile").is_some(),
+        "Windows Setting row with file icon should render as a monochrome glyph tile"
+    );
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.toggle_menu(cx)));
+    launcher.cx.run_until_parked();
+    let hints = launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.hints_drawn().to_vec());
+    let enter = hints
+        .iter()
+        .find(|(id, _)| *id == "footer-open")
+        .map(|(_, words)| words.as_str());
+    assert_eq!(enter, Some("Settings"));
+    assert!(
+        launcher.cx.debug_bounds("footer-actions").is_none(),
+        "Actions hint must hide while the footer menu is open"
     );
 }

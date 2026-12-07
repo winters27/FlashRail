@@ -68,7 +68,7 @@ pub const ROW_INSET: f32 = 8.0;
 pub const ROW_GAP: f32 = 12.0;
 pub const ROW_RADIUS: f32 = 8.0;
 /// A row's title, its source and its kind.
-pub const TITLE_SIZE: f32 = 15.0;
+pub const TITLE_SIZE: f32 = 14.0;
 pub const TITLE_LINE: f32 = 20.0;
 pub const META_SIZE: f32 = 12.0;
 /// A second line of meta under a title (`--line-meta`): set, or GPUI gives 12 px text about
@@ -84,7 +84,7 @@ pub const SPECTRAL_MENU_RADIUS: f32 = 10.0;
 pub const KEY_RADIUS: f32 = 4.0;
 /// A Spectral keycap: its height and least width, its side padding, its legend's size, and the
 /// room either side of a chord's `+` (SECTION-CE 2.3).
-pub const KEY_HEIGHT: f32 = 20.0;
+pub const KEY_HEIGHT: f32 = 22.0;
 pub const KEY_INSET: f32 = 7.0;
 pub const KEY_SIZE: f32 = 12.0;
 pub const KEY_PLUS_GAP: f32 = 4.0;
@@ -201,7 +201,7 @@ pub const CHIN_HEIGHT: f32 = 40.0;
 pub const CHIN_INSET: f32 = 8.0;
 /// A control on the footer: its height, its corners, its inset; Flashrail's mark on the menu button.
 pub const CONTROL_HEIGHT: f32 = 30.0;
-pub const CONTROL_RADIUS: f32 = 8.0;
+pub const CONTROL_RADIUS: f32 = 6.0;
 pub const CONTROL_INSET: f32 = 8.0;
 /// How far the Actions box reaches past the footer's inset: to the rows' edge, where the action
 /// panel's edge is.
@@ -4981,7 +4981,7 @@ fn highlighted(title: &str, matched: &[usize], colour: Hsla) -> StyledText {
                 start..end,
                 HighlightStyle {
                     color: Some(colour),
-                    font_weight: Some(FontWeight::SEMIBOLD),
+                    font_weight: Some(FontWeight::MEDIUM),
                     ..Default::default()
                 },
             )),
@@ -5444,10 +5444,15 @@ impl LauncherView {
         // Moved down off the row's middle onto the title's cap middle, which sits below it.
         let slot = icon_box().relative().top(px(TILE_DROP));
         let row = &self.rows[index];
-        // In Spectral a Windows page (Settings, Control Panel, Windows Tools) wears its glyph
-        // bare: kinds are told apart by shape (SECTION-CE 4.3).
-        let bare = self.colours.spectral.is_some() && row.mode == "setting";
-        let icon = row.icon.clone();
+        // Render Windows Setting rows with a clean monochrome glyph tile (gear/category glyph)
+        // instead of low-res Win7 Control Panel bitmaps; real apps keep their native icons (R1).
+        let bare = false;
+        let icon =
+            if row.mode == "setting" && matches!(row.icon, Icon::File { .. } | Icon::Letter(..)) {
+                Icon::Tile("general".to_string())
+            } else {
+                row.icon.clone()
+            };
         // A web search wears its engine's badge at the browser icon's bottom right (D240 a),
         // outside the icon's own clip.
         let engine = (row.mode == "websearch")
@@ -5544,18 +5549,35 @@ impl LauncherView {
                 slot.bg(fill)
                     .shadow(vec![glaze::shadow(colours.hairline, 0., 0., 0., 1., false)])
             }
-            Icon::Equals => slot.child(
-                div()
+            Icon::Equals => {
+                let tile = div()
+                    .debug_selector(|| "answer-equals-tile".to_string())
                     .size_full()
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_size(px(EQUALS_SIZE))
                     .font_family(self.face.display.clone())
-                    .text_color(colours.meta)
                     .child(style_probe("answer-equals", &self.styles))
-                    .child("="),
-            ),
+                    .child("=");
+                let tile = match colours.spectral {
+                    Some(s) => tile
+                        .rounded(px(SPECTRAL_TILE_RADIUS))
+                        .bg(gpui_kit::linear_gradient(
+                            180.,
+                            gpui_kit::linear_color_stop(s.tile.0, 0.),
+                            gpui_kit::linear_color_stop(s.tile.1, 1.),
+                        ))
+                        .shadow(vec![edge(s.edge_lit, 0., 1.)])
+                        .text_color(s.tile_glyph),
+                    None => tile
+                        .rounded(px(TILE_RADIUS))
+                        .bg(colours.tile)
+                        .shadow(bevel(colours))
+                        .text_color(colours.meta),
+                };
+                slot.child(tile)
+            }
             Icon::Tile(name) => {
                 let mark = self.icons.tables.mark(&name);
                 // White on the tile's hue, a light line on a mid-tone ground on every theme:
@@ -5759,7 +5781,7 @@ impl LauncherView {
                     .child(style_probe("answer-title", &self.styles))
             })
             .line_height(px(TITLE_LINE))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(FontWeight::NORMAL)
             .text_color(colours.text)
             .child(highlighted(&row.title, &row.matched, colours.matched));
         let alias = row.alias.clone().map(|alias| {
@@ -6047,16 +6069,10 @@ impl LauncherView {
         if self.up {
             self.ask_ahead(cx);
         }
-        // Rows running on under the footer fade into it, the thumb drawn over the fade. It ends
-        // in the footer's own colour, and in full for the last few pixels, so no sliver of the
-        // next row shows against the footer's edge. Not in Spectral: its footer is darker than
-        // the glass, so the fade read as a shadow along the footer's top edge (D287); the list
-        // is clipped at the footer's hairline instead.
-        if self.colours.spectral.is_none()
-            && list::runs_under(&self.lines, self.scroll_top, self.viewport)
-        {
-            let end = self.colours.fade;
-            let clear = end.opacity(0.0);
+        // Rows running on under the footer dissolve softly into the window's surface, the thumb
+        // drawn over the fade. Spectral fades into its smoked-glass fill over 22 px; other themes
+        // fade into the footer band as before (R1).
+        if list::runs_under(&self.lines, self.scroll_top, self.viewport) {
             let band = |top: f32, tall: f32| {
                 div()
                     .debug_selector(|| "list-fade-foot".to_string())
@@ -6066,21 +6082,38 @@ impl LauncherView {
                     .right_0()
                     .h(px(tall))
             };
-            let at = self.viewport - FADE;
-            drawn.push(
-                band(at, FADE - FADE_HELD)
-                    .bg(gpui_kit::linear_gradient(
-                        180.,
-                        gpui_kit::linear_color_stop(clear, 0.),
-                        gpui_kit::linear_color_stop(end, 1.),
-                    ))
-                    .into_any_element(),
-            );
-            drawn.push(
-                band(self.viewport - FADE_HELD, FADE_HELD)
-                    .bg(end)
-                    .into_any_element(),
-            );
+            if self.colours.spectral.is_some() {
+                let tall = 22.0_f32.min(self.viewport);
+                let end = self.colours.fill.opacity(0.95);
+                let clear = self.colours.fill.opacity(0.0);
+                drawn.push(
+                    band(self.viewport - tall, tall)
+                        .bg(gpui_kit::linear_gradient(
+                            180.,
+                            gpui_kit::linear_color_stop(clear, 0.),
+                            gpui_kit::linear_color_stop(end, 1.),
+                        ))
+                        .into_any_element(),
+                );
+            } else {
+                let end = self.colours.fade;
+                let clear = end.opacity(0.0);
+                let at = self.viewport - FADE;
+                drawn.push(
+                    band(at, FADE - FADE_HELD)
+                        .bg(gpui_kit::linear_gradient(
+                            180.,
+                            gpui_kit::linear_color_stop(clear, 0.),
+                            gpui_kit::linear_color_stop(end, 1.),
+                        ))
+                        .into_any_element(),
+                );
+                drawn.push(
+                    band(self.viewport - FADE_HELD, FADE_HELD)
+                        .bg(end)
+                        .into_any_element(),
+                );
+            }
         }
         // Rows scrolled up under the search row fade into the window's surface there, as they
         // fade into the footer below: no row is cut by a hard edge.
@@ -6732,7 +6765,8 @@ impl LauncherView {
                 div()
                     .h(px(SEARCH_HEIGHT))
                     .flex_none()
-                    .px(px(SEARCH_INSET))
+                    .pl(px(SEARCH_INSET))
+                    .pr(px(SEARCH_INSET - 4.0))
                     .flex()
                     .items_center()
                     .gap(px(SEARCH_GAP))
@@ -7148,38 +7182,67 @@ impl LauncherView {
         // Beside the menu button only the status line or the update chip: the arrow keys need
         // no hint (D287).
         let left = status.or(pill.flatten());
-        // With the action panel open, Enter runs its highlighted entry, which is what the footer
-        // names; else what Enter does on the selected row, an emoji as its preference says.
-        let words = match self.panel_highlighted() {
-            Some(at) => Some(std::borrow::Cow::Owned(self.actions[at].title.clone())),
-            None => footer::enter_words(self.rows.get(self.selected), self.keys.emoji),
-        }
-        .filter(|_| self.search_failed.is_none() && self.not_drawn.is_none());
+        // With the footer menu open, Enter runs its highlighted entry and Actions hides;
+        // with the action panel open, Enter runs its highlighted entry (keeping the row's
+        // descriptive verb when the primary action is a generic "Open"); else what Enter
+        // does on the selected row.
+        let words = if let Some(at) = self.menu {
+            MENU.get(at)
+                .map(|entry| std::borrow::Cow::Borrowed(entry.label))
+        } else {
+            match self.panel_highlighted() {
+                Some(at) => {
+                    let entry = &self.actions[at];
+                    if entry.primary && entry.title == "Open" {
+                        footer::enter_words(self.rows.get(self.selected), self.keys.emoji)
+                            .or_else(|| Some(std::borrow::Cow::Owned(entry.title.clone())))
+                    } else {
+                        Some(std::borrow::Cow::Owned(entry.title.clone()))
+                    }
+                }
+                None => footer::enter_words(self.rows.get(self.selected), self.keys.emoji),
+            }
+            .filter(|_| self.search_failed.is_none() && self.not_drawn.is_none())
+        };
         let enter = words.map(|words| {
             self.hint_element(
                 "footer-open",
                 vec![footer::legend("Enter")],
                 SharedString::from(words.into_owned()),
                 (colours.text, FontWeight::MEDIUM),
-                Some(|view, cx| match view.panel_highlighted() {
-                    Some(at) => view.run_entry(at, cx),
-                    None => view.open_selected(cx),
+                Some(|view, cx| {
+                    if let Some(at) = view.menu {
+                        view.run_menu(at, cx);
+                    } else if let Some(at) = view.panel_highlighted() {
+                        view.run_entry(at, cx);
+                    } else {
+                        view.open_selected(cx);
+                    }
                 }),
                 cx,
             )
         });
         let chord = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
-        let actions = (!self.actions.is_empty() && self.not_drawn.is_none()).then(|| {
-            self.hint_element(
-                "footer-actions",
-                chord.clone(),
-                "Actions".into(),
-                (colours.footer, FontWeight::NORMAL),
-                Some(|view, cx| view.toggle_panel(cx)),
-                cx,
-            )
-        });
-        let split = || div().w(px(1.)).h(px(SPLIT_HEIGHT)).flex_none().bg(s.border);
+        let actions = (self.menu.is_none() && !self.actions.is_empty() && self.not_drawn.is_none())
+            .then(|| {
+                self.hint_element(
+                    "footer-actions",
+                    chord.clone(),
+                    "Actions".into(),
+                    (colours.footer, FontWeight::NORMAL),
+                    Some(|view, cx| view.toggle_panel(cx)),
+                    cx,
+                )
+            });
+        let show_split = enter.is_some() && actions.is_some();
+        let split = || {
+            div()
+                .debug_selector(|| "footer-split".to_string())
+                .w(px(1.))
+                .h(px(SPLIT_HEIGHT))
+                .flex_none()
+                .bg(s.border)
+        };
         // A room kept for a hint not drawn now: its width, drawn as nothing and taking no press.
         let room = |name: &'static str, keys: Vec<String>, words: &'static str| {
             div()
@@ -7238,7 +7301,7 @@ impl LauncherView {
                         None => room("footer-open-room", vec![footer::legend("Enter")], "Open")
                             .into_any_element(),
                     })
-                    .child(split())
+                    .child(split().when(!show_split, |d| d.invisible()))
                     .child(match actions {
                         Some(actions) => actions.into_any_element(),
                         None => room("footer-actions-room", chord, "Actions").into_any_element(),
@@ -7305,20 +7368,37 @@ impl LauncherView {
         // Open is offered only with something Enter can do: not after a failed search, with no
         // row, or on the notice that the files are being read. Its word is the selected row's
         // own where "Open" would not say what Enter does.
-        let verb = footer::open_word(self.rows.get(self.selected));
-        // Nothing to open or act on while the list says a view is not drawn.
-        let open_row = verb
-            .filter(|_| self.search_failed.is_none() && self.not_drawn.is_none())
-            .map(|verb| {
+        let open_row = if let Some(at) = self.menu {
+            MENU.get(at).map(|entry| {
                 self.segment(
                     "footer-open",
-                    verb,
+                    entry.label,
                     vec!["\u{21b5}".to_string()],
-                    |view, cx| view.open_selected(cx),
+                    |view, cx| {
+                        if let Some(at) = view.menu {
+                            view.run_menu(at, cx);
+                        }
+                    },
                     cx,
                 )
-            });
-        let actions_segment = (!self.actions.is_empty() && self.not_drawn.is_none()).then(|| {
+            })
+        } else {
+            let verb = footer::open_word(self.rows.get(self.selected));
+            verb.filter(|_| self.search_failed.is_none() && self.not_drawn.is_none())
+                .map(|verb| {
+                    self.segment(
+                        "footer-open",
+                        verb,
+                        vec!["\u{21b5}".to_string()],
+                        |view, cx| view.open_selected(cx),
+                        cx,
+                    )
+                })
+        };
+        let actions_segment = (self.menu.is_none()
+            && !self.actions.is_empty()
+            && self.not_drawn.is_none())
+        .then(|| {
             let caps = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
             self.segment(
                 "footer-actions",
@@ -7354,8 +7434,9 @@ impl LauncherView {
                         .child(keycap(caps.join(" "), colours)),
                 )
         });
-        let split = actions_segment.is_some().then(|| {
+        let split = (open_row.is_some() && actions_segment.is_some()).then(|| {
             div()
+                .debug_selector(|| "footer-split".to_string())
                 .w(px(1.))
                 .h(px(SPLIT_HEIGHT))
                 .flex_none()
@@ -7731,7 +7812,23 @@ impl LauncherView {
                         .child(Input::new(&self.panel_field)),
                 )
         });
-        let tallest = (window_height * PANEL_MAX_SHARE).max(MENU_ITEM);
+        // Snap max height to whole MENU_ITEM increments + filter bar + padding so entries
+        // never clip mid-row, and add a 16 px bottom fade when entries overflow (R1).
+        let filter_h = if has_filter {
+            FILTER_HEIGHT + MENU_PADDING * 2.0 + 1.0
+        } else {
+            0.0
+        };
+        let list_pad_bottom = 12.0_f32;
+        let max_budget = (window_height * PANEL_MAX_SHARE)
+            .max(MENU_ITEM + filter_h + MENU_PADDING + list_pad_bottom);
+        let visible_slots = ((max_budget - filter_h - MENU_PADDING - list_pad_bottom) / MENU_ITEM)
+            .floor()
+            .max(1.0);
+        let tallest = visible_slots * MENU_ITEM + filter_h + MENU_PADDING + list_pad_bottom;
+        let overflows = (shown.len() as f32 * MENU_ITEM + MENU_PADDING + list_pad_bottom)
+            > (tallest - filter_h);
+        let fade_base = colours.spectral.map(|s| s.elevated).unwrap_or(colours.fill);
         div()
             .id("action-panel-scrim")
             .absolute()
@@ -7749,23 +7846,51 @@ impl LauncherView {
                 }),
             )
             .child(Scaled::new(
-                // Its right edge on the rows' edge, so its keys end on the footer's keys.
+                // Its right edge aligned to CHIN_INSET, symmetric with the left menu popover.
                 self.popover("action-panel", across)
-                    .right(px(LIST_INSET))
+                    .right(px(CHIN_INSET))
                     .bottom(px(MENU_ABOVE - motion.lowered))
                     .opacity(motion.opacity)
                     .max_h(px(tallest))
                     .child(
                         div()
-                            .id("action-panel-entries")
+                            .relative()
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .p(px(MENU_PADDING))
                             .flex()
                             .flex_col()
-                            .children(entries)
-                            .children(empty),
+                            .child(
+                                div()
+                                    .id("action-panel-entries")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .p(px(MENU_PADDING))
+                                    .pb(px(list_pad_bottom))
+                                    .flex()
+                                    .flex_col()
+                                    .children(entries)
+                                    .children(empty),
+                            )
+                            .when(overflows, |this| {
+                                this.child(
+                                    div()
+                                        .debug_selector(|| "action-panel-fade".to_string())
+                                        .absolute()
+                                        .bottom_0()
+                                        .left_0()
+                                        .right_0()
+                                        .h(px(16.0))
+                                        .bg(gpui_kit::linear_gradient(
+                                            180.,
+                                            gpui_kit::linear_color_stop(fade_base.opacity(0.0), 0.),
+                                            gpui_kit::linear_color_stop(
+                                                fade_base.opacity(0.96),
+                                                1.,
+                                            ),
+                                        )),
+                                )
+                            }),
                     )
                     .children(filter)
                     .children(self.popover_light(across, tallest)),
@@ -7912,7 +8037,7 @@ impl LauncherView {
                     self.menu_radius(),
                     div()
                         .absolute()
-                        .left(px(MENU_EDGE))
+                        .left(px(CHIN_INSET))
                         .bottom(px(MENU_ABOVE - motion.lowered))
                         .opacity(motion.opacity)
                         .w(px(across))
