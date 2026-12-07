@@ -1790,6 +1790,16 @@ impl Index {
                 if !tree.is_current(&tables.base, parent) {
                     continue;
                 }
+                // Do not hybridize a child's post-rename mtime onto a parent whose own placed
+                // path still reflects an ancestor's pre-rename spelling (e.g. a busy grandparent;
+                // V5 seed 1100). Exact byte equality also guards case-only ancestor renames.
+                let Some(mut expected) = tree.path(&tables.base, parent) else {
+                    continue;
+                };
+                expected.push(header.name.clone());
+                if records::join_path(&expected) != header.path {
+                    continue;
+                }
                 let held = tables.child(parent, &header.name).filter(|entry| {
                     matches!(entry.kind, Kind::Folder | Kind::Link | Kind::Partial)
                         && entry.key == header.key

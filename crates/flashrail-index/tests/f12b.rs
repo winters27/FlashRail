@@ -6786,6 +6786,93 @@ fn a_case_sensitive_flip_recrawls_its_subtree_across_power_loss() {
     }
 }
 
+/// D330's parent-time update must check that the listed child's exact `header.path` matches its
+/// parent's current placed path + `header.name`: if an ancestor was renamed (including a
+/// case-only rename) while a grandparent is `Busy`, writing the child's post-rename mtime onto
+/// the parent's old path would publish a hybrid row the model never had (V5 seed 1100).
+#[test]
+fn a_d330_parent_time_update_skips_when_an_ancestor_was_renamed() {
+    for new_name in ["new", "OLD"] {
+        let mut fake = small(SourceKind::Journal);
+        made(&mut fake, "docs", true, 10);
+        made(&mut fake, "docs\\old", true, 10);
+        made(&mut fake, "docs\\old\\child", true, 10);
+        made(&mut fake, "docs\\old\\child\\a.txt", false, 10);
+        let mut engine = engine_on(&mut fake, scope(), 16);
+        assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+        let rows_before = engine.search().rows(&fake.store).expect("rows");
+        let child_before = rows_before
+            .iter()
+            .find(|r| r.path == "C:\\docs\\old\\child")
+            .expect("precondition: C:\\docs\\old\\child answers");
+        assert_eq!(child_before.time, 10);
+
+        // Hold `docs` and `docs\old` busy, rename `docs\old` -> `docs\{new_name}`, and mutate
+        // inside `child` so `child` gets mtime 200 and is listed while `docs\old` stays
+        // `current == true` at its old placed path (`!in_batch`), directly hitting D330.
+        assert!(
+            fake.disk
+                .hold_busy(0, &names_of("docs"), u64::MAX, false)
+                .is_some(),
+            "hold docs busy"
+        );
+        assert!(
+            fake.disk
+                .hold_busy(0, &names_of("docs\\old"), u64::MAX, false)
+                .is_some(),
+            "hold docs\\old busy"
+        );
+        assert!(fake.disk.apply(
+            &FsOp::Rename {
+                unit: 0,
+                from: names_of("docs\\old"),
+                parent: names_of("docs"),
+                name: utf16(new_name),
+            },
+            100,
+        ));
+        assert!(fake.disk.apply(
+            &FsOp::Create {
+                unit: 0,
+                parent: names_of(&format!("docs\\{new_name}\\child")),
+                name: utf16("b.txt"),
+                folder: false,
+                kib: 1,
+                hidden: false,
+                content: Vec::new(),
+            },
+            200,
+        ));
+
+        for _ in 0..8 {
+            if engine.wake(&mut fake) == Woke::Idle {
+                break;
+            }
+        }
+        // `C:\docs\old\child` must NOT have been hybridized with post-rename mtime 200!
+        let rows = engine.search().rows(&fake.store).expect("rows after wake");
+        let stale = rows.iter().find(|r| r.path == "C:\\docs\\old\\child");
+        assert!(
+            stale.is_none_or(|r| r.time == 10),
+            "D330 hybridized old path C:\\docs\\old\\child with post-rename mtime (rename={new_name}): {stale:?}"
+        );
+
+        // Once `docs` frees, settling must answer `C:\docs\{new_name}\child` at mtime 200.
+        fake.disk.unit_mut(0).unwrap().busy.clear();
+        fake.clock.advance(60_000);
+        assert!(rested(&mut engine, &mut fake), "settle after freeing docs");
+        let rows_after = engine
+            .search()
+            .rows(&fake.store)
+            .expect("rows after settle");
+        let after = rows_after
+            .iter()
+            .find(|r| r.path == format!("C:\\docs\\{new_name}\\child"))
+            .expect("renamed child answers after docs frees");
+        assert_eq!(after.time, 200);
+    }
+}
+
 /// `\G\.ignore` (`*.tmp`) and `\G\H\I\a.tmp`: keys 1 (the root), 2 (G), 3 (H) and 4 (I).
 fn ignored_tree() -> Fake {
     let mut ignore = leaf(".ignore");
