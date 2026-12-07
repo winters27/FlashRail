@@ -6387,6 +6387,125 @@ fn a_repository_the_index_holds_is_followed_from_a_start() {
     );
 }
 
+/// A `Link` (reparse) repository sitting on a named root's way stores no `.git` child entry (only
+/// a `Kind::Chain` entry for the named root), reading `.git/info/exclude` via `rules_read`. On
+/// reopen, `repositories_of` must still re-seed it so both online and offline edits to
+/// `.git/info/exclude` stay followed (V5 seed 682).
+#[test]
+fn a_link_way_repository_is_followed_after_reopen() {
+    let mut model = seeds_world(None);
+    let mut fake = Fake::new(682);
+    common::world::fake_of(&model, &mut fake.disk);
+    // Add `app\Sub\sample.log`, make `app` a reparse point (`Kind::Link`), and add `app\Sub` as a
+    // named root so `app` sits on `Sub`'s way and stores only `("Sub", Kind::Chain)`.
+    assert!(fake.disk.apply(
+        &FsOp::Create {
+            unit: 0,
+            parent: names_of("Users\\me\\Projects\\app"),
+            name: utf16("Sub"),
+            folder: true,
+            kib: 0,
+            hidden: false,
+            content: Vec::new(),
+        },
+        1_799_000_000,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Create {
+            unit: 0,
+            parent: names_of("Users\\me\\Projects\\app\\Sub"),
+            name: utf16("sample.txt"),
+            folder: false,
+            kib: 1,
+            hidden: false,
+            content: Vec::new(),
+        },
+        1_799_000_001,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Create {
+            unit: 0,
+            parent: names_of("Users\\me\\Projects\\app\\Sub"),
+            name: utf16("offline.dat"),
+            folder: false,
+            kib: 1,
+            hidden: false,
+            content: Vec::new(),
+        },
+        1_799_000_002,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Reparse {
+            unit: 0,
+            path: names_of("Users\\me\\Projects\\app"),
+            on: true,
+        },
+        1_799_000_003,
+    ));
+    model
+        .scope
+        .roots
+        .push("C:\\Users\\me\\Projects\\app\\Sub".into());
+    let mut engine = open_as_model(&mut fake, &model, 16);
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "initial crawl with Link way repo did not settle"
+    );
+    let sample = "C:\\Users\\me\\Projects\\app\\Sub\\sample.txt".to_string();
+    let offline = "C:\\Users\\me\\Projects\\app\\Sub\\offline.dat".to_string();
+    assert!(
+        paths(&engine.index, &fake).contains(&sample),
+        "precondition: sample.txt must answer before exclude change"
+    );
+    assert!(
+        paths(&engine.index, &fake).contains(&offline),
+        "precondition: offline.dat must answer before offline exclude change"
+    );
+    // 1. Offline edit to `app\.git\info\exclude` while closed, then reopen.
+    drop(engine);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+    assert!(fake.disk.apply(
+        &FsOp::Content {
+            unit: 0,
+            path: names_of("Users\\me\\Projects\\app\\.git\\info\\exclude"),
+            content: b"*.dat\n".to_vec(),
+        },
+        1_800_000_000,
+    ));
+    let mut engine = open_as_model(&mut fake, &model, 16);
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "reopen after offline exclude edit did not settle"
+    );
+    assert!(
+        !paths(&engine.index, &fake).contains(&offline),
+        "offline edit to Link way repo's .git/info/exclude was missed on reopen"
+    );
+    assert!(
+        paths(&engine.index, &fake).contains(&sample),
+        "sample.txt should still answer before online exclude edit"
+    );
+    // 2. Online edit to `app\.git\info\exclude` AFTER reopen (verifies watches were re-seeded!).
+    assert!(fake.disk.apply(
+        &FsOp::Content {
+            unit: 0,
+            path: names_of("Users\\me\\Projects\\app\\.git\\info\\exclude"),
+            content: b"*.dat\n*.txt\n".to_vec(),
+        },
+        1_800_000_001,
+    ));
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "online exclude edit after reopen did not settle"
+    );
+    assert!(
+        !paths(&engine.index, &fake).contains(&sample),
+        "online edit to Link way repo's .git/info/exclude after reopen was missed"
+    );
+}
+
 /// A repository whose `.git` is renamed away (Explorer's delete moves it to the Recycle Bin) is let
 /// go when a listing of its own folder reads its rule files with no `.git`, though no record lands
 /// in a folder its exclude is read through (D331 item 4, CHECK-DELTA-C5-FOLD m1). The worktree's

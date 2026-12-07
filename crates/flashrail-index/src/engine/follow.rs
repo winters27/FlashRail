@@ -2078,8 +2078,10 @@ fn refused_of(index: &Index, store: &dyn Storage, id: UnitId) -> Result<Vec<u64>
 /// names, each with its names below the unit's root, in key order: the repositories the index
 /// holds (D330). An entry of any kind a listing reads as `.git` counts, as the listing's rule
 /// files read it (`crawl::rules_listed`): a `Rule`, a `Folder` or `File` a rule admits, and a
-/// `Chain` kept for a named root below it (seed 89); a `Probe` is no listing's. A folder with
-/// records by its newest content, every other by its base content.
+/// `Chain` kept for a named root below it (seed 89); a `Probe` is no listing's. Also includes
+/// previously persisted repo keys from `unit_scope.repos` and any `Link`/`Partial`/`Refused`
+/// folder on a named root's way (whose listing is empty and reads `.git/info/exclude` directly via
+/// `rules_read` without storing a `.git` child, V5 seed 682).
 fn repositories_of(
     index: &Index,
     store: &dyn Storage,
@@ -2088,6 +2090,7 @@ fn repositories_of(
     let (Some(tables), Some(tree)) = (index.tables(id), index.tree(id)) else {
         return Ok(Vec::new());
     };
+    let scope = index.unit_scope(id);
     let found = guarded(|| {
         let read = tables.read(store)?;
         let base = &read.base;
@@ -2119,7 +2122,43 @@ fn repositories_of(
                 keys.push(key);
             }
         }
+        if let Some(scope) = &scope {
+            keys.extend(scope.repos.keys().copied());
+            for root_path in &scope.scope.roots {
+                let mut at = tree.root;
+                for next in &root_path.names {
+                    if !tree.is_placed(base, at) {
+                        break;
+                    }
+                    let non_listed = matches!(
+                        tree.kind_of(base, at),
+                        Some(Kind::Link | Kind::Partial)
+                    ) || read
+                        .header(at)
+                        .is_some_and(|header| header.outcome != Outcome::Listed);
+                    if non_listed {
+                        keys.push(at);
+                    }
+                    let case = tree.case_of(base, at);
+                    let Some(content) = read.content(at) else {
+                        break;
+                    };
+                    let child = content.into_iter().find(|entry| {
+                        entry.kind.placed()
+                            && same_name(case, &entry.name, next)
+                            && tree
+                                .place_of(base, entry.key)
+                                .is_some_and(|(parent, name)| parent == at && name == entry.name)
+                    });
+                    match child {
+                        Some(entry) => at = entry.key,
+                        None => break,
+                    }
+                }
+            }
+        }
         keys.sort_unstable();
+        keys.dedup();
         Ok(keys
             .into_iter()
             .filter_map(|key| tree.path(base, key).map(|names| (key, names)))
