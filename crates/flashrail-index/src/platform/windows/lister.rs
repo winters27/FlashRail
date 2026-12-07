@@ -284,6 +284,20 @@ impl PathKeyTable {
         k
     }
 
+    fn latest_key_of(&self, path: &[Vec<u16>]) -> Option<FolderKey> {
+        if path.is_empty() {
+            return Some(1);
+        }
+        let folded_path: Vec<String> = path
+            .iter()
+            .map(|c| folded(&String::from_utf16_lossy(c)))
+            .collect();
+        self.by_path
+            .iter()
+            .find(|((p, _), _)| *p == folded_path)
+            .map(|(_, &k)| k)
+    }
+
     fn path_of(&self, key: FolderKey) -> Option<Vec<Vec<u16>>> {
         self.by_key.get(&key).cloned()
     }
@@ -695,9 +709,8 @@ fn list_by_path(u: &WinUnit, keys: &Arc<Mutex<PathKeyTable>>, target: &Target) -
         let pkey = if above.is_empty() {
             u.root_key
         } else {
-            keys.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .key_for(above, 0)
+            let mut tbl = keys.lock().unwrap_or_else(|e| e.into_inner());
+            tbl.latest_key_of(above).unwrap_or_else(|| tbl.key_for(above, 0))
         };
         (pkey, own_name.clone())
     });

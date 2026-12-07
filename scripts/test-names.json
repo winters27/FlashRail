@@ -7237,6 +7237,21 @@
         "win_port_and_waitable_timer_wake_alertable"
       ]
     },
+    "flashrail-index/test/f15_windows": {
+      "ignored": [],
+      "run": [
+        "commit_rename_with_a_scanner",
+        "engine_end_to_end_on_real_ntfs_journal",
+        "engine_end_to_end_on_real_ntfs_rootwatch_and_reopen",
+        "journalless_watch_blocks_no_rename",
+        "noise_records_cost_no_lookup",
+        "power_source_reports_at_once",
+        "renamed_named_root_and_change_between_arm_and_listing",
+        "retry_timer_on_the_port",
+        "unhide_writes_only_basic_info_and_hard_link_write_relists_both_folders",
+        "watch_ending_twice_falls_back"
+      ]
+    },
     "flashrail-index/test/harness": {
       "ignored": [
         "discovery_real",
