@@ -131,8 +131,8 @@ pub struct History {
     /// The units a change since the last read reached, or every unit.
     dirty_units: BTreeSet<UnitId>,
     dirty_all: bool,
-    /// The last version observed, unit by unit.
-    latest: HashMap<UnitId, HashSet<Row>>,
+    /// The last version observed, unit by unit (with which entry each row was).
+    latest: HashMap<UnitId, HashMap<Row, Ident>>,
     /// Versions observed so far, counted.
     pub version: u64,
     /// Each row's admission since tracking last began.
@@ -179,39 +179,70 @@ impl History {
     fn record(&mut self, units: &[UnitId], rows: &[(Row, Ident)]) {
         self.version += 1;
         let version = self.version;
-        let mut by_unit: HashMap<UnitId, HashSet<Row>> =
-            units.iter().map(|unit| (*unit, HashSet::new())).collect();
+        let mut by_unit: HashMap<UnitId, HashMap<Row, Ident>> =
+            units.iter().map(|unit| (*unit, HashMap::new())).collect();
         for (row, ident) in rows {
-            by_unit.entry(row.unit).or_default().insert(row.clone());
+            by_unit
+                .entry(row.unit)
+                .or_default()
+                .insert(row.clone(), ident.clone());
             self.seen.add(row, ident);
         }
         for (unit, now) in by_unit {
             let was = self.latest.remove(&unit).unwrap_or_default();
-            for row in now.difference(&was) {
-                match self.presence.get_mut(row) {
-                    Some(presence) => {
-                        if !presence.present {
-                            presence.entries += 1;
-                            presence.present = true;
+            for (row, ident) in &now {
+                match was.get(row) {
+                    None => match self.presence.get_mut(row) {
+                        Some(presence) => {
+                            if !presence.present {
+                                presence.entries += 1;
+                                presence.present = true;
+                            }
+                        }
+                        None => {
+                            self.presence.insert(
+                                row.clone(),
+                                Presence {
+                                    entries: 1,
+                                    first_in: version,
+                                    last_out: None,
+                                    present: true,
+                                },
+                            );
+                        }
+                    },
+                    Some(prev) if prev != ident => {
+                        // A different entry (`Ident`) now produces the same row (e.g. two
+                        // folders with identical child rows swapped places atomically): the
+                        // previous entry left and this entry entered at `version` (V5 seed 4747).
+                        match self.presence.get_mut(row) {
+                            Some(presence) => {
+                                presence.entries += 1;
+                                presence.last_out = Some(version);
+                                presence.present = true;
+                            }
+                            None => {
+                                self.presence.insert(
+                                    row.clone(),
+                                    Presence {
+                                        entries: 1,
+                                        first_in: version,
+                                        last_out: None,
+                                        present: true,
+                                    },
+                                );
+                            }
                         }
                     }
-                    None => {
-                        self.presence.insert(
-                            row.clone(),
-                            Presence {
-                                entries: 1,
-                                first_in: version,
-                                last_out: None,
-                                present: true,
-                            },
-                        );
-                    }
+                    Some(_) => {}
                 }
             }
-            for row in was.difference(&now) {
-                if let Some(presence) = self.presence.get_mut(row) {
-                    presence.present = false;
-                    presence.last_out = Some(version);
+            for row in was.keys() {
+                if !now.contains_key(row) {
+                    if let Some(presence) = self.presence.get_mut(row) {
+                        presence.present = false;
+                        presence.last_out = Some(version);
+                    }
                 }
             }
             self.latest.insert(unit, now);
@@ -311,5 +342,50 @@ impl History {
         self.dirty = false;
         self.dirty_all = false;
         self.dirty_units.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_tracks_ident_replacement_with_identical_row() {
+        let row = Row {
+            unit: 0,
+            path: "C:\\app\\.gitignore".into(),
+            is_dir: false,
+            kib: 1,
+            time: 1_791_525_051,
+            demoted: false,
+        };
+        let name: Vec<u16> = ".gitignore".encode_utf16().collect();
+        let ident_a: Ident = (922, name.clone());
+        let ident_b: Ident = (905, name);
+
+        let mut history = History::default();
+        history.record(&[0], &[(row.clone(), ident_a.clone())]);
+        let p1 = history.presence[&row];
+        assert_eq!(p1.entries, 1);
+        assert_eq!(p1.first_in, 1);
+        assert_eq!(p1.last_out, None);
+        assert!(p1.present);
+        assert!(p1.single());
+
+        // Same `Ident` on a later observation keeps `entries == 1`, `last_out == None`.
+        history.record(&[0], &[(row.clone(), ident_a)]);
+        let p2 = history.presence[&row];
+        assert_eq!(p2.entries, 1);
+        assert_eq!(p2.last_out, None);
+        assert!(p2.present);
+        assert!(p2.single());
+
+        // A different `Ident` producing the identical `Row` records departure + re-entry.
+        history.record(&[0], &[(row.clone(), ident_b)]);
+        let p3 = history.presence[&row];
+        assert_eq!(p3.entries, 2);
+        assert_eq!(p3.last_out, Some(3));
+        assert!(p3.present);
+        assert!(!p3.single());
     }
 }

@@ -7358,6 +7358,7 @@
         "matcher::tests::a_query_with_no_letters_has_no_bucket",
         "matcher::tests::an_extension_is_looked_up_by_the_extension_not_the_dot",
         "matcher::tests::multi_word_combines_name_and_path_tail_with_highlights",
+        "reference::history::tests::record_tracks_ident_replacement_with_identical_row",
         "reference::model::tests::calendar_date_answers_in_local_offset",
         "reference::model::tests::system_rows_rank_after_every_other_row_of_their_class",
         "reference::model::tests::type_only_queries_sort_newest_first",
