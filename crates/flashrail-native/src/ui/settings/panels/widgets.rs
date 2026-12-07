@@ -9,6 +9,7 @@ use gpui_kit::{
 use crate::ui::guard::polled;
 use crate::ui::settings::controls::{
     editable_list, notice_banner, section, segmented, text_field, toggle, SegmentedOption,
+    ROW_PAD_X,
 };
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::SettingsView;
@@ -167,7 +168,7 @@ pub fn render(
     let cities_list = if world_pinned {
         div()
             .w_full()
-            .px(px(16.0))
+            .px(px(ROW_PAD_X))
             .pb(px(14.0))
             .child(editable_list(
                 "widgets-world-cities",
@@ -230,7 +231,7 @@ pub fn render(
         };
         div()
             .w_full()
-            .px(px(16.0))
+            .px(px(ROW_PAD_X))
             .pb(px(14.0))
             .text_size(px(12.0))
             .text_color(t.text_muted)
@@ -381,7 +382,7 @@ pub fn render(
     let e_apply_coords = cx.entity().downgrade();
     let coords_block = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(14.0))
         .flex()
         .flex_col()

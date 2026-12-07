@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use crate::ui::guard::guard;
 use crate::ui::settings::controls::{
-    section, segmented, select_trigger, slider, toggle, SegmentedOption, SelectOption,
+    section, segmented, select_trigger, slider, toggle, SegmentedOption, SelectOption, ROW_PAD_X,
 };
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::tokens::{CONTROL_RADIUS, SECTION_RADIUS};
@@ -327,7 +327,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         true,
         false,
     );
-    let theme_card_body = div().w_full().px(px(16.0)).pb(px(16.0)).child(grid);
+    let theme_card_body = div().w_full().px(px(ROW_PAD_X)).pb(px(16.0)).child(grid);
 
     let has_chroma = matches!(app.theme, Theme::Oilslick | Theme::Aberration);
     let e_chroma = cx.entity().downgrade();

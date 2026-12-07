@@ -12,7 +12,7 @@ use gpui_kit::{
 
 use crate::ui::guard::polled;
 use crate::ui::settings::controls::{
-    notice_banner, section, select_trigger, text_field, SelectOption, CONTROL_RADIUS,
+    notice_banner, section, select_trigger, text_field, SelectOption, CONTROL_RADIUS, ROW_PAD_X,
 };
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::SettingsView;
@@ -46,7 +46,7 @@ pub fn render(
 
     let mut server_list = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(12.0))
         .flex()
         .flex_col()
@@ -218,7 +218,7 @@ pub fn render(
     let e_add_srv = cx.entity().downgrade();
     let add_server_form = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(14.0))
         .flex()
         .flex_col()
@@ -417,7 +417,7 @@ pub fn render(
 
     let mut action_rows = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(14.0))
         .flex()
         .flex_col()

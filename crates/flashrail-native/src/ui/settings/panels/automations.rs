@@ -14,7 +14,7 @@ use gpui_kit::{
 use crate::ui::guard::polled;
 use crate::ui::settings::controls::{
     confirm_button, notice_banner, section, segmented, select_trigger, text_field, SegmentedOption,
-    SelectOption, CONTROL_RADIUS,
+    SelectOption, CONTROL_RADIUS, ROW_PAD_X,
 };
 use crate::ui::settings::panels;
 use crate::ui::settings::search::RowAnchor;
@@ -60,7 +60,7 @@ pub fn render(
 
     let mut list = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(12.0))
         .flex()
         .flex_col()
@@ -235,7 +235,7 @@ pub fn render(
 
     let add_form = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(14.0))
         .flex()
         .flex_col()
@@ -488,7 +488,7 @@ pub fn render(
 
     let info = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(14.0))
         .child(notice_banner(
             "Only actions that can run unattended without an approval prompt can be scheduled here. Shell scripts and file writes are intentionally excluded.",

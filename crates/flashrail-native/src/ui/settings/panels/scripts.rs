@@ -8,7 +8,9 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{div, px, Context, Div, IntoElement, ParentElement, SharedString, Styled};
 
 use crate::ui::guard::polled;
-use crate::ui::settings::controls::{editable_list, notice_banner, section, text_field, toggle};
+use crate::ui::settings::controls::{
+    editable_list, notice_banner, section, text_field, toggle, ROW_PAD_X,
+};
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::SettingsView;
 
@@ -116,7 +118,7 @@ pub fn render(
     );
     let folders_list = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(14.0))
         .child(editable_list(
             "scripts-folders-list",
@@ -190,7 +192,7 @@ pub fn render(
     );
     let elevated_notice = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(8.0))
         .child(notice_banner(
             "Only scripts explicitly added here may request administrator rights. A script's own header can ask for UAC, never grant it.",
@@ -199,7 +201,7 @@ pub fn render(
         ));
     let elevated_list = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(14.0))
         .child(editable_list(
             "scripts-elevated-list",

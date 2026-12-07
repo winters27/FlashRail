@@ -8,7 +8,9 @@ use gpui_kit::{
 };
 
 use crate::ui::guard::polled;
-use crate::ui::settings::controls::{confirm_button, notice_banner, section, text_field, toggle};
+use crate::ui::settings::controls::{
+    confirm_button, notice_banner, section, text_field, toggle, ROW_PAD_X,
+};
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::tokens::CONTROL_RADIUS;
 use crate::ui::settings::SettingsView;
@@ -56,7 +58,7 @@ pub fn render(
 
     let form_card = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(14.0))
         .child(
             div()
@@ -280,7 +282,7 @@ pub fn render(
 
     let mut list = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(14.0))
         .flex()
         .flex_col()
@@ -516,7 +518,7 @@ pub fn render(
     if let Some(note) = view.panels.quicklink_note.clone() {
         transfer_rows.push(
             div()
-                .px(px(16.0))
+                .px(px(ROW_PAD_X))
                 .py(px(10.0))
                 .child(notice_banner(note, false, &t))
                 .into_any_element(),

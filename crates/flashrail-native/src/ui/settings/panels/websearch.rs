@@ -8,7 +8,7 @@ use flashrail_core::websearch::{ENGINES, QUICK_AI};
 use gpui_kit::{div, prelude::*, px, Context, Div, FontWeight, SharedString};
 
 use crate::ui::settings::controls::{
-    notice_banner, section, select_trigger, slider, text_field, toggle, SelectOption,
+    notice_banner, section, select_trigger, slider, text_field, toggle, SelectOption, ROW_PAD_X,
 };
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::tokens::CONTROL_RADIUS;
@@ -359,7 +359,7 @@ pub fn render(
 
     let mut fb_list = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(12.0))
         .flex()
         .flex_col()
@@ -496,7 +496,7 @@ pub fn render(
     let e_add_custom_fb = cx.entity().downgrade();
     let custom_fb_form = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(14.0))
         .flex()
         .flex_col()

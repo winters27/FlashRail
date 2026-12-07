@@ -25,11 +25,11 @@ use gpui_kit::{
 
 use crate::ui::guard::guard;
 use crate::ui::settings::search::{PanelId, RowAnchor};
-pub(crate) use crate::ui::settings::tokens::CONTROL_RADIUS;
 use crate::ui::settings::tokens::{
     SettingsTokens, CONTROL_HEIGHT, CONTROL_HEIGHT_COMPACT, KEYCAP_RADIUS, POPOVER_RADIUS,
     SECTION_GAP, SECTION_RADIUS, SLIDER_READOUT_WIDTH,
 };
+pub(crate) use crate::ui::settings::tokens::{CONTROL_RADIUS, ROW_PAD_X};
 
 /// Shared callback taking `(window, app)` with no return value.
 pub type UnitCallback = Box<dyn Fn(&mut Window, &mut App) + 'static>;
@@ -73,7 +73,7 @@ pub fn section(
             tray = tray.child(
                 div()
                     .w_full()
-                    .px(px(14.0))
+                    .px(px(ROW_PAD_X))
                     .child(div().h(px(1.0)).w_full().bg(tokens.row_hairline)),
             );
         }
@@ -192,7 +192,7 @@ pub fn row(
         .relative()
         .w_full()
         .min_h(px(40.0))
-        .px(px(14.0))
+        .px(px(ROW_PAD_X))
         .py(px(9.0))
         .when(highlighted, |this| this.bg(tokens.row_highlight))
         .when(highlighted && reduce_motion, |this| {

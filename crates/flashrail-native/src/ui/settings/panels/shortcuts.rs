@@ -15,7 +15,7 @@ use gpui_kit::{
 use crate::ui::guard::guard;
 use crate::ui::settings::controls::{
     chord_keycaps, chord_parts, key_recorder, section, segmented, select_trigger, text_field,
-    toggle, SegmentedOption, SelectOption,
+    toggle, SegmentedOption, SelectOption, ROW_PAD_X,
 };
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::tokens::{CONTROL_RADIUS, KEYCAP_RADIUS};
@@ -370,7 +370,7 @@ pub fn render(
         global_rows.push(
             div()
                 .w_full()
-                .px(px(16.0))
+                .px(px(ROW_PAD_X))
                 .py(px(10.0))
                 .flex()
                 .flex_wrap()
@@ -607,7 +607,7 @@ pub fn render(
         nav_rows.push(
             div()
                 .w_full()
-                .px(px(16.0))
+                .px(px(ROW_PAD_X))
                 .py(px(8.0))
                 .flex()
                 .items_center()
@@ -768,7 +768,7 @@ pub fn render(
         action_rows.push(
             div()
                 .w_full()
-                .px(px(16.0))
+                .px(px(ROW_PAD_X))
                 .py(px(8.0))
                 .flex()
                 .items_center()
@@ -897,7 +897,7 @@ pub fn render(
         layout_rows.push(
             div()
                 .w_full()
-                .px(px(16.0))
+                .px(px(ROW_PAD_X))
                 .py(px(9.0))
                 .flex()
                 .items_center()

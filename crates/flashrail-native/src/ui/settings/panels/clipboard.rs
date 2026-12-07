@@ -7,7 +7,7 @@ use gpui_kit::{div, prelude::*, px, AnyElement, Context, Div};
 use crate::ui::guard::polled;
 use crate::ui::settings::controls::{
     confirm_button, editable_list, notice_banner, section, segmented, slider, text_field, toggle,
-    SegmentedOption,
+    SegmentedOption, ROW_PAD_X,
 };
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::SettingsView;
@@ -265,7 +265,7 @@ pub fn render(
     );
     let ignored_list = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(14.0))
         .child(editable_list(
             "clipboard-ignored-apps",
@@ -392,7 +392,7 @@ pub fn render(
     if let Some(note) = view.panels.clipboard_note.clone() {
         storage_rows.push(
             div()
-                .px(px(16.0))
+                .px(px(ROW_PAD_X))
                 .py(px(10.0))
                 .child(notice_banner(note, false, &t))
                 .into_any_element(),

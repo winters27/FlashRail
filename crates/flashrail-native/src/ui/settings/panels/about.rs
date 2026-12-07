@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 
 use crate::ui::guard::polled;
-use crate::ui::settings::controls::{notice_banner, section, CONTROL_RADIUS};
+use crate::ui::settings::controls::{notice_banner, section, CONTROL_RADIUS, ROW_PAD_X};
 use crate::ui::settings::panels;
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::SettingsView;
@@ -273,7 +273,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         build_rows.push(
             div()
                 .w_full()
-                .px(px(16.0))
+                .px(px(ROW_PAD_X))
                 .pb(px(12.0))
                 .child(
                     div()
@@ -298,7 +298,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
             build_rows.push(
                 div()
                     .w_full()
-                    .px(px(16.0))
+                    .px(px(ROW_PAD_X))
                     .pb(px(12.0))
                     .child(
                         div()
@@ -323,7 +323,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         build_rows.push(
             div()
                 .w_full()
-                .px(px(16.0))
+                .px(px(ROW_PAD_X))
                 .pb(px(12.0))
                 .child(notice_banner(SharedString::from(err), true, &t))
                 .into_any_element(),

@@ -15,7 +15,7 @@ use gpui_kit::{
 use crate::ui::guard::{guard, polled};
 use crate::ui::settings::controls::{
     confirm_button, notice_banner, section, select_trigger, text_field, toggle, SelectOption,
-    CONTROL_RADIUS,
+    CONTROL_RADIUS, ROW_PAD_X,
 };
 use crate::ui::settings::panels;
 use crate::ui::settings::search::RowAnchor;
@@ -489,7 +489,7 @@ pub fn render(
         provider_rows.push(
             div()
                 .w_full()
-                .px(px(16.0))
+                .px(px(ROW_PAD_X))
                 .pb(px(12.0))
                 .child(chips)
                 .into_any_element(),
@@ -499,7 +499,7 @@ pub fn render(
         provider_rows.push(
             div()
                 .w_full()
-                .px(px(16.0))
+                .px(px(ROW_PAD_X))
                 .pb(px(10.0))
                 .child(notice_banner(err, true, &t))
                 .into_any_element(),
@@ -533,7 +533,7 @@ pub fn render(
         provider_rows.push(
             div()
                 .w_full()
-                .px(px(16.0))
+                .px(px(ROW_PAD_X))
                 .py(px(10.0))
                 .flex()
                 .flex_wrap()

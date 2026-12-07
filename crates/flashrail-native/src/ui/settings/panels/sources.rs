@@ -4,7 +4,7 @@
 use gpui_kit::{div, prelude::*, px, AnyElement, Context, Div};
 
 use crate::ui::guard::polled;
-use crate::ui::settings::controls::{editable_list, section, toggle};
+use crate::ui::settings::controls::{editable_list, section, toggle, ROW_PAD_X};
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::SettingsView;
 
@@ -124,7 +124,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let folders_list =
         div()
             .w_full()
-            .px(px(16.0))
+            .px(px(ROW_PAD_X))
             .pb(px(14.0))
             .child(editable_list(
                 "sources-custom-folders",

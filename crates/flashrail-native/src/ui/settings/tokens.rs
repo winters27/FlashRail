@@ -26,6 +26,7 @@ pub const BREAKPOINT_NARROW: f32 = 740.0;
 pub const CONTENT_MAX_WIDTH: f32 = 668.0;
 pub const SECTION_GAP: f32 = 18.0;
 pub const SECTION_RADIUS: f32 = 8.0;
+pub const ROW_PAD_X: f32 = 14.0;
 pub const CONTROL_HEIGHT: f32 = 28.0;
 pub const CONTROL_HEIGHT_COMPACT: f32 = 26.0;
 pub const CONTROL_RADIUS: f32 = 6.0;

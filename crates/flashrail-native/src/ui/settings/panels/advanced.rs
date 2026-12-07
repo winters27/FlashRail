@@ -15,7 +15,7 @@ use gpui_kit::{
 use crate::ui::guard::polled;
 use crate::ui::settings::controls::{
     confirm_button, editable_list, key_recorder, notice_banner, section, select_trigger,
-    text_field, toggle, SelectOption, CONTROL_RADIUS,
+    text_field, toggle, SelectOption, CONTROL_RADIUS, ROW_PAD_X,
 };
 use crate::ui::settings::panels;
 use crate::ui::settings::search::RowAnchor;
@@ -85,7 +85,7 @@ pub fn render(
 
     let mut activity_list = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(14.0))
         .flex()
         .flex_col()
@@ -261,7 +261,7 @@ pub fn render(
 
     let mut index_rows_div = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(14.0))
         .flex()
         .flex_col()
@@ -549,7 +549,7 @@ pub fn render(
     );
     let hidden_list = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(14.0))
         .child(editable_list(
             "adv-excluded-list",
@@ -732,7 +732,7 @@ pub fn render(
 
     let diag_card = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .py(px(12.0))
         .flex()
         .flex_wrap()
@@ -898,7 +898,7 @@ pub fn render(
         data_rows.push(
             div()
                 .w_full()
-                .px(px(16.0))
+                .px(px(ROW_PAD_X))
                 .pb(px(10.0))
                 .child(notice_banner(err, true, &t))
                 .into_any_element(),
@@ -908,7 +908,7 @@ pub fn render(
         data_rows.push(
             div()
                 .w_full()
-                .px(px(16.0))
+                .px(px(ROW_PAD_X))
                 .pb(px(10.0))
                 .child(notice_banner(note, false, &t))
                 .into_any_element(),

@@ -13,6 +13,7 @@ use gpui_kit::{
 use crate::ui::guard::polled;
 use crate::ui::settings::controls::{
     confirm_button, notice_banner, section, segmented, text_field, SegmentedOption, CONTROL_RADIUS,
+    ROW_PAD_X,
 };
 use crate::ui::settings::panels;
 use crate::ui::settings::search::RowAnchor;
@@ -115,7 +116,7 @@ pub fn render(
         engine_rows.push(
             div()
                 .w_full()
-                .px(px(16.0))
+                .px(px(ROW_PAD_X))
                 .pb(px(10.0))
                 .child(notice_banner(err, true, &t))
                 .into_any_element(),
@@ -313,7 +314,7 @@ pub fn render(
 
     let mut voice_cards = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(14.0))
         .flex()
         .flex_col()

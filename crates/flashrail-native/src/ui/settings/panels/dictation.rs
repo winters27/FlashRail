@@ -17,7 +17,7 @@ use gpui_kit::{
 use crate::ui::guard::polled;
 use crate::ui::settings::controls::{
     confirm_button, key_recorder, notice_banner, section, segmented, select_trigger, text_field,
-    toggle, SegmentedOption, SelectOption, CONTROL_RADIUS,
+    toggle, SegmentedOption, SelectOption, CONTROL_RADIUS, ROW_PAD_X,
 };
 use crate::ui::settings::panels;
 use crate::ui::settings::search::RowAnchor;
@@ -348,7 +348,7 @@ pub fn render(
 
     let mut mic_list = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(14.0))
         .flex()
         .flex_col()
@@ -985,7 +985,7 @@ pub fn render(
 
     let mut model_cards = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(14.0))
         .flex()
         .flex_col()
@@ -1531,7 +1531,7 @@ pub fn render(
 
     let mut transcripts_list = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(12.0))
         .flex()
         .flex_col()

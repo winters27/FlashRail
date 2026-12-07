@@ -7,7 +7,7 @@ use flashrail_core::preferences::default_excluded_folders;
 use gpui_kit::{div, prelude::*, px, AnyElement, Context, Div, FontWeight};
 
 use crate::ui::guard::polled;
-use crate::ui::settings::controls::{editable_list, section, slider, toggle};
+use crate::ui::settings::controls::{editable_list, section, slider, toggle, ROW_PAD_X};
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::tokens::CONTROL_RADIUS;
 use crate::ui::settings::SettingsView;
@@ -296,7 +296,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
 
     let mut drives_body = div()
         .w_full()
-        .px(px(16.0))
+        .px(px(ROW_PAD_X))
         .pb(px(14.0))
         .flex()
         .flex_col()
@@ -422,7 +422,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let roots_list =
         div()
             .w_full()
-            .px(px(16.0))
+            .px(px(ROW_PAD_X))
             .pb(px(14.0))
             .child(editable_list(
                 "files-roots",
@@ -509,7 +509,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let excluded_list =
         div()
             .w_full()
-            .px(px(16.0))
+            .px(px(ROW_PAD_X))
             .pb(px(14.0))
             .child(editable_list(
                 "files-excluded",
@@ -578,7 +578,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let only_in_list =
         div()
             .w_full()
-            .px(px(16.0))
+            .px(px(ROW_PAD_X))
             .pb(px(14.0))
             .child(editable_list(
                 "files-only-in",
@@ -666,7 +666,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     if let Some(note) = view.panels.files_note.clone() {
         scope_rows.push(
             div()
-                .px(px(16.0))
+                .px(px(ROW_PAD_X))
                 .py(px(10.0))
                 .child(crate::ui::settings::controls::notice_banner(note, true, &t))
                 .into_any_element(),
