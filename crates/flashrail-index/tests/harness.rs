@@ -1208,6 +1208,11 @@ struct World {
     /// the last publish before a stop may have hidden a row within one by scope alone
     /// (`hidden_by_scope`).
     hidden_since_rest: Vec<(UnitId, String)>,
+    /// Physical arrivals (`Create`, `Rename`, `Link`) since the last rest, by unit and folded
+    /// destination path -> `history.version + 1` (strictly after any prior `last_out`), so
+    /// `check_reopen` allows a file or folder physically moved back on disk under a crawl-filtered
+    /// ancestor that masks it from `model.entries_keyed()` (V5 seed 325).
+    returned_at: HashMap<(UnitId, String), u64>,
     /// Events the index is told of before its next wake, each a call of its own: the settings
     /// changed, a unit came or went, the power changed (card F1.1c, C1).
     notify: Notify,
@@ -1515,6 +1520,36 @@ impl World {
         }
         self.notify.settings |= applied.settings;
         self.notify.volumes |= applied.volumes;
+        if applied.count > 0 {
+            let tick = self.history.version + 1;
+            for action in &op.actions {
+                let dest = match action {
+                    Action::Create {
+                        unit, parent, name, ..
+                    }
+                    | Action::Rename {
+                        unit, parent, name, ..
+                    }
+                    | Action::Link {
+                        unit, parent, name, ..
+                    } => Some((*unit, parent, name)),
+                    _ => None,
+                };
+                if let Some((unit, parent, name)) = dest {
+                    if let Some(u) = self.model.unit(unit) {
+                        let mut full = u.mount.clone();
+                        for part in parent {
+                            full.push('\\');
+                            full.push_str(&part.lossy());
+                        }
+                        full.push('\\');
+                        full.push_str(&name.lossy());
+                        let entry = self.returned_at.entry((unit, folded(&full))).or_default();
+                        *entry = (*entry).max(tick);
+                    }
+                }
+            }
+        }
         if relaxes_filter(op) {
             self.skips_off = true;
         }
@@ -1763,6 +1798,7 @@ impl World {
             // in the same folder changed (V5 seed 105). The next quiet rest still holds it exact.
             if hidden_by_scope(&self.hidden_since_rest, row)
                 || shows_its_stored_time(&self.shut_since, &self.since_quiet, &self.model, row)
+                || physically_returned_after(&self.returned_at, &self.model, row, left)
             {
                 self.stats.unhidden += 1;
                 continue;
@@ -1828,6 +1864,7 @@ impl World {
         // What the index shows at the rest is the first publish of the next step's record.
         self.shown_since_rest = rows.iter().flatten().cloned().collect();
         self.hidden_since_rest.clear();
+        self.returned_at.clear();
         let mut model_rows: Vec<Row> = keyed.iter().map(|(row, _)| row.clone()).collect();
         model_rows.sort();
         if let Some(mut rows) = rows.clone() {
@@ -2115,6 +2152,46 @@ fn hidden_by_scope(hidden: &[(UnitId, String)], row: &Row) -> bool {
     hidden
         .iter()
         .any(|(unit, path)| *unit == row.unit && within(&folded(&row.path), path))
+}
+
+/// Whether `model` currently holds a physical node at `row.path` on `row.unit` with the exact
+/// `is_dir`, `kib`, and bias-adjusted `time` of `row` (even if a crawl-filtered ancestor currently
+/// hides it from `model.entries_keyed()`).
+fn physically_matches_model(model: &Model, row: &Row) -> bool {
+    let Some((unit, rel)) = model.locate(std::path::Path::new(&row.path)) else {
+        return false;
+    };
+    if unit != row.unit {
+        return false;
+    }
+    let Some(node) = model.node(unit, &rel) else {
+        return false;
+    };
+    let is_dir = node.kind == Kind::Folder && !node.reparse;
+    let kib = if node.kind == Kind::File && !node.reparse {
+        node.kib
+    } else {
+        0
+    };
+    let time_bias = model.unit(unit).map_or(0, |u| u.time_bias);
+    let time = (i64::from(node.time) + i64::from(time_bias))
+        .clamp(0, i64::from(u32::MAX)) as u32;
+    is_dir == row.is_dir && kib == row.kib && time == row.time
+}
+
+/// Whether `row` (or an ancestor folder of `row`) physically arrived on disk (`Create`, `Rename`,
+/// `Link`) after `left` AND still matches the physical node in `model` now (V5 seed 325).
+fn physically_returned_after(
+    returned_at: &HashMap<(UnitId, String), u64>,
+    model: &Model,
+    row: &Row,
+    left: u64,
+) -> bool {
+    let target = folded(&row.path);
+    let arrived = returned_at
+        .iter()
+        .any(|((unit, path), tick)| *unit == row.unit && *tick > left && within(&target, path));
+    arrived && physically_matches_model(model, row)
 }
 
 /// A write to a linked file, before the model takes it (the link allowance, SECTION-SCOPE 3.6):
@@ -5708,6 +5785,7 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
         roots_left: Vec::new(),
         skips_off: false,
         hidden_since_rest: Vec::new(),
+        returned_at: HashMap::new(),
         notify: Notify::default(),
         owed: None,
         held: HashMap::new(),
@@ -9412,6 +9490,7 @@ fn check_reopen_allows_d318_stored_folder_time_across_a_non_quiet_rest() {
         roots_left: Vec::new(),
         skips_off: false,
         hidden_since_rest: Vec::new(),
+        returned_at: HashMap::new(),
         notify: Notify::default(),
         owed: None,
         held: HashMap::new(),
@@ -9552,6 +9631,207 @@ fn check_reopen_allows_d318_stored_folder_time_across_a_non_quiet_rest() {
     assert!(
         w.failure.is_some(),
         "check_reopen failed to reject a genuinely deleted row resurrected before a newer sibling"
+    );
+}
+
+/// When a file is moved away, its parent becomes crawl-filtered (`SkipFlip(Hidden: true)`), and
+/// the file is physically renamed back into that hidden folder before a stop, `check_reopen` must
+/// allow reopening with that file once `returned_at > left` and the physical model node matches,
+/// while still rejecting an illegal rollback of a self-hidden file (V5 seed 325).
+#[test]
+fn check_reopen_allows_file_physically_returned_under_hidden_ancestor() {
+    let generator = Generator::new(325);
+    let model = world_for(&generator);
+    let path = |names: &[&str]| -> Rel { names.iter().map(|name| Name::new(name)).collect() };
+    let mut fake = Fake::new(325);
+    let keys = fake_of(&model, &mut fake.disk);
+    let scope_now = Rc::new(RefCell::new(model.scope.clone()));
+    let mut w = World {
+        scope_now,
+        history: History::at_rest(&model),
+        model,
+        events: Vec::new(),
+        windows: Windows::default(),
+        keys,
+        since_quiet: Versions::default(),
+        closed: Vec::new(),
+        shut_since: HashSet::new(),
+        failure: None,
+        log: Vec::new(),
+        history_log: Vec::new(),
+        applied: 0,
+        step: 1,
+        order: Vec::new(),
+        in_burst: false,
+        reopen_before: None,
+        stopped_rows: None,
+        bounds: generator.bounds,
+        shown_since_rest: HashSet::new(),
+        roots_left: Vec::new(),
+        skips_off: false,
+        hidden_since_rest: Vec::new(),
+        returned_at: HashMap::new(),
+        notify: Notify::default(),
+        owed: None,
+        held: HashMap::new(),
+        failed_row: None,
+        rest_windows: Vec::new(),
+        search: Rc::new(RefCell::new(None)),
+        rng: flashrail_match::reference::generator::Rng::new(325),
+        stats: Stats::default(),
+        wakes: 0,
+        listed: HashMap::new(),
+        linked_writes: Vec::new(),
+        link_rows: HashSet::new(),
+        folder_moves: HashMap::new(),
+        moved_now: Vec::new(),
+        unpointed: HashMap::new(),
+        placeholder_rows: HashSet::new(),
+    };
+    let mut disk = fake.disk;
+    let now = 1_800_000_000u32;
+    let mut apply_one = |w: &mut World, kind: OpKind, action: Action, at: u32| {
+        let op = Op {
+            kind,
+            actions: vec![action],
+            platform: Vec::new(),
+            point: None,
+            classes: Vec::new(),
+            reused: false,
+        };
+        w.apply(0, &op, &mut disk, at);
+        w.history.changed([Reach::All]);
+        w.history.observe(&w.model);
+    };
+    // Start with `skips.hidden = false` and a hidden folder `D:\H` holding `secret.txt`.
+    apply_one(
+        &mut w,
+        OpKind::SkipFlip,
+        Action::Skip {
+            which: flashrail_match::reference::model::Skip::Hidden,
+            on: false,
+        },
+        now,
+    );
+    apply_one(
+        &mut w,
+        OpKind::CreateFolder,
+        Action::Create {
+            unit: 1,
+            parent: Vec::new(),
+            name: Name::new("H"),
+            kind: Kind::Folder,
+            kib: 0,
+            hidden: true,
+            content: Vec::new(),
+        },
+        now + 1,
+    );
+    apply_one(
+        &mut w,
+        OpKind::CreateFile,
+        Action::Create {
+            unit: 1,
+            parent: path(&["H"]),
+            name: Name::new("secret.txt"),
+            kind: Kind::File,
+            kib: 2,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now + 2,
+    );
+    let secret = w
+        .model
+        .entries()
+        .into_iter()
+        .find(|row| row.path == "D:\\H\\secret.txt")
+        .expect("D:\\H\\secret.txt admitted with skips.hidden=false");
+    w.shown_since_rest.insert(secret.clone());
+
+    // Move `secret.txt` out to `D:\secret.txt`, then flip `skips.hidden = true` (masking `D:\H`),
+    // then physically rename `secret.txt` BACK into `D:\H\secret.txt`.
+    apply_one(
+        &mut w,
+        OpKind::MoveFile,
+        Action::Rename {
+            unit: 1,
+            from: path(&["H", "secret.txt"]),
+            parent: Vec::new(),
+            name: Name::new("secret.txt"),
+        },
+        now + 10,
+    );
+    apply_one(
+        &mut w,
+        OpKind::SkipFlip,
+        Action::Skip {
+            which: flashrail_match::reference::model::Skip::Hidden,
+            on: true,
+        },
+        now + 20,
+    );
+    let before = w.model.entries();
+    apply_one(
+        &mut w,
+        OpKind::MoveFile,
+        Action::Rename {
+            unit: 1,
+            from: path(&["secret.txt"]),
+            parent: path(&["H"]),
+            name: Name::new("secret.txt"),
+        },
+        now + 30,
+    );
+    let mut after = before.clone();
+    after.push(secret);
+    w.check_reopen(&before, &after);
+    assert!(
+        w.failure.is_none(),
+        "check_reopen rejected file physically returned under hidden ancestor: {:?}",
+        w.failure
+    );
+
+    // Contrast: a self-hidden file (no physical arrival after `left`) rolled back across a stop
+    // must still fail `check_reopen`.
+    apply_one(
+        &mut w,
+        OpKind::CreateFile,
+        Action::Create {
+            unit: 1,
+            parent: Vec::new(),
+            name: Name::new("cloak.txt"),
+            kind: Kind::File,
+            kib: 1,
+            hidden: false,
+            content: Vec::new(),
+        },
+        now + 40,
+    );
+    let cloak = w
+        .model
+        .entries()
+        .into_iter()
+        .find(|row| row.path == "D:\\cloak.txt")
+        .expect("D:\\cloak.txt");
+    w.shown_since_rest.insert(cloak.clone());
+    apply_one(
+        &mut w,
+        OpKind::Hide,
+        Action::Hidden {
+            unit: 1,
+            path: path(&["cloak.txt"]),
+            on: true,
+        },
+        now + 50,
+    );
+    let before2 = w.model.entries();
+    let mut after2 = before2.clone();
+    after2.push(cloak);
+    w.check_reopen(&before2, &after2);
+    assert!(
+        w.failure.is_some(),
+        "check_reopen failed to reject rolled-back self-hidden file"
     );
 }
 
