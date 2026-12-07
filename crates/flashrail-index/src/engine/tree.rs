@@ -1398,7 +1398,7 @@ pub fn current_tree(
         let Some(record) = tables.folders.get(&child) else {
             continue;
         };
-        if record.header.outcome == Outcome::Unlisted || record.header.stamp <= durable(lister) {
+        if record.header.parent == 0 || record.header.stamp <= durable(lister) {
             continue;
         }
         let mut here = tree
@@ -1556,7 +1556,7 @@ pub fn current_tree(
             continue;
         }
         let parent_key = base.folder_key(parent);
-        if record.header.stamp > tables.content_stamp(parent_key)
+        if record.header.stamp > durable(parent_key)
             && !(record.header.parent == parent_key
                 && same_name(tree.case_of(base, parent_key), record.header.name, name))
         {
@@ -1665,7 +1665,7 @@ pub fn current_tree(
                         // disproves `(folder, name)` (V5 seeds 2015 and 158).
                         if tables.folders.get(&key).is_some_and(|record| {
                             record.header.parent != 0
-                                && record.header.stamp > tables.content_stamp(folder)
+                                && record.header.stamp > durable(folder)
                                 && !(record.header.parent == folder
                                     && same_name(case, record.header.name, name))
                         }) {

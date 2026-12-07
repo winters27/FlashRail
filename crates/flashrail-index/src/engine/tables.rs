@@ -703,9 +703,14 @@ impl<'a> Read<'a> {
         let folder = self.folders.get(&key)?;
         if !tree.is_placed(&self.base, key) && !tree.owes(key) {
             let ordinal = folder.ordinal?;
+            let stamp = if tree.owed.is_empty() {
+                self.floor
+            } else {
+                folder.header.stamp
+            };
             let header = Header {
                 outcome: Outcome::Unlisted,
-                stamp: self.content_stamp(key),
+                stamp,
                 ..folder.header.owned()
             };
             return Some(Repl {

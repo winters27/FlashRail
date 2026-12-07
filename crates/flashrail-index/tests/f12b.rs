@@ -7197,6 +7197,99 @@ fn a_moved_folder_relisted_unlisted_does_not_resurrect_at_its_old_parent() {
     }
 }
 
+/// Moving a base-baked `Kind::Partial` placeholder folder out, listing it at its temporary parent
+/// (`stamp > floor`), moving it back into its base parent and settling, then running a list
+/// rewrite and reopening after `Kill` must not let the unplaced `Unlisted` marker's stamp stay
+/// above `floor` and suppress the returned base entry (V5 seed 940).
+#[test]
+fn a_rewrite_and_reopen_keep_a_returned_placeholder_entry() {
+    let has_row = |engine: &Engine, fake: &Fake, want: &str| {
+        engine
+            .search()
+            .rows(&fake.store)
+            .expect("rows")
+            .iter()
+            .any(|row| row.path == want)
+    };
+    let mut fake = small(SourceKind::Journal);
+    made(&mut fake, "parent", true, 10);
+    made(&mut fake, "parent\\p", true, 10);
+    made(&mut fake, "other", true, 10);
+    assert!(fake.disk.apply(
+        &FsOp::Recall {
+            unit: 0,
+            path: names_of("parent\\p"),
+            on: true,
+        },
+        10,
+    ));
+    let sc = scope();
+    let mut engine = engine_on(&mut fake, sc.clone(), 16);
+    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    engine.index.start(true);
+    assert!(rested(&mut engine, &mut fake), "rebuild did not settle");
+    assert!(
+        has_row(&engine, &fake, "C:\\parent\\p"),
+        "precondition: C:\\parent\\p must answer after rebuild"
+    );
+
+    // Move `p` to `other\p`, hydrate so it gets listed there (`stamp > floor`), dehydrate it back
+    // to `Partial`, then move it back to `parent\p` and settle so `parent` equals its base again.
+    assert!(fake.disk.apply(
+        &FsOp::Rename {
+            unit: 0,
+            from: names_of("parent\\p"),
+            parent: names_of("other"),
+            name: utf16("p"),
+        },
+        20,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Recall {
+            unit: 0,
+            path: names_of("other\\p"),
+            on: false,
+        },
+        21,
+    ));
+    assert!(rested(&mut engine, &mut fake), "move to other did not settle");
+    assert!(fake.disk.apply(
+        &FsOp::Recall {
+            unit: 0,
+            path: names_of("other\\p"),
+            on: true,
+        },
+        22,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Rename {
+            unit: 0,
+            from: names_of("other\\p"),
+            parent: names_of("parent"),
+            name: utf16("p"),
+        },
+        23,
+    ));
+    assert!(rested(&mut engine, &mut fake), "return to parent did not settle");
+    assert!(
+        has_row(&engine, &fake, "C:\\parent\\p"),
+        "precondition: C:\\parent\\p must answer after return"
+    );
+
+    // Rewrite compacts base-equal `parent` down to `floor`; `Kill` wipes non-durable `t-stamps`.
+    engine.index.start(false);
+    assert!(rested(&mut engine, &mut fake), "rewrite did not settle");
+    drop(engine);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+    let reopened = engine_on(&mut fake, sc, 16);
+    assert!(
+        has_row(&reopened, &fake, "C:\\parent\\p"),
+        "C:\\parent\\p was suppressed after rewrite + Kill reopen"
+    );
+}
+
 /// `\G\.ignore` (`*.tmp`) and `\G\H\I\a.tmp`: keys 1 (the root), 2 (G), 3 (H) and 4 (I).
 fn ignored_tree() -> Fake {
     let mut ignore = leaf(".ignore");

@@ -7077,6 +7077,7 @@
         "a_repository_s_exclude_changed_outside_any_listing_is_read_again",
         "a_repository_the_index_holds_is_followed_from_a_start",
         "a_repository_whose_git_is_renamed_away_is_let_go",
+        "a_rewrite_and_reopen_keep_a_returned_placeholder_entry",
         "a_root_below_a_placeholder_and_a_refused_folder_answers",
         "a_root_removed_below_a_blind_folder_keeps_its_rows",
         "a_root_s_way_and_a_newer_word_below_are_asked_alone",
