@@ -191,6 +191,17 @@ pub struct UnitBatch {
     pub cursor: Option<Cursor>,
 }
 
+/// Per-unit outcome of [`Index::batch_kept`]: which units committed to disk (`committed`), whether
+/// any unit appended bytes (`appended`), and the first non-`Stopped` store error (`error`), so
+/// `Engine::wake_inner` lands already-committed units instead of undoing them under partial
+/// `DiskFull` failure (V5 seed 217).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BatchOutcome {
+    pub appended: bool,
+    pub committed: Vec<u32>,
+    pub error: Option<StoreError>,
+}
+
 /// What a unit's `COMMIT` keeps besides its cursor and stamp counter (SECTION-SCOPE 1.3, R7 5.1):
 /// the crawl flag, the read cursor's USN when the compare crawl began, and the pending set. A
 /// scope-only append repeats the last durable one.
@@ -1548,14 +1559,19 @@ impl Index {
         io: &mut dyn EngineIo,
         batches: Vec<UnitBatch>,
     ) -> Result<bool, StoreError> {
-        self.batch_kept(io, batches, &BTreeMap::new())
+        let outcome = self.batch_kept(io, batches, &BTreeMap::new())?;
+        match outcome.error {
+            Some(error) => Err(error),
+            None => Ok(outcome.appended),
+        }
     }
 
     /// [`Index::batch`], with what each unit's `COMMIT` keeps (`kept`, by unit), whether that
     /// `COMMIT` is written when the unit's listings append no `REPL`, and when its compare crawl
     /// ends with this batch, the switches (D332) and global-excludes fingerprint (D334) it was
     /// listed under (applied to the unit's scope only once the flush lands, D342). A unit not in
-    /// `kept` repeats what its last kept.
+    /// `kept` repeats what its last kept. Returns [`BatchOutcome`] so a partial multi-unit failure
+    /// still reports every unit whose `unit_batch` already committed (V5 seed 217).
     pub fn batch_kept(
         &mut self,
         io: &mut dyn EngineIo,
@@ -1569,14 +1585,28 @@ impl Index {
                 Option<BTreeMap<u64, u32>>,
             ),
         >,
-    ) -> Result<bool, StoreError> {
-        self.heal(io)?;
+    ) -> Result<BatchOutcome, StoreError> {
+        match self.heal(io) {
+            Ok(()) => {}
+            Err(StoreError::Stopped) => return Err(StoreError::Stopped),
+            Err(error) => {
+                return Ok(BatchOutcome {
+                    appended: false,
+                    committed: Vec::new(),
+                    error: Some(error),
+                });
+            }
+        }
         let mut changed = false;
+        let mut committed = Vec::with_capacity(batches.len());
         let mut failure = None;
         for batch in batches {
             let unit = batch.unit;
             match self.unit_batch(io, batch, kept.get(&unit)) {
-                Ok(appended) => changed |= appended,
+                Ok(appended) => {
+                    changed |= appended;
+                    committed.push(unit);
+                }
                 Err(StoreError::Stopped) => return Err(StoreError::Stopped),
                 Err(error) => {
                     failure = Some(error);
@@ -1585,28 +1615,38 @@ impl Index {
             }
         }
         if changed {
-            self.publish(io)?;
-        }
-        self.after_batch(io)?;
-        match failure {
-            Some(error) => {
-                // A store that refused the batch refuses the job's writes too: its next step
-                // waits for a wake that happens anyway, as the batch does.
-                if self.job.is_some() {
-                    self.blocked = true;
-                    self.blocked_by = Some(error);
+            match self.publish(io) {
+                Ok(()) => {}
+                Err(StoreError::Stopped) => return Err(StoreError::Stopped),
+                Err(error) => {
+                    failure.get_or_insert(error);
                 }
-                Err(error)
-            }
-            None => {
-                // The store took this batch's writes: a job it refused goes on. A batch that
-                // wrote nothing says nothing of the store, and leaves the job waiting.
-                if changed {
-                    self.blocked = false;
-                }
-                Ok(changed)
             }
         }
+        match self.after_batch(io) {
+            Ok(()) => {}
+            Err(StoreError::Stopped) => return Err(StoreError::Stopped),
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
+        }
+        if let Some(error) = failure {
+            // A store that refused the batch refuses the job's writes too: its next step
+            // waits for a wake that happens anyway, as the batch does.
+            if self.job.is_some() {
+                self.blocked = true;
+                self.blocked_by = Some(error);
+            }
+        } else if changed {
+            // The store took this batch's writes: a job it refused goes on. A batch that
+            // wrote nothing says nothing of the store, and leaves the job waiting.
+            self.blocked = false;
+        }
+        Ok(BatchOutcome {
+            appended: changed,
+            committed,
+            error: failure,
+        })
     }
 
     fn unit_batch(

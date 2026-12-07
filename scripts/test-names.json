@@ -7045,6 +7045,7 @@
         "a_nested_root_stays_through_every_scope_change",
         "a_paid_region_folds_while_it_pays",
         "a_panic_in_a_build_ends_it",
+        "a_partial_multi_unit_batch_lands_the_committed_unit_under_disk_full",
         "a_pending_folder_waits_longer_and_keeps_its_debt",
         "a_pending_set_overflows_once",
         "a_place_is_24_bytes_and_its_name",

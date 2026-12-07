@@ -49,7 +49,7 @@ use super::crawl::{
     exclude_read, step_chunk, ChunkOutcome, CrawlState, Filters, GlobalRead, OnDisk, RuleCache,
     Site,
 };
-use super::index::{guarded, Bounds, Index, Kept, Scope, UnitBatch, UnitMeta};
+use super::index::{guarded, BatchOutcome, Bounds, Index, Kept, Scope, UnitBatch, UnitMeta};
 use super::pending::PendingSet;
 use super::publish::Search;
 use super::records::{self, Entry, Kind, Outcome, COMMIT_CRAWL};
@@ -680,67 +680,73 @@ impl Engine {
                 Ok(())
             });
         }
-        let landed = if batches.is_empty() {
-            Ok(false)
+        let batched: HashSet<UnitId> = batches.iter().map(|batch| batch.unit).collect();
+        let outcome = if batches.is_empty() {
+            BatchOutcome::default()
         } else {
-            self.index.batch_kept(io, batches, &kept)
+            self.index.batch_kept(io, batches, &kept)?
         };
-        match landed {
-            Ok(appended) => {
-                worked |= appended;
-                for (id, chunk) in chunks {
-                    if let Some((pending, overflowed, early)) = after.remove(&id) {
-                        self.landed(io.stored(), id, chunk, pending, overflowed, early)?;
+        worked |= outcome.appended;
+        let mut undone: Vec<(UnitId, Chunk)> = Vec::new();
+        for (id, chunk) in chunks {
+            if !batched.contains(&id) || outcome.committed.contains(&id) {
+                if let Some((pending, overflowed, early)) = after.remove(&id) {
+                    self.landed(io.stored(), id, chunk, pending, overflowed, early)?;
+                }
+            } else {
+                undone.push((id, chunk));
+            }
+        }
+        if !undone.is_empty() {
+            self.undo(io, undone);
+        }
+        if !case_flipped.is_empty() {
+            let mut flipped_repos: Vec<(UnitId, u64)> = Vec::new();
+            let mut flipped_global = false;
+            for (unit, key, names) in &case_flipped {
+                if !outcome.committed.contains(unit) {
+                    continue;
+                }
+                for watched in &self.watched {
+                    if watched.unit == *unit
+                        && (watched.key == *key || same_names(names, &watched.names))
+                    {
+                        match watched.repo {
+                            Some(repo) if !flipped_repos.contains(&repo) => {
+                                flipped_repos.push(repo)
+                            }
+                            Some(_) => {}
+                            None => flipped_global = true,
+                        }
                     }
                 }
-                if !case_flipped.is_empty() {
-                    let mut flipped_repos: Vec<(UnitId, u64)> = Vec::new();
-                    let mut flipped_global = false;
-                    for (unit, key, names) in &case_flipped {
-                        for watched in &self.watched {
-                            if watched.unit == *unit
-                                && (watched.key == *key || same_names(names, &watched.names))
-                            {
-                                match watched.repo {
-                                    Some(repo) if !flipped_repos.contains(&repo) => {
-                                        flipped_repos.push(repo)
-                                    }
-                                    Some(_) => {}
-                                    None => flipped_global = true,
-                                }
+                for missing in &self.missing {
+                    if missing.unit == *unit
+                        && (same_names(names, &missing.names)
+                            || (names.len() < missing.names.len()
+                                && same_names(names, &missing.names[..names.len()])))
+                    {
+                        match missing.repo {
+                            Some(repo) if !flipped_repos.contains(&repo) => {
+                                flipped_repos.push(repo)
                             }
+                            Some(_) => {}
+                            None => flipped_global = true,
                         }
-                        for missing in &self.missing {
-                            if missing.unit == *unit
-                                && (same_names(names, &missing.names)
-                                    || (names.len() < missing.names.len()
-                                        && same_names(names, &missing.names[..names.len()])))
-                            {
-                                match missing.repo {
-                                    Some(repo) if !flipped_repos.contains(&repo) => {
-                                        flipped_repos.push(repo)
-                                    }
-                                    Some(_) => {}
-                                    None => flipped_global = true,
-                                }
-                            }
-                        }
-                    }
-                    if flipped_global {
-                        self.global_heard = true;
-                        worked = true;
-                    }
-                    if !flipped_repos.is_empty() {
-                        self.reread(io, flipped_repos);
-                        worked = true;
                     }
                 }
             }
-            Err(StoreError::Stopped) => return Err(StoreError::Stopped),
-            Err(error) => {
-                self.undo(io, chunks);
-                return Err(error);
+            if flipped_global {
+                self.global_heard = true;
+                worked = true;
             }
+            if !flipped_repos.is_empty() {
+                self.reread(io, flipped_repos);
+                worked = true;
+            }
+        }
+        if let Some(error) = outcome.error {
+            return Err(error);
         }
         if lost {
             self.volumes_changed(io)?;

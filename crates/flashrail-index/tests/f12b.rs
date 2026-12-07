@@ -7370,6 +7370,107 @@ fn a_failed_crawl_end_does_not_mark_the_unit_crawled() {
     );
 }
 
+/// Under partial `DiskFull` across two units where unit 0's `COMMIT`-only append fits in its
+/// existing file capacity while unit 1 hits `StoreError::Full`, `Engine::wake_inner` must land
+/// unit 0's `follow.pending` instead of undoing all units; otherwise a subsequent depart/arrive
+/// wipes unit 0's `owed` and overwrites its durable `COMMIT.pending` with `[]`, permanently
+/// losing updates inside the busy folder (V5 seed 217).
+#[test]
+fn a_partial_multi_unit_batch_lands_the_committed_unit_under_disk_full() {
+    let model = seeds_world(None);
+    let mut fake = Fake::new(217);
+    common::world::fake_of(&model, &mut fake.disk);
+    let mut engine = open_as_model(&mut fake, &model, 64);
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "initial multi-unit crawl did not settle"
+    );
+    // Unit 0 (`C:`) has `Users\me\Documents\report final.docx`; make `Documents` busy and edit
+    // `report final.docx` so unit 0 wants a tiny `COMMIT`-only forced append recording
+    // `pending = [(Documents, false)]` (fits within existing `unit.len` without growing).
+    let docs = names_of("Users\\me\\Documents");
+    let docs_key = fake.disk.node(0, &docs).expect("Documents on C:").key as u64;
+    assert!(
+        fake.disk.hold_busy(0, &docs, u64::MAX, false).is_some(),
+        "Documents was not held busy"
+    );
+    assert!(fake.disk.apply(
+        &FsOp::Write {
+            unit: 0,
+            path: names_of("Users\\me\\Documents\\report final.docx"),
+            kib: 777,
+        },
+        1_800_000_001,
+    ));
+    // On unit 1 (`D:`), create a large burst of new files so unit 1's `REPL` append must grow
+    // past its existing file capacity and hit `StoreError::Full`.
+    for i in 0..120 {
+        assert!(fake.disk.apply(
+            &FsOp::Create {
+                unit: 1,
+                parent: Vec::new(),
+                name: utf16(&format!("pad-long-filename-to-force-growth-{i:04}.txt")),
+                folder: false,
+                kib: 1,
+                hidden: false,
+                content: Vec::new(),
+            },
+            1_800_000_002,
+        ));
+    }
+    let before_cursor_0 = engine.index.cursor(0);
+    let before_cursor_1 = engine.index.cursor(1);
+    // Flip `full = true` so unit 0's tiny `COMMIT` commits while unit 1's large `REPL` fails with
+    // `StoreError::Full`.
+    fake.store.full = true;
+    let _ = engine.wake(&mut fake);
+    assert_ne!(
+        engine.index.cursor(0),
+        before_cursor_0,
+        "precondition: unit 0's COMMIT-only batch should fit and commit under DiskFull"
+    );
+    assert_eq!(
+        engine.index.cursor(1),
+        before_cursor_1,
+        "precondition: unit 1's growing REPL batch should fail under DiskFull"
+    );
+    let kept_0 = engine.index.kept(0).expect("kept 0");
+    assert!(
+        kept_0.pending.iter().any(|(k, _)| *k == docs_key),
+        "unit 0 committed cursor without Documents in kept.pending: {:?}",
+        kept_0.pending
+    );
+    assert!(
+        engine
+            .pending(0)
+            .is_some_and(|p| p.get(docs_key).is_some()),
+        "unit 0 committed Documents to disk but undo dropped it from in-memory follow.pending"
+    );
+    // Depart and re-arrive unit 0 (clearing `follow.owed`, keeping `follow.pending`), free
+    // `Documents` and `full`, and verify `report final.docx` updates to `kib = 777`.
+    assert!(fake.disk.apply(&FsOp::Present { unit: 0, on: false }, 1_800_000_003));
+    engine.volumes_changed(&mut fake).expect("depart unit 0");
+    assert!(fake.disk.apply(&FsOp::Present { unit: 0, on: true }, 1_800_000_004));
+    engine.volumes_changed(&mut fake).expect("arrive unit 0");
+    fake.disk.unit_mut(0).expect("unit 0").busy.clear();
+    fake.store.full = false;
+    fake.clock.millis += 600_000;
+    engine.summon(&mut fake).expect("summon");
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "re-arrival after partial DiskFull did not settle"
+    );
+    let rows = engine.index.search().rows(&fake.store).expect("rows");
+    let report = rows
+        .iter()
+        .find(|row| row.path == "C:\\Users\\me\\Documents\\report final.docx")
+        .expect("report final.docx answers");
+    assert_eq!(
+        report.kib, 777,
+        "report final.docx stayed stale because partial DiskFull undid unit 0's committed pending set"
+    );
+}
+
 /// A folder listed deep from a wake record earlier in a chunk must be listed again when an
 /// ancestor's rule file changes later in the same chunk (D342, seed 464).
 #[test]
