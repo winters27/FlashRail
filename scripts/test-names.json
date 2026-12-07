@@ -7019,6 +7019,7 @@
         "a_debt_moved_below_a_sibling_is_asked_again",
         "a_debt_placed_by_a_later_chunk_is_asked_again",
         "a_debt_renamed_in_its_own_wake_is_paid",
+        "a_deleted_pointer_cycle_does_not_livelock_parents_of",
         "a_digest_mark_starts_at_the_quiet",
         "a_due_rebuild_waits_for_power_space_and_its_unit",
         "a_failed_append_past_a_growth_leaks_no_mapping",

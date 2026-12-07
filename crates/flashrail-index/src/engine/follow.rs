@@ -1278,8 +1278,33 @@ impl Engine {
                         continue;
                     };
                     let key = *key as u64;
-                    let pointer = guarded(|| Ok(tables.read(store)?.pointer(key)))?.flatten();
-                    if let Some((parent, _)) = pointer.filter(|(parent, _)| *parent != 0) {
+                    // Walk the `tables.pointer` chain to verify it is acyclic before queueing
+                    // `first`: two folders that swapped parent/child roles before both were
+                    // deleted can form a pointer cycle (`a <-> b`) that would otherwise bounce
+                    // `Gone -> parents_of -> Gone` forever (V5 seed 1257).
+                    let parent = guarded(|| {
+                        let read = tables.read(store)?;
+                        let Some((first, _)) = read.pointer(key).filter(|(p, _)| *p != 0) else {
+                            return Ok(None);
+                        };
+                        let mut seen: HashSet<u64> = HashSet::from([key]);
+                        if !seen.insert(first) {
+                            return Ok(None);
+                        }
+                        let mut at = first;
+                        while let Some((above, _)) = read.pointer(at) {
+                            if above == 0 {
+                                break;
+                            }
+                            if !seen.insert(above) || seen.len() > CLIMB_LIMIT {
+                                return Ok(None);
+                            }
+                            at = above;
+                        }
+                        Ok(Some(first))
+                    })?
+                    .flatten();
+                    if let Some(parent) = parent {
                         out.push(Target::Key(u128::from(parent)));
                     }
                 }

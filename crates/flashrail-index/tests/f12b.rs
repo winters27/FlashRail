@@ -6955,6 +6955,75 @@ fn a_d330_parent_time_update_runs_across_case_insensitive_ancestor_case_rename()
     );
 }
 
+/// Two folders that swapped parent/child roles (forming a 2-cycle `a <-> b` in `tables.pointer`)
+/// before both are deleted must not livelock `Engine::parents_of` on `Gone -> parent -> Gone`
+/// (V5 seed 1257).
+#[test]
+fn a_deleted_pointer_cycle_does_not_livelock_parents_of() {
+    let mut fake = small(SourceKind::Journal);
+    made(&mut fake, "box", true, 10);
+    made(&mut fake, "p1", true, 10);
+    made(&mut fake, "p1\\p2", true, 10);
+    made(&mut fake, "p1\\p2\\leaf.txt", false, 10);
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+
+    // Hold `p1\p2` busy, move `p2` into `box\p2`, then move `p1` inside `box\p2\p1` and wake so
+    // `p1` is listed with `pointer(p1) = p2` while `p2` (busy) still holds `pointer(p2) = p1`.
+    assert!(
+        fake.disk
+            .hold_busy(0, &names_of("p1\\p2"), u64::MAX, false)
+            .is_some(),
+        "hold p1\\p2 busy"
+    );
+    assert!(fake.disk.apply(
+        &FsOp::Rename {
+            unit: 0,
+            from: names_of("p1\\p2"),
+            parent: names_of("box"),
+            name: utf16("p2"),
+        },
+        20,
+    ));
+    assert!(fake.disk.apply(
+        &FsOp::Rename {
+            unit: 0,
+            from: names_of("p1"),
+            parent: names_of("box\\p2"),
+            name: utf16("p1"),
+        },
+        21,
+    ));
+    for _ in 0..8 {
+        if engine.wake(&mut fake) == Woke::Idle {
+            break;
+        }
+    }
+
+    // Delete `box` (removing both `p2` and `p1`) and un-busy `p2`; waking must settle instead of
+    // bouncing `p1 <-> p2` forever in `parents_of`.
+    fake.disk.unit_mut(0).unwrap().busy.clear();
+    assert!(fake.disk.apply(
+        &FsOp::Delete {
+            unit: 0,
+            path: names_of("box"),
+        },
+        30,
+    ));
+    fake.clock.advance(60_000);
+    assert!(
+        rested_in(&mut engine, &mut fake, 64),
+        "engine livelocked on deleted pointer cycle p1 <-> p2"
+    );
+    let answered = paths(&engine.index, &fake);
+    assert!(
+        !answered
+            .iter()
+            .any(|p| p.starts_with("C:\\box") || p.starts_with("C:\\p1")),
+        "deleted cycle folders still answering: {answered:?}"
+    );
+}
+
 /// `\G\.ignore` (`*.tmp`) and `\G\H\I\a.tmp`: keys 1 (the root), 2 (G), 3 (H) and 4 (I).
 fn ignored_tree() -> Fake {
     let mut ignore = leaf(".ignore");
