@@ -920,15 +920,9 @@ fn chunk<P: EngineIo + Lister>(
         if let Target::Path(names) = &item.target {
             if let Some((last, above)) = names.split_last() {
                 if last.contains(&u16::from(b'~')) {
-                    let same_parent = |one: &[Vec<u16>], two: &[Vec<u16>]| {
-                        one.len() == two.len()
-                            && one.iter().zip(two).all(|(a, b)| {
-                                same_name(false, &records::wtf8(a), &records::wtf8(b))
-                            })
-                    };
                     if let Some((_, deep)) = alias_parents
                         .iter_mut()
-                        .find(|(parent, _)| same_parent(parent, above))
+                        .find(|(parent, _)| same_path_folded(parent, above))
                     {
                         *deep |= item.deep;
                     } else {
@@ -940,6 +934,7 @@ fn chunk<P: EngineIo + Lister>(
     }
     let alias_asked = !alias_parents.is_empty();
     let mut aliases: Vec<(Vec<Vec<u16>>, Vec<u16>, Vec<u16>)> = Vec::new();
+    let mut busy_parents: Vec<Vec<Vec<u16>>> = Vec::new();
     let mut stack: Vec<Item> = Vec::new();
     // Each folder listed in this chunk, whether deep, and the `rules_gen` it was judged under:
     // one listed deep under the current rules is not listed again, but any folder whose cached
@@ -989,11 +984,51 @@ fn chunk<P: EngineIo + Lister>(
         if first.is_none() {
             first = Some(io.clock_now_ms());
         }
+        let (item, did_expand) = expanded(&aliases, item);
+        // When an alias's parent was `Busy` or `Failed` earlier in this chunk, its listing did not
+        // populate `aliases`, so asking `io.list` for the unexpanded 8.3 alias would return `Gone`
+        // and discard it forever. Defer both the parent and the alias child to `out.busy_paths`
+        // until the parent frees (V5 seed 2824).
+        if !did_expand && !busy_parents.is_empty() {
+            if let Target::Path(names) = &item.target {
+                if let Some((last, above)) = names.split_last() {
+                    if last.contains(&u16::from(b'~'))
+                        && busy_parents.iter().any(|p| same_path_folded(p, above))
+                    {
+                        out.any_failed = true;
+                        let parent_target = Target::Path(above.to_vec());
+                        if !out.busy_paths.iter().any(|(t, _)| t == &parent_target) {
+                            out.busy_paths.push((parent_target, false));
+                        }
+                        if !busy_parents.iter().any(|p| same_path_folded(p, names)) {
+                            busy_parents.push(names.clone());
+                        }
+                        out.busy_paths.push((item.target, item.deep));
+                        continue;
+                    }
+                }
+            }
+        }
         count += 1;
-        let item = expanded(&aliases, item);
         let stamp = index.take_stamp(site.unit);
         let listing = io.list(site.unit, &item.target);
         if alias_asked {
+            if matches!(listing.outcome, Outcome::Busy | Outcome::Failed(_)) {
+                let path = if !listing.path.is_empty() {
+                    Some(listing.path.clone())
+                } else if let Target::Path(names) = &item.target {
+                    Some(names.clone())
+                } else if matches!(item.target, Target::Key(key) if key as u64 == site.root) {
+                    Some(Vec::new())
+                } else {
+                    None
+                };
+                if let Some(path) = path {
+                    if !busy_parents.iter().any(|p| same_path_folded(p, &path)) {
+                        busy_parents.push(path);
+                    }
+                }
+            }
             aliases.extend(listing.children.iter().filter_map(|child| {
                 let short = child.short.as_ref()?;
                 Some((listing.path.clone(), short.clone(), child.name.clone()))
@@ -1025,29 +1060,37 @@ fn chunk<P: EngineIo + Lister>(
     Ok(())
 }
 
+fn same_path_folded(one: &[Vec<u16>], two: &[Vec<u16>]) -> bool {
+    one.len() == two.len()
+        && one
+            .iter()
+            .zip(two)
+            .all(|(a, b)| same_name(false, &records::wtf8(a), &records::wtf8(b)))
+}
+
 /// An item whose path ends in an alias a listing of its parent reported: the same item by the
-/// long name (design 5.2). Names are compared folded, as a watch spells them.
-fn expanded(aliases: &[(Vec<Vec<u16>>, Vec<u16>, Vec<u16>)], item: Item) -> Item {
+/// long name (design 5.2), plus whether an alias expansion occurred. Names are compared folded,
+/// as a watch spells them.
+fn expanded(aliases: &[(Vec<Vec<u16>>, Vec<u16>, Vec<u16>)], item: Item) -> (Item, bool) {
     let Target::Path(names) = &item.target else {
-        return item;
+        return (item, false);
     };
     let Some((last, above)) = names.split_last() else {
-        return item;
-    };
-    let same = |one: &[u16], two: &[u16]| {
-        same_name(false, &records::wtf8(one), &records::wtf8(two))
+        return (item, false);
     };
     let found = aliases.iter().find(|(parent, short, _)| {
-        same(short, last)
-            && parent.len() == above.len()
-            && parent.iter().zip(above).all(|(one, two)| same(one, two))
+        same_name(false, &records::wtf8(short), &records::wtf8(last))
+            && same_path_folded(parent, above)
     });
     match found {
-        Some((parent, _, name)) => Item {
-            target: Target::Path([parent.as_slice(), std::slice::from_ref(name)].concat()),
-            ..item
-        },
-        None => item,
+        Some((parent, _, name)) => (
+            Item {
+                target: Target::Path([parent.as_slice(), std::slice::from_ref(name)].concat()),
+                ..item
+            },
+            true,
+        ),
+        None => (item, false),
     }
 }
 

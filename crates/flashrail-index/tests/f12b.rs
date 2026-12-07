@@ -7452,6 +7452,79 @@ fn a_write_through_a_newly_rooted_unknown_folder_updates_its_hard_link() {
     );
 }
 
+/// On a `SourceKind::Watch` unit, when a `Modified` record arrives naming a child by its 8.3
+/// short alias while its parent is `Busy`, `crawl::chunk` must defer both parent and alias child
+/// to `busy_paths` instead of calling `io.list` on the unexpanded alias and discarding it as
+/// `Gone` (V5 seed 2824).
+#[test]
+fn an_83_alias_watch_record_defers_when_its_parent_is_busy() {
+    let mut fake = small(SourceKind::Watch);
+    made(&mut fake, "parent", true, 10);
+    made(&mut fake, "parent\\_.AO~879.bak", true, 10);
+    made(&mut fake, "parent\\_.AO~879.bak\\child.txt", false, 10);
+    assert!(fake.disk.apply(
+        &FsOp::Refused {
+            unit: 0,
+            path: names_of("parent\\_.AO~879.bak"),
+            on: true,
+            record: false,
+        },
+        10,
+    ));
+    let mut engine = engine_on(&mut fake, scope(), 16);
+    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        !paths(&engine.index, &fake).contains(&"C:\\parent\\_.AO~879.bak\\child.txt".to_string()),
+        "precondition: child.txt must be hidden while _.AO~879.bak is Refused"
+    );
+
+    let alias = fake
+        .disk
+        .node(0, &names_of("parent\\_.AO~879.bak"))
+        .expect("target folder")
+        .short
+        .clone()
+        .expect("8.3 short alias for _.AO~879.bak");
+    assert!(
+        alias.contains(&u16::from(b'~')),
+        "expected an 8.3 alias containing ~"
+    );
+
+    // Hold `parent` busy, clear `Refused` on `_.AO~879.bak`, and emit a Watch `Modified` record
+    // naming the 8.3 alias. The wake while `parent` is busy must defer instead of dropping `Gone`.
+    assert!(
+        fake.disk
+            .hold_busy(0, &names_of("parent"), u64::MAX, false)
+            .is_some(),
+        "hold parent busy"
+    );
+    assert!(fake.disk.apply(
+        &FsOp::Refused {
+            unit: 0,
+            path: names_of("parent\\_.AO~879.bak"),
+            on: false,
+            record: false,
+        },
+        20,
+    ));
+    let mut alias_path = names_of("parent");
+    alias_path.push(alias);
+    fake.disk.unit_mut(0).expect("unit 0").watch.push(
+        alias_path,
+        flashrail_index::platform::fake::watch::WatchAction::Modified,
+        true,
+    );
+    assert_eq!(engine.wake(&mut fake), Woke::Worked);
+
+    // Un-busy `parent` and settle: the deferred alias expands and `child.txt` answers.
+    fake.disk.unit_mut(0).expect("unit 0").busy.clear();
+    assert!(rested(&mut engine, &mut fake), "un-busy wake did not settle");
+    assert!(
+        paths(&engine.index, &fake).contains(&"C:\\parent\\_.AO~879.bak\\child.txt".to_string()),
+        "C:\\parent\\_.AO~879.bak\\child.txt was lost after busy parent deferred 8.3 alias"
+    );
+}
+
 /// `\G\.ignore` (`*.tmp`) and `\G\H\I\a.tmp`: keys 1 (the root), 2 (G), 3 (H) and 4 (I).
 fn ignored_tree() -> Fake {
     let mut ignore = leaf(".ignore");
