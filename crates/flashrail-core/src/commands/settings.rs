@@ -139,15 +139,11 @@ pub fn merge_preferences(
                     (None, None, Some(av)) => {
                         out.insert(k.to_string(), av.clone());
                     }
-                    (Some(bv), Some(lv), None) => {
-                        if lv != bv {
-                            out.insert(k.to_string(), lv.clone());
-                        }
+                    (Some(bv), Some(lv), None) if lv != bv => {
+                        out.insert(k.to_string(), lv.clone());
                     }
-                    (Some(bv), None, Some(av)) => {
-                        if av != bv {
-                            out.insert(k.to_string(), av.clone());
-                        }
+                    (Some(bv), None, Some(av)) if av != bv => {
+                        out.insert(k.to_string(), av.clone());
                     }
                     _ => {}
                 }

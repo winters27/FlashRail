@@ -791,11 +791,11 @@ async fn close_settings_and_flush(presenter: &mut Presenter, cx: &mut AsyncApp) 
     let _ = done_rx.recv().await;
 }
 
-/// Resolves the GPUI [`gpui_pre::DisplayId`] matching the Win32 monitor covering `area` (M2).
+/// Resolves the GPUI [`gpui_kit::DisplayId`] matching the Win32 monitor covering `area` (M2).
 fn display_id_for_area(
     area: flashrail_core::placement::Area,
     cx: &App,
-) -> Option<gpui_pre::DisplayId> {
+) -> Option<gpui_kit::DisplayId> {
     let rect = RECT {
         left: area.left,
         top: area.top,
@@ -804,7 +804,7 @@ fn display_id_for_area(
     };
     // SAFETY: read-only monitor handle lookup on a valid local RECT.
     let monitor = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) };
-    let target = gpui_pre::DisplayId::new(monitor.0 as usize as u64);
+    let target = gpui_kit::DisplayId::new(monitor.0 as usize as u64);
     cx.displays()
         .into_iter()
         .find(|d| d.id() == target)

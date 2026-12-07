@@ -132,7 +132,7 @@ impl Drop for OpenedSettings {
 /// monitor and clamps `window_min_size` to `work_logical * ROOM` (M2).
 pub fn settings_options(
     work_logical: (f64, f64),
-    display_id: Option<gpui_pre::DisplayId>,
+    display_id: Option<gpui_kit::DisplayId>,
     cx: &App,
 ) -> WindowOptions {
     let (width, height) = fit(SETTINGS_SIZE, work_logical, SETTINGS_LEAST);
@@ -174,7 +174,7 @@ pub fn open_settings_window(
     look: Look,
     loaded: Loaded,
     work_logical: (f64, f64),
-    display_id: Option<gpui_pre::DisplayId>,
+    display_id: Option<gpui_kit::DisplayId>,
     section: Option<&str>,
     on_closed: Option<Arc<dyn Fn(isize) + Send + Sync>>,
     cx: &mut App,
