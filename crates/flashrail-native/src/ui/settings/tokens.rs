@@ -33,7 +33,7 @@ pub const CONTROL_RADIUS: f32 = 6.0;
 pub const POPOVER_RADIUS: f32 = 8.0;
 pub const KEYCAP_RADIUS: f32 = 4.0;
 pub const TOP_SPILL_HEIGHT: f32 = 88.0;
-pub const SLIDER_READOUT_WIDTH: f32 = 52.0;
+pub const SLIDER_READOUT_WIDTH: f32 = 34.0;
 
 /// Colour and material tokens for every surface and control in Settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,6 +46,7 @@ pub struct SettingsTokens {
     // Surfaces
     pub window_bg: Hsla,
     pub sidebar_bg: Hsla,
+    pub drawer_bg: Hsla,
     pub sidebar_border: Hsla,
     pub canvas_bg: Hsla,
     pub section_bg: Hsla,
@@ -118,19 +119,19 @@ fn hex_alpha(code: u32, alpha: f32) -> Hsla {
     c
 }
 
-/// Spectral top-bevel light material tuned to 15% Settings intensity:
-/// 60% of the launcher's spill intensity, 65% spectral fringe, 80% falloff,
-/// and zero bottom reflection so reading surfaces stay calm.
+/// Spectral top-bevel light material tuned for Settings: gentle smoked-glass
+/// top atmosphere without a harsh top-center white hot spot and zero bottom
+/// reflection so reading surfaces stay calm (W9-m4).
 pub fn settings_material() -> Material {
     let base = MATERIAL;
     Material {
         light: Light {
-            intensity: base.light.intensity * 0.6,
+            intensity: base.light.intensity * 0.42,
             falloff: base.light.falloff * 0.8,
             ..base.light
         },
         bottom_reflection: 0.0,
-        spectral_intensity: base.spectral_intensity * 0.65,
+        spectral_intensity: base.spectral_intensity * 0.50,
         ..base
     }
 }
@@ -155,54 +156,57 @@ impl SettingsTokens {
             effects,
             frosted,
 
+            // Calibrated smoked obsidian-graphite ladder: rich Spectral soul lifted
+            // cleanly off stark straight-black so extended reading is easy on the eyes.
             window_bg: if frosted {
-                hex_alpha(0x0E0E10, 0.90)
+                hex_alpha(0x141417, 0.94)
             } else {
-                hex(0x09090B)
+                hex(0x141417)
             },
             sidebar_bg: if frosted {
-                hex_alpha(0x0B0B0D, 0.84)
+                hex_alpha(0x141417, 0.90)
             } else {
-                hex(0x0C0C0E)
+                hex(0x141417)
             },
-            sidebar_border: hex(0x242427),
+            drawer_bg: hex(0x141417),
+            sidebar_border: hex(0x27272E),
             canvas_bg: if frosted {
-                hex_alpha(0x111113, 0.96)
+                hex_alpha(0x17171B, 0.98)
             } else {
-                hex(0x111113)
+                hex(0x17171B)
             },
-            section_bg: hex(0x161619),
-            section_border: hex(0x242427),
-            row_hairline: hex(0x202024),
-            row_highlight: hex_alpha(0xF2F2F4, 0.11),
+            section_bg: hex(0x1D1D22),
+            section_border: hex(0x2B2B32),
+            row_hairline: hsla(0., 0., 1., 0.055),
+            row_highlight: hex_alpha(0xF2F2F5, 0.11),
 
-            control_bg: hex(0x1E1E22),
-            control_hover: hex(0x242427),
-            control_pressed: hex(0x2C2C30),
-            control_border: hex(0x2D2D31),
-            control_border_lit: hex(0x3A3A3F),
-            popover_bg: hex(0x1E1E22),
-            popover_border: hex(0x323237),
+            control_bg: hex(0x27272E),
+            control_hover: hex(0x303038),
+            control_pressed: hex(0x383842),
+            control_border: hsla(0., 0., 1., 0.085),
+            control_border_lit: hsla(0., 0., 1., 0.16),
+            popover_bg: hex(0x232329),
+            popover_border: hex(0x36363F),
             popover_shadow: hsla(0., 0., 0., 0.62),
             drawer_scrim: hex_alpha(0x09090B, 0.56),
 
-            nav_hover: hex(0x1B1B1F),
-            nav_active: hex(0x242427),
-            nav_pill: hex(0xF2F2F4),
+            nav_hover: hex(0x1E1E24),
+            nav_active: hex(0x26262C),
+            nav_pill: hex(0xF2F2F5),
 
-            accent: hex(0xF2F2F4),
-            accent_text: hex(0x0E0E10),
+            accent: hex(0xF2F2F5),
+            accent_text: hex(0x141417),
             switch_on_track: hex(0xE4E4E7),
-            switch_on_thumb: hex(0x111113),
-            switch_off_track: hex(0x27272B),
-            switch_off_thumb: hex(0xA8A8AE),
-            switch_disabled_track: hex(0x1C1C20),
+            switch_on_thumb: hex(0x141417),
+            switch_off_track: hex(0x2E2E36),
+            switch_off_thumb: hex(0xB2B2BA),
+            switch_disabled_track: hex(0x24242B),
 
-            text_primary: hex(0xF2F2F4),
-            text_secondary: hex(0xA8A8AE),
-            text_muted: hex(0x8E8E95),
+            text_primary: hex(0xF2F2F5),
+            text_secondary: hex(0xB2B2BA),
+            text_muted: hex(0x94949C),
 
-            focus_ring: hex_alpha(0xF2F2F4, 0.85),
+            focus_ring: hex_alpha(0xF2F2F5, 0.85),
             focus_left: if full {
                 hex_alpha(0x7FE7FF, 0.22)
             } else {
@@ -214,9 +218,9 @@ impl SettingsTokens {
                 hsla(0., 0., 0., 0.)
             },
 
-            keycap_bg: hex(0x1A1A1E),
-            keycap_border: hex(0x323237),
-            keycap_text: hex(0xD4D4DA),
+            keycap_bg: hex(0x27272E),
+            keycap_border: hex(0x3B3B45),
+            keycap_text: hex(0xDDDDE4),
 
             danger_accent: hex(0xEF4444),
             danger_text: hex(0xFCA5A5),
@@ -235,43 +239,41 @@ impl SettingsTokens {
 
     fn frost_light(look: &Look, frosted: bool) -> Self {
         let p = theme::palette(Theme::FrostLight);
-        let canvas = hex(0xE4E5E9);
-        let tray = theme::over(hsla(0., 0., 0., 0.045), canvas);
+        let canvas = hex(0xF4F5F8);
         Self {
             theme: Theme::FrostLight,
             light: true,
             effects: look.effects,
             frosted,
 
-            window_bg: if frosted {
-                theme::window_fill(p, look.glass_strength)
-            } else {
-                hex(0xDADBDF)
-            },
+            // Crisp airy daylight hierarchy (W9-C3): clean #ECEEF2 chrome & rail,
+            // #F4F5F8 canvas, and elevated pure #FFFFFF section cards.
+            window_bg: hex(0xECEEF2),
             sidebar_bg: if frosted {
-                hex_alpha(0xE6E7EC, 0.88)
+                hex_alpha(0xECEEF2, 0.94)
             } else {
-                hex(0xD8D9DE)
+                hex(0xECEEF2)
             },
-            sidebar_border: hsla(0., 0., 0., 0.12),
+            drawer_bg: hex(0xECEEF2),
+            sidebar_border: hsla(0., 0., 0., 0.09),
             canvas_bg: canvas,
-            section_bg: tray,
-            section_border: hsla(0., 0., 0., 0.11),
-            row_hairline: hsla(0., 0., 0., 0.09),
+            section_bg: hex(0xFFFFFF),
+            section_border: hsla(0., 0., 0., 0.09),
+            row_hairline: hsla(0., 0., 0., 0.07),
             row_highlight: hex_alpha(p.accent_bright, 0.14),
 
-            control_bg: hsla(0., 0., 1., 0.72),
-            control_hover: theme::over(hsla(0., 0., 0., 0.08), hsla(0., 0., 1., 0.72)),
-            control_pressed: theme::over(hsla(0., 0., 0., 0.14), hsla(0., 0., 1., 0.72)),
-            control_border: hsla(0., 0., 0., 0.16),
-            control_border_lit: hsla(0., 0., 1., 0.85),
-            popover_bg: hex(0xF4F5F7),
-            popover_border: hsla(0., 0., 0., 0.18),
-            popover_shadow: hsla(0., 0., 0., 0.18),
-            drawer_scrim: hsla(0., 0., 0., 0.25),
+            control_bg: hex(0xF6F7F9),
+            control_hover: hex(0xECEDF1),
+            control_pressed: hex(0xE3E6EC),
+            control_border: hsla(0., 0., 0., 0.14),
+            control_border_lit: hsla(0., 0., 0., 0.24),
+            popover_bg: hex(0xFFFFFF),
+            popover_border: hsla(0., 0., 0., 0.14),
+            popover_shadow: hsla(0., 0., 0., 0.16),
+            drawer_scrim: hsla(0., 0., 0., 0.24),
 
-            nav_hover: hsla(0., 0., 0., 0.06),
-            nav_active: hsla(0., 0., 1., 0.74),
+            nav_hover: hsla(0., 0., 0., 0.045),
+            nav_active: hex(0xFFFFFF),
             nav_pill: hex(p.accent_bright),
 
             accent: hex(p.accent_bright),
@@ -290,8 +292,8 @@ impl SettingsTokens {
             focus_left: hsla(0., 0., 0., 0.),
             focus_right: hsla(0., 0., 0., 0.),
 
-            keycap_bg: hex(0xF0F1F4),
-            keycap_border: hsla(0., 0., 0., 0.20),
+            keycap_bg: hex(0xF2F3F6),
+            keycap_border: hsla(0., 0., 0., 0.18),
             keycap_text: hex(0x222228),
 
             danger_accent: hex(0xB91C1C),
@@ -313,10 +315,10 @@ impl SettingsTokens {
         let p = theme::palette(look.theme);
         let core_bg = hex(p.core);
         let sec_bg = hex(p.secondary);
-        let section_bg = theme::mix(hsla(0., 0., 1., 1.), 0.04, sec_bg);
-        let control_bg = theme::mix(hsla(0., 0., 1., 1.), 0.08, sec_bg);
-        let control_hover = theme::mix(hsla(0., 0., 1., 1.), 0.13, sec_bg);
-        let control_pressed = theme::mix(hsla(0., 0., 1., 1.), 0.18, sec_bg);
+        let section_bg = theme::mix(hsla(0., 0., 1., 1.), 0.05, sec_bg);
+        let control_bg = theme::mix(hsla(0., 0., 1., 1.), 0.09, sec_bg);
+        let control_hover = theme::mix(hsla(0., 0., 1., 1.), 0.14, sec_bg);
+        let control_pressed = theme::mix(hsla(0., 0., 1., 1.), 0.19, sec_bg);
         let accent = hex(p.accent);
         let accent_bright = hex(p.accent_bright);
 
@@ -333,23 +335,24 @@ impl SettingsTokens {
             },
             sidebar_bg: if frosted {
                 let mut c = core_bg;
-                c.a = 0.86;
+                c.a = 0.88;
                 c
             } else {
                 core_bg
             },
+            drawer_bg: core_bg,
             sidebar_border: hsla(0., 0., 1., 0.10),
             canvas_bg: sec_bg,
             section_bg,
             section_border: hsla(0., 0., 1., 0.10),
-            row_hairline: hsla(0., 0., 1., 0.08),
+            row_hairline: hsla(0., 0., 1., 0.07),
             row_highlight: theme::accent(p, 0.18),
 
             control_bg,
             control_hover,
             control_pressed,
-            control_border: hsla(0., 0., 1., 0.14),
-            control_border_lit: hsla(0., 0., 1., 0.24),
+            control_border: hsla(0., 0., 1., 0.12),
+            control_border_lit: hsla(0., 0., 1., 0.22),
             popover_bg: control_bg,
             popover_border: hsla(0., 0., 1., 0.18),
             popover_shadow: hsla(0., 0., 0., 0.62),
@@ -369,7 +372,7 @@ impl SettingsTokens {
 
             text_primary: hex(0xF4F4F6),
             text_secondary: hex(0xB4B4BC),
-            text_muted: hex(0x9898A2),
+            text_muted: hex(0x9C9CA6),
 
             focus_ring: accent_bright,
             focus_left: hsla(0., 0., 0., 0.),
@@ -474,10 +477,15 @@ mod tests {
             };
             for frosted in [false, true] {
                 let t = SettingsTokens::of(&look, frosted);
+                assert_eq!(
+                    t.drawer_bg.a, 1.0,
+                    "{theme_choice:?} drawer_bg must be 100% opaque to prevent bleed-through"
+                );
                 for (surface_name, surface) in [
                     ("canvas", t.canvas_bg),
                     ("section", t.section_bg),
                     ("sidebar", t.sidebar_bg),
+                    ("drawer", t.drawer_bg),
                 ] {
                     // Frosted Frost Light sidebar must stay >= 4.5:1 over both dark
                     // and light desktop acrylic sheets (SHEET_OVER_BLACK / SHEET_OVER_WHITE).

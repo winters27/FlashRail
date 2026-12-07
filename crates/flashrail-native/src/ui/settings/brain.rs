@@ -1356,8 +1356,8 @@ impl SettingsBrain for FakeSettingsBrain {
 
     fn ai_hello(&self) -> Answer<Result<HelloHere, String>> {
         Box::pin(std::future::ready(Ok(HelloHere {
-            ready: false,
-            why: Some("No Windows Hello credential enrolled in test".into()),
+            ready: true,
+            why: None,
         })))
     }
 

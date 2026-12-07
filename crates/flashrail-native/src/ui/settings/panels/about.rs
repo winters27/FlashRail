@@ -45,19 +45,16 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
                 .gap(px(10.0))
                 .child(
                     div()
-                        .w(px(30.0))
-                        .h(px(30.0))
+                        .w(px(32.0))
+                        .h(px(32.0))
                         .rounded(px(7.0))
-                        .bg(t.control_pressed)
+                        .bg(t.control_bg)
                         .border_1()
-                        .border_color(t.focus_ring)
+                        .border_color(t.control_border_lit)
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(14.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.text_primary)
-                        .child("F"),
+                        .child(crate::ui::launcher::mark_vector(t.text_primary, 18.0)),
                 )
                 .child(
                     div()
@@ -330,9 +327,9 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         );
     }
 
-    let licence_row = view.row_anchor(
+    let license_row = view.row_anchor(
         RowAnchor::AboutLicence,
-        "Licence",
+        "License",
         Some("GNU Affero General Public License v3 (AGPL-3.0-only).".into()),
         div()
             .text_size(px(12.5))
@@ -343,11 +340,11 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         narrow,
         false,
     );
-    build_rows.push(licence_row.into_any_element());
+    build_rows.push(license_row.into_any_element());
 
     let build_section = section(
         "Build",
-        Some("Current release, signed updater status, and licence.".into()),
+        Some("Current release, signed updater status, and license.".into()),
         build_rows,
         &t,
     );

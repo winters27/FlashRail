@@ -183,13 +183,22 @@ fn render_theme_card(
         .gap(px(3.0));
 
     if let Some((left, right)) = accent_bar {
-        preview = preview.child(div().absolute().top_0().left_0().right_0().h(px(2.0)).bg(
-            linear_gradient(
-                90.0,
-                linear_color_stop(left.opacity(0.85), 0.0),
-                linear_color_stop(right.opacity(0.85), 1.0),
-            ),
-        ));
+        // Inset inside the 6 px corner radius so the prism highlight never clips
+        // into jagged slivers at the rounded corners (W9-C4, Staple #13).
+        preview = preview.child(
+            div()
+                .absolute()
+                .top(px(1.0))
+                .left(px(6.0))
+                .right(px(6.0))
+                .h(px(1.5))
+                .rounded(px(1.0))
+                .bg(linear_gradient(
+                    90.0,
+                    linear_color_stop(left.opacity(0.85), 0.0),
+                    linear_color_stop(right.opacity(0.85), 1.0),
+                )),
+        );
     }
 
     preview = preview
@@ -211,86 +220,108 @@ fn render_theme_card(
 
     let target_theme = meta.id;
     let hover_clone = hover_key.clone();
-    div()
-        .id(hover_key)
-        .w_full()
-        .p(px(10.0))
-        .rounded(px(SECTION_RADIUS - 2.0))
-        .bg(if selected {
-            t.control_pressed
+    let card_bg = if t.light {
+        if selected {
+            t.section_bg
         } else if is_hovered {
             t.control_hover
         } else {
             t.control_bg
-        })
-        .border_1()
-        .border_color(if selected {
+        }
+    } else if selected {
+        t.control_pressed
+    } else if is_hovered {
+        t.control_hover
+    } else {
+        t.control_bg
+    };
+    let mut card = div()
+        .id(hover_key)
+        .w_full()
+        .p(px(10.0))
+        .rounded(px(SECTION_RADIUS - 2.0))
+        .bg(card_bg)
+        .cursor_pointer()
+        .flex()
+        .flex_col()
+        .gap(px(8.0));
+    if selected && t.light {
+        card = card.border_2().border_color(t.accent);
+    } else {
+        card = card.border_1().border_color(if selected {
             t.focus_ring
         } else if is_hovered {
             t.control_border_lit
         } else {
             t.control_border
+        });
+    }
+    card.on_hover(cx.listener(move |view, over: &bool, _, cx| {
+        guard("appearance theme card hover", || {
+            view.set_hovered(hover_clone.clone(), *over, cx)
         })
-        .cursor_pointer()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .on_hover(cx.listener(move |view, over: &bool, _, cx| {
-            guard("appearance theme card hover", || {
-                view.set_hovered(hover_clone.clone(), *over, cx)
-            })
-        }))
-        .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-            guard("appearance theme card click", || {
-                view.update_prefs(|p| p.appearance.theme = target_theme, cx);
-            })
-        }))
-        .child(preview)
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.0))
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(t.text_primary)
-                                .child(meta.name),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(t.text_secondary)
-                                .truncate()
-                                .child(meta.note),
-                        ),
-                )
-                .when(selected, |this| {
-                    this.child(
+    }))
+    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+        guard("appearance theme card click", || {
+            view.update_prefs(|p| p.appearance.theme = target_theme, cx);
+        })
+    }))
+    .child(preview)
+    .child(
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .child(
                         div()
-                            .flex_none()
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .rounded(px(CONTROL_RADIUS - 2.0))
-                            .bg(t.accent)
-                            .text_size(px(10.5))
+                            .text_size(px(13.0))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(t.accent_text)
-                            .child("Active"),
+                            .text_color(t.text_primary)
+                            .child(meta.name),
                     )
-                }),
-        )
-        .into_any_element()
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(t.text_secondary)
+                            .truncate()
+                            .child(meta.note),
+                    ),
+            )
+            .when(selected, |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .px(px(7.0))
+                        .py(px(2.0))
+                        .rounded(px(CONTROL_RADIUS - 2.0))
+                        .bg(if t.light {
+                            t.accent.opacity(0.12)
+                        } else {
+                            t.control_hover
+                        })
+                        .border_1()
+                        .border_color(if t.light {
+                            t.accent.opacity(0.35)
+                        } else {
+                            t.control_border_lit
+                        })
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if t.light { t.accent } else { t.text_primary })
+                        .child("Active"),
+                )
+            }),
+    )
+    .into_any_element()
 }
 
 /// Renders the Appearance panel with all 12 `RowAnchor`s painted cleanly.
@@ -319,15 +350,17 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         }
     }
 
-    let theme_row = view.row_anchor(
+    // Anchor AppearanceTheme directly on the gallery wrapper (eliminating the
+    // redundant inner "Theme" title row inside "Theme & Type", W9-m5).
+    let theme_gallery = view.anchor_block(
         RowAnchor::AppearanceTheme,
-        "Theme",
-        Some("Changes the palette immediately across both the launcher and Settings.".into()),
-        div().into_any_element(),
-        true,
-        false,
+        div()
+            .w_full()
+            .px(px(ROW_PAD_X))
+            .pt(px(14.0))
+            .pb(px(14.0))
+            .child(grid),
     );
-    let theme_card_body = div().w_full().px(px(ROW_PAD_X)).pb(px(16.0)).child(grid);
 
     let has_chroma = matches!(app.theme, Theme::Oilslick | Theme::Aberration);
     let e_chroma = cx.entity().downgrade();
@@ -414,13 +447,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         "Theme & Type",
         Some("Visual palette and typography.".into()),
         vec![
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .child(theme_row)
-                .child(theme_card_body)
-                .into_any_element(),
+            theme_gallery.into_any_element(),
             chroma_row.into_any_element(),
             font_row.into_any_element(),
         ],

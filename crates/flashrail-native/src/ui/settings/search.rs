@@ -638,7 +638,7 @@ impl RowAnchor {
             // About
             ("about", "Version") => AboutVersion,
             ("about", "Updates") => AboutUpdates,
-            ("about", "Licence") => AboutLicence,
+            ("about", "Licence" | "License") => AboutLicence,
 
             _ => return None,
         })

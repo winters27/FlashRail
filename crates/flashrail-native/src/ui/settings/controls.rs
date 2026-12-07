@@ -19,8 +19,8 @@ use gpui_kit::base::input::{Input, InputState};
 use gpui_kit::{
     anchored, canvas, deferred, div, point, prelude::*, px, Anchor, AnyElement, App, Bounds,
     BoxShadow, ClickEvent, Div, DragMoveEvent, ElementId, EmptyView, Entity, FocusHandle,
-    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, ScrollHandle, SharedString,
-    Window,
+    FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, PathBuilder, Pixels, ScrollHandle,
+    SharedString, Window,
 };
 
 use crate::ui::guard::guard;
@@ -30,6 +30,96 @@ use crate::ui::settings::tokens::{
     SECTION_GAP, SECTION_RADIUS, SLIDER_READOUT_WIDTH,
 };
 pub(crate) use crate::ui::settings::tokens::{CONTROL_RADIUS, ROW_PAD_X};
+
+/// Crisp 12 px vector chevron (`caret-down` / `caret-up`) for `Select` triggers (W9-M2).
+fn caret_glyph(up: bool, colour: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let unit = bounds.size.width / 12.0;
+            let at = |x: f32, y: f32| point(bounds.origin.x + unit * x, bounds.origin.y + unit * y);
+            let mut stroke = PathBuilder::stroke(unit * 1.45);
+            if up {
+                stroke.move_to(at(2.8, 7.6));
+                stroke.line_to(at(6.0, 4.4));
+                stroke.line_to(at(9.2, 7.6));
+            } else {
+                stroke.move_to(at(2.8, 4.4));
+                stroke.line_to(at(6.0, 7.6));
+                stroke.line_to(at(9.2, 4.4));
+            }
+            if let Ok(path) = stroke.build() {
+                window.paint_path(path, colour);
+            }
+        },
+    )
+    .size(px(12.0))
+    .flex_none()
+}
+
+/// Crisp 13 px vector sidebar-toggle icon for the narrow drawer button (W9-m3).
+pub(crate) fn sidebar_glyph(colour: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let unit = bounds.size.width / 13.0;
+            let at = |x: f32, y: f32| point(bounds.origin.x + unit * x, bounds.origin.y + unit * y);
+            let mut stroke = PathBuilder::stroke(unit * 1.25);
+            // Outer rounded-feel sidebar box + inner vertical rail divider.
+            stroke.move_to(at(2.0, 2.2));
+            stroke.line_to(at(11.0, 2.2));
+            stroke.line_to(at(11.0, 10.8));
+            stroke.line_to(at(2.0, 10.8));
+            stroke.close();
+            stroke.move_to(at(5.2, 2.2));
+            stroke.line_to(at(5.2, 10.8));
+            if let Ok(path) = stroke.build() {
+                window.paint_path(path, colour);
+            }
+        },
+    )
+    .size(px(13.0))
+    .flex_none()
+}
+
+/// Wraps a custom block (like the Appearance Theme gallery) with [`RowAnchor`]
+/// Y-offset tracking and search-jump highlight pulse without adding a row header.
+#[allow(clippy::too_many_arguments)]
+pub fn anchor_wrapper(
+    anchor: RowAnchor,
+    row_offsets: &RowOffsets,
+    viewport_y: &Rc<RefCell<f32>>,
+    scroll_handle: &ScrollHandle,
+    highlighted: bool,
+    reduce_motion: bool,
+    tokens: &SettingsTokens,
+    inner: Div,
+) -> Div {
+    let map = row_offsets.clone();
+    let vp = viewport_y.clone();
+    let handle = scroll_handle.clone();
+    let tracker = canvas(
+        move |bounds, _, _| {
+            let scroll_y = f32::from(handle.offset().y);
+            let rel_y = f32::from(bounds.origin.y) - *vp.borrow() - scroll_y;
+            map.borrow_mut().insert(anchor, rel_y.max(0.0));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+
+    let mut container = div().relative().w_full().child(tracker).child(inner);
+    if highlighted {
+        container = container.bg(tokens.row_highlight);
+        if reduce_motion {
+            container = container.border_l_2().border_color(tokens.focus_ring);
+        }
+    }
+    container
+}
 
 /// Shared callback taking `(window, app)` with no return value.
 pub type UnitCallback = Box<dyn Fn(&mut Window, &mut App) + 'static>;
@@ -243,7 +333,9 @@ pub fn toggle(
     } else {
         tokens.switch_off_track
     };
-    let thumb = if checked {
+    let thumb = if disabled {
+        tokens.text_muted.opacity(0.65)
+    } else if checked {
         tokens.switch_on_thumb
     } else {
         tokens.switch_off_thumb
@@ -421,13 +513,7 @@ pub fn select_trigger(
         })
         .child(tracker)
         .child(div().truncate().child(current_label.into()))
-        .child(
-            div()
-                .flex_none()
-                .text_size(px(11.0))
-                .text_color(tokens.text_muted)
-                .child(if open { "^" } else { "v" }),
-        )
+        .child(caret_glyph(open, tokens.text_muted))
         .when(!disabled, |this| {
             this.cursor_pointer()
                 .on_click(move |_: &ClickEvent, window, cx| {
@@ -651,17 +737,30 @@ pub fn slider(
         .child(
             div()
                 .absolute()
-                .left(px((fill_width - 6.0).clamp(0.0, track_width - 12.0)))
-                .w(px(12.0))
-                .h(px(12.0))
-                .rounded(px(6.0))
+                .left(px((fill_width - 5.0).clamp(0.0, track_width - 10.0)))
+                .w(px(10.0))
+                .h(px(16.0))
+                .rounded(px(5.0))
                 .bg(if disabled {
                     tokens.text_muted
+                } else if tokens.light {
+                    gpui_kit::rgb(0xFFFFFF).into()
                 } else {
                     tokens.text_primary
                 })
                 .border_1()
-                .border_color(tokens.control_border_lit),
+                .border_color(if disabled {
+                    tokens.control_border
+                } else {
+                    tokens.control_border_lit
+                })
+                .shadow(vec![BoxShadow {
+                    color: tokens.popover_shadow.opacity(0.35),
+                    offset: point(px(0.0), px(1.0)),
+                    blur_radius: px(3.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                }]),
         );
 
     if let Some(fh) = focus_handle {
@@ -1063,10 +1162,14 @@ pub fn key_recorder(
             top = top.child(
                 div()
                     .id(SharedString::from(format!("{id_prefix}-clear")))
-                    .h(px(CONTROL_HEIGHT_COMPACT))
-                    .px(px(8.0))
+                    .h(px(CONTROL_HEIGHT))
+                    .px(px(9.0))
                     .rounded(px(CONTROL_RADIUS))
+                    .bg(tokens.control_bg)
+                    .border_1()
+                    .border_color(tokens.control_border)
                     .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(tokens.text_secondary)
                     .cursor_pointer()
                     .flex()

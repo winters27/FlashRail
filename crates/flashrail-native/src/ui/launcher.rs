@@ -7995,7 +7995,7 @@ fn mark_path(
 
 /// Flashrail's mark drawn as a vector path in `colour`, `size` square: no picture in the
 /// window's atlas.
-fn mark_vector(colour: Hsla, size: f32) -> gpui_kit::Canvas<()> {
+pub(crate) fn mark_vector(colour: Hsla, size: f32) -> gpui_kit::Canvas<()> {
     gpui_kit::canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {

@@ -14,8 +14,8 @@ use gpui_kit::{
 
 use crate::ui::guard::{guard, polled};
 use crate::ui::settings::controls::{
-    confirm_button, notice_banner, section, select_trigger, text_field, toggle, SelectOption,
-    CONTROL_RADIUS, ROW_PAD_X,
+    notice_banner, section, select_trigger, text_field, toggle, SelectOption, CONTROL_RADIUS,
+    ROW_PAD_X,
 };
 use crate::ui::settings::panels;
 use crate::ui::settings::search::RowAnchor;
@@ -159,24 +159,62 @@ pub fn render(
                 .child({
                     let rm_key = format!("ai-remove-{}", p.id);
                     let armed = view.is_action_armed(&rm_key);
-                    confirm_button(
-                        SharedString::from(format!("ai-remove-{}", p.id)),
-                        "Remove",
-                        "Remove?",
-                        armed,
-                        &t,
-                        move |window, cx| {
-                            let pid_rm = pid_rm.clone();
-                            let key = rm_key.clone();
-                            if let Some(v) = e_rm.upgrade() {
-                                v.update(cx, |view, cx| {
-                                    if view.confirm_or_arm(&key, cx) {
-                                        view.remove_ai_provider(&pid_rm, window, cx);
+                    if armed {
+                        div()
+                            .id(SharedString::from(format!("ai-remove-{}", p.id)))
+                            .h(px(20.0))
+                            .px(px(6.0))
+                            .rounded(px(CONTROL_RADIUS - 2.0))
+                            .bg(t.danger_fill)
+                            .border_1()
+                            .border_color(t.danger_border)
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.danger_text)
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .on_click(move |_, window, cx| {
+                                guard("settings ai remove armed", || {
+                                    let pid_rm = pid_rm.clone();
+                                    let key = rm_key.clone();
+                                    if let Some(v) = e_rm.upgrade() {
+                                        v.update(cx, |view, cx| {
+                                            if view.confirm_or_arm(&key, cx) {
+                                                view.remove_ai_provider(&pid_rm, window, cx);
+                                            }
+                                        });
                                     }
                                 });
-                            }
-                        },
-                    )
+                            })
+                            .child("Remove?")
+                    } else {
+                        div()
+                            .id(SharedString::from(format!("ai-remove-{}", p.id)))
+                            .w(px(20.0))
+                            .h(px(20.0))
+                            .rounded(px(4.0))
+                            .text_size(px(11.0))
+                            .text_color(t.text_muted)
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(move |_, window, cx| {
+                                guard("settings ai remove arm", || {
+                                    let pid_rm = pid_rm.clone();
+                                    let key = rm_key.clone();
+                                    if let Some(v) = e_rm.upgrade() {
+                                        v.update(cx, |view, cx| {
+                                            if view.confirm_or_arm(&key, cx) {
+                                                view.remove_ai_provider(&pid_rm, window, cx);
+                                            }
+                                        });
+                                    }
+                                });
+                            })
+                            .child("\u{2715}")
+                    }
                 }),
         );
     }

@@ -9,7 +9,7 @@ use flashrail_core::keysheet::{ACTING, ANYWHERE, MOVING, OPENING};
 use flashrail_core::layouts::Layout;
 use flashrail_core::navigation::{Move, Preset as NavPreset};
 use gpui_kit::{
-    div, prelude::*, px, AnyElement, ClickEvent, Context, Div, FontWeight, SharedString,
+    div, prelude::*, px, relative, AnyElement, ClickEvent, Context, Div, FontWeight, SharedString,
 };
 
 use crate::ui::guard::guard;
@@ -33,25 +33,83 @@ pub const KEY_ACTION_PREFIX: &str = "shortcuts.action:";
 /// KeyRecorder prefix for global bindings (`"shortcuts.binding:<idx>"`).
 pub const KEY_BINDING_PREFIX: &str = "shortcuts.binding:";
 
-const KEYMAP_ROWS: [&[&str]; 5] = [
+/// Standard 5-row ANSI keyboard layout where every row sums to exactly 15.0u
+/// so all five rows align edge-to-edge with authentic physical stagger (W9-C1).
+const KEYMAP_UNITS: f32 = 15.0;
+const KEYMAP_ROWS: [&[(&str, f32)]; 5] = [
     &[
-        "Esc",
-        "1",
-        "2",
-        "3",
-        "4",
-        "5",
-        "6",
-        "7",
-        "8",
-        "9",
-        "0",
-        "Backspace",
+        ("Esc", 1.0),
+        ("1", 1.0),
+        ("2", 1.0),
+        ("3", 1.0),
+        ("4", 1.0),
+        ("5", 1.0),
+        ("6", 1.0),
+        ("7", 1.0),
+        ("8", 1.0),
+        ("9", 1.0),
+        ("0", 1.0),
+        ("-", 1.0),
+        ("=", 1.0),
+        ("Bksp", 2.0),
     ],
-    &["Tab", "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
-    &["Caps", "A", "S", "D", "F", "G", "H", "J", "K", "L", "Enter"],
-    &["Shift", "Z", "X", "C", "V", "B", "N", "M", "Up"],
-    &["Ctrl", "Win", "Alt", "Space", "Left", "Down", "Right"],
+    &[
+        ("Tab", 1.5),
+        ("Q", 1.0),
+        ("W", 1.0),
+        ("E", 1.0),
+        ("R", 1.0),
+        ("T", 1.0),
+        ("Y", 1.0),
+        ("U", 1.0),
+        ("I", 1.0),
+        ("O", 1.0),
+        ("P", 1.0),
+        ("[", 1.0),
+        ("]", 1.0),
+        ("\\", 1.5),
+    ],
+    &[
+        ("Caps", 1.75),
+        ("A", 1.0),
+        ("S", 1.0),
+        ("D", 1.0),
+        ("F", 1.0),
+        ("G", 1.0),
+        ("H", 1.0),
+        ("J", 1.0),
+        ("K", 1.0),
+        ("L", 1.0),
+        (";", 1.0),
+        ("'", 1.0),
+        ("Enter", 2.25),
+    ],
+    &[
+        ("Shift", 2.25),
+        ("Z", 1.0),
+        ("X", 1.0),
+        ("C", 1.0),
+        ("V", 1.0),
+        ("B", 1.0),
+        ("N", 1.0),
+        ("M", 1.0),
+        (",", 1.0),
+        (".", 1.0),
+        ("/", 1.0),
+        ("Shift", 1.75),
+        ("Up", 1.0),
+    ],
+    &[
+        ("Ctrl", 1.25),
+        ("Win", 1.25),
+        ("Alt", 1.25),
+        ("Space", 6.25),
+        ("Alt", 1.0),
+        ("Ctrl", 1.0),
+        ("Left", 1.0),
+        ("Down", 1.0),
+        ("Right", 1.0),
+    ],
 ];
 
 fn hyper_label(vk: Option<u32>) -> (&'static str, &'static str) {
@@ -177,14 +235,15 @@ fn render_keymap(view: &SettingsView, cx: &mut Context<SettingsView>) -> Div {
 
     let mut board = div().w_full().flex().flex_col().gap(px(5.0));
     for row_keys in KEYMAP_ROWS {
-        let mut line = div().w_full().flex().items_center().gap(px(4.0));
-        for &cap in row_keys {
+        let mut line = div().w_full().flex().items_center();
+        for &(cap, units) in row_keys {
             let lit = bound.contains(&cap.to_ascii_uppercase())
+                || (cap == "Bksp" && bound.contains("BACKSPACE"))
                 || (cap == "Caps" && view.prefs.hyper.key == Some(20));
-            let wide = matches!(cap, "Space" | "Shift" | "Enter" | "Backspace");
-            let mut key_el = div()
+            let key_el = div()
+                .w_full()
                 .h(px(26.0))
-                .px(px(6.0))
+                .px(px(3.0))
                 .rounded(px(KEYCAP_RADIUS))
                 .bg(if lit { t.control_pressed } else { t.keycap_bg })
                 .border_1()
@@ -192,35 +251,37 @@ fn render_keymap(view: &SettingsView, cx: &mut Context<SettingsView>) -> Div {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(11.0))
+                .text_size(px(10.5))
                 .font_weight(if lit {
                     FontWeight::BOLD
                 } else {
                     FontWeight::NORMAL
                 })
                 .text_color(if lit { t.text_primary } else { t.text_muted })
+                .truncate()
                 .child(cap);
-            if wide {
-                key_el = key_el.flex_1();
-            } else {
-                key_el = key_el.min_w(px(28.0));
-            }
-            line = line.child(key_el);
+            line = line.child(
+                div()
+                    .w(relative(units / KEYMAP_UNITS))
+                    .min_w_0()
+                    .px(px(2.0))
+                    .child(key_el),
+            );
         }
         board = board.child(line);
     }
 
     section(
         "Keyboard map",
-        Some("Visual overview of every Windows shortcut currently active in Flashrail.".into()),
+        Some("Visual overview of every Windows shortcut currently active in FlashRail.".into()),
         vec![div()
             .w_full()
-            .p(px(16.0))
+            .py(px(14.0))
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .child(tabs)
-            .child(board)
+            .child(div().w_full().px(px(ROW_PAD_X)).child(tabs))
+            .child(div().w_full().px(px(ROW_PAD_X - 2.0)).child(board))
             .into_any_element()],
         &t,
     )

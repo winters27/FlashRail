@@ -44,8 +44,9 @@ use crate::ui::icons::Icons;
 use crate::ui::material::{bevel, fringe as split_fringe, spill, Glow, Run};
 use crate::ui::settings::brain::SettingsBrain;
 use crate::ui::settings::controls::{
-    capture_windows_chord, confirm_button, empty_state, row, select_popover, trouble_banner,
-    OpenSelect, RecorderOutcome, RowOffsets, SelectOption, TriggerBounds,
+    anchor_wrapper, capture_windows_chord, confirm_button, empty_state, row, select_popover,
+    sidebar_glyph, trouble_banner, OpenSelect, RecorderOutcome, RowOffsets, SelectOption,
+    TriggerBounds,
 };
 use crate::ui::settings::search::{search_settings, PanelId, RowAnchor, SearchMatch, SidebarGroup};
 use crate::ui::settings::tokens::{
@@ -56,7 +57,7 @@ use crate::ui::settings::tokens::{
 use crate::ui::theme::{self, Loaded, Typeface};
 
 /// The Settings window's accessible title.
-pub const SETTINGS_WINDOW_TITLE: &str = "Flashrail Settings";
+pub const SETTINGS_WINDOW_TITLE: &str = "FlashRail Settings";
 
 /// Share of monitor work area Settings may occupy at most (matches core `ROOM`).
 const WORK_ROOM: f64 = 0.92;
@@ -311,6 +312,7 @@ pub struct SettingsView {
 
     // Row scroll & highlight tracking (C1, M5, M6)
     scroll_handle: ScrollHandle,
+    sidebar_scroll_handle: ScrollHandle,
     scroll_viewport_y: Rc<RefCell<f32>>,
     row_offsets: RowOffsets,
     pending_scroll: Option<(RowAnchor, u8)>,
@@ -415,6 +417,7 @@ impl SettingsView {
             trigger_bounds: Rc::new(RefCell::new(HashMap::new())),
             panels,
             scroll_handle: ScrollHandle::new(),
+            sidebar_scroll_handle: ScrollHandle::new(),
             scroll_viewport_y: Rc::new(RefCell::new(0.0)),
             row_offsets: Rc::new(RefCell::new(HashMap::new())),
             pending_scroll: None,
@@ -1533,6 +1536,22 @@ impl SettingsView {
         )
     }
 
+    /// Wraps a custom block (like the Appearance theme gallery) with [`RowAnchor`]
+    /// scroll tracking and highlight pulse without an inner row header (W9-m5).
+    pub(crate) fn anchor_block(&self, anchor: RowAnchor, inner: Div) -> Div {
+        let is_hi = self.highlighted_anchor() == Some(anchor);
+        anchor_wrapper(
+            anchor,
+            &self.row_offsets,
+            &self.scroll_viewport_y,
+            &self.scroll_handle,
+            is_hi,
+            self.reduce_motion,
+            &self.tokens,
+            inner,
+        )
+    }
+
     /// Compact secondary action button used across Settings panels.
     pub(crate) fn panel_button(
         &self,
@@ -1736,6 +1755,7 @@ impl SettingsView {
         self.armed_action = None;
         self.row_offsets.borrow_mut().clear();
         self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
+        self.scroll_sidebar_to_active(panel);
         self.pending_scroll_scheduled = false;
         panels::ensure_loaded(self, panel, cx);
         self.panels.sync_from_prefs(&self.prefs, window, cx);
@@ -1767,6 +1787,43 @@ impl SettingsView {
             self.pending_scroll = None;
         }
         cx.notify();
+    }
+
+    /// Ensures the active sidebar nav item is scrolled cleanly into view (W9-M3).
+    fn scroll_sidebar_to_active(&self, target: PanelId) {
+        let mut y = 0.0f32;
+        let mut item_y = None;
+        for group in SidebarGroup::ALL {
+            if group.label().is_some() {
+                y += 34.0;
+            }
+            for panel in PanelId::ALL.into_iter().filter(|p| p.group() == group) {
+                if panel == target {
+                    item_y = Some(y);
+                    break;
+                }
+                y += 28.0;
+            }
+            if item_y.is_some() {
+                break;
+            }
+        }
+        let Some(top) = item_y else {
+            return;
+        };
+        let bottom = top + 28.0;
+        let measured_h = f32::from(self.sidebar_scroll_handle.bounds().size.height);
+        let viewport_h = if measured_h > 64.0 { measured_h } else { 620.0 };
+        let current_y = -f32::from(self.sidebar_scroll_handle.offset().y);
+        if top < current_y + 12.0 {
+            let next = (top - 12.0).max(0.0);
+            self.sidebar_scroll_handle
+                .set_offset(point(px(0.0), px(-next)));
+        } else if bottom > current_y + viewport_h - 24.0 {
+            let next = (bottom - viewport_h + 28.0).max(0.0);
+            self.sidebar_scroll_handle
+                .set_offset(point(px(0.0), px(-next)));
+        }
     }
 
     /// Resolves a deep-link string (normalizing `"history"` -> Dictation
@@ -2384,6 +2441,7 @@ impl SettingsView {
                                         cx.notify();
                                     })
                                 }))
+                                .child(sidebar_glyph(t.text_secondary))
                                 .child(self.active.label()),
                         )
                     })
@@ -2425,8 +2483,21 @@ impl SettingsView {
     }
 
     /// Sidebar navigation rail (shared by desktop sidebar and `< 740 px` drawer).
-    fn render_sidebar_contents(&mut self, width: f32, cx: &mut Context<Self>) -> Div {
+    /// When `opaque_drawer` is true, paints 100% opaque `t.drawer_bg` so underlying
+    /// panel text never ghosts through the narrow slide-over drawer (W9-C2).
+    fn render_sidebar_contents(
+        &mut self,
+        width: f32,
+        opaque_drawer: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let t = self.tokens;
+        let rail_bg = if opaque_drawer {
+            t.drawer_bg
+        } else {
+            t.sidebar_bg
+        };
+        let fade_bg = t.drawer_bg;
         let query_trimmed = self.search_query.trim().to_string();
         let searching = !query_trimmed.is_empty();
         let matches = if searching {
@@ -2495,11 +2566,12 @@ impl SettingsView {
 
         let mut list = div()
             .id("settings-sidebar-scroll")
-            .flex_1()
-            .min_h_0()
+            .absolute()
+            .inset_0()
             .overflow_y_scroll()
-            .px(px(8.0))
-            .pb(px(12.0))
+            .track_scroll(&self.sidebar_scroll_handle)
+            .px(px(10.0))
+            .pb(px(18.0))
             .flex()
             .flex_col();
 
@@ -2622,7 +2694,6 @@ impl SettingsView {
                         div()
                             .id(nav_key.clone())
                             .flex_none()
-                            .relative()
                             .w_full()
                             .h(px(28.0))
                             .px(px(9.0))
@@ -2631,6 +2702,12 @@ impl SettingsView {
                                 t.nav_active
                             } else if nav_over {
                                 t.nav_hover
+                            } else {
+                                gpui_kit::transparent_black()
+                            })
+                            .border_1()
+                            .border_color(if is_active && t.light {
+                                t.control_border
                             } else {
                                 gpui_kit::transparent_black()
                             })
@@ -2649,18 +2726,6 @@ impl SettingsView {
                                     view.select_panel(panel, None, window, cx)
                                 })
                             }))
-                            .when(is_active, |this| {
-                                this.child(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .top(px(6.0))
-                                        .bottom(px(6.0))
-                                        .w(px(2.0))
-                                        .rounded(px(1.0))
-                                        .bg(t.nav_pill),
-                                )
-                            })
                             .child(
                                 div()
                                     .flex_1()
@@ -2697,13 +2762,35 @@ impl SettingsView {
             .w(px(width))
             .h_full()
             .flex_none()
-            .bg(t.sidebar_bg)
+            .bg(rail_bg)
             .border_r_1()
             .border_color(t.sidebar_border)
             .flex()
             .flex_col()
             .child(search_box)
-            .child(list)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(list)
+                    .child(
+                        // Subtle bottom fade cue indicating scrollable panels below (W9-M3).
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(18.0))
+                            .bg(linear_gradient(
+                                180.0,
+                                linear_color_stop(fade_bg.opacity(0.0), 0.0),
+                                linear_color_stop(fade_bg.opacity(0.92), 1.0),
+                            )),
+                    ),
+            )
     }
 
     /// Panel header (32 px icon tile + 20 px title + blurb + cap-height aligned
@@ -2735,10 +2822,11 @@ impl SettingsView {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap(px(10.0))
                     .child(
                         div()
+                            .mt(px(2.0))
                             .w(px(30.0))
                             .h(px(30.0))
                             .flex_none()
@@ -2810,7 +2898,7 @@ impl SettingsView {
     /// with `.occlude()` and `.on_mouse_down_out(...)` below `740 px` (M1).
     fn render_narrow_drawer(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.tokens;
-        let rail = self.render_sidebar_contents(SIDEBAR_WIDTH_WIDE, cx);
+        let rail = self.render_sidebar_contents(SIDEBAR_WIDTH_WIDE, true, cx);
         let close_entity = cx.entity().downgrade();
 
         deferred(
@@ -2870,7 +2958,7 @@ impl Render for SettingsView {
 
             let top_spill = self.render_top_spill(width, scale);
             let titlebar = self.render_titlebar(narrow, window, cx);
-            let sidebar = (!narrow).then(|| self.render_sidebar_contents(sidebar_width, cx));
+            let sidebar = (!narrow).then(|| self.render_sidebar_contents(sidebar_width, false, cx));
             let header = self.render_panel_header(cx);
 
             let jump_entity = cx.entity().downgrade();
