@@ -343,7 +343,7 @@ impl SettingsView {
             tokens,
             typeface,
             frosted,
-            reduce_motion: false,
+            reduce_motion: cx.reduce_motion(),
             active: PanelId::General,
             prefs: Preferences::default(),
             dirty_prefs: false,

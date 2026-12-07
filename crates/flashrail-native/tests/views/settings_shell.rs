@@ -14,7 +14,9 @@ use flashrail_native::ui::settings::controls::{OpenSelect, RecorderOutcome, Sele
 use flashrail_native::ui::settings::search::{PanelId, RowAnchor};
 use flashrail_native::ui::settings::{intercept_settings_keys, SettingsView};
 use flashrail_native::ui::theme::{self, Loaded};
-use gpui::{point, px, size, Bounds, Entity, Focusable, TestAppContext, VisualTestContext};
+use gpui::{
+    point, px, size, AppContext, Bounds, Entity, Focusable, TestAppContext, VisualTestContext,
+};
 use gpui_kit::base::input::InputState;
 
 struct SettingsHarness<'a> {

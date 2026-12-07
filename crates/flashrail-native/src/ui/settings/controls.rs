@@ -1,13 +1,13 @@
 //! Reusable Spectral Monochrome GPUI control primitives for the Settings window.
 //!
 //! Every interactive overlay (`Select` popover, narrow drawer) renders through
-//! `deferred(anchored()...).with_priority(10)` with `.occlude()` and
-//! `.on_mouse_down_out(...)` so menus never clip inside `overflow_y_scroll()`
-//! containers (M1). Every `KeyRecorder` renders strictly Windows keycaps (`Win`,
-//! `Ctrl`, `Alt`, `Shift`, `Enter`, `Esc`, `Backspace`, `Del`, `Space`, `Tab`,
-//! arrows) with zero macOS symbols (M3). Every `Row` records its painted Y
-//! offset relative to the scroll viewport under its typed [`RowAnchor`] for
-//! accurate search jumping (M6).
+//! `deferred(anchored()...).with_priority(20)` (popovers) or `.with_priority(10)`
+//! (drawer) with `.occlude()` and `.on_mouse_down_out(...)` so menus never clip
+//! inside `overflow_y_scroll()` containers (M1). Every `KeyRecorder` renders
+//! strictly Windows keycaps (`Win`, `Ctrl`, `Alt`, `Shift`, `Enter`, `Esc`,
+//! `Backspace`, `Del`, `Space`, `Tab`, arrows) with zero macOS symbols (M3).
+//! Every `Row` records its painted Y offset relative to the scroll viewport
+//! under its typed [`RowAnchor`] for accurate search jumping (M6).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -18,8 +18,9 @@ use flashrail_core::status::Trouble;
 use gpui_kit::base::input::{Input, InputState};
 use gpui_kit::{
     anchored, canvas, deferred, div, point, prelude::*, px, Anchor, AnyElement, App, Bounds,
-    BoxShadow, ClickEvent, Div, ElementId, Entity, FocusHandle, FontWeight, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollHandle, SharedString, Window,
+    BoxShadow, ClickEvent, Div, DragMoveEvent, ElementId, EmptyView, Entity, FocusHandle,
+    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, ScrollHandle, SharedString,
+    Window,
 };
 
 use crate::ui::guard::guard;
@@ -432,7 +433,7 @@ pub fn select_trigger(
 }
 
 /// 5b. `Select` popover overlay (M1): rendered outside scroll `content_mask`
-/// via `deferred(anchored().attach(...).snap_to_window()...).with_priority(10)`
+/// via `deferred(anchored().attach(...).snap_to_window()...).with_priority(20)`
 /// with `.occlude()` and `.on_mouse_down_out(...)`.
 pub fn select_popover(
     open: &OpenSelect,
@@ -520,6 +521,10 @@ pub fn select_popover(
     .into_any_element()
 }
 
+/// Active drag payload identifying which [`slider`] track owns an in-flight drag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SliderDrag(&'static str);
+
 /// Converts a pointer X coordinate over a slider track into a stepped value
 /// clamped to `min..=max`.
 pub fn slider_value_from_x(
@@ -573,8 +578,7 @@ pub fn slider(
 
     let track_bounds = Rc::new(Cell::new((0.0f32, track_width)));
     let capture_bounds = track_bounds.clone();
-    let down_bounds = track_bounds.clone();
-    let drag_bounds = track_bounds;
+    let down_bounds = track_bounds;
 
     let step_btn =
         |suffix: &'static str, glyph: &'static str, target: f32, cb: SliderStepCallback| {
@@ -680,14 +684,16 @@ pub fn slider(
                     })
                 },
             )
-            .on_mouse_move(move |event: &MouseMoveEvent, window, cx| {
+            .on_drag(SliderDrag(id_prefix), |_, _, _, cx| {
+                guard("settings slider drag start", || cx.new(|_| EmptyView))
+            })
+            .on_drag_move::<SliderDrag>(move |drag: &DragMoveEvent<SliderDrag>, window, cx| {
                 guard("settings slider track drag", || {
-                    if event.pressed_button == Some(MouseButton::Left) {
-                        let (left, width) = drag_bounds.get();
+                    if drag.drag(cx).0 == id_prefix {
                         let next = slider_value_from_x(
-                            f32::from(event.position.x),
-                            left,
-                            width,
+                            f32::from(drag.event.position.x),
+                            f32::from(drag.bounds.origin.x),
+                            f32::from(drag.bounds.size.width),
                             min,
                             max,
                             step,

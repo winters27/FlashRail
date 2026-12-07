@@ -178,10 +178,8 @@ mod tests {
 
     #[test]
     fn settings_subscriptions_are_all_listed_changes_and_zero_intents() {
-        let path =
-            std::path::Path::new(env!("FLASHRAIL_WORKSPACE_ROOT")).join("scripts/events.json");
-        let text = std::fs::read_to_string(&path).expect("scripts/events.json");
-        let listed: serde_json::Value = serde_json::from_str(&text).expect("events.json parses");
+        let text = include_str!("../../../../../scripts/events.json");
+        let listed: serde_json::Value = serde_json::from_str(text).expect("events.json parses");
         let intents: Vec<&str> = listed["intents"]
             .as_array()
             .expect("intents")
