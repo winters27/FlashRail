@@ -410,6 +410,10 @@ impl Engine {
             if renoised || (stale && !follow.crawl.comparing()) {
                 compare(&mut self.index, follow);
             }
+            // A scope change can create a brand-new `Debt::Look`/`Debt::Walk` on a folder that
+            // still carries a stale `follow.asked` mark from an earlier in-flight listing or
+            // pending retry (V5 seed 422); clear non-`Nowhere` marks so `sync_owed` re-asks it.
+            follow.asked.retain(|_, debt| *debt == Debt::Nowhere);
             prune(&self.index, io.stored(), follow, true)?;
             told(&mut self.index, follow);
         }

@@ -6576,6 +6576,65 @@ fn a_switch_preserves_unpaid_way_and_dated_shut_debts_past_floor() {
     }
 }
 
+/// A scope change (`apply_scope`) must clear non-`Nowhere` `follow.asked` marks so a folder that
+/// still holds a stale `Debt::Look` from an earlier in-flight listing or pending retry is
+/// immediately re-asked by `sync_owed` for the new scope change's debt (V5 seed 422).
+#[test]
+fn a_scope_change_reasks_a_folder_with_a_stale_look_debt() {
+    let mut fake = small(SourceKind::Journal);
+    made(&mut fake, "R", true, 1);
+    made(&mut fake, "R\\sub1", true, 1);
+    made(&mut fake, "R\\sub1\\keep1.txt", false, 1);
+    made(&mut fake, "R\\sub2", true, 1);
+    made(&mut fake, "R\\sub2\\keep2.txt", false, 1);
+    let mut sc = Scope {
+        roots: vec!["C:\\A".into()],
+        ..scope()
+    };
+    let mut engine = engine_on(&mut fake, sc.clone(), 16);
+    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+
+    // Hold `C:\R` busy while adding root `C:\R\sub1`: `C:\R` is placed via `C:\` (`Way`) and its
+    // `Debt::Look` listing hits `Busy`, leaving `follow.asked[R] = Debt::Look` with `owed` empty
+    // while `R` waits on its pending retry timer.
+    assert!(
+        fake.disk
+            .hold_busy(0, &names_of("R"), u64::MAX, false)
+            .is_some(),
+        "hold C:\\R busy"
+    );
+    sc.roots.push("C:\\R\\sub1".into());
+    engine
+        .apply_scope(&mut fake, sc.clone(), Inputs::default().filters)
+        .expect("apply_scope sub1");
+    for _ in 0..8 {
+        if engine.wake(&mut fake) == Woke::Idle {
+            break;
+        }
+    }
+    // Release `C:\R` without advancing the retry clock, then add a second root `C:\R\sub2`.
+    // `apply_scope` must clear the stale `Debt::Look` so `sync_owed` immediately re-asks `C:\R`.
+    fake.disk.unit_mut(0).unwrap().busy.clear();
+    sc.roots.push("C:\\R\\sub2".into());
+    engine
+        .apply_scope(&mut fake, sc, Inputs::default().filters)
+        .expect("apply_scope sub2");
+    let mut ran = false;
+    for _ in 0..32 {
+        match engine.wake(&mut fake) {
+            Woke::Worked => ran = true,
+            Woke::Idle => break,
+            Woke::Died => panic!("engine died"),
+        }
+    }
+    assert!(ran, "apply_scope did not immediately re-ask C:\\R");
+    let answered = paths(&engine.index, &fake);
+    assert!(
+        answered.contains(&"C:\\R\\sub2\\keep2.txt".to_string()),
+        "C:\\R\\sub2\\keep2.txt did not answer without waiting for retry timer: {answered:?}"
+    );
+}
+
 /// `\G\.ignore` (`*.tmp`) and `\G\H\I\a.tmp`: keys 1 (the root), 2 (G), 3 (H) and 4 (I).
 fn ignored_tree() -> Fake {
     let mut ignore = leaf(".ignore");

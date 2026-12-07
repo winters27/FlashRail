@@ -7078,6 +7078,7 @@
         "a_scan_holds_what_it_was_given",
         "a_scan_write_that_fails_fails_no_publish",
         "a_scope_change_dates_what_it_touches",
+        "a_scope_change_reasks_a_folder_with_a_stale_look_debt",
         "a_scope_change_s_marks_start_at_the_quiet",
         "a_scope_change_survives_a_stop_at_every_write",
         "a_scope_comes_back_whole_and_the_counter_passes_its_stamps",
