@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flashrail_core::ai::provider::{Provider, Wire};
 use flashrail_core::commands::settings::{fit, merge_preferences, SETTINGS_LEAST, SETTINGS_SIZE};
@@ -343,9 +343,10 @@ pub struct SettingsView {
     // Responsive & transient shell state
     drawer_open: bool,
     pointer_here: Option<SharedString>,
-    reset_armed: Option<(PanelId, Instant)>,
-    reset_undo: Option<(PanelId, Preferences, Instant)>,
-    armed_action: Option<(SharedString, Instant)>,
+    timer_gen: u64,
+    reset_armed: Option<(PanelId, u64)>,
+    reset_undo: Option<(PanelId, Preferences, u64)>,
+    armed_action: Option<(SharedString, u64)>,
     pub(crate) status_note: Option<SharedString>,
     update_available_dot: bool,
     pub(crate) whisper_update_dot: bool,
@@ -368,7 +369,7 @@ pub struct SettingsView {
     row_offsets: RowOffsets,
     pending_scroll: Option<(RowAnchor, u8)>,
     pending_scroll_scheduled: bool,
-    highlight_anchor: Option<(RowAnchor, Instant)>,
+    highlight_anchor: Option<(RowAnchor, u64)>,
 
     // Assets & cleanup tracking (M7)
     pub(crate) icons: Icons,
@@ -463,6 +464,7 @@ impl SettingsView {
             search_selected: 0,
             drawer_open: false,
             pointer_here: None,
+            timer_gen: 0,
             reset_armed: None,
             reset_undo: None,
             armed_action: None,
@@ -557,7 +559,12 @@ impl SettingsView {
     pub fn has_reset_undo(&self) -> bool {
         self.reset_undo
             .as_ref()
-            .is_some_and(|(panel, _, at)| *panel == self.active && at.elapsed() < RESET_UNDO_DURATION)
+            .is_some_and(|(panel, _, _)| *panel == self.active)
+    }
+
+    fn next_timer_gen(&mut self) -> u64 {
+        self.timer_gen = self.timer_gen.wrapping_add(1);
+        self.timer_gen
     }
 
     /// Current transient status note (for headless tests asserting recorder copy).
@@ -583,14 +590,14 @@ impl SettingsView {
     /// Whether the two-click Reset button is currently armed.
     pub fn is_reset_armed(&self) -> bool {
         self.reset_armed
-            .is_some_and(|(panel, at)| panel == self.active && at.elapsed() < RESET_ARM_DURATION)
+            .is_some_and(|(panel, _)| panel == self.active)
     }
 
     /// Whether a two-click panel confirm button (`key`) is currently armed.
     pub(crate) fn is_action_armed(&self, key: &str) -> bool {
         self.armed_action
             .as_ref()
-            .is_some_and(|(k, at)| k.as_ref() == key && at.elapsed() < RESET_ARM_DURATION)
+            .is_some_and(|(k, _)| k.as_ref() == key)
     }
 
     /// Two-click confirmation helper: first click arms `key` for 4 seconds and
@@ -602,14 +609,14 @@ impl SettingsView {
             return true;
         }
         let target = SharedString::from(key.to_string());
-        let stamped = Instant::now();
-        self.armed_action = Some((target.clone(), stamped));
+        let token = self.next_timer_gen();
+        self.armed_action = Some((target.clone(), token));
         cx.spawn(async move |weak, cx| {
             polled("settings confirm action auto-disarm", async move {
                 cx.background_executor().timer(RESET_ARM_DURATION).await;
                 let _ = weak.update(cx, |view, cx| {
-                    if let Some((k, at)) = &view.armed_action {
-                        if k == &target && *at == stamped {
+                    if let Some((k, stamped)) = &view.armed_action {
+                        if k == &target && *stamped == token {
                             view.armed_action = None;
                             cx.notify();
                         }
@@ -635,8 +642,7 @@ impl SettingsView {
 
     /// Current highlighted row anchor, if any.
     pub fn highlighted_anchor(&self) -> Option<RowAnchor> {
-        self.highlight_anchor
-            .and_then(|(anchor, at)| (at.elapsed() < HIGHLIGHT_PULSE_DURATION).then_some(anchor))
+        self.highlight_anchor.map(|(anchor, _)| anchor)
     }
 
     /// Active `KeyRecorder` state, if recording.
@@ -2023,19 +2029,19 @@ impl SettingsView {
         self.panels.sync_from_prefs(&self.prefs, window, cx);
 
         if let Some(target) = anchor {
-            let stamped = Instant::now();
+            let token = self.next_timer_gen();
             self.pending_scroll = Some((target, 2));
-            self.highlight_anchor = Some((target, stamped));
-            // Schedule a repaint after HIGHLIGHT_PULSE_DURATION so the highlight
-            // clears cleanly without waiting for unrelated pointer/key input (M5).
+            self.highlight_anchor = Some((target, token));
+            // Schedule a repaint after HIGHLIGHT_PULSE_DURATION on the executor clock
+            // so the highlight clears deterministically without wall-clock race flakes (M5).
             cx.spawn(async move |weak, cx| {
                 polled("settings highlight clear", async move {
                     cx.background_executor()
                         .timer(HIGHLIGHT_PULSE_DURATION)
                         .await;
                     let _ = weak.update(cx, |view, cx| {
-                        if let Some((_, at)) = view.highlight_anchor {
-                            if at == stamped {
+                        if let Some((_, stamped)) = view.highlight_anchor {
+                            if stamped == token {
                                 view.highlight_anchor = None;
                                 cx.notify();
                             }
@@ -2178,16 +2184,16 @@ impl SettingsView {
                                 if let Ok(prefs) = reloaded {
                                     view.apply_preferences_and_restyle(prefs, cx);
                                 }
-                                let stamped = Instant::now();
-                                view.reset_undo = Some((panel, pre_reset, stamped));
+                                let token = view.next_timer_gen();
+                                view.reset_undo = Some((panel, pre_reset, token));
                                 view.status_note =
                                     Some(format!("Reset {} to defaults", panel.label()).into());
                                 cx.spawn(async move |weak_undo, cx| {
                                     polled("settings reset undo expire", async move {
                                         cx.background_executor().timer(RESET_UNDO_DURATION).await;
                                         let _ = weak_undo.update(cx, |view, cx| {
-                                            if let Some((_, _, at)) = &view.reset_undo {
-                                                if *at == stamped {
+                                            if let Some((_, _, stamped)) = &view.reset_undo {
+                                                if *stamped == token {
                                                     view.reset_undo = None;
                                                     cx.notify();
                                                 }
@@ -2211,13 +2217,14 @@ impl SettingsView {
             cx.notify();
         } else {
             let panel = self.active;
-            self.reset_armed = Some((panel, Instant::now()));
+            let token = self.next_timer_gen();
+            self.reset_armed = Some((panel, token));
             cx.spawn(async move |weak, cx| {
                 polled("settings reset auto-disarm", async move {
                     cx.background_executor().timer(RESET_ARM_DURATION).await;
                     let _ = weak.update(cx, |view, cx| {
-                        if let Some((armed_panel, at)) = view.reset_armed {
-                            if armed_panel == panel && at.elapsed() >= RESET_ARM_DURATION {
+                        if let Some((armed_panel, stamped)) = view.reset_armed {
+                            if armed_panel == panel && stamped == token {
                                 view.reset_armed = None;
                                 cx.notify();
                             }

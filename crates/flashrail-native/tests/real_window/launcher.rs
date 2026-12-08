@@ -2391,7 +2391,7 @@ async fn icons_arrive_with_their_rows(test: &Case, cx: &mut AsyncApp) {
             cx,
             10,
             "the cold list's icons are answered and drawn",
-            |cx| icons_settled(cx),
+            icons_settled,
         )
         .await;
         summons.push(icon_tally(cx));

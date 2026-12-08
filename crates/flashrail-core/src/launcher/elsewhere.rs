@@ -1564,7 +1564,11 @@ mod tests {
             fallbacks("qqzzv", &defaults(), None)[0].icon,
             Icon::Tile("websearch".into())
         );
-        assert_eq!(rows[2].icon, Icon::Tile("ai".into()));
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter().all(|row| row.id != "fallback:quickAi"),
+            "unported Quick AI fallback must stay hidden"
+        );
         assert!(fallbacks("  ", &defaults(), None).is_empty());
         assert!(offers("qqzzv", None, &[], None).is_empty());
         assert!(
@@ -1580,7 +1584,7 @@ mod tests {
             alone[0],
             Line::Heading("Use \u{201c}qqzzv\u{201d} with\u{2026}".into())
         );
-        assert_eq!(alone.len(), 4);
+        assert_eq!(alone.len(), 3);
         // At the foot: a command, then the section under its own heading.
         let mut both = vec![command("app:q", "Qq app")];
         both.extend(offers("qqzzv", None, &defaults(), None));
@@ -1591,7 +1595,7 @@ mod tests {
             lines[2],
             Line::Heading("Use \u{201c}qqzzv\u{201d} with\u{2026}".into())
         );
-        assert_eq!(lines.last(), Some(&Line::Row(3)));
+        assert_eq!(lines.last(), Some(&Line::Row(2)));
     }
 
     #[test]
