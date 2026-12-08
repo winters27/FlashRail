@@ -754,7 +754,7 @@ pub fn render(
     let backend_row = view.row_anchor(
         RowAnchor::DictationBackend,
         "Backend",
-        Some("Local runs Whisper or Parakeet offline on this PC with zero audio leaving your machine.".into()),
+        Some("Local runs offline on this PC with no audio sent out.".into()),
         segmented(
             "dictation-backend",
             &backend_opts,
@@ -1198,25 +1198,23 @@ pub fn render(
             );
     }
 
-    let engine_section = section(
-        "Speech engine",
-        Some("Run locally with Whisper / Parakeet or connect to a cloud speech API.".into()),
-        vec![
-            backend_row.into_any_element(),
-            api_key_row.into_any_element(),
-            endpoint_row.into_any_element(),
-            speech_model_header.into_any_element(),
-            model_cards.into_any_element(),
-        ],
-        &t,
-    );
+    let mut engine_rows = vec![backend_row.into_any_element()];
+    if !is_local {
+        engine_rows.push(api_key_row.into_any_element());
+    }
+    if is_custom {
+        engine_rows.push(endpoint_row.into_any_element());
+    }
+    engine_rows.push(speech_model_header.into_any_element());
+    engine_rows.push(model_cards.into_any_element());
+    let engine_section = section("Speech engine", None, engine_rows, &t);
 
     // -------------------------------------------------------- Personalization
     let e_save_inst = cx.entity().downgrade();
     let instructions_row = view.row_anchor(
         RowAnchor::DictationCustomInstructions,
         "Custom instructions",
-        Some("Standing formatting or tone guidance sent at the head of Whisper prompts.".into()),
+        Some("Tone or formatting guidance sent with Whisper prompts.".into()),
         div()
             .when(narrow || compact, |el| el.w_full())
             .when(!(narrow || compact), |el| el.w(px(340.0)))
@@ -1275,10 +1273,7 @@ pub fn render(
     let vocab_row = view.row_anchor(
         RowAnchor::DictationVocabulary,
         "Vocabulary",
-        Some(
-            "Comma-separated proper nouns, project names, or jargon to bias decoding toward."
-                .into(),
-        ),
+        Some("Comma-separated names or terms to bias decoding.".into()),
         div()
             .when(narrow || compact, |el| el.w_full())
             .when(!(narrow || compact), |el| el.w(px(340.0)))
@@ -1312,7 +1307,7 @@ pub fn render(
 
     let personalization_section = section(
         "Personalization",
-        Some("Improve recognition accuracy for names, technical terms, and app context.".into()),
+        None,
         vec![
             instructions_row.into_any_element(),
             app_context_row.into_any_element(),
@@ -1682,7 +1677,7 @@ pub fn render(
 
     let history_section = section(
         "History & transcripts",
-        Some("Review speaking statistics, search past transcripts, or clear history.".into()),
+        None,
         vec![
             keep_history_row.into_any_element(),
             retain_row.into_any_element(),
@@ -1696,11 +1691,9 @@ pub fn render(
 
     let mut root = div().w_full().flex().flex_col().child(trigger_section);
     if d.enabled {
-        root = root
-            .child(mic_section)
-            .child(listening_section)
-            .child(engine_section)
-            .child(personalization_section);
+        root = root.child(mic_section).child(listening_section);
     }
-    root.child(history_section)
+    root.child(engine_section)
+        .child(personalization_section)
+        .child(history_section)
 }

@@ -983,3 +983,73 @@ fn the_digits_show_only_while_ctrl_is_held(cx: &mut gpui::TestAppContext) {
         launcher.calls()
     );
 }
+
+/// On a cold launch with an empty query and untouched selection, background scanners finishing
+/// must keep the launcher pinned at row 0 (`scroll_top = 0.0`) rather than chasing the bootstrap
+/// row down past newly loaded Windows Settings. Once the user moves selection, an index update
+/// still follows the chosen row.
+#[gpui::test]
+fn cold_root_list_stays_at_top_when_index_populates(cx: &mut gpui::TestAppContext) {
+    let brain = std::sync::Arc::new(flashrail_native::ui::brain::FakeBrain::new());
+    let bootstrap = row("flashrail-setting", "Action keys", "", "FlashRail Settings");
+    brain.set_rows(vec![bootstrap.clone()]);
+    let mut launcher = crate::open_over(cx, brain.clone());
+    launcher
+        .cx
+        .simulate_resize(gpui::size(gpui::px(750.), gpui::px(475.)));
+    launcher.cx.update(|window, _| window.refresh());
+    launcher.cx.run_until_parked();
+    assert_eq!(launcher.selected(), 0);
+
+    let mut populated: Vec<_> = (0..25)
+        .map(|i| {
+            row(
+                "setting",
+                &format!("Setting {i:02}"),
+                "",
+                "Windows Settings",
+            )
+        })
+        .collect();
+    populated.push(bootstrap);
+    brain.set_rows(populated.clone());
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.index_changed(cx)));
+    launcher.cx.run_until_parked();
+
+    let (scroll_top, _) = launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.scroll());
+    assert_eq!(
+        launcher.selected(),
+        0,
+        "cold index population chased the bootstrap row instead of staying at row 0"
+    );
+    assert_eq!(
+        launcher.ids()[0],
+        "setting:Setting 00",
+        "top row should be the first newly populated root result"
+    );
+    assert_eq!(
+        scroll_top, 0.0,
+        "cold index population scrolled the untouched root list"
+    );
+
+    // Once the user moves selection, subsequent index updates follow their chosen row.
+    launcher.pressed("down");
+    assert_eq!(launcher.ids()[launcher.selected()], "setting:Setting 01");
+    let mut prepended = vec![row("app", "Alpha App", "", "Applications")];
+    prepended.extend(populated);
+    brain.set_rows(prepended);
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.index_changed(cx)));
+    launcher.cx.run_until_parked();
+    assert_eq!(
+        launcher.ids()[launcher.selected()],
+        "setting:Setting 01",
+        "user-chosen row should still be followed when the index updates"
+    );
+}

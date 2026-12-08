@@ -576,6 +576,8 @@ pub struct LauncherView {
     viewport: f32,
     /// The pointer chose the selection, so it is not scrolled into view.
     pointer_selected: bool,
+    /// The person explicitly moved or clicked a row under the current query.
+    selection_moved: bool,
     icons: Icons,
     /// The window's device pixels per point at the last draw: what a file icon's picture is
     /// made at.
@@ -1042,6 +1044,7 @@ impl LauncherView {
             scroll_top: 0.0,
             viewport: 0.0,
             pointer_selected: false,
+            selection_moved: false,
             icons: Icons::default(),
             scale: 1.0,
             images_held: Arc::default(),
@@ -1971,6 +1974,7 @@ impl LauncherView {
         if clicks >= 2 {
             self.selected = index;
             self.pointer_selected = true;
+            self.selection_moved = true;
             cx.notify();
             self.open_selected(cx);
         } else if index != self.selected {
@@ -1978,6 +1982,7 @@ impl LauncherView {
             self.drop_held_enter(cx);
             self.selected = index;
             self.pointer_selected = true;
+            self.selection_moved = true;
             self.fetch_actions(cx);
             cx.notify();
         }
@@ -3416,6 +3421,7 @@ impl LauncherView {
             ),
         };
         self.pointer_selected = false;
+        self.selection_moved = true;
         self.reveal();
         self.fetch_actions(cx);
         cx.notify();
@@ -3633,8 +3639,19 @@ impl LauncherView {
         let rows = list::in_display_order(rows);
         self.search_failed = None;
         let same_query = query == self.showing;
+        if !same_query {
+            self.selection_moved = false;
+        }
+        // On the untouched empty root list, stay pinned at row 0 when background scanners finish
+        // populating apps and Windows Settings instead of chasing the bootstrap first row down
+        // the list.
+        let keep_top = query.is_empty() && !self.selection_moved;
         let held = self.rows.get(self.selected).map(|row| row.id.as_str());
-        self.selected = selection_after(held, self.selected, &rows, same_query);
+        self.selected = if keep_top {
+            0
+        } else {
+            selection_after(held, self.selected, &rows, same_query)
+        };
         // A typed query's list draws its headings from the first paint, so tabs read late
         // land below it without moving a line.
         self.lines = list::lines_for(&rows, elsewhere::wanted(&query));
@@ -3648,6 +3665,8 @@ impl LauncherView {
         if !same_query {
             // Another query's list: each row's icon is counted again as it is first drawn.
             self.icon_arrival.next_list();
+            self.scroll_top = 0.0;
+        } else if keep_top {
             self.scroll_top = 0.0;
         }
         self.showing = query;
@@ -3762,6 +3781,7 @@ impl LauncherView {
                 self.field
                     .update(cx, |field, cx| field.set_value("", window, cx));
                 self.selected = 0;
+                self.selection_moved = false;
                 self.search(cx);
             }
             Follow::RefreshSwitches => self.refresh_switches(cx),
@@ -4599,6 +4619,7 @@ impl LauncherView {
                 if at < self.rows.len() {
                     self.selected = at;
                     self.pointer_selected = false;
+                    self.selection_moved = true;
                     self.reveal();
                     cx.notify();
                     self.open_selected(cx);

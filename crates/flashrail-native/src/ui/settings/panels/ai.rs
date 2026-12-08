@@ -423,7 +423,7 @@ pub fn render(
         Some(if is_cli {
             "Claude Code uses whatever model your local CLI is configured with.".into()
         } else {
-            "Model ID sent with each request. Press Refresh to load models.".into()
+            "Model ID for requests. Press Refresh to list models.".into()
         }),
         model_control.into_any_element(),
         narrow || compact,
@@ -619,7 +619,7 @@ pub fn render(
     let searx_row = view.row_anchor(
         RowAnchor::AiSearxng,
         "SearXNG address",
-        Some("Self-hosted SearXNG URL for web search. Leave blank to disable.".into()),
+        Some("Optional SearXNG URL for web search.".into()),
         div()
             .when(narrow || compact, |d| d.w_full())
             .when(!(narrow || compact), |d| d.w(px(340.0)))
