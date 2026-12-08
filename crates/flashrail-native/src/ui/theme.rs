@@ -700,20 +700,13 @@ pub fn apply(look: flashrail_core::presenter::Look, loaded: Loaded, cx: &mut App
     });
 }
 
-/// The caret's blink as Windows has it: each phase of the blink time, stopping once the caret
-/// timeout has passed since the last keystroke; steady when Windows does not blink it.
+/// The caret's blink as Windows has it: each phase of the blink time, continuing while focused
+/// rather than freezing solid after Windows' 5-second idle timeout; steady when Windows does not
+/// blink it.
 pub fn caret_blink(settings: flashrail_core::session::SystemSettings) -> CursorBlink {
     match settings.caret_blink_ms {
         None => CursorBlink::steady(),
-        Some(ms) => {
-            let blink = CursorBlink::blinking(std::time::Duration::from_millis(ms.into()));
-            match settings.caret_timeout_ms {
-                Some(timeout) => {
-                    blink.with_idle_timeout(std::time::Duration::from_millis(timeout.into()))
-                }
-                None => blink,
-            }
-        }
+        Some(ms) => CursorBlink::blinking(std::time::Duration::from_millis(ms.into())),
     }
 }
 
@@ -732,8 +725,8 @@ mod tests {
     use super::*;
     use flashrail_core::preferences::Theme;
 
-    /// The caret blinks at Windows' blink time and stops at its timeout; a caret Windows
-    /// does not blink is steady.
+    /// The caret blinks at Windows' blink time without freezing after Windows' 5-second idle
+    /// timeout; a caret Windows does not blink is steady.
     #[test]
     fn the_caret_blinks_as_windows_has_it() {
         use flashrail_core::session::SystemSettings;
@@ -745,7 +738,7 @@ mod tests {
         };
         let blink = caret_blink(windows);
         assert_eq!(blink.interval(), Some(Duration::from_millis(530)));
-        assert_eq!(blink.idle_timeout(), Some(Duration::from_secs(5)));
+        assert_eq!(blink.idle_timeout(), None);
         let forever = caret_blink(SystemSettings {
             caret_timeout_ms: None,
             ..windows

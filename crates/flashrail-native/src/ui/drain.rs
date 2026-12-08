@@ -20,17 +20,25 @@ use std::time::{Duration, Instant};
 use flashrail_core::launcher::place;
 use flashrail_core::presenter::{Dismiss, LauncherSize, Look, Summon};
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, Entity, Task, Window};
+use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_TRANSITIONS_FORCEDISABLED,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+};
 use windows::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow, SetWindowPos, ShowWindow,
-    HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW,
+    GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 use crate::shell::{is_visible, Command, NativeShell, Receiver, Sender};
 use crate::ui::brain::Brain;
+use crate::ui::confetti::{open_confetti_window, OpenedConfetti};
 use crate::ui::driver::{Driver, Input, Ops};
 use crate::ui::fold;
 use crate::ui::guard::guard;
@@ -84,6 +92,8 @@ pub struct Presenter {
     pressed_at: Option<Instant>,
     /// On-demand native Settings window (created when requested, destroyed on close).
     settings: Option<OpenedSettings>,
+    /// Transient transparent click-through Confetti overlay window.
+    confetti: Option<OpenedConfetti>,
 }
 
 impl Presenter {
@@ -116,6 +126,7 @@ impl Presenter {
             folding: fold::at_rest(),
             pressed_at: None,
             settings: None,
+            confetti: None,
         }
     }
 
@@ -188,6 +199,7 @@ pub fn spawn(
             let mut pause = Duration::from_millis(1);
             loop {
                 reap_dead_settings(&mut presenter);
+                reap_dead_confetti(&mut presenter);
                 let command = match head.pop_front() {
                     Some(command) => command,
                     None => match receive.recv().await {
@@ -196,6 +208,7 @@ pub fn spawn(
                     },
                 };
                 reap_dead_settings(&mut presenter);
+                reap_dead_confetti(&mut presenter);
                 match readiness(&presenter, &command, cx) {
                     Ready::Now => {}
                     Ready::Gone => {
@@ -278,6 +291,9 @@ fn readiness(presenter: &Presenter, command: &Command, cx: &mut AsyncApp) -> Rea
             | Command::OpenSettings(_)
             | Command::CloseSettings(_)
             | Command::SettingsClosed { .. }
+            | Command::OpenConfetti
+            | Command::CloseConfetti(_)
+            | Command::ConfettiClosed { .. }
     ) {
         return Ready::Now;
     }
@@ -421,7 +437,24 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
                 presenter.shell.clear_settings(closed_hwnd);
             }
         }
+        Command::OpenConfetti => {
+            open_or_restart_confetti(presenter, cx);
+        }
+        Command::CloseConfetti(done) => {
+            close_confetti(presenter, cx);
+            let _ = done.try_send(());
+        }
+        Command::ConfettiClosed { hwnd: closed_hwnd } => {
+            if presenter
+                .confetti
+                .as_ref()
+                .is_some_and(|c| c.hwnd == closed_hwnd)
+            {
+                close_confetti(presenter, cx);
+            }
+        }
         Command::Quit { restart } => {
+            close_confetti(presenter, cx);
             close_settings(presenter, cx);
             presenter
                 .restart
@@ -809,6 +842,176 @@ fn display_id_for_area(
         .into_iter()
         .find(|d| d.id() == target)
         .map(|d| d.id())
+}
+
+/// Drops `presenter.confetti` promptly if its Win32 window was destroyed unexpectedly.
+fn reap_dead_confetti(presenter: &mut Presenter) {
+    let Some(existing) = presenter.confetti.as_ref() else {
+        return;
+    };
+    // SAFETY: read-only handle probe on our own Confetti overlay handle.
+    let alive = existing.hwnd != 0 && unsafe { IsWindow(Some(hwnd(existing.hwnd))) }.as_bool();
+    if !alive {
+        let dead = existing.hwnd;
+        presenter.confetti = None;
+        presenter.shell.clear_confetti(dead);
+    }
+}
+
+/// Opens the transparent, click-through Confetti overlay over the launcher's screen
+/// (`launcher_screen`), or restarts the burst cleanly if already open.
+fn open_or_restart_confetti(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let (screen_x, screen_y, screen_w, screen_h) = match presenter.core {
+        Some(core) => flashrail_core::commands::system::launcher_screen(core),
+        None => {
+            if let Some(area) =
+                flashrail_core::placement::area_for(flashrail_core::preferences::SummonOn::Cursor)
+            {
+                (area.left, area.top, area.width(), area.height())
+            } else {
+                (0, 0, 1920, 1080)
+            }
+        }
+    };
+    if screen_w <= 0 || screen_h <= 0 {
+        return;
+    }
+
+    let area = flashrail_core::placement::Area {
+        left: screen_x,
+        top: screen_y,
+        right: screen_x + screen_w,
+        bottom: screen_y + screen_h,
+    };
+    let scale = monitor_dpi_scale(area);
+    let log_w = (f64::from(screen_w) / scale) as f32;
+    let log_h = (f64::from(screen_h) / scale) as f32;
+    let reduce_motion = presenter.brain.system_settings().reduce_motion;
+
+    if let Some(existing) = presenter.confetti.as_ref() {
+        // SAFETY: read-only handle probe on our own Confetti overlay handle.
+        let alive = existing.hwnd != 0 && unsafe { IsWindow(Some(hwnd(existing.hwnd))) }.as_bool();
+        if alive {
+            let c_view = existing.view.clone();
+            let c_hwnd = existing.hwnd;
+            let restarted = existing
+                .window
+                .update(cx, |_, window, cx| {
+                    c_view.update(cx, |view, cx| view.restart(log_w, log_h, reduce_motion, cx));
+                    window.refresh();
+                })
+                .is_ok();
+            if restarted {
+                place_and_show_confetti(c_hwnd, screen_x, screen_y, screen_w, screen_h);
+                return;
+            }
+        }
+        close_confetti(presenter, cx);
+    }
+
+    let core_opt = presenter.core;
+    let send_done = presenter.send.clone();
+    let on_finished: Arc<dyn Fn(isize) + Send + Sync> = Arc::new(move |closed_hwnd| {
+        if let Some(core) = core_opt {
+            flashrail_core::commands::system::confetti_fallen(core);
+        } else {
+            send_done.send(Command::ConfettiClosed { hwnd: closed_hwnd });
+        }
+    });
+
+    let opened = cx.update(|cx| {
+        let display_id = display_id_for_area(area, cx);
+        open_confetti_window(
+            log_w,
+            log_h,
+            display_id,
+            reduce_motion,
+            Some(on_finished),
+            cx,
+        )
+    });
+
+    match opened {
+        Ok(opened) => {
+            let c_hwnd = opened.hwnd;
+            configure_confetti_overlay_style(c_hwnd);
+            place_and_show_confetti(c_hwnd, screen_x, screen_y, screen_w, screen_h);
+            presenter.shell.set_confetti(c_hwnd);
+            presenter.confetti = Some(opened);
+        }
+        Err(why) => {
+            flashrail_core::say!("could not open the Confetti overlay: {why}");
+        }
+    }
+}
+
+/// Applies non-activating, click-through, borderless DWM overlay styles to the
+/// Confetti window while preserving GPUI's existing DirectComposition extended bits.
+fn configure_confetti_overlay_style(raw_hwnd: isize) {
+    let h = hwnd(raw_hwnd);
+    // SAFETY: modifies extended style bits on our own hidden overlay window outside any update.
+    unsafe {
+        let current = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        let overlay_bits = (WS_EX_TOPMOST.0
+            | WS_EX_TOOLWINDOW.0
+            | WS_EX_NOACTIVATE.0
+            | WS_EX_TRANSPARENT.0) as isize;
+        let _ = SetWindowLongPtrW(h, GWL_EXSTYLE, current | overlay_bits);
+
+        let no_border = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            h,
+            DWMWA_BORDER_COLOR,
+            &no_border as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&no_border) as u32,
+        );
+        let square = DWMWCP_DONOTROUND;
+        let _ = DwmSetWindowAttribute(
+            h,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &square as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&square) as u32,
+        );
+        let no_fade = BOOL(1);
+        let _ = DwmSetWindowAttribute(
+            h,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            &no_fade as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&no_fade) as u32,
+        );
+    }
+}
+
+/// Positions the Confetti overlay to cover `(x, y, w, h)` in physical pixels topmost
+/// and shows it without stealing keyboard focus.
+fn place_and_show_confetti(raw_hwnd: isize, x: i32, y: i32, w: i32, h: i32) {
+    let handle = hwnd(raw_hwnd);
+    // SAFETY: positions and shows our own non-activating overlay outside any GPUI update.
+    unsafe {
+        let _ = SetWindowPos(
+            handle,
+            Some(HWND_TOPMOST),
+            x,
+            y,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+        let _ = ShowWindow(handle, SW_SHOWNOACTIVATE);
+    }
+}
+
+/// Closes an open Confetti overlay cleanly and clears its shell handle.
+fn close_confetti(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(opened) = presenter.confetti.take() else {
+        return;
+    };
+    let c_hwnd = opened.hwnd;
+    let _ = opened.window.update(cx, |_, window, _| {
+        window.remove_window();
+    });
+    drop(opened);
+    presenter.shell.clear_confetti(c_hwnd);
 }
 
 /// Closes an open Settings window cleanly, flushing pending edits and dropping

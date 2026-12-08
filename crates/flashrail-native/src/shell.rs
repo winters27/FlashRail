@@ -68,6 +68,12 @@ pub enum Command {
     /// The native Settings window was closed (X, Ctrl+W, Alt+F4, or WM_CLOSE):
     /// release the strong view entity and bus subscriptions if `hwnd` still matches.
     SettingsClosed { hwnd: isize },
+    /// Open or restart the transparent click-through Confetti overlay over the launcher's screen.
+    OpenConfetti,
+    /// Close the Confetti overlay cleanly if open and answer once closed.
+    CloseConfetti(Done),
+    /// The Confetti overlay finished or closed: release its handle if `hwnd` still matches.
+    ConfettiClosed { hwnd: isize },
 }
 
 impl Command {
@@ -96,6 +102,9 @@ impl Command {
             Command::OpenSettings(_) => "open settings",
             Command::CloseSettings(_) => "close settings",
             Command::SettingsClosed { .. } => "settings closed",
+            Command::OpenConfetti => "open confetti",
+            Command::CloseConfetti(_) => "close confetti",
+            Command::ConfettiClosed { .. } => "confetti closed",
         }
     }
 }
@@ -122,6 +131,9 @@ impl std::fmt::Debug for Command {
             Command::OpenSettings(section) => write!(f, "OpenSettings({section:?})"),
             Command::CloseSettings(_) => f.write_str("CloseSettings"),
             Command::SettingsClosed { hwnd } => write!(f, "SettingsClosed {{ hwnd: {hwnd:#x} }}"),
+            Command::OpenConfetti => f.write_str("OpenConfetti"),
+            Command::CloseConfetti(_) => f.write_str("CloseConfetti"),
+            Command::ConfettiClosed { hwnd } => write!(f, "ConfettiClosed {{ hwnd: {hwnd:#x} }}"),
         }
     }
 }
@@ -209,6 +221,8 @@ pub struct NativeShell {
     launcher: AtomicIsize,
     /// The Settings window's HWND, 0 while closed.
     settings: AtomicIsize,
+    /// The Confetti overlay window's HWND, 0 while closed.
+    confetti: AtomicIsize,
     /// The last commands the drain applied, newest last, so a real-window case that waits in
     /// vain can say how the driver got where it is (CB2 M5). A few bytes a command, no
     /// allocation once full; nothing runs to keep it.
@@ -221,6 +235,7 @@ impl NativeShell {
             send,
             launcher: AtomicIsize::new(0),
             settings: AtomicIsize::new(0),
+            confetti: AtomicIsize::new(0),
             applied: std::sync::Mutex::new(std::collections::VecDeque::with_capacity(APPLIED_KEPT)),
         }
     }
@@ -279,6 +294,23 @@ impl NativeShell {
         let hwnd = self.settings.load(Ordering::SeqCst);
         (hwnd != 0).then_some(hwnd)
     }
+
+    /// Records the native Confetti overlay window handle, or 0 once closed.
+    pub fn set_confetti(&self, hwnd: isize) {
+        self.confetti.store(hwnd, Ordering::SeqCst);
+    }
+
+    /// Clears the stored Confetti overlay handle only if it still matches `hwnd`.
+    pub fn clear_confetti(&self, hwnd: isize) {
+        let _ = self
+            .confetti
+            .compare_exchange(hwnd, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    fn confetti(&self) -> Option<isize> {
+        let hwnd = self.confetti.load(Ordering::SeqCst);
+        (hwnd != 0).then_some(hwnd)
+    }
 }
 
 /// Parses an optional `section=<id>` query parameter from a Settings route.
@@ -321,6 +353,7 @@ impl Shell for NativeShell {
         match window {
             Window::Launcher => self.launcher().is_some_and(is_visible),
             Window::Settings => self.settings().is_some_and(is_visible),
+            Window::Confetti => self.confetti().is_some_and(is_visible),
             _ => false,
         }
     }
@@ -334,7 +367,11 @@ impl Shell for NativeShell {
     }
 
     fn own_windows(&self) -> Vec<isize> {
-        self.launcher().into_iter().chain(self.settings()).collect()
+        self.launcher()
+            .into_iter()
+            .chain(self.settings())
+            .chain(self.confetti())
+            .collect()
     }
 
     fn resize_launcher(&self, size: LauncherSize) {
@@ -358,7 +395,7 @@ impl Shell for NativeShell {
     }
 
     fn can_open(&self, window: Window) -> bool {
-        matches!(window, Window::Settings)
+        matches!(window, Window::Settings | Window::Confetti)
     }
 
     fn open(&self, window: Window, route: &str) -> Result<(), NotNative> {
@@ -366,6 +403,10 @@ impl Shell for NativeShell {
             Window::Settings => {
                 self.send
                     .send(Command::OpenSettings(parse_settings_route(route)));
+                Ok(())
+            }
+            Window::Confetti => {
+                self.send.send(Command::OpenConfetti);
                 Ok(())
             }
             other => Err(NotNative(other)),
@@ -377,6 +418,13 @@ impl Shell for NativeShell {
             Window::Settings => {
                 let (done, closed) = async_channel::bounded(1);
                 self.send.send(Command::CloseSettings(done));
+                Box::pin(async move {
+                    let _ = closed.recv().await;
+                })
+            }
+            Window::Confetti => {
+                let (done, closed) = async_channel::bounded(1);
+                self.send.send(Command::CloseConfetti(done));
                 Box::pin(async move {
                     let _ = closed.recv().await;
                 })
@@ -547,6 +595,33 @@ mod tests {
         assert!(close_fut.as_mut().poll(&mut ctx).is_pending());
         let Ok(Command::CloseSettings(done)) = receive.try_recv() else {
             panic!("CloseSettings was not queued");
+        };
+        done.try_send(()).expect("done signal sent");
+        assert!(close_fut.as_mut().poll(&mut ctx).is_ready());
+    }
+
+    #[test]
+    fn confetti_window_is_native_and_closes_cleanly() {
+        let (send, receive) = queue();
+        let shell = NativeShell::new(send);
+        assert!(shell.can_open(Window::Confetti));
+        assert!(shell.open(Window::Confetti, "confetti").is_ok());
+
+        let Ok(Command::OpenConfetti) = receive.try_recv() else {
+            panic!("OpenConfetti was not queued");
+        };
+
+        shell.set_confetti(0x30);
+        assert_eq!(shell.own_windows(), vec![0x30]);
+        shell.clear_confetti(0x30);
+        assert!(shell.own_windows().is_empty());
+
+        let mut close_fut = shell.put_away(Window::Confetti);
+        let waker = std::task::Waker::noop();
+        let mut ctx = std::task::Context::from_waker(waker);
+        assert!(close_fut.as_mut().poll(&mut ctx).is_pending());
+        let Ok(Command::CloseConfetti(done)) = receive.try_recv() else {
+            panic!("CloseConfetti was not queued");
         };
         done.try_send(()).expect("done signal sent");
         assert!(close_fut.as_mut().poll(&mut ctx).is_ready());

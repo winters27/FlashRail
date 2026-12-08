@@ -3530,9 +3530,8 @@ impl LauncherView {
                         .take()
                         .filter(|(search, _)| *search == id)
                     {
-                        if !offers.iter().any(|offer| offer.id == address.id) {
-                            offers.insert(0, address);
-                        }
+                        offers.retain(|offer| offer.id != address.id);
+                        offers.push(address);
                     }
                     view.show_below(offers, cx);
                     true
@@ -3619,6 +3618,9 @@ impl LauncherView {
                 self.address_aside = Some((self.searched, rows.remove(at)));
             }
         }
+        // Keep Web Search / offers right after main results and above Files, regardless of
+        // whether files, tabs, pages, or offers answered first.
+        let rows = elsewhere::order_typed(rows);
         self.show(rows, self.showing.clone(), cx);
         if let Some(id) = &follow {
             if let Some(at) = self.rows.iter().position(|row| row.id == *id) {
@@ -5782,10 +5784,10 @@ impl LauncherView {
         } else {
             colours.meta
         };
-        let (meta_size, meta_line) = if spectral.is_some() {
-            (SPECTRAL_META_SIZE, SPECTRAL_META_LINE)
+        let meta_size = if spectral.is_some() {
+            SPECTRAL_META_SIZE
         } else {
-            (META_SIZE, META_LINE)
+            META_SIZE
         };
         let title = div()
             .flex_shrink(1.)
@@ -5850,16 +5852,19 @@ impl LauncherView {
                 .child(FONT_SAMPLE)
         });
         let source = (!row.source.is_empty()).then(|| {
-            // It gives up its room six times faster than the title, on a 14 px line as v0.4.8's
-            // `.source` set it.
+            // Gives up room six times faster than the title. Uses `TITLE_LINE` with a 0.5 px
+            // optical drop inside `.items_center()` so `overflow_hidden` boxes align on their
+            // text baselines instead of Taffy's bottom-margin fallback under `items_baseline()`.
             let text = div()
                 .debug_selector(move || format!("source-{index}"))
+                .relative()
+                .top(px(0.5))
                 .flex_shrink(6.)
                 .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_size(px(meta_size))
-                .line_height(px(meta_line))
+                .line_height(px(TITLE_LINE))
                 .text_color(secondary)
                 // A page's or a tab's address marked where it matched (D217 d), as a title is.
                 .child(highlighted(
@@ -5989,7 +5994,7 @@ impl LauncherView {
                     .child(
                         div()
                             .flex()
-                            .items_baseline()
+                            .items_center()
                             .gap(px(TITLE_GAP))
                             .overflow_hidden()
                             .child(title)
@@ -6021,7 +6026,7 @@ impl LauncherView {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .items_baseline()
+                    .items_center()
                     .gap(px(TITLE_GAP))
                     .overflow_hidden()
                     .child(title)

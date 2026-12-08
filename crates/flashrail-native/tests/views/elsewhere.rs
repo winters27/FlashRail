@@ -67,11 +67,11 @@ fn the_file_search_row_comes_with_the_commands_and_the_rest_after_120_ms(cx: &mu
         launcher.ids(),
         [
             "app:Firefox",
+            "websearch:Search for f",
             "file-setup:Reading your files",
             "file:fire.txt",
-            "websearch:Search for f"
         ],
-        "found below the commands, the offers last"
+        "web search offers right after main results and above files"
     );
 }
 
@@ -97,10 +97,10 @@ fn tabs_read_late_land_below_the_rows_on_screen(cx: &mut TestAppContext) {
         launcher.ids(),
         [
             "app:Firefox",
+            "websearch:Search for f",
             "file-setup:Reading your files",
             "file:fire.txt",
             "browser:Fire safety",
-            "websearch:Search for f",
             "browser-tab:Fire map",
         ]
     );
@@ -145,16 +145,10 @@ fn the_tabs_and_the_offers_never_wait_for_the_pages(cx: &mut TestAppContext) {
     let ids = launcher.ids();
     let at = |id: &str| ids.iter().position(|one| one == id);
     assert!(
-        at("browser:Fire safety").is_some_and(|page| Some(page) < at(&section[0].id)),
-        "the pages did not land above the fallback section: {ids:?}"
-    );
-    assert_eq!(
-        ids[ids.len() - section.len()..]
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>(),
-        section.iter().map(|row| row.id.clone()).collect::<Vec<_>>(),
-        "the fallback section is not last"
+        at("app:Firefox").is_some_and(|app| Some(app) < at(&section[0].id))
+            && at(&section[0].id).is_some_and(|ws| Some(ws) < at("file:fire.txt"))
+            && at("browser-tab:Fire map").is_some_and(|t| Some(t) < at("browser:Fire safety")),
+        "expected main -> web search -> files -> tabs -> late pages: {ids:?}"
     );
     assert_eq!(
         bounds_of(&mut launcher, "browser-tab:Fire map"),
@@ -335,8 +329,13 @@ fn a_failed_search_elsewhere_says_so_and_the_offers_still_come(cx: &mut TestAppC
         .read_with(launcher.cx, |view, _| view.status().to_string());
     assert_eq!(status, "File search failed: the index is gone");
     assert_eq!(
-        launcher.ids().last().map(String::as_str),
-        Some("websearch:Search for f")
+        launcher.ids(),
+        [
+            "app:Firefox",
+            "websearch:Search for f",
+            "file-setup:Reading your files",
+        ],
+        "offers should still arrive right after main results when file search fails"
     );
 }
 
@@ -541,6 +540,10 @@ fn a_typed_address_moved_below_a_file_lands_with_the_offers(cx: &mut TestAppCont
     brain.let_asks_go();
     later(&mut launcher, 10);
     let ids = launcher.ids();
+    let folder_at = ids
+        .iter()
+        .position(|id| *id == folder.id)
+        .expect("the folder");
     let address = ids
         .iter()
         .position(|id| id == "url:typed")
@@ -554,9 +557,45 @@ fn a_typed_address_moved_below_a_file_lands_with_the_offers(cx: &mut TestAppCont
         .position(|id| id.starts_with(flashrail_core::websearch::ROW_PREFIX))
         .expect("the fallback section");
     assert!(
-        page < address && address + 1 == section,
-        "the address is not directly above the fallback section: {ids:?}"
+        section < folder_at && folder_at < page && page < address,
+        "expected web search above files and demoted address below matching file: {ids:?}"
     );
     let at = launcher.selected();
     assert_eq!(ids[at], folder.id, "{ids:?}");
+}
+
+/// Web Search / fallback offers appear right after main results and above Files, keeping row 0
+/// on the main result so Enter still launches the top app immediately.
+#[gpui::test]
+fn web_search_appears_after_main_results_and_above_files(cx: &mut TestAppContext) {
+    let brain = Arc::new(FakeBrain::new());
+    brain.set_rows(vec![row("app", "Spotify", "", "Application")]);
+    let commands = flashrail_core::websearch::commands(
+        &flashrail_core::preferences::Search::default().fallbacks,
+    );
+    let web = flashrail_core::launcher::elsewhere::fallbacks("spotify", &commands, None);
+    brain.set_elsewhere(
+        Ok(vec![
+            row("file", "spotify-notes.txt", r"C:\spotify-notes.txt", "File"),
+            row("file", "spotify-backup.json", r"C:\spotify-backup.json", "File"),
+        ]),
+        web.clone(),
+        None,
+    );
+    let mut launcher = open_over(cx, brain);
+    launcher.typed("spotify");
+    later(&mut launcher, 120);
+    let ids = launcher.ids();
+    assert_eq!(
+        ids,
+        [
+            "app:Spotify",
+            web[0].id.as_str(),
+            web[1].id.as_str(),
+            "file:spotify-notes.txt",
+            "file:spotify-backup.json",
+        ],
+        "Web Search must appear immediately after main results and above Files"
+    );
+    assert_eq!(launcher.selected(), 0, "main result remains selected at row 0");
 }

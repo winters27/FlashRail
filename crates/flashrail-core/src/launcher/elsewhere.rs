@@ -440,12 +440,9 @@ pub fn tab_row(
 }
 
 /// `rows` with the tabs a late read gave (`late`, every tab the summon now holds) in place of
-/// the tab rows they hold, where tabs go: after the files, before the remembered pages and the
-/// offers.
+/// the tab rows they hold, where tabs go: after the files and before the remembered pages.
 pub fn with_late_tabs(rows: Vec<Row>, late: Vec<Row>) -> Vec<Row> {
-    // A typed address is at the top (D217 f), never after the tabs.
-    let after_the_tabs =
-        |row: &Row| row.id.starts_with("browser:") || is_fallback(row) || row.id == "file:typed";
+    let after_the_tabs = |row: &Row| is_page(row) || is_demoted_address(row);
     let mut rows: Vec<Row> = rows
         .into_iter()
         .filter(|row| !row.id.starts_with("browser-tab:"))
@@ -474,13 +471,13 @@ pub fn landed_late_tabs(rows: &[Row], late: Vec<Row>, scroll_top: f32, viewport:
 }
 
 /// `rows` with remembered pages that answered late (`late`, D250) in place of the page rows they
-/// hold, where pages go: after the files and the tabs, before the offers.
+/// hold, where pages go: after the files and tabs, before any typed address pushed below a file.
 pub fn with_late_pages(rows: Vec<Row>, late: Vec<Row>) -> Vec<Row> {
     let first_page = rows.iter().position(is_page);
     let mut rows: Vec<Row> = rows.into_iter().filter(|row| !is_page(row)).collect();
     // Every row before the first page is kept, so it is where the first page was.
     let at = first_page
-        .or_else(|| rows.iter().position(is_offer))
+        .or_else(|| rows.iter().position(is_demoted_address))
         .unwrap_or(rows.len());
     rows.splice(at..at, late);
     rows
@@ -536,7 +533,8 @@ impl Late {
     }
 }
 
-/// [`landed_late_tabs`] and [`landed_pages`]: the fallback section kept last.
+/// [`landed_late_tabs`] and [`landed_pages`]: web search offers already sit above files, tabs,
+/// and pages, so late tabs and pages land cleanly without shifting any line in view.
 fn landed_late(
     kind: Late,
     rows: &[Row],
@@ -544,10 +542,7 @@ fn landed_late(
     scroll_top: f32,
     viewport: f32,
 ) -> Vec<Row> {
-    let (section, rest): (Vec<Row>, Vec<Row>) = rows.iter().cloned().partition(is_fallback);
-    let mut landed = landed_above_the_section(kind, &rest, late, scroll_top, viewport);
-    landed.extend(section);
-    landed
+    landed_above_the_section(kind, rows, late, scroll_top, viewport)
 }
 
 /// [`landed_late`] for `rows` that hold no fallback command.
@@ -769,10 +764,56 @@ pub fn first_named(rows: &[Row], typed: &str) -> Option<String> {
         .map(|row| row.id.clone())
 }
 
-/// `rows` on screen for `typed` with the typed address moved down among the offers (before the
-/// path and the fallback commands) when it sits above a command or a file named what was typed: a
-/// file of that name arrives after the address was put at the top (CB2 M3). Answers whether it
-/// moved.
+/// Heading used when a typed address is moved below a file of that name, keeping it out of the
+/// Web Search section (which sits above Files).
+pub const DEMOTED_ADDRESS_GROUP: &str = "Website";
+
+fn is_file_row(row: &Row) -> bool {
+    (row.id.starts_with("file:") && row.id != "file:typed")
+        || row.id == "flashrail:file-search"
+        || row.mode == "file"
+        || row.mode == "file-setup"
+}
+
+fn is_demoted_address(row: &Row) -> bool {
+    row.id == "url:typed" && row.group == DEMOTED_ADDRESS_GROUP
+}
+
+fn typed_tier(row: &Row) -> u8 {
+    if row.id == "url:typed" {
+        return if row.group == TYPED_ADDRESS {
+            0
+        } else if row.group == DEMOTED_ADDRESS_GROUP {
+            5
+        } else {
+            1
+        };
+    }
+    if row.id == "file:typed" || is_fallback(row) || row.mode == "websearch" {
+        1
+    } else if is_file_row(row) {
+        2
+    } else if row.id.starts_with("browser-tab:") {
+        3
+    } else if is_page(row) {
+        4
+    } else {
+        0
+    }
+}
+
+/// Orders a typed query's rows deterministically so Web Search / offers always appear right
+/// after main results and above Files, regardless of which async source finished first:
+/// main results (0) -> web search / offers (1) -> files (2) -> open tabs (3) -> pages (4)
+/// -> a typed address pushed below a matching file (5). Stable within each tier.
+pub fn order_typed(mut rows: Vec<Row>) -> Vec<Row> {
+    rows.sort_by_key(typed_tier);
+    rows
+}
+
+/// `rows` on screen for `typed` with the typed address moved down when it sits above a command
+/// or a file named what was typed: a file of that name arrives after the address was put at the
+/// top (CB2 M3). Answers whether it moved.
 pub fn typed_address_below_names(mut rows: Vec<Row>, typed: &str) -> (Vec<Row>, bool) {
     let Some(at) = rows.iter().position(|row| row.id == "url:typed") else {
         return (rows, false);
@@ -780,14 +821,35 @@ pub fn typed_address_below_names(mut rows: Vec<Row>, typed: &str) -> (Vec<Row>, 
     let Some(last_named) = rows.iter().rposition(|row| names(row, typed)) else {
         return (rows, false);
     };
+    let named_by_file = is_file_row(&rows[last_named]);
     if at > last_named {
+        if rows[at].group == TYPED_ADDRESS {
+            rows[at].group = if named_by_file {
+                DEMOTED_ADDRESS_GROUP.to_string()
+            } else {
+                crate::websearch::heading(typed)
+            };
+        }
         return (rows, false);
     }
     let mut address = rows.remove(at);
-    // Among the offers it files with them, never inside the Results list it led (SECTION-CS 2.5).
-    address.group = crate::websearch::heading(typed);
-    let to = rows.iter().position(is_offer).unwrap_or(rows.len());
-    rows.insert(to, address);
+    let last_named_after = last_named - 1;
+    if named_by_file {
+        // Files sit below the Web Search section; keep the moved address below the file rather
+        // than pulling it back up above the file via `in_display_order`.
+        address.group = DEMOTED_ADDRESS_GROUP.to_string();
+        let to = rows
+            .iter()
+            .position(is_offer)
+            .filter(|&pos| pos > last_named_after)
+            .unwrap_or(rows.len());
+        rows.insert(to, address);
+    } else {
+        // Among the offers it files with them, never inside the Results list it led (SECTION-CS 2.5).
+        address.group = crate::websearch::heading(typed);
+        let to = rows.iter().position(is_offer).unwrap_or(rows.len());
+        rows.insert(to, address);
+    }
     (rows, true)
 }
 
@@ -922,10 +984,10 @@ mod tests {
         );
     }
 
-    /// **Pages that answer late land where nothing in view moves** (D250), as late tabs do: below
-    /// the view they take the pages' place in their order; with pages in view, the ones shown
-    /// stay and a new one comes after the last of them; with no page shown they go before the
-    /// offers; the fallback section stays last.
+    /// **Pages that answer late land where nothing in view moves** (D250), as late tabs do:
+    /// Web Search offers stay right above files, below the view pages take the pages' place in
+    /// their order, with pages in view the ones shown stay and a new one comes after the last of
+    /// them, and with no page shown they append cleanly after files.
     #[test]
     fn late_pages_land_where_nothing_in_view_moves() {
         use crate::launcher::list;
@@ -953,16 +1015,16 @@ mod tests {
             tops[count]
         };
         let section: Vec<String> = ids(&fallbacks("a", &defaults(), None));
-        let section_last = |landed: &[Row]| {
+        let section_first = |landed: &[Row]| {
             let all = ids(landed);
-            all.len() >= section.len() && all[all.len() - section.len()..] == section[..]
+            all.len() >= section.len() && all[..section.len()] == section[..]
         };
         let fresh = || vec![page("new"), page("old"), page("older")];
 
-        // Below the view: in place, in their order.
-        let mut long: Vec<Row> = (0..20).map(file).collect();
+        // Below the view: in place, in their order, while Web Search offers stay above files.
+        let mut long: Vec<Row> = offers("a", None, &defaults(), None);
+        long.extend((0..20).map(file));
         long.extend([page("old"), page("older")]);
-        long.extend(offers("a", None, &defaults(), None));
         let long = list::in_display_order(long);
         let landed = landed_pages(&long, fresh(), 0.0, tall(&long, 6));
         let pages: Vec<String> = ids(&landed)
@@ -970,30 +1032,34 @@ mod tests {
             .filter(|id| id.starts_with("browser:"))
             .collect();
         assert_eq!(pages, ids(&fresh()), "{:?}", ids(&landed));
-        assert!(section_last(&landed), "{:?}", ids(&landed));
+        assert!(section_first(&landed), "{:?}", ids(&landed));
 
         // In view: the pages shown stay, the new one after the last of them.
-        let mut short = vec![file(0), page("old"), page("older")];
-        short.extend(offers("a", None, &defaults(), None));
+        let mut short: Vec<Row> = offers("a", None, &defaults(), None);
+        short.extend([file(0), page("old"), page("older")]);
         let short = list::in_display_order(short);
         let view = tall(&short, list::lines_for(&short, true).len() - 1) + 400.0;
         let landed = landed_pages(&short, fresh(), 0.0, view);
         let all = ids(&landed);
+        assert!(section_first(&landed), "{all:?}");
         assert_eq!(
-            all[..4],
+            all[section.len()..section.len() + 4],
             [file(0).id, page("old").id, page("older").id, page("new").id],
             "{all:?}"
         );
-        assert!(section_last(&landed), "{all:?}");
 
-        // None shown: before the offers.
-        let mut none = vec![file(0)];
-        none.extend(offers("a", None, &defaults(), None));
+        // None shown: appended cleanly after files while Web Search offers stay above files.
+        let mut none: Vec<Row> = offers("a", None, &defaults(), None);
+        none.push(file(0));
         let none = list::in_display_order(none);
         let landed = landed_pages(&none, vec![page("new")], 0.0, 0.0);
         let all = ids(&landed);
-        assert_eq!(all[..2], [file(0).id, page("new").id], "{all:?}");
-        assert!(section_last(&landed), "{all:?}");
+        assert!(section_first(&landed), "{all:?}");
+        assert_eq!(
+            all[section.len()..],
+            [file(0).id, page("new").id],
+            "{all:?}"
+        );
     }
 
     /// Late tabs never move a line in view, and always land (L1PASSB M8): where tabs go when
@@ -1054,64 +1120,53 @@ mod tests {
             drawn(after).starts_with(&drawn(before))
         };
 
-        // Twenty files, the page and the offers below them, the view showing the first six
-        // lines: where tabs go is after the files, out of view.
-        let mut long: Vec<Row> = (0..20).map(file).collect();
-        long.push(page.clone());
-        long.extend(offers("a", None, &defaults(), None));
-        // The fallback section, last in every layout (CB3 M6): the rows above it, and its own.
-        let above = |rows: &[Row]| -> Vec<Row> {
-            rows.iter()
-                .filter(|row| !is_fallback(row))
-                .cloned()
-                .collect()
-        };
+        // Web Search offers above twenty files and the page below them, the view showing the
+        // first six lines: where tabs go is after the files, out of view.
         let section: Vec<String> = ids(&fallbacks("a", &defaults(), None));
-        let section_last = |landed: &[Row]| {
+        let section_first = |landed: &[Row]| {
             let all = ids(landed);
-            all.len() >= section.len() && all[all.len() - section.len()..] == section[..]
+            all.len() >= section.len() && all[..section.len()] == section[..]
         };
+        let mut long: Vec<Row> = offers("a", None, &defaults(), None);
+        long.extend((0..20).map(file));
+        long.push(page.clone());
         let long = list::in_display_order(long);
         let view = tall(&long, 6);
         let landed = landed_late_tabs(&long, vec![tab("Mail")], 0.0, view);
-        assert_eq!(ids(&landed)[20], tab("Mail").id, "{:?}", ids(&landed));
-        assert!(section_last(&landed), "{:?}", ids(&landed));
+        assert_eq!(
+            ids(&landed)[section.len() + 20],
+            tab("Mail").id,
+            "{:?}",
+            ids(&landed)
+        );
+        assert!(section_first(&landed), "{:?}", ids(&landed));
 
-        // Every row in view: the tabs come after every row above the section, and the section's
-        // lines, at the foot, are the ones that move.
-        let mut short = vec![file(0), page.clone()];
-        short.extend(offers("a", None, &defaults(), None));
+        // Every row in view: the tabs come after every row without moving any line in view.
+        let mut short: Vec<Row> = offers("a", None, &defaults(), None);
+        short.extend([file(0), page.clone()]);
         let short = list::in_display_order(short);
         let view = tall(&short, list::lines_for(&short, true).len() - 1) + 400.0;
         let landed = landed_late_tabs(&short, vec![tab("Mail")], 0.0, view);
-        let mut wanted = ids(&above(&short));
+        let mut wanted = ids(&short);
         wanted.push(tab("Mail").id);
-        wanted.extend(section.iter().cloned());
         assert_eq!(ids(&landed), wanted);
-        assert!(
-            kept(&above(&short), &above(&landed), view),
-            "a line in view moved"
-        );
+        assert!(kept(&short, &landed, view), "a line in view moved");
 
-        // A tab already shown in view above the page: the new tab goes below every row above
-        // the section, under a heading of its own, and the tab shown is not shown twice.
-        let mut shown = vec![file(0), tab("Old"), page.clone()];
-        shown.extend(offers("a", None, &defaults(), None));
+        // A tab already shown in view above the page: the new tab goes below every row under a
+        // heading of its own, and the tab shown is not shown twice.
+        let mut shown: Vec<Row> = offers("a", None, &defaults(), None);
+        shown.extend([file(0), tab("Old"), page.clone()]);
         let shown = list::in_display_order(shown);
         let landed = landed_late_tabs(&shown, vec![tab("Mail"), tab("Old")], 0.0, view);
-        let mut wanted = ids(&above(&shown));
+        let mut wanted = ids(&shown);
         wanted.push(tab("Mail").id);
-        wanted.extend(section.iter().cloned());
         assert_eq!(ids(&landed), wanted);
         let mail = landed
             .iter()
             .find(|row| row.id == tab("Mail").id)
             .expect("the tab landed");
         assert_eq!(mail.group, MORE_TABS);
-        assert!(
-            kept(&above(&shown), &above(&landed), view),
-            "a line in view moved"
-        );
+        assert!(kept(&shown, &landed, view), "a line in view moved");
         assert_eq!(
             ids(&list::in_display_order(landed.clone())),
             ids(&landed),
@@ -1130,6 +1185,44 @@ mod tests {
         let landed = landed_late_tabs(&alone, vec![tab("Mail")], 0.0, 400.0);
         assert_eq!(ids(&landed), [file(0).id, file(1).id, tab("Mail").id]);
         assert!(kept(&alone, &landed, 400.0), "a line in view moved");
+    }
+
+    #[test]
+    fn order_typed_places_web_search_after_main_results_and_above_files() {
+        let app = command("app:spotify", "Spotify");
+        let file = file_row(&FileHit {
+            path: r"C:\Users\Brandon\spotify-notes.txt".into(),
+            name: "spotify-notes.txt".into(),
+            is_dir: false,
+            snippet: None,
+        });
+        let tab = tab_row("browser-tab:1:sp", "Spotify Web", "Edge", None, None, "1:0::x");
+        let page = page_row(&Hit {
+            title: "Spotify".into(),
+            url: "https://open.spotify.com/".into(),
+            browser: "Edge".into(),
+            bookmark: false,
+            visits: 3,
+            icon: None,
+        });
+        let web = fallbacks("spotify", &defaults(), None);
+
+        // Files and pages arriving before web search still yield Main -> Web Search -> Files -> Tabs -> Pages.
+        let mut mixed = vec![app.clone(), file.clone(), page.clone(), tab.clone()];
+        mixed.extend(web.clone());
+        let ordered = crate::launcher::list::in_display_order(order_typed(mixed));
+        let ids: Vec<&str> = ordered.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "app:spotify",
+                web[0].id.as_str(),
+                web[1].id.as_str(),
+                file.id.as_str(),
+                tab.id.as_str(),
+                page.id.as_str(),
+            ]
+        );
     }
 
     #[test]

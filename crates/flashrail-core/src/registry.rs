@@ -651,7 +651,7 @@ pub fn builtins() -> Vec<CommandRecord> {
             "confetti",
             "general",
             "Confetti",
-            "Because it is Friday",
+            "Celebrate with a burst of confetti",
             &["confetti", "celebrate", "party", "hooray", "yay"],
         ),
         marked(
