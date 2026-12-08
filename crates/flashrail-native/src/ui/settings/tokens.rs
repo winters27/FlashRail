@@ -76,6 +76,7 @@ pub struct SettingsTokens {
     pub switch_on_track: Hsla,
     pub switch_on_thumb: Hsla,
     pub switch_off_track: Hsla,
+    pub switch_off_border: Hsla,
     pub switch_off_thumb: Hsla,
     pub switch_disabled_track: Hsla,
 
@@ -202,6 +203,7 @@ impl SettingsTokens {
             switch_on_track: hex(0xE4E4E7),
             switch_on_thumb: hex(0x141418),
             switch_off_track: hex(0x2E2E36),
+            switch_off_border: hex(0x5A5A63),
             switch_off_thumb: hex(0xB2B2BA),
             switch_disabled_track: hex(0x24242B),
 
@@ -279,13 +281,14 @@ impl SettingsTokens {
 
             nav_hover: hsla(0., 0., 0., 0.045),
             nav_active: hex(0xFFFFFF),
-            nav_pill: hex(p.accent_bright),
+            nav_pill: hex(0x1C1C20),
 
             accent: hex(p.accent_bright),
             accent_text: hex(0xFFFFFF),
             switch_on_track: hex(p.accent_bright),
             switch_on_thumb: hex(0xFFFFFF),
             switch_off_track: hsla(0., 0., 0., 0.22),
+            switch_off_border: hsla(0., 0., 0., 0.30),
             switch_off_thumb: hex(0xFFFFFF),
             switch_disabled_track: hsla(0., 0., 0., 0.12),
 
@@ -293,7 +296,7 @@ impl SettingsTokens {
             text_secondary: hex(0x46464E),
             text_muted: hex(0x4E4E56),
 
-            focus_ring: hex(p.accent_bright),
+            focus_ring: hex_alpha(0x1C1C20, 0.85),
             focus_left: hsla(0., 0., 0., 0.),
             focus_right: hsla(0., 0., 0., 0.),
 
@@ -374,6 +377,7 @@ impl SettingsTokens {
             switch_on_track: accent,
             switch_on_thumb: hex(0x0E0E10),
             switch_off_track: hsla(0., 0., 1., 0.16),
+            switch_off_border: hsla(0., 0., 1., 0.28),
             switch_off_thumb: hex(0xC0C0C8),
             switch_disabled_track: hsla(0., 0., 1., 0.08),
 

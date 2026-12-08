@@ -2144,6 +2144,12 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Sets the keyboard focus zone directly (used by reproducible visual preview capture).
+    pub fn set_focus_zone_for_preview(&mut self, zone: FocusZone, cx: &mut Context<Self>) {
+        self.kbd_focus = zone;
+        cx.notify();
+    }
+
     /// Sets the Settings Search query directly (used by visual preview capture).
     pub fn set_search_query_for_preview(
         &mut self,

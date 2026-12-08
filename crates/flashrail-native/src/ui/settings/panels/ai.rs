@@ -302,7 +302,7 @@ pub fn render(
             if let Some(missing) = provider::what_is_missing(p) {
                 format!("Active: {} ({missing})", p.name)
             } else {
-                format!("Active: {}. Ready to answer from the launcher.", p.name)
+                format!("Active: {}.", p.name)
             }
         }
         None => {

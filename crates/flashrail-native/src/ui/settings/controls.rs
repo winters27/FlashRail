@@ -308,6 +308,7 @@ pub fn section(
     tokens: &SettingsTokens,
 ) -> Div {
     let mut tray = div()
+        .relative()
         .w_full()
         .rounded(px(SECTION_RADIUS))
         .bg(tokens.section_bg)
@@ -316,7 +317,18 @@ pub fn section(
         .shadow(vec![top_bevel_shadow(tokens.top_bevel)])
         .overflow_hidden()
         .flex()
-        .flex_col();
+        .flex_col()
+        // Explicit 1 px inset top bevel highlight so rounded/overflow_hidden trays
+        // always render crisp Raycast glass depth along the top inner edge (R2-m4).
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left(px(SECTION_RADIUS))
+                .right(px(SECTION_RADIUS))
+                .h(px(1.0))
+                .bg(tokens.top_bevel),
+        );
 
     let count = rows.len();
     for (idx, row) in rows.into_iter().enumerate() {
@@ -570,7 +582,7 @@ pub fn toggle(
         (
             tokens.switch_off_track,
             tokens.switch_off_thumb,
-            tokens.control_border_lit,
+            tokens.switch_off_border,
             vec![well_shadow],
         )
     };

@@ -1443,9 +1443,19 @@ pub fn render(
         "Dictation statistics",
         Some(
             format!(
-                "{} dictation(s) | {} words | {} WPM | {} saved (vs 40 WPM typing)",
+                "{} {} | {} {} | {} WPM | {} saved (vs 40 WPM typing)",
                 stats.dictations,
+                if stats.dictations == 1 {
+                    "dictation"
+                } else {
+                    "dictations"
+                },
                 stats.total_words,
+                if stats.total_words == 1 {
+                    "word"
+                } else {
+                    "words"
+                },
                 stats.words_per_minute,
                 format_duration(stats.seconds_saved)
             )
@@ -1498,10 +1508,17 @@ pub fn render(
         RowAnchor::DictationTranscripts,
         "Transcripts",
         Some(
-            format!(
-                "{} saved transcript(s).",
-                view.panels.dictation_history.len()
-            )
+            {
+                let count = view.panels.dictation_history.len();
+                format!(
+                    "{count} saved {}.",
+                    if count == 1 {
+                        "transcript"
+                    } else {
+                        "transcripts"
+                    }
+                )
+            }
             .into(),
         ),
         div()

@@ -34,7 +34,7 @@ use crate::ui::drain::{place_window_between_updates, show_window_between_updates
 use crate::ui::guard::polled;
 use crate::ui::settings::brain::FakeSettingsBrain;
 use crate::ui::settings::search::PanelId;
-use crate::ui::settings::{open_settings_window, SettingsView};
+use crate::ui::settings::{open_settings_window, FocusZone, SettingsView};
 use crate::ui::theme;
 
 struct ShotSpec {
@@ -45,6 +45,7 @@ struct ShotSpec {
     height: i32,
     drawer_open: bool,
     search_query: Option<&'static str>,
+    focus_panel_control: Option<usize>,
 }
 
 const SHOTS: &[ShotSpec] = &[
@@ -56,6 +57,7 @@ const SHOTS: &[ShotSpec] = &[
         height: 760,
         drawer_open: false,
         search_query: None,
+        focus_panel_control: None,
     },
     ShotSpec {
         name: "02_appearance_dark",
@@ -65,6 +67,7 @@ const SHOTS: &[ShotSpec] = &[
         height: 760,
         drawer_open: false,
         search_query: None,
+        focus_panel_control: None,
     },
     ShotSpec {
         name: "03_appearance_light",
@@ -74,6 +77,7 @@ const SHOTS: &[ShotSpec] = &[
         height: 760,
         drawer_open: false,
         search_query: None,
+        focus_panel_control: None,
     },
     ShotSpec {
         name: "04_shortcuts_keymap",
@@ -83,6 +87,7 @@ const SHOTS: &[ShotSpec] = &[
         height: 760,
         drawer_open: false,
         search_query: None,
+        focus_panel_control: None,
     },
     ShotSpec {
         name: "05_files_d332",
@@ -92,6 +97,7 @@ const SHOTS: &[ShotSpec] = &[
         height: 760,
         drawer_open: false,
         search_query: None,
+        focus_panel_control: None,
     },
     ShotSpec {
         name: "06_websearch",
@@ -101,6 +107,7 @@ const SHOTS: &[ShotSpec] = &[
         height: 760,
         drawer_open: false,
         search_query: None,
+        focus_panel_control: None,
     },
     ShotSpec {
         name: "07_ai_provider",
@@ -110,6 +117,7 @@ const SHOTS: &[ShotSpec] = &[
         height: 760,
         drawer_open: false,
         search_query: None,
+        focus_panel_control: None,
     },
     ShotSpec {
         name: "08_dictation",
@@ -119,6 +127,7 @@ const SHOTS: &[ShotSpec] = &[
         height: 760,
         drawer_open: false,
         search_query: None,
+        focus_panel_control: None,
     },
     ShotSpec {
         name: "09_about",
@@ -128,6 +137,7 @@ const SHOTS: &[ShotSpec] = &[
         height: 760,
         drawer_open: false,
         search_query: None,
+        focus_panel_control: None,
     },
     ShotSpec {
         name: "10_narrow_drawer_search",
@@ -137,6 +147,17 @@ const SHOTS: &[ShotSpec] = &[
         height: 720,
         drawer_open: true,
         search_query: Some("theme"),
+        focus_panel_control: None,
+    },
+    ShotSpec {
+        name: "11_keyboard_focus_ring",
+        panel: PanelId::General,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 760,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: Some(1),
     },
 ];
 
@@ -255,6 +276,10 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     let target_panel = spec.panel;
                     let want_drawer = spec.drawer_open;
                     let want_search = spec.search_query;
+                    let want_focus = spec
+                        .focus_panel_control
+                        .map(FocusZone::Panel)
+                        .unwrap_or(FocusZone::None);
                     let _ = window_handle.update(cx, |_, window, cx| {
                         view_handle.update(cx, |view: &mut SettingsView, cx| {
                             view.select_panel(target_panel, None, window, cx);
@@ -264,6 +289,7 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                                 window,
                                 cx,
                             );
+                            view.set_focus_zone_for_preview(want_focus, cx);
                         });
                     });
 

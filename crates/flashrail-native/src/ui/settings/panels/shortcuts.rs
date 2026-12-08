@@ -392,12 +392,19 @@ fn render_keymap(view: &SettingsView, cx: &mut Context<SettingsView>) -> Div {
                 .gap(px(5.0))
                 .child(
                     div()
-                        .w(px(12.0))
-                        .h(px(12.0))
+                        .w(px(16.0))
+                        .h(px(14.0))
                         .rounded(px(3.0))
                         .bg(bound_bg)
                         .border_1()
-                        .border_color(t.control_border_lit),
+                        .border_color(t.control_border_lit)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(8.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.text_primary)
+                        .child("K"),
                 )
                 .child(
                     div()
@@ -413,13 +420,20 @@ fn render_keymap(view: &SettingsView, cx: &mut Context<SettingsView>) -> Div {
                 .gap(px(5.0))
                 .child(
                     div()
-                        .w(px(12.0))
-                        .h(px(12.0))
+                        .w(px(16.0))
+                        .h(px(14.0))
                         .rounded(px(3.0))
                         .bg(t.keycap_bg)
                         .border_1()
                         .border_color(t.keycap_border)
-                        .shadow(vec![top_bevel_shadow(t.keycap_bevel)]),
+                        .shadow(vec![top_bevel_shadow(t.keycap_bevel)])
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(8.5))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(unbound_ink)
+                        .child("K"),
                 )
                 .child(
                     div()

@@ -228,7 +228,7 @@ fn render_theme_card(
             t.section_bg
         }
     } else if selected {
-        t.control_pressed
+        gpui_kit::rgb(0x25252B).into()
     } else if is_hovered {
         t.control_hover
     } else {
@@ -242,11 +242,7 @@ fn render_theme_card(
         .bg(card_bg)
         .border_1()
         .border_color(if selected {
-            if t.light {
-                t.accent
-            } else {
-                t.focus_ring
-            }
+            t.focus_ring
         } else if is_hovered {
             t.control_border_lit
         } else {
@@ -305,19 +301,13 @@ fn render_theme_card(
                         .py(px(2.0))
                         .rounded(px(CONTROL_RADIUS - 2.0))
                         .bg(if t.light {
-                            t.accent.opacity(0.12)
+                            gpui_kit::hsla(0.0, 0.0, 0.0, 0.06)
                         } else {
-                            t.control_hover
-                        })
-                        .border_1()
-                        .border_color(if t.light {
-                            t.accent.opacity(0.35)
-                        } else {
-                            t.control_border_lit
+                            gpui_kit::hsla(0.0, 0.0, 1.0, 0.08)
                         })
                         .text_size(px(10.5))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(if t.light { t.accent } else { t.text_primary })
+                        .text_color(t.text_secondary)
                         .child("Active"),
                 )
             }),

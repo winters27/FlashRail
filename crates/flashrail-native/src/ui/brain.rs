@@ -710,6 +710,11 @@ impl Brain for CoreBrain {
     }
 
     fn ai_ready(&self) -> Answer<Result<flashrail_core::launcher::chip::Asker, String>> {
+        if !flashrail_core::launcher::chip::available() {
+            return Box::pin(std::future::ready(Err(
+                flashrail_core::launcher::enter::not_drawn("AI Chat"),
+            )));
+        }
         let core = self.0;
         let work = core.run(flashrail_core::commands::ai::ai_ready(core));
         Box::pin(async move {
@@ -998,7 +1003,9 @@ impl Default for FakeBrain {
             numeric: Mutex::new(false),
             emoji: Mutex::new(flashrail_core::emoji::Primary::default()),
             question: Mutex::new(None),
-            settings_brain: std::sync::Arc::new(crate::ui::settings::brain::FakeSettingsBrain::new()),
+            settings_brain: std::sync::Arc::new(
+                crate::ui::settings::brain::FakeSettingsBrain::new(),
+            ),
         }
     }
 }
@@ -1158,7 +1165,10 @@ impl FakeBrain {
     /// File previews asked from now on wait, as a file on a share that does not answer does,
     /// until [`Self::let_asks_go`].
     pub fn hold_previews(&self) {
-        self.holding.lock().unwrap_or_else(|p| p.into_inner()).previews = true;
+        self.holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .previews = true;
     }
 
     /// Row icons asked from now on wait until [`Self::let_asks_go`].
@@ -1169,7 +1179,10 @@ impl FakeBrain {
     /// Searches asked from now on wait, as one over a slow index does, until
     /// [`Self::let_asks_go`]; each then answers what the brain was told to answer when it was asked.
     pub fn hold_searches(&self) {
-        self.holding.lock().unwrap_or_else(|p| p.into_inner()).searches = true;
+        self.holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .searches = true;
     }
 
     /// Searches outside the index asked from now on wait, files and all, until
@@ -1363,7 +1376,12 @@ impl Brain for FakeBrain {
             Some(why) => Err(why),
             None => Ok(self.rows.lock().unwrap_or_else(|p| p.into_inner()).clone()),
         };
-        if self.holding.lock().unwrap_or_else(|p| p.into_inner()).searches {
+        if self
+            .holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .searches
+        {
             let wait = self.held_ask();
             return Box::pin(async move {
                 let _ = wait.recv().await;
@@ -1385,11 +1403,7 @@ impl Brain for FakeBrain {
         // told to answer apart.
         let apart = self.apart.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let pages = move || FoundPages { rows: apart };
-        let pages_held = self
-            .holding
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .pages;
+        let pages_held = self.holding.lock().unwrap_or_else(|p| p.into_inner()).pages;
         let pages_wait = pages_held.then(|| self.held_ask());
         let files: Vec<Row> = found
             .as_ref()
@@ -1645,7 +1659,12 @@ impl Brain for FakeBrain {
             .get(&path)
             .cloned()
             .unwrap_or(Ok(None));
-        if self.holding.lock().unwrap_or_else(|p| p.into_inner()).previews {
+        if self
+            .holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .previews
+        {
             let wait = self.held_ask();
             return Box::pin(async move {
                 let _ = wait.recv().await;
@@ -1675,7 +1694,10 @@ impl Brain for FakeBrain {
 
     // A read of state, as the system settings are, and not recorded.
     fn question(&self) -> Option<flashrail_core::questions::FrontQuestion> {
-        self.question.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        self.question
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     fn answer_question(&self, id: u64, answer: flashrail_core::questions::Answer) {

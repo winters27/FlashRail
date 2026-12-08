@@ -90,6 +90,13 @@ pub struct Control {
 pub const SET_UP: &str = "Set up AI";
 pub const QUICK_AI: &str = "Quick AI";
 
+/// Whether the native launcher can actually open AI Chat (`flashrail:ask`), matching
+/// the exact gate used in `elsewhere::fallbacks` so the top-right Tab chip never
+/// promises a dead-end view (R2-M2).
+pub fn available() -> bool {
+    crate::launcher::rows::view_of_id("flashrail:ask").is_none()
+}
+
 /// Spectral's control for `asker`.
 pub fn control(asker: &Asker) -> Control {
     Control {
@@ -97,6 +104,11 @@ pub fn control(asker: &Asker) -> Control {
         mark: asker.ready.then(|| asker.id.clone()),
         tab: true,
     }
+}
+
+/// Spectral's control offered only when AI Chat is drawn natively (`available()`).
+pub fn offered(asker: &Asker) -> Option<Control> {
+    available().then(|| control(asker))
 }
 
 /// What a screen reader names the chip, a button that opens the AI settings: what it asks for
@@ -208,6 +220,10 @@ mod tests {
             crate::launcher::keys::tab_does(""),
             crate::launcher::keys::TabDoes::QuickAi,
             "the Tab key is offered on an empty field, so Tab there must do something"
+        );
+        assert!(
+            !available() && offered(&unset).is_none() && offered(&openai("gpt-5")).is_none(),
+            "offered() stays hidden while flashrail:ask is not drawn natively"
         );
     }
 }
