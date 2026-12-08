@@ -306,7 +306,11 @@ pub fn render(
             }
         }
         None => {
-            "Add an AI provider below to answer questions with Tab in the launcher.".to_string()
+            if can_open_ask {
+                "Add an AI provider below to answer questions with Tab in the launcher.".to_string()
+            } else {
+                "Add an AI provider below to prepare your model and credentials.".to_string()
+            }
         }
     };
     let provider_row = view.row_anchor(
@@ -693,6 +697,13 @@ pub fn render(
         .w_full()
         .flex()
         .flex_col()
+        .when(!can_open_ask, |this| {
+            this.child(div().w_full().pb(px(14.0)).child(notice_banner(
+                "The AI Chat window is not in the native app yet. Providers and keys saved here carry over when it arrives.",
+                false,
+                &t,
+            )))
+        })
         .child(provider_section)
         .child(safety_section)
 }

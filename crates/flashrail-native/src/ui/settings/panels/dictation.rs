@@ -146,8 +146,11 @@ pub fn render(
                 move |next, _, cx| {
                     if let Some(v) = e_en.upgrade() {
                         v.update(cx, |view, cx| {
-                            view.update_prefs(|p| p.dictation.enabled = next, cx);
-                            panels::refresh_dictation(view, cx);
+                            view.update_prefs_and_refresh(
+                                |p| p.dictation.enabled = next,
+                                crate::ui::settings::PostSaveRefresh::Dictation,
+                                cx,
+                            );
                         });
                     }
                 },
@@ -1689,7 +1692,16 @@ pub fn render(
         &t,
     );
 
-    let mut root = div().w_full().flex().flex_col().child(trigger_section);
+    let mut root = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(div().w_full().pb(px(14.0)).child(notice_banner(
+            "Voice dictation, local Whisper, and transcript history run natively. The floating visual dictation pill is not in the native app yet.",
+            false,
+            &t,
+        )))
+        .child(trigger_section);
     if d.enabled {
         root = root.child(mic_section).child(listening_section);
     }

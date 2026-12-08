@@ -1706,8 +1706,33 @@ impl LauncherView {
             // Nothing composed before the dismissal answers for a key of this summon.
             self.read_composition(window, cx);
             self.composition_ended = None;
+            if self.keys.reset_on_summon {
+                self.reset_to_root(window, cx);
+            }
         }
         self.take_keyboard(window, cx);
+    }
+
+    /// Clears the query, open sub-views/menus, and selection back to the top of the root list
+    /// when `hotkey.resetOnSummon` is enabled.
+    fn reset_to_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let had_query = !self.query(cx).is_empty();
+        self.menu = None;
+        self.panel = None;
+        self.not_drawn = None;
+        self.walked = None;
+        self.selected = 0;
+        self.selection_moved = false;
+        self.scroll_top = 0.0;
+        if had_query {
+            self.field
+                .update(cx, |field, cx| field.set_value("", window, cx));
+            self.search(cx);
+        } else {
+            self.reveal();
+            self.fetch_actions(cx);
+            cx.notify();
+        }
     }
 
     /// What one summon asks of the brain and resets, once: the brain withdraws a restart's
@@ -3283,7 +3308,10 @@ impl LauncherView {
         cx.spawn(async move |view, cx| {
             polled("the launcher's keys", async move {
                 let keys = answer.await;
-                let _ = view.update(cx, |view, _| view.keys = keys);
+                let _ = view.update(cx, |view, cx| {
+                    view.keys = keys;
+                    cx.notify();
+                });
             })
             .await
         })
@@ -3625,6 +3653,7 @@ impl LauncherView {
         if let Some(id) = &follow {
             if let Some(at) = self.rows.iter().position(|row| row.id == *id) {
                 self.selected = at;
+                self.selection_moved = true;
                 self.reveal();
                 self.fetch_actions(cx);
                 cx.notify();
@@ -3644,10 +3673,10 @@ impl LauncherView {
         if !same_query {
             self.selection_moved = false;
         }
-        // On the untouched empty root list, stay pinned at row 0 when background scanners finish
-        // populating apps and Windows Settings instead of chasing the bootstrap first row down
-        // the list.
-        let keep_top = query.is_empty() && !self.selection_moved;
+        // While the user has not explicitly moved selection away from row 0, stay pinned at
+        // the top result whenever async sources finish (e.g. cold index population, or Web Search
+        // arriving above a Browser hit when no app matched).
+        let keep_top = !self.selection_moved;
         let held = self.rows.get(self.selected).map(|row| row.id.as_str());
         self.selected = if keep_top {
             0

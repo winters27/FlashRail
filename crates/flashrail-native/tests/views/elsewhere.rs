@@ -4,9 +4,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::TestAppContext;
 use flashrail_core::launcher::enter::{Follow, Opened};
 use flashrail_native::ui::brain::{BrainCall, FakeBrain};
+use gpui::TestAppContext;
 
 use crate::{open_over, row, Launcher};
 
@@ -90,9 +90,7 @@ fn tabs_read_late_land_below_the_rows_on_screen(cx: &mut TestAppContext) {
     let mut launcher = open_over(cx, brain);
     launcher.typed("f");
     later(&mut launcher, 120);
-    assert!(launcher
-        .calls()
-        .contains(&BrainCall::LateTabs("f".into())));
+    assert!(launcher.calls().contains(&BrainCall::LateTabs("f".into())));
     assert_eq!(
         launcher.ids(),
         [
@@ -190,14 +188,19 @@ fn the_row_under_the_pointer_stays_put_when_tabs_land(cx: &mut TestAppContext) {
     launcher.typed(" ");
     later(&mut launcher, 120);
     launcher.cx.run_until_parked();
-    assert!(launcher.ids().contains(&"browser-tab:Fire map".to_string()), "no tabs landed");
+    assert!(
+        launcher.ids().contains(&"browser-tab:Fire map".to_string()),
+        "no tabs landed"
+    );
     let now = page(&mut launcher);
     let moved = launcher
         .cx
         .debug_bounds(Box::leak(format!("row-{now}").into_boxed_str()))
         .expect("the page row drawn");
     assert_eq!(moved, bounds, "the page row moved when tabs landed");
-    let pointed = launcher.view.read_with(launcher.cx, |view, _| view.pointer_row());
+    let pointed = launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.pointer_row());
     assert_eq!(pointed, Some(now), "the row pointed at is another row");
 }
 
@@ -577,7 +580,12 @@ fn web_search_appears_after_main_results_and_above_files(cx: &mut TestAppContext
     brain.set_elsewhere(
         Ok(vec![
             row("file", "spotify-notes.txt", r"C:\spotify-notes.txt", "File"),
-            row("file", "spotify-backup.json", r"C:\spotify-backup.json", "File"),
+            row(
+                "file",
+                "spotify-backup.json",
+                r"C:\spotify-backup.json",
+                "File",
+            ),
         ]),
         web.clone(),
         None,
@@ -597,5 +605,41 @@ fn web_search_appears_after_main_results_and_above_files(cx: &mut TestAppContext
         ],
         "Web Search must appear immediately after main results and above Files"
     );
-    assert_eq!(launcher.selected(), 0, "main result remains selected at row 0");
+    assert_eq!(
+        launcher.selected(),
+        0,
+        "main result remains selected at row 0"
+    );
+}
+
+/// When no app matches a typed query and a Browser hit lands before Web Search offers,
+/// an untouched selection stays pinned at row 0 (`Google Search`) instead of chasing the
+/// Browser hit down to row 2.
+#[gpui::test]
+fn web_search_stays_selected_at_row_zero_when_browser_lands_first(cx: &mut TestAppContext) {
+    let brain = Arc::new(FakeBrain::new());
+    brain.set_rows(Vec::new());
+    let commands = flashrail_core::websearch::commands(
+        &flashrail_core::preferences::Search::default().fallbacks,
+    );
+    let web =
+        flashrail_core::launcher::elsewhere::fallbacks("whats the answer to life", &commands, None);
+    brain.set_elsewhere(
+        Ok(vec![row("browser", "Answer to life", "Zen", "Browser")]),
+        web.clone(),
+        None,
+    );
+    let mut launcher = open_over(cx, brain);
+    launcher.typed("whats the answer to life");
+    later(&mut launcher, 120);
+    let ids = launcher.ids();
+    assert_eq!(
+        ids[0], web[0].id,
+        "Web Search should be row 0 when no app matches: {ids:?}"
+    );
+    assert_eq!(
+        launcher.selected(),
+        0,
+        "untouched selection must stay on row 0 (Web Search) instead of chasing the Browser hit"
+    );
 }

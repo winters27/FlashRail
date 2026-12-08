@@ -1257,9 +1257,9 @@ fn the_chroma_washes_are_v048s() {
     }
 }
 
-/// Spectral's colours are its tokens in the stylesheet (`[data-theme="spectral"]`), each one
-/// opaque: the surfaces, the inks, the ring, the lit edge, the slab, the tiles and the fringe's
-/// five colours; the window's surface whatever the glass strength, since Spectral has no glass.
+/// Spectral's colours are its tokens in the stylesheet (`[data-theme="spectral"]`):
+/// the surfaces, the inks, the ring, the lit edge, the slab, the tiles and the fringe's
+/// five colours, with the window's smoked glass opacity scaling smoothly with `glass_strength`.
 #[test]
 fn the_spectral_colours_are_its_tokens() {
     let s = Sheet::of("spectral");
@@ -1286,10 +1286,11 @@ fn the_spectral_colours_are_its_tokens() {
             assert!(native.a < 1.0, "{what} is not laid over the surface");
         }
         let tint = s.colour("--glass-tint");
+        let expected_opacity = 1.0 - (1.0 - s.number("--glass-opacity")) * glass;
         same(
             "the window's smoked glass",
             drawn(c.fill),
-            [tint[0], tint[1], tint[2], s.number("--glass-opacity")],
+            [tint[0], tint[1], tint[2], expected_opacity],
         );
         let solid = crate::ui::theme::spectral_colours(false);
         same("the window's surface, solid", drawn(solid.fill), surface);

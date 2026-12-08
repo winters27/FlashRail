@@ -434,12 +434,24 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     );
 
     // --------------------------------------------------------------- Material
+    let is_spectral = app.theme == Theme::Spectral;
     let backdrop_val = match app.backdrop {
         Backdrop::Acrylic => "acrylic",
+        Backdrop::Blur if is_spectral => "acrylic",
         Backdrop::Blur => "blur",
         Backdrop::None => "none",
     };
-    let backdrop_opts = [
+    let backdrop_opts_spectral = [
+        SegmentedOption {
+            value: "acrylic".into(),
+            label: "Acrylic".into(),
+        },
+        SegmentedOption {
+            value: "none".into(),
+            label: "Solid".into(),
+        },
+    ];
+    let backdrop_opts_all = [
         SegmentedOption {
             value: "acrylic".into(),
             label: "Acrylic".into(),
@@ -453,14 +465,23 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
             label: "Solid".into(),
         },
     ];
+    let backdrop_opts: &[SegmentedOption] = if is_spectral {
+        &backdrop_opts_spectral
+    } else {
+        &backdrop_opts_all
+    };
     let e_backdrop = cx.entity().downgrade();
     let backdrop_row = view.row_anchor(
         RowAnchor::AppearanceBackdrop,
         "Backdrop",
-        Some("Windows desktop material rendered behind the window.".into()),
+        Some(if is_spectral {
+            "Spectral uses Windows Acrylic glass or a solid surface.".into()
+        } else {
+            "Windows desktop material rendered behind the window.".into()
+        }),
         segmented(
             "appearance-backdrop",
-            &backdrop_opts,
+            backdrop_opts,
             backdrop_val,
             false,
             &t,

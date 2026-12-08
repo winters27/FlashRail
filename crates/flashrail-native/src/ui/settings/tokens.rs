@@ -146,14 +146,16 @@ impl SettingsTokens {
     pub fn of(look: &Look, frosted: bool) -> Self {
         let frosted = frosted && look.backdrop != Backdrop::None;
         match look.theme {
-            Theme::Spectral => Self::spectral(look.effects, frosted),
+            Theme::Spectral => Self::spectral(look, frosted),
             Theme::FrostLight => Self::frost_light(look, frosted),
             _ => Self::legacy_dark(look, frosted),
         }
     }
 
-    fn spectral(effects: Effects, frosted: bool) -> Self {
+    fn spectral(look: &Look, frosted: bool) -> Self {
+        let effects = look.effects;
         let full = effects == Effects::Full;
+        let g = look.glass_strength.clamp(0.0, 1.0);
         Self {
             theme: Theme::Spectral,
             light: false,
@@ -161,21 +163,22 @@ impl SettingsTokens {
             frosted,
 
             // Calibrated smoked obsidian-graphite ladder (R1): clean elevation step
-            // from sidebar (#141418) -> canvas (#17171C) -> section tray (#1F1F25).
+            // from sidebar (#141418) -> canvas (#17171C) -> section tray (#1F1F25),
+            // scaling translucency smoothly with `glass_strength` (1.0 -> default frost, 0.0 -> solid).
             window_bg: if frosted {
-                hex_alpha(0x141418, 0.94)
+                hex_alpha(0x141418, 1.0 - 0.06 * g)
             } else {
                 hex(0x141418)
             },
             sidebar_bg: if frosted {
-                hex_alpha(0x141418, 0.90)
+                hex_alpha(0x141418, 1.0 - 0.10 * g)
             } else {
                 hex(0x141418)
             },
             drawer_bg: hex(0x18181D),
             sidebar_border: hex(0x27272E),
             canvas_bg: if frosted {
-                hex_alpha(0x17171C, 0.98)
+                hex_alpha(0x17171C, 1.0 - 0.02 * g)
             } else {
                 hex(0x17171C)
             },
@@ -247,6 +250,7 @@ impl SettingsTokens {
     fn frost_light(look: &Look, frosted: bool) -> Self {
         let p = theme::palette(Theme::FrostLight);
         let canvas = hex(0xF5F5F6);
+        let g = look.glass_strength.clamp(0.0, 1.0);
         Self {
             theme: Theme::FrostLight,
             light: true,
@@ -255,9 +259,13 @@ impl SettingsTokens {
 
             // Neutralized daylight hierarchy (R1): #EDEDEF chrome & rail,
             // #F5F5F6 canvas, and elevated pure #FFFFFF section cards.
-            window_bg: hex(0xEDEDEF),
+            window_bg: if frosted {
+                hex_alpha(0xEDEDEF, 1.0 - 0.04 * g)
+            } else {
+                hex(0xEDEDEF)
+            },
             sidebar_bg: if frosted {
-                hex_alpha(0xEDEDEF, 0.94)
+                hex_alpha(0xEDEDEF, 1.0 - 0.06 * g)
             } else {
                 hex(0xEDEDEF)
             },
@@ -345,7 +353,7 @@ impl SettingsTokens {
             },
             sidebar_bg: if frosted {
                 let mut c = core_bg;
-                c.a = 0.88;
+                c.a = 1.0 - 0.12 * look.glass_strength.clamp(0.0, 1.0);
                 c
             } else {
                 core_bg

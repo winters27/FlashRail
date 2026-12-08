@@ -163,6 +163,72 @@ pub fn commands(list: &[crate::preferences::Fallback]) -> Vec<Command> {
     out
 }
 
+/// Effective fallback commands combining `search.fallbacks` with `web_search.{enabled, engine,
+/// custom_url}` so every control on the Web Search settings panel changes live launcher offers:
+/// - `web.enabled == false` suppresses all web search rows (leaving only non-web entries);
+/// - a valid `web.custom_url` promotes a custom web search entry to #1;
+/// - changing `web.engine` away from the default promotes that built-in engine to #1.
+pub fn effective_commands(
+    list: &[crate::preferences::Fallback],
+    web: &crate::preferences::WebSearch,
+) -> Vec<Command> {
+    let mut out = commands(list);
+    if !web.enabled {
+        out.retain(|cmd| !matches!(cmd, Command::Web { .. }));
+        return out;
+    }
+
+    let custom = web.custom_url.trim();
+    if !custom.is_empty() && is_web(custom) {
+        let cmd = Command::Web {
+            key: format!("custom:{custom}"),
+            name: "Web".to_string(),
+            url: custom.to_string(),
+        };
+        let id = cmd.row_id();
+        out.retain(|seen| seen.row_id() != id);
+        out.insert(0, cmd);
+        return out;
+    }
+
+    let chosen = web.engine.trim();
+    let default_engine = crate::preferences::WebSearch::default().engine;
+    if !chosen.is_empty() && !chosen.eq_ignore_ascii_case(&default_engine) {
+        if let Some(found) = ENGINES
+            .iter()
+            .find(|engine| engine.id.eq_ignore_ascii_case(chosen))
+        {
+            let cmd = Command::built_in(found);
+            let id = cmd.row_id();
+            out.retain(|seen| seen.row_id() != id);
+            out.insert(0, cmd);
+        }
+    }
+    out
+}
+
+/// The fallback command `list` + `web` holds that the row `id` offers.
+pub fn by_row_id_effective(
+    list: &[crate::preferences::Fallback],
+    web: &crate::preferences::WebSearch,
+    id: &str,
+) -> Option<Command> {
+    effective_commands(list, web)
+        .into_iter()
+        .find(|command| command.row_id() == id)
+}
+
+/// The first web search command from `list` + `web`, falling back to Google when none exists.
+pub fn first_web_effective(
+    list: &[crate::preferences::Fallback],
+    web: &crate::preferences::WebSearch,
+) -> Command {
+    effective_commands(list, web)
+        .into_iter()
+        .find(|command| matches!(command, Command::Web { .. }))
+        .unwrap_or_else(|| Command::built_in(engine("google")))
+}
+
 /// The fallback command `list` holds that the row `id` offers, while it still holds it.
 pub fn by_row_id(list: &[crate::preferences::Fallback], id: &str) -> Option<Command> {
     commands(list)
@@ -377,11 +443,17 @@ mod tests {
     /// sixty characters cut with an ellipsis inside the quotes.
     #[test]
     fn the_heading_names_the_query_and_keeps_its_end() {
-        assert_eq!(heading("  qqzzv "), "Use \u{201c}qqzzv\u{201d} with\u{2026}");
+        assert_eq!(
+            heading("  qqzzv "),
+            "Use \u{201c}qqzzv\u{201d} with\u{2026}"
+        );
         let long = "a".repeat(61);
         assert_eq!(
             heading(&long),
-            format!("Use \u{201c}{}\u{2026}\u{201d} with\u{2026}", "a".repeat(60))
+            format!(
+                "Use \u{201c}{}\u{2026}\u{201d} with\u{2026}",
+                "a".repeat(60)
+            )
         );
         assert_eq!(
             heading(&"b".repeat(60)),
@@ -628,15 +700,53 @@ mod settings_reach_the_window {
             .unwrap_or_else(|| panic!("no browsers key, only: {:?}", keys(&json)));
 
         // On by default (D217 c).
-        assert_eq!(
-            section.get("enabled").and_then(|v| v.as_bool()),
-            Some(true)
-        );
+        assert_eq!(section.get("enabled").and_then(|v| v.as_bool()), Some(true));
     }
 
     fn keys(json: &serde_json::Value) -> Vec<String> {
         json.as_object()
             .map(|o| o.keys().cloned().collect())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn web_search_settings_affect_effective_offers() {
+        let defaults = crate::preferences::Search::default().fallbacks;
+
+        // Disabling "Offer to search the web" removes all web search rows from offers.
+        let disabled = crate::preferences::WebSearch {
+            enabled: false,
+            ..Default::default()
+        };
+        let cmds = effective_commands(&defaults, &disabled);
+        let rows = crate::launcher::elsewhere::offers("rust", None, &cmds, None);
+        assert!(
+            rows.iter().all(|r| !r.id.starts_with(ROW_PREFIX)),
+            "disabling web_search.enabled must hide web search fallback rows: {:?}",
+            rows.iter().map(|r| &r.id).collect::<Vec<_>>()
+        );
+
+        // Selecting a built-in engine promotes it to #1.
+        let brave = crate::preferences::WebSearch {
+            enabled: true,
+            engine: "brave".to_string(),
+            custom_url: String::new(),
+        };
+        let cmds = effective_commands(&defaults, &brave);
+        let rows = crate::launcher::elsewhere::offers("rust", None, &cmds, None);
+        assert_eq!(rows[0].id, "fallback:brave");
+
+        // Setting a custom URL overrides the built-in engine and leads offers.
+        let custom = crate::preferences::WebSearch {
+            enabled: true,
+            engine: "brave".to_string(),
+            custom_url: "https://kagi.com/search?q={query}".to_string(),
+        };
+        let cmds = effective_commands(&defaults, &custom);
+        let rows = crate::launcher::elsewhere::offers("rust", None, &cmds, None);
+        assert_eq!(
+            rows[0].id,
+            "fallback:custom:https://kagi.com/search?q={query}"
+        );
     }
 }

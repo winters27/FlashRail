@@ -509,6 +509,11 @@ pub fn render(
         .w_full()
         .flex()
         .flex_col()
+        .child(div().w_full().pb(px(14.0)).child(notice_banner(
+            "Launcher chin widgets are not in the native app yet. Preferences saved here carry over when they arrive.",
+            false,
+            &t,
+        )))
         .child(clock_section)
         .child(world_section)
         .child(weather_section)

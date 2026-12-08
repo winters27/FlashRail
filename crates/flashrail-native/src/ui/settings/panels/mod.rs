@@ -76,6 +76,14 @@ pub struct PanelsState {
     pub action_filter: String,
     pub show_unbound_actions: bool,
     pub default_replace_selection: bool,
+    pub binding_arg_input: Entity<InputState>,
+    pub layout_editing_idx: Option<usize>,
+    pub layout_name_input: Entity<InputState>,
+    pub layout_x_input: Entity<InputState>,
+    pub layout_y_input: Entity<InputState>,
+    pub layout_w_input: Entity<InputState>,
+    pub layout_h_input: Entity<InputState>,
+    pub layout_error: Option<SharedString>,
 
     // Files
     pub drives_loaded: bool,
@@ -109,6 +117,9 @@ pub struct PanelsState {
     pub snippet_name_input: Entity<InputState>,
     pub snippet_keyword_input: Entity<InputState>,
     pub snippet_content_input: Entity<InputState>,
+    pub snippet_collection_input: Entity<InputState>,
+    pub snippet_tags_input: Entity<InputState>,
+    pub snippet_only_in_input: Entity<InputState>,
     pub snippet_whole_word: bool,
     pub snippet_error: Option<SharedString>,
     pub snippet_note: Option<SharedString>,
@@ -274,6 +285,14 @@ impl PanelsState {
     pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> (Self, Vec<Subscription>) {
         let action_filter_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter action shortcuts..."));
+        let binding_arg_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Argument (optional)"));
+        let layout_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Name (e.g. Left 70%)"));
+        let layout_x_input = cx.new(|cx| InputState::new(window, cx).placeholder("X % (0)"));
+        let layout_y_input = cx.new(|cx| InputState::new(window, cx).placeholder("Y % (0)"));
+        let layout_w_input = cx.new(|cx| InputState::new(window, cx).placeholder("Width % (50)"));
+        let layout_h_input = cx.new(|cx| InputState::new(window, cx).placeholder("Height % (100)"));
         let custom_url_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("https://example.com/search?q={query}")
         });
@@ -295,6 +314,12 @@ impl PanelsState {
         let snippet_content_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Expansion text ({date}, {clipboard})...")
         });
+        let snippet_collection_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Collection (optional)"));
+        let snippet_tags_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Tags (comma-separated)"));
+        let snippet_only_in_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Only in apps (e.g. code.exe)"));
 
         let quicklink_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Name (e.g. GitHub Issues)"));
@@ -336,9 +361,8 @@ impl PanelsState {
                 .placeholder("API key")
                 .masked(true)
         });
-        let ai_searxng_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("https://search.example.com")
-        });
+        let ai_searxng_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://search.example.com"));
 
         // Dictation inputs
         let dictation_key_input = cx.new(|cx| {
@@ -430,14 +454,20 @@ impl PanelsState {
             &custom_url_input,
             window,
             |view: &mut SettingsView, field, event: &InputEvent, _, cx| {
-                guard("settings web custom url input", || {
-                    if matches!(event, InputEvent::Change) {
+                guard("settings web custom url input", || match event {
+                    InputEvent::Change => {
                         let typed = field.read(cx).value().to_string();
                         view.panels.custom_url_dirty =
                             typed.trim() != view.prefs.web_search.custom_url;
                         view.panels.custom_url_error = websearch::validate_template(&typed, true);
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        if view.panels.custom_url_dirty {
+                            view.flush_websearch_custom_url(cx);
+                        }
+                    }
+                    InputEvent::Focus => {}
                 })
             },
         );
@@ -548,12 +578,37 @@ impl PanelsState {
             &weather_name_input,
             window,
             |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings weather name input", || {
-                    if matches!(event, InputEvent::Change) {
+                guard("settings weather name input", || match event {
+                    InputEvent::Change => {
                         view.panels.weather_dirty = true;
                         view.panels.weather_error = None;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } => {
+                        if view.panels.weather_dirty {
+                            view.flush_weather_place(cx);
+                        }
+                    }
+                    InputEvent::Blur => {
+                        let lat_ok = !view
+                            .panels
+                            .weather_lat_input
+                            .read(cx)
+                            .value()
+                            .trim()
+                            .is_empty();
+                        let lon_ok = !view
+                            .panels
+                            .weather_lon_input
+                            .read(cx)
+                            .value()
+                            .trim()
+                            .is_empty();
+                        if view.panels.weather_dirty && lat_ok && lon_ok {
+                            view.flush_weather_place(cx);
+                        }
+                    }
+                    InputEvent::Focus => {}
                 })
             },
         );
@@ -562,12 +617,37 @@ impl PanelsState {
             &weather_lat_input,
             window,
             |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings weather lat input", || {
-                    if matches!(event, InputEvent::Change) {
+                guard("settings weather lat input", || match event {
+                    InputEvent::Change => {
                         view.panels.weather_dirty = true;
                         view.panels.weather_error = None;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } => {
+                        if view.panels.weather_dirty {
+                            view.flush_weather_place(cx);
+                        }
+                    }
+                    InputEvent::Blur => {
+                        let lat_ok = !view
+                            .panels
+                            .weather_lat_input
+                            .read(cx)
+                            .value()
+                            .trim()
+                            .is_empty();
+                        let lon_ok = !view
+                            .panels
+                            .weather_lon_input
+                            .read(cx)
+                            .value()
+                            .trim()
+                            .is_empty();
+                        if view.panels.weather_dirty && lat_ok && lon_ok {
+                            view.flush_weather_place(cx);
+                        }
+                    }
+                    InputEvent::Focus => {}
                 })
             },
         );
@@ -576,12 +656,37 @@ impl PanelsState {
             &weather_lon_input,
             window,
             |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings weather lon input", || {
-                    if matches!(event, InputEvent::Change) {
+                guard("settings weather lon input", || match event {
+                    InputEvent::Change => {
                         view.panels.weather_dirty = true;
                         view.panels.weather_error = None;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } => {
+                        if view.panels.weather_dirty {
+                            view.flush_weather_place(cx);
+                        }
+                    }
+                    InputEvent::Blur => {
+                        let lat_ok = !view
+                            .panels
+                            .weather_lat_input
+                            .read(cx)
+                            .value()
+                            .trim()
+                            .is_empty();
+                        let lon_ok = !view
+                            .panels
+                            .weather_lon_input
+                            .read(cx)
+                            .value()
+                            .trim()
+                            .is_empty();
+                        if view.panels.weather_dirty && lat_ok && lon_ok {
+                            view.flush_weather_place(cx);
+                        }
+                    }
+                    InputEvent::Focus => {}
                 })
             },
         );
@@ -590,11 +695,17 @@ impl PanelsState {
             &screenshot_imgur_input,
             window,
             |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings screenshot imgur input", || {
-                    if matches!(event, InputEvent::Change) {
+                guard("settings screenshot imgur input", || match event {
+                    InputEvent::Change => {
                         view.panels.screenshot_upload_dirty = true;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        if view.panels.screenshot_upload_dirty {
+                            view.flush_screenshot_upload(cx);
+                        }
+                    }
+                    InputEvent::Focus => {}
                 })
             },
         );
@@ -603,12 +714,18 @@ impl PanelsState {
             &screenshot_url_input,
             window,
             |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings screenshot url input", || {
-                    if matches!(event, InputEvent::Change) {
+                guard("settings screenshot url input", || match event {
+                    InputEvent::Change => {
                         view.panels.screenshot_upload_dirty = true;
                         view.panels.screenshot_upload_error = None;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        if view.panels.screenshot_upload_dirty {
+                            view.flush_screenshot_upload(cx);
+                        }
+                    }
+                    InputEvent::Focus => {}
                 })
             },
         );
@@ -617,11 +734,17 @@ impl PanelsState {
             &screenshot_field_input,
             window,
             |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings screenshot field input", || {
-                    if matches!(event, InputEvent::Change) {
+                guard("settings screenshot field input", || match event {
+                    InputEvent::Change => {
                         view.panels.screenshot_upload_dirty = true;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        if view.panels.screenshot_upload_dirty {
+                            view.flush_screenshot_upload(cx);
+                        }
+                    }
+                    InputEvent::Focus => {}
                 })
             },
         );
@@ -630,11 +753,17 @@ impl PanelsState {
             &screenshot_json_input,
             window,
             |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings screenshot json input", || {
-                    if matches!(event, InputEvent::Change) {
+                guard("settings screenshot json input", || match event {
+                    InputEvent::Change => {
                         view.panels.screenshot_upload_dirty = true;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        if view.panels.screenshot_upload_dirty {
+                            view.flush_screenshot_upload(cx);
+                        }
+                    }
+                    InputEvent::Focus => {}
                 })
             },
         );
@@ -643,11 +772,17 @@ impl PanelsState {
             &ai_model_input,
             window,
             |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings ai model input", || {
-                    if matches!(event, InputEvent::Change) {
+                guard("settings ai model input", || match event {
+                    InputEvent::Change => {
                         view.panels.ai_fields_dirty = true;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        if view.panels.ai_fields_dirty {
+                            view.flush_ai_fields(cx);
+                        }
+                    }
+                    InputEvent::Focus => {}
                 })
             },
         );
@@ -655,12 +790,18 @@ impl PanelsState {
             &ai_address_input,
             window,
             |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings ai address input", || {
-                    if matches!(event, InputEvent::Change) {
+                guard("settings ai address input", || match event {
+                    InputEvent::Change => {
                         view.panels.ai_fields_dirty = true;
                         view.panels.ai_address_error = None;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        if view.panels.ai_fields_dirty {
+                            view.flush_ai_fields(cx);
+                        }
+                    }
+                    InputEvent::Focus => {}
                 })
             },
         );
@@ -668,11 +809,17 @@ impl PanelsState {
             &ai_key_input,
             window,
             |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings ai key input", || {
-                    if matches!(event, InputEvent::Change) {
+                guard("settings ai key input", || match event {
+                    InputEvent::Change => {
                         view.panels.ai_fields_dirty = true;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        if view.panels.ai_fields_dirty {
+                            view.flush_ai_fields(cx);
+                        }
+                    }
+                    InputEvent::Focus => {}
                 })
             },
         );
@@ -680,12 +827,18 @@ impl PanelsState {
             &ai_searxng_input,
             window,
             |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings ai searxng input", || {
-                    if matches!(event, InputEvent::Change) {
+                guard("settings ai searxng input", || match event {
+                    InputEvent::Change => {
                         view.panels.ai_searxng_dirty = true;
                         view.panels.ai_searxng_error = None;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        if view.panels.ai_searxng_dirty {
+                            view.flush_ai_fields(cx);
+                        }
+                    }
+                    InputEvent::Focus => {}
                 })
             },
         );
@@ -694,11 +847,17 @@ impl PanelsState {
             &dictation_key_input,
             window,
             |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings dictation key input", || {
-                    if matches!(event, InputEvent::Change) {
+                guard("settings dictation key input", || match event {
+                    InputEvent::Change => {
                         view.panels.dictation_fields_dirty = true;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        if view.panels.dictation_fields_dirty {
+                            view.flush_dictation_fields(cx);
+                        }
+                    }
+                    InputEvent::Focus => {}
                 })
             },
         );
@@ -706,12 +865,18 @@ impl PanelsState {
             &dictation_endpoint_input,
             window,
             |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings dictation endpoint input", || {
-                    if matches!(event, InputEvent::Change) {
+                guard("settings dictation endpoint input", || match event {
+                    InputEvent::Change => {
                         view.panels.dictation_fields_dirty = true;
                         view.panels.dictation_endpoint_error = None;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        if view.panels.dictation_fields_dirty {
+                            view.flush_dictation_fields(cx);
+                        }
+                    }
+                    InputEvent::Focus => {}
                 })
             },
         );
@@ -719,11 +884,17 @@ impl PanelsState {
             &dictation_instructions_input,
             window,
             |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings dictation instructions input", || {
-                    if matches!(event, InputEvent::Change) {
+                guard("settings dictation instructions input", || match event {
+                    InputEvent::Change => {
                         view.panels.dictation_fields_dirty = true;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        if view.panels.dictation_fields_dirty {
+                            view.flush_dictation_fields(cx);
+                        }
+                    }
+                    InputEvent::Focus => {}
                 })
             },
         );
@@ -731,11 +902,17 @@ impl PanelsState {
             &dictation_vocab_input,
             window,
             |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings dictation vocab input", || {
-                    if matches!(event, InputEvent::Change) {
+                guard("settings dictation vocab input", || match event {
+                    InputEvent::Change => {
                         view.panels.dictation_fields_dirty = true;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        if view.panels.dictation_fields_dirty {
+                            view.flush_dictation_fields(cx);
+                        }
+                    }
+                    InputEvent::Focus => {}
                 })
             },
         );
@@ -759,11 +936,17 @@ impl PanelsState {
             &tts_voice_input,
             window,
             |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings tts voice input", || {
-                    if matches!(event, InputEvent::Change) {
+                guard("settings tts voice input", || match event {
+                    InputEvent::Change => {
                         view.panels.tts_dirty = true;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        if view.panels.tts_dirty {
+                            view.flush_tts_fields(cx);
+                        }
+                    }
+                    InputEvent::Focus => {}
                 })
             },
         );
@@ -771,12 +954,18 @@ impl PanelsState {
             &tts_address_input,
             window,
             |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings tts address input", || {
-                    if matches!(event, InputEvent::Change) {
+                guard("settings tts address input", || match event {
+                    InputEvent::Change => {
                         view.panels.tts_dirty = true;
                         view.panels.tts_address_error = None;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        if view.panels.tts_dirty {
+                            view.flush_tts_fields(cx);
+                        }
+                    }
+                    InputEvent::Focus => {}
                 })
             },
         );
@@ -784,11 +973,17 @@ impl PanelsState {
             &tts_key_input,
             window,
             |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings tts key input", || {
-                    if matches!(event, InputEvent::Change) {
+                guard("settings tts key input", || match event {
+                    InputEvent::Change => {
                         view.panels.tts_dirty = true;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        if view.panels.tts_dirty {
+                            view.flush_tts_fields(cx);
+                        }
+                    }
+                    InputEvent::Focus => {}
                 })
             },
         );
@@ -796,11 +991,17 @@ impl PanelsState {
             &tts_model_input,
             window,
             |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings tts model input", || {
-                    if matches!(event, InputEvent::Change) {
+                guard("settings tts model input", || match event {
+                    InputEvent::Change => {
                         view.panels.tts_dirty = true;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        if view.panels.tts_dirty {
+                            view.flush_tts_fields(cx);
+                        }
+                    }
+                    InputEvent::Focus => {}
                 })
             },
         );
@@ -809,11 +1010,17 @@ impl PanelsState {
             &ext_token_input,
             window,
             |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings extensions github token input", || {
-                    if matches!(event, InputEvent::Change) {
+                guard("settings extensions github token input", || match event {
+                    InputEvent::Change => {
                         view.panels.ext_token_dirty = true;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        if view.panels.ext_token_dirty {
+                            view.flush_extensions_token(cx);
+                        }
+                    }
+                    InputEvent::Focus => {}
                 })
             },
         );
@@ -822,12 +1029,18 @@ impl PanelsState {
             &scripts_timeout_input,
             window,
             |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings scripts timeout input", || {
-                    if matches!(event, InputEvent::Change) {
+                guard("settings scripts timeout input", || match event {
+                    InputEvent::Change => {
                         view.panels.scripts_timeout_dirty = true;
                         view.panels.scripts_timeout_error = None;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        if view.panels.scripts_timeout_dirty {
+                            view.flush_scripts_timeout(cx);
+                        }
+                    }
+                    InputEvent::Focus => {}
                 })
             },
         );
@@ -946,6 +1159,14 @@ impl PanelsState {
             action_filter: String::new(),
             show_unbound_actions: false,
             default_replace_selection: true,
+            binding_arg_input,
+            layout_editing_idx: None,
+            layout_name_input,
+            layout_x_input,
+            layout_y_input,
+            layout_w_input,
+            layout_h_input,
+            layout_error: None,
             drives_loaded: false,
             drives: Vec::new(),
             files_note: None,
@@ -971,7 +1192,10 @@ impl PanelsState {
             snippet_name_input,
             snippet_keyword_input,
             snippet_content_input,
-            snippet_whole_word: false,
+            snippet_collection_input,
+            snippet_tags_input,
+            snippet_only_in_input,
+            snippet_whole_word: true,
             snippet_error: None,
             snippet_note: None,
             quicklinks_loaded: false,
@@ -1311,13 +1535,19 @@ impl PanelsState {
 
     pub fn clear_snippet_draft(&mut self, window: &mut Window, cx: &mut Context<SettingsView>) {
         self.snippet_editing_id = None;
-        self.snippet_whole_word = false;
+        self.snippet_whole_word = true;
         self.snippet_error = None;
         self.snippet_name_input
             .update(cx, |f, cx| f.set_value("", window, cx));
         self.snippet_keyword_input
             .update(cx, |f, cx| f.set_value("", window, cx));
         self.snippet_content_input
+            .update(cx, |f, cx| f.set_value("", window, cx));
+        self.snippet_collection_input
+            .update(cx, |f, cx| f.set_value("", window, cx));
+        self.snippet_tags_input
+            .update(cx, |f, cx| f.set_value("", window, cx));
+        self.snippet_only_in_input
             .update(cx, |f, cx| f.set_value("", window, cx));
     }
 
@@ -1336,6 +1566,14 @@ impl PanelsState {
             .update(cx, |f, cx| f.set_value(s.keyword.clone(), window, cx));
         self.snippet_content_input
             .update(cx, |f, cx| f.set_value(s.content.clone(), window, cx));
+        self.snippet_collection_input
+            .update(cx, |f, cx| f.set_value(s.collection.clone(), window, cx));
+        let tags = s.tags.join(", ");
+        self.snippet_tags_input
+            .update(cx, |f, cx| f.set_value(tags, window, cx));
+        let only_in = s.only_in.join(", ");
+        self.snippet_only_in_input
+            .update(cx, |f, cx| f.set_value(only_in, window, cx));
     }
 
     pub fn clear_quicklink_draft(&mut self, window: &mut Window, cx: &mut Context<SettingsView>) {
@@ -1419,7 +1657,7 @@ pub fn ensure_loaded(view: &mut SettingsView, panel: PanelId, cx: &mut Context<S
             view.panels.websearch_loaded = true;
             refresh_websearch(view, cx);
         }
-        PanelId::Clipboard if !view.panels.clipboard_loaded => {
+        PanelId::Clipboard => {
             view.panels.clipboard_loaded = true;
             refresh_clipboard(view, cx);
         }
@@ -1439,7 +1677,7 @@ pub fn ensure_loaded(view: &mut SettingsView, panel: PanelId, cx: &mut Context<S
             view.panels.ai_loaded = true;
             refresh_ai(view, cx);
         }
-        PanelId::Dictation if !view.panels.dictation_loaded => {
+        PanelId::Dictation => {
             view.panels.dictation_loaded = true;
             refresh_dictation(view, cx);
         }
@@ -1455,7 +1693,7 @@ pub fn ensure_loaded(view: &mut SettingsView, panel: PanelId, cx: &mut Context<S
             view.panels.automations_loaded = true;
             refresh_automations(view, cx);
         }
-        PanelId::Advanced if !view.panels.advanced_loaded => {
+        PanelId::Advanced => {
             view.panels.advanced_loaded = true;
             refresh_advanced(view, cx);
         }

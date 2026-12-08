@@ -45,6 +45,9 @@ pub struct KeyPrefs {
     /// A summon leaves the field's text as it was, caret at its end, rather than selecting it
     /// (`hotkey.selectQueryOnSummon` off; on, the default, selects it).
     pub keep_query_unselected: bool,
+    /// A summon clears any typed query and open sub-view and returns to the top of the root list
+    /// (`hotkey.resetOnSummon`).
+    pub reset_on_summon: bool,
     /// What Enter does to an emoji (`emoji.primary`), which the footer names.
     pub emoji: flashrail_core::emoji::Primary,
 }
@@ -497,8 +500,12 @@ impl Brain for CoreBrain {
     fn offers(&self, typed: String) -> Answer<Vec<Row>> {
         let core = self.0;
         let work = core.run(async move {
-            let search = core.prefs.inner.lock().await.search.clone();
-            let commands = flashrail_core::websearch::commands(&search.fallbacks);
+            let (search, web_search) = {
+                let prefs = core.prefs.inner.lock().await;
+                (prefs.search.clone(), prefs.web_search.clone())
+            };
+            let commands =
+                flashrail_core::websearch::effective_commands(&search.fallbacks, &web_search);
             let browser = flashrail_core::commands::search::default_browser()
                 .await
                 .ok()
@@ -569,12 +576,13 @@ impl Brain for CoreBrain {
     fn keys(&self) -> Answer<KeyPrefs> {
         let core = self.0;
         let work = core.run(async move {
-            let (numeric, page, keep_query_unselected, emoji) = {
+            let (numeric, page, keep_query_unselected, reset_on_summon, emoji) = {
                 let prefs = core.prefs.inner.lock().await;
                 (
                     prefs.navigation.numeric,
                     prefs.appearance.visible_rows as usize,
                     !prefs.hotkey.select_query_on_summon,
+                    prefs.hotkey.reset_on_summon,
                     prefs.emoji.primary,
                 )
             };
@@ -588,6 +596,7 @@ impl Brain for CoreBrain {
                 numeric,
                 page,
                 keep_query_unselected,
+                reset_on_summon,
                 emoji,
             }
         });
@@ -963,6 +972,7 @@ pub struct FakeBrain {
     previews: Mutex<std::collections::HashMap<String, Result<Option<Seen>, String>>>,
     favorites: Mutex<Vec<Row>>,
     numeric: Mutex<bool>,
+    reset_on_summon: Mutex<bool>,
     emoji: Mutex<flashrail_core::emoji::Primary>,
     question: Mutex<Option<flashrail_core::questions::FrontQuestion>>,
     settings_brain: std::sync::Arc<crate::ui::settings::brain::FakeSettingsBrain>,
@@ -1001,6 +1011,7 @@ impl Default for FakeBrain {
             previews: Mutex::new(std::collections::HashMap::new()),
             favorites: Mutex::new(Vec::new()),
             numeric: Mutex::new(false),
+            reset_on_summon: Mutex::new(false),
             emoji: Mutex::new(flashrail_core::emoji::Primary::default()),
             question: Mutex::new(None),
             settings_brain: std::sync::Arc::new(
@@ -1019,6 +1030,14 @@ impl FakeBrain {
     /// Whether Ctrl and a digit pick a row, as the keys the next read answers from.
     pub fn set_numeric(&self, on: bool) {
         *self.numeric.lock().unwrap_or_else(|p| p.into_inner()) = on;
+    }
+
+    /// Whether a summon clears the query and returns to the root list.
+    pub fn set_reset_on_summon(&self, on: bool) {
+        *self
+            .reset_on_summon
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = on;
     }
 
     /// What Enter does to an emoji, as the keys the next read answers from.
@@ -1522,6 +1541,10 @@ impl Brain for FakeBrain {
         Box::pin(std::future::ready(KeyPrefs {
             navigation,
             numeric: *self.numeric.lock().unwrap_or_else(|p| p.into_inner()),
+            reset_on_summon: *self
+                .reset_on_summon
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()),
             emoji: *self.emoji.lock().unwrap_or_else(|p| p.into_inner()),
             page: Appearance::default().visible_rows as usize,
             ..KeyPrefs::default()

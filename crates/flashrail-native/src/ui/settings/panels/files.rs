@@ -381,10 +381,14 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
                                             let _ = weak.update(cx, |view, cx| {
                                                 match res {
                                                     Ok(roots) => {
-                                                        // Sync local prefs directly from Ok(roots)
-                                                        // so subsequent saves never revert it (M5).
-                                                        view.prefs.files.index = !roots.is_empty();
-                                                        view.prefs.files.roots = roots;
+                                                        // Sync both live prefs and last_saved_prefs
+                                                        // from Ok(roots) so subsequent saves never
+                                                        // revert the drive change (M5).
+                                                        let indexed = !roots.is_empty();
+                                                        view.prefs.files.index = indexed;
+                                                        view.prefs.files.roots = roots.clone();
+                                                        view.last_saved_prefs.files.index = indexed;
+                                                        view.last_saved_prefs.files.roots = roots;
                                                         view.panels.files_note = None;
                                                     }
                                                     Err(err) => {

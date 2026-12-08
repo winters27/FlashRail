@@ -139,6 +139,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
                                                 Some(format!("Could not update hotkey: {err}").into())
                                         }
                                     }
+                                    crate::ui::settings::panels::refresh_shortcuts(view, cx);
                                     cx.notify();
                                 });
                             })
@@ -160,7 +161,14 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let e_summon_start = cx.entity().downgrade();
     let e_summon_cancel = cx.entity().downgrade();
     let e_summon_clear = cx.entity().downgrade();
-    let summon_hint: SharedString = if current_chord.eq_ignore_ascii_case(ALT_SPACE) {
+    let summon_title = if win_key_on {
+        "Additional summon hotkey"
+    } else {
+        "Summon hotkey"
+    };
+    let summon_hint: SharedString = if win_key_on {
+        "Works alongside the Windows key, including inside elevated apps and Remote Desktop.".into()
+    } else if current_chord.eq_ignore_ascii_case(ALT_SPACE) {
         "Replaces Windows' Alt+Space window menu to open FlashRail from any app.".into()
     } else {
         "Global Windows shortcut that opens FlashRail from any app, including elevated windows."
@@ -168,7 +176,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     };
     let summon_row = view.row_anchor(
         RowAnchor::GeneralSummonHotkey,
-        "Summon hotkey",
+        summon_title,
         Some(summon_hint),
         key_recorder(
             "general-summon",
@@ -226,7 +234,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let switcher_row = view.row_anchor(
         RowAnchor::GeneralSwitcherHotkey,
         "Window switcher hotkey",
-        Some("Open FlashRail straight into the open-window switcher in one press.".into()),
+        Some("Open FlashRail straight into the open-window switcher in one press. Not in the native app yet.".into()),
         key_recorder(
             "general-switcher",
             &switcher_chord,
@@ -571,7 +579,10 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let notes_row = view.row_anchor(
         RowAnchor::GeneralNotes,
         "Notes",
-        Some("Prototype scratchpad command. Single plain-text note; off by default.".into()),
+        Some(
+            "Prototype scratchpad command. Single plain-text note; not in the native app yet."
+                .into(),
+        ),
         toggle(
             "general-notes",
             prefs.general.notes,

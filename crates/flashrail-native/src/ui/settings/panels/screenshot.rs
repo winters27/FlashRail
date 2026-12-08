@@ -7,7 +7,7 @@ use gpui_kit::{div, prelude::*, px, rgb, ClickEvent, Context, Div, Hsla, SharedS
 
 use crate::ui::guard::guard;
 use crate::ui::settings::controls::{
-    key_recorder, section, segmented, slider, text_field, toggle, SegmentedOption,
+    key_recorder, notice_banner, section, segmented, slider, text_field, toggle, SegmentedOption,
 };
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::SettingsView;
@@ -574,14 +574,19 @@ pub fn render(
         !is_custom,
     );
 
+    let e_save_field = cx.entity().downgrade();
     let custom_field_row = view.row_anchor(
         RowAnchor::ScreenshotUploadFormField,
         "Form field",
         Some("Multipart form field name carrying the image file (e.g. file or image).".into()),
         div()
-            .w(px(220.0))
-            .max_w_full()
-            .child(text_field(
+            .when(narrow || compact, |this| this.w_full())
+            .when(!(narrow || compact), |this| this.w(px(300.0)))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.0))
+            .child(div().flex_1().min_w_0().w_full().child(text_field(
                 "screenshot-custom-field",
                 &view.panels.screenshot_field_input,
                 true,
@@ -590,7 +595,18 @@ pub fn render(
                 None,
                 &t,
                 None,
-            ))
+            )))
+            .when(is_custom && view.panels.screenshot_upload_dirty, |this| {
+                this.child(view.panel_button(
+                    "screenshot-custom-field-save",
+                    "Save",
+                    move |_, cx| {
+                        if let Some(v) = e_save_field.upgrade() {
+                            v.update(cx, |view, cx| view.flush_screenshot_upload(cx));
+                        }
+                    },
+                ))
+            })
             .into_any_element(),
         narrow || compact,
         !is_custom,
@@ -649,6 +665,11 @@ pub fn render(
         .w_full()
         .flex()
         .flex_col()
+        .child(div().w_full().pb(px(14.0)).child(notice_banner(
+            "Screen capture and the markup overlay are not in the native app yet. Preferences saved here carry over when they arrive.",
+            false,
+            &t,
+        )))
         .child(taking_section)
         .child(editor_section)
         .child(sharing_section)

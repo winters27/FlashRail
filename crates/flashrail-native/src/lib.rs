@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use gpui_kit::{App, AsyncApp};
 use flashrail_supervisor::frames::Origin;
+use gpui_kit::{App, AsyncApp};
 
 use crate::link::{In, Link};
 use crate::shell::{Command, NativeShell};
@@ -283,6 +283,9 @@ fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
                         if changes.preferences.is_some() {
                             view.read_keys(cx);
                             view.read_ai(cx);
+                            // Re-query the launcher so search-affecting preferences (sources,
+                            // aliases, files, browsers, web search fallbacks) take effect right away.
+                            view.search(cx);
                         }
                         if changes.registry.is_some() {
                             view.index_changed(cx);

@@ -1387,6 +1387,47 @@ pub fn capture_windows_chord(input: &KeyInput) -> RecorderOutcome {
     RecorderOutcome::Recorded(parts.join("+"))
 }
 
+/// Validates a recorded Windows chord against the target recorder class (`key_id`):
+/// - Navigation and Action keys reject bare single printable keys and `Win+...` chords so
+///   typing in the search bar still works and Windows global `Win` chords are not stolen.
+/// - Global hotkeys require at least one modifier (or a function key `F1`-`F24`).
+pub fn validate_recorded_chord(key_id: &str, chord: &str) -> Result<(), String> {
+    let parts: Vec<&str> = chord
+        .split('+')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    let Some((&base, mods)) = parts.split_last() else {
+        return Err("Press a key combination to record a shortcut.".to_string());
+    };
+    let has_win = mods.iter().any(|m| m.eq_ignore_ascii_case("win"));
+    let is_fn_key = base.len() >= 2
+        && (base.starts_with('F') || base.starts_with('f'))
+        && base[1..].chars().all(|c| c.is_ascii_digit());
+    let is_bare_printable =
+        mods.is_empty() && (base.len() == 1 || base.eq_ignore_ascii_case("space"));
+
+    let is_launcher_local =
+        key_id.starts_with("shortcuts.nav:") || key_id.starts_with("shortcuts.action:");
+    let is_dictation_finish_cancel = key_id == "dictation.finish" || key_id == "dictation.cancel";
+
+    if is_launcher_local {
+        if has_win {
+            return Err(
+                "Windows reserves Win chords globally; use Ctrl, Alt, or Shift here.".to_string(),
+            );
+        }
+        if is_bare_printable {
+            return Err(
+                "Add Ctrl or Alt so typing in the launcher search field still works.".to_string(),
+            );
+        }
+    } else if !is_dictation_finish_cancel && mods.is_empty() && !is_fn_key {
+        return Err("Include at least one modifier (Ctrl, Alt, Shift, or Win).".to_string());
+    }
+    Ok(())
+}
+
 /// 12a. `Keycap`: shared precision Windows keycap matching the launcher.
 pub fn keycap(label: impl Into<SharedString>, tokens: &SettingsTokens) -> Div {
     div()

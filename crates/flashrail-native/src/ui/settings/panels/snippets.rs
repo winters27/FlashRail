@@ -149,6 +149,44 @@ pub fn render(
                     .flex()
                     .flex_wrap()
                     .items_center()
+                    .gap(px(8.0))
+                    .child(div().flex_1().min_w(px(140.0)).child(text_field(
+                        "snippets-collection-input",
+                        &view.panels.snippet_collection_input,
+                        false,
+                        false,
+                        None,
+                        None,
+                        &t,
+                        None,
+                    )))
+                    .child(div().flex_1().min_w(px(140.0)).child(text_field(
+                        "snippets-tags-input",
+                        &view.panels.snippet_tags_input,
+                        false,
+                        false,
+                        None,
+                        None,
+                        &t,
+                        None,
+                    )))
+                    .child(div().flex_1().min_w(px(140.0)).child(text_field(
+                        "snippets-only-in-input",
+                        &view.panels.snippet_only_in_input,
+                        false,
+                        false,
+                        None,
+                        None,
+                        &t,
+                        None,
+                    ))),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
                     .justify_between()
                     .gap(px(10.0))
                     .child(
@@ -552,12 +590,43 @@ pub fn save_snippet_draft(
         format!("snippet-{next}")
     });
 
+    let collection = view
+        .panels
+        .snippet_collection_input
+        .read(cx)
+        .value()
+        .trim()
+        .to_string();
+    let tags: Vec<String> = view
+        .panels
+        .snippet_tags_input
+        .read(cx)
+        .value()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let only_in: Vec<String> = view
+        .panels
+        .snippet_only_in_input
+        .read(cx)
+        .value()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+
     let snippet = Snippet {
         id,
         name,
         keyword,
         content,
         whole_word: view.panels.snippet_whole_word,
+        collection,
+        tags,
+        only_in,
         ..existing.unwrap_or_default()
     };
 

@@ -46,8 +46,8 @@ use crate::ui::settings::brain::SettingsBrain;
 use crate::ui::settings::controls::{
     anchor_wrapper, capture_windows_chord, confirm_button, empty_state, focus_ring_shadows,
     notice_banner, register_kbd_control, row, select_popover, sidebar_glyph, tag_last_kbd_anchor,
-    top_bevel_shadow, trouble_banner, KbdControls, OpenSelect, RecorderOutcome, RowOffsets,
-    ScopedKbdRegistry, SelectOption, TriggerBounds,
+    top_bevel_shadow, trouble_banner, validate_recorded_chord, KbdControls, OpenSelect,
+    RecorderOutcome, RowOffsets, ScopedKbdRegistry, SelectOption, TriggerBounds,
 };
 use crate::ui::settings::search::{search_settings, PanelId, RowAnchor, SearchMatch, SidebarGroup};
 use crate::ui::settings::tokens::{
@@ -74,6 +74,14 @@ pub enum FocusZone {
     None,
     Sidebar(usize),
     Panel(usize),
+}
+
+/// Panel data refresh queued to run strictly after `patch_preferences` settles in Core,
+/// preventing stale pre-save values from overwriting newly committed UI edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PostSaveRefresh {
+    Shortcuts,
+    Dictation,
 }
 
 /// Duration a jumped-to row keeps its subtle highlight pulse.
@@ -361,6 +369,7 @@ pub struct SettingsView {
 
     // Per-panel state (W9.2+)
     pub(crate) panels: panels::PanelsState,
+    post_save_refresh: Vec<PostSaveRefresh>,
 
     // Row scroll & highlight tracking (C1, M5, M6)
     scroll_handle: ScrollHandle,
@@ -478,6 +487,7 @@ impl SettingsView {
             last_recorded: None,
             trigger_bounds: Rc::new(RefCell::new(HashMap::new())),
             panels,
+            post_save_refresh: Vec::new(),
             scroll_handle: ScrollHandle::new(),
             sidebar_scroll_handle: ScrollHandle::new(),
             scroll_viewport_y: Rc::new(RefCell::new(0.0)),
@@ -722,8 +732,7 @@ impl SettingsView {
             }
             panels::shortcuts::SELECT_HYPER_KEY => {
                 let vk = value.parse::<u32>().ok().filter(|&v| v != 0);
-                self.update_prefs(|p| p.hyper.key = vk, cx);
-                panels::refresh_shortcuts(self, cx);
+                self.update_prefs_and_refresh(|p| p.hyper.key = vk, PostSaveRefresh::Shortcuts, cx);
             }
             panels::websearch::SELECT_BROWSER => {
                 let chosen = value.to_string();
@@ -840,7 +849,46 @@ impl SettingsView {
                 };
                 panels::refresh_index_rows(self, cx);
             }
-            _ => {}
+            other => {
+                if let Some(rest) =
+                    other.strip_prefix(panels::shortcuts::SELECT_BINDING_SOURCE_PREFIX)
+                {
+                    if let Ok(idx) = rest.parse::<usize>() {
+                        let source = panels::shortcuts::parse_binding_source(value);
+                        self.update_prefs_and_refresh(
+                            |p| {
+                                if let Some(b) = p.bindings.get_mut(idx) {
+                                    b.source = source;
+                                }
+                            },
+                            PostSaveRefresh::Shortcuts,
+                            cx,
+                        );
+                    }
+                } else if let Some(rest) =
+                    other.strip_prefix(panels::shortcuts::SELECT_BINDING_ACTION_PREFIX)
+                {
+                    if let Ok(idx) = rest.parse::<usize>() {
+                        let chosen = value.to_string();
+                        self.update_prefs_and_refresh(
+                            |p| {
+                                if let Some(b) = p.bindings.get_mut(idx) {
+                                    if let Some(layout_id) = chosen.strip_prefix("layout:") {
+                                        b.action = "flashrail.window.layout".to_string();
+                                        b.source =
+                                            flashrail_core::bindings::Source::ForegroundWindow;
+                                        b.argument = Some(layout_id.to_string());
+                                    } else {
+                                        b.action = chosen;
+                                    }
+                                }
+                            },
+                            PostSaveRefresh::Shortcuts,
+                            cx,
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -864,29 +912,35 @@ impl SettingsView {
             match outcome {
                 RecorderOutcome::Recorded(chord) => {
                     let chord = chord.clone();
-                    self.update_prefs(
+                    self.update_prefs_and_refresh(
                         |p| {
                             let keep_win = p.hotkey.windows_key();
                             p.hotkey.open.retain(|b| keep_win && is_windows_key_tap(b));
                             p.hotkey.open.push(chord);
                         },
+                        PostSaveRefresh::Shortcuts,
                         cx,
                     );
                 }
                 RecorderOutcome::Reset => {
-                    self.update_prefs(
+                    self.update_prefs_and_refresh(
                         |p| {
                             let keep_win = p.hotkey.windows_key();
                             p.hotkey.open.retain(|b| keep_win && is_windows_key_tap(b));
                             p.hotkey.open.push(ALT_SPACE.to_string());
                         },
+                        PostSaveRefresh::Shortcuts,
                         cx,
                     );
                     note = Some(format!("Restored default ({ALT_SPACE})").into());
                 }
                 RecorderOutcome::Clear => {
                     if self.prefs.hotkey.windows_key() {
-                        self.update_prefs(|p| p.hotkey.open.retain(|b| is_windows_key_tap(b)), cx);
+                        self.update_prefs_and_refresh(
+                            |p| p.hotkey.open.retain(|b| is_windows_key_tap(b)),
+                            PostSaveRefresh::Shortcuts,
+                            cx,
+                        );
                     } else {
                         note = Some(
                             "Keep Windows key enabled to clear the chord (at least one way to open stays active).".into(),
@@ -895,82 +949,108 @@ impl SettingsView {
                 }
                 _ => {}
             }
-            panels::refresh_shortcuts(self, cx);
         } else if key == panels::general::KEY_SWITCHER {
             match outcome {
                 RecorderOutcome::Recorded(chord) => {
                     let chord = chord.clone();
-                    self.update_prefs(|p| p.hotkey.switcher = chord, cx);
-                }
-                RecorderOutcome::Reset => {
-                    self.update_prefs(|p| p.hotkey.switcher = "Ctrl+Alt+W".to_string(), cx);
-                    note = Some("Restored default (Ctrl+Alt+W)".into());
-                }
-                RecorderOutcome::Clear => {
-                    self.update_prefs(|p| p.hotkey.switcher.clear(), cx);
-                }
-                _ => {}
-            }
-            panels::refresh_shortcuts(self, cx);
-        } else if key == panels::screenshot::KEY_CAPTURE {
-            match outcome {
-                RecorderOutcome::Recorded(chord) => {
-                    let chord = chord.clone();
-                    self.update_prefs(|p| p.hotkey.capture = chord, cx);
-                }
-                RecorderOutcome::Reset | RecorderOutcome::Clear => {
-                    self.update_prefs(|p| p.hotkey.capture.clear(), cx);
-                }
-                _ => {}
-            }
-            panels::refresh_shortcuts(self, cx);
-        } else if key == panels::screenshot::KEY_CAPTURE_SCREEN {
-            match outcome {
-                RecorderOutcome::Recorded(chord) => {
-                    let chord = chord.clone();
-                    self.update_prefs(|p| p.hotkey.capture_screen = chord, cx);
-                }
-                RecorderOutcome::Reset | RecorderOutcome::Clear => {
-                    self.update_prefs(|p| p.hotkey.capture_screen.clear(), cx);
-                }
-                _ => {}
-            }
-            panels::refresh_shortcuts(self, cx);
-        } else if key == panels::dictation::KEY_DICTATION_TRIGGER {
-            match outcome {
-                RecorderOutcome::Recorded(chord) => {
-                    let (modifier, key_tok) = panels::dictation::split_trigger_chord(chord);
-                    self.update_prefs(
-                        |p| {
-                            p.dictation.shortcut_modifier = modifier;
-                            p.dictation.shortcut_key = key_tok;
-                        },
+                    self.update_prefs_and_refresh(
+                        |p| p.hotkey.switcher = chord,
+                        PostSaveRefresh::Shortcuts,
                         cx,
                     );
                 }
                 RecorderOutcome::Reset => {
-                    self.update_prefs(
+                    self.update_prefs_and_refresh(
+                        |p| p.hotkey.switcher = "Ctrl+Alt+W".to_string(),
+                        PostSaveRefresh::Shortcuts,
+                        cx,
+                    );
+                    note = Some("Restored default (Ctrl+Alt+W)".into());
+                }
+                RecorderOutcome::Clear => {
+                    self.update_prefs_and_refresh(
+                        |p| p.hotkey.switcher.clear(),
+                        PostSaveRefresh::Shortcuts,
+                        cx,
+                    );
+                }
+                _ => {}
+            }
+        } else if key == panels::screenshot::KEY_CAPTURE {
+            match outcome {
+                RecorderOutcome::Recorded(chord) => {
+                    let chord = chord.clone();
+                    self.update_prefs_and_refresh(
+                        |p| p.hotkey.capture = chord,
+                        PostSaveRefresh::Shortcuts,
+                        cx,
+                    );
+                }
+                RecorderOutcome::Reset | RecorderOutcome::Clear => {
+                    self.update_prefs_and_refresh(
+                        |p| p.hotkey.capture.clear(),
+                        PostSaveRefresh::Shortcuts,
+                        cx,
+                    );
+                }
+                _ => {}
+            }
+        } else if key == panels::screenshot::KEY_CAPTURE_SCREEN {
+            match outcome {
+                RecorderOutcome::Recorded(chord) => {
+                    let chord = chord.clone();
+                    self.update_prefs_and_refresh(
+                        |p| p.hotkey.capture_screen = chord,
+                        PostSaveRefresh::Shortcuts,
+                        cx,
+                    );
+                }
+                RecorderOutcome::Reset | RecorderOutcome::Clear => {
+                    self.update_prefs_and_refresh(
+                        |p| p.hotkey.capture_screen.clear(),
+                        PostSaveRefresh::Shortcuts,
+                        cx,
+                    );
+                }
+                _ => {}
+            }
+        } else if key == panels::dictation::KEY_DICTATION_TRIGGER {
+            match outcome {
+                RecorderOutcome::Recorded(chord) => {
+                    let (modifier, key_tok) = panels::dictation::split_trigger_chord(chord);
+                    self.update_prefs_and_refresh(
+                        |p| {
+                            p.dictation.shortcut_modifier = modifier;
+                            p.dictation.shortcut_key = key_tok;
+                        },
+                        PostSaveRefresh::Dictation,
+                        cx,
+                    );
+                }
+                RecorderOutcome::Reset => {
+                    self.update_prefs_and_refresh(
                         |p| {
                             p.dictation.shortcut_modifier = "Control+Alt".to_string();
                             p.dictation.shortcut_key = "D".to_string();
                         },
+                        PostSaveRefresh::Dictation,
                         cx,
                     );
                     note = Some("Restored default (Ctrl+Alt+D)".into());
                 }
                 RecorderOutcome::Clear => {
-                    self.update_prefs(
+                    self.update_prefs_and_refresh(
                         |p| {
                             p.dictation.shortcut_modifier.clear();
                             p.dictation.shortcut_key.clear();
                         },
+                        PostSaveRefresh::Dictation,
                         cx,
                     );
                     note = Some("Shortcut cleared".into());
                 }
                 _ => {}
             }
-            panels::refresh_dictation(self, cx);
         } else if key == panels::dictation::KEY_DICTATION_FINISH {
             match outcome {
                 RecorderOutcome::Recorded(chord) => {
@@ -1012,25 +1092,26 @@ impl SettingsView {
                     match outcome {
                         RecorderOutcome::Recorded(chord) => {
                             let chord = chord.clone();
-                            self.update_prefs(
+                            self.update_prefs_and_refresh(
                                 |p| {
                                     p.navigation.overrides.insert(mv, chord);
                                 },
+                                PostSaveRefresh::Shortcuts,
                                 cx,
                             );
                         }
                         RecorderOutcome::Reset | RecorderOutcome::Clear => {
-                            self.update_prefs(
+                            self.update_prefs_and_refresh(
                                 |p| {
                                     p.navigation.overrides.remove(&mv);
                                 },
+                                PostSaveRefresh::Shortcuts,
                                 cx,
                             );
                             note = Some("Restored default navigation key".into());
                         }
                         _ => {}
                     }
-                    panels::refresh_shortcuts(self, cx);
                 }
             }
         } else if let Some(act_id) = key.strip_prefix(panels::shortcuts::KEY_ACTION_PREFIX) {
@@ -1038,60 +1119,63 @@ impl SettingsView {
             match outcome {
                 RecorderOutcome::Recorded(chord) => {
                     let chord = chord.clone();
-                    self.update_prefs(
+                    self.update_prefs_and_refresh(
                         |p| {
                             p.action_keys.overrides.insert(id, chord);
                         },
+                        PostSaveRefresh::Shortcuts,
                         cx,
                     );
                 }
                 RecorderOutcome::Reset => {
-                    self.update_prefs(
+                    self.update_prefs_and_refresh(
                         |p| {
                             p.action_keys.overrides.remove(&id);
                         },
+                        PostSaveRefresh::Shortcuts,
                         cx,
                     );
                     note = Some("Restored default action key".into());
                 }
                 RecorderOutcome::Clear => {
-                    self.update_prefs(
+                    self.update_prefs_and_refresh(
                         |p| {
                             p.action_keys.overrides.insert(id, String::new());
                         },
+                        PostSaveRefresh::Shortcuts,
                         cx,
                     );
                 }
                 _ => {}
             }
-            panels::refresh_shortcuts(self, cx);
         } else if let Some(rest) = key.strip_prefix(panels::shortcuts::KEY_BINDING_PREFIX) {
             if let Ok(idx) = rest.parse::<usize>() {
                 match outcome {
                     RecorderOutcome::Recorded(chord) => {
                         let chord = chord.clone();
-                        self.update_prefs(
+                        self.update_prefs_and_refresh(
                             |p| {
                                 if let Some(b) = p.bindings.get_mut(idx) {
                                     b.accelerator = chord;
                                 }
                             },
+                            PostSaveRefresh::Shortcuts,
                             cx,
                         );
                     }
                     RecorderOutcome::Reset | RecorderOutcome::Clear => {
-                        self.update_prefs(
+                        self.update_prefs_and_refresh(
                             |p| {
                                 if let Some(b) = p.bindings.get_mut(idx) {
                                     b.accelerator.clear();
                                 }
                             },
+                            PostSaveRefresh::Shortcuts,
                             cx,
                         );
                     }
                     _ => {}
                 }
-                panels::refresh_shortcuts(self, cx);
             }
         }
         note
@@ -1140,6 +1224,24 @@ impl SettingsView {
         self.dirty_prefs = false;
         self.schedule_save(cx);
         cx.notify();
+    }
+
+    /// Mutates `self.prefs` and queues `refresh` to run strictly after the
+    /// serialized `patch_preferences` call completes in Core, so re-reads never
+    /// race ahead of the write.
+    pub fn update_prefs_and_refresh(
+        &mut self,
+        mutate: impl FnOnce(&mut Preferences),
+        refresh: PostSaveRefresh,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.prefs_loaded {
+            return;
+        }
+        if !self.post_save_refresh.contains(&refresh) {
+            self.post_save_refresh.push(refresh);
+        }
+        self.update_prefs(mutate, cx);
     }
 
     fn schedule_save(&mut self, cx: &mut Context<Self>) {
@@ -1218,6 +1320,17 @@ impl SettingsView {
                                     view.panels.custom_url_needs_sync = true;
                                     view.sync_look_from_prefs();
                                     view.save_in_flight = false;
+                                    let queued = std::mem::take(&mut view.post_save_refresh);
+                                    for refresh in queued {
+                                        match refresh {
+                                            PostSaveRefresh::Shortcuts => {
+                                                panels::refresh_shortcuts(view, cx);
+                                            }
+                                            PostSaveRefresh::Dictation => {
+                                                panels::refresh_dictation(view, cx);
+                                            }
+                                        }
+                                    }
                                     cx.notify();
                                     None
                                 }
@@ -1808,10 +1921,8 @@ impl SettingsView {
         let t = self.tokens;
         let cb = Rc::new(on_press);
         let cb_kbd = cb.clone();
-        let kbd_focused = register_kbd_control(
-            Some(Rc::new(move |window, cx| cb_kbd(window, cx))),
-            None,
-        );
+        let kbd_focused =
+            register_kbd_control(Some(Rc::new(move |window, cx| cb_kbd(window, cx))), None);
         let mut shadows = vec![top_bevel_shadow(t.top_bevel)];
         if kbd_focused {
             shadows.extend(focus_ring_shadows(&t));
@@ -2361,13 +2472,60 @@ impl SettingsView {
             let outcome = capture_windows_chord(&input);
             match outcome {
                 RecorderOutcome::Pending => {
+                    if active.key.as_ref() == panels::general::KEY_SUMMON
+                        && matches!(key_lower.as_str(), "meta" | "super" | "platform" | "win")
+                        && !input.ctrl
+                        && !input.alt
+                        && !input.shift
+                    {
+                        self.status_note = Some(
+                            "Use the Windows key toggle above to open FlashRail with the Windows key."
+                                .into(),
+                        );
+                    }
                     self.recording_key = Some(active);
                 }
                 RecorderOutcome::Cancel => {
                     self.last_recorded = Some(RecorderOutcome::Cancel);
                     self.status_note = Some("Shortcut recording cancelled".into());
                 }
-                RecorderOutcome::Reset | RecorderOutcome::Clear | RecorderOutcome::Recorded(_) => {
+                RecorderOutcome::Recorded(ref chord) => {
+                    if let Err(why) = validate_recorded_chord(active.key.as_ref(), chord) {
+                        self.status_note = Some(why.into());
+                        self.recording_key = Some(active);
+                    } else {
+                        let recorded_chord = chord.clone();
+                        active.last_outcome = Some(outcome.clone());
+                        self.last_recorded = Some(outcome.clone());
+                        self.status_note =
+                            self.apply_recorded_key(active.key.as_ref(), &outcome, cx);
+                        // Ask Core which actions/keys already own this chord so clashes warn clearly.
+                        let brain = self.brain.clone();
+                        cx.spawn(async move |weak, cx| {
+                            polled("settings key_owners clash check", async move {
+                                if let Ok(owners) = brain.key_owners(recorded_chord.clone()).await {
+                                    if !owners.is_empty() {
+                                        let names: Vec<String> = owners
+                                            .into_iter()
+                                            .map(|o| format!("{} ({})", o.does, o.section))
+                                            .collect();
+                                        let warning = format!(
+                                            "{recorded_chord} is also bound to: {}",
+                                            names.join(", ")
+                                        );
+                                        let _ = weak.update(cx, |view, cx| {
+                                            view.status_note = Some(warning.into());
+                                            cx.notify();
+                                        });
+                                    }
+                                }
+                            })
+                            .await
+                        })
+                        .detach();
+                    }
+                }
+                RecorderOutcome::Reset | RecorderOutcome::Clear => {
                     active.last_outcome = Some(outcome.clone());
                     self.last_recorded = Some(outcome.clone());
                     self.status_note = self.apply_recorded_key(active.key.as_ref(), &outcome, cx);
@@ -2571,7 +2729,9 @@ impl SettingsView {
                         };
                     }
                     if let FocusZone::Panel(i) = self.kbd_focus {
-                        if let Some(anchor) = self.kbd_controls.borrow().get(i).and_then(|c| c.anchor) {
+                        if let Some(anchor) =
+                            self.kbd_controls.borrow().get(i).and_then(|c| c.anchor)
+                        {
                             if let Some(&y) = self.row_offsets.borrow().get(&anchor) {
                                 let current_scroll = -f32::from(self.scroll_handle.offset().y);
                                 let measured_h = f32::from(self.scroll_handle.bounds().size.height);
@@ -2775,19 +2935,13 @@ impl SettingsView {
                     .h(px(56.0))
                     .overflow_hidden()
                     // 56 px soft white daylight spill (0.30 -> 0.0)
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .w_full()
-                            .h(px(56.0))
-                            .bg(linear_gradient(
-                                180.0,
-                                linear_color_stop(white.opacity(0.30), 0.0),
-                                linear_color_stop(white.opacity(0.0), 1.0),
-                            )),
-                    )
+                    .child(div().absolute().top_0().left_0().w_full().h(px(56.0)).bg(
+                        linear_gradient(
+                            180.0,
+                            linear_color_stop(white.opacity(0.30), 0.0),
+                            linear_color_stop(white.opacity(0.0), 1.0),
+                        ),
+                    ))
                     // 1 px top specular white bevel (0.95) tapering smoothly at both edges
                     .child(
                         div()
@@ -3386,9 +3540,7 @@ impl SettingsView {
                             } else {
                                 gpui_kit::transparent_black()
                             })
-                            .when(is_kbd_focused, |this| {
-                                this.shadow(focus_ring_shadows(&t))
-                            })
+                            .when(is_kbd_focused, |this| this.shadow(focus_ring_shadows(&t)))
                             .cursor_pointer()
                             .flex()
                             .items_center()
@@ -3810,19 +3962,13 @@ impl Render for SettingsView {
                         ),
                 )
                 .when(content_scrolled, |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .h(px(18.0))
-                            .bg(linear_gradient(
-                                180.0,
-                                linear_color_stop(t.canvas_bg.opacity(0.92), 0.0),
-                                linear_color_stop(t.canvas_bg.opacity(0.0), 1.0),
-                            )),
-                    )
+                    this.child(div().absolute().top_0().left_0().right_0().h(px(18.0)).bg(
+                        linear_gradient(
+                            180.0,
+                            linear_color_stop(t.canvas_bg.opacity(0.92), 0.0),
+                            linear_color_stop(t.canvas_bg.opacity(0.0), 1.0),
+                        ),
+                    ))
                 })
                 .child(
                     div()
