@@ -125,15 +125,43 @@ pub(crate) fn top_bevel_shadow(color: Hsla) -> BoxShadow {
     }
 }
 
-/// Crisp 1 px outset keyboard focus ring with zero layout shift (R1 M1).
-pub(crate) fn focus_ring_shadow(tokens: &SettingsTokens) -> BoxShadow {
-    BoxShadow {
-        color: tokens.focus_ring,
-        offset: point(px(0.0), px(0.0)),
-        blur_radius: px(0.0),
-        spread_radius: px(1.0),
-        inset: false,
+/// Two-layer outset keyboard focus halo with zero layout shift (R1/R2):
+/// inner 2 px separator in `section_bg` + outer 2 px crisp `focus_ring`
+/// so focus reads unmistakably against both white ON toggles and dark controls.
+pub(crate) fn focus_ring_shadows(tokens: &SettingsTokens) -> Vec<BoxShadow> {
+    let mut shadows = vec![
+        BoxShadow {
+            color: tokens.section_bg,
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(2.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: tokens.focus_ring,
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(4.0),
+            inset: false,
+        },
+    ];
+    if tokens.focus_left.a > 0.0 && tokens.focus_right.a > 0.0 {
+        shadows.push(BoxShadow {
+            color: tokens.focus_left,
+            offset: point(px(-1.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(4.0),
+            inset: false,
+        });
+        shadows.push(BoxShadow {
+            color: tokens.focus_right,
+            offset: point(px(1.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(4.0),
+            inset: false,
+        });
     }
+    shadows
 }
 
 fn inset_focus_outline(tokens: &SettingsTokens) -> BoxShadow {
@@ -157,6 +185,9 @@ fn is_warning_hint(text: &str) -> bool {
         || lower.contains("warning")
         || lower.contains("replaces windows")
         || lower.contains("turn off")
+        || lower.contains("dpapi")
+        || lower.contains("https://")
+        || lower.contains("plain text")
 }
 
 /// Crisp 12 px vector chevron (`caret-down` / `caret-up`) for `Select` triggers (W9-M2).
@@ -544,7 +575,7 @@ pub fn toggle(
         )
     };
     if kbd_focused {
-        shadows.push(focus_ring_shadow(tokens));
+        shadows.extend(focus_ring_shadows(tokens));
     }
 
     div()
@@ -622,9 +653,7 @@ pub fn segmented(
         .bg(tokens.control_bg)
         .border_1()
         .border_color(tokens.control_border)
-        .when(kbd_focused, |this| {
-            this.shadow(vec![focus_ring_shadow(tokens)])
-        });
+        .when(kbd_focused, |this| this.shadow(focus_ring_shadows(tokens)));
 
     for (idx, opt) in options.iter().enumerate() {
         let active = opt.value.as_ref() == selected;
@@ -726,7 +755,7 @@ pub fn select_trigger(
     };
     let mut shadows = vec![top_bevel_shadow(tokens.top_bevel)];
     if kbd_focused {
-        shadows.push(focus_ring_shadow(tokens));
+        shadows.extend(focus_ring_shadows(tokens));
     }
 
     div()
@@ -997,9 +1026,7 @@ pub fn slider(
         .w(px(track_width))
         .h(px(20.0))
         .rounded(px(4.0))
-        .when(kbd_focused, |this| {
-            this.shadow(vec![focus_ring_shadow(tokens)])
-        })
+        .when(kbd_focused, |this| this.shadow(focus_ring_shadows(tokens)))
         .flex()
         .items_center()
         .child(track_tracker)
@@ -1427,7 +1454,7 @@ pub fn key_recorder(
         });
     }
     if kbd_focused {
-        shadows.push(focus_ring_shadow(tokens));
+        shadows.extend(focus_ring_shadows(tokens));
     }
     let mut pill = div()
         .id(SharedString::from(format!("{id_prefix}-pill")))
@@ -1634,7 +1661,7 @@ pub fn confirm_button(
         register_kbd_control(Some(Rc::new(move |window, cx| cb_kbd(window, cx))), None);
     let mut shadows = vec![top_bevel_shadow(tokens.top_bevel)];
     if kbd_focused {
-        shadows.push(focus_ring_shadow(tokens));
+        shadows.extend(focus_ring_shadows(tokens));
     }
     div()
         .id(id)

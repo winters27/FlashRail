@@ -231,7 +231,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let skip_junk_row = view.row_anchor(
         RowAnchor::FilesSkipJunkFolders,
         "Skip common junk folders",
-        Some("Skip build and dependency trees like node_modules, target, dist, and __pycache__. (.git is controlled by Skip hidden files and folders.)".into()),
+        Some("Skip build and dependency trees (node_modules, target, dist, __pycache__).".into()),
         toggle(
             "files-skip-junk-folders",
             files.skip_junk_folders,

@@ -6083,16 +6083,32 @@ impl LauncherView {
                     .h(px(tall))
             };
             if self.colours.spectral.is_some() {
-                let tall = 22.0_f32.min(self.viewport);
-                let end = self.colours.fill.opacity(0.95);
-                let clear = self.colours.fill.opacity(0.0);
+                let surface_opaque = self.colours.fill.opacity(1.0);
+                let cap_h = 3.0_f32.min(self.viewport);
+                let grad_h = 26.0_f32.min((self.viewport - cap_h).max(0.0));
                 drawn.push(
-                    band(self.viewport - tall, tall)
+                    div()
+                        .debug_selector(|| "list-fade-foot".to_string())
+                        .absolute()
+                        .bottom(px(cap_h))
+                        .left_0()
+                        .right_0()
+                        .h(px(grad_h))
                         .bg(gpui_kit::linear_gradient(
                             180.,
-                            gpui_kit::linear_color_stop(clear, 0.),
-                            gpui_kit::linear_color_stop(end, 1.),
+                            gpui_kit::linear_color_stop(surface_opaque.opacity(0.0), 0.),
+                            gpui_kit::linear_color_stop(surface_opaque.opacity(0.98), 1.),
                         ))
+                        .into_any_element(),
+                );
+                drawn.push(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(cap_h))
+                        .bg(surface_opaque)
                         .into_any_element(),
                 );
             } else {
@@ -7301,10 +7317,14 @@ impl LauncherView {
                         None => room("footer-open-room", vec![footer::legend("Enter")], "Open")
                             .into_any_element(),
                     })
-                    .child(split().when(!show_split, |d| d.invisible()))
-                    .child(match actions {
-                        Some(actions) => actions.into_any_element(),
-                        None => room("footer-actions-room", chord, "Actions").into_any_element(),
+                    .when(self.menu.is_none(), |this| {
+                        this.child(split().when(!show_split, |d| d.invisible()))
+                            .child(match actions {
+                                Some(actions) => actions.into_any_element(),
+                                None => {
+                                    room("footer-actions-room", chord, "Actions").into_any_element()
+                                }
+                            })
                     }),
             )
     }
@@ -7409,31 +7429,32 @@ impl LauncherView {
             )
         });
         // A row with no actions keeps the Actions control's room, drawn as nothing and taking
-        // no press, so Open stays where it is from one row to the next.
-        let actions_room = (actions_segment.is_none() && open_row.is_some()).then(|| {
-            let caps = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
-            div()
-                .debug_selector(|| "footer-actions-room".to_string())
-                .invisible()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(CHIN_INSET))
-                .child(div().w(px(1.)).h(px(SPLIT_HEIGHT)).flex_none())
-                .child(
-                    div()
-                        .flex_none()
-                        .h(px(CONTROL_HEIGHT))
-                        .px(px(CONTROL_INSET))
-                        .pr(px(CONTROL_INSET + ACTIONS_REACH))
-                        .mr(px(-ACTIONS_REACH))
-                        .flex()
-                        .items_center()
-                        .gap(px(CHIN_INSET))
-                        .child("Actions")
-                        .child(keycap(caps.join(" "), colours)),
-                )
-        });
+        // no press, so Open stays where it is from one row to the next (omitted when menu is open).
+        let actions_room = (self.menu.is_none() && actions_segment.is_none() && open_row.is_some())
+            .then(|| {
+                let caps = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
+                div()
+                    .debug_selector(|| "footer-actions-room".to_string())
+                    .invisible()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(CHIN_INSET))
+                    .child(div().w(px(1.)).h(px(SPLIT_HEIGHT)).flex_none())
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(px(CONTROL_HEIGHT))
+                            .px(px(CONTROL_INSET))
+                            .pr(px(CONTROL_INSET + ACTIONS_REACH))
+                            .mr(px(-ACTIONS_REACH))
+                            .flex()
+                            .items_center()
+                            .gap(px(CHIN_INSET))
+                            .child("Actions")
+                            .child(keycap(caps.join(" "), colours)),
+                    )
+            });
         let split = (open_row.is_some() && actions_segment.is_some()).then(|| {
             div()
                 .debug_selector(|| "footer-split".to_string())
@@ -7606,6 +7627,7 @@ impl LauncherView {
         self.panel_lit.clear();
         let mut entries: Vec<AnyElement> = Vec::new();
         // What the panel acts on, named above its entries (D217 b), quieter than they are.
+        let has_header = panel::header(self.rows.get(self.selected)).is_some();
         if let Some(title) = panel::header(self.rows.get(self.selected)) {
             entries.push(
                 div()
@@ -7626,11 +7648,13 @@ impl LauncherView {
                     .into_any_element(),
             );
         }
+        let mut separator_count = 0usize;
         for (at, index) in shown.iter().copied().enumerate() {
             let entry = self.actions[index].clone();
             let chosen = at == open.selected;
             // The entry that takes something away sits last, a line above it, in the danger ink.
             if entry.danger && at > 0 {
+                separator_count += 1;
                 entries.push(
                     div()
                         .flex_none()
@@ -7813,7 +7837,7 @@ impl LauncherView {
                 )
         });
         // Snap max height to whole MENU_ITEM increments + filter bar + padding so entries
-        // never clip mid-row, and add a 16 px bottom fade when entries overflow (R1).
+        // never clip mid-row, accounting for header + danger separator when computing overflow (R2).
         let filter_h = if has_filter {
             FILTER_HEIGHT + MENU_PADDING * 2.0 + 1.0
         } else {
@@ -7826,9 +7850,15 @@ impl LauncherView {
             .floor()
             .max(1.0);
         let tallest = visible_slots * MENU_ITEM + filter_h + MENU_PADDING + list_pad_bottom;
-        let overflows = (shown.len() as f32 * MENU_ITEM + MENU_PADDING + list_pad_bottom)
-            > (tallest - filter_h);
-        let fade_base = colours.spectral.map(|s| s.elevated).unwrap_or(colours.fill);
+        let total_rows = shown.len() + usize::from(has_header);
+        let sep_h = separator_count as f32 * (1.0 + SEPARATOR_MARGIN_Y * 2.0);
+        let content_h = total_rows as f32 * MENU_ITEM + sep_h + MENU_PADDING + list_pad_bottom;
+        let overflows = content_h > (tallest - filter_h);
+        let fade_base = colours
+            .spectral
+            .map(|s| s.elevated)
+            .unwrap_or(colours.fill)
+            .opacity(1.0);
         div()
             .id("action-panel-scrim")
             .absolute()
@@ -7877,18 +7907,27 @@ impl LauncherView {
                                     div()
                                         .debug_selector(|| "action-panel-fade".to_string())
                                         .absolute()
-                                        .bottom_0()
+                                        .bottom(px(2.0))
                                         .left_0()
                                         .right_0()
-                                        .h(px(16.0))
+                                        .h(px(18.0))
                                         .bg(gpui_kit::linear_gradient(
                                             180.,
                                             gpui_kit::linear_color_stop(fade_base.opacity(0.0), 0.),
                                             gpui_kit::linear_color_stop(
-                                                fade_base.opacity(0.96),
+                                                fade_base.opacity(0.98),
                                                 1.,
                                             ),
                                         )),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .bottom_0()
+                                        .left_0()
+                                        .right_0()
+                                        .h(px(2.0))
+                                        .bg(fade_base),
                                 )
                             }),
                     )

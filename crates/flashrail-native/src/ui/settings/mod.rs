@@ -44,7 +44,7 @@ use crate::ui::icons::Icons;
 use crate::ui::material::{bevel, fringe as split_fringe, spill, Glow, Run};
 use crate::ui::settings::brain::SettingsBrain;
 use crate::ui::settings::controls::{
-    anchor_wrapper, capture_windows_chord, confirm_button, empty_state, focus_ring_shadow,
+    anchor_wrapper, capture_windows_chord, confirm_button, empty_state, focus_ring_shadows,
     notice_banner, register_kbd_control, row, select_popover, sidebar_glyph, tag_last_kbd_anchor,
     top_bevel_shadow, trouble_banner, KbdControls, OpenSelect, RecorderOutcome, RowOffsets,
     ScopedKbdRegistry, SelectOption, TriggerBounds,
@@ -77,7 +77,7 @@ pub enum FocusZone {
 }
 
 /// Duration a jumped-to row keeps its subtle highlight pulse.
-const HIGHLIGHT_PULSE_DURATION: Duration = Duration::from_millis(900);
+const HIGHLIGHT_PULSE_DURATION: Duration = Duration::from_millis(1500);
 
 /// Callback invoked by custom Windows caption buttons in the titlebar.
 type CaptionPress = Box<dyn Fn(&mut SettingsView, &mut Window, &mut Context<SettingsView>)>;
@@ -1814,7 +1814,7 @@ impl SettingsView {
         );
         let mut shadows = vec![top_bevel_shadow(t.top_bevel)];
         if kbd_focused {
-            shadows.push(focus_ring_shadow(&t));
+            shadows.extend(focus_ring_shadows(&t));
         }
         div()
             .id(id)
@@ -2567,8 +2567,15 @@ impl SettingsView {
                     if let FocusZone::Panel(i) = self.kbd_focus {
                         if let Some(anchor) = self.kbd_controls.borrow().get(i).and_then(|c| c.anchor) {
                             if let Some(&y) = self.row_offsets.borrow().get(&anchor) {
-                                let target = (y - 48.0).max(0.0);
-                                self.scroll_handle.set_offset(point(px(0.0), px(-target)));
+                                let current_scroll = -f32::from(self.scroll_handle.offset().y);
+                                let measured_h = f32::from(self.scroll_handle.bounds().size.height);
+                                let viewport_h = if measured_h > 80.0 { measured_h } else { 640.0 };
+                                let vis_top = current_scroll + 24.0;
+                                let vis_bot = current_scroll + viewport_h - 64.0;
+                                if y < vis_top || y > vis_bot {
+                                    let target = (y - 48.0).max(0.0);
+                                    self.scroll_handle.set_offset(point(px(0.0), px(-target)));
+                                }
                             }
                         }
                     }
@@ -2795,7 +2802,7 @@ impl SettingsView {
                                 linear_color_stop(white.opacity(0.0), 1.0),
                             ))),
                     )
-                    // Subtle left/right prism fringes at 0.18 alpha
+                    // Left/right prism fringes at 0.30 alpha directly beneath the y = 1 specular run (R2)
                     .child(
                         div()
                             .absolute()
@@ -2806,7 +2813,7 @@ impl SettingsView {
                             .bg(linear_gradient(
                                 90.0,
                                 linear_color_stop(cyan.opacity(0.0), 0.0),
-                                linear_color_stop(cyan.opacity(0.18), 1.0),
+                                linear_color_stop(cyan.opacity(0.30), 1.0),
                             )),
                     )
                     .child(
@@ -2818,7 +2825,7 @@ impl SettingsView {
                             .h(px(1.0 / scale))
                             .bg(linear_gradient(
                                 90.0,
-                                linear_color_stop(amber.opacity(0.18), 0.0),
+                                linear_color_stop(amber.opacity(0.30), 0.0),
                                 linear_color_stop(amber.opacity(0.0), 1.0),
                             )),
                     ),
@@ -3374,7 +3381,7 @@ impl SettingsView {
                                 gpui_kit::transparent_black()
                             })
                             .when(is_kbd_focused, |this| {
-                                this.shadow(vec![focus_ring_shadow(&t)])
+                                this.shadow(focus_ring_shadows(&t))
                             })
                             .cursor_pointer()
                             .flex()
@@ -3725,6 +3732,7 @@ impl Render for SettingsView {
                     .position(|c| c.anchor == Some(target_anchor))
                 {
                     self.kbd_focus = FocusZone::Panel(idx);
+                    cx.notify();
                 }
             }
 

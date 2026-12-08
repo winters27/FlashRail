@@ -15,7 +15,7 @@ use gpui_kit::{
 use crate::ui::guard::guard;
 use crate::ui::settings::controls::{
     chord_keycaps, chord_parts, key_recorder, section, segmented, select_trigger, text_field,
-    toggle, SegmentedOption, SelectOption, ROW_PAD_X,
+    toggle, top_bevel_shadow, SegmentedOption, SelectOption, ROW_PAD_X,
 };
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::tokens::KEYCAP_RADIUS;
@@ -392,8 +392,8 @@ fn render_keymap(view: &SettingsView, cx: &mut Context<SettingsView>) -> Div {
                 .gap(px(5.0))
                 .child(
                     div()
-                        .w(px(10.0))
-                        .h(px(10.0))
+                        .w(px(12.0))
+                        .h(px(12.0))
                         .rounded(px(3.0))
                         .bg(bound_bg)
                         .border_1()
@@ -413,12 +413,13 @@ fn render_keymap(view: &SettingsView, cx: &mut Context<SettingsView>) -> Div {
                 .gap(px(5.0))
                 .child(
                     div()
-                        .w(px(10.0))
-                        .h(px(10.0))
+                        .w(px(12.0))
+                        .h(px(12.0))
                         .rounded(px(3.0))
                         .bg(t.keycap_bg)
                         .border_1()
-                        .border_color(t.keycap_border),
+                        .border_color(t.keycap_border)
+                        .shadow(vec![top_bevel_shadow(t.keycap_bevel)]),
                 )
                 .child(
                     div()

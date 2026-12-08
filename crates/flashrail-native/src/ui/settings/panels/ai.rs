@@ -423,7 +423,7 @@ pub fn render(
         Some(if is_cli {
             "Claude Code uses whatever model your local CLI is configured with.".into()
         } else {
-            "Model ID sent with every request. Press Refresh to fetch available models.".into()
+            "Model ID sent with each request. Press Refresh to load models.".into()
         }),
         model_control.into_any_element(),
         narrow || compact,
@@ -439,7 +439,7 @@ pub fn render(
         Some(if is_cli {
             "Claude Code runs the local CLI binary directly; no endpoint URL is used.".into()
         } else {
-            "API base URL. Remote hosts require https:// so your API key is never sent in plain text.".into()
+            "API base URL (https:// required for remote hosts).".into()
         }),
         div()
             .when(narrow || compact, |d| d.w_full())
@@ -479,7 +479,7 @@ pub fn render(
     } else if is_local {
         "Optional for local or LAN endpoints. Sealed with Windows DPAPI if set."
     } else {
-        "Sealed with Windows DPAPI before writing to disk. Never stored in plain text."
+        "Sealed with Windows DPAPI; never stored in plain text."
     };
     let key_row = view.row_anchor(
         RowAnchor::AiKey,
@@ -619,7 +619,7 @@ pub fn render(
     let searx_row = view.row_anchor(
         RowAnchor::AiSearxng,
         "SearXNG address",
-        Some("Optional self-hosted SearXNG URL for live web search inside AI Chat. Blank disables web search.".into()),
+        Some("Self-hosted SearXNG URL for web search. Leave blank to disable.".into()),
         div()
             .when(narrow || compact, |d| d.w_full())
             .when(!(narrow || compact), |d| d.w(px(340.0)))
