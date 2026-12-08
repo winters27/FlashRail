@@ -58,8 +58,8 @@ fn the_list_is_drawn_under_headings_and_the_section_keys_step_through_them(
     assert_eq!(launcher.selected(), 0);
 }
 
-/// A row's source is set on a 14 px line, as v0.4.8's `.source` was, not GPUI's default of
-/// about 1.6 times its size.
+/// A row's source matches `TITLE_LINE` (20 px) inside `.items_center()` so Taffy's
+/// `overflow_hidden` boxes keep the source and title on the same optical baseline.
 #[gpui::test]
 fn a_rows_source_sits_on_a_14_px_line(cx: &mut TestAppContext) {
     let mut launcher = open(
@@ -76,7 +76,11 @@ fn a_rows_source_sits_on_a_14_px_line(cx: &mut TestAppContext) {
         .cx
         .debug_bounds("source-0")
         .expect("the row's source");
-    assert_eq!(f32::from(source.size.height), 14.0, "the source's line");
+    assert_eq!(
+        f32::from(source.size.height),
+        20.0,
+        "the source matches TITLE_LINE (20 px) for baseline alignment with the title"
+    );
 }
 
 #[gpui::test]
