@@ -34,7 +34,7 @@ import { selfTests as graphSelfTests, shippedGraph } from "./shipped-graph.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 
-export const TESTED_RUSTC = "rustc 1.99.1 (58cf8f9c3 2026-10-13)";
+export const TESTED_RUSTC = "rustc 1.100.1 (20ddd0171 2026-11-25)";
 
 export function forbidden(name) {
   return name === "tauri" || name.startsWith("tauri-") || name === "tao" || name === "wry" || name.startsWith("webview2-com");
