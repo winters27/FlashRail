@@ -607,6 +607,8 @@ mod tests {
 
 #[cfg(test)]
 mod settings_reach_the_window {
+    use super::{effective_commands, ROW_PREFIX};
+
     /// A setting the window cannot see is a setting that does not exist.
     ///
     /// Nested structs have bypassed the catch-all here before, so the shape is
