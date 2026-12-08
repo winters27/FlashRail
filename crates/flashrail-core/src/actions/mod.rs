@@ -2352,16 +2352,134 @@ impl Action for RevealInFolder {
             return Err(format!("{} has no folder on disk", object.title));
         }
 
-        // `/select,` needs the path as one argument and Explorer is famously
-        // particular about the comma being attached to it.
-        crate::helper::spawn_person(
-            crate::helper::Spec::person("explorer.exe").arg(format!("/select,{}", object.target)),
-        )
-        .map_err(|err| format!("could not open the folder: {err}"))?;
+        let target = object.target.clone();
+        let title = object.title.clone();
+        tokio::task::spawn_blocking(move || reveal_in_folder(&target, &title))
+            .await
+            .map_err(|err| format!("could not open the folder: {err}"))??;
 
         crate::dismiss_main(ctx.core);
         Ok(Outcome::done("Opened the folder"))
     }
+}
+
+/// Normalizes a filesystem path for Windows Shell item selection (`ILCreateFromPathW`):
+/// trims outer whitespace and quotes, converts `/` to `\`, and strips `\\?\` extended-length
+/// prefixes (`\\?\UNC\` to `\\`, `\\?\C:\...` to `C:\...`) which `ILCreateFromPathW` rejects.
+fn normalize_reveal_path(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let unquoted = trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(trimmed)
+        .trim();
+    if unquoted.is_empty() {
+        return Err("nothing to show in a folder".to_string());
+    }
+    let slashes = unquoted.replace('/', "\\");
+    let cleaned = if let Some(rest) = slashes.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = slashes.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        slashes
+    };
+    Ok(cleaned)
+}
+
+/// Validates that `target` names an existing filesystem item (not a virtual `shell:AppsFolder\`
+/// entry) and returns the normalized path ready for the Windows Shell.
+fn validate_reveal_target(target: &str, title: &str) -> Result<String, String> {
+    if target.starts_with(crate::apps::APPS_FOLDER) {
+        return Err(format!("{title} has no folder on disk"));
+    }
+    let path = normalize_reveal_path(target)?;
+    if std::fs::symlink_metadata(&path).is_err() {
+        return Err(format!("{title} could not be found on disk"));
+    }
+    Ok(path)
+}
+
+/// Opens the parent folder in File Explorer with `target` highlighted via
+/// `SHOpenFolderAndSelectItems`, avoiding `explorer.exe /select,` argument quoting quirks
+/// (where a leading quote before `/select,` on paths with spaces falls back to Documents).
+fn reveal_in_folder(target: &str, title: &str) -> Result<(), String> {
+    let path = validate_reveal_target(target, title)?;
+    reveal_in_folder_platform(&path)
+}
+
+#[cfg(windows)]
+fn reveal_in_folder_platform(path: &str) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use windows::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: `self.0` is true only when `CoInitializeEx` on this thread returned
+                // `S_OK` or `S_FALSE`, so this balances that exact initialization.
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    struct PidlGuard(*mut ITEMIDLIST);
+    impl Drop for PidlGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` is a non-null PIDL allocated by `ILCreateFromPathW` and is
+                // freed exactly once here when the guard drops.
+                unsafe { ILFree(Some(self.0.cast_const())) };
+            }
+        }
+    }
+
+    // SAFETY: `CoInitializeEx` takes a reserved null pointer and valid `COINIT` flags; the
+    // returned `HRESULT` is checked below and paired with `CoUninitialize` only on success.
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let _com = if hr.is_ok() {
+        ComGuard(true)
+    } else if hr == RPC_E_CHANGED_MODE {
+        // Thread already belongs to another COM apartment; do not uninitialize it.
+        ComGuard(false)
+    } else {
+        return Err(format!(
+            "could not initialize Windows Shell (0x{:08X})",
+            hr.0 as u32
+        ));
+    };
+
+    let wide: Vec<u16> = std::ffi::OsStr::new(path)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    // SAFETY: `wide` is null-terminated UTF-16 valid for the duration of this call; the returned
+    // PIDL is owned by `PidlGuard` and released via `ILFree` before `_com` drops.
+    let pidl = PidlGuard(unsafe { ILCreateFromPathW(PCWSTR(wide.as_ptr())) });
+    if pidl.0.is_null() {
+        return Err("could not locate that item in Windows Explorer".to_string());
+    }
+
+    // SAFETY: `pidl.0` is a valid non-null absolute ITEMIDLIST pointing to the item to select;
+    // passing `None` (`cidl = 0`) opens its parent folder with that item selected.
+    unsafe { SHOpenFolderAndSelectItems(pidl.0.cast_const(), None, 0) }
+        .map_err(|err| format!("could not open the folder: {err}"))?;
+
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn reveal_in_folder_platform(_path: &str) -> Result<(), String> {
+    Err("Show in Folder is only available on Windows.".to_string())
 }
 
 /// Copies what a thing is called.
@@ -5782,5 +5900,65 @@ mod moving_to_the_recycle_bin {
         use windows::Win32::UI::Shell::FOF_WANTNUKEWARNING;
 
         assert_ne!(RECYCLE_FLAGS.0 & FOF_WANTNUKEWARNING.0, 0);
+    }
+}
+
+#[cfg(test)]
+mod showing_in_folder {
+    use super::*;
+
+    #[test]
+    fn missing_path_returns_explicit_error() {
+        let missing = std::env::temp_dir().join("flashrail-reveal-does-not-exist-987654.lnk");
+        let err = validate_reveal_target(&missing.to_string_lossy(), "StreamNook")
+            .expect_err("a missing path must fail instead of falling back to Documents");
+        assert!(err.contains("StreamNook"), "unexpected error: {err}");
+        assert!(err.contains("not be found"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn apps_folder_target_has_no_folder_on_disk() {
+        let target = format!("{}Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", crate::apps::APPS_FOLDER);
+        let err = validate_reveal_target(&target, "Calculator")
+            .expect_err("AppsFolder targets must be refused");
+        assert_eq!(err, "Calculator has no folder on disk");
+    }
+
+    #[test]
+    fn path_normalization_preserves_spaces_lnk_and_normalizes_slashes() {
+        assert_eq!(
+            normalize_reveal_path(
+                "C:/Users/Brandon/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/StreamNook.lnk"
+            ),
+            Ok(r"C:\Users\Brandon\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\StreamNook.lnk".to_string())
+        );
+        assert_eq!(
+            normalize_reveal_path(r#""C:\Program Files\My App\My App.exe""#),
+            Ok(r"C:\Program Files\My App\My App.exe".to_string())
+        );
+        assert_eq!(
+            normalize_reveal_path(r"\\?\C:\Users\Brandon\Start Menu\StreamNook.lnk"),
+            Ok(r"C:\Users\Brandon\Start Menu\StreamNook.lnk".to_string())
+        );
+        assert_eq!(
+            normalize_reveal_path(r"\\?\UNC\server\share\My Folder\Doc.txt"),
+            Ok(r"\\server\share\My Folder\Doc.txt".to_string())
+        );
+        assert!(normalize_reveal_path("   ").is_err());
+    }
+
+    #[test]
+    fn existing_path_with_spaces_and_lnk_suffix_validates_cleanly() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let nested = dir.path().join("Start Menu").join("Programs");
+        std::fs::create_dir_all(&nested).expect("create nested dir");
+        let shortcut = nested.join("Stream Nook.lnk");
+        std::fs::write(&shortcut, b"placeholder").expect("write lnk");
+
+        let forward = shortcut.to_string_lossy().replace('\\', "/");
+        let normalized = validate_reveal_target(&forward, "StreamNook")
+            .expect("existing path with spaces and .lnk should validate");
+        assert!(normalized.ends_with(r"Start Menu\Programs\Stream Nook.lnk"));
+        assert!(!normalized.contains('/'));
     }
 }
