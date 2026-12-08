@@ -3762,7 +3762,7 @@ mod tests {
         );
         let plain = root.join("plain.txt");
         assert_eq!(
-            as_walked(plain.clone(), &[root.clone()]),
+            as_walked(plain.clone(), std::slice::from_ref(&root)),
             Reported::Path(plain)
         );
     }

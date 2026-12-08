@@ -105,7 +105,8 @@ pub(crate) fn tag_last_kbd_anchor(anchor: RowAnchor) {
         let Some(reg) = borrow.as_ref() else {
             return;
         };
-        if let Some(last) = reg.controls.borrow_mut().last_mut() {
+        let mut list = reg.controls.borrow_mut();
+        if let Some(last) = list.last_mut() {
             if last.anchor.is_none() {
                 last.anchor = Some(anchor);
             }
