@@ -13,6 +13,7 @@
 //! hooks hosted on a registered thread (`core.threads.spawn`).
 
 pub mod parts;
+pub mod probe;
 pub mod stitch;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

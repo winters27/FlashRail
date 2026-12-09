@@ -23,16 +23,28 @@ pub enum WorkerKind {
     Convert,
     Record,
     VideoSeek,
+    /// The scrolling editor's page drawn small for its page map.
+    Thumb,
+    /// Which part of a window scrolls, for the capture screen's highlight.
+    ScrollProbe,
+    /// Annotations burned into a recording.
+    Burn,
+    /// "Annotate last recording" finding its clip, first frame and length.
+    VideoOpen,
 }
 
 impl WorkerKind {
-    pub const ALL: [WorkerKind; 6] = [
+    pub const ALL: [WorkerKind; 10] = [
         WorkerKind::Capture,
         WorkerKind::SaveCopy,
         WorkerKind::Read,
         WorkerKind::Convert,
         WorkerKind::Record,
         WorkerKind::VideoSeek,
+        WorkerKind::Thumb,
+        WorkerKind::ScrollProbe,
+        WorkerKind::Burn,
+        WorkerKind::VideoOpen,
     ];
 
     /// Thread name exposed in diagnostics and `Threads::live()`.
@@ -44,17 +56,24 @@ impl WorkerKind {
             WorkerKind::Convert => "flashrail-shot-convert",
             WorkerKind::Record => "flashrail-shot-record",
             WorkerKind::VideoSeek => "flashrail-video-seek",
+            WorkerKind::Thumb => "flashrail-shot-thumb",
+            WorkerKind::ScrollProbe => "flashrail-scroll-probe",
+            WorkerKind::Burn => "flashrail-shot-burn",
+            WorkerKind::VideoOpen => "flashrail-video-open",
         }
     }
 
     /// Whether an active job on this lane writes files that shutdown should wait for.
     pub fn writes(self) -> Writes {
         match self {
-            WorkerKind::SaveCopy | WorkerKind::Record => Writes::Yes,
+            WorkerKind::SaveCopy | WorkerKind::Record | WorkerKind::Burn => Writes::Yes,
             WorkerKind::Capture
             | WorkerKind::Read
             | WorkerKind::Convert
-            | WorkerKind::VideoSeek => Writes::No,
+            | WorkerKind::VideoSeek
+            | WorkerKind::Thumb
+            | WorkerKind::ScrollProbe
+            | WorkerKind::VideoOpen => Writes::No,
         }
     }
 }
@@ -218,6 +237,10 @@ pub struct Workers {
     convert: QueuedLane,
     record: QueuedLane,
     video_seek: SeekLane,
+    thumb: QueuedLane,
+    scroll_probe: QueuedLane,
+    burn: QueuedLane,
+    video_open: QueuedLane,
 }
 
 impl Default for Workers {
@@ -236,6 +259,10 @@ impl Workers {
             convert: QueuedLane::new(),
             record: QueuedLane::new(),
             video_seek: SeekLane::new(),
+            thumb: QueuedLane::new(),
+            scroll_probe: QueuedLane::new(),
+            burn: QueuedLane::new(),
+            video_open: QueuedLane::new(),
         }
     }
 
@@ -246,6 +273,10 @@ impl Workers {
             WorkerKind::Read => Some(&self.read),
             WorkerKind::Convert => Some(&self.convert),
             WorkerKind::Record => Some(&self.record),
+            WorkerKind::Thumb => Some(&self.thumb),
+            WorkerKind::ScrollProbe => Some(&self.scroll_probe),
+            WorkerKind::Burn => Some(&self.burn),
+            WorkerKind::VideoOpen => Some(&self.video_open),
             WorkerKind::VideoSeek => None,
         }
     }
@@ -316,6 +347,10 @@ impl Workers {
         self.convert.close();
         self.record.close();
         self.video_seek.close();
+        self.thumb.close();
+        self.scroll_probe.close();
+        self.burn.close();
+        self.video_open.close();
     }
 }
 
@@ -496,6 +531,60 @@ mod tests {
 
         let report = threads.stop_all(Instant::now() + Duration::from_secs(5));
         assert!(report.not_stopped.is_empty(), "{report:?}");
+    }
+
+    #[test]
+    fn the_editor_lanes_start_only_when_used_and_each_has_its_own_thread() {
+        let threads = Threads::new().expect("runtime");
+        let workers = Workers::new();
+        assert!(threads.live().is_empty(), "a new pool starts no lane");
+
+        let mut names = std::collections::HashSet::new();
+        for kind in WorkerKind::ALL {
+            assert!(names.insert(kind.thread_name()), "{kind:?} reuses a name");
+        }
+        assert_eq!(WorkerKind::Burn.writes(), Writes::Yes);
+        for kind in [
+            WorkerKind::Thumb,
+            WorkerKind::ScrollProbe,
+            WorkerKind::VideoOpen,
+        ] {
+            assert_eq!(kind.writes(), Writes::No, "{kind:?}");
+        }
+
+        for kind in [
+            WorkerKind::Thumb,
+            WorkerKind::ScrollProbe,
+            WorkerKind::Burn,
+            WorkerKind::VideoOpen,
+        ] {
+            let out = workers
+                .call(&threads, kind, || Ok(7usize))
+                .expect("the lane answers");
+            assert_eq!(out, 7);
+            assert!(
+                threads
+                    .live()
+                    .iter()
+                    .any(|(name, _)| name == kind.thread_name()),
+                "{kind:?} is live after its first job"
+            );
+        }
+
+        workers.close_all();
+        let report = threads.stop_all(Instant::now() + Duration::from_secs(5));
+        assert!(report.not_stopped.is_empty(), "{report:?}");
+    }
+
+    #[test]
+    fn a_stopping_pool_refuses_the_editor_lanes() {
+        let threads = Threads::new().expect("runtime");
+        let workers = Workers::new();
+        let report = threads.stop_all(Instant::now() + Duration::from_secs(5));
+        assert!(report.not_stopped.is_empty(), "{report:?}");
+        for kind in [WorkerKind::Thumb, WorkerKind::ScrollProbe, WorkerKind::Burn, WorkerKind::VideoOpen] {
+            assert!(workers.dispatch(&threads, kind, || {}).is_err(), "{kind:?}");
+        }
     }
 
     #[test]

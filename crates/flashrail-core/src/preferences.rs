@@ -1400,6 +1400,65 @@ impl Screenshot {
         }
     }
 
+    /// The colour and width the editor starts an unstyled tool from.
+    ///
+    /// The colour is `None` for the factory colour (or one that will not parse), which the
+    /// editor reads as the Vivid palette's red; the width reads the factory weight as 3.
+    fn global_colour_and_thickness(&self) -> (Option<crate::markup::Rgba>, f32) {
+        let colour = if self.colour.trim().eq_ignore_ascii_case(FACTORY_COLOUR) {
+            None
+        } else {
+            crate::markup::Rgba::from_hex(&self.colour)
+        };
+        let thickness = if self.weight == FACTORY_WEIGHT {
+            FACTORY_THICKNESS
+        } else {
+            self.weight as f32
+        };
+        (colour, thickness)
+    }
+
+    /// `tool`'s saved style, or its default.
+    pub fn tool_style(&self, tool: crate::markup::Tool) -> ToolStyle {
+        self.capture
+            .tool_styles
+            .get(tool.name())
+            .copied()
+            .unwrap_or_else(|| ToolStyle::default_for(tool, self))
+    }
+
+    pub fn set_tool_style(&mut self, tool: crate::markup::Tool, style: ToolStyle) {
+        self.capture
+            .tool_styles
+            .insert(tool.name().to_owned(), style);
+    }
+
+    /// The tool the editor opens on: the last one used, else the stored `tool`.
+    ///
+    /// A fresh install stores `box`, which the editor reads as its own first tool, the Pen;
+    /// any other stored name carries over. Crop never opens the editor.
+    pub fn opening_tool(&self) -> crate::markup::Tool {
+        let chosen = if self.capture.last_tool.trim().is_empty() {
+            if self.tool.trim().eq_ignore_ascii_case("box") {
+                crate::markup::Tool::default()
+            } else {
+                crate::markup::Tool::from_pref(&self.tool)
+            }
+        } else {
+            crate::markup::Tool::from_pref(&self.capture.last_tool)
+        };
+        if chosen.can_open_with() {
+            chosen
+        } else {
+            crate::markup::Tool::default()
+        }
+    }
+
+    /// Whether a region capture opens the editor, given whether the switch key was held for it.
+    pub fn opens_editor(&self, switch_held: bool) -> bool {
+        (self.after_mode() != AfterCapture3::CopyOnly) != switch_held
+    }
+
     /// Parsed output frame requested for saved/copied screenshots.
     pub fn output_frame(&self) -> OutputFrame {
         OutputFrame::parse(&self.capture.output_frame)
@@ -1576,6 +1635,56 @@ pub struct CaptureSettings {
     pub marker_opacity: u8,
     pub magnify_zoom: u32,
     pub text_size_px: f32,
+    /// The palette the editor's swatches show, as an index into `Palettes::ALL`.
+    pub palette_index: i32,
+    /// Each tool's own colour and width, by `Tool::name()`; a tool with no entry is at its default.
+    pub tool_styles: std::collections::BTreeMap<String, ToolStyle>,
+    /// The numbered-step look the editor last used; `None` until one is picked.
+    pub step_look: Option<crate::markup::StepLook>,
+    /// How the Highlight tool paints words.
+    pub highlight_style: crate::markup::MarkStyle,
+    /// The tool the editor was last on, by `Tool::name()`; empty until one is chosen.
+    pub last_tool: String,
+}
+
+/// One tool's own colour and stroke width, so changing one tool never changes another.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolStyle {
+    /// ARGB, packed as `Rgba::to_argb` packs it.
+    pub color_argb: i32,
+    pub thickness: f32,
+}
+
+/// The colour a fresh install stores in `screenshot.colour`, read as the editor's red.
+const FACTORY_COLOUR: &str = "#ff3b30";
+/// The weight a fresh install stores in `screenshot.weight`, read as the editor's width 3.
+const FACTORY_WEIGHT: u32 = 4;
+/// The stroke width the editor starts a tool at.
+const FACTORY_THICKNESS: f32 = 3.0;
+
+impl ToolStyle {
+    /// A tool that has never been styled: the Marker is a thick yellow highlighter;
+    /// every other tool starts from the stored colour and width, and the factory
+    /// colour reads as the Vivid palette's red so its swatch shows as chosen.
+    pub fn default_for(tool: crate::markup::Tool, shot: &Screenshot) -> ToolStyle {
+        let vivid = &crate::markup::Palettes::ALL[0].colors;
+        let (colour, thickness) = shot.global_colour_and_thickness();
+        match tool {
+            crate::markup::Tool::Marker => ToolStyle {
+                color_argb: vivid[3].to_argb(),
+                thickness: 16.0,
+            },
+            crate::markup::Tool::Highlight => ToolStyle {
+                color_argb: crate::markup::MarkLook::default().color.to_argb(),
+                thickness,
+            },
+            _ => ToolStyle {
+                color_argb: colour.unwrap_or(vivid[0]).to_argb(),
+                thickness,
+            },
+        }
+    }
 }
 
 impl Default for CaptureSettings {
@@ -1600,7 +1709,12 @@ impl Default for CaptureSettings {
             pixelate_block: 10,
             marker_opacity: 200,
             magnify_zoom: 2,
-            text_size_px: 18.0,
+            text_size_px: crate::markup::text::DEFAULT_PX,
+            palette_index: 0,
+            tool_styles: std::collections::BTreeMap::new(),
+            step_look: None,
+            highlight_style: crate::markup::MarkStyle::default(),
+            last_tool: String::new(),
         }
     }
 }
@@ -4254,6 +4368,141 @@ mod sealed_paths {
             let parsed: Preferences = serde_json::from_value(emptied)
                 .expect("every nested screenshot object reads from {}");
             assert_eq!(parsed.screenshot.tool, "box");
+        }
+    }
+
+    #[test]
+    fn editor_fields_default_to_nothing_and_leave_the_default_unwritten() {
+        let capture = CaptureSettings::default();
+        assert_eq!(capture.palette_index, 0);
+        assert!(capture.tool_styles.is_empty());
+        assert_eq!(capture.step_look, None);
+        assert_eq!(capture.highlight_style, crate::markup::MarkStyle::default());
+        assert!(capture.last_tool.is_empty());
+        assert_eq!(capture.text_size_px, crate::markup::text::DEFAULT_PX);
+        assert!(capture.is_default());
+
+        let written = serde_json::to_value(Preferences::default()).expect("serialize default");
+        assert!(written["screenshot"].get("capture").is_none());
+    }
+
+    #[test]
+    fn every_editor_field_survives_a_round_trip() {
+        use crate::markup::{MarkStyle, StepLook, StepShape, Tool};
+
+        let mut prefs = Preferences::default();
+        let capture = &mut prefs.screenshot.capture;
+        capture.palette_index = 2;
+        capture.step_look = Some(StepLook::recipe(StepShape::Halo, crate::markup::Rgba::RED));
+        capture.highlight_style = MarkStyle::Glow;
+        capture.last_tool = "Arrow".into();
+        capture.text_size_px = 31.0;
+        prefs.screenshot.set_tool_style(
+            Tool::Arrow,
+            ToolStyle {
+                color_argb: -16_776_961,
+                thickness: 7.0,
+            },
+        );
+
+        let encoded = serde_json::to_string(&prefs).expect("serialize");
+        let back: Preferences = serde_json::from_str(&encoded).expect("deserialize");
+        let capture = &back.screenshot.capture;
+        assert_eq!(capture.palette_index, 2);
+        assert_eq!(
+            capture.step_look,
+            Some(StepLook::recipe(StepShape::Halo, crate::markup::Rgba::RED))
+        );
+        assert_eq!(capture.highlight_style, MarkStyle::Glow);
+        assert_eq!(capture.last_tool, "Arrow");
+        assert_eq!(capture.text_size_px, 31.0);
+        assert_eq!(
+            back.screenshot.tool_style(Tool::Arrow),
+            ToolStyle {
+                color_argb: -16_776_961,
+                thickness: 7.0
+            }
+        );
+        assert_ne!(
+            back.screenshot.tool_style(Tool::Pen).color_argb,
+            -16_776_961,
+            "other tools stay untouched"
+        );
+
+        let old: Preferences = serde_json::from_str("{\"screenshot\":{\"capture\":{}}}")
+            .expect("a file from before these fields reads");
+        assert!(old.screenshot.capture.is_default());
+    }
+
+    #[test]
+    fn the_editor_opens_on_pen_for_the_factory_tool_and_carries_other_choices_over() {
+        use crate::markup::Tool;
+
+        let mut shot = Screenshot::default();
+        assert_eq!(shot.tool, "box");
+        assert!(shot.capture.last_tool.is_empty());
+        assert_eq!(shot.opening_tool(), Tool::Pen);
+
+        shot.tool = "arrow".into();
+        assert_eq!(shot.opening_tool(), Tool::Arrow);
+
+        shot.capture.last_tool = "Ellipse".into();
+        assert_eq!(shot.opening_tool(), Tool::Ellipse);
+
+        shot.capture.last_tool = "Crop".into();
+        assert_eq!(shot.opening_tool(), Tool::Pen, "crop never opens the editor");
+    }
+
+    #[test]
+    fn the_factory_colour_and_weight_read_as_the_editors_red_and_width_three() {
+        use crate::markup::{Palettes, Rgba, Tool};
+
+        let mut shot = Screenshot::default();
+        let vivid = &Palettes::ALL[0].colors;
+        assert_eq!(vivid[0], Rgba::new_opaque(0xDC, 0x26, 0x26));
+        assert_eq!(
+            shot.tool_style(Tool::Arrow),
+            ToolStyle {
+                color_argb: vivid[0].to_argb(),
+                thickness: 3.0
+            }
+        );
+        assert_eq!(
+            shot.tool_style(Tool::Marker),
+            ToolStyle {
+                color_argb: vivid[3].to_argb(),
+                thickness: 16.0
+            }
+        );
+
+        shot.colour = "#00b450".into();
+        shot.weight = 9;
+        assert_eq!(
+            shot.tool_style(Tool::Arrow),
+            ToolStyle {
+                color_argb: Rgba::new_opaque(0, 0xB4, 0x50).to_argb(),
+                thickness: 9.0
+            }
+        );
+        assert_eq!(
+            shot.tool_style(Tool::Highlight).color_argb,
+            crate::markup::MarkLook::default().color.to_argb()
+        );
+    }
+
+    #[test]
+    fn a_capture_opens_the_editor_unless_set_or_switched_otherwise() {
+        let mut shot = Screenshot::default();
+        for (after, copy_and_edit, opens) in [
+            (AfterCapture::Copy, false, false),
+            (AfterCapture::Copy, true, false),
+            (AfterCapture::Edit, false, true),
+            (AfterCapture::Edit, true, true),
+        ] {
+            shot.after = after;
+            shot.capture.copy_and_edit = copy_and_edit;
+            assert_eq!(shot.opens_editor(false), opens, "{after:?} {copy_and_edit}");
+            assert_eq!(shot.opens_editor(true), !opens, "{after:?} {copy_and_edit}");
         }
     }
 }

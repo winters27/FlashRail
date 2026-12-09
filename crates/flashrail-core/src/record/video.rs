@@ -182,6 +182,27 @@ pub fn extract_frame_at(
     Ok(frame.into_rgba8())
 }
 
+/// The frame a seek read, for the time it was asked at.
+#[derive(Debug)]
+pub struct Seeked {
+    pub at: f32,
+    pub frame: Result<RgbaImage, String>,
+}
+
+/// The editor video's frame at `at` seconds, answered with the time it was asked at. A plain
+/// body: it never dispatches or waits on a lane, so a worker job may call it.
+pub fn seek_frame(
+    ffmpeg: &VerifiedFfmpeg,
+    video: &Path,
+    at: f32,
+    tickets: &AtomicU64,
+) -> Seeked {
+    Seeked {
+        at,
+        frame: extract_frame_at(ffmpeg, video, at, tickets),
+    }
+}
+
 fn extract_frame_with_slot(
     core: &'static Core,
     ffmpeg: &VerifiedFfmpeg,
@@ -302,6 +323,47 @@ mod tests {
             parse_ffmpeg_duration("  Duration: 01:02:03.45, start: 0.000000, bitrate: 5 kb/s\n")
                 .unwrap();
         assert!((long - 3723.45).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_seek_answers_with_the_time_it_was_asked_at() {
+        use crate::ffmpeg::{verify_in, FfmpegSeen, TicketCounter};
+
+        let seen = FfmpegSeen::new();
+        let tickets = TicketCounter::new();
+        let Ok(ffmpeg) = verify_in(Path::new("."), &seen, tickets.as_atomic()) else {
+            return;
+        };
+        let dir = scratch_dir("seek");
+        let clip = dir.join("clip.mp4");
+        let mut make = Spec::new(ffmpeg.path());
+        make.args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=160x120:r=30:d=1",
+            "-c:v",
+            "libx264",
+        ])
+        .arg(&clip)
+        .stdin(Io::Null)
+        .stdout(Io::Null)
+        .stderr(Io::Piped)
+        .creation_flags(CREATE_NO_WINDOW);
+        let out = spawn_person(&make).unwrap().wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+        let got = seek_frame(&ffmpeg, &clip, 0.5, tickets.as_atomic());
+        assert_eq!(got.at, 0.5);
+        assert_eq!(got.frame.expect("a frame at half a second").dimensions(), (160, 120));
+
+        let missing = seek_frame(&ffmpeg, &dir.join("gone.mp4"), 0.25, tickets.as_atomic());
+        assert_eq!(missing.at, 0.25);
+        assert!(missing.frame.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

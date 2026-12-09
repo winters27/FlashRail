@@ -96,6 +96,7 @@ pub async fn set_preferences(
 /// Spelled out beside the merge because a missing key and a default value are the same
 /// thing to a person and different things to a JSON merge. A test keeps this list equal to
 /// every `skip_serializing_if` member of [`preferences::Screenshot`].
+#[cfg(test)]
 const SKIPPED_WHEN_DEFAULT: [&str; 5] = ["stepStart", "capture", "folders", "record", "hotkeys"];
 
 /// The serialized default of each member in [`SKIPPED_WHEN_DEFAULT`].
@@ -215,6 +216,45 @@ pub async fn patch_preferences(
         *held = merge_preferences(&base, &next, held);
     })
     .await
+}
+
+/// The whole-preferences pair an editor's `screenshot` change stands for: both carry the
+/// same held values outside `screenshot`, so only what the editor changed differs.
+fn editor_pair(
+    held: &preferences::Preferences,
+    base: preferences::Screenshot,
+    next: preferences::Screenshot,
+) -> (preferences::Preferences, preferences::Preferences) {
+    let mut from = held.clone();
+    from.screenshot = base;
+    let mut to = held.clone();
+    to.screenshot = next;
+    (from, to)
+}
+
+/// Saves what an open editor changed in the `screenshot` preferences (`base` to `next`) and
+/// returns the screenshot preferences as saved, which the editor takes as its new `base`.
+///
+/// Only the fields the editor changed are written, so a change made elsewhere while the editor
+/// was open (Settings, another process) is kept. The editor sends one patch at a time.
+pub async fn patch_editor_preferences(
+    core: &'static crate::core::Core,
+    base: preferences::Screenshot,
+    next: preferences::Screenshot,
+) -> Result<preferences::Screenshot, String> {
+    let held = core.prefs.inner.lock().await.clone();
+    let (from, to) = editor_pair(&held, base, next);
+    patch_preferences(core, from, to)
+        .await
+        .map(|saved| saved.screenshot)
+}
+
+/// The `screenshot` preferences as saved now: what an open editor adopts when something
+/// outside it changed them.
+pub async fn adopt_editor_preferences(
+    core: &'static crate::core::Core,
+) -> Result<preferences::Screenshot, String> {
+    Ok(core.prefs.inner.lock().await.screenshot.clone())
 }
 
 /// Pins or unpins a built-in widget (`"clock"`, `"worldclock"`, `"weather"`)
@@ -2014,6 +2054,36 @@ mod merge_tests {
             merged.screenshot.capture.confirm_on_close,
             "the concurrent outside change is kept"
         );
+    }
+
+    #[test]
+    fn an_editor_patch_keeps_a_concurrent_confirm_on_close_change() {
+        let held_at_open = preferences::Preferences::default();
+        let base = held_at_open.screenshot.clone();
+
+        let mut next = base.clone();
+        next.capture.last_tool = "Arrow".to_string();
+
+        let mut held_now = held_at_open.clone();
+        held_now.screenshot.capture.confirm_on_close = true;
+
+        let (from, to) = editor_pair(&held_now, base, next);
+        let merged = merge_preferences(&from, &to, &held_now);
+        assert_eq!(merged.screenshot.capture.last_tool, "Arrow");
+        assert!(merged.screenshot.capture.confirm_on_close);
+    }
+
+    #[test]
+    fn an_editor_patch_that_changes_nothing_leaves_the_held_preferences_alone() {
+        let mut held = preferences::Preferences::default();
+        held.screenshot.capture.confirm_on_close = true;
+        held.general.notes = true;
+        let base = preferences::Preferences::default().screenshot;
+
+        let (from, to) = editor_pair(&held, base.clone(), base);
+        let merged = merge_preferences(&from, &to, &held);
+        assert!(merged.screenshot.capture.confirm_on_close);
+        assert!(merged.general.notes);
     }
 
     #[test]

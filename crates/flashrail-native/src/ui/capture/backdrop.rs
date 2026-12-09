@@ -172,6 +172,8 @@ fn clamp(r: SelRect, w: usize, h: usize) -> Option<SelRect> {
 /// Spectral Monochrome look tokens, lighting, glass blur, sprites, icons, and widgets.
 #[allow(dead_code)]
 pub mod look {
+    use std::sync::atomic::{AtomicU8, Ordering};
+
     use flashrail_core::display_map::to_device_rect;
 
     use crate::ui::capture::pixels::{mix, on_device, PixelWriter};
@@ -2023,6 +2025,8 @@ pub mod look {
 
         use crate::ui::capture::pixels::{mix, on_device, PixelWriter};
 
+        use std::sync::atomic::{AtomicU8, Ordering};
+
         use super::paint::Sprite;
         use super::spectral;
 
@@ -2030,6 +2034,110 @@ pub mod look {
         pub enum Backdrop {
             System,
             Blur,
+        }
+
+        /// Whether this Windows has system backdrops (build 22621 and later): 0 unread, 1 yes, 2 no.
+        static BACKDROPS: AtomicU8 = AtomicU8::new(0);
+
+        /// Whether this build of Windows can draw a system backdrop, read once.
+        fn has_backdrops() -> bool {
+            #[cfg(windows)]
+            {
+                match BACKDROPS.load(Ordering::Relaxed) {
+                    1 => true,
+                    2 => false,
+                    _ => {
+                        let yes = windows_build_number() >= 22621;
+                        BACKDROPS.store(if yes { 1 } else { 2 }, Ordering::Relaxed);
+                        yes
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                false
+            }
+        }
+
+        /// Whether Windows draws acrylic behind a window right now: a build with system backdrops
+        /// and transparency effects on. Read at each present (one registry DWORD), so switching
+        /// transparency effects off turns the glass opaque on the next frame rather than leaving
+        /// the desktop sharp behind it.
+        pub fn translucency_available() -> bool {
+            #[cfg(windows)]
+            {
+                has_backdrops() && transparency_effects_on()
+            }
+            #[cfg(not(windows))]
+            {
+                has_backdrops()
+            }
+        }
+
+        /// `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\EnableTransparency`:
+        /// on unless it says 0.
+        #[cfg(windows)]
+        fn transparency_effects_on() -> bool {
+            use windows::core::w;
+            use windows::Win32::System::Registry::{
+                RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD,
+            };
+            let mut value: u32 = 1;
+            let mut size = std::mem::size_of::<u32>() as u32;
+            // SAFETY: `value` and `size` outlive the call, and `size` is `value`'s.
+            let read = unsafe {
+                RegGetValueW(
+                    HKEY_CURRENT_USER,
+                    w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+                    w!("EnableTransparency"),
+                    RRF_RT_REG_DWORD,
+                    None,
+                    Some((&mut value as *mut u32).cast()),
+                    Some(&mut size),
+                )
+            };
+            read.is_err() || value != 0
+        }
+
+        /// This machine's Windows build number, read from the registry rather than from
+        /// `GetVersionEx`, which reports what an application's compatibility manifest says it
+        /// supports. 0 when it cannot be read, which callers treat as too old for anything.
+        #[cfg(windows)]
+        pub(crate) fn windows_build_number() -> u32 {
+            use windows::{
+                core::{w, PCWSTR},
+                Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ},
+            };
+
+            const VERSION_KEY: PCWSTR = w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+            const BUILD_VALUE: PCWSTR = w!("CurrentBuildNumber");
+
+            let mut text = [0u16; 32];
+            let mut bytes = std::mem::size_of_val(&text) as u32;
+            // SAFETY: `text` and `bytes` outlive the call, and `bytes` tells the API
+            // how much room `text` has.
+            let read = unsafe {
+                RegGetValueW(
+                    HKEY_LOCAL_MACHINE,
+                    VERSION_KEY,
+                    BUILD_VALUE,
+                    RRF_RT_REG_SZ,
+                    None,
+                    Some(text.as_mut_ptr().cast()),
+                    Some(&mut bytes),
+                )
+            };
+            read.ok().map_or(0, |()| build_from_reg_sz(&text, bytes))
+        }
+
+        /// Parse a `REG_SZ` the registry wrote into `text`. `bytes` is the size it
+        /// reported, which counts the terminating NUL.
+        pub(crate) fn build_from_reg_sz(text: &[u16], bytes: u32) -> u32 {
+            let units = (bytes as usize / 2).saturating_sub(1).min(text.len());
+            String::from_utf16_lossy(&text[..units])
+                .trim()
+                .parse()
+                .unwrap_or(0)
         }
 
         #[inline]
@@ -3114,6 +3222,179 @@ pub mod look {
         }
 
         const FRINGE_ROOM: i32 = 3;
+
+        /// The main button's split-band edge: a cool band (cyan into violet, left to right) and a
+        /// warm one (magenta into amber) hugging the outline just outside it, each the outline
+        /// grown by the reach and moved by the shift, the cool one up and left, the warm one down
+        /// and right. Strongest along the lit top, falling away down the sides to nothing at the
+        /// foot; never on the face. Kept for the outline renders' "today" row.
+        #[cfg(test)]
+        fn fringe(s: &mut Sprite, face: &Mask, bw: i32, bh: i32, r: f32) {
+            use super::spectral::{snap, FRINGE};
+            let (peak, shift, reach) = snap::WHITE_FRINGE;
+            let k = face.k;
+            let p = FRINGE_ROOM as f32 * k;
+            let (bwk, bhk) = (bw as f32 * k, bh as f32 * k);
+            let (reach, shift) = (reach * k, shift * k);
+            let band = |d: f32| {
+                let mut m = Mask::rrect(
+                    s.w,
+                    s.h,
+                    (
+                        p - reach + d,
+                        p - reach + d,
+                        bwk + 2.0 * reach,
+                        bhk + 2.0 * reach,
+                    ),
+                    r * k + reach,
+                );
+                m.k = k;
+                m.minus(face)
+            };
+            let (cool, warm) = (band(-shift), band(shift));
+            let across = move |x: usize| {
+                (((x as f32 + 0.5 - p) / bwk.max(1.0)).clamp(0.0, 1.0) * 255.0).round() as u32
+            };
+            let fall = move |y: usize| {
+                peak * (1.0 - ((y as f32 + 0.5 - p) / bhk.max(1.0)).clamp(0.0, 1.0)).powi(2)
+            };
+            s.paint(&cool, &|x, y| {
+                Rgba::hexa(mix(FRINGE[0], FRINGE[1], across(x)), fall(y))
+            });
+            s.paint(&warm, &|x, y| {
+                Rgba::hexa(mix(FRINGE[2], FRINGE[3], across(x)), fall(y))
+            });
+        }
+
+        /// Outline styles for the white buttons, rendered side by side.
+        #[cfg(test)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum Outline {
+            /// Today's split bands.
+            Split,
+            /// A crisp hairline ring, the spectrum running once round it.
+            Ring,
+            /// The same ring lit along the top, fading out down the sides.
+            LitTop,
+            /// A ring a step wider with a soft glow of the spectrum outside it.
+            Halo,
+            /// The ring two hairlines wide, at full strength.
+            Bold,
+            /// The spectrum in the face's top right corner, fading into the white.
+            Corner,
+            /// The corner's sheen with the edge lit there too, both fading away from it along
+            /// the top and down the side.
+            CornerRing,
+            /// The corner's sheen inside a clean border all round that turns into the spectrum
+            /// at the corner, a hairline wide or (`true`) two.
+            CleanEdge(bool),
+        }
+
+        /// The main button's face, `bw` by `bh` at `k`, in `outline` instead of the split fringe
+        /// (Mono, at rest), for the outline renders.
+        #[cfg(test)]
+        pub(crate) fn white_with(bw: i32, bh: i32, k: f32, outline: Outline) -> Sprite {
+            use super::spectral::snap;
+            let p = FRINGE_ROOM;
+            let r = snap::radius::CONTROL;
+            let m = Mask::rrect_at(
+                k,
+                (bw + 2 * p) as usize,
+                (bh + 2 * p) as usize,
+                (p as f32, p as f32, bw as f32, bh as f32),
+                r,
+            );
+            let mut s = Sprite::new_like(&m, p, p);
+            let (pk, bwk, bhk) = (p as f32 * k, bw as f32 * k, bh as f32 * k);
+            let (cx, cy) = (pk + bwk / 2.0, pk + bhk / 2.0);
+            // Round the outline: the angle about the middle on the box squared up.
+            let round = move |x: usize, y: usize| {
+                let (dx, dy) = (
+                    (x as f32 + 0.5 - cx) / bwk.max(1.0),
+                    (y as f32 + 0.5 - cy) / bhk.max(1.0),
+                );
+                (dy.atan2(dx) / std::f32::consts::TAU + 0.625).rem_euclid(1.0)
+            };
+            let (sw, sh) = (s.w, s.h);
+            let ring = |width: f32| {
+                let mut g = Mask::rrect(
+                    sw,
+                    sh,
+                    (
+                        pk - width,
+                        pk - width,
+                        bwk + 2.0 * width,
+                        bhk + 2.0 * width,
+                    ),
+                    r * k + width,
+                );
+                g.k = k;
+                g.minus(&m)
+            };
+            let line = paint::hair(k);
+            match outline {
+                Outline::Split => fringe(&mut s, &m, bw, bh, r),
+                Outline::Ring => {
+                    let g = ring(line);
+                    s.paint(&g, &|x, y| Rgba::hexa(spectrum_loop(round(x, y)), 0.9));
+                }
+                Outline::Bold => {
+                    let g = ring(2.0 * line);
+                    s.paint(&g, &|x, y| Rgba::hexa(spectrum_loop(round(x, y)), 1.0));
+                }
+                Outline::Corner | Outline::CornerRing | Outline::CleanEdge(_) => {}
+                Outline::LitTop => {
+                    let g = ring(line);
+                    let fall = move |y: usize| {
+                        (1.0 - ((y as f32 + 0.5 - pk) / (bhk * 0.75).max(1.0)).clamp(0.0, 1.0))
+                            .powf(1.5)
+                    };
+                    s.paint(&g, &|x, y| {
+                        Rgba::hexa(
+                            spectrum_loop((x as f32 + 0.5 - pk) / bwk.max(1.0) * 0.8),
+                            0.95 * fall(y),
+                        )
+                    });
+                }
+                Outline::Halo => {
+                    let glow = ring(2.5 * k).blurred(1.5 * k);
+                    s.paint(&glow, &|x, y| Rgba::hexa(spectrum_loop(round(x, y)), 0.35));
+                    let g = ring(line);
+                    s.paint(&g, &|x, y| Rgba::hexa(spectrum_loop(round(x, y)), 0.85));
+                }
+            }
+            let c = hex(Scheme::Mono.white_stops().0);
+            s.paint(&m, &move |_, _| c);
+            if let Outline::CleanEdge(bold) = outline {
+                prism(&mut s, &m, bw, bh, r, bold);
+            }
+            if matches!(outline, Outline::Corner | Outline::CornerRing) {
+                // From the top right corner: the spectrum across the quarter turn (cyan along
+                // the top into amber down the side), strongest at the corner and gone a little
+                // past the middle of the face.
+                let (qx, qy) = (pk + bwk, pk);
+                let reach = (bhk * 1.1).min(bwk * 0.7).max(1.0);
+                let at = move |x: usize, y: usize, reach: f32| {
+                    let (dx, dy) = (qx - (x as f32 + 0.5), (y as f32 + 0.5) - qy);
+                    let t = dy.max(0.0).atan2(dx.max(0.0)) / std::f32::consts::FRAC_PI_2;
+                    let fade = (1.0 - (dx * dx + dy * dy).sqrt() / reach).clamp(0.0, 1.0);
+                    (spectrum_loop(0.05 + 0.7 * t), fade * fade)
+                };
+                s.paint(&m, &|x, y| {
+                    let (c, f) = at(x, y, reach);
+                    Rgba::hexa(c, 0.55 * f)
+                });
+                if outline == Outline::CornerRing {
+                    let g = ring(2.0 * line);
+                    s.paint(&g, &|x, y| {
+                        let (c, f) = at(x, y, reach * 1.8);
+                        Rgba::hexa(c, f.sqrt())
+                    });
+                }
+            }
+            s
+        }
+
         pub const DIM: f32 = 0.45;
 
         pub fn segment_style() -> Style {
@@ -3444,6 +3725,447 @@ pub mod look {
             .fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
                 (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
             })
+    }
+
+    static CURRENT: AtomicU8 = AtomicU8::new(0);
+
+    /// The look the dialogs draw with.
+    pub fn current() -> Look {
+        let v = CURRENT.load(Ordering::Relaxed);
+        Look {
+            scheme: Scheme::ALL
+                .get((v & 0x7F) as usize)
+                .copied()
+                .unwrap_or(Scheme::Mono),
+            background: if v & 0x80 != 0 {
+                Background::Black
+            } else {
+                Background::Soft
+            },
+        }
+    }
+
+    /// Take `look` from every dialog's next frame.
+    pub fn apply(look: Look) {
+        let i = Scheme::ALL
+            .iter()
+            .position(|s| *s == look.scheme)
+            .unwrap_or(0) as u8;
+        CURRENT.store(
+            i | if look.black() { 0x80 } else { 0 },
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Held by every test that flips the global look ([`apply`]), so tests on other threads
+    /// never see it change mid-check.
+    #[cfg(test)]
+    pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub mod strip {
+        use super::paint::Mask;
+
+        /// A one-stroke icon line from `a` to `b`, `width` thick, anti-aliased: in logical
+        /// pixels, drawn at the mask's scale.
+        pub fn stroke(m: &mut Mask, a: (f32, f32), b: (f32, f32), width: f32) {
+            super::icon::stroke(m, a, b, width);
+        }
+    }
+
+    /// Busy words and the reading tags' glyphs.
+    ///
+    /// Busy words stay white while a soft, narrow spectral band passes through them from left
+    /// to right: one pass in [`PASS`], then [`REST`] of plain white before the next. The band
+    /// takes the white at most 60 % of the way to the spectrum, so the words read at its peak.
+    /// While Windows animations are off they are plain white.
+    ///
+    /// The glyphs replace the old command-line prompt ("> QR --open") on the reading modes'
+    /// tags: what the tag is about, drawn before plain words.
+    pub mod busy {
+        use std::time::{Duration, Instant};
+
+        use crate::ui::capture::pixels::{mix, on_device, PixelWriter, Pixels, Scaled};
+        use crate::ui::capture::text_ui::{self, Curve, Style};
+
+        use super::paint::Mask;
+        use super::widgets::spectrum_loop;
+
+        /// One pass of the band through the words, and the plain white after it.
+        pub const PASS: Duration = Duration::from_millis(2000);
+        pub const REST: Duration = Duration::from_millis(1200);
+        /// The sweep's frame pace while the band passes.
+        pub const FRAME: Duration = Duration::from_millis(33);
+
+        /// Past the words' end: the band is far enough right that none of it shows.
+        const PAST: f32 = 1.25;
+        /// The band's half width, as a share of the words' width.
+        const HALF: f32 = 0.16;
+        /// The most the band takes the white toward the spectrum.
+        const PEAK: f32 = 0.6;
+
+        /// How far through its pass the band is `t` after the words went busy: 0
+        /// to 1 across the words over [`PASS`], then past their end for [`REST`].
+        pub fn phase(t: Duration) -> f32 {
+            let cycle = (PASS + REST).as_secs_f32();
+            (t.as_secs_f32() % cycle / PASS.as_secs_f32()).min(PAST)
+        }
+
+        /// The band's phase `t` after the words went busy, or `None` (plain white)
+        /// while Windows animations are off.
+        pub fn sweep(t: Duration) -> Option<f32> {
+            animations_on().then(|| phase(t))
+        }
+
+        /// The sweep's frame `t` after the words went busy: a new one each
+        /// [`FRAME`] while the band passes, held through the rest; one value
+        /// always while animations are off. A window redraws when it changes.
+        pub fn frame_key(t: Duration) -> u32 {
+            frame_key_at(t, animations_on())
+        }
+
+        /// [`frame_key`] with animations `on` or off.
+        fn frame_key_at(t: Duration, on: bool) -> u32 {
+            if !on {
+                return 0;
+            }
+            let cycle = (PASS + REST).as_millis();
+            let (n, at) = ((t.as_millis() / cycle) as u32, t.as_millis() % cycle);
+            let step = if at < PASS.as_millis() {
+                (at / FRAME.as_millis()) as u32 + 1
+            } else {
+                0
+            };
+            n.wrapping_mul(1000).wrapping_add(step)
+        }
+
+        /// When [`frame_key`] next changes after `now` for words busy since
+        /// `since`; `None` while animations are off.
+        pub fn next_change(since: Instant, now: Instant) -> Option<Instant> {
+            next_change_at(since, now, animations_on())
+        }
+
+        /// [`next_change`] with animations `on` or off.
+        fn next_change_at(since: Instant, now: Instant, on: bool) -> Option<Instant> {
+            if !on {
+                return None;
+            }
+            let cycle = (PASS + REST).as_nanos();
+            let at = now.saturating_duration_since(since).as_nanos() % cycle;
+            let frame = FRAME.as_nanos();
+            let wait = if at < PASS.as_nanos() {
+                frame - at % frame
+            } else {
+                cycle - at
+            };
+            Some(now + Duration::from_nanos(wait as u64))
+        }
+
+        /// Windows' "Animation effects" (`SPI_GETCLIENTAREAANIMATION`): on unless
+        /// it says off.
+        pub fn animations_on() -> bool {
+            #[cfg(windows)]
+            {
+                use windows::core::BOOL;
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION,
+                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+                };
+                let mut on = BOOL(1);
+                // SAFETY: `on` outlives the call and is the BOOL this action fills.
+                let read = unsafe {
+                    SystemParametersInfoW(
+                        SPI_GETCLIENTAREAANIMATION,
+                        0,
+                        Some((&mut on as *mut BOOL).cast()),
+                        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+                    )
+                };
+                read.is_err() || on.as_bool()
+            }
+            #[cfg(not(windows))]
+            {
+                true
+            }
+        }
+
+        /// The band's colour and strength at `u` along the words (0 at their left
+        /// edge, 1 at their right) at `phase`: cyan at its leading edge into amber
+        /// at its tail, strongest at its middle.
+        fn band(u: f32, phase: f32) -> (u32, f32) {
+            // From just before the words to just past them, so a pass starts and
+            // ends on plain white with no jump.
+            let centre = -0.35 + 1.7 * phase;
+            let d = (u - centre) / HALF;
+            let tint = spectrum_loop(0.05 + 0.7 * ((1.0 - d) / 2.0).clamp(0.0, 1.0));
+            (tint, PEAK * (-d * d).exp())
+        }
+
+        /// `s` in `style` from `x`, its line's top at `top`, in `color`; with
+        /// `sweep` (from [`sweep`]) the band passing through it. Returns its advance,
+        /// as `text_ui::draw_top` does.
+        pub fn draw_top(
+            out: &mut dyn PixelWriter,
+            x: f32,
+            top: i32,
+            s: &str,
+            style: Style,
+            color: u32,
+            sweep: Option<f32>,
+        ) -> f32 {
+            let Some(phase) = sweep.filter(|p| *p < PAST) else {
+                return text_ui::draw_top(out, x, top, s, style, color, Curve::Light);
+            };
+            let advance = text_ui::width(s, style);
+            let paint = |dev: &mut dyn PixelWriter, k: f32, o: (i32, i32)| {
+                // The words white on black: their coverage, rasterized through the
+                // frame's own logical-to-device mapping (the cover's device pixel
+                // `(cx, cy)` is the frame's `(bx + cx, by + cy)`), so they land on
+                // exactly the pixels the plain path draws and never jump as the
+                // band comes and goes at a fractional scale.
+                const MARGIN: i32 = 3;
+                let (left, right) = (o.0 as f32 + x * k, o.0 as f32 + (x + advance) * k);
+                let lh = text_ui::line_height(style);
+                let (bx, by) = (
+                    left.floor() as i32 - MARGIN,
+                    o.1 + (top as f32 * k).floor() as i32 - MARGIN,
+                );
+                let dw = ((right.ceil() as i32 + MARGIN) - bx).max(1) as usize;
+                let dh = (((lh * k).ceil() as i32) + 2 * MARGIN + 1).max(1) as usize;
+                let mut cover = vec![0u32; dw * dh];
+                {
+                    let mut px = Pixels::new(&mut cover, dw, dh);
+                    let size = (
+                        (x + advance).ceil() as i32 + MARGIN,
+                        top + lh.ceil() as i32 + MARGIN,
+                    );
+                    let mut at = Scaled::at(&mut px, k, (o.0 - bx, o.1 - by), size);
+                    text_ui::draw_top(&mut at, x, top, s, style, 0xFF_FF_FF, Curve::Light);
+                }
+                let span = (right - left).max(1.0);
+                let (fw, fh) = dev.size();
+                for cy in 0..dh {
+                    for cx in 0..dw {
+                        let a = cover[cy * dw + cx] & 0xFF;
+                        if a == 0 {
+                            continue;
+                        }
+                        let (px, py) = (bx + cx as i32, by + cy as i32);
+                        if px < 0 || py < 0 || px >= fw || py >= fh {
+                            continue;
+                        }
+                        let (tint, strength) = band((px as f32 + 0.5 - left) / span, phase);
+                        let c = mix(color, tint, (strength * 255.0).round() as u32);
+                        let under = dev.read(px, py);
+                        dev.put(px, py, mix(under, c, a));
+                    }
+                }
+            };
+            if on_device(out, |dev, k, o| paint(dev, k, o)).is_none() {
+                paint(out, 1.0, (0, 0));
+            }
+            advance
+        }
+
+        /// What a reading tag is about.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Glyph {
+            /// Reading text: three lines of it.
+            Text,
+            /// A QR code: three finder squares and a dot.
+            Qr,
+            /// A scrolling capture: an arrow down.
+            Scroll,
+        }
+
+        /// The glyph's side on a tag.
+        pub const GLYPH: i32 = 14;
+
+        /// `g` in `color`, `side` square, its top left at `(x, y)`; drawn on a
+        /// 14-unit grid at the frame's scale.
+        pub fn glyph(out: &mut dyn PixelWriter, g: Glyph, (x, y): (i32, i32), side: usize, color: u32) {
+            use super::{icon, strip};
+            let mut m = Mask::new_at(side, side, out.scale());
+            let u = side as f32 / 14.0;
+            match g {
+                Glyph::Text => {
+                    for (y0, len) in [(3.0, 12.0), (7.0, 12.0), (11.0, 7.5)] {
+                        strip::stroke(&mut m, (u, y0 * u), ((1.0 + len) * u, y0 * u), 1.6 * u);
+                    }
+                }
+                Glyph::Qr => {
+                    for (cx, cy) in [(1.0, 1.0), (8.5, 1.0), (1.0, 8.5)] {
+                        icon::rect_outline(&mut m, cx * u, cy * u, 4.5 * u, 4.5 * u, 0.8 * u);
+                    }
+                    for (cx, cy) in [(3.25, 3.25), (10.75, 3.25), (3.25, 10.75)] {
+                        icon::disc(&mut m, cx * u, cy * u, 0.9 * u);
+                    }
+                    icon::disc(&mut m, 11.0 * u, 11.0 * u, 1.5 * u);
+                }
+                Glyph::Scroll => {
+                    strip::stroke(&mut m, (7.0 * u, 1.5 * u), (7.0 * u, 12.0 * u), 1.6 * u);
+                    strip::stroke(&mut m, (3.0 * u, 8.0 * u), (7.0 * u, 12.0 * u), 1.6 * u);
+                    strip::stroke(&mut m, (11.0 * u, 8.0 * u), (7.0 * u, 12.0 * u), 1.6 * u);
+                }
+            }
+            icon::blit_mask(out, &m, x, y, color);
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            use crate::ui::capture::text_ui::Weight;
+
+            #[test]
+            fn a_pass_crosses_the_words_then_rests_plain() {
+                assert_eq!(phase(Duration::ZERO), 0.0);
+                assert!((phase(PASS / 2) - 0.5).abs() < 1e-3);
+                // Resting: the band is past the words, so none of it shows.
+                assert_eq!(phase(PASS + REST / 2), PAST);
+                let (_, end) = band(1.0, PAST);
+                assert!(end < 0.01, "{end}");
+                // The next pass starts over.
+                assert!(phase(PASS + REST + Duration::from_millis(1)) < 0.01);
+            }
+
+            #[test]
+            fn the_band_peaks_at_sixty_percent_inside_the_words() {
+                let peak = (0..=100)
+                    .map(|i| band(i as f32 / 100.0, 0.5).1)
+                    .fold(0.0f32, f32::max);
+                assert!((peak - PEAK).abs() < 0.01, "{peak}");
+                // A pass starts before the words and ends past them, so neither end
+                // of it shows a jump from plain white.
+                assert!(band(0.0, 0.0).1 < 0.01);
+                assert!(band(1.0, 1.0).1 < 0.01);
+            }
+
+            #[test]
+            fn frames_step_through_the_pass_and_hold_through_the_rest() {
+                let at = |ms: u64| frame_key_at(Duration::from_millis(ms), true);
+                assert_ne!(at(0), at(40));
+                assert_eq!(at(2100), at(3100), "held while resting");
+                assert_ne!(at(3100), at(3250), "the next pass moves again");
+                let since = Instant::now();
+                let next = next_change_at(since, since + Duration::from_millis(10), true).unwrap();
+                assert_eq!(next.duration_since(since), Duration::from_millis(33));
+                let next = next_change_at(since, since + Duration::from_millis(2500), true).unwrap();
+                assert_eq!(next.duration_since(since), PASS + REST);
+                // Animations off: one frame, and no wake at all.
+                assert_eq!(
+                    frame_key_at(Duration::from_millis(40), false),
+                    frame_key_at(Duration::from_millis(900), false)
+                );
+                assert!(next_change_at(since, since + Duration::from_millis(10), false).is_none());
+            }
+
+            /// The band's path lays the words on exactly the plain path's pixels at
+            /// fractional scales too (odd places, where a pen half a device pixel
+            /// off would move them), so nothing jumps as a pass starts or rests.
+            #[test]
+            fn the_band_path_lands_on_the_plain_paths_pixels_at_every_scale() {
+                let style = Style::new(12.5, Weight::SemiBold);
+                for k in [1.0f32, 1.25, 1.5, 1.75] {
+                    for (x, top) in [(7.0f32, 9), (8.0, 8), (11.5, 13)] {
+                        let (w, h) = (300usize, 70usize);
+                        let draw = |sweep| {
+                            let mut px = vec![0x00_1E_1E_22u32; w * h];
+                            {
+                                let mut dev = Pixels::new(&mut px, w, h);
+                                let mut out = Scaled::new(&mut dev, k);
+                                draw_top(
+                                    &mut out,
+                                    x,
+                                    top,
+                                    "Reading the text...",
+                                    style,
+                                    0xF2_F2_F4,
+                                    sweep,
+                                );
+                            }
+                            px
+                        };
+                        // Phase 1.2: the band path, its band too far right to tint.
+                        let (plain, band) = (draw(None), draw(Some(1.2)));
+                        let off = plain
+                            .iter()
+                            .zip(&band)
+                            .map(|(a, b)| {
+                                (0..3)
+                                    .map(|i| {
+                                        ((a >> (8 * i) & 0xFF) as i32 - (b >> (8 * i) & 0xFF) as i32)
+                                            .abs()
+                                    })
+                                    .max()
+                                    .unwrap()
+                            })
+                            .max()
+                            .unwrap();
+                        assert!(
+                            off <= 2,
+                            "at {k}, ({x}, {top}): the words moved ({off} levels apart)"
+                        );
+                    }
+                }
+            }
+
+            #[test]
+            fn busy_words_are_white_at_rest_and_tinted_mid_pass() {
+                let (w, h) = (160usize, 30usize);
+                let style = Style::new(12.5, Weight::SemiBold);
+                let draw = |sweep| {
+                    let mut px = vec![0x00_1E_1E_22u32; w * h];
+                    draw_top(
+                        &mut Pixels::new(&mut px, w, h),
+                        4.0,
+                        6,
+                        "Reading text",
+                        style,
+                        0xF2_F2_F4,
+                        sweep,
+                    );
+                    px
+                };
+                let plain = draw(None);
+                assert_eq!(draw(Some(PAST)), plain, "resting looks plain");
+                let mid = draw(Some(0.5));
+                assert_ne!(mid, plain);
+                // Only the words' own pixels change, and none goes dark.
+                for (a, b) in plain.iter().zip(&mid) {
+                    if a == &0x00_1E_1E_22 {
+                        assert_eq!(b, a);
+                    }
+                }
+            }
+
+            #[test]
+            fn every_reading_glyph_draws_inside_its_square_and_nothing_outside() {
+                for g in [Glyph::Text, Glyph::Qr, Glyph::Scroll] {
+                    let (w, h) = (40usize, 40usize);
+                    let mut px = vec![0x00_1E_1E_22u32; w * h];
+                    glyph(
+                        &mut Pixels::new(&mut px, w, h),
+                        g,
+                        (10, 10),
+                        GLYPH as usize,
+                        0xF2_F2_F4,
+                    );
+                    let lit = px.iter().filter(|p| **p != 0x00_1E_1E_22).count();
+                    assert!(lit > 10, "{g:?} is drawn");
+                    for y in 0..h {
+                        for x in 0..w {
+                            let inside = (10..10 + GLYPH as usize).contains(&x)
+                                && (10..10 + GLYPH as usize).contains(&y);
+                            if !inside {
+                                assert_eq!(px[y * w + x], 0x00_1E_1E_22, "{g:?} left ink at {x},{y}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -3843,5 +4565,96 @@ mod tests {
         }
         assert_eq!(Scheme::parse("pink"), Scheme::Pink);
         assert_eq!(Scheme::parse("unknown"), Scheme::Mono);
+    }
+
+    #[test]
+    fn the_global_look_round_trips_through_apply_and_current() {
+        use look::{apply, current, test_lock, Background, Look, Scheme};
+
+        let _held = test_lock();
+        let before = current();
+        for scheme in Scheme::ALL {
+            for background in [Background::Soft, Background::Black] {
+                let look = Look { scheme, background };
+                apply(look);
+                assert_eq!(current(), look);
+            }
+        }
+        apply(before);
+        assert_eq!(current(), before);
+    }
+
+    #[test]
+    fn the_strip_stroke_draws_the_icon_line() {
+        use look::paint::Mask;
+
+        let mut a = Mask::new_at(12, 12, 1.0);
+        let mut b = Mask::new_at(12, 12, 1.0);
+        look::strip::stroke(&mut a, (2.0, 6.5), (10.0, 6.5), 1.4);
+        look::icon::stroke(&mut b, (2.0, 6.5), (10.0, 6.5), 1.4);
+        assert_eq!(a.a, b.a);
+        assert!(a.a.iter().any(|v| *v > 0.9), "the line has a solid middle");
+        assert_eq!(a.a[0], 0.0, "and nothing in the far corner");
+    }
+
+    #[test]
+    fn a_registry_build_string_reads_as_a_number_and_a_bad_one_as_zero() {
+        use look::glass::build_from_reg_sz;
+
+        let text: Vec<u16> = "22631\0".encode_utf16().chain([0; 26]).collect();
+        assert_eq!(build_from_reg_sz(&text, 12), 22631);
+        let junk: Vec<u16> = "nope\0".encode_utf16().chain([0; 27]).collect();
+        assert_eq!(build_from_reg_sz(&junk, 10), 0);
+        assert_eq!(build_from_reg_sz(&[], 0), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn this_windows_has_a_build_number_and_glass_is_decided_without_panicking() {
+        use look::glass::{translucency_available, windows_build_number};
+
+        assert!(windows_build_number() >= 10_000);
+        assert_eq!(translucency_available(), translucency_available());
+    }
+
+    #[test]
+    fn every_outline_style_makes_a_white_button_with_its_room_around_the_face() {
+        use look::widgets::{white_with, Outline};
+
+        let styles = [
+            Outline::Split,
+            Outline::Ring,
+            Outline::LitTop,
+            Outline::Halo,
+            Outline::Bold,
+            Outline::Corner,
+            Outline::CornerRing,
+            Outline::CleanEdge(false),
+            Outline::CleanEdge(true),
+        ];
+        for k in [1.0f32, 1.5] {
+            let mut seen = std::collections::HashSet::new();
+            for style in styles {
+                let s = white_with(84, 32, k, style);
+                assert_eq!(s.w, ((84 + 6) as f32 * k).ceil() as usize, "{style:?}");
+                assert_eq!(s.h, ((32 + 6) as f32 * k).ceil() as usize, "{style:?}");
+                let mid = s.at(s.h / 2 * s.w + s.w / 2);
+                assert!(mid[3] > 0.99, "{style:?} has a solid face");
+                seen.insert(
+                    s.pixels()
+                        .flat_map(|p| p.map(|v| (v * 255.0).round() as u8))
+                        .fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+                            (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
+                        }),
+                );
+            }
+            assert!(seen.len() >= 6, "the styles look different at {k}");
+        }
+        let ring = white_with(84, 32, 1.0, Outline::Ring);
+        assert!(ring.at(0 * ring.w + ring.w / 2)[3] < 0.2, "nothing in the far edge");
+        assert!(
+            ring.at(2 * ring.w + ring.w / 2)[3] > 0.05,
+            "the ring sits in the room just outside the face"
+        );
     }
 }

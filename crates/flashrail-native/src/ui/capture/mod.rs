@@ -10,8 +10,10 @@
 
 pub mod backdrop;
 pub mod geist_tables;
+pub mod icons;
 pub mod painter;
 pub mod pixels;
+pub mod schedule;
 pub mod text_ui;
 
 pub mod markup;

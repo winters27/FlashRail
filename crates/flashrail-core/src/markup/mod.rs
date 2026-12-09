@@ -1,6 +1,7 @@
 //! Core annotation model, palettes, vector geometry, smoothing, text layout,
 //! embedded OFL fonts, and edit history for FlashRail capture markup.
 
+pub mod edge;
 pub mod edit;
 pub mod fonts;
 pub mod freehand;
@@ -1262,6 +1263,7 @@ pub mod annotation {
 
 pub use annotation::*;
 pub use color::Rgba;
+pub use edge::{hit_test_edge, hit_test_edge_scaled, CursorHint, Edge};
 pub use history::{EditOp, History};
 pub use mark::{MarkLook, MarkStyle, Word};
 pub use step::{StepLook, StepPart, StepShape, TERMINAL_DIGITS};

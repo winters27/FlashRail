@@ -7,22 +7,31 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
+use std::sync::mpsc;
 
 use image::RgbaImage;
 
+use crate::core::Core;
 use crate::file_name::{self, NameFacts};
 use crate::ffmpeg::{stderr_tail, temp_file, VerifiedFfmpeg};
 use crate::helper::{spawn_person, Io, Spec, CREATE_NO_WINDOW};
+use crate::markup::Annotation;
 use crate::record::args::{BurnArgs, OverlayWindow};
 use crate::record::contract::CancelFlag;
 use crate::record::journal::rename_no_replace_path;
 use crate::record::video::extract_frame_at;
+use crate::threads::Threads;
+use crate::workers::{AnswerGuard, SettleGuard, WorkerKind, Workers};
 
 /// Overlay slice `(image, start_seconds, optional_end_seconds)`.
 pub type OverlayGroup = (RgbaImage, f32, Option<f32>);
 
+/// What the editor hands over to burn into a clip: the ink in draw order, each with its time
+/// window, and the frame on screen at the finish (the background for runs that start at its
+/// moment, and the fallback when a run's own seek fails).
 #[derive(Clone, Debug)]
 pub struct BurnInk {
+    pub annotations: Vec<Annotation>,
     pub frame: RgbaImage,
     pub frame_t: f32,
     pub duration: Option<f32>,
@@ -176,6 +185,73 @@ fn cleanup_temps(overlays: &[PathBuf], graph: &Path) {
     let _ = std::fs::remove_file(graph);
 }
 
+/// Burns `ink` into `video` on the `Burn` lane and answers on `reply` with the claimed
+/// `<stem>_annotated*.mp4`, or why there is none.
+///
+/// `stop` ends the burn early, ffmpeg killed and the `.part` removed; it is also raised when
+/// Flashrail quits, through one small closure that stays registered until exit. A panic in the
+/// job answers an error instead of leaving the caller waiting. Refused with an `Err` while
+/// Flashrail is stopping, in which case nothing is answered.
+pub fn dispatch_burn(
+    core: &'static Core,
+    video: PathBuf,
+    ink: BurnInk,
+    facts: NameFacts,
+    compose: impl FnMut(&BurnInk, &mut dyn FnMut(f32) -> Result<RgbaImage, String>) -> Vec<OverlayGroup>
+        + Send
+        + 'static,
+    stop: CancelFlag,
+    reply: mpsc::Sender<Result<PathBuf, String>>,
+) -> Result<(), String> {
+    let tickets = core.recording.tickets().as_atomic();
+    dispatch_burn_on(
+        &core.workers,
+        &core.threads,
+        tickets,
+        move || {
+            crate::ffmpeg::verify_in(core.paths.data_dir(), core.recording.ffmpeg_seen(), tickets)
+                .map_err(|fault| fault.words())
+        },
+        BurnJob {
+            video,
+            ink,
+            facts,
+            stop,
+        },
+        compose,
+        reply,
+    )
+}
+
+fn dispatch_burn_on(
+    workers: &Workers,
+    threads: &'static Threads,
+    tickets: &'static AtomicU64,
+    ffmpeg: impl FnOnce() -> Result<VerifiedFfmpeg, String> + Send + 'static,
+    job: BurnJob,
+    compose: impl FnMut(&BurnInk, &mut dyn FnMut(f32) -> Result<RgbaImage, String>) -> Vec<OverlayGroup>
+        + Send
+        + 'static,
+    reply: mpsc::Sender<Result<PathBuf, String>>,
+) -> Result<(), String> {
+    let on_quit = job.stop.clone();
+    workers.dispatch(threads, WorkerKind::Burn, move || {
+        let answer = AnswerGuard::new(reply, || {
+            Err(String::from("the annotated clip was not finished"))
+        });
+        let stop = job.stop.clone();
+        let settle = SettleGuard::new(move || {
+            stop.cancel();
+            crate::say!("a burn ended without finishing");
+        });
+        let burned = ffmpeg().and_then(|ffmpeg| burn_with(&ffmpeg, tickets, &job, compose));
+        settle.complete();
+        answer.answer(burned);
+    })?;
+    threads.quitting().on_raise(move || on_quit.cancel());
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +317,7 @@ mod tests {
         let job = |stop| BurnJob {
             video: clip.clone(),
             ink: BurnInk {
+                annotations: Vec::new(),
                 frame: RgbaImage::new(160, 120),
                 frame_t: 0.0,
                 duration: Some(1.0),
@@ -276,6 +353,205 @@ mod tests {
             .map(|e| e.file_name())
             .collect();
         assert_eq!(left.len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn leaked_threads() -> &'static Threads {
+        Box::leak(Box::new(Threads::new().expect("runtime")))
+    }
+
+    fn leaked_tickets() -> &'static AtomicU64 {
+        Box::leak(Box::new(AtomicU64::new(1)))
+    }
+
+    fn quiet_compose(
+        _ink: &BurnInk,
+        _seek: &mut dyn FnMut(f32) -> Result<RgbaImage, String>,
+    ) -> Vec<OverlayGroup> {
+        Vec::new()
+    }
+
+    fn job_for(video: &str, stop: CancelFlag) -> BurnJob {
+        BurnJob {
+            video: PathBuf::from(video),
+            ink: BurnInk {
+                annotations: Vec::new(),
+                frame: RgbaImage::new(2, 2),
+                frame_t: 0.0,
+                duration: None,
+            },
+            facts: NameFacts::at(chrono::Local::now(), 0, 0),
+            stop,
+        }
+    }
+
+    #[test]
+    fn a_panic_in_a_burn_answers_an_error_and_keeps_the_lane() {
+        let threads = leaked_threads();
+        let workers = Workers::new();
+        let stop = CancelFlag::new();
+        let (reply, answered) = mpsc::channel();
+        dispatch_burn_on(
+            &workers,
+            threads,
+            leaked_tickets(),
+            || -> Result<VerifiedFfmpeg, String> { panic!("simulated burn panic") },
+            job_for("clip.mp4", stop.clone()),
+            quiet_compose,
+            reply,
+        )
+        .expect("the burn starts");
+
+        let got = answered
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("a panic still answers");
+        assert!(got.is_err(), "{got:?}");
+        assert!(stop.is_cancelled(), "the settle guard ended the burn");
+
+        let next = workers
+            .call(threads, WorkerKind::Burn, || Ok(3usize))
+            .expect("the lane survives the panic");
+        assert_eq!(next, 3);
+        workers.close_all();
+        let report = threads.stop_all(std::time::Instant::now() + std::time::Duration::from_secs(5));
+        assert!(report.not_stopped.is_empty(), "{report:?}");
+    }
+
+    #[test]
+    fn a_burn_is_refused_while_flashrail_is_stopping() {
+        let threads = leaked_threads();
+        let workers = Workers::new();
+        let report = threads.stop_all(std::time::Instant::now() + std::time::Duration::from_secs(5));
+        assert!(report.not_stopped.is_empty(), "{report:?}");
+
+        let (reply, answered) = mpsc::channel();
+        let refused = dispatch_burn_on(
+            &workers,
+            threads,
+            leaked_tickets(),
+            || Err(String::from("never asked")),
+            job_for("clip.mp4", CancelFlag::new()),
+            quiet_compose,
+            reply,
+        );
+        assert!(refused.is_err());
+        assert!(answered.recv().is_err(), "nothing is answered for a refused burn");
+    }
+
+    #[test]
+    fn quitting_cancels_a_burn_that_is_running() {
+        let threads = leaked_threads();
+        let workers = Workers::new();
+        let stop = CancelFlag::new();
+        let waiting_on = stop.clone();
+        let (reply, answered) = mpsc::channel();
+        let (started, running) = mpsc::channel();
+        dispatch_burn_on(
+            &workers,
+            threads,
+            leaked_tickets(),
+            move || {
+                let _ = started.send(());
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while !waiting_on.is_cancelled() && std::time::Instant::now() < until {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(String::from("cancelled"))
+            },
+            job_for("clip.mp4", stop.clone()),
+            quiet_compose,
+            reply,
+        )
+        .expect("the burn starts");
+        running
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the burn is running");
+
+        workers.close_all();
+        let report = threads.stop_all(std::time::Instant::now() + std::time::Duration::from_secs(5));
+        assert!(report.not_stopped.is_empty(), "{report:?}");
+        assert!(stop.is_cancelled(), "quit raised the burn's stop");
+        assert_eq!(
+            answered.recv_timeout(std::time::Duration::from_secs(5)),
+            Ok(Err(String::from("cancelled")))
+        );
+    }
+
+    #[test]
+    fn a_cancelled_burn_leaves_no_part_file_beside_the_clip() {
+        use crate::ffmpeg::{verify_in, FfmpegSeen, TicketCounter};
+
+        let seen = FfmpegSeen::new();
+        let tickets = TicketCounter::new();
+        let Ok(ffmpeg) = verify_in(Path::new("."), &seen, tickets.as_atomic()) else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("fr-burn-part-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("clip.mp4");
+        let mut make = Spec::new(ffmpeg.path());
+        make.args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=160x120:r=30:d=3",
+            "-c:v",
+            "libx264",
+        ])
+        .arg(&clip)
+        .stdin(Io::Null)
+        .stdout(Io::Null)
+        .stderr(Io::Piped)
+        .creation_flags(CREATE_NO_WINDOW);
+        let out = spawn_person(&make).unwrap().wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+        let threads = leaked_threads();
+        let workers = Workers::new();
+        let stop = CancelFlag::new();
+        let (reply, answered) = mpsc::channel();
+        let mut job = job_for("", stop.clone());
+        job.video = clip.clone();
+        dispatch_burn_on(
+            &workers,
+            threads,
+            leaked_tickets(),
+            move || Ok(ffmpeg),
+            job,
+            |ink: &BurnInk, _seek: &mut dyn FnMut(f32) -> Result<RgbaImage, String>| {
+                let (w, h) = ink.frame.dimensions();
+                vec![(RgbaImage::new(w.max(1), h.max(1)), 0.0, None)]
+            },
+            reply,
+        )
+        .expect("the burn starts");
+
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let has_part = |dir: &Path| {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().ends_with(".part"))
+        };
+        while !has_part(&dir) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        stop.cancel();
+        let got = answered
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the burn answers");
+
+        assert!(!has_part(&dir), "no staging part is left: {got:?}");
+        if got.is_err() {
+            let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+            assert_eq!(left.len(), 1, "only the clip remains");
+        }
+        workers.close_all();
+        let _ = threads.stop_all(std::time::Instant::now() + std::time::Duration::from_secs(5));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

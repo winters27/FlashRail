@@ -1181,6 +1181,35 @@ pub async fn ocr_markup_bytes(core: &'static Core, bytes: Vec<u8>) -> Result<Str
     Ok(format!("Copied {} characters of text", text.chars().count()))
 }
 
+/// The pixels of `img` as the BGRA bytes text recognition reads.
+fn bgra_of(img: &image::RgbaImage) -> Vec<u8> {
+    let mut bgra = img.as_raw().clone();
+    for px in bgra.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    bgra
+}
+
+/// Every word in `img` and where it is, for the editor's Highlight.
+///
+/// A plain body: it never dispatches or waits on a lane, so the editor runs it from its own
+/// `Read` job.
+pub fn read_words_rgba(img: &image::RgbaImage) -> Result<Vec<crate::read::WordBox>, String> {
+    let (width, height) = img.dimensions();
+    crate::ocr::read_words(&bgra_of(img), width as i32, height as i32).map_err(|e| e.to_string())
+}
+
+/// `img` shrunk to exactly `width` by `height` (at least 1 by 1), for the scrolling editor's page
+/// map. A plain body, run from the editor's own `Thumb` job.
+pub fn thumb_rgba(img: &image::RgbaImage, width: u32, height: u32) -> image::RgbaImage {
+    image::imageops::resize(
+        img,
+        width.max(1),
+        height.max(1),
+        image::imageops::FilterType::Triangle,
+    )
+}
+
 /// A pinned picture, and the size the window has to be to hold it.
 ///
 /// The size is carried rather than worked out each time it is wanted. Scaling
@@ -2103,4 +2132,33 @@ pub fn forget_workspace(core: &'static crate::core::Core, name: String) -> Resul
 
     crate::reload_index(core);
     Ok(())
+}
+
+#[cfg(test)]
+mod editor_jobs {
+    use super::*;
+    use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn a_thumbnail_comes_back_at_the_size_asked() {
+        let img = RgbaImage::from_pixel(100, 4000, Rgba([9, 9, 9, 255]));
+        assert_eq!(thumb_rgba(&img, 5, 200).dimensions(), (5, 200));
+    }
+
+    #[test]
+    fn a_thumbnail_is_never_smaller_than_one_pixel() {
+        let img = RgbaImage::from_pixel(8, 8, Rgba([9, 9, 9, 255]));
+        assert_eq!(thumb_rgba(&img, 0, 0).dimensions(), (1, 1));
+    }
+
+    #[test]
+    fn text_recognition_is_handed_blue_green_red_alpha() {
+        let img = RgbaImage::from_pixel(2, 1, Rgba([1, 2, 3, 4]));
+        assert_eq!(bgra_of(&img), vec![3, 2, 1, 4, 3, 2, 1, 4]);
+    }
+
+    #[test]
+    fn a_picture_with_no_size_reads_no_words() {
+        assert!(read_words_rgba(&RgbaImage::new(0, 0)).is_err());
+    }
 }

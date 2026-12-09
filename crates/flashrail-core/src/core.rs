@@ -224,6 +224,9 @@ pub struct Core {
     pub workers: crate::workers::Workers,
     /// Re-entrancy flag for screenshot/region capture flights.
     pub capturing: crate::workers::CapturingFlag,
+    /// Held while an editor exists, inline or detached; a capture, recording or mark-up start
+    /// checks it together with `capturing`.
+    pub editor_open: crate::workers::CapturingFlag,
     /// Step badge / font glyph cache kept off module-global statics.
     pub glyph_cache: std::sync::Mutex<crate::markup::text::GlyphCache>,
     /// Per-core counter for unique atomic staging temp files.
@@ -441,6 +444,7 @@ impl Core {
             installs: OnceLock::new(),
             workers: crate::workers::Workers::new(),
             capturing: crate::workers::CapturingFlag::new(),
+            editor_open: crate::workers::CapturingFlag::new(),
             glyph_cache: std::sync::Mutex::new(crate::markup::text::GlyphCache::new()),
             atomic_files: crate::atomic_file::AtomicFiles::new(),
             started_with: std::sync::Mutex::new(Some(read)),
