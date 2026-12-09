@@ -106,6 +106,7 @@ pub mod resources;
 pub mod root_match;
 pub mod save;
 pub mod scripts;
+pub mod scroll;
 pub mod secrets;
 pub mod selection;
 pub mod session;

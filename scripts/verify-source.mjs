@@ -1228,6 +1228,11 @@ else if (Number(css[1]) !== Number(rust[1])) {
       "STRAY_TIMERS",
     ],
 
+    // `WH_MOUSE_LL` and `WH_KEYBOARD_LL` callbacks are bare `extern "system" fn` entry points with
+    // no user-context pointer from Windows; `SAID` coordinates the single active hook slot and
+    // Enter/Esc/LMB outcome while `BUTTON_HELD` catches the matching `WM_LBUTTONUP` before release.
+    "scroll/mod.rs": ["SAID", "BUTTON_HELD"],
+
     // The hotkey crate's event handler is the process's and can be installed
     // once, so whether this process has made its platform is the process's
     // fact too: a second platform would install nothing and hear nothing.
