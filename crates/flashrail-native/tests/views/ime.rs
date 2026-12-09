@@ -20,6 +20,7 @@ use flashrail_native::shell::Command;
 use flashrail_native::ui::brain::BrainCall;
 use flashrail_native::ui::launcher::MessageLoop;
 
+use crate::capture_overlay::{open_editor, plain};
 use crate::{open, row, Launcher};
 
 /// The case's message loop: its step, the time of the message last handed out, and the tick.
@@ -293,5 +294,51 @@ fn marked_text_in_a_field_without_the_keyboard_takes_no_key(cx: &mut TestAppCont
         launcher.query(),
         "",
         "marked text in a field without the keyboard made Escape the IME's"
+    );
+}
+
+/// The Enter that commits a composition in the capture's text tool finishes nothing: the
+/// composition is the input method's until its commit, and only the Enter after it keeps the
+/// text. Neither Enter answers the capture.
+#[gpui::test]
+fn the_enter_during_a_composition_in_the_editor_commits_and_does_not_accept_the_capture(
+    cx: &mut TestAppContext,
+) {
+    let mut seat = open_editor(cx, plain());
+    seat.start_typing();
+
+    let view = seat.view.clone();
+    seat.cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "ni", None, window, cx)
+        })
+    });
+    seat.settle();
+    seat.cx.simulate_keystrokes("enter");
+    assert!(
+        seat.read(|view| view.typing()),
+        "an Enter in the middle of a composition is the input method's, not the editor's"
+    );
+
+    seat.cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.replace_text_in_range(None, "\u{4f60}\u{597d}", window, cx)
+        })
+    });
+    seat.settle();
+    assert!(
+        seat.read(|view| view.typing()),
+        "the commit is text, not a finish"
+    );
+
+    seat.cx.simulate_keystrokes("enter");
+    assert!(!seat.read(|view| view.typing()), "the Enter after the commit keeps the text");
+    let kept = seat
+        .view
+        .update(&mut seat.cx, |view, _| view.overlay_mut().ask_to_close());
+    assert!(!kept, "the committed text became ink");
+    assert!(
+        seat.outcomes().is_empty(),
+        "no Enter accepted the capture"
     );
 }
