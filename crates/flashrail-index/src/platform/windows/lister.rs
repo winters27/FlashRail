@@ -22,7 +22,8 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::Path;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use flashrail_match::scope::folded;
@@ -46,6 +47,9 @@ use windows::Win32::Storage::FileSystem::{
     INVALID_FILE_ATTRIBUTES, OPEN_EXISTING, VOLUME_NAME_DOS, WIN32_FIND_DATAW,
 };
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
+use windows::Win32::System::Threading::{
+    GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END,
+};
 
 use super::handles::{CountedHandle, VolumeHandles};
 use super::volumes::{is_fat_local_time_fs, read_file_id_128, PROBE_DEADLINE};
@@ -406,6 +410,70 @@ impl WinLister {
         list_unit(&u, &keys, target)
     }
 
+    /// Lists a batch of folders in parallel across up to `workers` background-priority threads
+    /// (design 3.8), preserving exact input order and sharing a per-batch parent-key cache plus
+    /// per-worker 64 KB enumeration buffers (F1.7 S6b).
+    pub fn list_batch_shared(
+        &self,
+        unit: UnitId,
+        targets: &[Target],
+        workers: usize,
+    ) -> Vec<Listing> {
+        if targets.len() <= 1 || workers <= 1 {
+            return targets.iter().map(|t| self.list_shared(unit, t)).collect();
+        }
+        let Some((u, keys)) = self.unit_and_keys(unit) else {
+            return vec![gone_listing(ERROR_NOT_READY.0); targets.len()];
+        };
+        if u.is_network {
+            return targets.iter().map(|t| self.list_shared(unit, t)).collect();
+        }
+        let n = targets.len();
+        let worker_count = workers.clamp(1, super::crawler::CALM_THREADS).min(n);
+        let next = AtomicUsize::new(0);
+        let parent_cache: RwLock<HashMap<Vec<Vec<u16>>, FolderKey>> = RwLock::new(HashMap::new());
+        let slots: Vec<Mutex<Option<Listing>>> = (0..n).map(|_| Mutex::new(None)).collect();
+
+        std::thread::scope(|scope| {
+            for _ in 0..worker_count {
+                scope.spawn(|| {
+                    let bg = unsafe {
+                        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN).is_ok()
+                    };
+                    let mut dir_buf = vec![0u8; DIR_BUF_BYTES];
+                    loop {
+                        let idx = next.fetch_add(1, Ordering::Relaxed);
+                        if idx >= n {
+                            break;
+                        }
+                        let listing = list_unit_cached(
+                            &u,
+                            &keys,
+                            &targets[idx],
+                            Some(&parent_cache),
+                            &mut dir_buf,
+                        );
+                        *slots[idx].lock().unwrap_or_else(|e| e.into_inner()) = Some(listing);
+                    }
+                    if bg {
+                        let _ = unsafe {
+                            SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END)
+                        };
+                    }
+                });
+            }
+        });
+
+        slots
+            .into_iter()
+            .map(|slot| {
+                slot.into_inner()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .unwrap_or_else(|| gone_listing(ERROR_NOT_READY.0))
+            })
+            .collect()
+    }
+
     /// Reads a rule file concurrently from any worker thread.
     pub fn read_shared(&self, unit: UnitId, folder: &Target, name: &[u16]) -> Option<Vec<u8>> {
         let (u, keys) = self.unit_and_keys(unit)?;
@@ -496,17 +564,35 @@ fn gone_listing(code: u32) -> Listing {
     }
 }
 
+type ParentKeyCache = RwLock<HashMap<Vec<Vec<u16>>, FolderKey>>;
+
 fn list_unit(u: &WinUnit, keys: &Arc<Mutex<PathKeyTable>>, target: &Target) -> Listing {
+    let mut dir_buf = vec![0u8; DIR_BUF_BYTES];
+    list_unit_cached(u, keys, target, None, &mut dir_buf)
+}
+
+fn list_unit_cached(
+    u: &WinUnit,
+    keys: &Arc<Mutex<PathKeyTable>>,
+    target: &Target,
+    parent_cache: Option<&ParentKeyCache>,
+    dir_buf: &mut [u8],
+) -> Listing {
     if u.handles.is_draining() {
         return gone_listing(ERROR_NOT_READY.0);
     }
     match u.addressing {
-        Addressing::Key => list_ntfs_key(u, target),
+        Addressing::Key => list_ntfs_key(u, target, parent_cache, dir_buf),
         Addressing::Path => list_by_path(u, keys, target),
     }
 }
 
-fn list_ntfs_key(u: &WinUnit, target: &Target) -> Listing {
+fn list_ntfs_key(
+    u: &WinUnit,
+    target: &Target,
+    parent_cache: Option<&ParentKeyCache>,
+    buf: &mut [u8],
+) -> Listing {
     let handle = match open_folder_handle(u, target, FILE_LIST_DIRECTORY.0 | FILE_READ_ATTRIBUTES.0) {
         Ok(h) => h,
         Err(code) => {
@@ -515,14 +601,14 @@ fn list_ntfs_key(u: &WinUnit, target: &Target) -> Listing {
             // `Outcome::Refused` (matching `fake/lister.rs`).
             if code == ERROR_ACCESS_DENIED.0 || code == ERROR_CANT_ACCESS_FILE.0 {
                 if let Ok(attr_h) = open_folder_handle(u, target, FILE_READ_ATTRIBUTES.0) {
-                    return metadata_only_listing(u, &attr_h, Outcome::Refused);
+                    return metadata_only_listing(u, &attr_h, Outcome::Refused, parent_cache);
                 }
             }
             return gone_listing(code);
         }
     };
 
-    let Some(meta) = read_folder_meta(u, handle.raw()) else {
+    let Some(meta) = read_folder_meta(u, handle.raw(), parent_cache) else {
         return gone_listing(unsafe { GetLastError().0 });
     };
 
@@ -561,7 +647,6 @@ fn list_ntfs_key(u: &WinUnit, target: &Target) -> Listing {
     }
 
     // Enumerate children with `FileIdExtdDirectoryInfo` in 64 KB chunks (design 3.8).
-    let mut buf = vec![0u8; DIR_BUF_BYTES];
     let mut children = Vec::new();
     loop {
         // SAFETY: `buf` is valid writable memory of `DIR_BUF_BYTES` bytes.
@@ -1061,8 +1146,13 @@ struct FolderMeta {
     hidden: bool,
 }
 
-fn metadata_only_listing(u: &WinUnit, handle: &CountedHandle, outcome: Outcome) -> Listing {
-    let Some(meta) = read_folder_meta(u, handle.raw()) else {
+fn metadata_only_listing(
+    u: &WinUnit,
+    handle: &CountedHandle,
+    outcome: Outcome,
+    parent_cache: Option<&ParentKeyCache>,
+) -> Listing {
+    let Some(meta) = read_folder_meta(u, handle.raw(), parent_cache) else {
         return Listing {
             key: None,
             path: Vec::new(),
@@ -1088,7 +1178,11 @@ fn metadata_only_listing(u: &WinUnit, handle: &CountedHandle, outcome: Outcome) 
     }
 }
 
-fn read_folder_meta(u: &WinUnit, handle: HANDLE) -> Option<FolderMeta> {
+fn read_folder_meta(
+    u: &WinUnit,
+    handle: HANDLE,
+    parent_cache: Option<&ParentKeyCache>,
+) -> Option<FolderMeta> {
     let basic = read_basic_info(handle)?;
     let key = read_file_id_128(handle)?;
     let attrs = basic.FileAttributes;
@@ -1106,18 +1200,40 @@ fn read_folder_meta(u: &WinUnit, handle: HANDLE) -> Option<FolderMeta> {
         .and_then(|full| strip_root_prefix(&u.canonical_root, &full))
         .unwrap_or_default();
 
+    if let Some(cache) = parent_cache {
+        if !path.is_empty() {
+            cache
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(path.clone(), key);
+        }
+    }
+
     let parent = if let Some((own_name, above)) = path.split_last() {
         let parent_key = if above.is_empty() {
             u.root_key
+        } else if let Some(cached) = parent_cache.and_then(|c| {
+            c.read()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(above)
+                .copied()
+        }) {
+            cached
         } else {
-            open_path_handle(u, above, FILE_READ_ATTRIBUTES.0)
+            let resolved = open_path_handle(u, above, FILE_READ_ATTRIBUTES.0)
                 .ok()
                 .and_then(|ph| {
                     let pk = read_file_id_128(ph.raw());
                     ph.close();
                     pk
-                })
-                .unwrap_or(u.root_key)
+                });
+            if let (Some(cache), Some(pk)) = (parent_cache, resolved) {
+                cache
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(above.to_vec(), pk);
+            }
+            resolved.unwrap_or(u.root_key)
         };
         Some((parent_key, own_name.clone()))
     } else {

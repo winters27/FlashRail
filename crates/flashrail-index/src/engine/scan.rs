@@ -596,12 +596,64 @@ impl Scan {
             self.pairs = next.pairs;
             return Ok(0);
         }
+        let live = self.live + next.came.len() - gone.len();
+        // Mass-eviction fast path (e.g. rebuild switch clearing hundreds of thousands of scan
+        // slots at once): compact the surviving slots + incoming slots directly into one flat
+        // buffer and reset instead of populating a huge `BTreeMap<usize, [u8; 56]>` of dead slots
+        // and millions of tiny `Vec<u8>` puts (F1.7 S5a).
+        if live == 0 || (gone.len() >= 1024 && gone.len() > live.saturating_mul(2)) {
+            let mut held = Vec::with_capacity(live * SLOT);
+            if live > next.came.len() {
+                let slots = self.slots.view(&*io)?;
+                let mut reanchor: HashMap<u32, (u32, u32)> =
+                    HashMap::with_capacity(next.reanchored.len());
+                for &(at, rw, tw) in &next.reanchored {
+                    reanchor.insert(at, (rw, tw));
+                }
+                for at in 0..self.slots.used as u32 {
+                    if !next.keeps(at) {
+                        continue;
+                    }
+                    let raw = slot(slots, at);
+                    if Id::read(raw).is_none() {
+                        continue;
+                    }
+                    if let Some(&(rw, tw)) = reanchor.get(&at) {
+                        let mut copy = [0u8; SLOT];
+                        copy.copy_from_slice(raw);
+                        copy[RANK_WORD..TIME_WORD].copy_from_slice(&rw.to_le_bytes());
+                        copy[TIME_WORD..].copy_from_slice(&tw.to_le_bytes());
+                        held.extend_from_slice(&copy);
+                    } else {
+                        held.extend_from_slice(raw);
+                    }
+                }
+            }
+            for came in &next.came {
+                held.extend_from_slice(came);
+            }
+            let actual_live = held.len() / SLOT;
+            let again = indexed(&held, actual_live);
+            let rank_bytes = build_order(&held, RANK_WORD);
+            let time_bytes = build_order(&held, TIME_WORD);
+            self.slots.used = actual_live;
+            self.live = actual_live;
+            self.free = 0;
+            self.left = 0;
+            self.pairs = next.pairs;
+            self.slots.reset(io, held)?;
+            self.index.reset(io, again)?;
+            self.rank_order.used = actual_live;
+            self.time_order.used = actual_live;
+            self.rank_order.reset(io, rank_bytes)?;
+            self.time_order.reset(io, time_bytes)?;
+            return Ok(gone.len());
+        }
         let spare = self.slots.used - self.live + gone.len();
         let more = next.came.len().saturating_sub(spare);
         self.slots.reserve_or_hold(io, more)?;
         // Its file, when it had to do without.
         self.index.reserve_or_hold(io, 0)?;
-        let live = self.live + next.came.len() - gone.len();
         let touched_index = !gone.is_empty() || !next.came.is_empty();
         // The index is built again when it would be too full, else its places are put.
         let full = touched_index

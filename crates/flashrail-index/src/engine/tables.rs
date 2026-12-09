@@ -25,9 +25,10 @@ use flashrail_match::scope::folded;
 
 use super::base::{Base, BaseView, Mapping, SUB};
 use super::records::{
-    difference, entered, join_path, repl_entry_at, repl_entry_in, repl_entry_name_at,
-    repl_head_at, repl_item_offsets, repl_removed_name_at, same_facts, text, Entry, EntryIn,
-    HeadRef, Header, Kind, Outcome, Repl,
+    difference, entered, join_path, repl_changed_count, repl_changed_entries, repl_changed_find,
+    repl_changed_owned, repl_entry_at, repl_entry_in, repl_entry_name_at, repl_head_at,
+    repl_item_offsets, repl_removed_name_at, same_facts, text, Entry, EntryIn, HeadRef, Header,
+    Kind, Outcome, Repl,
 };
 use super::tree::Tree;
 use crate::platform::{MapId, Storage, StoreError};
@@ -43,6 +44,10 @@ const DATED: usize = 24;
 /// a base rank, what it is.
 const NODE: usize = 40;
 const NONE: u32 = u32::MAX;
+/// Sentinel stored in a folder slot's `root` word when `ordinal.is_none()` and the folder's
+/// complete content lives contiguously in its newest `REPL` record at `folder.at` (zero nodes in
+/// `t-overlay`, F1.7).
+const WHOLE_IN_LIST: u32 = u32::MAX;
 
 /// A node's name is an entry's, a removed name's, or a base entry's.
 const ENTRY: u32 = 0;
@@ -511,6 +516,9 @@ impl<'a> Read<'a> {
 
     /// Each node of a folder's trie.
     fn each(&self, root: u32, each: &mut dyn FnMut(&Node)) {
+        if root == 0 || root == WHOLE_IN_LIST {
+            return;
+        }
         let mut stack = vec![root];
         let mut left = self.nodes.len() / NODE;
         while let Some(at) = stack.pop() {
@@ -529,6 +537,34 @@ impl<'a> Read<'a> {
     pub fn overlay(&self, key: u64) -> Vec<(&'a [u8], Change)> {
         let mut out = Vec::new();
         if let Some(folder) = self.folders.get(&key) {
+            if folder.root == WHOLE_IN_LIST {
+                let entries = sound(
+                    repl_changed_entries(self.list, folder.at),
+                    "a whole folder's entries",
+                );
+                out.reserve(entries.len());
+                for (_, e) in entries {
+                    out.push((
+                        e.name,
+                        Change {
+                            entry: Some(Entry {
+                                name: e.name.to_vec(),
+                                kind: e.kind,
+                                hidden: e.hidden,
+                                kib: e.kib,
+                                time: e.time,
+                                key: e.key,
+                            }),
+                            base: None,
+                            at: folder.at,
+                        },
+                    ));
+                }
+                if !out.windows(2).all(|w| w[0].0 <= w[1].0) {
+                    out.sort_by(|a, b| a.0.cmp(b.0));
+                }
+                return out;
+            }
             self.each(folder.root, &mut |node| {
                 if node.live() {
                     let name = sound(node.name(self.list, &self.base), "a name");
@@ -544,6 +580,25 @@ impl<'a> Read<'a> {
     pub fn differs(&self, key: u64) -> Vec<Differs<'a>> {
         let mut out = Vec::new();
         if let Some(folder) = self.folders.get(&key) {
+            if folder.root == WHOLE_IN_LIST {
+                let entries = sound(
+                    repl_changed_entries(self.list, folder.at),
+                    "a whole folder's entries",
+                );
+                out.reserve(entries.len());
+                for (item, entry) in entries {
+                    out.push(Differs {
+                        name: entry.name,
+                        at: folder.at,
+                        item,
+                        entry: Some(entry),
+                    });
+                }
+                if !out.windows(2).all(|w| w[0].name <= w[1].name) {
+                    out.sort_by(|a, b| a.name.cmp(b.name));
+                }
+                return out;
+            }
             self.each(folder.root, &mut |node| {
                 if !node.live() {
                     return;
@@ -566,6 +621,9 @@ impl<'a> Read<'a> {
 
     /// The base ranks a folder's records replace or remove.
     pub fn ranks(&self, folder: &Folder<'_>) -> Vec<u32> {
+        if folder.root == WHOLE_IN_LIST {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         self.each(folder.root, &mut |node| {
             if node.live() {
@@ -577,6 +635,17 @@ impl<'a> Read<'a> {
 
     /// A name of a folder that differs from its base content.
     fn changed(&self, folder: &Folder<'_>, name: &[u8]) -> Option<Change> {
+        if folder.root == WHOLE_IN_LIST {
+            let entry = sound(
+                repl_changed_find(self.list, folder.at, name),
+                "a whole folder's entries",
+            )?;
+            return Some(Change {
+                entry: Some(entry),
+                base: None,
+                at: folder.at,
+            });
+        }
         let found = seek(
             folder.root,
             name,
@@ -596,6 +665,18 @@ impl<'a> Read<'a> {
         let ordinal = folder.map_or_else(|| self.base.ordinal(key), |folder| folder.ordinal);
         if folder.is_none() && ordinal.is_none() {
             return None;
+        }
+        if let Some(folder) = folder {
+            if folder.root == WHOLE_IN_LIST {
+                let mut entries = sound(
+                    repl_changed_owned(self.list, folder.at),
+                    "a whole folder's entries",
+                );
+                if !entries.windows(2).all(|w| w[0].name <= w[1].name) {
+                    entries.sort_by(|a, b| a.name.cmp(&b.name));
+                }
+                return Some(entries);
+            }
         }
         let mut out: BTreeMap<Vec<u8>, Entry> = BTreeMap::new();
         if let Some(ordinal) = ordinal {
@@ -1040,55 +1121,82 @@ impl<'a> Draft<'a> {
             Some(slot) => u64_at(slot, 0).unwrap_or(0),
             None => slots.word(at),
         })?;
-        let (ordinal, mut root) = if held {
+        let (prev_at, ordinal, mut root) = if held {
             let slot = match self.folders.get(&place) {
                 Some(slot) => &slot[..],
                 None => slots.slot(place),
             };
-            (some(u32_at(slot, 16)?), u32_at(slot, 20)?)
+            (u64_at(slot, 8)?, some(u32_at(slot, 16)?), u32_at(slot, 20)?)
         } else {
-            (base.ordinal(key), 0)
+            (0, base.ordinal(key), 0)
         };
-        let (entries, names, _) = repl_item_offsets(self.read.list, at)?;
-        if (entries.len(), names.len()) != (repl.changed.len(), repl.removed.len()) {
-            return None;
-        }
-        let node = |name: &[u8], what: u32, base: Option<u32>, item: u32| Node {
-            child: [0; 4],
-            hash: hash_of(name) as u32,
-            item,
-            at,
-            base: base.unwrap_or(NONE),
-            what: what | LIVE,
-        };
-        if repl.whole {
-            // No content before: every base child is gone unless the record holds it.
-            root = 0;
-            if let Some(ordinal) = ordinal {
-                for rank in base.children(ordinal) {
-                    let name = base.entry(rank).name;
-                    self.set(&mut root, name, node(name, BASE, Some(rank), 0))?;
+        if ordinal.is_none() && repl.whole && repl.removed.is_empty() {
+            if repl_changed_count(self.read.list, at)? != repl.changed.len() {
+                return None;
+            }
+            root = if repl.changed.is_empty() {
+                0
+            } else {
+                WHOLE_IN_LIST
+            };
+        } else {
+            let (entries, names, _) = repl_item_offsets(self.read.list, at)?;
+            if (entries.len(), names.len()) != (repl.changed.len(), repl.removed.len()) {
+                return None;
+            }
+            let node = |name: &[u8], what: u32, base: Option<u32>, item: u32| Node {
+                child: [0; 4],
+                hash: hash_of(name) as u32,
+                item,
+                at,
+                base: base.unwrap_or(NONE),
+                what: what | LIVE,
+            };
+            if repl.whole {
+                // No content before: every base child is gone unless the record holds it.
+                root = 0;
+                if let Some(ordinal) = ordinal {
+                    for rank in base.children(ordinal) {
+                        let name = base.entry(rank).name;
+                        self.set(&mut root, name, node(name, BASE, Some(rank), 0))?;
+                    }
+                }
+            } else if root == WHOLE_IN_LIST {
+                // Materialize the previous whole-in-list folder into the overlay before applying
+                // an incremental delta to it.
+                let prev_entries = repl_changed_entries(self.read.list, prev_at)?;
+                root = 0;
+                for (prev_item, prev_entry) in prev_entries {
+                    let made = Node {
+                        child: [0; 4],
+                        hash: hash_of(prev_entry.name) as u32,
+                        item: prev_item,
+                        at: prev_at,
+                        base: NONE,
+                        what: ENTRY | LIVE,
+                    };
+                    self.set(&mut root, prev_entry.name, made)?;
                 }
             }
-        }
-        for (entry, item) in repl.changed.iter().zip(entries) {
-            let was = ordinal.and_then(|ordinal| base.base_child(ordinal, &entry.name));
-            match was {
-                Some((_, was)) if same_facts(&was, entry) => self.gone(root, &entry.name)?,
-                was => {
-                    let rank = was.map(|(rank, _)| rank);
-                    let made = node(&entry.name, ENTRY, rank, item);
-                    self.set(&mut root, &entry.name, made)?;
+            for (entry, item) in repl.changed.iter().zip(entries) {
+                let was = ordinal.and_then(|ordinal| base.base_child(ordinal, &entry.name));
+                match was {
+                    Some((_, was)) if same_facts(&was, entry) => self.gone(root, &entry.name)?,
+                    was => {
+                        let rank = was.map(|(rank, _)| rank);
+                        let made = node(&entry.name, ENTRY, rank, item);
+                        self.set(&mut root, &entry.name, made)?;
+                    }
                 }
             }
-        }
-        for (name, item) in repl.removed.iter().zip(names) {
-            match ordinal.and_then(|ordinal| base.child(ordinal, name)) {
-                Some(rank) => {
-                    let made = node(name, REMOVED, Some(rank), item);
-                    self.set(&mut root, name, made)?;
+            for (name, item) in repl.removed.iter().zip(names) {
+                match ordinal.and_then(|ordinal| base.child(ordinal, name)) {
+                    Some(rank) => {
+                        let made = node(name, REMOVED, Some(rank), item);
+                        self.set(&mut root, name, made)?;
+                    }
+                    None => self.gone(root, name)?,
                 }
-                None => self.gone(root, name)?,
             }
         }
         let mut slot = [0u8; FOLDER];
@@ -1504,21 +1612,75 @@ impl Tables {
         }
     }
 
-    /// The nodes records can need at most: one a name, and for a whole one its base children's.
-    fn nodes_of(base: &BaseView<'_>, repl: &Repl) -> usize {
-        let whole = match (repl.whole, base.ordinal(repl.header.key)) {
+    /// The nodes records can need at most: zero for a whole non-base folder stored directly in
+    /// the list (`WHOLE_IN_LIST`), else one per changed/removed entry plus any materialized base
+    /// or prior whole-in-list children.
+    fn nodes_of(base: &BaseView<'_>, repl: &Repl, prior_whole: usize) -> usize {
+        let ordinal = base.ordinal(repl.header.key);
+        if ordinal.is_none() && repl.whole && repl.removed.is_empty() {
+            return 0;
+        }
+        let whole = match (repl.whole, ordinal) {
             (true, Some(ordinal)) => base.child_count(ordinal),
             _ => 0,
         };
-        repl.changed.len() + repl.removed.len() + whole
+        let materialize = if repl.whole { 0 } else { prior_whole };
+        repl.changed.len() + repl.removed.len() + whole + materialize
+    }
+
+    /// Whether all four tables currently reside in memory (not yet settled to mapped temp files).
+    pub fn in_memory(&self) -> bool {
+        matches!(
+            (
+                &self.folders.bytes,
+                &self.overlay.bytes,
+                &self.stamps.bytes,
+                &self.dates.bytes
+            ),
+            (
+                Bytes::Held(_),
+                Bytes::Held(_),
+                Bytes::Held(_),
+                Bytes::Held(_)
+            )
+        )
+    }
+
+    /// Total heap bytes currently held by in-memory tables.
+    pub fn held_bytes(&self) -> usize {
+        let len = |t: &Table| match &t.bytes {
+            Bytes::Held(b) => b.len(),
+            Bytes::Mapped { .. } => 0,
+        };
+        len(&self.folders) + len(&self.overlay) + len(&self.stamps) + len(&self.dates)
     }
 
     /// Room for records about to be appended, taken before the list is written: what follows
     /// their `COMMIT` overwrites bytes the files have (design 4.1, a failed append).
     pub fn reserve_for(&mut self, io: &mut dyn Storage, repls: &[Repl]) -> Result<(), StoreError> {
         let nodes = {
-            let base = self.base.view(&*io)?;
-            repls.iter().map(|repl| Self::nodes_of(&base, repl)).sum()
+            let read = self.read(&*io)?;
+            let mut whole_in_batch: HashMap<u64, usize> = HashMap::new();
+            let mut total = 0usize;
+            for repl in repls {
+                let key = repl.header.key;
+                let prior_whole = if let Some(&cnt) = whole_in_batch.get(&key) {
+                    cnt
+                } else {
+                    read.folders
+                        .get(&key)
+                        .filter(|f| f.root == WHOLE_IN_LIST)
+                        .and_then(|f| repl_changed_count(read.list, f.at))
+                        .unwrap_or(0)
+                };
+                total += Self::nodes_of(&read.base, repl, prior_whole);
+                if read.base.ordinal(key).is_none() && repl.whole && repl.removed.is_empty() {
+                    whole_in_batch.insert(key, repl.changed.len());
+                } else {
+                    whole_in_batch.insert(key, 0);
+                }
+            }
+            total
         };
         let dated = repls.iter().map(|repl| repl.dates.len()).sum();
         self.folders.reserve(io, repls.len())?;
@@ -1578,10 +1740,16 @@ impl Tables {
     /// Applies a record of a list being replayed, in memory. `false` when it is not where `list`
     /// says it is, or a table is not in memory.
     pub fn replay(&mut self, base: &BaseView<'_>, list: &[u8], repl: &Repl, at: u64) -> bool {
+        let prior_whole = self
+            .over(*base, list)
+            .and_then(|read| read.folders.get(&repl.header.key))
+            .filter(|f| f.root == WHOLE_IN_LIST)
+            .and_then(|f| repl_changed_count(list, f.at))
+            .unwrap_or(0);
         self.folders.room(1);
         self.stamps.room(1);
         self.dates.room(repl.dates.len());
-        self.overlay.room(Self::nodes_of(base, repl));
+        self.overlay.room(Self::nodes_of(base, repl, prior_whole));
         let done = {
             let Some(read) = self.over(*base, list) else {
                 return false;
@@ -1589,6 +1757,70 @@ impl Tables {
             let mut draft = Draft::new(read, self.overlay.used);
             if draft.repl(repl, at).is_none() {
                 return false;
+            }
+            draft.finish()
+        };
+        for put in &done.puts {
+            self.table(put.table).hold(put.at, &put.bytes);
+        }
+        self.folders.used += done.folders;
+        self.stamps.used += done.stamps;
+        self.dates.used += done.dates;
+        self.overlay.used += done.nodes;
+        true
+    }
+
+    /// Applies a batch of replayed records in memory using one shared [`Draft`] so thousands of
+    /// folders replay without per-record `HashMap`/`BTreeMap` churn (F1.7 S5a/S6b).
+    pub fn replay_batch(
+        &mut self,
+        base: &BaseView<'_>,
+        list: &[u8],
+        repls: &[(u64, &Repl)],
+    ) -> bool {
+        if repls.is_empty() {
+            return true;
+        }
+        let nodes = {
+            let Some(read) = self.over(*base, list) else {
+                return false;
+            };
+            let mut whole_in_batch: HashMap<u64, usize> = HashMap::new();
+            let mut total = 0usize;
+            for &(_, repl) in repls {
+                let key = repl.header.key;
+                let prior_whole = if let Some(&cnt) = whole_in_batch.get(&key) {
+                    cnt
+                } else {
+                    read.folders
+                        .get(&key)
+                        .filter(|f| f.root == WHOLE_IN_LIST)
+                        .and_then(|f| repl_changed_count(list, f.at))
+                        .unwrap_or(0)
+                };
+                total += Self::nodes_of(base, repl, prior_whole);
+                if base.ordinal(key).is_none() && repl.whole && repl.removed.is_empty() {
+                    whole_in_batch.insert(key, repl.changed.len());
+                } else {
+                    whole_in_batch.insert(key, 0);
+                }
+            }
+            total
+        };
+        let dated: usize = repls.iter().map(|(_, repl)| repl.dates.len()).sum();
+        self.folders.room(repls.len());
+        self.stamps.room(repls.len());
+        self.dates.room(dated);
+        self.overlay.room(nodes);
+        let done = {
+            let Some(read) = self.over(*base, list) else {
+                return false;
+            };
+            let mut draft = Draft::new(read, self.overlay.used);
+            for &(at, repl) in repls {
+                if draft.repl(repl, at).is_none() {
+                    return false;
+                }
             }
             draft.finish()
         };

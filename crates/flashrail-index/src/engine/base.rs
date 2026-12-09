@@ -759,6 +759,23 @@ impl<'a> BaseView<'a> {
         }
     }
 
+    /// Lightweight view reading only `nodes.bin` and `names.bin` (skipping `facts.bin`) for fast
+    /// name-only filtered scans (F1.7).
+    #[inline]
+    pub fn entry_node(&self, rank: u32) -> (u32, &'a [u8], Kind, u8) {
+        let nodes = self.file(0);
+        let at = rank as usize * NODE;
+        let node = &nodes[at..at + NODE];
+        let off = u32::from_le_bytes(node[4..8].try_into().expect("four")) as usize;
+        let len = u16::from_le_bytes(node[8..10].try_into().expect("two")) as usize;
+        (
+            u32::from_le_bytes(node[0..4].try_into().expect("four")),
+            &self.file(2)[off..off + len],
+            Kind::from_byte(node[10]).unwrap_or(Kind::File),
+            node[11],
+        )
+    }
+
     /// A folder entry's outcome, from its flags.
     pub fn outcome_of(flags: u8) -> Outcome {
         Outcome::from_byte(flags >> 3)

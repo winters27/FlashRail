@@ -280,6 +280,12 @@ struct Unit {
     header_only: u64,
     /// Whether its deep listing runs (D323).
     paying: bool,
+    /// Whether its compare crawl is currently running (F1.7 S6b/S5a: defer initial base until
+    /// initial compare finishes so one complete base is built instead of throwaway mid-crawl bases).
+    comparing: bool,
+    /// Approximate changed entries appended since the last successful `publish()` while hidden
+    /// initial compare deferral is active, so the 2.5M safety ceiling stays live (F1.7 M3).
+    deferred_entries: u64,
     /// When its scope last changed, by the clock (6.2's 60 s).
     scope_changed_ms: u64,
     /// When this process first saw its hidden, kept and hash marks (SECTION-SCOPE 6.1, F1.3b 6.4).
@@ -349,6 +355,9 @@ pub struct Index {
     attempts: u32,
     /// Whether the launcher shows: a marked rebuild waits while it does (6.2).
     shown: bool,
+    /// Whether an initial-crawl batch deferred `publish()` while hidden so intermediate chunks
+    /// don't re-scan and re-sort the full change log on every chunk (F1.7 S6b).
+    publish_deferred: bool,
     /// Whether the rebuild under way was started by a mark: abandoned for memory, it arms no
     /// timer, and the mark starts it again at a wake that happens anyway (6.2).
     marked_job: bool,
@@ -366,6 +375,9 @@ struct LiveTree<'a> {
     kept: &'a mut Option<HashMap<u64, u64>>,
     /// Per current folder, child keys stripped from `new_base` by `place_of` (V5 seed 2334).
     trimmed: &'a mut HashMap<u64, HashSet<u64>>,
+    /// One-entry DFS parent cache for `Live::enters` so consecutive children of the same parent
+    /// skip re-walking to root on every entry (F1.7).
+    last_enter: Option<(u64, super::scope::Context, bool)>,
 }
 
 impl Live for LiveTree<'_> {
@@ -384,15 +396,22 @@ impl Live for LiveTree<'_> {
         name: &[u8],
         kind: Kind,
     ) -> Result<bool, StoreError> {
-        let tables = self.tables.read(io)?;
-        let base = &tables.base;
         let scope = &self.scope.scope;
         let dates = &self.scope.dates;
+        if let Some((cached_parent, ref ctx, case)) = self.last_enter {
+            if cached_parent == parent {
+                return Ok(step(scope, dates, ctx, case, name, kind).ordinary);
+            }
+        }
+        let tables = self.tables.read(io)?;
+        let base = &tables.base;
         let Some(ctx) = self.tree.context_of(base, scope, dates, parent) else {
             return Ok(false);
         };
         let case = self.tree.case_of(base, parent);
-        Ok(step(scope, dates, &ctx, case, name, kind).ordinary)
+        let ordinary = step(scope, dates, &ctx, case, name, kind).ordinary;
+        self.last_enter = Some((parent, ctx, case));
+        Ok(ordinary)
     }
 }
 
@@ -697,13 +716,15 @@ fn role_of(
     root: u64,
     scope: &StoredScope,
     listings: &[Listed],
+    by_key: Option<&HashMap<u64, usize>>,
     header: &Header,
 ) -> Option<(Role, Context, Vec<u64>)> {
-    let newest = |key: u64| {
-        listings
+    let newest = |key: u64| match by_key {
+        Some(map) => map.get(&key).map(|&idx| &listings[idx]),
+        None => listings
             .iter()
             .rev()
-            .find(|listed| listed.header.key == key)
+            .find(|listed| listed.header.key == key),
     };
     let mut steps: Vec<(u64, Vec<u8>, u64)> = Vec::new();
     let mut at = header.key;
@@ -1034,6 +1055,7 @@ impl Index {
             retired: Vec::new(),
             attempts: 0,
             shown: false,
+            publish_deferred: false,
             marked_job: false,
             replace: Replace::Handle,
             counts: Counts::default(),
@@ -1215,6 +1237,8 @@ impl Index {
                     },
                     absent_since: current.absent_since,
                     paying: false,
+                    comparing: false,
+                    deferred_entries: 0,
                     scope_changed_ms: 0,
                     hidden_since: None,
                     kept_since: None,
@@ -1263,6 +1287,8 @@ impl Index {
                         kept: Kept::default(),
                         absent_since: 0,
                         paying: false,
+                        comparing: false,
+                        deferred_entries: 0,
                         scope_changed_ms: 0,
                         hidden_since: None,
                         kept_since: None,
@@ -1375,9 +1401,10 @@ impl Index {
             .then_some(self.blocked_by.unwrap_or(StoreError::Refused))
     }
 
-    /// Whether no job is mid-way and no switch waits (D227's quiet, the index's half).
+    /// Whether no job is mid-way, no switch waits, and no initial-crawl publish is deferred
+    /// (D227's quiet, the index's half).
     pub fn settled(&self) -> bool {
-        self.job.is_none() && !self.waiting
+        self.job.is_none() && !self.waiting && !self.publish_deferred
     }
 
     /// Whether a job can take its next step now: it asks for a wake. A step the store refused
@@ -1393,6 +1420,9 @@ impl Index {
         metas: Vec<UnitMeta>,
     ) -> Result<(), StoreError> {
         self.heal(io)?;
+        if self.publish_deferred {
+            self.publish(io)?;
+        }
         let now = io.clock_now_ms();
         let mut changed = false;
         let mut mark_current: Vec<Current> = Vec::new();
@@ -1447,6 +1477,8 @@ impl Index {
                             kept: Kept::default(),
                             absent_since: 0,
                             paying: false,
+                            comparing: false,
+                            deferred_entries: 0,
                             scope_changed_ms: 0,
                             hidden_since: None,
                             kept_since: None,
@@ -1479,6 +1511,9 @@ impl Index {
     /// force, a table made and appended where it changed, then one publish.
     pub fn set_scope(&mut self, io: &mut dyn EngineIo, scope: Scope) -> Result<(), StoreError> {
         self.heal(io)?;
+        if self.publish_deferred {
+            self.publish(io)?;
+        }
         if scope == self.scope {
             return Ok(());
         }
@@ -1589,6 +1624,45 @@ impl Index {
         }
     }
 
+    /// The follower's word on whether a unit's compare crawl is running (F1.7): while an initial
+    /// compare crawl is actively populating an empty base, building throwaway mid-crawl bases is
+    /// deferred until the compare completes (or hits the 2.5M-entry safety ceiling).
+    pub fn set_comparing(&mut self, unit: u32, running: bool) {
+        if let Some(unit) = self.units.get_mut(&unit) {
+            unit.comparing = running;
+        }
+    }
+
+    /// Whether any deferred initial-crawl publish should flush now: launcher became visible, no
+    /// unit is still in its initial compare crawl, or any present unit is now `bound_due`
+    /// (preventing multi-volume stale-tree rebuild snapshots, F1.7 C1).
+    fn should_flush_deferred(&self) -> bool {
+        self.publish_deferred
+            && (self.shown
+                || !self
+                    .units
+                    .values()
+                    .any(|u| u.comparing && u.tables.base.entries() == 0)
+                || self
+                    .units
+                    .iter()
+                    .any(|(&id, u)| u.made && u.meta.present && self.bound_due(id)))
+    }
+
+    /// Checks whether a job is now due when none is currently queued (e.g. immediately after a
+    /// compare crawl finishes and flips `unit.comparing` to `false`). Flushes any deferred
+    /// initial-crawl publish first once flush conditions hold so `unit.tree` is fresh before
+    /// `due()` or `begin()` reads it (F1.7 C1/C2).
+    pub fn check_due(&mut self, io: &mut dyn EngineIo) -> Result<(), StoreError> {
+        if self.should_flush_deferred() {
+            self.publish(io)?;
+        }
+        if self.job.is_none() {
+            self.job = self.due(io)?;
+        }
+        Ok(())
+    }
+
     /// The launcher shows: a marked rebuild does not start while it does (6.2).
     pub fn show(&mut self) {
         self.shown = true;
@@ -1633,9 +1707,16 @@ impl Index {
     fn bound_due(&self, id: u32) -> bool {
         let unit = &self.units[&id];
         let changed = unit.tree.changed;
-        let first = unit.tables.base.entries() == 0 && changed > 0;
+        let approx_changed = changed.saturating_add(unit.deferred_entries);
+        if unit.comparing && unit.tables.base.entries() == 0 && approx_changed < 2_500_000 {
+            return false;
+        }
+        let first = unit.tables.base.entries() == 0 && approx_changed > 0;
         let paid = unit.paying && unit.header_only >= self.bounds.paid;
-        first || changed >= self.bounds.cap || unit.tree.dead_count >= self.bounds.dead || paid
+        first
+            || approx_changed >= self.bounds.cap
+            || unit.tree.dead_count >= self.bounds.dead
+            || paid
     }
 
     /// The scope and table in force in a unit (SECTION-SCOPE 1.3).
@@ -1663,6 +1744,7 @@ impl Index {
                 unit.meta.root,
                 &unit.scope,
                 listings,
+                None,
                 header,
             ))
         })?;
@@ -1793,11 +1875,33 @@ impl Index {
             }
         }
         if changed {
-            match self.publish(io) {
-                Ok(()) => {}
-                Err(StoreError::Stopped) => return Err(StoreError::Stopped),
-                Err(error) => {
-                    failure.get_or_insert(error);
+            // During a large hidden initial compare crawl (after Chunk 1 has already published
+            // for S6a), skip redundant intermediate `publish()` passes that would re-walk and
+            // re-sort the growing change log on every chunk; flush immediately on crawl end or
+            // `summon()` (F1.7 S6b).
+            let defer_publish = !self.shown
+                && !committed.is_empty()
+                && committed.iter().all(|id| {
+                    let u = &self.units[id];
+                    u.comparing
+                        && u.tables.base.entries() == 0
+                        && u.tree.changed > 0
+                        && u.tree.changed.saturating_add(u.deferred_entries) < 2_500_000
+                        && u.tables.records() >= 4_096
+                        && kept
+                            .get(id)
+                            .is_none_or(|(_, _, crawled, _)| crawled.is_none())
+                });
+            if defer_publish {
+                self.publish_deferred = true;
+            } else {
+                match self.publish(io) {
+                    Ok(()) => {}
+                    Err(StoreError::Stopped) => return Err(StoreError::Stopped),
+                    Err(error) => {
+                        self.publish_deferred = true;
+                        failure.get_or_insert(error);
+                    }
                 }
             }
         }
@@ -1863,6 +1967,11 @@ impl Index {
             *stamp = (*stamp).max(listed.header.stamp);
         }
         listings.retain(|listed| newest[&listed.header.key] == listed.header.stamp);
+        let by_key: HashMap<u64, usize> = listings
+            .iter()
+            .enumerate()
+            .map(|(i, listed)| (listed.header.key, i))
+            .collect();
         let unit = &self.units[&id];
         let (scope, tree, root) = (&unit.scope, &unit.tree, unit.meta.root);
         let mut steps = 0;
@@ -1874,7 +1983,7 @@ impl Index {
                 let header = &listed.header;
                 let key = header.key;
                 let newer = header.stamp > tables.content_stamp(key);
-                let entries = match role_of(&tables, root, scope, &listings, header) {
+                let entries = match role_of(&tables, root, scope, &listings, Some(&by_key), header) {
                     Some((Role::Shut, ..)) => {
                         repls.extend(shut_listing(&tables, tree, header));
                         continue;
@@ -2073,6 +2182,10 @@ impl Index {
             unit.stored = Some(scope);
         }
         unit.header_only += repls.iter().filter(|repl| header_only(repl)).count() as u64;
+        if unit.tables.base.entries() == 0 {
+            let added: u64 = repls.iter().map(|repl| repl.changed.len() as u64).sum();
+            unit.deferred_entries = unit.deferred_entries.saturating_add(added);
+        }
         self.counts.repls += repls.len() as u64;
         self.counts.commits += 1;
         self.counts.flushes += 1;
@@ -2170,9 +2283,9 @@ impl Index {
                 return Ok(Some(rebuild(id)));
             }
             let unit = &self.units[&id];
-            // While a deep listing pays no rewrite is asked: its test reads every folder with
-            // records (D323).
-            if unit.paying {
+            // While a deep listing or compare crawl runs, no rewrite is asked: its test reads
+            // every folder with records (D323, F1.7).
+            if unit.paying || unit.comparing {
                 continue;
             }
             self.counts.live_checks += 1;
@@ -2312,6 +2425,9 @@ impl Index {
     /// A wake that happens anyway: a blocked step and a waiting switch try again.
     pub fn retry(&mut self, io: &mut dyn EngineIo) -> Result<(), StoreError> {
         self.heal(io)?;
+        if self.should_flush_deferred() {
+            self.publish(io)?;
+        }
         self.blocked = false;
         self.after_batch(io)
     }
@@ -2342,6 +2458,15 @@ impl Index {
         snapshot: u64,
         floor: u64,
     ) -> Result<(), StoreError> {
+        // Mandatory flush barrier (F1.7 Round 2 C1): `switch()` reads `unit.tree` to decide
+        // which post-snapshot folders survive into `tail`. Flush any deferred publish first and
+        // abort cleanly if `publish()` quarantined unit `id` and cleared `self.job`.
+        if self.publish_deferred {
+            self.publish(io)?;
+            if !self.units.get(&id).is_some_and(|u| u.made) || self.job.is_none() {
+                return Ok(());
+            }
+        }
         self.counts.switch_tries += 1;
         let n = self.units[&id].n + 1;
         let Some(new_base) = self.built.clone() else {
@@ -2539,7 +2664,7 @@ impl Index {
         self.job = None;
         self.waiting = false;
         self.built = None;
-        self.built_trimmed.clear();
+        self.built_trimmed = HashMap::new();
         self.retries.remove(&id);
         self.publish_retiring(io, old_maps, gone)?;
         old_tables.close(io.storage())?;
@@ -2593,6 +2718,12 @@ impl Index {
         id: u32,
         step: u32,
     ) -> Result<(), StoreError> {
+        if self.publish_deferred {
+            self.publish(io)?;
+            if !self.units.get(&id).is_some_and(|u| u.made) || self.job.is_none() {
+                return Ok(());
+            }
+        }
         let unit = &self.units[&id];
         // With nothing owed the rewrite clears every date with every stamp (2.5).
         let scope = if unit.tree.owed.is_empty() {
@@ -2962,7 +3093,12 @@ impl Index {
         self.shared
             .write()
             .unwrap_or_else(|e| e.into_inner())
-            .adopt(io.storage())
+            .adopt(io.storage())?;
+        self.publish_deferred = false;
+        for unit in self.units.values_mut() {
+            unit.deferred_entries = 0;
+        }
+        Ok(())
     }
 
     /// The launcher hid: the answers it kept go, and a marked rebuild may start (6.2).

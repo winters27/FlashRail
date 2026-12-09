@@ -520,6 +520,11 @@ impl RuleCache {
         }
     }
 
+    /// Maximum compiled rule-matcher DFAs kept in `built` at once; active DFS ancestors stay
+    /// pinned in `Carried.chain`, so evicting `built` past this cap keeps private RAM bounded
+    /// across volumes with hundreds of repositories (F1.7 S5a).
+    const BUILT_CAP: usize = 64;
+
     /// A folder's matchers at `path`: the ones built since the last `settle` when built from the
     /// same rules at the same path, else built now and kept until it.
     fn matchers(&mut self, key: u64, rules: &Arc<Rules>, path: &Path) -> Arc<Built> {
@@ -531,6 +536,9 @@ impl RuleCache {
             return built.clone();
         }
         let built = Built::of(rules, path);
+        if self.built.len() >= Self::BUILT_CAP {
+            self.built = HashMap::new();
+        }
         self.built.insert(key, built.clone());
         built
     }
@@ -944,7 +952,75 @@ fn chunk<P: EngineIo + Lister>(
     let mut rules_gen: u64 = 0;
     let mut first: Option<u64> = None;
     let mut count: u32 = 0;
+    let workers = io.list_workers();
     loop {
+        if wake.is_empty() && !alias_asked && workers > 1 && !stack.is_empty() {
+            let elapsed = first.map(|at| io.clock_now_ms().saturating_sub(at));
+            let spent = count >= site.bounds.chunk_folders
+                || elapsed.is_some_and(|ms| ms >= site.bounds.chunk_ms);
+            if spent {
+                break;
+            }
+            let remaining = (site.bounds.chunk_folders - count) as usize;
+            let batch_max = (workers * 16).min(remaining);
+            let mut batch: Vec<Item> = Vec::with_capacity(batch_max);
+            let mut batch_keys: HashSet<u64> = HashSet::new();
+            while batch.len() < batch_max {
+                let Some(item) = stack.pop() else {
+                    break;
+                };
+                if out.skipped.contains(&item.target) {
+                    continue;
+                }
+                if let Target::Key(key) = &item.target {
+                    let key = *key as u64;
+                    if listed
+                        .get(&key)
+                        .is_some_and(|&(was, gen)| gen == rules_gen && (was || !item.deep))
+                    {
+                        continue;
+                    }
+                    if !batch_keys.insert(key) {
+                        stack.push(item);
+                        break;
+                    }
+                }
+                batch.push(item);
+            }
+            if batch.is_empty() {
+                continue;
+            }
+            if first.is_none() {
+                first = Some(io.clock_now_ms());
+            }
+            count += batch.len() as u32;
+            let targets: Vec<Target> = batch.iter().map(|it| it.target.clone()).collect();
+            let first_stamp = index.reserve_stamps(site.unit, batch.len() as u64);
+            let listings = io.list_batch(site.unit, &targets);
+            for (offset, (item, listing)) in batch.into_iter().zip(listings).enumerate() {
+                if out.skipped.contains(&item.target) {
+                    continue;
+                }
+                io.reach(Point::CrawlListingThenAppend);
+                take(
+                    io,
+                    index,
+                    site,
+                    &scope,
+                    cache,
+                    filters,
+                    &alias_parents,
+                    item,
+                    listing,
+                    first_stamp + offset as u64,
+                    &mut stack,
+                    &mut listed,
+                    &mut rules_gen,
+                    out,
+                )?;
+            }
+            continue;
+        }
         let item = match wake.pop_front() {
             Some(item) => item,
             None => {

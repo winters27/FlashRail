@@ -1042,3 +1042,110 @@ pub fn repl_item_offsets(list: &[u8], offset: u64) -> Option<(Vec<u32>, Vec<u32>
     }
     Some((entries, names, (FRAME + body.len()) as u32))
 }
+
+/// Decodes every changed entry in the `REPL` framed at `offset` in one linear pass without
+/// allocating `Vec<u8>` names, paired with each entry's frame-relative offset (`item`).
+pub fn repl_changed_entries(list: &[u8], offset: u64) -> Option<Vec<(u32, EntryIn<'_>)>> {
+    let body = repl_body(list, offset)?;
+    let mut at = Reader { bytes: body, at: 0 };
+    at.bytes(8 + 8 + 8 + 4 + 1)?;
+    let name_len = at.u16()? as usize;
+    let path_len = at.u16()? as usize;
+    let changed = at.u32()? as usize;
+    let _removed = at.u32()?;
+    at.bytes(4 + 2)?;
+    at.bytes(name_len)?;
+    at.bytes(path_len)?;
+    let mut out = Vec::with_capacity(changed.min(body.len().saturating_sub(at.at) / 11));
+    for _ in 0..changed {
+        let item = (FRAME + at.at) as u32;
+        let byte = at.u8()?;
+        let kind = Kind::from_byte(byte & KIND)?;
+        let kib = at.u32()?;
+        let time = at.u32()?;
+        let key = if kind.keyed() { at.u64()? } else { 0 };
+        at.bytes(8 * (byte & (PLACED | ENTERED)).count_ones() as usize)?;
+        let len = at.u16()? as usize;
+        let name = at.bytes(len)?;
+        out.push((
+            item,
+            EntryIn {
+                name,
+                kind,
+                hidden: byte & HIDDEN != 0,
+                kib,
+                time,
+                key,
+            },
+        ));
+    }
+    Some(out)
+}
+
+/// Decodes every changed entry in the `REPL` framed at `offset` as owned [`Entry`] values in one
+/// linear pass.
+pub fn repl_changed_owned(list: &[u8], offset: u64) -> Option<Vec<Entry>> {
+    let body = repl_body(list, offset)?;
+    let mut at = Reader { bytes: body, at: 0 };
+    at.bytes(8 + 8 + 8 + 4 + 1)?;
+    let name_len = at.u16()? as usize;
+    let path_len = at.u16()? as usize;
+    let changed = at.u32()? as usize;
+    let _removed = at.u32()?;
+    at.bytes(4 + 2)?;
+    at.bytes(name_len)?;
+    at.bytes(path_len)?;
+    let mut out = Vec::with_capacity(changed.min(body.len().saturating_sub(at.at) / 11));
+    for _ in 0..changed {
+        let (entry, _, _) = Entry::decode(&mut at)?;
+        out.push(entry);
+    }
+    Some(out)
+}
+
+/// Finds a single changed entry by exact `want` name in the `REPL` framed at `offset` without
+/// allocating for non-matching entries. Returns `None` on decode/bounds error (so `guarded()`
+/// catches corruption, F1.7 M2), `Some(None)` if absent, or `Some(Some(entry))` if found.
+pub fn repl_changed_find(list: &[u8], offset: u64, want: &[u8]) -> Option<Option<Entry>> {
+    let body = repl_body(list, offset)?;
+    let mut at = Reader { bytes: body, at: 0 };
+    at.bytes(8 + 8 + 8 + 4 + 1)?;
+    let name_len = at.u16()? as usize;
+    let path_len = at.u16()? as usize;
+    let changed = at.u32()? as usize;
+    let _removed = at.u32()?;
+    at.bytes(4 + 2)?;
+    at.bytes(name_len)?;
+    at.bytes(path_len)?;
+    for _ in 0..changed {
+        let byte = at.u8()?;
+        let kind = Kind::from_byte(byte & KIND)?;
+        let kib = at.u32()?;
+        let time = at.u32()?;
+        let key = if kind.keyed() { at.u64()? } else { 0 };
+        at.bytes(8 * (byte & (PLACED | ENTERED)).count_ones() as usize)?;
+        let len = at.u16()? as usize;
+        let name = at.bytes(len)?;
+        if name == want {
+            return Some(Some(Entry {
+                name: name.to_vec(),
+                kind,
+                hidden: byte & HIDDEN != 0,
+                kib,
+                time,
+                key,
+            }));
+        }
+    }
+    Some(None)
+}
+
+/// Returns the `changed` entry count stored in the header of the `REPL` framed at `offset`.
+pub fn repl_changed_count(list: &[u8], offset: u64) -> Option<usize> {
+    let body = repl_body(list, offset)?;
+    let mut at = Reader { bytes: body, at: 0 };
+    at.bytes(8 + 8 + 8 + 4 + 1)?;
+    let _name_len = at.u16()?;
+    let _path_len = at.u16()?;
+    Some(at.u32()? as usize)
+}

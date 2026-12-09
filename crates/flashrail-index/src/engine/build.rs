@@ -274,7 +274,7 @@ impl Sorter {
         let name = format!("{}-{}.tmp", self.scratch, self.made);
         self.made += 1;
         io.create(&name, true)?;
-        let mut out = Vec::with_capacity(self.buf.len() + self.index.len() * 4);
+        let mut out = Vec::with_capacity((self.buf.len() + self.index.len() * 4).min(1 << 20));
         let mut at = 0u64;
         for &(from, len) in &self.index {
             if self.width == 0 {
@@ -839,6 +839,12 @@ impl BuildJob {
         self.plan.run_bytes
     }
 
+    /// Whether the walk phase has finished so the caller may release its snapshot tables and
+    /// `kept` map before the sort/term passes run (F1.7 S5a).
+    pub fn past_walk(&self) -> bool {
+        !matches!(self.phase, Phase::Start | Phase::Walk(_))
+    }
+
     /// Takes one step: at most `folders` folders of the walk, or one later phase. A job that
     /// ended answers `Missing`.
     pub fn step(
@@ -981,7 +987,7 @@ fn scratch_name(plan: &Plan, name: &str) -> String {
 
 /// What a stream holds before it writes.
 fn buffer(plan: &Plan) -> usize {
-    (plan.run_bytes / 4).clamp(4096, 1 << 20)
+    (plan.run_bytes / 4).clamp(4096, 256 * 1024)
 }
 
 fn start(
@@ -994,13 +1000,17 @@ fn start(
     let cap = buffer(plan);
 
     // The walk: rank records with their names, each folder's subtree block, where each folder's
-    // keys start, and the pranks the keys and the folders' own entries hold.
-    let ranks = Sorter::new(0, run, scratch("rank"));
-    let folders = Sorter::new(4 + 8 + 4 + 4, run, scratch("folders"));
-    let fkeys = Sorter::new(8 + 4, run, scratch("fkeys"));
-    let kidx = Sorter::new(4 + 4 + 4, run, scratch("kidx"));
-    let kid_pranks = Sorter::new(4 + 4, run, scratch("kidpranks"));
-    let fent_pranks = Sorter::new(4 + 4, run, scratch("fentpranks"));
+    // keys start, and the pranks the keys and the folders' own entries hold. Split `run` across
+    // the six concurrent walk sorters so combined private heap stays well inside S5a (<= 64 MB
+    // Calm, <= 24 MB Pressure) even at 1.5M+ entries.
+    let rank_run = (run / 4).max(4096).min(run);
+    let fixed_run = (run / 16).max(4096).min(run);
+    let ranks = Sorter::new(0, rank_run, scratch("rank"));
+    let folders = Sorter::new(4 + 8 + 4 + 4, fixed_run, scratch("folders"));
+    let fkeys = Sorter::new(8 + 4, fixed_run, scratch("fkeys"));
+    let kidx = Sorter::new(4 + 4 + 4, fixed_run, scratch("kidx"));
+    let kid_pranks = Sorter::new(4 + 4, fixed_run, scratch("kidpranks"));
+    let fent_pranks = Sorter::new(4 + 4, fixed_run, scratch("fentpranks"));
     let kids_raw = Out::create(io, scratch("kids.tmp"), cap)?;
     let fpar_raw = Out::create(io, scratch("fpar.tmp"), cap)?;
     let root_content = live.content(io, plan.root)?;
@@ -1258,9 +1268,10 @@ fn rank_pass(
     let mut sig = Out::create(io, file(FILES[3]), cap)?;
     let mut xh = Out::create(io, file(FILES[4]), cap)?;
     let mut pranks = Out::create(io, file(FILES[5]), cap)?;
-    let mut times = Sorter::new(16 + 4, run, scratch("time"));
-    let mut sizes = Sorter::new(4 + 4, run, scratch("sizes"));
-    let mut rank_of_prank = Sorter::new(4 + 4, run, scratch("rankofprank"));
+    let pass_run = (run / 3).max(4096).min(run);
+    let mut times = Sorter::new(16 + 4, pass_run, scratch("time"));
+    let mut sizes = Sorter::new(4 + 4, pass_run, scratch("sizes"));
+    let mut rank_of_prank = Sorter::new(4 + 4, pass_run, scratch("rankofprank"));
     let mut buckets = vec![0u32; 513];
     let mut maxmarks = vec![0u32; 512];
     let mut not_demoted = 0u32;
@@ -1484,8 +1495,9 @@ fn join_pass(
     let rank_of_prank = held(&mut carry.rank_of_prank);
     let kid_pranks = held(&mut carry.kid_pranks);
     let fent_pranks = held(&mut carry.fent_pranks);
-    let mut kid_ranks = Sorter::new(8, run, scratch("kidranks"));
-    let mut fent_ranks = Sorter::new(8, run, scratch("fentranks"));
+    let join_run = (run / 2).max(4096).min(run);
+    let mut kid_ranks = Sorter::new(8, join_run, scratch("kidranks"));
+    let mut fent_ranks = Sorter::new(8, join_run, scratch("fentranks"));
     {
         let mut ranks_of = rank_of_prank.finish(io)?;
         let mut kids_of = kid_pranks.finish(io)?;
@@ -1742,7 +1754,8 @@ fn terms_pass(
 
     // 1. Collect `(rank, folder_ordinal)` for non-empty non-root folders so the rank scan below
     //    emits `f` terms in one sequential pass with zero random reads.
-    let mut fent_by_rank = Sorter::new(8, plan.run_bytes, scratch("fentbyrank"));
+    let fent_run = (plan.run_bytes / 4).max(4096).min(plan.run_bytes);
+    let mut fent_by_rank = Sorter::new(8, fent_run, scratch("fentbyrank"));
     if folder_count > 1 && entries > 0 {
         let fents_map = io.map(&file(FILES[9]), true)?;
         let folders_map = io.map(&file(FILES[8]), true)?;
@@ -1774,7 +1787,8 @@ fn terms_pass(
 
     // 2. Single sequential scan over `nodes.bin`, `names.bin` and `tpos.bin` in rank order,
     //    feeding `TermRuns` (`s`, `w`, `i`, `p`, `n`, `f`, `x`, `d`).
-    let mut runs = TermRuns::new(plan.run_bytes, scratch("terms"));
+    let term_run = (plan.run_bytes / 2).max(4096).min(plan.run_bytes);
+    let mut runs = TermRuns::new(term_run, scratch("terms"));
     if entries > 0 {
         let nodes_map = io.map(&file(FILES[0]), true)?;
         let names_map = if made.lengths[2] > 0 {

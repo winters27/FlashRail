@@ -30,6 +30,7 @@ use super::power::WinPowerSource;
 use super::rootwatch::WinRootWatch;
 use super::store::WinStorage;
 use super::volumes::{RealVolumeOs, VolumeWatcher, WinVolumes};
+use crate::engine::memory::{MemoryState, Rules};
 use crate::platform::{
     Addressing, Arm, Change, ChangeSource, Clock, Cursor, EngineIo, FolderKey, Lister, Listing,
     MappingFaults, MemoryProbe, Point, Points, PowerSource, Probed, Reading, SourceKind, Storage,
@@ -60,6 +61,7 @@ pub struct WinPlatform {
     pub clock: WinClock,
     pub memory: WinMemoryProbe,
     pub power: WinPowerSource,
+    memory_state: Arc<MemoryState>,
     pub volumes: WinVolumes<RealVolumeOs>,
     pub lister: Arc<WinLister>,
     pub journal: WinJournalSource,
@@ -93,6 +95,7 @@ impl WinPlatform {
             clock,
             memory,
             power,
+            memory_state: Arc::new(MemoryState::new(Rules::Windows)),
             volumes,
             lister,
             journal,
@@ -120,6 +123,12 @@ impl WinPlatform {
     /// Updates opt-in roots and exclusions used by [`WinVolumes::derive`].
     pub fn set_scope_hints(&mut self, opt_in_roots: &[String], excluded: &[String]) {
         self.volumes.set_scope_hints(opt_in_roots, excluded);
+    }
+
+    /// Shares an existing [`MemoryState`] with [`WinPlatform::list_workers`] so crawl worker count
+    /// tracks the same hysteresis and OS low-memory signal as the engine.
+    pub fn set_memory_state(&mut self, state: Arc<MemoryState>) {
+        self.memory_state = state;
     }
 
     /// Attaches a shared shutdown flag to `WinStorage` (F1.6 M6).
@@ -396,6 +405,16 @@ impl Volumes for WinPlatform {
 impl Lister for WinPlatform {
     fn list(&mut self, unit: UnitId, target: &Target) -> Listing {
         self.lister.list_shared(unit, target)
+    }
+
+    fn list_workers(&self) -> usize {
+        let state = self.memory_state.read(&self.memory);
+        super::crawler::thread_count(state, self.power.saver())
+    }
+
+    fn list_batch(&mut self, unit: UnitId, targets: &[Target]) -> Vec<Listing> {
+        let workers = self.list_workers();
+        self.lister.list_batch_shared(unit, targets, workers)
     }
 
     fn read(&mut self, unit: UnitId, folder: &Target, name: &[u16]) -> Option<Vec<u8>> {

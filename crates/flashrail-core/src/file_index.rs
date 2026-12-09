@@ -25,7 +25,7 @@ use flashrail_index::engine::crawl::Filters;
 use flashrail_index::engine::follow::{Engine, Inputs, Woke};
 use flashrail_index::engine::index::{Bounds, Scope};
 use flashrail_index::engine::memory::MemoryState;
-use flashrail_index::engine::publish::{Row, Search};
+use flashrail_index::engine::publish::{Candidate, Row, Search};
 use flashrail_index::platform::windows::port::{CompletionPort, WaitResult};
 use flashrail_index::platform::windows::runtime::{
     WinPlatform, WAKE_JOURNAL_BASE, WAKE_MAILBOX, WAKE_MEMORY_LOW, WAKE_POWER_CHANGED,
@@ -534,6 +534,7 @@ impl FileIndex {
             .settings
             .clone();
         apply_scope_hints(&mut platform, &active_settings);
+        platform.set_memory_state(Arc::clone(&self.memory));
         let initial_units = platform.sync_derived_units();
         let mut last_fixed = fixed_roots_of(&initial_units);
         let (scope, filters) = build_engine_scope(&active_settings, &last_fixed);
@@ -905,14 +906,14 @@ fn execute_search(
             )
             .unwrap_or_default()
     } else {
+        let (asked_pre, _) =
+            flashrail_match::filters::operators_zoned(req.query.trim(), now, offset);
+        let asked_trimmed = asked_pre.trim();
         let compiled_regex = if req.options.regex {
-            let (asked, _) =
-                flashrail_match::filters::operators_zoned(req.query.trim(), now, offset);
-            let asked = asked.trim();
-            if asked.is_empty() {
+            if asked_trimmed.is_empty() {
                 None
             } else {
-                match crate::catalog::SimpleRegex::compile(asked, req.options.match_case) {
+                match crate::catalog::SimpleRegex::compile(asked_trimmed, req.options.match_case) {
                     Some(re) => Some(re),
                     None => return Vec::new(),
                 }
@@ -920,6 +921,10 @@ fn execute_search(
         } else {
             None
         };
+        let needle_low = asked_trimmed.to_lowercase();
+        let needle_chars: Vec<char> = needle_low.chars().collect();
+        let mut path_buf = String::new();
+        let mut hay_low_buf = String::new();
         search
             .query_filtered_with_snapshot(
                 || reader.snapshot(),
@@ -929,8 +934,20 @@ fn execute_search(
                 now,
                 offset,
                 req.dirs_only,
+                req.options.match_path,
                 &mut should_stop,
-                |asked, row| match_filtered_row(asked, row, req.options, compiled_regex.as_ref()),
+                |asked, cand| {
+                    match_filtered_candidate(
+                        asked,
+                        &needle_low,
+                        &needle_chars,
+                        cand,
+                        req.options,
+                        compiled_regex.as_ref(),
+                        &mut path_buf,
+                        &mut hay_low_buf,
+                    )
+                },
             )
             .unwrap_or_default()
     };
@@ -938,18 +955,33 @@ fn execute_search(
     rows.into_iter().map(row_to_hit).collect()
 }
 
-fn match_filtered_row(
+#[allow(clippy::too_many_arguments)]
+fn match_filtered_candidate(
     asked: &str,
-    row: &Row,
+    needle_low: &str,
+    needle_chars: &[char],
+    cand: &Candidate<'_>,
     options: MatchOptions,
     compiled_regex: Option<&crate::catalog::SimpleRegex>,
+    path_buf: &mut String,
+    hay_low_buf: &mut String,
 ) -> Option<(MatchClass, usize)> {
-    let name = row.name();
+    let name = cand.name;
     let name_len = name.chars().count();
     if asked.is_empty() {
         return Some((MatchClass::ExactTitle, name_len));
     }
-    let haystack = if options.match_path { &row.path } else { name };
+    let haystack: &str = if options.match_path {
+        path_buf.clear();
+        if !cand.folder.is_empty() {
+            path_buf.push_str(cand.folder);
+            path_buf.push('\\');
+        }
+        path_buf.push_str(name);
+        path_buf.as_str()
+    } else {
+        name
+    };
     if let Some(re) = compiled_regex {
         return re
             .is_match(haystack)
@@ -968,21 +1000,24 @@ fn match_filtered_row(
         return None;
     }
     if options.match_path {
-        let hay_low = haystack.to_lowercase();
-        let needle_low = asked.to_lowercase();
-        if hay_low == needle_low {
+        hay_low_buf.clear();
+        for ch in haystack.chars() {
+            for lc in ch.to_lowercase() {
+                hay_low_buf.push(lc);
+            }
+        }
+        if hay_low_buf.as_str() == needle_low {
             return Some((MatchClass::ExactTitle, name_len));
         }
-        if hay_low.starts_with(&needle_low) {
+        if hay_low_buf.starts_with(needle_low) {
             return Some((MatchClass::TitleWord, name_len));
         }
-        if hay_low.contains(&needle_low) {
+        if hay_low_buf.contains(needle_low) {
             return Some((MatchClass::TitleSubstring, name_len));
         }
         return None;
     }
-    let needle: Vec<char> = asked.to_lowercase().chars().collect();
-    crate::registry::match_name(&needle, name).map(|(class, _)| (class, name_len))
+    crate::registry::match_name(needle_chars, name).map(|(class, _)| (class, name_len))
 }
 
 fn row_to_hit(row: Row) -> FileHit {
@@ -1019,6 +1054,10 @@ fn query_test_rows(
     } else {
         None
     };
+    let needle_low = asked.to_lowercase();
+    let needle_chars: Vec<char> = needle_low.chars().collect();
+    let mut path_buf = String::new();
+    let mut hay_low_buf = String::new();
     let mut scored: Vec<(MatchClass, bool, usize, FileHit)> = Vec::new();
     for hit in rows {
         if dirs_only && !hit.is_dir {
@@ -1031,17 +1070,29 @@ fn query_test_rows(
         if filtering && !filters.allows_file(hit.is_dir, 0, 0, &hit.name, &settled_path) {
             continue;
         }
-        let row = Row {
+        let (folder, name) = match hit.path.rsplit_once(['\\', '/']) {
+            Some((f, n)) => (f, n),
+            None => ("", hit.path.as_str()),
+        };
+        let cand = Candidate {
             unit: 0,
-            path: hit.path.clone(),
+            folder,
+            name,
             is_dir: hit.is_dir,
             kib: 0,
             time: 0,
             demoted: hit.demoted,
         };
-        if let Some((class, len)) =
-            match_filtered_row(asked, &row, options, compiled_regex.as_ref())
-        {
+        if let Some((class, len)) = match_filtered_candidate(
+            asked,
+            &needle_low,
+            &needle_chars,
+            &cand,
+            options,
+            compiled_regex.as_ref(),
+            &mut path_buf,
+            &mut hay_low_buf,
+        ) {
             scored.push((class, hit.demoted, len, hit.clone()));
         }
     }

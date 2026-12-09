@@ -841,11 +841,12 @@ fn f16_two_consecutive_shown_journal_wakes_and_filtered_snapshot_query() {
                 0,
                 0,
                 false,
+                false,
                 &mut || false,
-                |asked, row| {
-                    row.name()
+                |asked, cand| {
+                    cand.name
                         .contains(asked)
-                        .then_some((MatchClass::ExactTitle, row.name().len()))
+                        .then_some((MatchClass::ExactTitle, cand.name.len()))
                 },
             )
             .expect("filtered query")

@@ -7237,6 +7237,12 @@
         "watch_ending_twice_falls_back"
       ]
     },
+    "flashrail-index/test/f17_measure": {
+      "ignored": [
+        "f17_real_pc_benchmarks_vs_everything"
+      ],
+      "run": []
+    },
     "flashrail-index/test/harness": {
       "ignored": [
         "discovery_real",

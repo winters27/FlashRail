@@ -18,7 +18,7 @@ use std::sync::{Arc, RwLock};
 use flashrail_match::matcher::MatchClass;
 use flashrail_match::scope::SYSTEM;
 
-use super::base::{Base, BaseView, SUB};
+use super::base::{Base, BaseView, F_DEMOTED, SUB};
 use super::index::{guarded, SearchBounds};
 use super::order;
 use super::records::{text, EntryIn, Kind};
@@ -82,6 +82,37 @@ pub struct Published {
     pub roots: Vec<RootAt>,
     /// The system folders at depth one below a root: demoted, or left out.
     pub drop_system: bool,
+}
+
+/// Borrowed view of one indexed entry handed to [`Search::query_filtered_with_snapshot`]'s
+/// `accept` predicate so rejected entries allocate zero strings (F1.7).
+///
+/// Contract: when [`Search::query_filtered_with_snapshot`] is called with `need_folder == false`
+/// and both `only_in` and query operators are empty, the fast sequential pass only populates
+/// `unit`, `name`, and `is_dir` on `Candidate` (leaving `folder` empty and `kib`/`time`/`demoted`
+/// as placeholders) and resolves the full folder path, facts, ownership, and demotion only on
+/// matches; `accept` must be pure and only inspect `unit`/`name`/`is_dir` in that mode.
+#[derive(Clone, Copy, Debug)]
+pub struct Candidate<'a> {
+    pub unit: u32,
+    pub folder: &'a str,
+    pub name: &'a str,
+    pub is_dir: bool,
+    pub kib: u32,
+    pub time: u32,
+    pub demoted: bool,
+}
+
+impl Candidate<'_> {
+    /// Allocates the entry's full `folder\name` path on demand (only needed when matching on the
+    /// full path, e.g. `match_path`).
+    pub fn path(&self) -> String {
+        if self.folder.is_empty() {
+            self.name.to_string()
+        } else {
+            format!("{}\\{}", self.folder, self.name)
+        }
+    }
 }
 
 /// One row, as an answer reports it.
@@ -743,8 +774,14 @@ impl Search {
     }
 
     /// Bounded-memory filtered scan for optional Settings match modes (`match_path`, `match_case`,
-    /// `regex`) and directory-only queries, applying `only_in` and parsed `operators_zoned` filters
-    /// BEFORE calling `accept` and checking `stop` every 1,024 entries (F1.6 M5).
+    /// `regex`) and directory-only queries, applying `only_in` (once per folder), `accept` on
+    /// borrowed [`Candidate`], and `operators_zoned` filters with zero per-entry heap allocations
+    /// on rejected entries, checking `stop` every 1,024 entries (F1.6 M5, F1.7).
+    ///
+    /// When `need_folder` is `false` (i.e. `!match_path`) and both `only_in` and operators are
+    /// empty, takes a fast sequential `nodes.bin`/`names.bin` pass that only populates `unit`,
+    /// `name`, and `is_dir` on [`Candidate`] inside `accept` (which must be pure) and resolves
+    /// folder paths, facts, ownership, and demotion lazily only for matching entries.
     #[allow(clippy::too_many_arguments)]
     pub fn query_filtered_with_snapshot<S, F, A>(
         &self,
@@ -755,13 +792,14 @@ impl Search {
         now: u32,
         offset_secs: i32,
         dirs_only: bool,
+        need_folder: bool,
         stop: &mut dyn FnMut() -> bool,
         mut accept: A,
     ) -> Result<Vec<Row>, Stopped>
     where
         S: Storage,
         F: FnOnce() -> S,
-        A: FnMut(&str, &Row) -> Option<(MatchClass, usize)>,
+        A: FnMut(&str, &Candidate<'_>) -> Option<(MatchClass, usize)>,
     {
         if limit == 0 {
             return Ok(Vec::new());
@@ -784,6 +822,18 @@ impl Search {
             })
             .collect();
         let newest_first = filters.sorts_newest_first();
+        let key_cmp =
+            |a: &(MatchClass, bool, usize, u32, Row), b: &(MatchClass, bool, usize, u32, Row)| {
+                let base = a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1));
+                if newest_first {
+                    base.then_with(|| b.3.cmp(&a.3))
+                        .then_with(|| a.2.cmp(&b.2))
+                        .then_with(|| a.4.path.cmp(&b.4.path))
+                } else {
+                    base.then_with(|| a.2.cmp(&b.2))
+                        .then_with(|| a.4.path.cmp(&b.4.path))
+                }
+            };
         let mut sick_unit: Option<(u32, u64, u64)> = None;
         let out = {
             let shared = self.shared.read().unwrap_or_else(|e| e.into_inner());
@@ -801,76 +851,283 @@ impl Search {
             let mut top: Vec<(MatchClass, bool, usize, u32, Row)> = Vec::with_capacity(limit + 1);
             let mut visited = 0usize;
             let mut stopped = false;
-            let res = guarded(|| {
-                visit_stoppable(&value, &snap, slots, &under, true, &mut |_at_root, seen| {
-                    visited += 1;
-                    if visited & 1023 == 0 && stop() {
-                        stopped = true;
-                        return false;
+            let push_top = |top: &mut Vec<(MatchClass, bool, usize, u32, Row)>,
+                            class: MatchClass,
+                            len: usize,
+                            row: Row| {
+                let item = (class, row.demoted, len, row.time, row);
+                if top.len() < limit {
+                    top.push(item);
+                    if top.len() == limit {
+                        top.sort_by(key_cmp);
                     }
-                    if dirs_only && !seen.is_dir {
-                        return true;
+                } else if let Some(worst) = top.last() {
+                    if key_cmp(&item, worst) == std::cmp::Ordering::Less {
+                        let pos = top
+                            .binary_search_by(|existing| key_cmp(existing, &item))
+                            .unwrap_or_else(|p| p);
+                        top.insert(pos, item);
+                        top.truncate(limit);
                     }
-                    let path = seen.path();
-                    let settled_path = settled(&path);
-                    if !inside.is_empty()
-                        && !inside.iter().any(|prefix| settled_path.starts_with(prefix))
-                    {
-                        return true;
-                    }
-                    if filtering
-                        && !filters.allows_file(
-                            seen.is_dir,
-                            seen.kib,
-                            seen.time,
-                            seen.name,
-                            &settled_path,
-                        )
-                    {
-                        return true;
-                    }
-                    let row = Row {
-                        unit: seen.unit,
-                        path,
-                        is_dir: seen.is_dir,
-                        kib: seen.kib,
-                        time: seen.time,
-                        demoted: seen.demoted,
-                    };
-                    let Some((class, len)) = accept(asked, &row) else {
-                        return true;
-                    };
-                    let key_cmp =
-                        |a: &(MatchClass, bool, usize, u32, Row),
-                         b: &(MatchClass, bool, usize, u32, Row)| {
-                            let base = a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1));
-                            if newest_first {
-                                base.then_with(|| b.3.cmp(&a.3))
-                                    .then_with(|| a.2.cmp(&b.2))
-                                    .then_with(|| a.4.path.cmp(&b.4.path))
-                            } else {
-                                base.then_with(|| a.2.cmp(&b.2))
-                                    .then_with(|| a.4.path.cmp(&b.4.path))
-                            }
+                }
+            };
+            let res = if !need_folder && inside.is_empty() && !filtering {
+                guarded(|| {
+                    let mut seen_root_keys: HashSet<(u32, u64)> = HashSet::new();
+                    for root in &value.roots {
+                        if !seen_root_keys.insert((root.unit, root.key)) {
+                            continue;
+                        }
+                        let Some(unit) = value
+                            .units
+                            .iter()
+                            .find(|u| u.unit == root.unit && u.present)
+                        else {
+                            continue;
                         };
-                    let item = (class, row.demoted, len, row.time, row);
-                    if top.len() < limit {
-                        top.push(item);
-                        if top.len() == limit {
-                            top.sort_by(key_cmp);
+                        under.set(Some((unit.unit, unit.n, unit.k)));
+                        let base = unit.base.view(&snap)?;
+                        let base = &base;
+                        let list = unit.list(&snap)?;
+                        let tree = &*unit.tree;
+                        let (scope, dates) = (&unit.scope, &unit.dates);
+                        let Some(rule) = tree.context_of(base, scope, dates, root.key) else {
+                            continue;
+                        };
+                        let check_owner = tree.roots.len() > 1;
+                        let mut contexts: HashMap<u64, Option<Context>> = HashMap::new();
+                        contexts.insert(
+                            root.key,
+                            Some(Context {
+                                path: root.written.trim_end_matches(['\\', '/']).to_string(),
+                                depth: 0,
+                                demoted: false,
+                                saw_blind: false,
+                                rule,
+                            }),
+                        );
+                        let mut resolve_folder = |key: u64| -> Option<Context> {
+                            let mut chain: Vec<(u64, u64, Vec<u8>)> = Vec::new();
+                            let mut at = key;
+                            while !contexts.contains_key(&at) {
+                                let Some((parent, name)) = tree.place_of(base, at) else {
+                                    contexts.insert(at, None);
+                                    break;
+                                };
+                                if parent == 0 || chain.len() > 4096 {
+                                    contexts.insert(at, None);
+                                    break;
+                                }
+                                chain.push((at, parent, name));
+                                at = parent;
+                            }
+                            while let Some((folder, parent, name)) = chain.pop() {
+                                let above = contexts.get(&parent).cloned().flatten();
+                                let entered = above.and_then(|above| {
+                                    let saw_blind =
+                                        above.saw_blind || !tree.is_current(base, parent);
+                                    if saw_blind && tree.roots.iter().any(|&(_, k)| k == folder) {
+                                        return None;
+                                    }
+                                    let kind = tree.kind_of(base, folder)?;
+                                    let case = tree.case_of(base, parent);
+                                    let judged =
+                                        step(scope, dates, &above.rule, case, &name, kind);
+                                    if !judged.ordinary {
+                                        return None;
+                                    }
+                                    let name = text(&name)?;
+                                    let system = above.depth == 0 && SYSTEM.contains(&name);
+                                    Some(Context {
+                                        path: format!("{}\\{name}", above.path),
+                                        depth: above.depth + 1,
+                                        demoted: above.demoted || system,
+                                        saw_blind,
+                                        rule: judged.context,
+                                    })
+                                });
+                                contexts.insert(folder, entered);
+                            }
+                            let ctx = contexts.get(&key).cloned().flatten()?;
+                            if check_owner {
+                                let fr = first_root(base, tree, scope, dates, key)?;
+                                if fr.root_key != root.key {
+                                    return None;
+                                }
+                            }
+                            Some(ctx)
+                        };
+
+                        for rank in 0..base.entries() {
+                            visited += 1;
+                            if visited & 1023 == 0 && stop() {
+                                stopped = true;
+                                return Ok(());
+                            }
+                            let (folder_ord, name_bytes, kind, flags) = base.entry_node(rank);
+                            if !tree.answers_node(folder_ord, kind, rank) {
+                                continue;
+                            }
+                            let is_dir = matches!(kind, Kind::Folder | Kind::Partial);
+                            if dirs_only && !is_dir {
+                                continue;
+                            }
+                            let Some(name) = text(name_bytes) else {
+                                continue;
+                            };
+                            let cand = Candidate {
+                                unit: unit.unit,
+                                folder: "",
+                                name,
+                                is_dir,
+                                kib: 0,
+                                time: 0,
+                                demoted: (flags & F_DEMOTED) != 0,
+                            };
+                            let Some((class, len)) = accept(asked, &cand) else {
+                                continue;
+                            };
+                            let folder_key = base.folder_key(folder_ord);
+                            let Some(above) = resolve_folder(folder_key) else {
+                                continue;
+                            };
+                            let full = base.entry(rank);
+                            let demoted =
+                                above.demoted || (above.depth == 0 && SYSTEM.contains(&name));
+                            let row = Row {
+                                unit: unit.unit,
+                                path: format!("{}\\{name}", above.path),
+                                is_dir,
+                                kib: if kind == Kind::File { full.kib } else { 0 },
+                                time: to_utc(full.time, unit.time_bias),
+                                demoted,
+                            };
+                            push_top(&mut top, class, len, row);
                         }
-                    } else if let Some(worst) = top.last() {
-                        if key_cmp(&item, worst) == std::cmp::Ordering::Less {
-                            let pos = top
-                                .binary_search_by(|existing| key_cmp(existing, &item))
-                                .unwrap_or_else(|p| p);
-                            top.insert(pos, item);
-                            top.truncate(limit);
+
+                        for (folder, entry) in entries(slots, unit.unit, list, *base) {
+                            visited += 1;
+                            if visited & 1023 == 0 && stop() {
+                                stopped = true;
+                                return Ok(());
+                            }
+                            if !entry.kind.answers() {
+                                continue;
+                            }
+                            let is_dir = matches!(entry.kind, Kind::Folder | Kind::Partial);
+                            if dirs_only && !is_dir {
+                                continue;
+                            }
+                            let Some(name) = text(entry.name) else {
+                                continue;
+                            };
+                            let cand = Candidate {
+                                unit: unit.unit,
+                                folder: "",
+                                name,
+                                is_dir,
+                                kib: if entry.kind == Kind::File { entry.kib } else { 0 },
+                                time: to_utc(entry.time, unit.time_bias),
+                                demoted: false,
+                            };
+                            let Some((class, len)) = accept(asked, &cand) else {
+                                continue;
+                            };
+                            let Some(above) = resolve_folder(folder) else {
+                                continue;
+                            };
+                            let demoted =
+                                above.demoted || (above.depth == 0 && SYSTEM.contains(&name));
+                            let row = Row {
+                                unit: unit.unit,
+                                path: format!("{}\\{name}", above.path),
+                                is_dir,
+                                kib: cand.kib,
+                                time: cand.time,
+                                demoted,
+                            };
+                            push_top(&mut top, class, len, row);
                         }
                     }
-                    true
+                    Ok(())
                 })
-            });
+            } else {
+                let need_folder_settled = !inside.is_empty() || filtering;
+                let mut last_folder_raw = String::new();
+                let mut last_folder_valid = false;
+                let mut folder_settled_slash = String::new();
+                let mut folder_inside_ok = true;
+                let mut settled_path_buf = String::new();
+                guarded(|| {
+                    visit_stoppable(&value, &snap, slots, &under, true, &mut |_at_root, seen| {
+                        visited += 1;
+                        if visited & 1023 == 0 && stop() {
+                            stopped = true;
+                            return false;
+                        }
+                        if dirs_only && !seen.is_dir {
+                            return true;
+                        }
+                        if need_folder_settled
+                            && (!last_folder_valid || last_folder_raw.as_str() != seen.folder)
+                        {
+                            last_folder_raw.clear();
+                            last_folder_raw.push_str(seen.folder);
+                            last_folder_valid = true;
+                            folder_settled_slash = settled_folder(seen.folder);
+                            folder_settled_slash.push('\\');
+                            folder_inside_ok = inside.is_empty()
+                                || inside
+                                    .iter()
+                                    .any(|prefix| folder_settled_slash.starts_with(prefix));
+                        }
+                        if !inside.is_empty() && !folder_inside_ok {
+                            return true;
+                        }
+                        let cand = Candidate {
+                            unit: seen.unit,
+                            folder: seen.folder,
+                            name: seen.name,
+                            is_dir: seen.is_dir,
+                            kib: seen.kib,
+                            time: seen.time,
+                            demoted: seen.demoted,
+                        };
+                        let Some((class, len)) = accept(asked, &cand) else {
+                            return true;
+                        };
+                        if filtering {
+                            settled_path_buf.clear();
+                            settled_path_buf.push_str(&folder_settled_slash);
+                            for ch in seen.name.chars() {
+                                if ch == '/' {
+                                    settled_path_buf.push('\\');
+                                } else {
+                                    for lc in ch.to_lowercase() {
+                                        settled_path_buf.push(lc);
+                                    }
+                                }
+                            }
+                            let trimmed_len = settled_path_buf
+                                .trim_end()
+                                .trim_end_matches('\\')
+                                .len();
+                            settled_path_buf.truncate(trimmed_len);
+                            if !filters.allows_file(
+                                seen.is_dir,
+                                seen.kib,
+                                seen.time,
+                                seen.name,
+                                &settled_path_buf,
+                            ) {
+                                return true;
+                            }
+                        }
+                        push_top(&mut top, class, len, seen.row());
+                        true
+                    })
+                })
+            };
             if stopped {
                 return Err(Stopped);
             }
@@ -1300,14 +1557,11 @@ fn visit_stoppable(
                         kind: Kind,
                         kib: u32,
                         time: u32,
-                        context: &dyn Fn(u64) -> Option<Context>|
+                        above: &Context|
          -> bool {
             if !kind.answers() {
                 return true;
             }
-            let Some(above) = context(folder) else {
-                return true;
-            };
             let Some(name) = text(name) else {
                 return true;
             };
@@ -1343,36 +1597,40 @@ fn visit_stoppable(
             }
             Some(ctx)
         };
-        let mut known: HashMap<u64, Option<Context>> = HashMap::new();
+        let folder_count = base.folders() as usize;
+        let mut base_known: Vec<Option<(u64, Context)>> = Vec::with_capacity(folder_count);
         for ordinal in 0..base.folders() {
             if tree.state_of(ordinal) & HERE != 0 {
                 let key = base.folder_key(ordinal);
-                known.insert(key, owned_context(key));
+                base_known.push(owned_context(key).map(|ctx| (key, ctx)));
+            } else {
+                base_known.push(None);
             }
         }
+        let mut list_known: HashMap<u64, Option<Context>> = HashMap::new();
         for (folder, _) in entries(slots, unit.unit, list, *base) {
-            known.entry(folder).or_insert_with(|| owned_context(folder));
+            list_known
+                .entry(folder)
+                .or_insert_with(|| owned_context(folder));
         }
-        let lookup = |key: u64| known.get(&key).cloned().flatten();
         for rank in 0..base.entries() {
             let entry = base.entry(rank);
             if !tree.answers(base, rank) {
                 continue;
             }
-            if !hand(
-                base.folder_key(entry.folder),
-                entry.name,
-                entry.kind,
-                entry.kib,
-                entry.time,
-                &lookup,
-            ) {
+            let Some((folder, ref above)) = base_known[entry.folder as usize] else {
+                continue;
+            };
+            if !hand(folder, entry.name, entry.kind, entry.kib, entry.time, above) {
                 return Ok(());
             }
         }
         for (folder, entry) in entries(slots, unit.unit, list, *base) {
+            let Some(Some(above)) = list_known.get(&folder) else {
+                continue;
+            };
             if !hand(
-                folder, entry.name, entry.kind, entry.kib, entry.time, &lookup,
+                folder, entry.name, entry.kind, entry.kib, entry.time, above,
             ) {
                 return Ok(());
             }

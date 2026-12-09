@@ -139,6 +139,18 @@ pub struct Listing {
 pub trait Lister {
     /// Lists a folder. The caller takes its stamp before the call.
     fn list(&mut self, unit: UnitId, target: &Target) -> Listing;
+    /// Suggested concurrent worker count for [`Self::list_batch`]. Single-threaded and fake
+    /// platforms keep `1`, preserving exact sequential order.
+    fn list_workers(&self) -> usize {
+        1
+    }
+    /// Lists a batch of folders, returning one [`Listing`] per target in the exact input order.
+    fn list_batch(&mut self, unit: UnitId, targets: &[Target]) -> Vec<Listing> {
+        targets
+            .iter()
+            .map(|target| self.list(unit, target))
+            .collect()
+    }
     /// The bytes of a rule file (design 3.2) in a listed folder.
     fn read(&mut self, unit: UnitId, folder: &Target, name: &[u16]) -> Option<Vec<u8>>;
     /// The folders that hold a link to this file (one open). Asked only for a kept `DATA` record.

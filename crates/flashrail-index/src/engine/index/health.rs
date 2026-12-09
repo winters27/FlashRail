@@ -61,6 +61,8 @@ impl Index {
         unit.scope.dates = Default::default();
         unit.header_only = 0;
         unit.paying = false;
+        unit.comparing = false;
+        unit.deferred_entries = 0;
         unit.kept = Kept::default();
         unit.hidden_since = None;
         unit.kept_since = None;

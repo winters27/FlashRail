@@ -321,8 +321,15 @@ impl Tree {
     /// folder is `CHECK` its dead bit is clear.
     pub fn answers(&self, base: &BaseView<'_>, rank: u32) -> bool {
         let entry = base.entry(rank);
-        let state = self.state_of(entry.folder);
-        entry.kind.answers() && state & ANSWERS != 0 && (state & CHECK == 0 || !self.is_dead(rank))
+        self.answers_node(entry.folder, entry.kind, rank)
+    }
+
+    /// Same as [`Self::answers`] using pre-decoded `(folder, kind)` from `BaseView::entry_node`
+    /// so fast filtered scans skip reading `facts.bin` on non-matching entries (F1.7).
+    #[inline]
+    pub fn answers_node(&self, folder: u32, kind: Kind, rank: u32) -> bool {
+        let state = self.state_of(folder);
+        kind.answers() && state & ANSWERS != 0 && (state & CHECK == 0 || !self.is_dead(rank))
     }
 
     /// Whether a folder is owed a listing.

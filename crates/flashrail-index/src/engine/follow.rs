@@ -942,6 +942,14 @@ impl Engine {
             self.volumes_changed(io)?;
             worked = true;
         }
+        // If a compare crawl just finished on this wake, promote its due rebuild immediately.
+        if !self.index.wants_a_step() {
+            match self.index.check_due(io) {
+                Ok(()) => {}
+                Err(StoreError::Stopped) => return Err(StoreError::Stopped),
+                Err(_) => {}
+            }
+        }
         // A job's step (design 6.1), one a wake: the timer asks for the next.
         if self.index.wants_a_step() {
             match self.index.step(io) {
@@ -2261,10 +2269,11 @@ fn compare(index: &mut Index, follow: &mut Follow) {
     told(index, follow);
 }
 
-/// Tells the index whether a unit's deep listing runs (D323), and lets its rule cache forget the
-/// folders that hold none once both queues are idle.
+/// Tells the index whether a unit's deep listing or compare crawl runs (D323, F1.7), and lets
+/// its rule cache forget the folders that hold none once both queues are idle.
 fn told(index: &mut Index, follow: &mut Follow) {
     index.set_deep(follow.info.id, follow.crawl.deep_running());
+    index.set_comparing(follow.info.id, follow.crawl.comparing());
     if follow.crawl.is_idle() {
         follow.cache.rest();
     }

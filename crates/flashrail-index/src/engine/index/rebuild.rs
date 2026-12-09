@@ -117,6 +117,15 @@ impl Index {
 
     /// Begins a rebuild at `L`, the unit's end now.
     fn begin(&mut self, io: &mut dyn EngineIo, id: u32) -> Result<(), StoreError> {
+        // Mandatory flush barrier (F1.7 C1 / Round 2 M1): never snapshot a stale deferred
+        // `unit.tree` alongside the full list offset `unit.end`, and stop cleanly if `publish()`
+        // quarantined unit `id` and cleared `self.job`.
+        if self.publish_deferred {
+            self.publish(io)?;
+            if !self.units.get(&id).is_some_and(|u| u.made) || self.job.is_none() {
+                return Ok(());
+            }
+        }
         self.deletes.retry(io.storage())?;
         let unit = &self.units[&id];
         let entries = u64::from(unit.tables.base.entries()) + unit.tree.changed;
@@ -233,44 +242,82 @@ impl Index {
     ) -> Result<Went, StoreError> {
         let folders = self.bounds.build_folders.max(1);
         if building.at < building.upto {
-            let (from, upto) = (building.at, building.upto);
-            let read = guarded(|| {
-                let list = io.stored().mapped(building.list.0)?;
-                Ok(records_from(list, from, upto, folders))
-            })?;
-            let Some((records, next)) = read.flatten() else {
-                self.sick.insert(id);
-                return Ok(Went::Ended(End::Failed));
-            };
-            let (mut at, mut repls): (Vec<u64>, Vec<Repl>) = (Vec::new(), Vec::new());
-            for (offset, record) in records {
-                if let Record::Repl(repl) = record {
-                    at.push(offset);
-                    repls.push(repl);
+            // Replay `folders` records in bounded 128-record sub-batches so `records_from`
+            // never holds hundreds of thousands of decoded `Entry` vectors (~32+ MB) from wide
+            // directories in private heap at once, and settle the snapshot tables to
+            // delete-on-close mapped files the moment replay ends so their private heap is
+            // released before `BuildJob::Walk` begins (F1.7 S5a).
+            const IN_MEM_REPLAY_CAP: usize = 20 * 1024 * 1024;
+            let mut remaining = folders;
+            while remaining > 0 && building.at < building.upto {
+                let take = remaining.min(128);
+                let (from, upto) = (building.at, building.upto);
+                let read = guarded(|| {
+                    let list = io.stored().mapped(building.list.0)?;
+                    Ok(records_from(list, from, upto, take))
+                })?;
+                let Some((records, next)) = read.flatten() else {
+                    self.sick.insert(id);
+                    return Ok(Went::Ended(End::Failed));
+                };
+                let (mut at, mut repls): (Vec<u64>, Vec<Repl>) = (Vec::new(), Vec::new());
+                for (offset, record) in records {
+                    if let Record::Repl(repl) = record {
+                        at.push(offset);
+                        repls.push(repl);
+                    }
                 }
+                let placed: Vec<(u64, &Repl)> = at.iter().copied().zip(&repls).collect();
+                let applied = if building.tables.in_memory()
+                    && building.tables.held_bytes() <= IN_MEM_REPLAY_CAP
+                {
+                    guarded(|| {
+                        let base = building.tables.base.clone();
+                        let base_view = base.view(io.stored())?;
+                        let list = io.stored().mapped(building.list.0)?;
+                        if !building.tables.replay_batch(&base_view, list, &placed) {
+                            return Err(StoreError::Missing);
+                        }
+                        Ok(())
+                    })?
+                } else {
+                    if building.tables.in_memory() {
+                        building.tables.settle(io.storage())?;
+                    }
+                    guarded(|| {
+                        building.tables.reserve_for(io.storage(), &repls)?;
+                        building.tables.apply(io.storage(), &placed)
+                    })?
+                };
+                if applied.is_none() {
+                    return Ok(Went::Ended(End::Failed));
+                }
+                building.at = next;
+                remaining -= take;
             }
-            let placed: Vec<(u64, &Repl)> = at.iter().copied().zip(&repls).collect();
-            let applied = guarded(|| {
-                building.tables.reserve_for(io.storage(), &repls)?;
-                building.tables.apply(io.storage(), &placed)
-            })?;
-            if applied.is_none() {
-                return Ok(Went::Ended(End::Failed));
+            if building.at >= building.upto && building.tables.in_memory() {
+                building.tables.settle(io.storage())?;
             }
-            building.at = next;
             return Ok(Went::More);
         }
-        let mut live = LiveTree {
-            tables: &building.tables,
-            tree: &building.tree,
-            scope: &building.scope,
-            kept: &mut building.kept,
-            trimmed: &mut building.trimmed,
+        let went = {
+            let mut live = LiveTree {
+                tables: &building.tables,
+                tree: &building.tree,
+                scope: &building.scope,
+                kept: &mut building.kept,
+                trimmed: &mut building.trimmed,
+                last_enter: None,
+            };
+            let job = &mut building.job;
+            let memory = &self.memory;
+            let (store, probe) = io.storage_and_memory();
+            guarded(|| job.step(store, &mut live, &mut || memory.read(probe), folders))?
         };
-        let job = &mut building.job;
-        let memory = &self.memory;
-        let (store, probe) = io.storage_and_memory();
-        let went = guarded(|| job.step(store, &mut live, &mut || memory.read(probe), folders))?;
+        if matches!(went, Some(Progress::Working)) && building.job.past_walk() {
+            building.kept = None;
+            building.tables.close(io.storage())?;
+        }
         Ok(match went {
             None => Went::Ended(End::Failed),
             Some(Progress::Working) => Went::More,
