@@ -484,3 +484,13 @@ impl<T> Abandoned<T> {
         }
     }
 }
+
+/// Spawns a plain named OS thread for a standalone child mode (such as `--audio-pump`) that
+/// runs without a [`Core`] or [`Threads`] register. Kept inside `threads` so thread creation stays
+/// in one place across `flashrail-core`.
+pub fn child_spawn(
+    name: &str,
+    f: impl FnOnce() + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new().name(name.to_string()).spawn(f)
+}

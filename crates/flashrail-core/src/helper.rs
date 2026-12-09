@@ -512,6 +512,73 @@ impl Helper {
             stderr: err,
         })
     }
+    /// Consumes this helper and exposes its process handle and pipe ends for explicit
+    /// loop ownership, keeping the caller able to bind shutdown termination via [`bind_stop`].
+    pub fn into_pipe_handles(self) -> PipeHandles {
+        PipeHandles {
+            process: self.process,
+            pid: self.pid,
+            stdin: self.stdin,
+            stdout: self.stdout,
+            stderr: self.stderr,
+        }
+    }
+}
+
+/// Pipe ends and process handle extracted from a [`Helper`] for streaming loops.
+pub struct PipeHandles {
+    process: OwnedHandle,
+    pid: u32,
+    pub stdin: Option<File>,
+    pub stdout: Option<File>,
+    pub stderr: Option<File>,
+}
+
+impl PipeHandles {
+    pub fn id(&self) -> u32 {
+        self.pid
+    }
+
+    pub fn as_raw_handle(&self) -> RawHandle {
+        self.process.as_raw_handle()
+    }
+
+    /// Clones a terminate-only handle to bind against a [`crate::threads::Stop`].
+    pub fn ender(&self) -> io::Result<Ender> {
+        Ok(Ender(self.process.try_clone()?))
+    }
+
+    /// Consumes this handle bundle into its terminate-only [`Ender`].
+    pub fn into_ender(self) -> Ender {
+        Ender(self.process)
+    }
+
+    /// Waits for the program to end.
+    pub fn wait(&mut self) -> io::Result<Exit> {
+        wait_for(&self.process, INFINITE)?;
+        exit_code(&self.process)
+    }
+
+    /// The program's exit, if it has ended.
+    pub fn try_wait(&mut self) -> io::Result<Option<Exit>> {
+        if wait_for(&self.process, 0)? {
+            exit_code(&self.process).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Ends the program immediately. Ending one that already ended is not an error.
+    pub fn kill(&mut self) -> io::Result<()> {
+        terminate(&self.process)
+    }
+}
+
+/// Ends a [`Helper`] as soon as `stop` is raised so synchronous pipe readers never hang shutdown.
+pub fn bind_stop(stop: &crate::threads::Stop, ender: Ender) {
+    stop.on_raise(move || {
+        let _ = ender.end();
+    });
 }
 
 /// Ends a [`Helper`] from wherever it is held, as [`Helper::kill`] does.
@@ -1554,4 +1621,78 @@ fn append_bat_arg(cmd: &mut Vec<u16>, arg: &OsStr) -> io::Result<()> {
         cmd.push('"' as u16);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn bind_stop_terminates_blocked_pipe_reader_on_shutdown() {
+        let threads = crate::threads::Threads::new().expect("runtime");
+        let mut spec = Spec::new("ping.exe");
+        spec.args(["-n", "30", "127.0.0.1"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(Io::Piped);
+        let helper = spawn_helper(None, None, &spec).expect("spawn ping helper");
+        let mut handles = helper.into_pipe_handles();
+        let ender = handles.ender().expect("clone ender");
+        let stdout = handles.stdout.take().expect("piped stdout");
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        threads
+            .spawn("flashrail-test-helper-pipe", crate::threads::Writes::No, move |stop| {
+                bind_stop(&stop, ender);
+                let _ = ready_tx.send(());
+                let mut buf = [0u8; 64];
+                let mut reader = stdout;
+                let res = reader.read(&mut buf);
+                let _ = done_tx.send(res.map(|n| n));
+            })
+            .expect("spawn reader");
+
+        ready_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("reader started");
+        std::thread::sleep(Duration::from_millis(40));
+
+        let started = Instant::now();
+        let report = threads.stop_all(Instant::now() + Duration::from_secs(5));
+        let elapsed = started.elapsed();
+
+        assert!(
+            report.not_stopped.is_empty(),
+            "stop_all left helper reader alive: {report:?}"
+        );
+        assert!(
+            elapsed < Duration::from_millis(1500),
+            "bind_stop took too long ({elapsed:?}) to unblock ReadFile"
+        );
+        let _ = done_rx.recv_timeout(Duration::from_secs(1));
+        let _ = handles.wait();
+    }
+
+    #[test]
+    fn into_pipe_handles_preserves_pid_and_streams() {
+        let mut spec = Spec::new("cmd.exe");
+        spec.args(["/d", "/c", "echo hi"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(Io::Piped);
+        let helper = spawn_helper(None, None, &spec).expect("spawn echo helper");
+        let pid = helper.id();
+        let mut handles = helper.into_pipe_handles();
+        assert_eq!(handles.id(), pid);
+        let mut text = String::new();
+        handles
+            .stdout
+            .take()
+            .expect("stdout")
+            .read_to_string(&mut text)
+            .expect("read");
+        assert_eq!(text.trim(), "hi");
+        let exit = handles.wait().expect("wait");
+        assert!(exit.success());
+    }
 }

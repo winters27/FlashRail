@@ -1315,6 +1315,32 @@ pub struct Screenshot {
     /// Where a picture goes when somebody asks for a link to it.
     #[serde(default)]
     pub upload: Upload,
+    /// Starting step counter synced with `step_from` for Snapflare annotations.
+    #[serde(
+        default = "default_step_start",
+        skip_serializing_if = "is_default_step_start"
+    )]
+    pub step_start: u32,
+    /// Snapflare capture workflow and markup options (omitted when equal to default).
+    #[serde(default, skip_serializing_if = "CaptureSettings::is_default")]
+    pub capture: CaptureSettings,
+    /// User-configured capture and recording destination folders.
+    #[serde(default, skip_serializing_if = "WriteFolder::is_default")]
+    pub folders: WriteFolder,
+    /// Screen recording preferences nested under `screenshot` so v0.4.8 layout stays intact.
+    #[serde(default, skip_serializing_if = "RecordSettings::is_default")]
+    pub record: RecordSettings,
+    /// Additional screenshot/record hotkeys (empty string means unset by default).
+    #[serde(default, skip_serializing_if = "ShotHotkeys::is_default")]
+    pub hotkeys: ShotHotkeys,
+}
+
+fn default_step_start() -> u32 {
+    1
+}
+
+fn is_default_step_start(v: &u32) -> bool {
+    *v == 1
 }
 
 impl Default for Screenshot {
@@ -1337,7 +1363,565 @@ impl Default for Screenshot {
             // Nothing named, which is off. Flashrail does not choose a service to
             // send somebody's screen to on their behalf.
             upload: Upload::default(),
+            step_start: 1,
+            capture: CaptureSettings::default(),
+            folders: WriteFolder::default(),
+            record: RecordSettings::default(),
+            hotkeys: ShotHotkeys::default(),
         }
+    }
+}
+
+impl Screenshot {
+    /// Resolves `self.after` together with `self.capture.copy_and_edit` into the 3-way action.
+    pub fn after_mode(&self) -> AfterCapture3 {
+        match self.after {
+            AfterCapture::Copy => AfterCapture3::CopyOnly,
+            AfterCapture::Edit if self.capture.copy_and_edit => AfterCapture3::CopyAndEdit,
+            AfterCapture::Edit => AfterCapture3::Edit,
+        }
+    }
+
+    /// Maps Flashrail v0.4.8 and Snapflare tool names transparently onto canonical names.
+    pub fn resolved_tool(&self) -> &'static str {
+        match self.tool.trim().to_ascii_lowercase().as_str() {
+            "box" | "rect" | "rectangle" => "rect",
+            "ellipse" | "oval" | "circle" => "ellipse",
+            "arrow" => "arrow",
+            "line" => "line",
+            "pen" | "freehand" => "pen",
+            "marker" => "marker",
+            "highlight" | "highlighter" => "highlight",
+            "text" => "text",
+            "step" | "number" | "numbered" => "step",
+            "blur" | "pixelate" | "redact" => "pixelate",
+            "crop" => "crop",
+            _ => "rect",
+        }
+    }
+
+    /// Parsed output frame requested for saved/copied screenshots.
+    pub fn output_frame(&self) -> OutputFrame {
+        OutputFrame::parse(&self.capture.output_frame)
+    }
+
+    /// Starting number for numbered step stamps.
+    pub fn effective_step_start(&self) -> u32 {
+        if self.step_start != 1 {
+            self.step_start.max(1)
+        } else {
+            self.step_from.max(1)
+        }
+    }
+}
+
+/// Expanded three-way capture action ported from Snapflare.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum AfterCapture3 {
+    #[default]
+    Edit,
+    CopyAndEdit,
+    CopyOnly,
+}
+
+impl AfterCapture3 {
+    pub const ALL: [AfterCapture3; 3] = [
+        AfterCapture3::Edit,
+        AfterCapture3::CopyAndEdit,
+        AfterCapture3::CopyOnly,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AfterCapture3::Edit => "Edit",
+            AfterCapture3::CopyAndEdit => "Copy + edit",
+            AfterCapture3::CopyOnly => "Copy only",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            AfterCapture3::Edit => "Edit",
+            AfterCapture3::CopyAndEdit => "CopyAndEdit",
+            AfterCapture3::CopyOnly => "CopyOnly",
+        }
+    }
+
+    pub fn parse(s: &str) -> AfterCapture3 {
+        AfterCapture3::ALL
+            .into_iter()
+            .find(|a| a.name().eq_ignore_ascii_case(s.trim()))
+            .unwrap_or(AfterCapture3::CopyAndEdit)
+    }
+}
+
+/// Frame drawn around every saved or copied screenshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OutputFrame {
+    #[default]
+    None,
+    Border,
+    Shadow,
+}
+
+impl OutputFrame {
+    pub const ALL: [OutputFrame; 3] = [
+        OutputFrame::None,
+        OutputFrame::Border,
+        OutputFrame::Shadow,
+    ];
+
+    pub fn parse(s: &str) -> OutputFrame {
+        OutputFrame::ALL
+            .into_iter()
+            .find(|f| f.name().eq_ignore_ascii_case(s.trim()))
+            .unwrap_or(OutputFrame::None)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            OutputFrame::None => "None",
+            OutputFrame::Border => "Border",
+            OutputFrame::Shadow => "Shadow",
+        }
+    }
+}
+
+/// Modifier or key held while releasing a capture to flip its default action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchKey {
+    Shift,
+    Ctrl,
+    Alt,
+    Key(u32),
+}
+
+impl SwitchKey {
+    pub const ALL: [SwitchKey; 3] = [SwitchKey::Shift, SwitchKey::Ctrl, SwitchKey::Alt];
+
+    pub fn parse(s: &str) -> SwitchKey {
+        SwitchKey::parse_or(s, SwitchKey::Shift)
+    }
+
+    pub fn parse_or(s: &str, fallback: SwitchKey) -> SwitchKey {
+        if let Some(k) = SwitchKey::ALL
+            .into_iter()
+            .find(|k| k.name().eq_ignore_ascii_case(s.trim()))
+        {
+            return k;
+        }
+        let hex = s
+            .trim()
+            .strip_prefix("Key:")
+            .and_then(|h| h.strip_prefix("0x").or_else(|| h.strip_prefix("0X")));
+        match hex.and_then(|h| u32::from_str_radix(h, 16).ok()) {
+            Some(vk) => SwitchKey::from_vk(vk).unwrap_or(fallback),
+            None => fallback,
+        }
+    }
+
+    pub fn from_vk(vk: u32) -> Option<SwitchKey> {
+        match vk {
+            0x10 | 0xA0 | 0xA1 => Some(SwitchKey::Shift),
+            0x11 | 0xA2 | 0xA3 => Some(SwitchKey::Ctrl),
+            0x12 | 0xA4 | 0xA5 => Some(SwitchKey::Alt),
+            0 | 0x01..=0x07 | 0x09 | 0x0D | 0x1B | 0x5B | 0x5C => None,
+            v if v > 0xFE => None,
+            v => Some(SwitchKey::Key(v)),
+        }
+    }
+
+    pub fn name(self) -> String {
+        match self {
+            SwitchKey::Shift => "Shift".to_owned(),
+            SwitchKey::Ctrl => "Ctrl".to_owned(),
+            SwitchKey::Alt => "Alt".to_owned(),
+            SwitchKey::Key(vk) => format!("Key:0x{vk:02X}"),
+        }
+    }
+
+    pub fn vk(self) -> u32 {
+        match self {
+            SwitchKey::Shift => 0x10,
+            SwitchKey::Ctrl => 0x11,
+            SwitchKey::Alt => 0x12,
+            SwitchKey::Key(v) => v,
+        }
+    }
+}
+
+/// Capture behavior, framing, naming pattern, and annotation sizing options.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CaptureSettings {
+    pub copy_and_edit: bool,
+    pub auto_copy: bool,
+    pub close_after_copy: bool,
+    pub resizable_selection: bool,
+    pub confirm_on_close: bool,
+    pub scroll_after_capture: String,
+    pub switch_key: String,
+    pub qr_switch_key: String,
+    pub scroll_switch_key: String,
+    pub open_qr_links: bool,
+    pub capture_cursor: bool,
+    pub capture_mode: String,
+    pub output_frame: String,
+    pub keep_recent: bool,
+    pub file_name_pattern: String,
+    pub file_name_custom: String,
+    pub pixelate_block: u32,
+    pub marker_opacity: u8,
+    pub magnify_zoom: u32,
+    pub text_size_px: f32,
+}
+
+impl Default for CaptureSettings {
+    fn default() -> Self {
+        Self {
+            copy_and_edit: false,
+            auto_copy: false,
+            close_after_copy: true,
+            resizable_selection: true,
+            confirm_on_close: false,
+            scroll_after_capture: AfterCapture3::CopyAndEdit.name().to_owned(),
+            switch_key: SwitchKey::Shift.name(),
+            qr_switch_key: SwitchKey::Ctrl.name(),
+            scroll_switch_key: SwitchKey::Shift.name(),
+            open_qr_links: false,
+            capture_cursor: false,
+            capture_mode: "Auto".to_owned(),
+            output_frame: OutputFrame::None.name().to_owned(),
+            keep_recent: true,
+            file_name_pattern: crate::file_name::DEFAULT_PATTERN.to_owned(),
+            file_name_custom: String::new(),
+            pixelate_block: 10,
+            marker_opacity: 200,
+            magnify_zoom: 2,
+            text_size_px: 18.0,
+        }
+    }
+}
+
+impl CaptureSettings {
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+/// User-configured capture and recording destination folder preferences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WriteFolder {
+    pub save_directory: String,
+    pub recordings_directory: String,
+}
+
+impl WriteFolder {
+    pub fn is_default(&self) -> bool {
+        self.save_directory.is_empty() && self.recordings_directory.is_empty()
+    }
+
+    /// Pairs the configured save directory with a runtime fallback for lazy write-time resolution.
+    pub fn save_target(&self, fallback: std::path::PathBuf) -> crate::save::WriteFolder {
+        crate::save::WriteFolder {
+            setting: self.save_directory.clone(),
+            fallback,
+        }
+    }
+
+    /// Pairs the configured recordings directory with a runtime fallback for lazy write-time resolution.
+    pub fn recordings_target(&self, fallback: std::path::PathBuf) -> crate::save::WriteFolder {
+        crate::save::WriteFolder {
+            setting: self.recordings_directory.clone(),
+            fallback,
+        }
+    }
+}
+
+/// Recording container/output format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecordFormat {
+    Mp4,
+    Mkv,
+    Gif,
+}
+
+impl RecordFormat {
+    pub const ALL: [RecordFormat; 3] = [RecordFormat::Mp4, RecordFormat::Mkv, RecordFormat::Gif];
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            RecordFormat::Mp4 => "mp4",
+            RecordFormat::Mkv => "mkv",
+            RecordFormat::Gif => "gif",
+        }
+    }
+}
+
+/// Which desktop area a recording covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecordArea {
+    Monitor,
+    All,
+}
+
+impl RecordArea {
+    pub const ALL: [RecordArea; 2] = [RecordArea::Monitor, RecordArea::All];
+
+    pub fn parse(s: &str) -> RecordArea {
+        RecordArea::ALL
+            .into_iter()
+            .find(|a| a.name().eq_ignore_ascii_case(s.trim()))
+            .unwrap_or(RecordArea::Monitor)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            RecordArea::Monitor => "Monitor",
+            RecordArea::All => "All",
+        }
+    }
+}
+
+/// Recording downscale preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordSize {
+    Source,
+    P1440,
+    P1080,
+    P720,
+}
+
+impl RecordSize {
+    pub const ALL: [RecordSize; 4] = [
+        RecordSize::Source,
+        RecordSize::P1440,
+        RecordSize::P1080,
+        RecordSize::P720,
+    ];
+
+    pub fn parse(s: &str) -> RecordSize {
+        RecordSize::ALL
+            .into_iter()
+            .find(|z| z.name().eq_ignore_ascii_case(s.trim()))
+            .unwrap_or(RecordSize::Source)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            RecordSize::Source => "Source",
+            RecordSize::P1440 => "1440",
+            RecordSize::P1080 => "1080",
+            RecordSize::P720 => "720",
+        }
+    }
+
+    pub fn short_side(self) -> Option<u32> {
+        match self {
+            RecordSize::Source => None,
+            RecordSize::P1440 => Some(1440),
+            RecordSize::P1080 => Some(1080),
+            RecordSize::P720 => Some(720),
+        }
+    }
+}
+
+/// Encoding quality preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordQuality {
+    High,
+    Balanced,
+    Small,
+}
+
+impl RecordQuality {
+    pub const ALL: [RecordQuality; 3] = [
+        RecordQuality::High,
+        RecordQuality::Balanced,
+        RecordQuality::Small,
+    ];
+
+    pub fn parse(s: &str) -> RecordQuality {
+        RecordQuality::ALL
+            .into_iter()
+            .find(|q| q.name().eq_ignore_ascii_case(s.trim()))
+            .unwrap_or(RecordQuality::Balanced)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            RecordQuality::High => "High",
+            RecordQuality::Balanced => "Balanced",
+            RecordQuality::Small => "Small",
+        }
+    }
+}
+
+/// Preferred hardware/software video encoder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecordEncoder {
+    Auto,
+    Gpu,
+    Cpu,
+}
+
+impl RecordEncoder {
+    pub const ALL: [RecordEncoder; 3] = [
+        RecordEncoder::Auto,
+        RecordEncoder::Gpu,
+        RecordEncoder::Cpu,
+    ];
+
+    pub fn parse(s: &str) -> RecordEncoder {
+        RecordEncoder::ALL
+            .into_iter()
+            .find(|e| e.name().eq_ignore_ascii_case(s.trim()))
+            .unwrap_or(RecordEncoder::Auto)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            RecordEncoder::Auto => "Auto",
+            RecordEncoder::Gpu => "Gpu",
+            RecordEncoder::Cpu => "Cpu",
+        }
+    }
+}
+
+/// Screen recording configuration stored inside `Screenshot::record`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RecordSettings {
+    pub area: String,
+    pub fps: u32,
+    pub size: String,
+    pub quality: String,
+    pub encoder: String,
+    pub format: String,
+    pub container: String,
+    pub sound: String,
+    pub gif_fps: u32,
+    pub gif_width: u32,
+    pub mic_id: String,
+    pub mic_name: String,
+    pub separate_tracks: bool,
+    pub audio_kbps: u32,
+    pub countdown_seconds: u32,
+    pub show_clicks: bool,
+    pub show_cursor: bool,
+    pub hotkey_follows_sound: bool,
+}
+
+impl Default for RecordSettings {
+    fn default() -> Self {
+        Self {
+            area: RecordArea::Monitor.name().to_owned(),
+            fps: 60,
+            size: RecordSize::Source.name().to_owned(),
+            quality: RecordQuality::Balanced.name().to_owned(),
+            encoder: RecordEncoder::Auto.name().to_owned(),
+            format: "MP4".to_owned(),
+            container: "MP4".to_owned(),
+            sound: "None".to_owned(),
+            gif_fps: 15,
+            gif_width: 1280,
+            mic_id: String::new(),
+            mic_name: String::new(),
+            separate_tracks: false,
+            audio_kbps: 160,
+            countdown_seconds: 0,
+            show_clicks: false,
+            show_cursor: true,
+            hotkey_follows_sound: true,
+        }
+    }
+}
+
+impl RecordSettings {
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+
+    pub fn resolved_format(&self) -> RecordFormat {
+        if self.format.trim().eq_ignore_ascii_case("GIF") {
+            return RecordFormat::Gif;
+        }
+        if self.container.trim().eq_ignore_ascii_case("MKV") {
+            RecordFormat::Mkv
+        } else {
+            RecordFormat::Mp4
+        }
+    }
+
+    pub fn resolved_area(&self) -> RecordArea {
+        RecordArea::parse(&self.area)
+    }
+
+    pub fn resolved_size(&self) -> RecordSize {
+        RecordSize::parse(&self.size)
+    }
+
+    pub fn resolved_quality(&self) -> RecordQuality {
+        RecordQuality::parse(&self.quality)
+    }
+
+    pub fn resolved_encoder(&self) -> RecordEncoder {
+        RecordEncoder::parse(&self.encoder)
+    }
+
+    pub fn clamp(&mut self) {
+        self.fps = if self.fps.abs_diff(30) <= self.fps.abs_diff(60) {
+            30
+        } else {
+            60
+        };
+        self.gif_fps = [10u32, 15, 20]
+            .into_iter()
+            .min_by_key(|c| c.abs_diff(self.gif_fps))
+            .unwrap_or(15);
+        self.gif_width = [0u32, 640, 960, 1280]
+            .into_iter()
+            .min_by_key(|c| c.abs_diff(self.gif_width))
+            .unwrap_or(1280);
+        self.audio_kbps = [128u32, 160, 256]
+            .into_iter()
+            .min_by_key(|c| c.abs_diff(self.audio_kbps))
+            .unwrap_or(160);
+        self.countdown_seconds = [0u32, 3, 5]
+            .into_iter()
+            .min_by_key(|c| c.abs_diff(self.countdown_seconds))
+            .unwrap_or(0);
+    }
+}
+
+/// Optional extended capture and recording hotkeys nested inside `Screenshot`.
+/// Every shortcut defaults to empty `""` (unbound) so nothing registers unintended
+/// system-wide keys on existing or fresh installs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ShotHotkeys {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub record: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_region: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub qr: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scroll: String,
+}
+
+impl ShotHotkeys {
+    pub fn is_default(&self) -> bool {
+        self.record.is_empty()
+            && self.last_region.is_empty()
+            && self.text.is_empty()
+            && self.qr.is_empty()
+            && self.scroll.is_empty()
     }
 }
 
@@ -3625,5 +4209,51 @@ mod sealed_paths {
         assert!(!back.skip_junk_folders);
         assert!(!back.skip_hidden);
         assert!(custom.scope_text_differs(&FileSearch::default()));
+    }
+
+    #[test]
+    fn snapflare_screenshot_extensions_keep_v048_default_wire_shape() {
+        assert_eq!(MIGRATIONS.latest(), 8);
+        let prefs = Preferences::default();
+        assert!(prefs.screenshot.hotkeys.is_default());
+        assert!(prefs.screenshot.folders.is_default());
+        assert!(prefs.screenshot.capture.is_default());
+        assert!(prefs.screenshot.record.is_default());
+        assert_eq!(prefs.screenshot.step_start, 1);
+        assert_eq!(prefs.screenshot.resolved_tool(), "rect");
+        assert_eq!(prefs.screenshot.after_mode(), AfterCapture3::Edit);
+
+        let val = serde_json::to_value(&prefs).expect("serialize default");
+        let shot = val.get("screenshot").and_then(|v| v.as_object()).expect("screenshot object");
+        for hidden_when_default in ["capture", "folders", "record", "hotkeys", "stepStart"] {
+            assert!(
+                !shot.contains_key(hidden_when_default),
+                "default Screenshot should omit {hidden_when_default}, got {shot:?}"
+            );
+        }
+
+        // Populated sub-objects survive serialization and still deserialize from `{}`.
+        let mut custom = Preferences::default();
+        custom.screenshot.capture.output_frame = "Shadow".into();
+        custom.screenshot.record.fps = 30;
+        custom.screenshot.hotkeys.record = "Ctrl+Shift+R".into();
+        custom.screenshot.folders.save_directory = r"C:\Shots".into();
+        custom.screenshot.step_start = 4;
+
+        let encoded = serde_json::to_value(&custom).expect("serialize custom");
+        let back: Preferences = serde_json::from_value(encoded.clone()).expect("round trip custom");
+        assert_eq!(back.screenshot.output_frame(), OutputFrame::Shadow);
+        assert_eq!(back.screenshot.record.fps, 30);
+        assert_eq!(back.screenshot.hotkeys.record, "Ctrl+Shift+R");
+        assert_eq!(back.screenshot.folders.save_directory, r"C:\Shots");
+        assert_eq!(back.screenshot.effective_step_start(), 4);
+
+        for ptr in ["/screenshot/capture", "/screenshot/folders", "/screenshot/record", "/screenshot/hotkeys"] {
+            let mut emptied = encoded.clone();
+            *emptied.pointer_mut(ptr).expect("pointer exists") = serde_json::json!({});
+            let parsed: Preferences = serde_json::from_value(emptied)
+                .expect("every nested screenshot object reads from {}");
+            assert_eq!(parsed.screenshot.tool, "box");
+        }
     }
 }

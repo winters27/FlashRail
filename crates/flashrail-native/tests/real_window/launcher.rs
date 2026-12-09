@@ -1455,6 +1455,161 @@ impl Brain for Counting {
     fn settings_brain(&self) -> Arc<dyn flashrail_native::ui::settings::brain::SettingsBrain> {
         self.inner.settings_brain()
     }
+    fn open_ask(&self, intent: flashrail_core::commands::ai::AskOpen) {
+        self.inner.open_ask(intent);
+    }
+    fn emoji_tone(&self) -> Answer<flashrail_core::emoji::Tone> {
+        self.inner.emoji_tone()
+    }
+    fn emoji_search(
+        &self,
+        query: String,
+    ) -> Answer<Result<Vec<flashrail_core::registry::SearchResult>, String>> {
+        self.inner.emoji_search(query)
+    }
+    fn emoji_recent(
+        &self,
+        tone: flashrail_core::emoji::Tone,
+        limit: usize,
+    ) -> Answer<Vec<flashrail_core::registry::CommandRecord>> {
+        self.inner.emoji_recent(tone, limit)
+    }
+    fn emoji_pick(
+        &self,
+        id: String,
+        glyph: String,
+        query: String,
+        action: Option<flashrail_core::emoji::Primary>,
+    ) -> Answer<Result<String, String>> {
+        self.inner.emoji_pick(id, glyph, query, action)
+    }
+    fn emoji_set_tone(&self, tone: flashrail_core::emoji::Tone) -> Answer<Result<(), String>> {
+        self.inner.emoji_set_tone(tone)
+    }
+    fn clipboard_search(
+        &self,
+        query: String,
+        kind: Option<String>,
+    ) -> Answer<Result<Vec<flashrail_core::clipboard::store::Entry>, String>> {
+        self.inner.clipboard_search(query, kind)
+    }
+    fn clipboard_entry(
+        &self,
+        id: i64,
+    ) -> Answer<Result<Option<flashrail_core::clipboard::commands::RawDetail>, String>> {
+        self.inner.clipboard_entry(id)
+    }
+    fn clipboard_paste(
+        &self,
+        id: i64,
+        paste: bool,
+        plain_text: bool,
+    ) -> Answer<Result<(), String>> {
+        self.inner.clipboard_paste(id, paste, plain_text)
+    }
+    fn clipboard_pin(&self, id: i64, pinned: bool) -> Answer<Result<(), String>> {
+        self.inner.clipboard_pin(id, pinned)
+    }
+    fn clipboard_delete(&self, id: i64) -> Answer<Result<(), String>> {
+        self.inner.clipboard_delete(id)
+    }
+    fn clipboard_clear(&self, everything: bool) -> Answer<Result<usize, String>> {
+        self.inner.clipboard_clear(everything)
+    }
+    fn clipboard_count(&self) -> Answer<Result<i64, String>> {
+        self.inner.clipboard_count()
+    }
+    fn clipboard_last_skipped(&self) -> Answer<Option<flashrail_core::clipboard::monitor::Skipped>> {
+        self.inner.clipboard_last_skipped()
+    }
+    fn clipboard_dismiss_skipped(&self) {
+        self.inner.clipboard_dismiss_skipped();
+    }
+    fn clipboard_keep_current(&self) -> Answer<Result<(), String>> {
+        self.inner.clipboard_keep_current()
+    }
+    fn clipboard_merge(&self, ids: Vec<i64>, separator: String) -> Answer<Result<String, String>> {
+        self.inner.clipboard_merge(ids, separator)
+    }
+    fn clipboard_collections(
+        &self,
+    ) -> Answer<Result<Vec<flashrail_core::clipboard::store::Collection>, String>> {
+        self.inner.clipboard_collections()
+    }
+    fn clipboard_create_collection(&self, name: String) -> Answer<Result<i64, String>> {
+        self.inner.clipboard_create_collection(name)
+    }
+    fn clipboard_add_to_collection(
+        &self,
+        collection: i64,
+        ids: Vec<i64>,
+    ) -> Answer<Result<usize, String>> {
+        self.inner.clipboard_add_to_collection(collection, ids)
+    }
+    fn search_app_volume(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        self.inner.search_app_volume(query)
+    }
+    fn search_processes(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        self.inner.search_processes(query)
+    }
+    fn search_controls(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        self.inner.search_controls(query)
+    }
+    fn workspace_window_count(&self) -> Answer<usize> {
+        self.inner.workspace_window_count()
+    }
+    fn save_workspace(&self, name: String) -> Answer<Result<usize, String>> {
+        self.inner.save_workspace(name)
+    }
+    fn widgets_prefs(&self) -> Answer<flashrail_core::preferences::Widgets> {
+        self.inner.widgets_prefs()
+    }
+    fn set_widget_pinned(
+        &self,
+        id: String,
+        pinned: bool,
+    ) -> Answer<Result<flashrail_core::preferences::Widgets, String>> {
+        self.inner.set_widget_pinned(id, pinned)
+    }
+    fn world_clock_readings(
+        &self,
+    ) -> Answer<Result<Vec<(String, Option<flashrail_core::zones::Reading>)>, String>> {
+        self.inner.world_clock_readings()
+    }
+    fn weather_now(&self) -> Answer<Result<flashrail_core::weather::Weather, String>> {
+        self.inner.weather_now()
+    }
+    fn store_browse(
+        &self,
+        query: flashrail_core::store::Query,
+        refresh: bool,
+    ) -> Answer<Result<flashrail_core::store::Browse, String>> {
+        self.inner.store_browse(query, refresh)
+    }
+    fn store_gallery(&self, name: String) -> Answer<Result<Vec<String>, String>> {
+        self.inner.store_gallery(name)
+    }
+    fn store_prepare(
+        &self,
+        name: String,
+    ) -> Answer<Result<flashrail_core::store::install::Preparation, String>> {
+        self.inner.store_prepare(name)
+    }
+    fn store_install(
+        &self,
+        name: String,
+    ) -> Answer<Result<flashrail_core::store::install::Done, String>> {
+        self.inner.store_install(name)
+    }
+    fn store_discard(&self) -> Answer<Result<(), String>> {
+        self.inner.store_discard()
+    }
+    fn store_ready(&self) -> Answer<Result<bool, String>> {
+        self.inner.store_ready()
+    }
+    fn store_windows_only(&self) -> Answer<bool> {
+        self.inner.store_windows_only()
+    }
 }
 
 /// Where the shots' found file and folder are made: in the build's own scratch folder.

@@ -6,6 +6,7 @@
 
 mod bus;
 mod calls;
+mod capture_dpi;
 mod core_build;
 mod dismissal;
 mod events;

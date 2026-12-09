@@ -220,6 +220,14 @@ pub struct Core {
     pub rest: crate::resources::Rest,
     /// The watch on the folders applications install into, once the start has begun it.
     pub installs: OnceLock<crate::apps_watch::AppWatcher>,
+    /// Persistent worker lanes for screenshot capture, save/copy, convert, record, and video seek.
+    pub workers: crate::workers::Workers,
+    /// Re-entrancy flag for screenshot/region capture flights.
+    pub capturing: crate::workers::CapturingFlag,
+    /// Step badge / font glyph cache lock kept off module-global statics.
+    pub glyph_cache: std::sync::Mutex<()>,
+    /// Per-core counter for unique atomic staging temp files.
+    pub atomic_files: crate::atomic_file::AtomicFiles,
     /// The preferences as `build` read them, for a start that finds them busy; taken by the start.
     started_with: std::sync::Mutex<Option<crate::preferences::Preferences>>,
     /// Set once by the app at start; absent where no supervisor runs.
@@ -431,6 +439,10 @@ impl Core {
             resources: crate::resources::Registry::default(),
             rest: crate::resources::Rest::default(),
             installs: OnceLock::new(),
+            workers: crate::workers::Workers::new(),
+            capturing: crate::workers::CapturingFlag::new(),
+            glyph_cache: std::sync::Mutex::new(()),
+            atomic_files: crate::atomic_file::AtomicFiles::new(),
             started_with: std::sync::Mutex::new(Some(read)),
             session_job: OnceLock::new(),
             started: AtomicBool::new(false),
@@ -512,6 +524,7 @@ impl Core {
                     .ok()
                 })
                 .flatten();
+            self.workers.close_all();
             let report = self.threads.stop_all(deadline);
             if let Some(paying) = paying {
                 let left = deadline.saturating_duration_since(Instant::now());

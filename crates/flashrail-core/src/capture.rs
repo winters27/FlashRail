@@ -251,9 +251,394 @@ pub fn virtual_screen() -> (i32, i32, i32, i32) {
 /// the claim checkable: the screenshot commands, the picker, the switcher's
 /// previews, reading text out of the screen and handing the screen to a model
 /// are all this function, twice.
+/// Maximum virtual-desktop allocation allowed for a single region read (512 MiB),
+/// supporting multi-4K / 8K stitched captures while still refusing corrupt coordinates.
+pub const MAX_CAPTURE_BYTES: i64 = 512 * 1024 * 1024;
+
+/// A channel (0 to 255) dimmed to 55 percent (`c * 55 / 100`) for frozen picker backdrops.
+#[inline]
+pub const fn dim(c: u32) -> u32 {
+    (c * 36_045) >> 16
+}
+
+/// RGB channels dimmed and packed as a `0RGB` word.
+#[inline]
+pub const fn dim_word(r: u32, g: u32, b: u32) -> u32 {
+    dim(r) << 16 | dim(g) << 8 | dim(b)
+}
+
+/// Dims RGBA8 pixels into `0RGB` backdrop words.
+pub fn dim_row(out: &mut [u32], rgba: &[u8]) {
+    for (d, p) in out.iter_mut().zip(rgba.chunks_exact(4)) {
+        *d = dim_word(u32::from(p[0]), u32::from(p[1]), u32::from(p[2]));
+    }
+}
+
+/// Re-dims a damaged sub-rectangle `(x, y, w, h)` in an RGBA8 bitmap after cursor compositing.
+pub fn dim_again(
+    dimmed: &mut [u32],
+    width: u32,
+    rgba: &[u8],
+    (x, y, w, h): (u32, u32, u32, u32),
+) {
+    let bw = width as usize;
+    let (x, w) = (x as usize, w as usize);
+    for row in y as usize..(y + h) as usize {
+        let at = row * bw + x;
+        if let (Some(dst), Some(src)) = (
+            dimmed.get_mut(at..at + w),
+            rgba.get(at * 4..(at + w) * 4),
+        ) {
+            dim_row(dst, src);
+        }
+    }
+}
+
+/// Converts a row of GDI `0x__RRGGBB` `u32` words into opaque RGBA8, optionally populating dimmed backdrop words.
+pub fn place_row(px: &[u32], out: &mut [u8], dimmed: Option<&mut [u32]>) {
+    for (o, c) in out.chunks_exact_mut(4).zip(px) {
+        o.copy_from_slice(
+            &(c >> 16 & 0xFF | c & 0xFF00 | (c & 0xFF) << 16 | 0xFF00_0000).to_le_bytes(),
+        );
+    }
+    if let Some(d) = dimmed {
+        for (d, c) in d.iter_mut().zip(px) {
+            *d = dim_word(c >> 16 & 0xFF, c >> 8 & 0xFF, c & 0xFF);
+        }
+    }
+}
+
+/// Marks uncovered L-shaped virtual desktop dead zones as opaque black `[0, 0, 0, 255]`
+/// without touching any pixel inside `slots`.
+pub fn opaque_gaps(
+    bitmap: &mut [u8],
+    w: usize,
+    h: usize,
+    slots: &[crate::display_map::PhysicalRect],
+) {
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for y in 0..h {
+        spans.clear();
+        spans.extend(
+            slots
+                .iter()
+                .filter(|s| !s.is_empty() && (s.y..s.bottom()).contains(&(y as i32)))
+                .map(|s| (s.x.max(0) as usize, (s.right().max(0) as usize).min(w))),
+        );
+        spans.sort_unstable();
+        let mut fill_alpha = |a: usize, b: usize| {
+            for p in bitmap[(y * w + a) * 4..(y * w + b) * 4].chunks_exact_mut(4) {
+                p[3] = 0xFF;
+            }
+        };
+        let mut at = 0;
+        for &(a, b) in &spans {
+            if a > at {
+                fill_alpha(at, a);
+            }
+            at = at.max(b);
+        }
+        if at < w {
+            fill_alpha(at, w);
+        }
+    }
+}
+
+/// Stitches pre-captured BGRA panels at virtual-desktop `(x, y, w, h)` into one
+/// `Shot` spanning `region = (left, top, width, height)`, filling L-shaped gaps
+/// with opaque black.
+pub fn stitch_bgra_panels(
+    region: (i32, i32, i32, i32),
+    panels: &[((i32, i32, i32, i32), &[u8])],
+) -> Result<Shot, String> {
+    let (left, top, width, height) = region;
+    if width <= 0 || height <= 0 {
+        return Err("that is not an area".to_string());
+    }
+    let byte_len = (width as i64)
+        .checked_mul(height as i64)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "that area is too large to capture".to_string())?;
+    if byte_len > MAX_CAPTURE_BYTES {
+        return Err("that area is too large to capture".to_string());
+    }
+
+    let mut out = vec![0u8; byte_len as usize];
+    let mut slots = Vec::with_capacity(panels.len());
+    let right = left.saturating_add(width);
+    let bottom = top.saturating_add(height);
+
+    for &((px, py, pw, ph), data) in panels {
+        if pw <= 0 || ph <= 0 {
+            continue;
+        }
+        let ix = px.max(left);
+        let iy = py.max(top);
+        let ir = px.saturating_add(pw).min(right);
+        let ib = py.saturating_add(ph).min(bottom);
+        if ir <= ix || ib <= iy {
+            continue;
+        }
+        let iw = (ir - ix) as usize;
+        let ih = (ib - iy) as usize;
+        let sx0 = (ix - px) as usize;
+        let sy0 = (iy - py) as usize;
+        let dx0 = (ix - left) as usize;
+        let dy0 = (iy - top) as usize;
+        for row in 0..ih {
+            let src_start = ((sy0 + row) * (pw as usize) + sx0) * 4;
+            let dst_start = ((dy0 + row) * (width as usize) + dx0) * 4;
+            let bytes = iw * 4;
+            if let (Some(src), Some(dst)) = (
+                data.get(src_start..src_start + bytes),
+                out.get_mut(dst_start..dst_start + bytes),
+            ) {
+                dst.copy_from_slice(src);
+            }
+        }
+        slots.push(crate::display_map::PhysicalRect::new(
+            dx0 as i32,
+            dy0 as i32,
+            iw as u32,
+            ih as u32,
+        ));
+    }
+
+    opaque_gaps(&mut out, width as usize, height as usize, &slots);
+    Ok(Shot {
+        pixels: out,
+        width,
+        height,
+    })
+}
+
+/// Direct GDI whole-screen device context and row-by-row DIB reader, guarded by [`crate::privacy::Allowed`].
+#[cfg(windows)]
+pub struct Screen(windows::Win32::Graphics::Gdi::HDC);
+
+#[cfg(windows)]
+struct GdiMemory {
+    dc: windows::Win32::Graphics::Gdi::HDC,
+    bitmap: windows::Win32::Graphics::Gdi::HBITMAP,
+    before: windows::Win32::Graphics::Gdi::HGDIOBJ,
+    bits: *const u32,
+}
+
+#[cfg(windows)]
+impl GdiMemory {
+    unsafe fn new(
+        like: windows::Win32::Graphics::Gdi::HDC,
+        w: i32,
+        h: i32,
+    ) -> Result<Self, String> {
+        use windows::Win32::Graphics::Gdi::{
+            CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject,
+            BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+        };
+        let dc = CreateCompatibleDC(Some(like));
+        if dc.is_invalid() {
+            return Err("the screen could not be read".to_string());
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let bitmap = match CreateDIBSection(Some(like), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+        {
+            Ok(b) if !bits.is_null() => b,
+            made => {
+                if let Ok(b) = made {
+                    let _ = DeleteObject(b.into());
+                }
+                let _ = DeleteDC(dc);
+                return Err("there was no room for a picture that size".to_string());
+            }
+        };
+        let before = SelectObject(dc, bitmap.into());
+        Ok(GdiMemory {
+            dc,
+            bitmap,
+            before,
+            bits: bits.cast(),
+        })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for GdiMemory {
+    fn drop(&mut self) {
+        use windows::Win32::Graphics::Gdi::{DeleteDC, DeleteObject, SelectObject};
+        // SAFETY: `self.dc`, `self.bitmap`, and `self.before` are owned exclusively by `GdiMemory`.
+        unsafe {
+            SelectObject(self.dc, self.before);
+            let _ = DeleteObject(self.bitmap.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Screen {
+    pub fn open(_allowed: &crate::privacy::Allowed) -> Result<Screen, String> {
+        // SAFETY: desktop DC released in `Drop`.
+        let dc = unsafe { windows::Win32::Graphics::Gdi::GetDC(None) };
+        if dc.is_invalid() {
+            return Err("the screen could not be read".to_string());
+        }
+        Ok(Screen(dc))
+    }
+
+    /// Reads virtual-screen rectangle `(x, y, w, h)` row by row as `0x__RRGGBB` words.
+    pub fn read(
+        &self,
+        rect: (i32, i32, u32, u32),
+        row: impl FnMut(usize, &[u32]),
+    ) -> Result<(), String> {
+        // SAFETY: `self.0` stays valid while `Screen` is alive.
+        unsafe { Self::read_dc(self.0, rect, row) }
+    }
+
+    /// Reads rectangle `(x, y, w, h)` from any valid GDI source DC row by row.
+    ///
+    /// # Safety
+    /// `source` must remain a valid GDI device context for the duration of the call.
+    unsafe fn read_dc(
+        source: windows::Win32::Graphics::Gdi::HDC,
+        rect: (i32, i32, u32, u32),
+        mut row: impl FnMut(usize, &[u32]),
+    ) -> Result<(), String> {
+        use windows::Win32::Graphics::Gdi::{BitBlt, GdiFlush, SRCCOPY};
+        let (x, y, w, h) = rect;
+        if w == 0 || h == 0 {
+            return Ok(());
+        }
+        let mem = GdiMemory::new(source, w as i32, h as i32)?;
+        BitBlt(
+            mem.dc,
+            0,
+            0,
+            w as i32,
+            h as i32,
+            Some(source),
+            x,
+            y,
+            SRCCOPY,
+        )
+        .map_err(|_| "that part of the screen could not be copied".to_string())?;
+        let _ = GdiFlush();
+        let (wu, hu) = (w as usize, h as usize);
+        let pixels = std::slice::from_raw_parts(mem.bits, wu * hu);
+        for (i, line) in pixels.chunks_exact(wu).enumerate() {
+            row(i, line);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Screen {
+    fn drop(&mut self) {
+        // SAFETY: matches `GetDC(None)` in `Screen::open`.
+        unsafe {
+            windows::Win32::Graphics::Gdi::ReleaseDC(None, self.0);
+        }
+    }
+}
+
+/// Reusable direct GDI grabber keeping its DC + DIB section open across repeated
+/// frames for scrolling capture (cuts repeated 4K grabs to a few milliseconds).
+#[cfg(windows)]
+pub struct AreaReader {
+    memory: GdiMemory,
+    screen: Screen,
+    rect: (i32, i32, u32, u32),
+}
+
+#[cfg(windows)]
+impl AreaReader {
+    pub fn open(
+        allowed: &crate::privacy::Allowed,
+        rect: (i32, i32, u32, u32),
+    ) -> Result<AreaReader, String> {
+        let (_, _, w, h) = rect;
+        if w == 0 || h == 0 {
+            return Err("that is not an area".to_string());
+        }
+        let screen = Screen::open(allowed)?;
+        // SAFETY: `screen.0` stays alive as long as `AreaReader` and drops after `memory`.
+        let memory = unsafe { GdiMemory::new(screen.0, w as i32, h as i32)? };
+        Ok(AreaReader {
+            memory,
+            screen,
+            rect,
+        })
+    }
+
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.rect.2, self.rect.3)
+    }
+
+    /// Blits the fixed rectangle and writes opaque RGBA8 pixels into `out`.
+    pub fn grab_into(&self, out: &mut Vec<u8>) -> Result<(), String> {
+        // SAFETY: `self.screen.0` remains valid as long as `self` exists.
+        unsafe { self.grab_from_dc(self.screen.0, self.rect.0, self.rect.1, out) }
+    }
+
+    /// Blits `self.rect` size from `source` at `(x, y)` into opaque RGBA8 in `out`.
+    ///
+    /// # Safety
+    /// `source` must be a valid GDI device context for the duration of the call.
+    unsafe fn grab_from_dc(
+        &self,
+        source: windows::Win32::Graphics::Gdi::HDC,
+        x: i32,
+        y: i32,
+        out: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        use windows::Win32::Graphics::Gdi::{BitBlt, GdiFlush, SRCCOPY};
+        let (_, _, w, h) = self.rect;
+        let len = (w as usize).saturating_mul(h as usize);
+        out.resize(len * 4, 0);
+        BitBlt(
+            self.memory.dc,
+            0,
+            0,
+            w as i32,
+            h as i32,
+            Some(source),
+            x,
+            y,
+            SRCCOPY,
+        )
+        .map_err(|_| "that part of the screen could not be copied".to_string())?;
+        let _ = GdiFlush();
+        let pixels = std::slice::from_raw_parts(self.memory.bits, len);
+        for (o, &c) in out.chunks_exact_mut(4).zip(pixels) {
+            o.copy_from_slice(
+                &(c >> 16 & 0xFF | c & 0xFF00 | (c & 0xFF) << 16 | 0xFF00_0000).to_le_bytes(),
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Captures a desktop region `(left, top, width, height)` in physical virtual-screen pixels.
+///
+/// Lifts the old 64 MiB hard wall up to [`MAX_CAPTURE_BYTES`] and uses per-monitor GDI
+/// clipping when spanning multiple monitors so L-shaped dead zones stay opaque black
+/// without allocating giant intermediate full-desktop compatible bitmaps.
 #[cfg(windows)]
 pub fn region(
-    _allowed: &crate::privacy::Allowed,
+    allowed: &crate::privacy::Allowed,
     left: i32,
     top: i32,
     width: i32,
@@ -269,12 +654,58 @@ pub fn region(
         return Err("that is not an area".to_string());
     }
 
-    // A drag across two 4K displays is already 33 megabytes of pixels. Beyond
-    // this something has gone wrong with the coordinates rather than somebody
-    // having asked for it.
-    const TOO_BIG: i64 = 64 * 1024 * 1024;
-    if (width as i64) * (height as i64) * 4 > TOO_BIG {
+    let total_bytes = (width as i64)
+        .checked_mul(height as i64)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "that area is too large to capture".to_string())?;
+    if total_bytes > MAX_CAPTURE_BYTES {
         return Err("that area is too large to capture".to_string());
+    }
+
+    let monitors = crate::display_map::enumerate_monitors(allowed);
+    let right = left.saturating_add(width);
+    let bottom = top.saturating_add(height);
+    let intersecting: Vec<(i32, i32, i32, i32)> = monitors
+        .iter()
+        .filter_map(|m| {
+            let ix = m.x.max(left);
+            let iy = m.y.max(top);
+            let ir = m.x.saturating_add(m.width as i32).min(right);
+            let ib = m.y.saturating_add(m.height as i32).min(bottom);
+            (ir > ix && ib > iy).then_some((ix, iy, ir - ix, ib - iy))
+        })
+        .collect();
+
+    if intersecting.len() >= 2 || (intersecting.len() == 1 && total_bytes > 64 * 1024 * 1024) {
+        let screen = Screen::open(allowed)?;
+        let mut pixels = vec![0u8; total_bytes as usize];
+        let mut slots = Vec::with_capacity(intersecting.len());
+        let target_w = width as usize;
+        for (ix, iy, iw, ih) in intersecting {
+            let dx = (ix - left) as usize;
+            let dy = (iy - top) as usize;
+            screen.read((ix, iy, iw as u32, ih as u32), |row, words| {
+                let dst_start = ((dy + row) * target_w + dx) * 4;
+                if let Some(dst) = pixels.get_mut(dst_start..dst_start + words.len() * 4) {
+                    for (o, &c) in dst.chunks_exact_mut(4).zip(words) {
+                        // Write BGRA8 matching `Shot::pixels` (`0x__RRGGBB` -> `[B, G, R, 255]`).
+                        o.copy_from_slice(&(c | 0xFF00_0000).to_le_bytes());
+                    }
+                }
+            })?;
+            slots.push(crate::display_map::PhysicalRect::new(
+                dx as i32,
+                dy as i32,
+                iw as u32,
+                ih as u32,
+            ));
+        }
+        opaque_gaps(&mut pixels, target_w, height as usize, &slots);
+        return Ok(Shot {
+            pixels,
+            width,
+            height,
+        });
     }
 
     // SAFETY: every handle created below is released on every path out,
@@ -579,6 +1010,116 @@ mod tests {
         .expect_err("should refuse");
 
         assert!(err.contains("too large"), "{err}");
+    }
+
+    #[test]
+    fn a_row_is_opaque_rgba_and_its_dimmed_words() {
+        let px = [0xAB_10_20_30u32, 0x00_FF_00_01];
+        let (mut out, mut dim_words) = ([0u8; 8], [0u32; 2]);
+        place_row(&px, &mut out, Some(&mut dim_words));
+        assert_eq!(out, [0x10, 0x20, 0x30, 255, 0xFF, 0, 1, 255]);
+        let mut again = [0u32; 2];
+        dim_row(&mut again, &out);
+        assert_eq!(dim_words, again);
+    }
+
+    #[test]
+    fn what_no_screen_covers_is_opaque_black() {
+        let (w, h) = (10usize, 6usize);
+        let slots = [
+            crate::display_map::PhysicalRect::new(4, 1, 6, 3),
+            crate::display_map::PhysicalRect::new(0, 0, 3, 6),
+        ];
+        let mut px = vec![0u8; w * h * 4];
+        opaque_gaps(&mut px, w, h, &slots);
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                let i = (y as usize * w + x as usize) * 4;
+                let covered = slots.iter().any(|s| s.contains((x, y)));
+                assert_eq!(px[i..i + 4], [0, 0, 0, if covered { 0 } else { 255 }]);
+            }
+        }
+    }
+
+    #[test]
+    fn multi_4k_region_over_64_mib_stitches_across_monitors_cleanly() {
+        // Two 4K displays side by side = 7680x2160x4 = 66,355,200 bytes (> old 64 MiB wall).
+        let left_panel = vec![0xAAu8; 3840 * 2160 * 4];
+        let right_panel = vec![0xBBu8; 3840 * 2160 * 4];
+        let shot = stitch_bgra_panels(
+            (0, 0, 7680, 2160),
+            &[
+                ((0, 0, 3840, 2160), &left_panel),
+                ((3840, 0, 3840, 2160), &right_panel),
+            ],
+        )
+        .expect("multi-4K stitch above 64 MiB succeeds");
+        assert_eq!(shot.width, 7680);
+        assert_eq!(shot.height, 2160);
+        assert_eq!(&shot.pixels[0..4], &[0xAA, 0xAA, 0xAA, 0xAA]);
+        let right_start = 3840 * 4;
+        assert_eq!(
+            &shot.pixels[right_start..right_start + 4],
+            &[0xBB, 0xBB, 0xBB, 0xBB]
+        );
+    }
+
+    #[test]
+    fn screen_and_area_reader_open_and_grab_under_privacy_permission() {
+        let allowed = crate::privacy::allowed_regardless();
+        let screen = Screen::open(&allowed).expect("screen dc");
+        screen
+            .read((0, 0, 0, 4), |_, _| panic!("empty read calls no row"))
+            .expect("empty read succeeds");
+
+        // Exercise real Win32 GdiMemory + BitBlt + GdiFlush + BGRA->RGBA read-back on a
+        // compatible DIB surface (works both interactively and in isolated non-UI desktops).
+        // SAFETY: compatible memory DC created from `screen.0` and kept alive for both reads.
+        unsafe {
+            let source = GdiMemory::new(screen.0, 8, 6).expect("compatible source DIB");
+            let px = std::slice::from_raw_parts_mut(source.bits.cast_mut(), 48);
+            for (i, p) in px.iter_mut().enumerate() {
+                let r = ((i * 5) & 0xFF) as u32;
+                let g = ((i * 7) & 0xFF) as u32;
+                let b = ((i * 11) & 0xFF) as u32;
+                *p = (r << 16) | (g << 8) | b;
+            }
+            let _ = windows::Win32::Graphics::Gdi::GdiFlush();
+
+            let mut got_rows = Vec::new();
+            Screen::read_dc(source.dc, (2, 1, 5, 3), |i, line| {
+                assert_eq!(i, got_rows.len());
+                got_rows.push(line.iter().map(|p| p & 0xFF_FFFF).collect::<Vec<u32>>());
+            })
+            .expect("read_dc succeeds");
+            let want_rows: Vec<Vec<u32>> = (1..4)
+                .map(|y| {
+                    px[y * 8 + 2..y * 8 + 7]
+                        .iter()
+                        .map(|p| p & 0xFF_FFFF)
+                        .collect()
+                })
+                .collect();
+            assert_eq!(got_rows, want_rows);
+
+            let reader = AreaReader::open(&allowed, (0, 0, 4, 3)).expect("area reader opens");
+            assert_eq!(reader.dimensions(), (4, 3));
+            let mut rgba = Vec::new();
+            reader
+                .grab_from_dc(source.dc, 1, 2, &mut rgba)
+                .expect("AreaReader grabs compatible DIB sub-rect");
+            assert_eq!(rgba.len(), 4 * 3 * 4);
+            // Pixel (1, 2) -> index 2*8 + 1 = 17 -> (85, 119, 187, 255)
+            assert_eq!(&rgba[0..4], &[85, 119, 187, 255]);
+            assert!(rgba.chunks_exact(4).all(|c| c[3] == 255));
+        }
+
+        if !crate::windows_list::on_screen_windows(&allowed).is_empty() {
+            let live = AreaReader::open(&allowed, (0, 0, 16, 16)).expect("live reader");
+            let mut rgba = Vec::new();
+            live.grab_into(&mut rgba).expect("grabs live desktop pixels");
+            assert_eq!(rgba.len(), 16 * 16 * 4);
+        }
     }
 }
 
