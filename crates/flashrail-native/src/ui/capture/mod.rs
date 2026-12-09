@@ -702,39 +702,147 @@ pub mod tiles {
         let xs = partition_axis(width, max_tile, x_breaks);
         let ys = partition_axis(height, max_tile, y_breaks);
         let mut tiles = Vec::with_capacity(xs.len() * ys.len());
-        let (max_x, max_y) = (width as i32 - 1, height as i32 - 1);
-
         for &(y0, y1) in &ys {
             for &(x0, x1) in &xs {
-                let tw = x1 - x0;
-                let th = y1 - y0;
-                let pw = tw + 2;
-                let ph = th + 2;
-                let mut bgra = Vec::with_capacity(pw as usize * ph as usize * 4);
-                for dy in -1..(th as i32 + 1) {
-                    let sy = (y0 as i32 + dy).clamp(0, max_y) as usize;
-                    let row = sy * width as usize;
-                    for dx in -1..(tw as i32 + 1) {
-                        let sx = (x0 as i32 + dx).clamp(0, max_x) as usize;
-                        let w = words[row + sx];
-                        bgra.extend_from_slice(&[
-                            (w & 0xFF) as u8,
-                            ((w >> 8) & 0xFF) as u8,
-                            ((w >> 16) & 0xFF) as u8,
-                            255,
-                        ]);
-                    }
-                }
-                tiles.push(PaddedTile {
-                    x: x0 as i32,
-                    y: y0 as i32,
-                    w: tw,
-                    h: th,
-                    image: bgra_to_render_image(pw, ph, bgra),
-                });
+                tiles.push(xrgb_tile(words, width, height, (x0, x1), (y0, y1)));
             }
         }
         tiles
+    }
+
+    /// One padded tile over the inner span `xs` x `ys` of a `width x height` word buffer.
+    fn xrgb_tile(
+        words: &[u32],
+        width: u32,
+        height: u32,
+        xs: (u32, u32),
+        ys: (u32, u32),
+    ) -> PaddedTile {
+        let (x0, x1) = xs;
+        let (y0, y1) = ys;
+        let (max_x, max_y) = (width as i32 - 1, height as i32 - 1);
+        let tw = x1 - x0;
+        let th = y1 - y0;
+        let pw = tw + 2;
+        let ph = th + 2;
+        let mut bgra = Vec::with_capacity(pw as usize * ph as usize * 4);
+        for dy in -1..(th as i32 + 1) {
+            let sy = (y0 as i32 + dy).clamp(0, max_y) as usize;
+            let row = sy * width as usize;
+            for dx in -1..(tw as i32 + 1) {
+                let sx = (x0 as i32 + dx).clamp(0, max_x) as usize;
+                let w = words[row + sx];
+                bgra.extend_from_slice(&[
+                    (w & 0xFF) as u8,
+                    ((w >> 8) & 0xFF) as u8,
+                    ((w >> 16) & 0xFF) as u8,
+                    255,
+                ]);
+            }
+        }
+        PaddedTile {
+            x: x0 as i32,
+            y: y0 as i32,
+            w: tw,
+            h: th,
+            image: bgra_to_render_image(pw, ph, bgra),
+        }
+    }
+
+    /// Side of the tiles a [`TileSet`] rebuilds independently.
+    pub const DIRTY_TILE_SIDE: u32 = 256;
+
+    /// A frame cut into [`DIRTY_TILE_SIDE`] padded tiles that remembers the words it was
+    /// built from, so the next frame rebuilds only the tiles whose pixels (padding
+    /// included) changed and reuses every other tile's image.
+    #[derive(Default)]
+    pub struct TileSet {
+        width: u32,
+        height: u32,
+        words: Vec<u32>,
+        xs: Vec<(u32, u32)>,
+        ys: Vec<(u32, u32)>,
+        tiles: Vec<PaddedTile>,
+    }
+
+    impl TileSet {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        pub fn tiles(&self) -> &[PaddedTile] {
+            &self.tiles
+        }
+
+        /// Brings the set up to `words` and returns how many tiles were rebuilt. A size
+        /// change rebuilds every tile.
+        pub fn update(&mut self, words: &[u32], width: u32, height: u32) -> usize {
+            if width == 0 || height == 0 {
+                *self = Self::default();
+                return 0;
+            }
+            assert!(
+                words.len() >= width as usize * height as usize,
+                "XRGB buffer too small for {width}x{height}"
+            );
+            let whole = (self.width, self.height) != (width, height);
+            if whole {
+                self.width = width;
+                self.height = height;
+                self.xs = partition_axis(width, DIRTY_TILE_SIDE, &[]);
+                self.ys = partition_axis(height, DIRTY_TILE_SIDE, &[]);
+                self.words = words[..width as usize * height as usize].to_vec();
+                self.tiles = Vec::with_capacity(self.xs.len() * self.ys.len());
+            }
+            let mut changed = Vec::new();
+            let mut index = 0;
+            for &ys in &self.ys {
+                for &xs in &self.xs {
+                    if whole
+                        || padded_region_differs(&self.words, words, width, height, xs, ys)
+                    {
+                        changed.push((index, xs, ys, xrgb_tile(words, width, height, xs, ys)));
+                    }
+                    index += 1;
+                }
+            }
+            let rebuilt = changed.len();
+            for (index, xs, ys, tile) in changed {
+                if whole {
+                    self.tiles.push(tile);
+                } else {
+                    copy_inner(&mut self.words, words, width, xs, ys);
+                    self.tiles[index] = tile;
+                }
+            }
+            rebuilt
+        }
+    }
+
+    fn padded_region_differs(
+        old: &[u32],
+        new: &[u32],
+        width: u32,
+        height: u32,
+        xs: (u32, u32),
+        ys: (u32, u32),
+    ) -> bool {
+        let left = xs.0.saturating_sub(1) as usize;
+        let right = (xs.1 + 1).min(width) as usize;
+        let top = ys.0.saturating_sub(1) as usize;
+        let bottom = (ys.1 + 1).min(height) as usize;
+        (top..bottom).any(|row| {
+            let at = row * width as usize;
+            old[at + left..at + right] != new[at + left..at + right]
+        })
+    }
+
+    fn copy_inner(old: &mut [u32], new: &[u32], width: u32, xs: (u32, u32), ys: (u32, u32)) {
+        for row in ys.0 as usize..ys.1 as usize {
+            let at = row * width as usize;
+            old[at + xs.0 as usize..at + xs.1 as usize]
+                .copy_from_slice(&new[at + xs.0 as usize..at + xs.1 as usize]);
+        }
     }
 
     #[cfg(test)]
@@ -871,6 +979,57 @@ pub mod tiles {
                 &b1[(t1_row1_idx + 5) * 4..(t1_row1_idx + 6) * 4],
                 &[7, 2, 51, 255]
             );
+        }
+
+        fn frame(width: u32, height: u32, seed: u32) -> Vec<u32> {
+            (0..width * height)
+                .map(|i| i.wrapping_mul(2654435761).wrapping_add(seed) & 0x00FF_FFFF)
+                .collect()
+        }
+
+        fn bytes(tiles: &[PaddedTile]) -> Vec<Vec<u8>> {
+            tiles
+                .iter()
+                .map(|t| t.image.as_bytes(0).unwrap().to_vec())
+                .collect()
+        }
+
+        #[test]
+        fn tile_set_rebuilds_nothing_when_the_frame_is_unchanged() {
+            let (w, h) = (700u32, 530u32);
+            let words = frame(w, h, 1);
+            let mut set = TileSet::new();
+            assert_eq!(set.update(&words, w, h), 9);
+            assert_eq!(set.tiles().len(), 9);
+            assert_eq!(set.update(&words, w, h), 0);
+        }
+
+        #[test]
+        fn tile_set_rebuilds_only_tiles_touching_a_changed_pixel_and_matches_a_full_build() {
+            let (w, h) = (700u32, 530u32);
+            let mut words = frame(w, h, 1);
+            let mut set = TileSet::new();
+            set.update(&words, w, h);
+            let inner = (300 * w + 300) as usize;
+            words[inner] ^= 0x00FF_00FF;
+            assert_eq!(set.update(&words, w, h), 1);
+            let seam = (255 * w + 100) as usize;
+            words[seam] ^= 0x0000_FFFF;
+            assert_eq!(set.update(&words, w, h), 2);
+            let full = build_padded_tiles_xrgb(&words, w, h, DIRTY_TILE_SIDE, &[], &[]);
+            assert_eq!(bytes(set.tiles()), bytes(&full));
+        }
+
+        #[test]
+        fn tile_set_rebuilds_everything_when_the_size_changes() {
+            let mut set = TileSet::new();
+            let a = frame(300, 300, 1);
+            let first = set.update(&a, 300, 300);
+            assert_eq!(first, 4);
+            let b = frame(300, 260, 1);
+            assert_eq!(set.update(&b, 300, 260), 4);
+            let full = build_padded_tiles_xrgb(&b, 300, 260, DIRTY_TILE_SIDE, &[], &[]);
+            assert_eq!(bytes(set.tiles()), bytes(&full));
         }
 
         #[test]
