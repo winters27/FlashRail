@@ -19,6 +19,7 @@ pub mod schedule;
 pub mod text_ui;
 
 pub mod markup;
+pub mod outcome;
 pub mod overlay;
 pub mod pin;
 pub mod raster;

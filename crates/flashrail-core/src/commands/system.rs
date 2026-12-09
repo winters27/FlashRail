@@ -116,7 +116,99 @@ pub async fn begin_capture(core: &'static Core) -> Result<(), String> {
 /// A presenter that cannot draw the overlay is asked before the screen is
 /// read and before the launcher is held, so nothing is taken or held for an
 /// overlay that will not appear.
+///
+/// `core.capturing` is held across the screen read and no longer. A capture
+/// overlay then holds `core.editor_open` for as long as it exists, in the
+/// frozen screen's slot until the window takes it ([`take_editor_held`]), so a
+/// second capture, a recording or a mark-up that starts meanwhile is refused
+/// with [`BUSY`] instead of wiping the first one's ink.
 pub async fn put_overlay_up(core: &'static crate::core::Core) -> Result<(), String> {
+    put_overlay_for(core, OverlayFor::Capture).await
+}
+
+/// The words a start is refused with while a capture or an editor is open.
+pub const BUSY: &str = "Finish what is open first, then try again.";
+
+/// What an open editor holds, inline or in a window of its own. Released when it drops.
+pub type EditorHeld = crate::workers::CaptureFlightGuard<'static>;
+
+/// What the capture window is put up for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayFor {
+    /// A capture, or an editor over the frozen screen: holds `editor_open`.
+    Capture,
+    /// The editor's eyedropper, over the screen frozen again. The editor already holds
+    /// `editor_open`, so this checks only `capturing` and never touches `editor_open`.
+    ColorPick,
+}
+
+fn refused_while_busy(
+    capturing: &crate::workers::CapturingFlag,
+    editor: &crate::workers::CapturingFlag,
+) -> Result<(), String> {
+    if capturing.is_capturing() || editor.is_capturing() {
+        Err(BUSY.to_string())
+    } else {
+        Ok(())
+    }
+}
+
+/// Refuses with [`BUSY`] while a grab or countdown is in flight or an editor exists: the check
+/// every capture, recording and mark-up start makes.
+pub fn refuse_when_busy(core: &'static Core) -> Result<(), String> {
+    refused_while_busy(&core.capturing, &core.editor_open)
+}
+
+/// The flag held across the screen read for `what`: a capture is refused while either flag is
+/// held, the eyedropper only while a grab is in flight.
+fn read_flight<'a>(
+    capturing: &'a crate::workers::CapturingFlag,
+    editor: &'a crate::workers::CapturingFlag,
+    what: OverlayFor,
+) -> Result<crate::workers::CaptureFlightGuard<'a>, String> {
+    if what == OverlayFor::Capture {
+        refused_while_busy(capturing, editor)?;
+    }
+    capturing.try_acquire().ok_or_else(|| BUSY.to_string())
+}
+
+/// The editor flag a session of `what` takes when it opens: only a capture does.
+fn editor_flight<'a>(
+    editor: &'a crate::workers::CapturingFlag,
+    what: OverlayFor,
+) -> Result<Option<crate::workers::CaptureFlightGuard<'a>>, String> {
+    match what {
+        OverlayFor::ColorPick => Ok(None),
+        OverlayFor::Capture => editor
+            .try_acquire()
+            .map(Some)
+            .ok_or_else(|| BUSY.to_string()),
+    }
+}
+
+/// Takes `editor_open` for an editor that opens without a frozen screen of its own: a picture
+/// opened from the recent list, a clip to annotate, the last region taken again.
+pub fn hold_editor(core: &'static Core) -> Result<EditorHeld, String> {
+    core.editor_open
+        .try_acquire()
+        .ok_or_else(|| BUSY.to_string())
+}
+
+/// Hands the capture overlay's `editor_open` to the window that shows the editor, which keeps it
+/// until the editor closes. `None` when the overlay holds none (an eyedropper, or already taken).
+pub fn take_editor_held(core: &'static Core) -> Option<EditorHeld> {
+    core.frozen
+        .0
+        .lock()
+        .ok()
+        .and_then(|mut held| held.as_mut().and_then(|frozen| frozen.editor.take()))
+}
+
+/// Freezes the screen and asks for the capture window for `what`.
+pub async fn put_overlay_for(
+    core: &'static crate::core::Core,
+    what: OverlayFor,
+) -> Result<(), String> {
     // Refused here as well as at the picture, which is not the same check
     // twice. The overlay is a full-screen thing somebody drags a rectangle
     // across, and putting it up in order to say no at the end of it would be
@@ -126,6 +218,8 @@ pub async fn put_overlay_up(core: &'static crate::core::Core) -> Result<(), Stri
     if !core.shell.can_open(crate::presenter::Window::Capture) {
         return Err(crate::presenter::NotNative(crate::presenter::Window::Capture).to_string());
     }
+
+    let flight = read_flight(&core.capturing, &core.editor_open, what)?;
 
     let (left, top, width, height) = core.platform.virtual_screen();
     if width <= 0 || height <= 0 {
@@ -148,6 +242,11 @@ pub async fn put_overlay_up(core: &'static crate::core::Core) -> Result<(), Stri
     })
     .await
     .map_err(|err| format!("the capture failed: {err}"))??;
+
+    // Taken before the read's flag is let go, so no start can slip between the two.
+    let editor = editor_flight(&core.editor_open, what)?;
+    drop(flight);
+
     *core
         .frozen
         .0
@@ -156,17 +255,23 @@ pub async fn put_overlay_up(core: &'static crate::core::Core) -> Result<(), Stri
         shot,
         left,
         top,
+        editor,
     });
 
     // The launcher stays where it is, and in the picture if that is what
     // somebody is after; a screenshot of Flashrail is a screenshot like any other.
     // The overlay is about to take the keyboard, which would otherwise read
-    // as clicking away, so the hold is taken before it is asked for.
-    crate::keep_main_through_capture(core);
+    // as clicking away, so the hold is taken before it is asked for. An eyedropper
+    // opens over an editor that already holds it.
+    if what == OverlayFor::Capture {
+        crate::keep_main_through_capture(core);
+    }
 
     if let Err(refused) = core.shell.open(crate::presenter::Window::Capture, "capture") {
         forget_frozen(core);
-        core.launcher.release_capture();
+        if what == OverlayFor::Capture {
+            core.launcher.release_capture();
+        }
         return Err(refused.to_string());
     }
 
@@ -243,10 +348,38 @@ pub struct FrozenScreen {
     /// can start at a negative x and y.
     pub left: i32,
     pub top: i32,
+    /// The overlay's `editor_open`, until the window that shows the editor takes it
+    /// ([`take_editor_held`]). Dropped with the frozen screen when the overlay never opened.
+    pub editor: Option<EditorHeld>,
 }
 
 #[derive(Default)]
 pub struct Frozen(pub std::sync::Mutex<Option<FrozenScreen>>);
+
+/// The frozen screen's origin and size and its bytes as the screen gave them, blue-green-red-alpha,
+/// with no PNG made: what the capture editor draws over.
+pub fn frozen_raw_snapshot(
+    core: &'static crate::core::Core,
+) -> Option<(i32, i32, i32, i32, Vec<u8>)> {
+    let held = core.frozen.0.lock().ok()?;
+    raw_of(held.as_ref()?)
+}
+
+fn raw_of(frozen: &FrozenScreen) -> Option<(i32, i32, i32, i32, Vec<u8>)> {
+    let (width, height) = (frozen.shot.width, frozen.shot.height);
+    let wanted = (width.max(0) as usize)
+        .checked_mul(height.max(0) as usize)?
+        .checked_mul(4)?;
+    (width > 0 && height > 0 && frozen.shot.pixels.len() == wanted).then(|| {
+        (
+            frozen.left,
+            frozen.top,
+            width,
+            height,
+            frozen.shot.pixels.clone(),
+        )
+    })
+}
 
 /// Raw frozen screen geometry + fast-encoded PNG for the native GPUI capture overlay.
 pub fn frozen_snapshot(core: &'static crate::core::Core) -> Option<(i32, i32, i32, i32, Vec<u8>)> {
@@ -484,6 +617,7 @@ pub async fn start_recording_region(
     format: crate::record::RecordFormat,
 ) -> Result<String, String> {
     crate::privacy::allow(&core.privacy)?;
+    refuse_when_busy(core)?;
     let cfg = crate::record::RecordConfig {
         region: Some(region),
         format,
@@ -1076,6 +1210,7 @@ pub fn pin_bytes(
 /// annotations if present, and closes `Window::Pin` so the topmost pin never
 /// occludes the editor canvas.
 pub fn reopen_pin_in_markup(core: &'static crate::core::Core) -> Result<(), String> {
+    refuse_when_busy(core)?;
     let editable = core
         .editable_markup
         .pin
@@ -1208,6 +1343,333 @@ pub fn thumb_rgba(img: &image::RgbaImage, width: u32, height: u32) -> image::Rgb
         height.max(1),
         image::imageops::FilterType::Triangle,
     )
+}
+
+/// What reading `img` for text or QR codes found. A plain body: it never dispatches or waits on
+/// a lane, so the capture host runs it from its own `Read` job.
+pub fn read_rgba(img: &image::RgbaImage, kind: crate::read::ReadKind) -> crate::read::ReadAnswer {
+    match kind {
+        crate::read::ReadKind::Qr => {
+            let codes = crate::qr::decode_codes(img);
+            if codes.is_empty() {
+                crate::read::ReadAnswer::Nothing
+            } else {
+                crate::read::ReadAnswer::Qr(codes)
+            }
+        }
+        crate::read::ReadKind::Text => {
+            text_answer(crate::ocr::read_text_rgba(img).map_err(|e| e.to_string()))
+        }
+    }
+}
+
+fn text_answer(read: Result<String, String>) -> crate::read::ReadAnswer {
+    match read {
+        Ok(text) if text.trim().is_empty() => crate::read::ReadAnswer::Nothing,
+        Ok(text) => crate::read::ReadAnswer::Text(text),
+        Err(why) => crate::read::ReadAnswer::Failed(why),
+    }
+}
+
+/// A rectangle as `(left, top, width, height)` in virtual-screen pixels.
+pub type Rect4 = (i32, i32, i32, i32);
+
+/// The file holding the rectangle the picker last took, beside the preferences.
+const LAST_REGION_FILE: &str = "last-region.json";
+
+/// Kept readable and beside its version, like the other small files a person may open.
+const LAST_REGION_SCHEMA: crate::json_store::Schema = crate::json_store::Schema {
+    version: 1,
+    shape: crate::json_store::Shape::Beside,
+    layout: crate::json_store::Layout::Readable,
+    unreadable: crate::json_store::Unreadable::KeepAside,
+    what: "the last captured region",
+};
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct LastRegionFile {
+    region: Option<[i32; 4]>,
+}
+
+/// What to say when "Capture last region" has nothing to take again.
+pub const NO_LAST_REGION: &str =
+    "Capture a region once; Capture last region then takes it again.";
+
+/// A rectangle a capture could have taken: positive size, and no edge past what `i32` math can
+/// reach.
+pub fn valid_region(r: [i32; 4]) -> bool {
+    let [x, y, w, h] = r;
+    w > 0
+        && h > 0
+        && w <= 1 << 16
+        && h <= 1 << 16
+        && x.checked_add(w).is_some()
+        && y.checked_add(h).is_some()
+        && x.abs() < 1 << 20
+        && y.abs() < 1 << 20
+}
+
+fn last_region_at(path: &std::path::Path) -> Option<[i32; 4]> {
+    let file: LastRegionFile = crate::json_store::load(path, &LAST_REGION_SCHEMA);
+    file.region.filter(|r| valid_region(*r))
+}
+
+/// Writes `region` when it is a region a capture could have taken and not the one already kept.
+fn remember_region_at(path: &std::path::Path, region: Rect4) -> bool {
+    let rect = [region.0, region.1, region.2, region.3];
+    if !valid_region(rect) || last_region_at(path) == Some(rect) {
+        return false;
+    }
+    let file = LastRegionFile { region: Some(rect) };
+    match crate::json_store::save_atomic(path, &file, &LAST_REGION_SCHEMA) {
+        Ok(()) => true,
+        Err(err) => {
+            crate::say!("the last captured region was not kept: {err}");
+            false
+        }
+    }
+}
+
+/// The rectangle the picker last took, if one was kept.
+pub fn last_region(core: &'static Core) -> Option<Rect4> {
+    last_region_at(&data_dir(core).join(LAST_REGION_FILE)).map(|r| (r[0], r[1], r[2], r[3]))
+}
+
+/// Keeps `region` for "Capture last region". Written on the save lane, off the caller's thread;
+/// the lane runs in order, so the newest wins. Refused with an `Err` while Flashrail is stopping.
+pub fn remember_region(core: &'static Core, region: Rect4) -> Result<(), String> {
+    let path = data_dir(core).join(LAST_REGION_FILE);
+    core.workers
+        .dispatch(&core.threads, crate::workers::WorkerKind::SaveCopy, move || {
+            remember_region_at(&path, region);
+        })
+}
+
+/// The screens as "Capture last region" read them.
+pub struct LastRegionShot {
+    /// The region to take again, in virtual-screen pixels.
+    pub region: Rect4,
+    /// Where the first pixel of `shot` is on the virtual screen.
+    pub left: i32,
+    pub top: i32,
+    /// Every screen.
+    pub shot: crate::capture::Shot,
+    /// The windows on screen, frontmost first, as the frozen picture shows them.
+    pub windows: Vec<crate::windows_list::OnScreenWindow>,
+}
+
+impl LastRegionShot {
+    /// The part of `shot` the region still covers: where it is in virtual-screen pixels and its
+    /// picture. `None` when no part of the region is on any screen now.
+    pub fn cut(&self) -> Option<(Rect4, crate::capture::Shot)> {
+        let local = (
+            self.region.0 - self.left,
+            self.region.1 - self.top,
+            self.region.2,
+            self.region.3,
+        );
+        let whole = (0, 0, self.shot.width, self.shot.height);
+        let (x, y, w, h) = crate::display_map::intersect_rect(local, whole)?;
+        let picture = self.shot.crop(x, y, w, h)?;
+        Some(((x + self.left, y + self.top, w, h), picture))
+    }
+}
+
+/// "Capture last region": every screen read with `core.capturing` held across the read, and the
+/// region kept from the last pick. Refused with [`BUSY`] while a capture or an editor is open,
+/// and with [`NO_LAST_REGION`] before there is one.
+pub async fn capture_last_region(core: &'static Core) -> Result<LastRegionShot, String> {
+    refuse_when_busy(core)?;
+    let region = last_region(core).ok_or_else(|| NO_LAST_REGION.to_string())?;
+    let allowed = crate::privacy::allow(&core.privacy)?;
+    let flight = core
+        .capturing
+        .try_acquire()
+        .ok_or_else(|| BUSY.to_string())?;
+
+    let (left, top, width, height) = core.platform.virtual_screen();
+    if width <= 0 || height <= 0 {
+        return Err("no screens were found".to_string());
+    }
+    let platform = core.platform.clone();
+    let (shot, windows) = tokio::task::spawn_blocking(move || {
+        let shot = platform.capture_region(&allowed, (left, top, width, height))?;
+        Ok::<_, String>((shot, crate::windows_list::on_screen_windows(&allowed)))
+    })
+    .await
+    .map_err(|err| format!("the capture failed: {err}"))??;
+    drop(flight);
+
+    Ok(LastRegionShot {
+        region,
+        left,
+        top,
+        shot,
+        windows,
+    })
+}
+
+/// What follows a region once it is taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AfterPlan {
+    /// The picture opens in the editor; otherwise it is copied and that is all.
+    pub opens_editor: bool,
+    /// The clipboard holds the picture before the editor opens.
+    pub copy_first: bool,
+}
+
+/// Routes a region by `after` and whether the switch key was held as it was picked: Edit opens
+/// the editor, Copy + edit copies first and opens it, Copy only copies. Holding the switch key
+/// does the other of open and not open.
+pub fn after_plan(shot: &crate::preferences::Screenshot, switch_held: bool) -> AfterPlan {
+    AfterPlan {
+        opens_editor: shot.opens_editor(switch_held),
+        copy_first: shot.after_mode() != crate::preferences::AfterCapture3::Edit,
+    }
+}
+
+/// The same for a scrolling capture, which has its own setting. Edit flipped into copy only is
+/// copied.
+pub fn scroll_after_plan(shot: &crate::preferences::Screenshot, flip: bool) -> AfterPlan {
+    use crate::preferences::AfterCapture3;
+    let mode = AfterCapture3::parse(&shot.capture.scroll_after_capture);
+    let opens_editor = (mode != AfterCapture3::CopyOnly) != flip;
+    AfterPlan {
+        opens_editor,
+        copy_first: mode != AfterCapture3::Edit || !opens_editor,
+    }
+}
+
+/// Where finished screenshots go when no folder is set: the Pictures folder's `FlashRail`, else
+/// `screenshots` in the data folder.
+pub fn screenshots_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Shell::{FOLDERID_Pictures, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+        // SAFETY: the known folder's name is the shell's allocation, read and freed here.
+        unsafe {
+            if let Ok(name) = SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None) {
+                let pictures = name.to_string().ok();
+                windows::Win32::System::Com::CoTaskMemFree(Some(name.0.cast()));
+                if let Some(base) = pictures.filter(|s| !s.is_empty()) {
+                    return std::path::PathBuf::from(base).join("FlashRail");
+                }
+            }
+        }
+    }
+    data_dir.join("screenshots")
+}
+
+/// Where a finished screenshot is written: the folder set in Settings (read as it is written),
+/// else `fallback`, named by the pattern from `facts`.
+pub fn screenshot_target(
+    shot: &crate::preferences::Screenshot,
+    fallback: std::path::PathBuf,
+    facts: crate::file_name::NameFacts,
+) -> crate::save::SaveTo {
+    crate::save::SaveTo::Folder {
+        folder: shot.folders.save_target(fallback),
+        pattern: shot.capture.file_name_pattern.clone(),
+        facts,
+        first_folder: shot.folders.save_directory.is_empty(),
+    }
+}
+
+/// The clip "Annotate last recording" opened: where it is, its first frame at its own size, and
+/// how long it runs when that is known.
+#[derive(Debug)]
+pub struct VideoOpened {
+    pub video: std::path::PathBuf,
+    pub frame: image::RgbaImage,
+    pub duration: Option<f32>,
+}
+
+/// What opening a clip to annotate came to.
+#[derive(Debug)]
+pub enum AnnotateAnswer {
+    Opened(VideoOpened),
+    NoRecording,
+    Failed(String),
+}
+
+/// What is said while a recording is being made or finished.
+pub const ANNOTATE_RECORDING_BUSY: &str =
+    "Stop the current recording first, and let its GIF finish.";
+
+fn recording_busy(phase: &crate::record::RecordPhase) -> bool {
+    use crate::record::RecordPhase;
+    matches!(
+        phase,
+        RecordPhase::Countdown { .. }
+            | RecordPhase::Recording
+            | RecordPhase::Paused
+            | RecordPhase::Finalizing
+    )
+}
+
+/// "Annotate last recording": finds the newest clip (`last` first when it is still there), reads
+/// its first frame and length on the `VideoOpen` lane, and answers on `reply`. Refused with
+/// [`BUSY`] while a capture or an editor is open, with [`ANNOTATE_RECORDING_BUSY`] while a
+/// recording is made, and with an `Err` while Flashrail is stopping (nothing is answered).
+pub fn annotate_last_recording(
+    core: &'static Core,
+    last: Option<std::path::PathBuf>,
+    reply: std::sync::mpsc::Sender<AnnotateAnswer>,
+) -> Result<(), String> {
+    refuse_when_busy(core)?;
+    if recording_busy(&core.recording.snapshot(core.paths.data_dir()).phase) {
+        return Err(ANNOTATE_RECORDING_BUSY.to_string());
+    }
+    let tickets = core.recording.tickets().as_atomic();
+    annotate_on(
+        &core.workers,
+        &core.threads,
+        tickets,
+        move || {
+            crate::ffmpeg::verify_in(core.paths.data_dir(), core.recording.ffmpeg_seen(), tickets)
+                .map_err(|fault| fault.words())
+        },
+        last,
+        core.recording.resolve_recordings_dir(core),
+        reply,
+    )
+}
+
+fn annotate_on(
+    workers: &crate::workers::Workers,
+    threads: &crate::threads::Threads,
+    tickets: &'static std::sync::atomic::AtomicU64,
+    ffmpeg: impl FnOnce() -> Result<crate::ffmpeg::VerifiedFfmpeg, String> + Send + 'static,
+    last: Option<std::path::PathBuf>,
+    folder: std::path::PathBuf,
+    reply: std::sync::mpsc::Sender<AnnotateAnswer>,
+) -> Result<(), String> {
+    workers.dispatch(threads, crate::workers::WorkerKind::VideoOpen, move || {
+        let answer = crate::workers::AnswerGuard::new(reply, || {
+            AnnotateAnswer::Failed("the clip could not be read".to_string())
+        });
+        let found = match crate::record::video::opened(last, &folder) {
+            crate::record::video::VideoOpenAnswer::NoRecording => AnnotateAnswer::NoRecording,
+            crate::record::video::VideoOpenAnswer::Opened(video) => {
+                let opened = ffmpeg().and_then(|ffmpeg| {
+                    let duration = crate::record::video::probe_duration(&ffmpeg, &video).ok();
+                    crate::record::video::extract_frame_at(&ffmpeg, &video, 0.0, tickets).map(
+                        |frame| VideoOpened {
+                            video: video.clone(),
+                            frame,
+                            duration,
+                        },
+                    )
+                });
+                match opened {
+                    Ok(opened) => AnnotateAnswer::Opened(opened),
+                    Err(why) => AnnotateAnswer::Failed(why),
+                }
+            }
+        };
+        answer.answer(found);
+    })
 }
 
 /// A pinned picture, and the size the window has to be to hold it.
@@ -1413,6 +1875,8 @@ pub fn mark_up(core: &'static crate::core::Core, entry: i64) -> Result<(), Strin
     if !core.shell.can_open(Window::Markup) {
         return Err(NotNative(Window::Markup).to_string());
     }
+
+    refuse_when_busy(core)?;
 
     let png = clipboard
         .store()
@@ -2160,5 +2624,395 @@ mod editor_jobs {
     #[test]
     fn a_picture_with_no_size_reads_no_words() {
         assert!(read_words_rgba(&RgbaImage::new(0, 0)).is_err());
+    }
+
+    #[test]
+    fn a_blank_picture_has_no_qr_code_to_read() {
+        let img = RgbaImage::from_pixel(64, 64, Rgba([255, 255, 255, 255]));
+        assert_eq!(
+            read_rgba(&img, crate::read::ReadKind::Qr),
+            crate::read::ReadAnswer::Nothing
+        );
+    }
+
+    #[test]
+    fn text_that_is_only_blanks_reads_as_nothing_and_a_failure_keeps_its_words() {
+        use crate::read::ReadAnswer;
+        assert_eq!(text_answer(Ok("  \n ".to_string())), ReadAnswer::Nothing);
+        assert_eq!(
+            text_answer(Ok("hello".to_string())),
+            ReadAnswer::Text("hello".to_string())
+        );
+        assert_eq!(
+            text_answer(Err("no language".to_string())),
+            ReadAnswer::Failed("no language".to_string())
+        );
+    }
+}
+
+#[cfg(test)]
+mod editor_flags {
+    use super::*;
+    use crate::workers::CapturingFlag;
+
+    #[test]
+    fn a_capture_is_refused_while_a_grab_or_an_editor_is_open() {
+        let (capturing, editor) = (CapturingFlag::new(), CapturingFlag::new());
+        assert!(read_flight(&capturing, &editor, OverlayFor::Capture).is_ok());
+
+        let grab = capturing.try_acquire().expect("free");
+        assert_eq!(
+            read_flight(&capturing, &editor, OverlayFor::Capture).err(),
+            Some(BUSY.to_string())
+        );
+        drop(grab);
+
+        let open = editor.try_acquire().expect("free");
+        assert_eq!(
+            read_flight(&capturing, &editor, OverlayFor::Capture).err(),
+            Some(BUSY.to_string())
+        );
+        assert_eq!(refused_while_busy(&capturing, &editor), Err(BUSY.to_string()));
+        drop(open);
+        assert_eq!(refused_while_busy(&capturing, &editor), Ok(()));
+    }
+
+    #[test]
+    fn the_flag_for_the_read_is_let_go_before_the_editor_one_is_kept() {
+        let (capturing, editor) = (CapturingFlag::new(), CapturingFlag::new());
+        let flight = read_flight(&capturing, &editor, OverlayFor::Capture).expect("free");
+        assert!(capturing.is_capturing());
+        let held = editor_flight(&editor, OverlayFor::Capture).expect("free");
+        assert!(held.is_some());
+        drop(flight);
+        assert!(!capturing.is_capturing(), "the read is over");
+        assert!(editor.is_capturing(), "the editor still holds its own");
+    }
+
+    #[test]
+    fn the_eyedropper_waits_only_for_a_grab_and_never_takes_the_editor_flag() {
+        let (capturing, editor) = (CapturingFlag::new(), CapturingFlag::new());
+        let open = editor.try_acquire().expect("free");
+
+        let flight = read_flight(&capturing, &editor, OverlayFor::ColorPick)
+            .expect("an open editor does not stop its own eyedropper");
+        assert!(matches!(editor_flight(&editor, OverlayFor::ColorPick), Ok(None)));
+        assert!(editor.is_capturing(), "the editor's flag is untouched");
+        assert!(
+            read_flight(&capturing, &editor, OverlayFor::ColorPick).is_err(),
+            "one grab at a time"
+        );
+        drop(flight);
+        drop(open);
+        assert!(!editor.is_capturing());
+    }
+
+    #[test]
+    fn a_second_editor_flag_is_refused_with_the_busy_words() {
+        let editor = CapturingFlag::new();
+        let _first = editor_flight(&editor, OverlayFor::Capture).expect("free");
+        assert_eq!(
+            editor_flight(&editor, OverlayFor::Capture).err(),
+            Some(BUSY.to_string())
+        );
+    }
+
+    fn frozen(width: i32, height: i32, bytes: usize) -> FrozenScreen {
+        FrozenScreen {
+            shot: crate::capture::Shot {
+                pixels: (0..bytes).map(|i| i as u8).collect(),
+                width,
+                height,
+            },
+            left: -4,
+            top: 7,
+            editor: None,
+        }
+    }
+
+    #[test]
+    fn the_raw_snapshot_is_the_screens_own_bytes_with_no_picture_made() {
+        let (left, top, width, height, bytes) = raw_of(&frozen(2, 2, 16)).expect("a snapshot");
+        assert_eq!((left, top, width, height), (-4, 7, 2, 2));
+        assert_eq!(bytes, (0..16).map(|i| i as u8).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_snapshot_of_a_screen_that_does_not_add_up_is_none() {
+        assert!(raw_of(&frozen(2, 2, 15)).is_none());
+        assert!(raw_of(&frozen(0, 2, 0)).is_none());
+    }
+
+    #[test]
+    fn the_editor_flag_stays_with_the_frozen_screen_until_the_window_takes_it() {
+        let editor: &'static CapturingFlag = Box::leak(Box::new(CapturingFlag::new()));
+        let mut screen = frozen(1, 1, 4);
+        screen.editor = editor.try_acquire();
+        let taken = screen.editor.take();
+        assert!(taken.is_some() && editor.is_capturing());
+        drop(screen);
+        assert!(editor.is_capturing(), "the screen going away keeps what the window took");
+        drop(taken);
+        assert!(!editor.is_capturing());
+    }
+}
+
+#[cfg(test)]
+mod last_region {
+    use super::*;
+
+    #[test]
+    fn only_a_rectangle_a_capture_could_have_taken_is_valid() {
+        assert!(valid_region([-1920, 0, 800, 600]));
+        assert!(!valid_region([0, 0, 0, 10]));
+        assert!(!valid_region([0, 0, 10, -1]));
+        assert!(!valid_region([0, 0, i32::MAX, 1]));
+        assert!(!valid_region([1 << 20, 0, 10, 10]));
+        assert!(!valid_region([i32::MAX, 0, 10, 10]));
+    }
+
+    #[test]
+    fn a_region_kept_is_read_back_and_the_same_one_is_not_written_twice() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let path = dir.path().join(LAST_REGION_FILE);
+        assert_eq!(last_region_at(&path), None, "nothing kept yet");
+
+        assert!(remember_region_at(&path, (-1920, 0, 800, 600)));
+        assert_eq!(last_region_at(&path), Some([-1920, 0, 800, 600]));
+        assert!(!remember_region_at(&path, (-1920, 0, 800, 600)), "already kept");
+
+        assert!(remember_region_at(&path, (5, 6, 7, 8)));
+        assert_eq!(last_region_at(&path), Some([5, 6, 7, 8]), "the newest wins");
+    }
+
+    #[test]
+    fn a_region_that_is_not_valid_is_never_kept() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let path = dir.path().join(LAST_REGION_FILE);
+        assert!(!remember_region_at(&path, (0, 0, 0, 0)));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_file_holding_an_impossible_region_reads_as_nothing_kept() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let path = dir.path().join(LAST_REGION_FILE);
+        std::fs::write(&path, r#"{"version":1,"region":[0,0,0,10]}"#).expect("written");
+        assert_eq!(last_region_at(&path), None);
+    }
+
+    fn screens() -> LastRegionShot {
+        LastRegionShot {
+            region: (-3, 1, 2, 1),
+            left: -4,
+            top: 0,
+            shot: crate::capture::Shot {
+                pixels: (0..32).map(|i| i as u8).collect(),
+                width: 4,
+                height: 2,
+            },
+            windows: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_region_is_cut_from_every_screen_where_it_was() {
+        let ((x, y, w, h), picture) = screens().cut().expect("on screen");
+        assert_eq!((x, y, w, h), (-3, 1, 2, 1));
+        assert_eq!((picture.width, picture.height), (2, 1));
+        assert_eq!(picture.pixels, (20..28).map(|i| i as u8).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_region_half_off_the_screens_is_cut_to_what_is_left() {
+        let mut at = screens();
+        at.region = (-5, 0, 3, 2);
+        let ((x, y, w, h), picture) = at.cut().expect("part of it is on screen");
+        assert_eq!((x, y, w, h), (-4, 0, 2, 2));
+        assert_eq!((picture.width, picture.height), (2, 2));
+    }
+
+    #[test]
+    fn a_region_no_screen_shows_any_more_cuts_nothing() {
+        let mut at = screens();
+        at.region = (100, 100, 10, 10);
+        assert!(at.cut().is_none());
+    }
+}
+
+#[cfg(test)]
+mod after_routing {
+    use super::*;
+    use crate::preferences::{AfterCapture, AfterCapture3, Screenshot};
+
+    fn after(mode: AfterCapture3) -> Screenshot {
+        let mut shot = Screenshot::default();
+        shot.after = if mode == AfterCapture3::CopyOnly {
+            AfterCapture::Copy
+        } else {
+            AfterCapture::Edit
+        };
+        shot.capture.copy_and_edit = mode == AfterCapture3::CopyAndEdit;
+        shot
+    }
+
+    #[test]
+    fn a_region_is_routed_by_the_after_capture_choice_and_the_switch_key() {
+        let plan = |mode, switch| {
+            let p = after_plan(&after(mode), switch);
+            (p.opens_editor, p.copy_first)
+        };
+        assert_eq!(plan(AfterCapture3::Edit, false), (true, false));
+        assert_eq!(plan(AfterCapture3::CopyAndEdit, false), (true, true));
+        assert_eq!(plan(AfterCapture3::CopyOnly, false), (false, true));
+        assert_eq!(plan(AfterCapture3::Edit, true), (false, false));
+        assert_eq!(plan(AfterCapture3::CopyOnly, true), (true, true));
+    }
+
+    #[test]
+    fn a_scrolling_capture_has_its_own_choice() {
+        let plan = |mode: AfterCapture3, flip| {
+            let mut shot = after(AfterCapture3::CopyOnly);
+            shot.capture.scroll_after_capture = mode.name().to_owned();
+            let p = scroll_after_plan(&shot, flip);
+            (p.opens_editor, p.copy_first)
+        };
+        assert_eq!(plan(AfterCapture3::Edit, false), (true, false));
+        assert_eq!(plan(AfterCapture3::Edit, true), (false, true), "flipped into copy only");
+        assert_eq!(plan(AfterCapture3::CopyAndEdit, false), (true, true));
+        assert_eq!(plan(AfterCapture3::CopyOnly, false), (false, true));
+        assert_eq!(plan(AfterCapture3::CopyOnly, true), (true, true));
+    }
+
+    #[test]
+    fn a_screenshot_is_named_by_the_pattern_and_remembers_the_first_folder_it_used() {
+        let facts = crate::file_name::NameFacts::at(chrono::Local::now(), 4, 3);
+        let mut shot = Screenshot::default();
+        let fallback = std::path::PathBuf::from("fallback");
+        let crate::save::SaveTo::Folder {
+            folder,
+            pattern,
+            first_folder,
+            ..
+        } = screenshot_target(&shot, fallback.clone(), facts.clone())
+        else {
+            panic!("a folder");
+        };
+        assert_eq!(folder.fallback, fallback);
+        assert_eq!(pattern, shot.capture.file_name_pattern);
+        assert!(first_folder, "no folder was ever set");
+
+        shot.folders.save_directory = "somewhere".to_owned();
+        let crate::save::SaveTo::Folder {
+            folder,
+            first_folder,
+            ..
+        } = screenshot_target(&shot, fallback, facts)
+        else {
+            panic!("a folder");
+        };
+        assert_eq!(folder.setting, "somewhere");
+        assert!(!first_folder);
+    }
+}
+
+#[cfg(test)]
+mod annotate_open {
+    use super::*;
+    use crate::ffmpeg::VerifiedFfmpeg;
+    use crate::threads::Threads;
+    use crate::workers::Workers;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    fn leaked_threads() -> &'static Threads {
+        Box::leak(Box::new(Threads::new().expect("runtime")))
+    }
+
+    fn leaked_tickets() -> &'static std::sync::atomic::AtomicU64 {
+        Box::leak(Box::new(std::sync::atomic::AtomicU64::new(1)))
+    }
+
+    fn open_with(
+        folder: &std::path::Path,
+        ffmpeg: impl FnOnce() -> Result<VerifiedFfmpeg, String> + Send + 'static,
+    ) -> AnnotateAnswer {
+        let threads = leaked_threads();
+        let workers = Workers::new();
+        let (reply, answered) = mpsc::channel();
+        annotate_on(
+            &workers,
+            threads,
+            leaked_tickets(),
+            ffmpeg,
+            None,
+            folder.to_path_buf(),
+            reply,
+        )
+        .expect("the open starts");
+        let got = answered
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the open answers");
+        workers.close_all();
+        let report = threads.stop_all(std::time::Instant::now() + Duration::from_secs(5));
+        assert!(report.not_stopped.is_empty(), "{report:?}");
+        got
+    }
+
+    #[test]
+    fn a_folder_with_no_clip_in_it_answers_no_recording_without_asking_for_ffmpeg() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let got = open_with(dir.path(), || panic!("ffmpeg is not needed for nothing"));
+        assert!(matches!(got, AnnotateAnswer::NoRecording), "{got:?}");
+    }
+
+    #[test]
+    fn a_clip_that_cannot_be_read_answers_why() {
+        let dir = tempfile::tempdir().expect("a folder");
+        std::fs::write(dir.path().join("clip.mp4"), b"not a video").expect("written");
+        let got = open_with(dir.path(), || Err("no ffmpeg here".to_string()));
+        assert!(matches!(&got, AnnotateAnswer::Failed(why) if why == "no ffmpeg here"), "{got:?}");
+    }
+
+    #[test]
+    fn a_job_that_panics_still_answers() {
+        let dir = tempfile::tempdir().expect("a folder");
+        std::fs::write(dir.path().join("clip.mp4"), b"not a video").expect("written");
+        let got = open_with(dir.path(), || panic!("simulated panic"));
+        assert!(matches!(got, AnnotateAnswer::Failed(_)), "{got:?}");
+    }
+
+    #[test]
+    fn an_open_is_refused_while_flashrail_is_stopping_and_answers_nothing() {
+        let threads = leaked_threads();
+        let workers = Workers::new();
+        let report = threads.stop_all(std::time::Instant::now() + Duration::from_secs(5));
+        assert!(report.not_stopped.is_empty(), "{report:?}");
+        let (reply, answered) = mpsc::channel();
+        let refused = annotate_on(
+            &workers,
+            threads,
+            leaked_tickets(),
+            || Err("never asked".to_string()),
+            None,
+            std::path::PathBuf::from("nowhere"),
+            reply,
+        );
+        assert!(refused.is_err());
+        assert!(answered.recv().is_err(), "nothing is answered for a refused open");
+    }
+
+    #[test]
+    fn a_recording_in_any_stage_but_idle_or_done_keeps_a_clip_from_being_annotated() {
+        use crate::record::RecordPhase;
+        assert!(!recording_busy(&RecordPhase::Idle));
+        assert!(!recording_busy(&RecordPhase::Done {
+            path: std::path::PathBuf::from("a.mp4")
+        }));
+        assert!(!recording_busy(&RecordPhase::Failed("x".to_string())));
+        assert!(recording_busy(&RecordPhase::Countdown { remaining: 3 }));
+        assert!(recording_busy(&RecordPhase::Recording));
+        assert!(recording_busy(&RecordPhase::Paused));
+        assert!(recording_busy(&RecordPhase::Finalizing));
     }
 }
