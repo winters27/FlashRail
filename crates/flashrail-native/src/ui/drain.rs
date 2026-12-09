@@ -21,19 +21,21 @@ use flashrail_core::launcher::place;
 use flashrail_core::presenter::{Dismiss, LauncherSize, Look, Summon};
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, Entity, Task, Window};
 use windows::core::BOOL;
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_TRANSITIONS_FORCEDISABLED,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
+    WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT,
 };
 
 use crate::shell::{is_visible, Command, NativeShell, Receiver, Sender};
@@ -41,6 +43,12 @@ use crate::ui::ask::{
     brain::CoreAskBrain, events::AskEvents, open_ask_window, OpenedAsk, ASK_LEAST, ASK_SIZE,
 };
 use crate::ui::brain::Brain;
+use crate::ui::capture::markup::{open_markup_window, OpenedMarkup, MARKUP_SIZE};
+use crate::ui::capture::overlay::{open_capture_window, OpenedCapture};
+use crate::ui::capture::pin::{open_pin_window, OpenedPin};
+use crate::ui::capture::record_hud::{
+    open_record_window, OpenedRecord, RECORD_COUNTDOWN_SIZE, RECORD_HUD_SIZE,
+};
 use crate::ui::confetti::{open_confetti_window, OpenedConfetti};
 use crate::ui::driver::{Driver, Input, Ops};
 use crate::ui::fold;
@@ -99,6 +107,14 @@ pub struct Presenter {
     ask: Option<OpenedAsk>,
     /// Transient transparent click-through Confetti overlay window.
     confetti: Option<OpenedConfetti>,
+    /// Native borderless virtual-screen Capture overlay (`Window::Capture`).
+    capture: Option<OpenedCapture>,
+    /// Native 13-tool Markup annotation studio (`Window::Markup`).
+    markup: Option<OpenedMarkup>,
+    /// Frameless always-on-top pinned screenshot window (`Window::Pin`).
+    pin: Option<OpenedPin>,
+    /// Native Recording Countdown / floating REC HUD (`Window::Record`).
+    record: Option<OpenedRecord>,
 }
 
 impl Presenter {
@@ -133,6 +149,10 @@ impl Presenter {
             settings: None,
             ask: None,
             confetti: None,
+            capture: None,
+            markup: None,
+            pin: None,
+            record: None,
         }
     }
 
@@ -207,6 +227,7 @@ pub fn spawn(
                 reap_dead_settings(&mut presenter);
                 reap_dead_ask(&mut presenter);
                 reap_dead_confetti(&mut presenter);
+                reap_dead_wave3(&mut presenter);
                 let command = match head.pop_front() {
                     Some(command) => command,
                     None => match receive.recv().await {
@@ -217,6 +238,7 @@ pub fn spawn(
                 reap_dead_settings(&mut presenter);
                 reap_dead_ask(&mut presenter);
                 reap_dead_confetti(&mut presenter);
+                reap_dead_wave3(&mut presenter);
                 match readiness(&presenter, &command, cx) {
                     Ready::Now => {}
                     Ready::Gone => {
@@ -305,6 +327,21 @@ fn readiness(presenter: &Presenter, command: &Command, cx: &mut AsyncApp) -> Rea
             | Command::OpenConfetti
             | Command::CloseConfetti(_)
             | Command::ConfettiClosed { .. }
+            | Command::OpenCapture
+            | Command::CloseCapture(_)
+            | Command::CaptureClosed { .. }
+            | Command::OpenMarkup
+            | Command::CloseMarkup(_)
+            | Command::MarkupClosed { .. }
+            | Command::OpenPin
+            | Command::ResizePin { .. }
+            | Command::SetPinOpacity { .. }
+            | Command::ClosePin(_)
+            | Command::PinClosed { .. }
+            | Command::OpenRecord
+            | Command::LayoutRecord { .. }
+            | Command::CloseRecord(_)
+            | Command::RecordClosed { .. }
     ) {
         return Ready::Now;
     }
@@ -487,7 +524,133 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
                 close_confetti(presenter, cx);
             }
         }
+        Command::OpenCapture => {
+            open_or_refresh_capture(presenter, cx);
+        }
+        Command::CloseCapture(done) => {
+            let hidden = close_capture(presenter, cx);
+            if let Some(h) = hidden.filter(|&raw| raw != 0) {
+                // Wait for DWM to flush the hidden overlay frame off the UI thread before
+                // releasing `take_overlay_down`, so live captures never photograph the overlay.
+                cx.background_executor()
+                    .spawn(async move {
+                        flashrail_core::capture::off_screen(h);
+                        let _ = done.try_send(());
+                    })
+                    .detach();
+            } else {
+                let _ = done.try_send(());
+            }
+        }
+        Command::CaptureClosed { hwnd: closed_hwnd } => {
+            if presenter
+                .capture
+                .as_ref()
+                .is_some_and(|c| c.hwnd == closed_hwnd)
+            {
+                presenter.capture = None;
+                presenter.shell.clear_capture(closed_hwnd);
+            }
+        }
+        Command::OpenMarkup => {
+            open_or_refresh_markup(presenter, cx);
+        }
+        Command::CloseMarkup(done) => {
+            close_markup(presenter, cx);
+            let _ = done.try_send(());
+        }
+        Command::MarkupClosed { hwnd: closed_hwnd } => {
+            if presenter
+                .markup
+                .as_ref()
+                .is_some_and(|m| m.hwnd == closed_hwnd)
+            {
+                presenter.markup = None;
+                presenter.shell.clear_markup(closed_hwnd);
+            }
+        }
+        Command::OpenPin => {
+            open_or_refresh_pin(presenter, cx);
+        }
+        Command::ResizePin { width, height } => {
+            if let Some(pin) = presenter.pin.as_ref() {
+                if pin.hwnd != 0 {
+                    let area = flashrail_core::placement::own_area(pin.hwnd).or_else(|| {
+                        flashrail_core::placement::area_for(
+                            flashrail_core::preferences::SummonOn::Primary,
+                        )
+                    });
+                    let (max_w, max_h) = area
+                        .map(|a| ((a.width() - 48).max(240), (a.height() - 48).max(160)))
+                        .unwrap_or((1600, 1000));
+                    // SAFETY: resizes our own pin window between GPUI updates.
+                    unsafe {
+                        let _ = SetWindowPos(
+                            hwnd(pin.hwnd),
+                            None,
+                            0,
+                            0,
+                            width.clamp(120, max_w),
+                            height.clamp(90, max_h),
+                            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+            }
+        }
+        Command::SetPinOpacity { alpha } => {
+            if let Some(pin) = presenter.pin.as_ref() {
+                if pin.hwnd != 0 {
+                    apply_layered_opacity(pin.hwnd, alpha);
+                }
+            }
+        }
+        Command::ClosePin(done) => {
+            close_pin(presenter, cx);
+            let _ = done.try_send(());
+        }
+        Command::PinClosed { hwnd: closed_hwnd } => {
+            if presenter
+                .pin
+                .as_ref()
+                .is_some_and(|p| p.hwnd == closed_hwnd)
+            {
+                presenter.pin = None;
+                presenter.shell.clear_pin(closed_hwnd);
+            }
+        }
+        Command::OpenRecord => {
+            open_or_refresh_record(presenter, cx);
+        }
+        Command::LayoutRecord { is_countdown } => {
+            if let Some(rec) = presenter.record.as_ref() {
+                if rec.hwnd != 0 {
+                    place_record_window(rec.hwnd, is_countdown);
+                }
+            }
+        }
+        Command::CloseRecord(done) => {
+            close_record(presenter, cx);
+            let _ = done.try_send(());
+        }
+        Command::RecordClosed { hwnd: closed_hwnd } => {
+            if presenter
+                .record
+                .as_ref()
+                .is_some_and(|r| r.hwnd == closed_hwnd)
+            {
+                presenter.record = None;
+                presenter.shell.clear_record(closed_hwnd);
+            }
+        }
         Command::Quit { restart } => {
+            if let Some(core) = presenter.core {
+                core.recording.discard();
+            }
+            close_record(presenter, cx);
+            close_pin(presenter, cx);
+            close_markup(presenter, cx);
+            close_capture(presenter, cx);
             close_confetti(presenter, cx);
             close_ask(presenter, cx);
             close_settings(presenter, cx);
@@ -672,6 +835,30 @@ fn restyle(presenter: &mut Presenter, before: &Look, cx: &mut AsyncApp) {
                 });
             });
         }
+    }
+    if let Some(cap) = presenter.capture.as_ref() {
+        let view = cap.view.clone();
+        let _ = cap.window.update(cx, |_, _, cx| {
+            view.update(cx, |v, cx| v.set_look(look, cx));
+        });
+    }
+    if let Some(mk) = presenter.markup.as_ref() {
+        let view = mk.view.clone();
+        let _ = mk.window.update(cx, |_, _, cx| {
+            view.update(cx, |v, cx| v.set_look(look, cx));
+        });
+    }
+    if let Some(pin) = presenter.pin.as_ref() {
+        let view = pin.view.clone();
+        let _ = pin.window.update(cx, |_, _, cx| {
+            view.update(cx, |v, cx| v.set_look(look, cx));
+        });
+    }
+    if let Some(rec) = presenter.record.as_ref() {
+        let view = rec.view.clone();
+        let _ = rec.window.update(cx, |_, _, cx| {
+            view.update(cx, |v, cx| v.set_look(look, cx));
+        });
     }
 }
 
@@ -1239,6 +1426,566 @@ fn close_confetti(presenter: &mut Presenter, cx: &mut AsyncApp) {
     });
     drop(opened);
     presenter.shell.clear_confetti(c_hwnd);
+}
+
+fn reap_dead_wave3(presenter: &mut Presenter) {
+    if let Some(c) = presenter.capture.as_ref() {
+        let alive = c.hwnd != 0 && unsafe { IsWindow(Some(hwnd(c.hwnd))) }.as_bool();
+        if !alive {
+            let dead = c.hwnd;
+            presenter.capture = None;
+            presenter.shell.clear_capture(dead);
+            if let Some(core) = presenter.core {
+                flashrail_core::commands::system::cancel_overlay(core);
+            }
+        }
+    }
+    if let Some(m) = presenter.markup.as_ref() {
+        let alive = m.hwnd != 0 && unsafe { IsWindow(Some(hwnd(m.hwnd))) }.as_bool();
+        if !alive {
+            let dead = m.hwnd;
+            presenter.markup = None;
+            presenter.shell.clear_markup(dead);
+            if let Some(core) = presenter.core {
+                flashrail_core::commands::system::forget_marking(core);
+            }
+        }
+    }
+    if let Some(p) = presenter.pin.as_ref() {
+        let alive = p.hwnd != 0 && unsafe { IsWindow(Some(hwnd(p.hwnd))) }.as_bool();
+        if !alive {
+            let dead = p.hwnd;
+            presenter.pin = None;
+            presenter.shell.clear_pin(dead);
+            if let Some(core) = presenter.core {
+                flashrail_core::commands::system::forget_pin(core);
+            }
+        }
+    }
+    if let Some(r) = presenter.record.as_ref() {
+        let alive = r.hwnd != 0 && unsafe { IsWindow(Some(hwnd(r.hwnd))) }.as_bool();
+        if !alive {
+            let dead = r.hwnd;
+            presenter.record = None;
+            presenter.shell.clear_record(dead);
+            if let Some(core) = presenter.core {
+                core.recording.discard();
+            }
+        }
+    }
+}
+
+fn apply_topmost_borderless(raw_hwnd: isize, x: i32, y: i32, w: i32, h: i32, activate: bool) {
+    let h_win = hwnd(raw_hwnd);
+    // SAFETY: applies borderless topmost styles and positions our own window outside GPUI updates.
+    unsafe {
+        let current = GetWindowLongPtrW(h_win, GWL_EXSTYLE);
+        let bits = (WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0) as isize;
+        let _ = SetWindowLongPtrW(h_win, GWL_EXSTYLE, current | bits);
+        let no_fade = BOOL(1);
+        let _ = DwmSetWindowAttribute(
+            h_win,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            &no_fade as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&no_fade) as u32,
+        );
+        let flags = if activate {
+            SWP_SHOWWINDOW | SWP_FRAMECHANGED
+        } else {
+            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED
+        };
+        let _ = SetWindowPos(h_win, Some(HWND_TOPMOST), x, y, w, h, flags);
+        let _ = ShowWindow(h_win, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
+    }
+}
+
+/// Applies real OS-level layered window opacity (`WS_EX_LAYERED` + `LWA_ALPHA`).
+fn apply_layered_opacity(raw_hwnd: isize, alpha: u8) {
+    let h_win = hwnd(raw_hwnd);
+    // SAFETY: updates extended style & alpha on our own Pin window between GPUI updates.
+    unsafe {
+        let current = GetWindowLongPtrW(h_win, GWL_EXSTYLE);
+        let layered = WS_EX_LAYERED.0 as isize;
+        if (current & layered) == 0 {
+            let _ = SetWindowLongPtrW(h_win, GWL_EXSTYLE, current | layered);
+        }
+        let _ = SetLayeredWindowAttributes(h_win, COLORREF(0), alpha, LWA_ALPHA);
+    }
+}
+
+/// Applies clean Windows 11 DWM rounded corners (used for the Recording HUD and shot harness).
+pub(crate) fn apply_rounded_corners_between_updates(raw_hwnd: isize) {
+    let h_win = hwnd(raw_hwnd);
+    let rounded = DWMWCP_ROUND;
+    // SAFETY: sets corner preference on our own window outside any GPUI update.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            h_win,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &rounded as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&rounded) as u32,
+        );
+    }
+}
+
+/// Excludes our Recording HUD from screen-capture APIs (`gdigrab` / DXGI) so it
+/// never appears inside the user's recorded MP4/MKV/GIF.
+fn exclude_window_from_capture(raw_hwnd: isize) {
+    let h_win = hwnd(raw_hwnd);
+    // SAFETY: sets display affinity on our own Recording HUD window between GPUI updates.
+    unsafe {
+        let _ = SetWindowDisplayAffinity(h_win, WDA_EXCLUDEFROMCAPTURE);
+    }
+}
+
+fn place_record_window(raw_hwnd: isize, is_countdown: bool) {
+    let logical = if is_countdown {
+        RECORD_COUNTDOWN_SIZE
+    } else {
+        RECORD_HUD_SIZE
+    };
+    let area = flashrail_core::placement::area_for(flashrail_core::preferences::SummonOn::Primary);
+    let scale = area.map(monitor_dpi_scale).unwrap_or(1.0);
+    let pw = (logical.0 * scale).round() as i32;
+    let ph = (logical.1 * scale).round() as i32;
+    let (x, y) = match area {
+        Some(a) if is_countdown => flashrail_core::placement::centred_in(a, pw, ph),
+        Some(a) => (a.left + (a.width() - pw) / 2, a.bottom - ph - 32),
+        None => (200, 120),
+    };
+    apply_topmost_borderless(raw_hwnd, x, y, pw, ph, is_countdown);
+    apply_rounded_corners_between_updates(raw_hwnd);
+}
+
+fn open_or_refresh_capture(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    // Always reopen cleanly with the latest frozen desktop snapshot.
+    close_capture(presenter, cx);
+    let Some(core) = presenter.core else {
+        return;
+    };
+    let (left, top, width, height, frozen_png) =
+        match flashrail_core::commands::system::frozen_snapshot(core) {
+            Some(snap) => (snap.0, snap.1, snap.2, snap.3, Some(snap.4)),
+            None => {
+                let (l, t, w, h) = core.platform.virtual_screen();
+                (l, t, w, h, None)
+            }
+        };
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    let area = flashrail_core::placement::Area {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    };
+    let scale = monitor_dpi_scale(area) as f32;
+    let log_w = (width as f32 / scale).max(320.0);
+    let log_h = (height as f32 / scale).max(240.0);
+    let purpose = flashrail_core::commands::system::overlay_purpose(core);
+    let targets = flashrail_core::commands::system::capture_targets_of(
+        core,
+        flashrail_core::windowing::list(),
+    );
+    let (click_a_window, after_capture) = core
+        .prefs
+        .inner
+        .try_lock()
+        .map(|p| (p.screenshot.click_a_window, p.screenshot.after))
+        .unwrap_or((true, flashrail_core::preferences::AfterCapture::Copy));
+    let send_closed = presenter.send.clone();
+    let on_close: Arc<dyn Fn(isize) + Send + Sync> = Arc::new(move |closed_hwnd| {
+        flashrail_core::commands::system::cancel_overlay(core);
+        send_closed.send(Command::CaptureClosed { hwnd: closed_hwnd });
+    });
+
+    let opened = cx.update(|cx| {
+        let display_id = display_id_for_area(area, cx);
+        open_capture_window(
+            Some(core),
+            presenter.look,
+            presenter.loaded,
+            purpose,
+            after_capture,
+            (left, top),
+            (width, height),
+            (log_w, log_h),
+            display_id,
+            frozen_png,
+            targets,
+            click_a_window,
+            Some(on_close),
+            cx,
+        )
+    });
+
+    match opened {
+        Ok(opened) => {
+            let h = opened.hwnd;
+            apply_topmost_borderless(h, left, top, width, height, true);
+            let took = flashrail_core::summon::force_foreground(hwnd(h));
+            flashrail_core::commands::system::overlay_shown(core, took);
+            presenter.shell.set_capture(h);
+            presenter.capture = Some(opened);
+        }
+        Err(why) => flashrail_core::say!("could not open capture overlay: {why}"),
+    }
+}
+
+fn close_capture(presenter: &mut Presenter, cx: &mut AsyncApp) -> Option<isize> {
+    let opened = presenter.capture.take()?;
+    let h = opened.hwnd;
+    if h != 0 {
+        // Hide immediately before removing so `capture::off_screen(h)` observes !IsWindowVisible.
+        // SAFETY: hides our own capture overlay window between GPUI updates.
+        let _ = unsafe { ShowWindow(hwnd(h), SW_HIDE) };
+    }
+    let view = opened.view.clone();
+    let _ = opened.window.update(cx, |_, window, cx| {
+        view.update(cx, |v, cx| v.will_close(window, cx));
+        window.remove_window();
+    });
+    drop(opened);
+    presenter.shell.clear_capture(h);
+    Some(h)
+}
+
+fn open_or_refresh_markup(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(core) = presenter.core else {
+        return;
+    };
+    let Some((png, editable)) = flashrail_core::commands::system::marking_snapshot(core) else {
+        return;
+    };
+
+    if let Some(existing) = presenter.markup.as_ref() {
+        let alive = existing.hwnd != 0 && unsafe { IsWindow(Some(hwnd(existing.hwnd))) }.as_bool();
+        if alive {
+            let m_view = existing.view.clone();
+            let m_hwnd = existing.hwnd;
+            let loaded_ok = existing
+                .window
+                .update(cx, |_, window, cx| {
+                    let res =
+                        m_view.update(cx, |v, cx| v.load_image(png.clone(), editable.clone(), cx));
+                    window.refresh();
+                    res.is_ok()
+                })
+                .unwrap_or(false);
+            if loaded_ok {
+                if unsafe { IsIconic(hwnd(m_hwnd)) }.as_bool() {
+                    let _ = unsafe { ShowWindow(hwnd(m_hwnd), SW_RESTORE) };
+                } else {
+                    let _ = unsafe { ShowWindow(hwnd(m_hwnd), SW_SHOW) };
+                }
+                let _ = flashrail_core::summon::force_foreground(hwnd(m_hwnd));
+                return;
+            }
+        }
+        close_markup(presenter, cx);
+    }
+
+    let area = flashrail_core::placement::area_for(flashrail_core::preferences::SummonOn::Cursor)
+        .or_else(|| {
+            (presenter.hwnd != 0)
+                .then(|| flashrail_core::placement::own_area(presenter.hwnd))
+                .flatten()
+        });
+    let scale = area.map(monitor_dpi_scale).unwrap_or(1.0);
+    let work_logical = area
+        .map(|a| (f64::from(a.width()) / scale, f64::from(a.height()) / scale))
+        .unwrap_or((1920.0, 1080.0));
+    let log_w = MARKUP_SIZE.0.min((work_logical.0 - 48.0).max(760.0));
+    let log_h = MARKUP_SIZE.1.min((work_logical.1 - 48.0).max(520.0));
+
+    let prefs = core
+        .prefs
+        .inner
+        .try_lock()
+        .map(|p| p.screenshot.clone())
+        .unwrap_or_default();
+    let send_closed = presenter.send.clone();
+    let on_close: Arc<dyn Fn(isize) + Send + Sync> = Arc::new(move |closed_hwnd| {
+        flashrail_core::commands::system::forget_marking(core);
+        send_closed.send(Command::MarkupClosed { hwnd: closed_hwnd });
+    });
+
+    let opened = cx.update(|cx| {
+        open_markup_window(
+            Some(core),
+            presenter.look,
+            presenter.loaded,
+            prefs,
+            png,
+            editable,
+            Some(on_close),
+            cx,
+        )
+    });
+
+    match opened {
+        Ok(opened) => {
+            let h = opened.hwnd;
+            // Place Markup as a normal (NON-topmost) window centered on the cursor's monitor.
+            let w_phys = (log_w * scale).round() as i32;
+            let h_phys = (log_h * scale).round() as i32;
+            if let Some(a) = area {
+                let (x, y) = flashrail_core::placement::centred_in(a, w_phys, h_phys);
+                // SAFETY: moves/resizes our own hidden normal Markup window outside GPUI updates.
+                let _ = unsafe {
+                    SetWindowPos(
+                        hwnd(h),
+                        None,
+                        x,
+                        y,
+                        w_phys,
+                        h_phys,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    )
+                };
+            }
+            presenter.shell.set_markup(h);
+            presenter.markup = Some(opened);
+            // SAFETY: shows our newly opened normal Markup window outside GPUI updates.
+            let _ = unsafe { ShowWindow(hwnd(h), SW_SHOW) };
+            let _ = flashrail_core::summon::force_foreground(hwnd(h));
+        }
+        Err(why) => flashrail_core::say!("could not open markup studio: {why}"),
+    }
+}
+
+fn close_markup(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(opened) = presenter.markup.take() else {
+        return;
+    };
+    let h = opened.hwnd;
+    let view = opened.view.clone();
+    let _ = opened.window.update(cx, |_, window, cx| {
+        view.update(cx, |v, cx| {
+            v.mark_allow_close();
+            v.will_close(window, cx);
+        });
+        window.remove_window();
+    });
+    drop(opened);
+    presenter.shell.clear_markup(h);
+}
+
+fn open_or_refresh_pin(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(core) = presenter.core else {
+        return;
+    };
+    let Some((png, w, h, has_editable)) = flashrail_core::commands::system::pin_snapshot(core)
+    else {
+        return;
+    };
+    let area = flashrail_core::placement::area_for(flashrail_core::preferences::SummonOn::Cursor)
+        .or_else(|| {
+            flashrail_core::placement::area_for(flashrail_core::preferences::SummonOn::Primary)
+        });
+    let scale = area.map(monitor_dpi_scale).unwrap_or(1.0);
+    let (max_w, max_h) = area
+        .map(|a| (f64::from(a.width() - 96).max(320.0), f64::from(a.height() - 96).max(240.0)))
+        .unwrap_or((1440.0, 900.0));
+    let initial_scale = (max_w / f64::from(w.max(1)))
+        .min(max_h / f64::from(h.max(1)))
+        .min(1.0)
+        .clamp(0.25, 2.0);
+    let fit = flashrail_core::commands::system::fit_pin(core, initial_scale).ok();
+    let phys_w = fit
+        .map(|f| f.width as i32)
+        .unwrap_or((f64::from(w) * initial_scale).round() as i32)
+        .clamp(180, max_w as i32);
+    let phys_h = fit
+        .map(|f| f.height as i32)
+        .unwrap_or((f64::from(h) * initial_scale).round() as i32)
+        .clamp(120, max_h as i32);
+    let (px_x, px_y) = match area {
+        Some(a) => flashrail_core::placement::centred_in(a, phys_w, phys_h),
+        None => (140, 120),
+    };
+
+    if let Some(existing) = presenter.pin.as_ref() {
+        let alive = existing.hwnd != 0 && unsafe { IsWindow(Some(hwnd(existing.hwnd))) }.as_bool();
+        if alive {
+            let p_view = existing.view.clone();
+            let p_hwnd = existing.hwnd;
+            let replaced = existing
+                .window
+                .update(cx, |_, window, cx| {
+                    p_view.update(cx, |v, cx| {
+                        v.replace_image(png.clone(), w, h, initial_scale, has_editable, cx)
+                    });
+                    window.refresh();
+                })
+                .is_ok();
+            if replaced {
+                apply_topmost_borderless(p_hwnd, px_x, px_y, phys_w, phys_h, true);
+                apply_layered_opacity(p_hwnd, 255);
+                return;
+            }
+        }
+        close_pin(presenter, cx);
+    }
+
+    let send_resize = presenter.send.clone();
+    let on_resize: Arc<dyn Fn(i32, i32) + Send + Sync> = Arc::new(move |rw, rh| {
+        send_resize.send(Command::ResizePin {
+            width: rw,
+            height: rh,
+        });
+    });
+    let send_opacity = presenter.send.clone();
+    let on_opacity: Arc<dyn Fn(u8) + Send + Sync> = Arc::new(move |alpha| {
+        send_opacity.send(Command::SetPinOpacity { alpha });
+    });
+    let send_closed = presenter.send.clone();
+    let on_close: Arc<dyn Fn(isize) + Send + Sync> = Arc::new(move |closed_hwnd| {
+        flashrail_core::commands::system::forget_pin(core);
+        send_closed.send(Command::PinClosed { hwnd: closed_hwnd });
+    });
+
+    let opened = cx.update(|cx| {
+        open_pin_window(
+            Some(core),
+            presenter.look,
+            presenter.loaded,
+            png,
+            w,
+            h,
+            initial_scale,
+            ((phys_w as f64 / scale) as f32, (phys_h as f64 / scale) as f32),
+            has_editable,
+            Some(on_resize),
+            Some(on_opacity),
+            Some(on_close),
+            cx,
+        )
+    });
+
+    match opened {
+        Ok(opened) => {
+            let raw = opened.hwnd;
+            apply_topmost_borderless(raw, px_x, px_y, phys_w, phys_h, true);
+            presenter.shell.set_pin(raw);
+            presenter.pin = Some(opened);
+        }
+        Err(why) => flashrail_core::say!("could not open pin window: {why}"),
+    }
+}
+
+fn close_pin(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(opened) = presenter.pin.take() else {
+        return;
+    };
+    let h = opened.hwnd;
+    let view = opened.view.clone();
+    let _ = opened.window.update(cx, |_, window, cx| {
+        view.update(cx, |v, cx| v.will_close(window, cx));
+        window.remove_window();
+    });
+    drop(opened);
+    presenter.shell.clear_pin(h);
+}
+
+fn open_or_refresh_record(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(core) = presenter.core else {
+        return;
+    };
+    let phase = core.recording.snapshot(core.paths.data_dir()).phase;
+    if matches!(
+        phase,
+        flashrail_core::recording::RecordPhase::Idle
+            | flashrail_core::recording::RecordPhase::Done { .. }
+    ) {
+        close_record(presenter, cx);
+        return;
+    }
+    let is_countdown = matches!(
+        phase,
+        flashrail_core::recording::RecordPhase::Countdown { .. }
+    );
+
+    // Resize & sync in-place when transitioning Countdown -> REC HUD (avoids flicker / handle race).
+    if let Some(existing) = presenter.record.as_ref() {
+        let alive = existing.hwnd != 0 && unsafe { IsWindow(Some(hwnd(existing.hwnd))) }.as_bool();
+        if alive {
+            let r_view = existing.view.clone();
+            let r_hwnd = existing.hwnd;
+            let synced = existing
+                .window
+                .update(cx, |_, window, cx| {
+                    r_view.update(cx, |v, cx| v.sync_from_core(cx));
+                    window.refresh();
+                })
+                .is_ok();
+            if synced {
+                place_record_window(r_hwnd, is_countdown);
+                return;
+            }
+        }
+        close_record(presenter, cx);
+    }
+
+    let reduce_motion = presenter.brain.system_settings().reduce_motion;
+    let logical = if is_countdown {
+        RECORD_COUNTDOWN_SIZE
+    } else {
+        RECORD_HUD_SIZE
+    };
+    let send_layout = presenter.send.clone();
+    let on_layout: Arc<dyn Fn(bool) + Send + Sync> = Arc::new(move |countdown| {
+        send_layout.send(Command::LayoutRecord {
+            is_countdown: countdown,
+        });
+    });
+    let core_opt = presenter.core;
+    let send_closed = presenter.send.clone();
+    let on_close: Arc<dyn Fn(isize) + Send + Sync> = Arc::new(move |closed_hwnd| {
+        if let Some(core) = core_opt {
+            core.recording.discard();
+        }
+        send_closed.send(Command::RecordClosed { hwnd: closed_hwnd });
+    });
+
+    let opened = cx.update(|cx| {
+        open_record_window(
+            presenter.core,
+            presenter.look,
+            presenter.loaded,
+            reduce_motion,
+            logical,
+            Some(on_layout),
+            Some(on_close),
+            cx,
+        )
+    });
+
+    match opened {
+        Ok(opened) => {
+            let h = opened.hwnd;
+            exclude_window_from_capture(h);
+            place_record_window(h, is_countdown);
+            presenter.shell.set_record(h);
+            presenter.record = Some(opened);
+        }
+        Err(why) => flashrail_core::say!("could not open recording HUD: {why}"),
+    }
+}
+
+fn close_record(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(opened) = presenter.record.take() else {
+        return;
+    };
+    let h = opened.hwnd;
+    let view = opened.view.clone();
+    let _ = opened.window.update(cx, |_, window, cx| {
+        view.update(cx, |v, _| v.will_close());
+        window.remove_window();
+    });
+    drop(opened);
+    presenter.shell.clear_record(h);
 }
 
 /// Closes an open Settings window cleanly, flushing pending edits and dropping

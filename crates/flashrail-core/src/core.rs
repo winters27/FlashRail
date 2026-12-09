@@ -198,8 +198,12 @@ pub struct Core {
     pub choosing: crate::commands::system::Choosing,
     /// The picture the markup window is working on.
     pub marking: crate::commands::system::Marking,
+    /// Optional live annotation state attached to the markup or pin window.
+    pub editable_markup: crate::commands::system::EditableMarking,
     /// The picture the pin window is showing.
     pub pinning: crate::commands::system::Pinning,
+    /// Screen video & GIF recording service.
+    pub recording: crate::recording::RecordingService,
     /// The Parakeet model, loaded by the first dictation that uses it and let go when idle.
     pub parakeet: crate::dictation::parakeet::Parakeet,
     /// Every action Flashrail ships, and those extensions and MCP servers add.
@@ -416,7 +420,9 @@ impl Core {
             frozen: crate::commands::system::Frozen::default(),
             choosing: crate::commands::system::Choosing::default(),
             marking: crate::commands::system::Marking::default(),
+            editable_markup: crate::commands::system::EditableMarking::default(),
             pinning: crate::commands::system::Pinning::default(),
+            recording: crate::recording::RecordingService::default(),
             parakeet: crate::dictation::parakeet::Parakeet::default(),
             actions: crate::actions::builtins(),
             hotkeys: crate::hotkey_host::Host::default(),
@@ -483,6 +489,7 @@ impl Core {
     /// `stopping` is set before the stop begins, so a `start` racing it starts nothing.
     pub fn shutdown(&self) -> &StopReport {
         self.stopping.store(true, Ordering::SeqCst);
+        self.recording.discard();
         self.stopped.get_or_init(|| {
             let deadline = Instant::now() + SHUTDOWN_BOUND;
             // Every question first: each asker hears Quit, and what each owes at a quit (a

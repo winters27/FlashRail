@@ -57,6 +57,7 @@ pub enum Window {
     Markup,
     Capture,
     Pin,
+    Record,
     Note,
     Dictation,
     Confetti,

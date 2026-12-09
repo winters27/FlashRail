@@ -2,6 +2,7 @@
 
 pub mod ask;
 pub mod brain;
+pub mod capture;
 pub mod clipboard;
 pub mod confetti;
 pub mod dialog;
@@ -31,6 +32,7 @@ pub mod uia;
 pub mod wave1_shot;
 pub mod wave2_list;
 pub mod wave2_shot;
+pub mod wave3_shot;
 pub mod widgets;
 pub mod workspace;
 

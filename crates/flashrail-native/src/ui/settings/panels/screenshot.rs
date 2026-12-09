@@ -7,7 +7,7 @@ use gpui_kit::{div, prelude::*, px, rgb, ClickEvent, Context, Div, Hsla, SharedS
 
 use crate::ui::guard::guard;
 use crate::ui::settings::controls::{
-    key_recorder, notice_banner, section, segmented, slider, text_field, toggle, SegmentedOption,
+    key_recorder, section, segmented, slider, text_field, toggle, SegmentedOption,
 };
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::SettingsView;
@@ -665,11 +665,6 @@ pub fn render(
         .w_full()
         .flex()
         .flex_col()
-        .child(div().w_full().pb(px(14.0)).child(notice_banner(
-            "Screen capture and the markup overlay are not in the native app yet. Preferences saved here carry over when they arrive.",
-            false,
-            &t,
-        )))
         .child(taking_section)
         .child(editor_section)
         .child(sharing_section)

@@ -474,6 +474,7 @@ impl Helper {
             drain_available(stderr.as_ref(), &mut err)?;
             let Some(left) = limit.checked_sub(started.elapsed()) else {
                 terminate(&self.process)?;
+                let _ = wait_for(&self.process, 250);
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     format!("the helper did not finish within {} ms", limit.as_millis()),
@@ -481,6 +482,7 @@ impl Helper {
             };
             if !still_wanted() {
                 terminate(&self.process)?;
+                let _ = wait_for(&self.process, 250);
                 return Err(io::Error::new(
                     io::ErrorKind::Interrupted,
                     "the helper's answer is not wanted any more",

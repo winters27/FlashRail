@@ -80,6 +80,36 @@ pub enum Command {
     CloseConfetti(Done),
     /// The Confetti overlay finished or closed: release its handle if `hwnd` still matches.
     ConfettiClosed { hwnd: isize },
+    /// Open or refresh the native Capture overlay (`Window::Capture`).
+    OpenCapture,
+    /// Close the Capture overlay cleanly if open and answer once closed.
+    CloseCapture(Done),
+    /// The Capture overlay was closed: release its handle if `hwnd` still matches.
+    CaptureClosed { hwnd: isize },
+    /// Open or refresh the native 13-tool Markup studio (`Window::Markup`).
+    OpenMarkup,
+    /// Close the Markup studio cleanly if open and answer once closed.
+    CloseMarkup(Done),
+    /// The Markup studio was closed: release its handle if `hwnd` still matches.
+    MarkupClosed { hwnd: isize },
+    /// Open or refresh the frameless always-on-top Pin window (`Window::Pin`).
+    OpenPin,
+    /// Resize the Pin window to physical `(width, height)` between GPUI updates.
+    ResizePin { width: i32, height: i32 },
+    /// Apply OS-level layered window alpha (`0..=255`) to the Pin window.
+    SetPinOpacity { alpha: u8 },
+    /// Close the Pin window cleanly if open and answer once closed.
+    ClosePin(Done),
+    /// The Pin window was closed: release its handle if `hwnd` still matches.
+    PinClosed { hwnd: isize },
+    /// Open or refresh the native Recording Countdown / REC HUD (`Window::Record`).
+    OpenRecord,
+    /// Resize and reposition the live Recording window between Countdown and REC HUD states.
+    LayoutRecord { is_countdown: bool },
+    /// Close the Recording HUD cleanly if open and answer once closed.
+    CloseRecord(Done),
+    /// The Recording HUD was closed: release its handle if `hwnd` still matches.
+    RecordClosed { hwnd: isize },
 }
 
 impl Command {
@@ -114,6 +144,21 @@ impl Command {
             Command::OpenConfetti => "open confetti",
             Command::CloseConfetti(_) => "close confetti",
             Command::ConfettiClosed { .. } => "confetti closed",
+            Command::OpenCapture => "open capture",
+            Command::CloseCapture(_) => "close capture",
+            Command::CaptureClosed { .. } => "capture closed",
+            Command::OpenMarkup => "open markup",
+            Command::CloseMarkup(_) => "close markup",
+            Command::MarkupClosed { .. } => "markup closed",
+            Command::OpenPin => "open pin",
+            Command::ResizePin { .. } => "resize pin",
+            Command::SetPinOpacity { .. } => "set pin opacity",
+            Command::ClosePin(_) => "close pin",
+            Command::PinClosed { .. } => "pin closed",
+            Command::OpenRecord => "open record",
+            Command::LayoutRecord { .. } => "layout record",
+            Command::CloseRecord(_) => "close record",
+            Command::RecordClosed { .. } => "record closed",
         }
     }
 }
@@ -146,6 +191,25 @@ impl std::fmt::Debug for Command {
             Command::OpenConfetti => f.write_str("OpenConfetti"),
             Command::CloseConfetti(_) => f.write_str("CloseConfetti"),
             Command::ConfettiClosed { hwnd } => write!(f, "ConfettiClosed {{ hwnd: {hwnd:#x} }}"),
+            Command::OpenCapture => f.write_str("OpenCapture"),
+            Command::CloseCapture(_) => f.write_str("CloseCapture"),
+            Command::CaptureClosed { hwnd } => write!(f, "CaptureClosed {{ hwnd: {hwnd:#x} }}"),
+            Command::OpenMarkup => f.write_str("OpenMarkup"),
+            Command::CloseMarkup(_) => f.write_str("CloseMarkup"),
+            Command::MarkupClosed { hwnd } => write!(f, "MarkupClosed {{ hwnd: {hwnd:#x} }}"),
+            Command::OpenPin => f.write_str("OpenPin"),
+            Command::ResizePin { width, height } => {
+                write!(f, "ResizePin {{ width: {width}, height: {height} }}")
+            }
+            Command::SetPinOpacity { alpha } => write!(f, "SetPinOpacity {{ alpha: {alpha} }}"),
+            Command::ClosePin(_) => f.write_str("ClosePin"),
+            Command::PinClosed { hwnd } => write!(f, "PinClosed {{ hwnd: {hwnd:#x} }}"),
+            Command::OpenRecord => f.write_str("OpenRecord"),
+            Command::LayoutRecord { is_countdown } => {
+                write!(f, "LayoutRecord {{ is_countdown: {is_countdown} }}")
+            }
+            Command::CloseRecord(_) => f.write_str("CloseRecord"),
+            Command::RecordClosed { hwnd } => write!(f, "RecordClosed {{ hwnd: {hwnd:#x} }}"),
         }
     }
 }
@@ -237,6 +301,14 @@ pub struct NativeShell {
     ask: AtomicIsize,
     /// The Confetti overlay window's HWND, 0 while closed.
     confetti: AtomicIsize,
+    /// The Capture overlay window's HWND, 0 while closed.
+    capture: AtomicIsize,
+    /// The Markup studio window's HWND, 0 while closed.
+    markup: AtomicIsize,
+    /// The Pin window's HWND, 0 while closed.
+    pin: AtomicIsize,
+    /// The Recording HUD window's HWND, 0 while closed.
+    record: AtomicIsize,
     /// The last commands the drain applied, newest last, so a real-window case that waits in
     /// vain can say how the driver got where it is (CB2 M5). A few bytes a command, no
     /// allocation once full; nothing runs to keep it.
@@ -251,6 +323,10 @@ impl NativeShell {
             settings: AtomicIsize::new(0),
             ask: AtomicIsize::new(0),
             confetti: AtomicIsize::new(0),
+            capture: AtomicIsize::new(0),
+            markup: AtomicIsize::new(0),
+            pin: AtomicIsize::new(0),
+            record: AtomicIsize::new(0),
             applied: std::sync::Mutex::new(std::collections::VecDeque::with_capacity(APPLIED_KEPT)),
         }
     }
@@ -343,6 +419,66 @@ impl NativeShell {
         let hwnd = self.confetti.load(Ordering::SeqCst);
         (hwnd != 0).then_some(hwnd)
     }
+
+    pub fn set_capture(&self, hwnd: isize) {
+        self.capture.store(hwnd, Ordering::SeqCst);
+    }
+
+    pub fn clear_capture(&self, hwnd: isize) {
+        let _ = self
+            .capture
+            .compare_exchange(hwnd, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    fn capture(&self) -> Option<isize> {
+        let hwnd = self.capture.load(Ordering::SeqCst);
+        (hwnd != 0).then_some(hwnd)
+    }
+
+    pub fn set_markup(&self, hwnd: isize) {
+        self.markup.store(hwnd, Ordering::SeqCst);
+    }
+
+    pub fn clear_markup(&self, hwnd: isize) {
+        let _ = self
+            .markup
+            .compare_exchange(hwnd, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    fn markup(&self) -> Option<isize> {
+        let hwnd = self.markup.load(Ordering::SeqCst);
+        (hwnd != 0).then_some(hwnd)
+    }
+
+    pub fn set_pin(&self, hwnd: isize) {
+        self.pin.store(hwnd, Ordering::SeqCst);
+    }
+
+    pub fn clear_pin(&self, hwnd: isize) {
+        let _ = self
+            .pin
+            .compare_exchange(hwnd, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    fn pin(&self) -> Option<isize> {
+        let hwnd = self.pin.load(Ordering::SeqCst);
+        (hwnd != 0).then_some(hwnd)
+    }
+
+    pub fn set_record(&self, hwnd: isize) {
+        self.record.store(hwnd, Ordering::SeqCst);
+    }
+
+    pub fn clear_record(&self, hwnd: isize) {
+        let _ = self
+            .record
+            .compare_exchange(hwnd, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    fn record(&self) -> Option<isize> {
+        let hwnd = self.record.load(Ordering::SeqCst);
+        (hwnd != 0).then_some(hwnd)
+    }
 }
 
 /// Parses an optional `section=<id>` query parameter from a Settings route.
@@ -387,6 +523,10 @@ impl Shell for NativeShell {
             Window::Settings => self.settings().is_some_and(is_visible),
             Window::Ask => self.ask().is_some_and(is_visible),
             Window::Confetti => self.confetti().is_some_and(is_visible),
+            Window::Capture => self.capture().is_some_and(is_visible),
+            Window::Markup => self.markup().is_some_and(is_visible),
+            Window::Pin => self.pin().is_some_and(is_visible),
+            Window::Record => self.record().is_some_and(is_visible),
             _ => false,
         }
     }
@@ -395,6 +535,10 @@ impl Shell for NativeShell {
         self.visible(Window::Launcher)
             || self.visible(Window::Settings)
             || self.visible(Window::Ask)
+            || self.visible(Window::Markup)
+            || self.visible(Window::Capture)
+            || self.visible(Window::Pin)
+            || self.visible(Window::Record)
     }
 
     fn launcher_hwnd(&self) -> Option<isize> {
@@ -407,6 +551,10 @@ impl Shell for NativeShell {
             .chain(self.settings())
             .chain(self.ask())
             .chain(self.confetti())
+            .chain(self.capture())
+            .chain(self.markup())
+            .chain(self.pin())
+            .chain(self.record())
             .collect()
     }
 
@@ -431,7 +579,16 @@ impl Shell for NativeShell {
     }
 
     fn can_open(&self, window: Window) -> bool {
-        matches!(window, Window::Settings | Window::Ask | Window::Confetti)
+        matches!(
+            window,
+            Window::Settings
+                | Window::Ask
+                | Window::Confetti
+                | Window::Capture
+                | Window::Markup
+                | Window::Pin
+                | Window::Record
+        )
     }
 
     fn open(&self, window: Window, route: &str) -> Result<(), NotNative> {
@@ -448,6 +605,22 @@ impl Shell for NativeShell {
             }
             Window::Confetti => {
                 self.send.send(Command::OpenConfetti);
+                Ok(())
+            }
+            Window::Capture => {
+                self.send.send(Command::OpenCapture);
+                Ok(())
+            }
+            Window::Markup => {
+                self.send.send(Command::OpenMarkup);
+                Ok(())
+            }
+            Window::Pin => {
+                self.send.send(Command::OpenPin);
+                Ok(())
+            }
+            Window::Record => {
+                self.send.send(Command::OpenRecord);
                 Ok(())
             }
             other => Err(NotNative(other)),
@@ -473,6 +646,34 @@ impl Shell for NativeShell {
             Window::Confetti => {
                 let (done, closed) = async_channel::bounded(1);
                 self.send.send(Command::CloseConfetti(done));
+                Box::pin(async move {
+                    let _ = closed.recv().await;
+                })
+            }
+            Window::Capture => {
+                let (done, closed) = async_channel::bounded(1);
+                self.send.send(Command::CloseCapture(done));
+                Box::pin(async move {
+                    let _ = closed.recv().await;
+                })
+            }
+            Window::Markup => {
+                let (done, closed) = async_channel::bounded(1);
+                self.send.send(Command::CloseMarkup(done));
+                Box::pin(async move {
+                    let _ = closed.recv().await;
+                })
+            }
+            Window::Pin => {
+                let (done, closed) = async_channel::bounded(1);
+                self.send.send(Command::ClosePin(done));
+                Box::pin(async move {
+                    let _ = closed.recv().await;
+                })
+            }
+            Window::Record => {
+                let (done, closed) = async_channel::bounded(1);
+                self.send.send(Command::CloseRecord(done));
                 Box::pin(async move {
                     let _ = closed.recv().await;
                 })
@@ -677,5 +878,38 @@ mod tests {
         };
         done.try_send(()).expect("done signal sent");
         assert!(close_fut.as_mut().poll(&mut ctx).is_ready());
+    }
+
+    #[test]
+    fn wave3_capture_markup_pin_record_windows_are_native() {
+        let (send, receive) = queue();
+        let shell = NativeShell::new(send);
+        for (win, route) in [
+            (Window::Capture, "capture"),
+            (Window::Markup, "markup"),
+            (Window::Pin, "pin"),
+            (Window::Record, "record"),
+        ] {
+            assert!(shell.can_open(win), "{win:?} must be native");
+            assert!(shell.open(win, route).is_ok(), "{win:?} open must succeed");
+        }
+        let read: Vec<String> = std::iter::from_fn(|| receive.try_recv().ok())
+            .map(|c| format!("{c:?}"))
+            .collect();
+        assert_eq!(
+            read,
+            ["OpenCapture", "OpenMarkup", "OpenPin", "OpenRecord"]
+        );
+
+        shell.set_capture(0x40);
+        shell.set_markup(0x50);
+        shell.set_pin(0x60);
+        shell.set_record(0x70);
+        assert_eq!(shell.own_windows(), vec![0x40, 0x50, 0x60, 0x70]);
+        shell.clear_capture(0x40);
+        shell.clear_markup(0x50);
+        shell.clear_pin(0x60);
+        shell.clear_record(0x70);
+        assert!(shell.own_windows().is_empty());
     }
 }

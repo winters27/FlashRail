@@ -220,7 +220,7 @@ pub fn capture_targets_of(
 }
 
 /// A window the picker can capture, in the screen's own pixels.
-#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptureTarget {
     pub id: isize,
@@ -247,6 +247,305 @@ pub struct FrozenScreen {
 
 #[derive(Default)]
 pub struct Frozen(pub std::sync::Mutex<Option<FrozenScreen>>);
+
+/// Raw frozen screen geometry + fast-encoded PNG for the native GPUI capture overlay.
+pub fn frozen_snapshot(core: &'static crate::core::Core) -> Option<(i32, i32, i32, i32, Vec<u8>)> {
+    let held = core.frozen.0.lock().ok()?;
+    let frozen = held.as_ref()?;
+    let png = frozen.shot.to_png_for_showing().ok()?;
+    Some((
+        frozen.left,
+        frozen.top,
+        frozen.shot.width,
+        frozen.shot.height,
+        png,
+    ))
+}
+
+/// Samples a single pixel from the frozen desktop at physical screen `(x, y)` for the live eyedropper loupe.
+pub fn sample_frozen_pixel(
+    core: &'static crate::core::Core,
+    screen_x: i32,
+    screen_y: i32,
+) -> Option<crate::colour::Colour> {
+    let held = core.frozen.0.lock().ok()?;
+    let frozen = held.as_ref()?;
+    let rx = screen_x - frozen.left;
+    let ry = screen_y - frozen.top;
+    if rx < 0 || ry < 0 || rx >= frozen.shot.width || ry >= frozen.shot.height {
+        return None;
+    }
+    let idx = ((ry as usize) * (frozen.shot.width as usize) + (rx as usize)) * 4;
+    if idx + 3 >= frozen.shot.pixels.len() {
+        return None;
+    }
+    crate::colour::Colour::from_bgra(&frozen.shot.pixels[idx..idx + 4])
+}
+
+/// Captures a rectangle of the frozen screen with an explicit post-capture action override
+/// (`Some(true)` forces Markup editor, `Some(false)` copies immediately without opening editor,
+/// `None` honors `prefs.screenshot.after`).
+pub async fn capture_area_mode(
+    core: &'static Core,
+    region: Region,
+    open_editor: Option<bool>,
+) -> Result<String, String> {
+    let frozen = forget_frozen(core);
+    take_overlay_down(core).await;
+
+    let allowed = crate::privacy::allow(&core.privacy)?;
+    let cut = frozen.and_then(|it| {
+        it.shot
+            .crop(region.left - it.left, region.top - it.top, region.width, region.height)
+    });
+    let platform = core.platform.clone();
+    let shot = match cut {
+        Some(shot) => shot,
+        None => tokio::task::spawn_blocking(move || {
+            platform.capture_region(
+                &allowed,
+                (region.left, region.top, region.width, region.height),
+            )
+        })
+        .await
+        .map_err(|err| format!("the capture failed: {err}"))??,
+    };
+
+    let size = format!("{}x{}", shot.width, shot.height);
+    let png = shot.to_png()?;
+    put_image_on_clipboard(core, shot)?;
+
+    let should_edit = match open_editor {
+        Some(v) => v,
+        None => core.prefs.inner.lock().await.screenshot.after == crate::preferences::AfterCapture::Edit,
+    };
+    if should_edit {
+        *core
+            .marking
+            .0
+            .lock()
+            .map_err(|_| "markup slot poisoned".to_string())? = Some(png);
+        if let Ok(mut ed) = core.editable_markup.markup.lock() {
+            *ed = None;
+        }
+        if let Err(refused) = core.shell.open(crate::presenter::Window::Markup, "markup") {
+            forget_marking(core);
+            crate::say!("the picture was copied, and not opened for marking up: {refused}");
+        }
+    }
+    Ok(format!("Copied a {size} picture"))
+}
+
+/// Captures a rectangle of the frozen screen, copies it to the clipboard, and
+/// pins the exact captured PNG directly (no clipboard-history race).
+pub async fn capture_area_and_pin(core: &'static Core, region: Region) -> Result<String, String> {
+    let frozen = forget_frozen(core);
+    take_overlay_down(core).await;
+
+    let allowed = crate::privacy::allow(&core.privacy)?;
+    let cut = frozen.and_then(|it| {
+        it.shot
+            .crop(region.left - it.left, region.top - it.top, region.width, region.height)
+    });
+    let platform = core.platform.clone();
+    let shot = match cut {
+        Some(shot) => shot,
+        None => tokio::task::spawn_blocking(move || {
+            platform.capture_region(
+                &allowed,
+                (region.left, region.top, region.width, region.height),
+            )
+        })
+        .await
+        .map_err(|err| format!("the capture failed: {err}"))??,
+    };
+
+    let size = format!("{}x{}", shot.width, shot.height);
+    let png = shot.to_png()?;
+    put_image_on_clipboard(core, shot)?;
+    pin_bytes(core, png, None)?;
+    Ok(format!("Pinned a {size} picture"))
+}
+
+/// Captures a rectangle of the frozen screen and decodes any QR codes inside it,
+/// copying the first decoded payload to the clipboard.
+pub async fn scan_qr_region(core: &'static Core, region: Region) -> Result<Vec<String>, String> {
+    take_overlay_down(core).await;
+    let allowed = crate::privacy::allow(&core.privacy)?;
+    let platform = core.platform.clone();
+    let codes = tokio::task::spawn_blocking(move || {
+        let shot = platform.capture_region(
+            &allowed,
+            (region.left, region.top, region.width, region.height),
+        )?;
+        crate::qr::decode_bgra(&shot.pixels, shot.width, shot.height)
+    })
+    .await
+    .map_err(|err| format!("QR scan failed: {err}"))??;
+    if let Some(first) = codes.first() {
+        let _ = crate::selection::traced("copy qr code", || {
+            core.platform.set_clipboard_text(first)
+        });
+    }
+    Ok(codes)
+}
+
+/// Captures a vertically scrolling region by taking stacked frames while sending
+/// downward mouse wheel ticks inside `region`, then stitching overlaps cleanly.
+pub async fn capture_scrolling_region(
+    core: &'static Core,
+    region: Region,
+) -> Result<String, String> {
+    forget_frozen(core);
+    take_overlay_down(core).await;
+
+    crate::privacy::allow(&core.privacy)?;
+    let platform = core.platform.clone();
+
+    let shot = tokio::task::spawn_blocking(move || {
+        const MAX_STEPS: usize = 24;
+        let mut frames = Vec::with_capacity(MAX_STEPS);
+        for step in 0..MAX_STEPS {
+            // Re-check Private Mode on every step so enabling it mid-scroll stops immediately.
+            let allowed = crate::privacy::allow(&core.privacy)?;
+            let frame = platform.capture_region(
+                &allowed,
+                (region.left, region.top, region.width, region.height),
+            )?;
+            let unchanged = frames
+                .last()
+                .is_some_and(|prev: &crate::capture::Shot| prev.pixels == frame.pixels);
+            frames.push(frame);
+            if step > 0 && unchanged {
+                break;
+            }
+            #[cfg(windows)]
+            send_scroll_down(
+                region.left + (region.width * 7) / 8,
+                region.top + (region.height * 7) / 8,
+            );
+            std::thread::sleep(std::time::Duration::from_millis(260));
+        }
+        crate::markup::stitch_vertical(&frames)
+    })
+    .await
+    .map_err(|err| format!("scrolling capture failed: {err}"))??;
+
+    let size = format!("{}x{}", shot.width, shot.height);
+    after_capture(core, shot).await?;
+    Ok(format!("Captured scrolling {size} picture"))
+}
+
+#[cfg(windows)]
+fn send_scroll_down(screen_x: i32, screen_y: i32) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
+
+    // SAFETY: moves cursor into the target scroll region and dispatches one wheel notch.
+    unsafe {
+        let _ = SetCursorPos(screen_x, screen_y);
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: (-360i32) as u32,
+                    dwFlags: MOUSEEVENTF_WHEEL,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        let _ = SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+/// Begins a screen video or GIF recording by letting the user choose a region,
+/// then opening the native `Window::Record` countdown and REC HUD window.
+pub async fn begin_recording(
+    core: &'static Core,
+    format: crate::recording::RecordFormat,
+) -> Result<String, String> {
+    let purpose = match format {
+        crate::recording::RecordFormat::Gif => Purpose::RecordGif,
+        _ => Purpose::RecordVideo,
+    };
+    let region = choose_region(core, purpose).await?;
+    start_recording_region(core, region, format).await
+}
+
+/// Starts countdown + native Recording HUD for `region` and `format`.
+pub async fn start_recording_region(
+    core: &'static Core,
+    region: Region,
+    format: crate::recording::RecordFormat,
+) -> Result<String, String> {
+    crate::privacy::allow(&core.privacy)?;
+    let cfg = crate::recording::RecordConfig {
+        region: Some(region),
+        format,
+        ..crate::recording::RecordConfig::default()
+    };
+    let (gen, secs) = core
+        .recording
+        .prepare_countdown(core.paths.data_dir(), cfg)?;
+
+    if core.shell.can_open(crate::presenter::Window::Record) {
+        let _ = core.shell.open(crate::presenter::Window::Record, "record");
+    }
+
+    // Warm hardware encoder probe during countdown & transition Window::Record cleanly at 0.
+    core.run(async move {
+        let probe_handle = tokio::task::spawn_blocking(move || {
+            core.recording.warm_encoder_probe(core);
+        });
+        for left in (1..=secs).rev() {
+            if !core.recording.tick_countdown(gen, left) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        let _ = probe_handle.await;
+        let started = tokio::task::spawn_blocking(move || core.recording.begin_capture(core, gen))
+            .await
+            .unwrap_or_else(|e| Err(format!("recording failed: {e}")));
+        let show_hud = match started {
+            Ok(()) => true,
+            Err(err) => {
+                crate::say!("recording could not start: {err}");
+                matches!(
+                    core.recording.snapshot(core.paths.data_dir()).phase,
+                    crate::recording::RecordPhase::Failed(_)
+                )
+            }
+        };
+        // Only resize/open the HUD when recording actually started or needs to display an error
+        // (never reopen a zombie HUD if the user cancelled countdown).
+        if show_hud && core.shell.can_open(crate::presenter::Window::Record) {
+            let _ = core.shell.open(crate::presenter::Window::Record, "record");
+        }
+    });
+
+    Ok(format!("Recording {} started", format.label()))
+}
+
+/// Stops the active recording, closes `Window::Record`, and returns the saved path message.
+pub async fn stop_recording(core: &'static Core) -> Result<String, String> {
+    let path = tokio::task::spawn_blocking(move || core.recording.stop(core))
+        .await
+        .map_err(|e| format!("stop recording failed: {e}"))??;
+    drop(core.shell.put_away(crate::presenter::Window::Record));
+    Ok(format!("Saved recording to {}", path.display()))
+}
+
+/// Discards the active recording or countdown and closes `Window::Record`.
+pub fn discard_recording(core: &'static Core) {
+    core.recording.discard();
+    drop(core.shell.put_away(crate::presenter::Window::Record));
+}
 
 /// Drops the frozen screen, handing back what was held.
 pub fn forget_frozen(core: &'static crate::core::Core) -> Option<FrozenScreen> {
@@ -395,6 +694,9 @@ pub enum Purpose {
     Choose,
     Colour,
     Qr,
+    Scroll,
+    RecordVideo,
+    RecordGif,
 }
 
 /// A rectangle of the screen, in the screen's own physical pixels.
@@ -654,6 +956,9 @@ pub async fn after_capture(
             .0
             .lock()
             .map_err(|_| "markup slot poisoned".to_string())? = Some(png);
+        if let Ok(mut ed) = core.editable_markup.markup.lock() {
+            *ed = None;
+        }
 
         if let Err(refused) = core.shell.open(crate::presenter::Window::Markup, "markup") {
             forget_marking(core);
@@ -700,6 +1005,177 @@ fn put_image_on_clipboard(
 /// replaces the first rather than queueing behind it.
 #[derive(Default)]
 pub struct Marking(pub std::sync::Mutex<Option<Vec<u8>>>);
+
+/// Live editable annotations paired with `Window::Markup` and `Window::Pin`
+/// so reopening a pinned screenshot restores every vector mark cleanly.
+#[derive(Default)]
+pub struct EditableMarking {
+    pub markup: std::sync::Mutex<Option<crate::markup::EditableMarkup>>,
+    pub pin: std::sync::Mutex<Option<crate::markup::EditableMarkup>>,
+}
+
+/// Raw PNG bytes currently held for `Window::Markup`, plus any live editable marks.
+pub fn marking_snapshot(
+    core: &'static crate::core::Core,
+) -> Option<(Vec<u8>, Option<crate::markup::EditableMarkup>)> {
+    let png = core.marking.0.lock().ok()?.clone()?;
+    let editable = core
+        .editable_markup
+        .markup
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    Some((png, editable))
+}
+
+/// Raw PNG bytes and dimensions currently held for `Window::Pin`.
+pub fn pin_snapshot(core: &'static crate::core::Core) -> Option<(Vec<u8>, i32, i32, bool)> {
+    let held = core.pinning.0.lock().ok()?;
+    let pinned = held.as_ref()?;
+    let has_editable = core
+        .editable_markup
+        .pin
+        .lock()
+        .ok()
+        .is_some_and(|e| e.is_some());
+    Some((pinned.png.clone(), pinned.width, pinned.height, has_editable))
+}
+
+/// Pins raw PNG bytes directly (no base64 round-trip) with optional live editable annotations.
+pub fn pin_bytes(
+    core: &'static crate::core::Core,
+    bytes: Vec<u8>,
+    editable: Option<crate::markup::EditableMarkup>,
+) -> Result<(), String> {
+    let (width, height) = png_size(&bytes)?;
+    *core
+        .pinning
+        .0
+        .lock()
+        .map_err(|_| "pin slot poisoned".to_string())? = Some(Pinned {
+        png: bytes,
+        width,
+        height,
+    });
+    if let Ok(mut slot) = core.editable_markup.pin.lock() {
+        *slot = editable;
+    }
+    core.shell
+        .open(crate::presenter::Window::Pin, "pin")
+        .map_err(|refused| {
+            forget_pin(core);
+            format!("could not show the pin: {refused}")
+        })
+}
+
+/// Reopens the currently pinned image inside `Window::Markup`, restoring live
+/// annotations if present, and closes `Window::Pin` so the topmost pin never
+/// occludes the editor canvas.
+pub fn reopen_pin_in_markup(core: &'static crate::core::Core) -> Result<(), String> {
+    let editable = core
+        .editable_markup
+        .pin
+        .lock()
+        .ok()
+        .and_then(|e| e.clone());
+    let png = match editable.as_ref() {
+        Some(ed) => ed.base_png.clone(),
+        None => core
+            .pinning
+            .0
+            .lock()
+            .map_err(|_| "pin slot poisoned".to_string())?
+            .as_ref()
+            .map(|p| p.png.clone())
+            .ok_or_else(|| "there is no pin".to_string())?,
+    };
+    *core
+        .marking
+        .0
+        .lock()
+        .map_err(|_| "markup slot poisoned".to_string())? = Some(png);
+    if let Ok(mut slot) = core.editable_markup.markup.lock() {
+        *slot = editable;
+    }
+    drop(core.shell.put_away(crate::presenter::Window::Pin));
+    forget_pin(core);
+    core.shell
+        .open(crate::presenter::Window::Markup, "markup")
+        .map_err(|refused| {
+            forget_marking(core);
+            format!("could not show the markup window: {refused}")
+        })
+}
+
+/// Copies raw PNG bytes to the clipboard, closes `Window::Markup`, and drops held bytes.
+pub fn finish_marking_bytes(
+    core: &'static crate::core::Core,
+    bytes: &[u8],
+) -> Result<String, String> {
+    let (bgra, width, height) = crate::ocr::bgra_from_png(bytes)?;
+    let shot = crate::capture::Shot {
+        pixels: bgra,
+        width,
+        height,
+    };
+    put_image_on_clipboard(core, shot)?;
+    drop(core.shell.put_away(crate::presenter::Window::Markup));
+    forget_marking(core);
+    Ok(format!("Copied a marked-up {width}x{height} picture"))
+}
+
+/// Saves raw PNG bytes via the native Save dialog without closing `Window::Markup`.
+pub async fn save_markup_bytes(
+    core: &'static Core,
+    bytes: Vec<u8>,
+) -> Result<Option<String>, String> {
+    let chosen = crate::pickers::pick(
+        core,
+        crate::presenter::DialogRequest::save_file(
+            "Save screenshot",
+            &format!("flashrail-{}.png", crate::bundle::filed()),
+            "PNG picture",
+            &["png"],
+        ),
+        crate::pickers::Back::Stay,
+    )
+    .await
+    .path();
+    let Some(path) = chosen else {
+        return Ok(None);
+    };
+    std::fs::write(&path, bytes).map_err(|err| format!("could not write that file: {err}"))?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+/// Uploads raw PNG bytes through the configured image host and copies the returned link.
+pub async fn upload_markup_bytes(core: &'static Core, bytes: Vec<u8>) -> Result<String, String> {
+    use base64::Engine;
+    let uri = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    );
+    upload_markup(core, uri).await
+}
+
+/// Extracts text from raw PNG bytes via Windows OCR and copies it to the clipboard.
+pub async fn ocr_markup_bytes(core: &'static Core, bytes: Vec<u8>) -> Result<String, String> {
+    crate::privacy::allow(&core.privacy)?;
+    let text = tokio::task::spawn_blocking(move || {
+        let (bgra, w, h) = crate::ocr::bgra_from_png(&bytes)?;
+        crate::ocr::read_bgra(&bgra, w, h)
+    })
+    .await
+    .map_err(|e| format!("text recognition failed: {e}"))??;
+    if text.trim().is_empty() {
+        return Err("no readable text was found in this image".to_string());
+    }
+    crate::selection::traced("copy extracted text", || {
+        core.platform.set_clipboard_text(&text)
+    })
+    .map_err(|err| format!("could not copy extracted text: {err}"))?;
+    Ok(format!("Copied {} characters of text", text.chars().count()))
+}
 
 /// A pinned picture, and the size the window has to be to hold it.
 ///
@@ -819,9 +1295,12 @@ pub fn fit_pin(core: &'static crate::core::Core, scale: f64) -> Result<PinFit, S
 }
 
 /// Drops the pinned picture.
-fn forget_pin(core: &'static crate::core::Core) {
+pub fn forget_pin(core: &'static crate::core::Core) {
     if let Ok(mut held) = core.pinning.0.lock() {
         *held = None;
+    }
+    if let Ok(mut ed) = core.editable_markup.pin.lock() {
+        *ed = None;
     }
 }
 
@@ -913,6 +1392,9 @@ pub fn mark_up(core: &'static crate::core::Core, entry: i64) -> Result<(), Strin
         .0
         .lock()
         .map_err(|_| "markup slot poisoned".to_string())? = Some(png);
+    if let Ok(mut ed) = core.editable_markup.markup.lock() {
+        *ed = None;
+    }
 
     crate::dismiss_main(core);
 
@@ -1143,6 +1625,9 @@ pub fn finish_marking(core: &'static crate::core::Core, png: &str) -> Result<Str
 pub fn forget_marking(core: &'static crate::core::Core) {
     if let Ok(mut held) = core.marking.0.lock() {
         *held = None;
+    }
+    if let Ok(mut ed) = core.editable_markup.markup.lock() {
+        *ed = None;
     }
 }
 

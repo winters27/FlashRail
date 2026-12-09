@@ -280,6 +280,9 @@ pub enum Capture {
     Screen,
     MarkUp,
     ExtractText,
+    Scroll,
+    RecordVideo,
+    RecordGif,
 }
 
 /// The view the command `id` opens inside the launcher (v0.4.8's `openHere`), by the name the
@@ -363,6 +366,9 @@ pub fn enter(row: &Row) -> Enter {
         "flashrail:conversations" => return Enter::OpenConversations,
         "flashrail:capture-area" => return Enter::Capture(Capture::Area),
         "flashrail:capture-screen" => return Enter::Capture(Capture::Screen),
+        "flashrail:capture-scroll" => return Enter::Capture(Capture::Scroll),
+        "flashrail:record-area" => return Enter::Capture(Capture::RecordVideo),
+        "flashrail:record-gif" => return Enter::Capture(Capture::RecordGif),
         "flashrail:mark-up" => return Enter::Capture(Capture::MarkUp),
         "flashrail:extract-text" => return Enter::Capture(Capture::ExtractText),
         _ => {}

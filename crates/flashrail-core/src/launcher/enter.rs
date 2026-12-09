@@ -195,15 +195,47 @@ pub async fn open(core: &'static Core, row: Row, query: String) -> Result<Opened
                     String::new()
                 }
                 Capture::Screen => crate::commands::system::capture_screen(core).await?,
-                Capture::MarkUp => {
-                    if crate::bindings::last_image(core).is_err() {
-                        "nothing has been copied as a picture yet".to_string()
-                    } else {
-                        return Ok(Opened::not_drawn("The markup window"));
+                Capture::MarkUp => match crate::bindings::last_image(core) {
+                    Ok(object) => {
+                        if !core.shell.can_open(crate::presenter::Window::Markup) {
+                            return Ok(Opened::not_drawn("The markup window"));
+                        }
+                        let id = object
+                            .id
+                            .parse::<i64>()
+                            .map_err(|_| "could not read that clipboard entry".to_string())?;
+                        crate::commands::system::mark_up(core, id)?;
+                        String::new()
                     }
-                }
+                    Err(_) => "nothing has been copied as a picture yet".to_string(),
+                },
                 Capture::ExtractText => {
                     crate::commands::launch::extract_text_from_last_image(core).await?
+                }
+                Capture::Scroll => {
+                    crate::dismiss_main(core);
+                    let region = crate::commands::system::choose_region(
+                        core,
+                        crate::commands::system::Purpose::Scroll,
+                    )
+                    .await?;
+                    crate::commands::system::capture_scrolling_region(core, region).await?
+                }
+                Capture::RecordVideo => {
+                    crate::dismiss_main(core);
+                    crate::commands::system::begin_recording(
+                        core,
+                        crate::recording::RecordFormat::Mp4,
+                    )
+                    .await?
+                }
+                Capture::RecordGif => {
+                    crate::dismiss_main(core);
+                    crate::commands::system::begin_recording(
+                        core,
+                        crate::recording::RecordFormat::Gif,
+                    )
+                    .await?
                 }
             };
             Ok(Opened::said(message, Follow::Nothing))

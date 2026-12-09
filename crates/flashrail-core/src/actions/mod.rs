@@ -619,6 +619,30 @@ impl Action for RunBuiltin {
 
                 return copy_codes(ctx, found);
             }
+            "capture-scroll" => {
+                use crate::commands::system::{
+                    capture_scrolling_region, choose_region, Purpose,
+                };
+                let region = choose_region(core, Purpose::Scroll).await?;
+                let msg = capture_scrolling_region(core, region).await?;
+                return Ok(Outcome::done(msg));
+            }
+            "record-area" => {
+                let msg = crate::commands::system::begin_recording(
+                    core,
+                    crate::recording::RecordFormat::Mp4,
+                )
+                .await?;
+                return Ok(Outcome::done(msg));
+            }
+            "record-gif" => {
+                let msg = crate::commands::system::begin_recording(
+                    core,
+                    crate::recording::RecordFormat::Gif,
+                )
+                .await?;
+                return Ok(Outcome::done(msg));
+            }
             // Asks first, because there is no undo. Every program with a
             // window gets the close its own button sends, and any with
             // unsaved work puts up its own question; nothing is terminated.

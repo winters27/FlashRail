@@ -34,6 +34,7 @@ mod settings_shell;
 mod tab;
 mod wave1;
 mod wave2;
+mod wave3;
 
 use std::sync::Arc;
 

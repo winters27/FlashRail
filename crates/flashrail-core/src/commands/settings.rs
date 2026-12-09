@@ -311,6 +311,10 @@ pub(crate) async fn change_preferences(
      */
     core.privacy.set(prefs.privacy.paused);
     crate::privacy::report(core, prefs.privacy.paused);
+    if prefs.privacy.paused {
+        crate::commands::system::discard_recording(core);
+        crate::commands::system::cancel_overlay(core);
+    }
 
     if let Some(history) = core.clipboard_history.as_ref() {
         history.set_rules(crate::privacy::clipboard_rules(&prefs));

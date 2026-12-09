@@ -82,6 +82,28 @@ impl Shot {
     pub fn to_png_for_showing(&self) -> Result<Vec<u8>, String> {
         self.encode_png(png::Compression::Fastest)
     }
+}
+
+/// Fast-encodes an un-premultiplied RGBA8 buffer into PNG (`Compression::Fastest`)
+/// for low-latency live preview updates without pulling extra crates.
+pub fn encode_fast_png_rgba(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fastest);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|err| format!("could not write preview picture: {err}"))?;
+        writer
+            .write_image_data(rgba)
+            .map_err(|err| format!("could not write preview picture: {err}"))?;
+    }
+    Ok(out)
+}
+
+impl Shot {
 
     /// The `(left, top, width, height)` piece of this picture, or `None` when
     /// any of it falls outside.
