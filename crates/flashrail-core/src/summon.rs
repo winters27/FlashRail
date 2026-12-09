@@ -927,6 +927,7 @@ pub fn show(core: &'static Core) {
 
     // The rest a hide began is over: none of its trims runs while the launcher is up.
     crate::resources::shown(core);
+    core.file_index.summon();
     // Browser tabs are read once a summon, so a summon starts with none held; and its first
     // history search makes each history copy fresh (D247 b).
     core.open_tabs.forget();
@@ -1106,6 +1107,7 @@ pub fn went_away(core: &'static Core) {
     // Arms a timer rather than letting go now: coming straight back is the
     // ordinary way this is used, and that path must stay free.
     crate::sleep::sleep_soon(core);
+    core.file_index.hide();
     // And the caches' own trims, each a deadline of its own after this hide.
     crate::resources::hidden(core);
 

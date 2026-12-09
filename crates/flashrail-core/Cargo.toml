@@ -32,6 +32,8 @@ flashrail-supervisor = { path = "../flashrail-supervisor" }
 # The matcher, the operator parser and the exclusion rule every file source judges by, one
 # copy shared with the file index and its reference model.
 flashrail-match = { path = "../flashrail-match" }
+# The native file index engine (F1.1-F1.6), replacing CatalogState/CatalogWatcher and Everything.
+flashrail-index = { path = "../flashrail-index" }
 serde = { version = "1", features = ["derive"] }
 # preserve_order, so reformatting JSON does not reorder somebody's keys.
 # Without it a Value is backed by a BTreeMap and every round trip sorts each

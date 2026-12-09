@@ -834,7 +834,7 @@ fn panel_synonyms(panel: PanelId) -> &'static str {
             "startup boot login hotkey summon windows key alt space backup export import"
         }
         PanelId::Shortcuts => "hotkey keybind binding chord hyper vim emacs keyboard map",
-        PanelId::Files => "search drive folder everything regex case path gitignore",
+        PanelId::Files => "search drive folder index regex case path gitignore",
         PanelId::WebSearch => "google duckduckgo bing browser firefox chrome edge tabs history",
         PanelId::Ai => "chat llm openai claude anthropic gemini model searxng windows hello",
         PanelId::Dictation => "voice speech microphone mic whisper transcript audio",

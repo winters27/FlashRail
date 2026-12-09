@@ -5,14 +5,19 @@
 //! Used both by real-NTFS end-to-end tests in F1.5 and as the foundation for F1.6's core
 //! integration (`FileIndex`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
-use windows::Win32::Foundation::{GetLastError, POINT};
+use windows::Win32::Foundation::RECT;
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::System::SystemInformation::GetTickCount;
-use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, GetWindowRect};
 
 use super::clock::WinClock;
 use super::faults::WinMappingFaults;
@@ -24,12 +29,21 @@ use super::port::CompletionPort;
 use super::power::WinPowerSource;
 use super::rootwatch::WinRootWatch;
 use super::store::WinStorage;
-use super::volumes::{RealVolumeOs, WinVolumes};
+use super::volumes::{RealVolumeOs, VolumeWatcher, WinVolumes};
 use crate::platform::{
     Addressing, Arm, Change, ChangeSource, Clock, Cursor, EngineIo, FolderKey, Lister, Listing,
     MappingFaults, MemoryProbe, Point, Points, PowerSource, Probed, Reading, SourceKind, Storage,
     StoreError, Target, UnitId, UnitInfo, Volumes,
 };
+
+/// Custom IOCP wake keys for the `flashrail-index` thread loop (F1.6 C1).
+pub const WAKE_MAILBOX: usize = 0x4D41_494C;
+pub const WAKE_STOP: usize = 0x5354_4F50;
+pub const WAKE_MEMORY_LOW: usize = 0x4D45_4D4C;
+pub use super::journal::WAKE_JOURNAL_BASE;
+pub use super::power::WAKE_POWER_CHANGED;
+pub use super::rootwatch::WAKE_WATCH_BASE;
+pub use super::volumes::{WAKE_PROBE_DONE, WAKE_VOLUME_EVENT};
 
 /// Which change source a unit in [`WinPlatform`] routes through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,7 +67,9 @@ pub struct WinPlatform {
     /// Optional fixed unit list overriding `WinVolumes::derive` (for scratch-rooted real-NTFS
     /// tests that index a single temp directory instead of the entire machine).
     pinned_units: Option<Vec<UnitInfo>>,
+    last_units: Vec<UnitInfo>,
     routes: HashMap<UnitId, Route>,
+    volume_watcher: Option<VolumeWatcher>,
 }
 
 impl WinPlatform {
@@ -82,8 +98,43 @@ impl WinPlatform {
             journal,
             watch,
             pinned_units: None,
+            last_units: Vec::new(),
             routes: HashMap::new(),
+            volume_watcher: None,
         })
+    }
+
+    /// Returns the most recent unit snapshot derived by [`sync_derived_units`] / `Volumes::derive`.
+    pub fn current_units(&self) -> &[UnitInfo] {
+        &self.last_units
+    }
+
+    /// Starts the hidden top-level `WM_DEVICECHANGE` volume watcher posting [`WAKE_VOLUME_EVENT`]
+    /// to `self.port` (F1.6 M1). Stopped and joined cleanly on `Drop`.
+    pub fn start_volume_watcher(&mut self) {
+        if self.volume_watcher.is_none() {
+            self.volume_watcher = VolumeWatcher::start(self.port.clone());
+        }
+    }
+
+    /// Updates opt-in roots and exclusions used by [`WinVolumes::derive`].
+    pub fn set_scope_hints(&mut self, opt_in_roots: &[String], excluded: &[String]) {
+        self.volumes.set_scope_hints(opt_in_roots, excluded);
+    }
+
+    /// Attaches a shared shutdown flag to `WinStorage` (F1.6 M6).
+    pub fn set_stop_flag(&mut self, stop: Arc<AtomicBool>) {
+        self.storage.set_stop_flag(stop);
+    }
+
+    /// Posts a custom wake packet to the platform's completion port.
+    pub fn post_wake(&self, key: usize) {
+        let _ = self.port.post(key, 0, 0);
+    }
+
+    /// Notifies `WinJournalSource` that an overlapped journal arm completed on IOCP (Round 2 C1).
+    pub fn on_journal_completion(&mut self, unit: UnitId, overlapped: usize) {
+        self.journal.on_completion(unit, overlapped);
     }
 
     /// Creates a real-NTFS platform pinned to a single local folder `root_dir`, using either
@@ -150,15 +201,31 @@ impl WinPlatform {
         Ok((this, info))
     }
 
-    /// Re-syncs derived OS volumes into `lister`, `journal`, and `watch`.
+    /// Re-syncs derived OS volumes into `lister`, `journal`, and `watch`, unregistering departed
+    /// (`!present` or absent) units so OS volume handles release cleanly for safe eject (F1.6 M1).
     pub fn sync_derived_units(&mut self) -> Vec<UnitInfo> {
         let units = self.volumes.derive();
+        let present_ids: HashSet<UnitId> =
+            units.iter().filter(|u| u.present).map(|u| u.id).collect();
+        let departed: Vec<(UnitId, Route)> = self
+            .routes
+            .iter()
+            .filter(|(id, _)| !present_ids.contains(id))
+            .map(|(&id, &route)| (id, route))
+            .collect();
+        for (id, route) in departed {
+            match route {
+                Route::Journal => self.journal.unregister(id),
+                Route::Watch => self.watch.unregister(id),
+            }
+            self.lister.unregister(id);
+            self.routes.remove(&id);
+        }
         for u in &units {
             if !u.present {
                 continue;
             }
             if let Some(handles) = self.volumes.handles_of(u.id) {
-                let root_path = Path::new(&u.display);
                 let route = match u.source {
                     SourceKind::Journal => Route::Journal,
                     SourceKind::Watch => Route::Watch,
@@ -200,9 +267,9 @@ impl WinPlatform {
                     }
                     self.routes.insert(u.id, route);
                 }
-                let _ = root_path;
             }
         }
+        self.last_units = units.clone();
         units
     }
 }
@@ -256,16 +323,54 @@ impl EngineIo for WinPlatform {
     }
 
     fn idle_for(&mut self) -> Duration {
-        // Basic user-idle duration via `GetTickCount`; F1.6 wires `GetLastInputInfo` from core.
-        let _ = unsafe { GetTickCount() };
-        Duration::ZERO
+        let mut lii = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        if unsafe { GetLastInputInfo(&mut lii) }.as_bool() {
+            let now = unsafe { GetTickCount() };
+            Duration::from_millis(u64::from(now.wrapping_sub(lii.dwTime)))
+        } else {
+            Duration::ZERO
+        }
     }
 
     fn full_screen(&mut self) -> bool {
-        let _ = unsafe { GetForegroundWindow() };
-        let _ = POINT::default();
-        let _ = unsafe { GetLastError() };
-        false
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let mut class_buf = [0u16; 64];
+        let class_len = unsafe { GetClassNameW(hwnd, &mut class_buf) };
+        if class_len > 0 {
+            let class = String::from_utf16_lossy(&class_buf[..class_len as usize]);
+            if matches!(
+                class.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            ) {
+                return false;
+            }
+        }
+        let mut win_rect = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut win_rect) }.is_err() {
+            return false;
+        }
+        let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        if monitor.0.is_null() {
+            return false;
+        }
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !unsafe { GetMonitorInfoW(monitor, &mut mi) }.as_bool() {
+            return false;
+        }
+        let m = mi.rcMonitor;
+        win_rect.left <= m.left
+            && win_rect.top <= m.top
+            && win_rect.right >= m.right
+            && win_rect.bottom >= m.bottom
     }
 }
 

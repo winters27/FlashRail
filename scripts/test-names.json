@@ -2930,6 +2930,10 @@
         "actions::running_a_script::the_answer_it_is_given::a_second_required_argument_cannot_be_answered_this_way",
         "actions::running_a_script::the_answer_it_is_given::an_answer_becomes_the_scripts_first_argument",
         "actions::running_a_script::the_answer_it_is_given::an_optional_argument_does_not_stop_it",
+        "actions::showing_in_folder::apps_folder_target_has_no_folder_on_disk",
+        "actions::showing_in_folder::existing_path_with_spaces_and_lnk_suffix_validates_cleanly",
+        "actions::showing_in_folder::missing_path_returns_explicit_error",
+        "actions::showing_in_folder::path_normalization_preserves_spaces_lnk_and_normalizes_slashes",
         "actions::what_a_trigger_may_run::a_trigger_cannot_schedule_more_triggers",
         "actions::what_a_trigger_may_run::a_trigger_may_reach_a_note",
         "actions::what_a_trigger_may_run::showing_a_reminder_is_something_windows_may_start",
@@ -3502,12 +3506,14 @@
         "catalog::tests::an_index_is_kept_when_only_the_capitalisation_changed",
         "catalog::tests::an_index_saved_for_other_folders_is_not_used",
         "catalog::tests::an_operator_does_not_replace_the_folder_setting",
+        "catalog::tests::d332_skips_control_rules_junk_and_hidden_independently",
         "catalog::tests::enough_dead_slots_ask_for_a_walk_instead",
         "catalog::tests::every_path_shares_one_allocation",
         "catalog::tests::narrowing_keeps_only_what_is_inside",
         "catalog::tests::narrowing_reads_a_folder_however_it_was_typed",
         "catalog::tests::narrowing_to_nothing_narrows_nothing",
         "catalog::tests::narrowing_to_several_folders_keeps_all_of_them",
+        "catalog::tests::native_file_search_honours_match_path_match_case_and_regex",
         "catalog::tests::noise_covers_the_directories_that_are_noise_everywhere",
         "catalog::tests::nonsense_on_disk_is_ignored_rather_than_trusted",
         "catalog::tests::nothing_is_returned_past_the_limit",
@@ -3662,7 +3668,9 @@
         "commands::search::tests::the_files_are_handed_back_when_the_file_search_fails",
         "commands::search::tests::when_the_index_only_half_recognised_the_query_the_named_result_leads",
         "commands::search::tests::with_nothing_to_add_nothing_moves",
+        "commands::settings::merge_tests::merge_preferences_preserves_untouched_concurrent_changes",
         "commands::settings::placing_the_settings_window::a_window_too_big_keeps_its_title_bar_on_screen",
+        "commands::settings::placing_the_settings_window::it_fits_a_narrow_portrait_screen_without_overflowing",
         "commands::settings::placing_the_settings_window::it_fits_a_screen_smaller_than_it_wants",
         "commands::settings::placing_the_settings_window::it_is_centred_in_the_work_area_of_its_screen",
         "commands::settings::placing_the_settings_window::it_keeps_its_size_where_there_is_room",
@@ -3990,13 +3998,6 @@
         "emoji::tests::the_set_is_the_same_size_whatever_the_tone",
         "emoji::tests::the_set_is_the_whole_set_rather_than_a_handful",
         "emoji::tests::the_shortcode_is_searchable_because_it_is_what_people_type",
-        "everything_ipc::tests::a_keystroke_older_than_one_started_is_answered_without_running",
-        "everything_ipc::tests::a_lone_query_is_left_to_run",
-        "everything_ipc::tests::a_query_that_is_not_a_keystroke_is_answered",
-        "everything_ipc::tests::a_wait_for_an_answer_counts_from_when_the_question_starts",
-        "everything_ipc::tests::a_wait_for_an_answer_ends_when_its_keystroke_is_overtaken",
-        "everything_ipc::tests::only_a_newer_keystroke_overtakes_a_keystroke",
-        "everything_ipc::tests::only_the_newest_query_is_kept",
         "explorer::tests::a_selected_file_becomes_a_file_and_a_folder_a_folder",
         "explorer::tests::a_window_with_no_handle_is_never_the_nearest",
         "explorer::tests::an_archive_is_a_file_however_browsable_it_is",
@@ -4137,20 +4138,12 @@
         "exthost::what_the_window_is_told::a_reason_with_nothing_in_it_still_says_something",
         "exthost::what_the_window_is_told::a_refusal_by_decision_draws_its_first_line_only",
         "exthost::what_the_window_is_told::a_workers_question_is_read_in_rusts_spelling",
-        "files::asking_the_client::an_empty_answer_is_final",
-        "files::asking_the_client::the_client_is_asked_only_when_everything_is_not_there",
-        "files::tests::a_bare_path_line_parses",
         "files::tests::a_first_run_says_it_is_working_rather_than_that_it_is_broken",
         "files::tests::a_hit_inside_an_excluded_folder_is_dropped",
-        "files::tests::a_path_is_never_mistaken_for_attributes",
+        "files::tests::a_locked_index_reports_busy",
         "files::tests::a_recently_opened_file_is_found_by_its_name",
-        "files::tests::a_running_indexer_is_never_a_problem",
         "files::tests::a_shortcut_is_named_after_the_file_it_points_at",
         "files::tests::a_shortcut_whose_file_is_gone_is_not_offered",
-        "files::tests::an_attribute_column_is_stripped",
-        "files::tests::an_overtaken_keystroke_asks_the_client_for_no_more_pages",
-        "files::tests::blank_lines_are_ignored",
-        "files::tests::hits_left_out_are_made_up_from_the_next_page",
         "files::tests::only_shortcuts_are_read_from_the_recent_folder",
         "files::tests::our_own_index_is_enough_and_nothing_else_is_mentioned",
         "files::tests::recent_files_left_out_are_passed_over_before_the_cut",
@@ -4392,6 +4385,7 @@
         "launcher::elsewhere::tests::leaves_file_names_alone",
         "launcher::elsewhere::tests::leaves_ordinary_queries_alone",
         "launcher::elsewhere::tests::no_common_file_ending_leads_as_an_address",
+        "launcher::elsewhere::tests::order_typed_places_web_search_after_main_results_and_above_files",
         "launcher::elsewhere::tests::puts_a_scheme_on_a_bare_host_and_leaves_one_that_has_it",
         "launcher::elsewhere::tests::rows_from_elsewhere_mark_the_letters_the_query_matched",
         "launcher::elsewhere::tests::tabs_read_late_go_where_tabs_go",
@@ -4702,6 +4696,7 @@
         "placement::tests::every_choice_survives_being_stored",
         "placement::tests::the_work_area_is_used_rather_than_the_full_screen",
         "preferences::sealed_paths::a_binding_that_cannot_be_read_does_not_take_the_others_with_it",
+        "preferences::sealed_paths::d332_file_search_skips_default_true_and_round_trip",
         "preferences::sealed_paths::effects_default_to_full_and_round_trip",
         "preferences::sealed_paths::every_object_reachable_from_preferences_reads_from_an_empty_one",
         "preferences::sealed_paths::every_sealed_path_leads_somewhere_real",
@@ -4953,6 +4948,7 @@
         "registry::tags::a_quicklink_carries_its_tags_the_same_way",
         "registry::tags::a_tag_is_also_an_ordinary_keyword",
         "registry::tags::a_tag_operator_is_taken_out_of_the_query",
+        "registry::tags::flashrail_settings_ranks_top_two_on_settings_and_preferences",
         "registry::word_runs::a_run_at_a_word_start_is_where_it_always_was",
         "registry::word_runs::a_run_that_begins_a_word_later_is_still_a_word_match",
         "registry::word_runs::a_run_that_begins_no_word_is_still_a_substring",
@@ -4972,6 +4968,7 @@
         "root_match::tests::a_highlight_marks_the_reading_that_scored",
         "root_match::tests::a_to_z_folds_accents_and_reads_numbers",
         "root_match::tests::a_turkish_capital_i_title_starts_with_i",
+        "root_match::tests::contiguous_prefix_beats_scattered_sentence_on_clip",
         "root_match::tests::letters_far_apart_list_nothing",
         "root_match::tests::the_best_reading_scores",
         "root_match::tests::the_sums_by_how_the_query_lands",
@@ -5197,25 +5194,15 @@
         "state::searching::no_two_searches_share_a_token",
         "state::searching::starting_another_search_supersedes_the_one_before_it",
         "state::tests::a_change_during_a_walk_makes_the_walker_go_again",
-        "state::tests::a_change_reported_by_short_names_is_held_by_its_long_names",
         "state::tests::a_file_from_a_newer_flashrail_refuses_every_save",
-        "state::tests::a_patch_and_a_walk_never_overwrite_each_other",
-        "state::tests::a_patch_overtaken_by_a_finished_walk_is_made_on_its_index",
-        "state::tests::a_patch_overtaken_by_a_walk_of_newer_folders_walks_them",
-        "state::tests::a_patch_that_falls_back_to_a_walk_keeps_the_newer_scope",
         "state::tests::a_reading_past_its_window_is_still_handed_back",
-        "state::tests::a_rebuild_asked_during_a_walk_walks_the_scope_wanted_last",
         "state::tests::a_save_overtaken_on_the_way_to_the_disk_is_not_written",
         "state::tests::a_snapshot_does_not_change_under_the_reader",
         "state::tests::a_walk_someone_else_already_claimed_is_left_to_them",
         "state::tests::a_walk_that_nothing_interrupted_stops",
-        "state::tests::a_watch_that_lost_changes_walks_again",
-        "state::tests::an_older_changes_scope_never_lands_after_a_newer_ones",
-        "state::tests::changes_in_folders_the_walk_skips_are_handed_to_no_patch",
         "state::tests::everything_holds_every_list_a_search_can_return",
         "state::tests::nothing_is_left_out_of_everything",
         "state::tests::only_one_reading_is_taken_at_a_time",
-        "state::tests::rebuilding_on_new_roots_swaps_the_index_without_a_restart",
         "state::tests::recording_from_several_places_at_once_loses_nothing",
         "state::tests::the_first_scan_flag_comes_down_however_the_scan_ends",
         "status::tests::a_changed_reason_replaces_rather_than_adds",
@@ -5381,11 +5368,10 @@
         "suite::clipboard_merge::opening_hands_back_a_log_that_already_grew",
         "suite::clipboard_merge::the_log_does_not_outgrow_the_history_it_describes",
         "suite::file_merge::a_recent_file_that_matches_exactly_beats_a_weak_one_from_the_index",
+        "suite::file_merge::blend_keeps_a_case_pair_from_the_index",
+        "suite::file_merge::blend_ranks_user_files_ahead_of_demoted_system_files",
         "suite::file_merge::blending_with_nothing_recent_changes_nothing",
-        "suite::file_merge::one_source_answering_nothing_is_not_a_problem",
-        "suite::file_merge::our_own_results_come_first",
-        "suite::file_merge::the_limit_is_the_limit_however_many_arrive",
-        "suite::file_merge::the_same_file_from_both_sources_is_listed_once",
+        "suite::file_merge::recent_in_another_case_dedups",
         "suite::file_merge::the_same_file_from_the_index_and_from_recent_is_listed_once",
         "suite::file_merge::two_equally_good_answers_keep_the_index_ahead",
         "suite::host_answering::a_peer_that_has_not_been_given_up_on_still_answers",
@@ -5611,6 +5597,8 @@
         "suite::settings_apply_live::a_source_switch_asks_for_a_scan",
         "suite::settings_apply_live::a_typed_root_asks_for_a_rebuild_and_says_which_folders",
         "suite::settings_apply_live::an_excluded_folder_changed_asks_for_a_rebuild",
+        "suite::settings_apply_live::changing_visual_effects_triggers_a_live_restyle",
+        "suite::settings_apply_live::d332_skip_switches_trigger_a_file_index_rescope",
         "suite::settings_apply_live::only_a_changed_scope_asks_the_disk",
         "suite::settings_apply_live::switching_games_off_asks_for_a_scan",
         "suite::settings_apply_live::typed_roots_survive_the_disk_and_are_still_a_change",
@@ -5720,6 +5708,7 @@
         "tests::a_start_that_is_not_a_first_run_owes_nothing",
         "tests::an_application_named_like_a_setting_is_kept",
         "tests::every_refused_key_is_reported_not_just_the_last",
+        "tests::index_with_settings_folds_duplicate_uwp_settings_app",
         "tests::nothing_is_owed_until_the_summon_key_has_been_asked_for",
         "tests::the_welcome_is_handed_over_exactly_once",
         "text::tests::base64_accepts_the_shapes_people_actually_paste",
@@ -5875,6 +5864,7 @@
         "websearch::settings_reach_the_window::the_fallback_commands_are_in_the_json_as_ids",
         "websearch::settings_reach_the_window::the_screenshot_settings_reach_the_window",
         "websearch::settings_reach_the_window::web_search_is_in_the_json_the_window_reads",
+        "websearch::settings_reach_the_window::web_search_settings_affect_effective_offers",
         "websearch::tests::a_custom_address_is_used_instead_of_the_named_engine",
         "websearch::tests::a_fallback_of_ones_own_that_is_not_a_web_address_gives_no_row",
         "websearch::tests::a_picked_browser_is_used_while_it_is_installed",
@@ -5900,7 +5890,6 @@
         "welcome::tests::no_row_offers_to_install_anything",
         "welcome::tests::no_two_rows_share_an_id",
         "welcome::tests::several_folders_are_a_sentence_rather_than_a_list",
-        "welcome::tests::starting_the_indexer_is_offered_only_when_it_is_there_and_asleep",
         "welcome::tests::the_folders_row_names_what_is_actually_indexed",
         "welcome::tests::the_tray_is_described_as_it_actually_is",
         "welcome::tests::the_windows_key_is_the_welcomes_first_word",
@@ -6293,7 +6282,6 @@
         "calls::commands::search::search_engines",
         "calls::commands::search::search_processes",
         "calls::commands::search::search_windows",
-        "calls::commands::search::start_everything",
         "calls::commands::search::start_file_search",
         "calls::commands::search::summon_painted",
         "calls::commands::search::system_states",
@@ -6453,14 +6441,6 @@
         "calls::dictation::service::transcribe_and_deliver",
         "calls::enter::open",
         "calls::enter::quick_ai_asks_as_tab_asks",
-        "calls::everything_ipc::a_question_queued_behind_a_hung_everything_is_given_up",
-        "calls::everything_ipc::everything_started_after_the_first_search_is_asked_by_the_next",
-        "calls::everything_ipc::search_newest_answered",
-        "calls::everything_ipc::several_askers_at_once_are_each_answered",
-        "calls::everything_ipc::the_ais_file_search_asked_during_a_keystrokes_is_answered",
-        "calls::everything_ipc::the_ais_file_search_is_answered_while_somebody_types",
-        "calls::everything_ipc::the_newest_keystroke_is_answered_whichever_question_comes_first",
-        "calls::everything_ipc::the_newest_keystroke_never_waits_behind_a_stale_question",
         "calls::exthost::grants::allow",
         "calls::exthost::grants::allow_together",
         "calls::exthost::grants::announce",
@@ -6731,12 +6711,15 @@
     "flashrail-core/test/files": {
       "ignored": [],
       "run": [
-        "a_directory_is_marked_as_one",
-        "everything_ipc_returns_results",
-        "ipc_is_faster_than_spawning_the_client",
-        "no_folders_leaves_the_query_untouched",
-        "scoping_joins_several_folders_as_alternatives",
-        "scoping_wraps_the_folder_clause_so_it_applies_to_the_whole_query"
+        "d332_scope_change_reaches_engine_and_disabled_crawls_nothing",
+        "find_files_and_search_destinations_use_native_index",
+        "fixed_drive_toggle_preserves_index_and_updates_exclusions",
+        "index_busy_when_lock_held",
+        "memory_state_is_one_reading",
+        "migration_deletes_both_old_files",
+        "recent_through_a_junction_dedups",
+        "search_runs_off_the_workers",
+        "test_cores_never_crawl_the_machine"
       ]
     },
     "flashrail-core/test/icons": {
@@ -7137,6 +7120,7 @@
         "each_switch_off_answers_what_the_model_answers",
         "every_short_scope_history_equals_the_model",
         "exclusions_in_two_orders_are_equal_and_append_nothing",
+        "flush_for_quit_respects_owed_and_abandons_rewrite",
         "hidden_entries_mark_a_rebuild",
         "kept_records_mark_a_rebuild",
         "kept_records_mark_a_rebuild_in_the_index",
@@ -7243,6 +7227,7 @@
         "commit_rename_with_a_scanner",
         "engine_end_to_end_on_real_ntfs_journal",
         "engine_end_to_end_on_real_ntfs_rootwatch_and_reopen",
+        "f16_two_consecutive_shown_journal_wakes_and_filtered_snapshot_query",
         "journalless_watch_blocks_no_rename",
         "noise_records_cost_no_lookup",
         "power_source_reports_at_once",
@@ -7469,12 +7454,16 @@
         "panic::tests::only_a_ui_thread_panic_outside_every_guard_ends_the_process_here",
         "shell::tests::a_dismissal_is_answered_once_it_is_done",
         "shell::tests::a_job_is_queued_not_run",
+        "shell::tests::confetti_window_is_native_and_closes_cleanly",
         "shell::tests::no_window_shows_nothing",
         "shell::tests::requests_before_the_drain_wait_in_order",
+        "shell::tests::settings_window_is_native_and_routes_sections_cleanly",
         "shell::tests::the_shell_keeps_the_last_commands_the_drain_applied",
         "tests::the_quit_bound_covers_the_quit_bodys_own_deadlines",
         "ui::brain::tests::a_forwarded_memory_flag_asks_for_the_readout",
         "ui::brain::tests::a_test_instance_asks_only_what_its_case_serves",
+        "ui::confetti::tests::confetti_particles_launch_on_screen_fall_with_gravity_and_finish_within_cap",
+        "ui::confetti::tests::reduced_motion_confetti_is_calm_and_finishes_within_short_cap",
         "ui::dialog::tests::each_filter_becomes_one_pattern_list",
         "ui::dialog::tests::with_no_brain_a_request_is_answered_as_cancelled",
         "ui::drain::tests::a_restyle_applies_the_backdrop_only_when_the_backdrop_changed",
@@ -7511,6 +7500,19 @@
         "ui::motion::tests::a_popover_turned_part_way_runs_from_where_it_was_drawn",
         "ui::motion::tests::a_state_change_eases_to_its_target_from_where_it_was",
         "ui::paint::tests::a_wash_puts_its_colour_where_its_layers_say",
+        "ui::settings::controls::tests::key_recorder_capture_obeys_cancel_reset_clear_and_canonical_order",
+        "ui::settings::controls::tests::slider_value_from_x_quantizes_and_clamps_across_track",
+        "ui::settings::controls::tests::windows_keycaps_never_emit_macos_symbols",
+        "ui::settings::events::tests::settings_subscriptions_are_all_listed_changes_and_zero_intents",
+        "ui::settings::events::tests::unsubscribe_releases_all_bus_subscribers_and_stops_writes",
+        "ui::settings::search::tests::every_settings_index_entry_maps_to_a_valid_row_anchor",
+        "ui::settings::search::tests::every_settings_index_panel_has_a_native_panel_id",
+        "ui::settings::search::tests::history_deep_link_normalizes_to_dictation_transcripts",
+        "ui::settings::search::tests::search_ranks_exact_title_above_keywords_and_handles_empty",
+        "ui::settings::search::tests::summon_hotkey_anchor_preserves_exact_settings_index_title",
+        "ui::settings::tokens::tests::every_theme_meets_wcag_aa_contrast_for_all_text_and_status_tokens",
+        "ui::settings::tokens::tests::settings_material_is_restrained_and_has_no_bottom_reflection",
+        "ui::settings::tokens::tests::spectral_reduced_effects_clears_chromatic_focus_sides",
         "ui::subclass::tests::a_false_activateapp_is_the_app_losing_the_keyboard",
         "ui::subclass::tests::active_and_click_active_are_not",
         "ui::subclass::tests::inactive_is_a_deactivation_whatever_the_high_word",
@@ -7672,6 +7674,8 @@
         "elsewhere::the_file_search_row_comes_with_the_commands_and_the_rest_after_120_ms",
         "elsewhere::the_row_under_the_pointer_stays_put_when_tabs_land",
         "elsewhere::the_tabs_and_the_offers_never_wait_for_the_pages",
+        "elsewhere::web_search_appears_after_main_results_and_above_files",
+        "elsewhere::web_search_stays_selected_at_row_zero_when_browser_lands_first",
         "footer::a_footer_control_drawn_again_away_from_the_pointer_is_not_lit",
         "footer::a_launch_that_says_nothing_leaves_opening_on_the_line",
         "footer::a_refused_apply_lets_the_updates_row_go",
@@ -7716,8 +7720,10 @@
         "list::a_rows_right_edge_stays_put_when_the_list_starts_to_scroll",
         "list::a_rows_source_sits_on_a_14_px_line",
         "list::an_icon_that_comes_late_fades_in",
+        "list::cold_root_list_stays_at_top_when_index_populates",
         "list::open_is_offered_only_with_something_to_open",
         "list::page_down_scrolls_the_selection_just_into_view",
+        "list::reset_on_summon_clears_query_and_returns_to_root",
         "list::the_digits_go_with_the_keyboard",
         "list::the_digits_show_only_while_ctrl_is_held",
         "list::the_first_row_starts_right_under_the_search_rows_line",
@@ -7728,6 +7734,7 @@
         "look::a_shortcut_chip_sits_left_of_the_kind_and_gives_way_last",
         "look::a_themes_wash_and_the_face_follow_the_look",
         "look::a_web_search_wears_its_engines_badge_and_a_custom_one_the_globe",
+        "look::footer_menu_drives_enter_hint_and_tiles_stay_monochrome",
         "look::keycaps_are_one_quiet_cap_per_chord",
         "look::nothing_animates_at_rest_in_spectral",
         "look::reduced_effects_draw_no_light_grain_or_fringe",
@@ -7793,6 +7800,33 @@
         "route::the_settings_chord_names_the_settings",
         "scrollbar::a_press_on_the_track_pages_toward_it",
         "scrollbar::the_thumb_drags_the_list",
+        "settings_advanced_panels::w94_all_nine_power_and_system_panels_render_cleanly_at_wide_and_narrow_widths",
+        "settings_advanced_panels::w94_dictation_deep_link_history_scrolls_to_transcripts_anchor",
+        "settings_advanced_panels::w94_live_download_progress_and_about_update_transitions_and_validators",
+        "settings_core_panels::w92_all_six_core_panels_render_cleanly_at_wide_and_narrow_widths",
+        "settings_core_panels::w92_appearance_theme_and_effects_update_live_tokens_and_persist",
+        "settings_core_panels::w92_files_d332_skips_and_drive_index_folder_persist",
+        "settings_core_panels::w92_general_hotkey_recording_and_d293_windows_key_flip_persist",
+        "settings_core_panels::w92_shortcuts_select_and_websearch_deep_jump_and_validation",
+        "settings_productivity_panels::w93_all_six_productivity_panels_render_cleanly_at_wide_and_narrow_widths",
+        "settings_productivity_panels::w93_clipboard_policy_and_snippets_quicklinks_crud_round_trip",
+        "settings_productivity_panels::w93_emoji_widgets_coordinate_validation_and_screenshot_deep_scroll",
+        "settings_shell::settings_close_awaits_in_flight_save_before_sending_final_patch",
+        "settings_shell::settings_close_fires_on_closed_once_and_drops_events_cleanly",
+        "settings_shell::settings_external_preferences_guard_preserves_in_flight_saves_and_refocus_deep_links",
+        "settings_shell::settings_failed_save_rolls_back_control_and_shows_error_banner",
+        "settings_shell::settings_five_tier_keyboard_precedence_honors_recorder_select_and_reset",
+        "settings_shell::settings_in_flight_save_merges_deferred_external_and_concurrent_alias",
+        "settings_shell::settings_keyboard_navigation_tabs_sidebar_and_activates_panel_controls",
+        "settings_shell::settings_multi_save_batch_keeps_save_one_when_earlier_external_arrives",
+        "settings_shell::settings_navigates_all_twenty_one_panels_without_panic",
+        "settings_shell::settings_portrait_narrow_drawer_and_trouble_banner_work",
+        "settings_shell::settings_preload_edit_does_not_overwrite_saved_prefs_with_defaults",
+        "settings_shell::settings_recorder_clear_reports_restored_default_and_ctrl_w_closes_over_dropdown",
+        "settings_shell::settings_reset_cancels_pending_save_and_waits_for_in_flight_save",
+        "settings_shell::settings_reset_undo_and_search_synonyms_work",
+        "settings_shell::settings_search_jumps_to_target_panel_and_highlights_row_anchor",
+        "settings_shell::settings_slash_does_not_hijack_focus_from_panel_input",
         "tab::a_completion_still_running_takes_no_second_tab",
         "tab::a_question_mark_on_an_empty_field_is_the_keyboard_reference",
         "tab::a_stuck_completion_holds_no_tab_for_other_text",
@@ -8820,6 +8854,236 @@
       "binary": "flashrail-index/test/harness",
       "name": "index_equals_model_real",
       "reason": "C4b2a of F1.2b: the scope's one rule; the follower stub's reds wait for C5 (moved to ignored)"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "everything_ipc::tests::a_keystroke_older_than_one_started_is_answered_without_running",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "everything_ipc::tests::a_lone_query_is_left_to_run",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "everything_ipc::tests::a_query_that_is_not_a_keystroke_is_answered",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "everything_ipc::tests::a_wait_for_an_answer_counts_from_when_the_question_starts",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "everything_ipc::tests::a_wait_for_an_answer_ends_when_its_keystroke_is_overtaken",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "everything_ipc::tests::only_a_newer_keystroke_overtakes_a_keystroke",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "everything_ipc::tests::only_the_newest_query_is_kept",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "files::asking_the_client::an_empty_answer_is_final",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "files::asking_the_client::the_client_is_asked_only_when_everything_is_not_there",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "files::tests::a_bare_path_line_parses",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "files::tests::a_path_is_never_mistaken_for_attributes",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "files::tests::a_running_indexer_is_never_a_problem",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "files::tests::an_attribute_column_is_stripped",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "files::tests::an_overtaken_keystroke_asks_the_client_for_no_more_pages",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "files::tests::blank_lines_are_ignored",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "files::tests::hits_left_out_are_made_up_from_the_next_page",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "state::tests::a_change_reported_by_short_names_is_held_by_its_long_names",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "state::tests::a_patch_and_a_walk_never_overwrite_each_other",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "state::tests::a_patch_overtaken_by_a_finished_walk_is_made_on_its_index",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "state::tests::a_patch_overtaken_by_a_walk_of_newer_folders_walks_them",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "state::tests::a_patch_that_falls_back_to_a_walk_keeps_the_newer_scope",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "state::tests::a_rebuild_asked_during_a_walk_walks_the_scope_wanted_last",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "state::tests::a_watch_that_lost_changes_walks_again",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "state::tests::an_older_changes_scope_never_lands_after_a_newer_ones",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "state::tests::changes_in_folders_the_walk_skips_are_handed_to_no_patch",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "state::tests::rebuilding_on_new_roots_swaps_the_index_without_a_restart",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "suite::file_merge::one_source_answering_nothing_is_not_a_problem",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "suite::file_merge::our_own_results_come_first",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "suite::file_merge::the_limit_is_the_limit_however_many_arrive",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "suite::file_merge::the_same_file_from_both_sources_is_listed_once",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "welcome::tests::starting_the_indexer_is_offered_only_when_it_is_there_and_asleep",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/test/core",
+      "name": "calls::commands::search::start_everything",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/test/core",
+      "name": "calls::everything_ipc::a_question_queued_behind_a_hung_everything_is_given_up",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/test/core",
+      "name": "calls::everything_ipc::everything_started_after_the_first_search_is_asked_by_the_next",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/test/core",
+      "name": "calls::everything_ipc::search_newest_answered",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/test/core",
+      "name": "calls::everything_ipc::several_askers_at_once_are_each_answered",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/test/core",
+      "name": "calls::everything_ipc::the_ais_file_search_asked_during_a_keystrokes_is_answered",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/test/core",
+      "name": "calls::everything_ipc::the_ais_file_search_is_answered_while_somebody_types",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/test/core",
+      "name": "calls::everything_ipc::the_newest_keystroke_is_answered_whichever_question_comes_first",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/test/core",
+      "name": "calls::everything_ipc::the_newest_keystroke_never_waits_behind_a_stale_question",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/test/files",
+      "name": "a_directory_is_marked_as_one",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/test/files",
+      "name": "everything_ipc_returns_results",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/test/files",
+      "name": "ipc_is_faster_than_spawning_the_client",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/test/files",
+      "name": "no_folders_leaves_the_query_untouched",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/test/files",
+      "name": "scoping_joins_several_folders_as_alternatives",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
+    },
+    {
+      "binary": "flashrail-core/test/files",
+      "name": "scoping_wraps_the_folder_clause_so_it_applies_to_the_whole_query",
+      "reason": "F1.6: remove Everything integration and legacy CatalogState/CatalogWatcher, add native flashrail-index tests and native Settings UI tests"
     }
   ]
 }

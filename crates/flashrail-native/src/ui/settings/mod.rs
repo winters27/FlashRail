@@ -82,6 +82,7 @@ pub enum FocusZone {
 pub enum PostSaveRefresh {
     Shortcuts,
     Dictation,
+    Drives,
 }
 
 /// Duration a jumped-to row keeps its subtle highlight pulse.
@@ -1315,12 +1316,14 @@ impl SettingsView {
                                         } else {
                                             saved
                                         };
+                                    let files_changed = final_prefs.files != batch_base.files;
                                     view.prefs = final_prefs.clone();
                                     view.last_saved_prefs = final_prefs;
                                     view.panels.custom_url_needs_sync = true;
                                     view.sync_look_from_prefs();
                                     view.save_in_flight = false;
                                     let queued = std::mem::take(&mut view.post_save_refresh);
+                                    let mut refreshed_drives = false;
                                     for refresh in queued {
                                         match refresh {
                                             PostSaveRefresh::Shortcuts => {
@@ -1329,6 +1332,17 @@ impl SettingsView {
                                             PostSaveRefresh::Dictation => {
                                                 panels::refresh_dictation(view, cx);
                                             }
+                                            PostSaveRefresh::Drives => {
+                                                refreshed_drives = true;
+                                                panels::refresh_drives(view, cx);
+                                            }
+                                        }
+                                    }
+                                    if !refreshed_drives && files_changed {
+                                        if view.active_panel() == PanelId::Files {
+                                            panels::refresh_drives(view, cx);
+                                        } else {
+                                            view.panels.drives_loaded = false;
                                         }
                                     }
                                     cx.notify();
@@ -1390,6 +1404,11 @@ impl SettingsView {
         self.dirty_prefs = false;
         self.panels.clear_dirty_and_errors();
         self.sync_look_from_prefs();
+        if self.active_panel() == PanelId::Files {
+            panels::refresh_drives(self, cx);
+        } else {
+            self.panels.drives_loaded = false;
+        }
         cx.notify();
     }
 
@@ -2011,11 +2030,19 @@ impl SettingsView {
             return;
         }
         self.deferred_external = None;
+        let files_changed = self.prefs.files != prefs.files;
         self.prefs = prefs.clone();
         self.last_saved_prefs = prefs;
         self.prefs_loaded = true;
         self.panels.custom_url_needs_sync = true;
         self.sync_look_from_prefs();
+        if files_changed {
+            if self.active_panel() == PanelId::Files {
+                panels::refresh_drives(self, cx);
+            } else {
+                self.panels.drives_loaded = false;
+            }
+        }
         cx.notify();
     }
 

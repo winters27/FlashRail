@@ -359,6 +359,7 @@ fn enter_on_a_typed_address_waits_for_the_files(cx: &mut TestAppContext) {
         path: r"D:\paint.net".into(),
         is_dir: true,
         snippet: None,
+        demoted: false,
     });
     brain.set_elsewhere(Ok(vec![folder.clone()]), Vec::new(), None);
     brain.hold_elsewhere();
@@ -428,6 +429,7 @@ fn paint_net() -> (Arc<FakeBrain>, flashrail_core::launcher::rows::Row) {
         path: r"D:\paint.net".into(),
         is_dir: true,
         snippet: None,
+        demoted: false,
     });
     let commands = flashrail_core::websearch::commands(
         &flashrail_core::preferences::Search::default().fallbacks,

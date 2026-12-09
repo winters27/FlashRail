@@ -76,7 +76,7 @@ impl Index {
     }
 
     /// The running job's memory and mappings go. Its files are the caller's.
-    pub(super) fn let_job_go(&mut self, io: &mut dyn EngineIo) -> Result<(), StoreError> {
+    pub(crate) fn let_job_go(&mut self, io: &mut dyn EngineIo) -> Result<(), StoreError> {
         if let Some(built) = self.built.take() {
             let_go(io, &built);
         }
@@ -92,11 +92,7 @@ impl Index {
 
     /// Withdraws a unit in the middle of a call: it is published so, and the call answers
     /// `Missing`.
-    pub(super) fn withdraw<T>(
-        &mut self,
-        io: &mut dyn EngineIo,
-        id: u32,
-    ) -> Result<T, StoreError> {
+    pub(super) fn withdraw<T>(&mut self, io: &mut dyn EngineIo, id: u32) -> Result<T, StoreError> {
         self.quarantine(io, id)?;
         self.publish(io)?;
         Err(StoreError::Missing)
@@ -106,7 +102,8 @@ impl Index {
     /// report withdraws the unit only while `(n, k)` is still its current pair (SECTION-F13B 6.9).
     pub(super) fn heal(&mut self, io: &mut dyn EngineIo) -> Result<(), StoreError> {
         let mut sick = std::mem::take(&mut self.sick);
-        let shared_sick = std::mem::take(&mut self.shared.borrow_mut().sick);
+        let shared_sick =
+            std::mem::take(&mut self.shared.write().unwrap_or_else(|e| e.into_inner()).sick);
         for (id, n, k) in shared_sick {
             if self
                 .units

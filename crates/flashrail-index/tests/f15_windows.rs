@@ -141,7 +141,9 @@ fn commit_rename_with_a_scanner() {
     store.unmap(reader_map);
 
     // 2. Holder WITHOUT delete sharing (scanner): refused with Sharing (32), succeeds after drop!
-    let scanner_map = store.map("CURRENT", false).expect("map without delete sharing");
+    let scanner_map = store
+        .map("CURRENT", false)
+        .expect("map without delete sharing");
     store.create("CURRENT.tmp", false).unwrap();
     store.write("CURRENT.tmp", 0, b"third-generation").unwrap();
     store.flush("CURRENT.tmp").unwrap();
@@ -168,19 +170,28 @@ fn commit_rename_with_a_scanner() {
     store.write("scratch.tmp", 0, b"temp").unwrap();
     assert!(store.exists("scratch.tmp"));
     store.close("scratch.tmp").unwrap();
-    assert!(!store.exists("scratch.tmp"), "delete-on-close file must vanish on close");
+    assert!(
+        !store.exists("scratch.tmp"),
+        "delete-on-close file must vanish on close"
+    );
 
     // 5. Re-creating an open file closes our old handle first (m3).
     store.create("base-1/names.bin", false).unwrap();
-    store.write("base-1/names.bin", 0, b"partial-attempt").unwrap();
-    store.create("base-1/names.bin", false).expect("retry create over own handle");
+    store
+        .write("base-1/names.bin", 0, b"partial-attempt")
+        .unwrap();
+    store
+        .create("base-1/names.bin", false)
+        .expect("retry create over own handle");
     store.write("base-1/names.bin", 0, b"clean").unwrap();
     store.close("base-1/names.bin").unwrap();
     assert_eq!(store.read("base-1/names.bin").unwrap(), b"clean");
 
     // 6. POSIX delete removes a file mapped with delete sharing immediately (M15).
     let m = store.map("base-1/names.bin", true).unwrap();
-    store.delete("base-1/names.bin").expect("POSIX delete while mapped");
+    store
+        .delete("base-1/names.bin")
+        .expect("POSIX delete while mapped");
     assert!(!store.exists("base-1/names.bin"));
     assert_eq!(store.mapped(m).unwrap(), b"clean");
     store.unmap(m);
@@ -213,7 +224,10 @@ fn power_source_reports_at_once() {
         "PowerSettingRegisterNotification must deliver current value as a port packet (elapsed {elapsed:?})"
     );
     assert!(power.deliveries() >= 1);
-    assert!(power.changed(), "changed() must report the initial delivery");
+    assert!(
+        power.changed(),
+        "changed() must report the initial delivery"
+    );
     assert!(!power.changed(), "changed() clears after reading");
 }
 
@@ -228,7 +242,11 @@ fn retry_timer_on_the_port() {
     clock.set_timer_with_tolerance(Some(now + 150), Some(15));
     let res = port.wait(1000, 4, true);
     let elapsed = start.elapsed();
-    assert_eq!(res, WaitResult::Apc, "waitable timer must wake alertable wait with APC (192)");
+    assert_eq!(
+        res,
+        WaitResult::Apc,
+        "waitable timer must wake alertable wait with APC (192)"
+    );
     assert!(clock.take_fired());
     assert!(
         elapsed <= Duration::from_millis(260),
@@ -310,7 +328,10 @@ fn noise_records_cost_no_lookup() {
     );
     let (completions, dropped, overflows, _arms) = watch.stats(1).expect("stats");
     assert_eq!(overflows, 0, "4 MB buffer must have 0 overflows");
-    assert!(dropped >= 1500, "all target records must be dropped at path test (got {dropped})");
+    assert!(
+        dropped >= 1500,
+        "all target records must be dropped at path test (got {dropped})"
+    );
     let max_completions = (burst_elapsed.as_secs() + 3).max(3);
     assert!(
         completions <= max_completions,
@@ -319,8 +340,18 @@ fn noise_records_cost_no_lookup() {
 
     // Pure pre-drop filter check for dot folders and exclusions too.
     let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
-    assert!(is_noise_or_excluded_rel_path(&[w("proj"), w("target"), w("a.o")], &[], true, true));
-    assert!(is_noise_or_excluded_rel_path(&[w(".git"), w("index")], &[], true, true));
+    assert!(is_noise_or_excluded_rel_path(
+        &[w("proj"), w("target"), w("a.o")],
+        &[],
+        true,
+        true
+    ));
+    assert!(is_noise_or_excluded_rel_path(
+        &[w(".git"), w("index")],
+        &[],
+        true,
+        true
+    ));
     assert!(is_noise_or_excluded_rel_path(
         &[w("secret"), w("doc.txt")],
         &["SECRET".into()],
@@ -389,15 +420,33 @@ fn renamed_named_root_and_change_between_arm_and_listing() {
 fn watch_ending_twice_falls_back() {
     // Platform M3 & m5: error table checks.
     let mut empty_ends = 0;
-    assert_eq!(classify_watch_error(50, &mut empty_ends), WatchErrorAction::Unavailable(50));
-    assert_eq!(classify_watch_error(1, &mut empty_ends), WatchErrorAction::Unavailable(1));
-    assert_eq!(classify_watch_error(5, &mut empty_ends), WatchErrorAction::Unavailable(5));
-    assert_eq!(classify_watch_error(3, &mut empty_ends), WatchErrorAction::Unavailable(3));
-    assert_eq!(classify_watch_error(1022, &mut empty_ends), WatchErrorAction::Overflow);
+    assert_eq!(
+        classify_watch_error(50, &mut empty_ends),
+        WatchErrorAction::Unavailable(50)
+    );
+    assert_eq!(
+        classify_watch_error(1, &mut empty_ends),
+        WatchErrorAction::Unavailable(1)
+    );
+    assert_eq!(
+        classify_watch_error(5, &mut empty_ends),
+        WatchErrorAction::Unavailable(5)
+    );
+    assert_eq!(
+        classify_watch_error(3, &mut empty_ends),
+        WatchErrorAction::Unavailable(3)
+    );
+    assert_eq!(
+        classify_watch_error(1022, &mut empty_ends),
+        WatchErrorAction::Overflow
+    );
 
     // Unnamed error (59): 1st end rearms, 2nd consecutive empty end falls back to Unavailable(59).
     let mut ends59 = 0;
-    assert_eq!(classify_watch_error(59, &mut ends59), WatchErrorAction::Rearm);
+    assert_eq!(
+        classify_watch_error(59, &mut ends59),
+        WatchErrorAction::Rearm
+    );
     assert_eq!(ends59, 1);
     assert_eq!(
         classify_watch_error(59, &mut ends59),
@@ -499,8 +548,14 @@ fn unhide_writes_only_basic_info_and_hard_link_write_relists_both_folders() {
             other => panic!("unexpected journal step: {other:?}"),
         }
     }
-    assert!(saw_hide_basic_only, "must see BASIC_INFO_CHANGE for hide/unhide on real C:\\ journal");
-    assert!(saw_file_data, "must see DATA record for hard-linked file write");
+    assert!(
+        saw_hide_basic_only,
+        "must see BASIC_INFO_CHANGE for hide/unhide on real C:\\ journal"
+    );
+    assert!(
+        saw_file_data,
+        "must see DATA record for hard-linked file write"
+    );
 
     // 3. `WinLister::links()` on the modified file returns BOTH parent folder keys (`dir_a` & `dir_b`)!
     let lister = WinLister::new();
@@ -557,8 +612,8 @@ fn engine_end_to_end_on_real_ntfs_rootwatch_and_reopen() {
     };
 
     // 1. Open Engine over real WinPlatform (real WinStorage + WinLister + WinRootWatch) and crawl!
-    let (mut plat, info) =
-        WinPlatform::open_pinned(data.path(), 1, root, SourceKind::Watch).expect("open WinPlatform");
+    let (mut plat, info) = WinPlatform::open_pinned(data.path(), 1, root, SourceKind::Watch)
+        .expect("open WinPlatform");
     let mut engine = Engine::open(&mut plat, 1, scope.clone(), Inputs::default(), Bounds::FULL)
         .expect("Engine::open");
 
@@ -590,7 +645,10 @@ fn engine_end_to_end_on_real_ntfs_rootwatch_and_reopen() {
     while Instant::now() < deadline {
         if let WaitResult::Packets(pkts) = plat.port.wait(200, 8, false) {
             if pkts.iter().any(|p| p.key == (WAKE_WATCH_BASE | 1))
-                && plat.watch.stats(1).is_some_and(|s| s.0 > before_completions)
+                && plat
+                    .watch
+                    .stats(1)
+                    .is_some_and(|s| s.0 > before_completions)
             {
                 break;
             }
@@ -690,4 +748,117 @@ fn engine_end_to_end_on_real_ntfs_journal() {
         rows3.iter().any(|r| r.path.ends_with(r"\beta\added.rs")),
         "reopen from real WinStorage must retain beta\\added.rs"
     );
+}
+
+#[test]
+fn f16_two_consecutive_shown_journal_wakes_and_filtered_snapshot_query() {
+    use flashrail_index::engine::follow::{Engine, Inputs, Woke};
+    use flashrail_index::engine::index::{Bounds, Scope};
+    use flashrail_index::platform::windows::port::WaitResult;
+    use flashrail_index::platform::windows::runtime::{WinPlatform, WAKE_JOURNAL_BASE};
+    use flashrail_index::platform::windows::volumes::VolumeWatcher;
+    use flashrail_index::platform::SourceKind;
+    use flashrail_match::matcher::MatchClass;
+
+    let scratch = TempDir::new("f16_rearm");
+    let data = TempDir::new("f16_rearm_data");
+    let root = scratch.path();
+    std::fs::create_dir_all(root.join("keep")).unwrap();
+    std::fs::create_dir_all(root.join("other")).unwrap();
+    std::fs::write(root.join(r"keep\One.rs"), b"fn a() {}").unwrap();
+    std::fs::write(root.join(r"other\One.txt"), b"txt").unwrap();
+
+    let (mut plat, info) =
+        WinPlatform::open_pinned(data.path(), 1, root, SourceKind::Journal).expect("open_pinned");
+
+    // Verify VolumeWatcher starts and stops/joins cleanly well inside SHUTDOWN_BOUND.
+    let watcher = VolumeWatcher::start(plat.port.clone()).expect("VolumeWatcher::start");
+    let drop_t0 = Instant::now();
+    drop(watcher);
+    assert!(
+        drop_t0.elapsed() < Duration::from_secs(1),
+        "VolumeWatcher drop must join promptly"
+    );
+
+    let scope = Scope {
+        roots: vec![info.display.clone()],
+        implicit: Vec::new(),
+        excluded: Vec::new(),
+        drop_system: false,
+        noise_version: 1,
+        defaults_version: 2,
+    };
+    let mut engine =
+        Engine::open(&mut plat, 1, scope, Inputs::default(), Bounds::FULL).expect("open");
+    for _ in 0..64 {
+        if engine.wake(&mut plat) == Woke::Idle {
+            break;
+        }
+    }
+    engine.summon(&mut plat).expect("summon");
+
+    // Round 2 C1: two consecutive real file creations while Shown (no Hidden toggle in between)
+    // must BOTH deliver IOCP wakes after `on_journal_completion` clears `pending_arm`.
+    for name in ["first_wake.rs", "second_wake.rs"] {
+        std::fs::write(root.join("keep").join(name), b"wake").unwrap();
+        let mut saw_journal = false;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if let WaitResult::Packets(pkts) = plat.port.wait(150, 16, true) {
+                for p in pkts {
+                    if (p.key & !0xFFFF) == WAKE_JOURNAL_BASE {
+                        plat.on_journal_completion((p.key & 0xFFFF) as u32, p.overlapped);
+                        saw_journal = true;
+                    }
+                }
+                if saw_journal {
+                    break;
+                }
+            }
+        }
+        assert!(
+            saw_journal,
+            "expected IOCP journal wake for consecutive file {name}"
+        );
+        for _ in 0..64 {
+            if engine.wake(&mut plat) == Woke::Idle {
+                break;
+            }
+        }
+    }
+
+    // Cross-thread Search + WinMapReader::snapshot + query_filtered_with_snapshot (C2 + M5).
+    let search = engine.search();
+    let reader = plat.storage.map_reader();
+    let keep_dir = root.join("keep").to_string_lossy().into_owned();
+    let filtered = std::thread::spawn(move || {
+        search
+            .query_filtered_with_snapshot(
+                || reader.snapshot(),
+                "ext:rs One",
+                &[keep_dir],
+                10,
+                0,
+                0,
+                false,
+                &mut || false,
+                |asked, row| {
+                    row.name()
+                        .contains(asked)
+                        .then_some((MatchClass::ExactTitle, row.name().len()))
+                },
+            )
+            .expect("filtered query")
+    })
+    .join()
+    .expect("search thread join");
+    assert_eq!(
+        filtered.len(),
+        1,
+        "only keep\\One.rs matches ext:rs + case-sensitive One + only_in: {filtered:?}"
+    );
+    assert!(filtered[0].path.ends_with(r"\keep\One.rs"));
+
+    // Clean shutdown flush_for_quit (M6).
+    engine.flush_for_quit(&mut plat);
 }

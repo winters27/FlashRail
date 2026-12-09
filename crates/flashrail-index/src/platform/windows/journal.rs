@@ -24,9 +24,9 @@ use std::sync::Arc;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    GetLastError, ERROR_ACCESS_DENIED, ERROR_HANDLE_EOF, ERROR_INVALID_FUNCTION,
-    ERROR_IO_PENDING, ERROR_JOURNAL_DELETE_IN_PROGRESS, ERROR_JOURNAL_ENTRY_DELETED,
-    ERROR_JOURNAL_NOT_ACTIVE, ERROR_NOT_READY, ERROR_NOT_SUPPORTED,
+    GetLastError, ERROR_ACCESS_DENIED, ERROR_HANDLE_EOF, ERROR_INVALID_FUNCTION, ERROR_IO_PENDING,
+    ERROR_JOURNAL_DELETE_IN_PROGRESS, ERROR_JOURNAL_ENTRY_DELETED, ERROR_JOURNAL_NOT_ACTIVE,
+    ERROR_NOT_READY, ERROR_NOT_SUPPORTED,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS,
@@ -97,8 +97,7 @@ pub fn map_usn_reasons(mask: u32) -> Reasons {
     if mask & USN_REASON_RENAME_NEW_NAME != 0 {
         r = r.with(Reasons::RENAME_NEW);
     }
-    if mask & (USN_REASON_DATA_OVERWRITE | USN_REASON_DATA_EXTEND | USN_REASON_DATA_TRUNCATION)
-        != 0
+    if mask & (USN_REASON_DATA_OVERWRITE | USN_REASON_DATA_EXTEND | USN_REASON_DATA_TRUNCATION) != 0
     {
         r = r.with(Reasons::DATA);
     }
@@ -252,6 +251,15 @@ impl WinJournalSource {
             }
             .map_err(|_| unsafe { GetLastError().0 })?;
             let ov_h = handles.register(ov_raw)?;
+            // Skip queueing a kernel IOCP packet when `DeviceIoControl` finishes synchronously
+            // (`Ok(())`) so our manual `port.post` never double-delivers (F1.6 Round 2 C1).
+            const FILE_SKIP_COMPLETION_PORT_ON_SUCCESS: u8 = 0x1;
+            let _ = unsafe {
+                windows::Win32::Storage::FileSystem::SetFileCompletionNotificationModes(
+                    ov_h.raw(),
+                    FILE_SKIP_COMPLETION_PORT_ON_SUCCESS,
+                )
+            };
             let _ = port.associate(ov_h.raw(), WAKE_JOURNAL_BASE | (unit as usize));
             Some(ov_h)
         } else {
@@ -276,6 +284,24 @@ impl WinJournalSource {
 
     pub fn unregister(&mut self, unit: UnitId) {
         self.units.remove(&unit);
+    }
+
+    /// Clears `pending_arm` when an overlapped `DeviceIoControl` journal arm completes on IOCP
+    /// so the subsequent `arm()` call re-issues a fresh wait instead of permanently disarming
+    /// live USN wakes (F1.6 Round 2 C1).
+    pub fn on_completion(&mut self, unit: UnitId, overlapped: usize) {
+        if overlapped == 0 {
+            return;
+        }
+        let Some(u) = self.units.get_mut(&unit) else {
+            return;
+        };
+        if let Some(ref arm) = u.pending_arm {
+            let ptr = (&*arm._ov as *const OVERLAPPED) as usize;
+            if ptr == overlapped {
+                u.pending_arm = None;
+            }
+        }
     }
 
     /// Queries the current journal metadata (`FSCTL_QUERY_USN_JOURNAL`) for `unit`.
@@ -392,8 +418,7 @@ pub fn parse_usn_v2_buffer(bytes: &[u8]) -> Vec<RawUsnRecord> {
     let mut off = 0usize;
     let min_v2 = std::mem::size_of::<USN_RECORD_V2>();
     while off + 8 <= bytes.len() {
-        let rec_len =
-            u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap_or([0; 4])) as usize;
+        let rec_len = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap_or([0; 4])) as usize;
         if rec_len < 8 || off + rec_len > bytes.len() {
             break;
         }

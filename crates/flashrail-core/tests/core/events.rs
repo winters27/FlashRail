@@ -98,6 +98,7 @@ fn every_event() -> Vec<Sample> {
                 ..Default::default()
             },
         ),
+        sample::<flashrail_core::file_index::FileIndexChanged>("FileIndexChanged", 1),
         sample::<flashrail_core::commands::settings::PreferencesChanged>(
             "PreferencesChanged",
             flashrail_core::preferences::Preferences::default(),
@@ -176,7 +177,8 @@ fn every_event() -> Vec<Sample> {
                 generation: 3,
                 id: 2,
                 title: "Quit All Applications".to_string(),
-                text: "Ask 7 programs to close? Any with unsaved work will ask you first.".to_string(),
+                text: "Ask 7 programs to close? Any with unsaved work will ask you first."
+                    .to_string(),
                 confirm: "Close Them".to_string(),
                 cancel: "Cancel".to_string(),
                 destructive: true,
@@ -246,14 +248,20 @@ fn every_event_is_listed_and_none_is_an_intent() {
         .expect("events.json has an events list")
         .iter()
         .map(|one| {
-            assert_eq!(one["class"], "change", "{one} is listed as something other than a change");
+            assert_eq!(
+                one["class"], "change",
+                "{one} is listed as something other than a change"
+            );
             (
                 one["name"].as_str().expect("a name").to_string(),
                 one["type"].as_str().expect("a type").to_string(),
             )
         })
         .collect();
-    assert_eq!(sampled, listed, "every listed event is sampled here, and only those");
+    assert_eq!(
+        sampled, listed,
+        "every listed event is sampled here, and only those"
+    );
 
     let unique: BTreeSet<&str> = samples.iter().map(|one| one.name).collect();
     assert_eq!(unique.len(), samples.len(), "two events share a name");
@@ -289,7 +297,10 @@ fn every_payload_keeps_its_json() {
             }
         };
         if golden != one.json {
-            wrong.push(format!("{} sends {} where its golden is {golden}", one.name, one.json));
+            wrong.push(format!(
+                "{} sends {} where its golden is {golden}",
+                one.name, one.json
+            ));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -304,17 +315,27 @@ fn every_golden_has_the_shape_v048_sent() {
 
     let goldens = workspace("crates/flashrail-core/tests/core/fixtures/events");
     let shapes: Value = serde_json::from_str(
-        &std::fs::read_to_string(workspace("crates/flashrail-core/tests/core/fixtures/v048_event_keys.json"))
-            .expect("v0.4.8's shapes"),
+        &std::fs::read_to_string(workspace(
+            "crates/flashrail-core/tests/core/fixtures/v048_event_keys.json",
+        ))
+        .expect("v0.4.8's shapes"),
     )
     .expect("v0.4.8's shapes are JSON");
     let keys = |value: &Value| -> BTreeSet<String> {
-        value.as_object().map(|map| map.keys().cloned().collect()).unwrap_or_default()
+        value
+            .as_object()
+            .map(|map| map.keys().cloned().collect())
+            .unwrap_or_default()
     };
     let strings = |value: &Value| -> BTreeSet<String> {
         value
             .as_array()
-            .map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .map(|list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
             .unwrap_or_default()
     };
     let mut wrong = Vec::new();
@@ -323,7 +344,8 @@ fn every_golden_has_the_shape_v048_sent() {
             wrong.push(format!("{} has no v0.4.8 shape recorded", one.ty));
             continue;
         };
-        let text = std::fs::read_to_string(goldens.join(format!("{}.json", one.ty))).expect("its golden");
+        let text =
+            std::fs::read_to_string(goldens.join(format!("{}.json", one.ty))).expect("its golden");
         let golden: Value = serde_json::from_str(&text).expect("a golden is JSON");
         let kind = shape["kind"].as_str().unwrap_or_default();
         let fits = match kind {
@@ -350,7 +372,10 @@ fn every_golden_has_the_shape_v048_sent() {
             _ => false,
         };
         if !fits {
-            wrong.push(format!("{}'s golden {golden} is not the {kind} v0.4.8 sent ({shape})", one.ty));
+            wrong.push(format!(
+                "{}'s golden {golden} is not the {kind} v0.4.8 sent ({shape})",
+                one.ty
+            ));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

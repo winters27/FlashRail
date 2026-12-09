@@ -74,17 +74,21 @@ impl World {
                 children: BTreeMap::new(),
             },
         );
-        self.folders.get_mut(&parent).expect("a parent").children.insert(
-            name.into(),
-            Entry {
-                name: name.as_bytes().to_vec(),
-                kind: Kind::Folder,
-                hidden: false,
-                kib: 0,
-                time: 1,
-                key,
-            },
-        );
+        self.folders
+            .get_mut(&parent)
+            .expect("a parent")
+            .children
+            .insert(
+                name.into(),
+                Entry {
+                    name: name.as_bytes().to_vec(),
+                    kind: Kind::Folder,
+                    hidden: false,
+                    kib: 0,
+                    time: 1,
+                    key,
+                },
+            );
         key
     }
 
@@ -250,7 +254,11 @@ pub fn open_tight(fake: &mut Fake, owner: u32) -> Result<Index, StoreError> {
     Index::open(fake, owner, scope(), bounds, vec![meta()])
 }
 
-pub fn batch(index: &mut Index, fake: &mut Fake, listings: Vec<Listed>) -> Result<bool, StoreError> {
+pub fn batch(
+    index: &mut Index,
+    fake: &mut Fake,
+    listings: Vec<Listed>,
+) -> Result<bool, StoreError> {
     index.batch(
         fake,
         vec![UnitBatch {
@@ -283,7 +291,11 @@ pub fn finish_job(index: &mut Index, fake: &mut Fake) {
 pub fn rebuild(index: &mut Index, fake: &mut Fake) {
     index.start(true);
     finish_job(index, fake);
-    assert!(index.settled(), "the rebuild did not install: {:?}", index.job());
+    assert!(
+        index.settled(),
+        "the rebuild did not install: {:?}",
+        index.job()
+    );
 }
 
 /// A world of `folders` folders of `files` files each under the root, listed and rebuilt into a
@@ -293,7 +305,10 @@ pub fn based(fake: &mut Fake, folders: u32, files: u32) -> (Index, World) {
     for at in 0..folders {
         let key = world.mkdir(ROOT, &format!("D{at:03}"));
         for one in 0..files {
-            world.put(key, file(&format!("f{one:05}.txt"), 1 + one % 7, 1000 + one));
+            world.put(
+                key,
+                file(&format!("f{one:05}.txt"), 1 + one % 7, 1000 + one),
+            );
         }
     }
     let mut index = open(fake, 1).expect("open");
@@ -315,7 +330,7 @@ fn writes_since(fake: &Fake, from: usize) -> (usize, usize) {
 
 /// The writer's tables' mappings, and the scan array's.
 fn table_maps(index: &Index) -> usize {
-    let scan = index.shared().borrow().scan.maps_held();
+    let scan = index.shared().read().unwrap().scan.maps_held();
     index.tables(0).map_or(0, |tables| tables.maps_held()) + scan
 }
 
@@ -341,7 +356,11 @@ fn a_folder_placed_nowhere_answers_once() {
         .filter(|row| row.name() == "X")
         .map(|row| row.path)
         .collect();
-    assert_eq!(found, vec!["C:\\B\\X".to_string()], "the folder answers at {found:?}");
+    assert_eq!(
+        found,
+        vec!["C:\\B\\X".to_string()],
+        "the folder answers at {found:?}"
+    );
 }
 
 /// The publish's list mapping shows the list its pair names up to the last `COMMIT`, and no
@@ -350,17 +369,23 @@ fn assert_the_list_is_mapped(index: &Index, fake: &Fake, what: &str) {
     let (n, k, end) = index.pair(0).expect("a pair");
     let end = end as usize;
     let shared = index.shared();
-    let shared = shared.borrow();
+    let shared = shared.read().unwrap();
     let maps = &shared.mapped.as_ref().expect("a publish").units[0].maps;
     let mapped = *maps.last().expect("the list's mapping");
     let shown = fake.store.view(mapped).expect("the list's mapping reads");
-    let list = fake.store.bytes(&storage::list_name(0, n, k)).expect("the list");
+    let list = fake
+        .store
+        .bytes(&storage::list_name(0, n, k))
+        .expect("the list");
     assert!(
         shown.len() >= end,
         "{what}: the list's mapping shows {} bytes, its last COMMIT ends at {end}",
         shown.len()
     );
-    assert!(shown[..end] == list[..end], "{what}: the publish names another list's mapping");
+    assert!(
+        shown[..end] == list[..end],
+        "{what}: the publish names another list's mapping"
+    );
     assert_eq!(
         fake.store.maps_held(),
         maps.len() + table_maps(index),
@@ -396,16 +421,27 @@ fn the_list_is_mapped_again_past_each_growth() {
     assert!(grown >= 3, "the list grew {grown} times");
     // The first base, due since the first batch: a switch to a new pair, with a shorter list.
     finish_job(&mut index, &mut fake);
-    assert!(index.settled(), "the rebuild did not install: {:?}", index.job());
+    assert!(
+        index.settled(),
+        "the rebuild did not install: {:?}",
+        index.job()
+    );
     assert_the_list_is_mapped(&index, &fake, "after the switch");
     for at in 300..310u32 {
-        world.put(folder, file(&format!("after the switch {at:05}.txt"), 1, at));
+        world.put(
+            folder,
+            file(&format!("after the switch {at:05}.txt"), 1, at),
+        );
         batch(&mut index, &mut fake, vec![world.listing(folder)]).expect("a batch");
         assert_the_list_is_mapped(&index, &fake, &format!("batch {at} after the switch"));
     }
     index.start(false);
     finish_job(&mut index, &mut fake);
-    assert!(index.settled(), "the rewrite did not install: {:?}", index.job());
+    assert!(
+        index.settled(),
+        "the rewrite did not install: {:?}",
+        index.job()
+    );
     assert_the_list_is_mapped(&index, &fake, "after the rewrite");
 }
 
@@ -423,11 +459,26 @@ fn a_rebuild_of_an_emptied_unit_installs() {
         if index.settled() {
             break;
         }
-        assert_eq!(index.step(&mut fake), Ok(()), "the rebuild of an emptied unit failed");
+        assert_eq!(
+            index.step(&mut fake),
+            Ok(()),
+            "the rebuild of an emptied unit failed"
+        );
     }
-    assert!(index.settled(), "the rebuild did not install: {:?}", index.job());
-    assert_eq!(index.pair(0).expect("a pair").0, 2, "the new base is not installed");
-    assert!(rows(&index, &fake).is_empty(), "rows answer from an emptied unit");
+    assert!(
+        index.settled(),
+        "the rebuild did not install: {:?}",
+        index.job()
+    );
+    assert_eq!(
+        index.pair(0).expect("a pair").0,
+        2,
+        "the new base is not installed"
+    );
+    assert!(
+        rows(&index, &fake).is_empty(),
+        "rows answer from an emptied unit"
+    );
 }
 
 /// A folder listed before a rebuild's snapshot that the tree does not place at the snapshot (its
@@ -448,17 +499,32 @@ fn unplaced_folder_leaves_the_known_set_at_a_rebuild() {
     batch(&mut index, &mut fake, vec![world.listing(ROOT)]).expect("a batch");
     rebuild(&mut index, &mut fake);
     assert!(
-        !index.tables(0).expect("tables").read(&fake.store).expect("a read").known(wide),
+        !index
+            .tables(0)
+            .expect("tables")
+            .read(&fake.store)
+            .expect("a read")
+            .known(wide),
         "the rebuild dropped the folder's content and kept it known"
     );
     world.put(ROOT, entry);
     // As a follower does: the parent's listing, and each folder in it the index does not know.
     let mut listings = vec![world.listing(ROOT)];
-    if !index.tables(0).expect("tables").read(&fake.store).expect("a read").known(wide) {
+    if !index
+        .tables(0)
+        .expect("tables")
+        .read(&fake.store)
+        .expect("a read")
+        .known(wide)
+    {
         listings.push(world.listing(wide));
     }
     batch(&mut index, &mut fake, listings).expect("a batch");
-    assert_eq!(rows(&index, &fake), world.rows(), "the folder's files are lost");
+    assert_eq!(
+        rows(&index, &fake),
+        world.rows(),
+        "the folder's files are lost"
+    );
 }
 
 /// The build's scratch files still named in the store.
@@ -474,10 +540,13 @@ fn scratch_of(fake: &Fake) -> Vec<String> {
 fn published_maps(index: &Index) -> usize {
     index
         .shared()
-        .borrow()
+        .read()
+        .unwrap()
         .mapped
         .as_ref()
-        .map_or(0, |value| value.units.iter().map(|unit| unit.maps.len()).sum())
+        .map_or(0, |value| {
+            value.units.iter().map(|unit| unit.maps.len()).sum()
+        })
 }
 
 /// A rebuild whose k-th write fails, for every k (runs of 4,096 bytes, so its sorts spill to
@@ -513,14 +582,20 @@ fn a_failed_build_leaves_no_scratch_and_a_retry_installs() {
             let Err(error) = index.step(&mut fake) else {
                 continue;
             };
-            assert_eq!(error, StoreError::Full, "write {k}: the step failed with {error:?}");
+            assert_eq!(
+                error,
+                StoreError::Full,
+                "write {k}: the step failed with {error:?}"
+            );
             // A rank run was made and the rank merge had begun writing `nodes.bin`: the
             // failure came while runs were mapped.
             let log = &fake.store.log[from..];
             let ran = log
                 .iter()
                 .any(|logged| logged.file.contains("-rank-") && logged.file.ends_with(".tmp"));
-            let merging = log.iter().any(|logged| logged.file.ends_with("\\nodes.bin"));
+            let merging = log
+                .iter()
+                .any(|logged| logged.file.ends_with("\\nodes.bin"));
             if ran && merging {
                 with_mapped_runs += 1;
             }
@@ -534,7 +609,11 @@ fn a_failed_build_leaves_no_scratch_and_a_retry_installs() {
             let new = build::files_of(0, 1)
                 .into_iter()
                 .filter(|name| switching && !name.ends_with("header.bin"))
-                .filter(|name| fake.store.bytes(name).is_some_and(|bytes| !bytes.is_empty()))
+                .filter(|name| {
+                    fake.store
+                        .bytes(name)
+                        .is_some_and(|bytes| !bytes.is_empty())
+                })
                 .count();
             assert_eq!(
                 fake.store.maps_held(),
@@ -549,9 +628,20 @@ fn a_failed_build_leaves_no_scratch_and_a_retry_installs() {
             // The job made fewer than k + 1 writes: every one of them has failed once.
             break;
         }
-        assert!(index.settled(), "write {k}: the rebuild did not install: {:?}", index.job());
-        assert_eq!(index.pair(0).expect("a pair").0, 1, "write {k}: base 1 is not installed");
-        assert!(scratch_of(&fake).is_empty(), "write {k}: scratch left after the install");
+        assert!(
+            index.settled(),
+            "write {k}: the rebuild did not install: {:?}",
+            index.job()
+        );
+        assert_eq!(
+            index.pair(0).expect("a pair").0,
+            1,
+            "write {k}: base 1 is not installed"
+        );
+        assert!(
+            scratch_of(&fake).is_empty(),
+            "write {k}: scratch left after the install"
+        );
         assert_eq!(rows(&index, &fake), world.rows(), "write {k}");
     }
     assert!(
@@ -575,7 +665,11 @@ fn equal_relist_appends_nothing() {
             (0, 0),
             "round {round}: an equal re-list wrote"
         );
-        assert_eq!(index.pair(0).expect("a pair").2, end, "round {round}: bytes appended");
+        assert_eq!(
+            index.pair(0).expect("a pair").2,
+            end,
+            "round {round}: bytes appended"
+        );
         assert_eq!(rows(&index, &fake), world.rows());
         // Records in the list: an equal re-list over them is equal too.
         let folder = *world.folders.keys().nth(1).expect("a folder");
@@ -595,7 +689,10 @@ fn an_installed_base_opens_without_a_crc_pass() {
     fake.store.stop(StopKind::Kill);
     fake.store.reopen();
     let index = open(&mut fake, 1).expect("open");
-    assert_eq!(index.counts.crc_bytes, 0, "the open checked the base's CRCs");
+    assert_eq!(
+        index.counts.crc_bytes, 0,
+        "the open checked the base's CRCs"
+    );
     assert_eq!(rows(&index, &fake), world.rows());
 }
 
@@ -612,11 +709,16 @@ fn a_corrupt_installed_base_is_withdrawn_at_open() {
     fake.store.reopen();
     let fents = flashrail_index::engine::base::file_name(0, n, "fents.bin");
     let length = fake.store.bytes(&fents).map_or(0, <[u8]>::len);
-    fake.store.write(&fents, 0, &vec![0xEEu8; length]).expect("the corruption");
+    fake.store
+        .write(&fents, 0, &vec![0xEEu8; length])
+        .expect("the corruption");
     let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| open(&mut fake, 1)));
     assert!(opened.is_ok(), "the open panicked on a corrupt base");
     let index = opened.expect("no panic").expect("open");
-    assert!(!fake.store.exists(&storage::current_name(0)), "the corrupt pair is still named");
+    assert!(
+        !fake.store.exists(&storage::current_name(0)),
+        "the corrupt pair is still named"
+    );
     assert!(rows(&index, &fake).is_empty(), "a corrupt base answers");
 }
 
@@ -642,7 +744,11 @@ fn one_change_one_repl() {
         "ONE_CHANGE appended {appended} bytes: a REPL of {} and a COMMIT of {commit}; {writes} writes, {flushes} flush",
         appended - commit
     );
-    assert_eq!(appended - commit, want as u64, "the REPL is not 56 bytes plus its parts");
+    assert_eq!(
+        appended - commit,
+        want as u64,
+        "the REPL is not 56 bytes plus its parts"
+    );
     assert_eq!((writes, flushes), (2, 1), "one REPL, one COMMIT, one flush");
     assert_eq!(rows(&index, &fake), world.rows());
 }
@@ -664,9 +770,17 @@ fn a_folder_the_merge_wrote_unlisted_stays_unlisted_after_the_switch() {
     world.put(f, file("f2", 1, 2));
     batch(&mut index, &mut fake, vec![world.listing(f)]).expect("a batch");
     world.mv(d, ROOT, "E");
-    batch(&mut index, &mut fake, vec![world.listing(ROOT), world.listing(d)]).expect("a batch");
+    batch(
+        &mut index,
+        &mut fake,
+        vec![world.listing(ROOT), world.listing(d)],
+    )
+    .expect("a batch");
     let tree = index.tree(0).expect("a tree");
-    assert!(tree.owed.contains(&f), "the folder is not unlisted before the switch");
+    assert!(
+        tree.owed.contains(&f),
+        "the folder is not unlisted before the switch"
+    );
     rebuild(&mut index, &mut fake);
     let tree = index.tree(0).expect("a tree");
     assert!(
@@ -688,14 +802,18 @@ fn wide_folder_edit_appends_the_change() {
     world.put(wide, file("new one.txt", 5, 99));
     let end = index.pair(0).expect("a pair").2;
     let steps = index.counts.merge_steps;
-    let anchored = index.shared().borrow().anchoring.anchored;
+    let anchored = index.shared().read().unwrap().anchoring.anchored;
     let listing = world.listing(wide);
     assert!(batch(&mut index, &mut fake, vec![listing]).expect("a batch"));
     let appended = index.pair(0).expect("a pair").2 - end;
     let body = appended - Commit::default().encode().len() as u64;
     let merged = index.counts.merge_steps - steps;
-    let anchors = index.shared().borrow().anchoring.anchored - anchored;
-    let changed = index.shared().borrow().changed_in(&fake.store, 0, wide);
+    let anchors = index.shared().read().unwrap().anchoring.anchored - anchored;
+    let changed = index
+        .shared()
+        .read()
+        .unwrap()
+        .changed_in(&fake.store, 0, wide);
     println!(
         "WIDE_FOLDER record {body} bytes, changed entries {changed}, anchored {anchors}, merge steps {merged}"
     );
@@ -752,7 +870,11 @@ fn created_and_removed_folders_leave_with_the_next_rewrite() {
     );
     index.start(false);
     finish_job(&mut index, &mut fake);
-    assert!(index.settled(), "the rewrite did not install: {:?}", index.job());
+    assert!(
+        index.settled(),
+        "the rewrite did not install: {:?}",
+        index.job()
+    );
     let after = index.parts(&fake).expect("the parts");
     assert_eq!(
         (after.live, after.folders_with_records),
@@ -764,17 +886,34 @@ fn created_and_removed_folders_leave_with_the_next_rewrite() {
     // listing's, newer than the floor, so an older listing of it is still refused.
     assert_eq!(stamps, 0, "the base's switch kept the crawl's stamps");
     assert_eq!(tables.stamped(), 1, "the rewrite kept their stamps");
-    assert!(gone.iter().all(|key| !tables.read(&fake.store).expect("a read").known(*key)), "a removed folder is still known");
+    assert!(
+        gone.iter()
+            .all(|key| !tables.read(&fake.store).expect("a read").known(*key)),
+        "a removed folder is still known"
+    );
     assert_eq!(rows(&index, &fake), world.rows());
     // The same while a rebuild runs: made and removed after its snapshot.
     index.start(true);
     index.step(&mut fake).expect("the merge");
     let gone = churn(&mut index, &mut fake, &mut world, folder, 100, 1_000);
     finish_job(&mut index, &mut fake);
-    assert!(index.settled(), "the rebuild did not install: {:?}", index.job());
+    assert!(
+        index.settled(),
+        "the rebuild did not install: {:?}",
+        index.job()
+    );
     let tables = index.tables(0).expect("tables");
-    assert!(gone.iter().all(|key| !tables.read(&fake.store).expect("a read").known(*key)), "the switch carried a removed folder");
-    let kept: Vec<u64> = tables.read(&fake.store).expect("a read").folders.keys().collect();
+    assert!(
+        gone.iter()
+            .all(|key| !tables.read(&fake.store).expect("a read").known(*key)),
+        "the switch carried a removed folder"
+    );
+    let kept: Vec<u64> = tables
+        .read(&fake.store)
+        .expect("a read")
+        .folders
+        .keys()
+        .collect();
     assert!(
         kept.iter().all(|key| *key == folder),
         "the switch carried records of {kept:?}"
@@ -801,7 +940,11 @@ fn a_rewrite_keeps_the_newest_content_stamp() {
     assert!(!batch(&mut index, &mut fake, vec![listed.clone()]).expect("an equal listing"));
     index.start(false);
     finish_job(&mut index, &mut fake);
-    assert!(index.settled(), "the rewrite did not install: {:?}", index.job());
+    assert!(
+        index.settled(),
+        "the rewrite did not install: {:?}",
+        index.job()
+    );
     let mut stale = listed;
     stale.header.stamp = between;
     stale.entries.retain(|entry| entry.name != b"new.txt");
@@ -829,7 +972,11 @@ fn a_folder_placed_nowhere_answers_once_after_a_rewrite() {
     batch(&mut index, &mut fake, vec![world.listing(b)]).expect("a batch");
     index.start(false);
     finish_job(&mut index, &mut fake);
-    assert!(index.settled(), "the rewrite did not install: {:?}", index.job());
+    assert!(
+        index.settled(),
+        "the rewrite did not install: {:?}",
+        index.job()
+    );
     let found: Vec<String> = rows(&index, &fake)
         .into_iter()
         .filter(|row| row.name() == "X")
@@ -865,16 +1012,29 @@ fn a_moved_folder_its_old_parent_lists_keeps_its_record_at_a_rewrite() {
     assert!(tree.owed.contains(&f), "the moved folder is not unlisted");
     index.start(false);
     finish_job(&mut index, &mut fake);
-    assert!(index.settled(), "the rewrite did not install: {:?}", index.job());
     assert!(
-        index.tables(0).expect("tables").read(&fake.store).expect("a read").folders.contains_key(&f),
+        index.settled(),
+        "the rewrite did not install: {:?}",
+        index.job()
+    );
+    assert!(
+        index
+            .tables(0)
+            .expect("tables")
+            .read(&fake.store)
+            .expect("a read")
+            .folders
+            .contains_key(&f),
         "the rewrite dropped the moved folder's record"
     );
     let under: Vec<Row> = rows(&index, &fake)
         .into_iter()
         .filter(|row| row.path.starts_with("C:\\P\\F\\"))
         .collect();
-    assert!(under.is_empty(), "the moved folder's old files answer at its old place: {under:?}");
+    assert!(
+        under.is_empty(),
+        "the moved folder's old files answer at its old place: {under:?}"
+    );
 }
 
 /// A base folder that left the tree (moved into a busy folder, its old parent listed without
@@ -897,10 +1057,19 @@ fn a_base_folder_that_left_the_tree_answers_none_of_its_base_copy_when_it_comes_
     batch(&mut index, &mut fake, vec![world.listing(x)]).expect("a batch");
     // Q is busy: X says it is in Q now, and P lists without it.
     world.mv(x, q, "X");
-    batch(&mut index, &mut fake, vec![world.listing(x), world.listing(p)]).expect("a batch");
+    batch(
+        &mut index,
+        &mut fake,
+        vec![world.listing(x), world.listing(p)],
+    )
+    .expect("a batch");
     index.start(false);
     finish_job(&mut index, &mut fake);
-    assert!(index.settled(), "the rewrite did not install: {:?}", index.job());
+    assert!(
+        index.settled(),
+        "the rewrite did not install: {:?}",
+        index.job()
+    );
     // X is busy: it is back in P, and only P lists.
     world.mv(x, p, "X");
     batch(&mut index, &mut fake, vec![world.listing(p)]).expect("a batch");
@@ -908,9 +1077,15 @@ fn a_base_folder_that_left_the_tree_answers_none_of_its_base_copy_when_it_comes_
         .into_iter()
         .filter(|row| row.path.starts_with("C:\\P\\X\\b"))
         .collect();
-    assert!(back.is_empty(), "the base copy answers at C:\\P\\X\\b: {back:?}");
+    assert!(
+        back.is_empty(),
+        "the base copy answers at C:\\P\\X\\b: {back:?}"
+    );
     let tree = index.tree(0).expect("a tree");
-    assert!(tree.owed.contains(&x), "the folder that came back is not unlisted");
+    assert!(
+        tree.owed.contains(&x),
+        "the folder that came back is not unlisted"
+    );
     batch(&mut index, &mut fake, vec![world.listing(x)]).expect("its deep re-list");
     assert_eq!(rows(&index, &fake), world.rows());
 }
@@ -942,7 +1117,8 @@ fn recreated_folder_is_new() {
     .expect("a batch");
     let now = rows(&index, &fake);
     assert!(
-        !now.iter().any(|row| row.path.ends_with("a1") || row.path.ends_with("a2")),
+        !now.iter()
+            .any(|row| row.path.ends_with("a1") || row.path.ends_with("a2")),
         "an old file answers in the recreated folder: {now:?}"
     );
     assert_eq!(now, world.rows());
@@ -999,15 +1175,23 @@ fn an_excluded_folder_keeps_only_its_way_to_a_named_root() {
             .content(folder)
             .unwrap_or_default();
         assert!(
-            kept.iter().all(|entry| matches!(entry.kind, Kind::Folder | Kind::Rule))
-                && kept.iter().filter(|entry| entry.kind == Kind::Folder).count() == 1,
+            kept.iter()
+                .all(|entry| matches!(entry.kind, Kind::Folder | Kind::Rule))
+                && kept
+                    .iter()
+                    .filter(|entry| entry.kind == Kind::Folder)
+                    .count()
+                    == 1,
             "an excluded folder keeps {kept:?}"
         );
     }
     if let Err(problem) = index.search().liveness(&fake.store) {
         panic!("the store holds what the walk hides: {problem}");
     }
-    let paths: Vec<String> = rows(&index, &fake).into_iter().map(|row| row.path).collect();
+    let paths: Vec<String> = rows(&index, &fake)
+        .into_iter()
+        .map(|row| row.path)
+        .collect();
     assert_eq!(
         paths,
         vec![
@@ -1034,12 +1218,14 @@ fn the_store_check_names_an_entry_the_walk_hides() {
         drop_system: true,
         ..scope()
     };
-    index.set_scope(&mut fake, dropping).expect("the system folders dropped");
+    index
+        .set_scope(&mut fake, dropping)
+        .expect("the system folders dropped");
     if let Err(problem) = index.search().liveness(&fake.store) {
         panic!("before the change the store answers what the walk hides: {problem}");
     }
     let shared = index.shared();
-    let mapped = shared.borrow().mapped.clone().expect("a publish");
+    let mapped = shared.read().unwrap().mapped.clone().expect("a publish");
     let mut value = (*mapped).clone();
     let unit = &mut value.units[0];
     let mut tree = (*unit.tree).clone();
@@ -1049,14 +1235,24 @@ fn the_store_check_names_an_entry_the_walk_hides() {
         .expect("a view")
         .ordinal(system)
         .expect("Windows is in the base");
-    assert_eq!(tree.state_of(ordinal) & HERE, 0, "the dropped folder is placed");
+    assert_eq!(
+        tree.state_of(ordinal) & HERE,
+        0,
+        "the dropped folder is placed"
+    );
     tree.state[ordinal as usize] = HERE | CURRENT | ANSWERS;
     unit.tree = Arc::new(tree);
-    shared.borrow_mut().mapped = Some(Arc::new(value));
+    shared.write().unwrap().mapped = Some(Arc::new(value));
     let answer = index.search().liveness(&fake.store);
-    assert!(answer.is_err(), "the check missed a stored entry the walk hides");
+    assert!(
+        answer.is_err(),
+        "the check missed a stored entry the walk hides"
+    );
     let problem = answer.unwrap_err();
-    assert!(problem.contains("hidden.txt"), "the check does not name it: {problem}");
+    assert!(
+        problem.contains("hidden.txt"),
+        "the check does not name it: {problem}"
+    );
 }
 
 /// A folder on a chain holds only its chains unless it is a named root (design 3.8, "reachable,
@@ -1077,7 +1273,8 @@ fn a_removed_named_root_s_files_answer_nothing_from_its_chain() {
         excluded: vec!["C:\\P".into()],
         ..scope()
     };
-    let mut index = Index::open(&mut fake, 1, named.clone(), small_bounds(), vec![meta()]).expect("open");
+    let mut index =
+        Index::open(&mut fake, 1, named.clone(), small_bounds(), vec![meta()]).expect("open");
     batch(&mut index, &mut fake, world.all()).expect("a batch");
     let paths = |index: &Index, fake: &Fake| -> Vec<String> {
         rows(index, fake).into_iter().map(|row| row.path).collect()
@@ -1092,16 +1289,34 @@ fn a_removed_named_root_s_files_answer_nothing_from_its_chain() {
     }
     // The root removed: nothing lists P or X again, so the chain stays in the store.
     index
-        .set_scope(&mut fake, Scope { roots: vec!["C:\\".into()], ..named })
+        .set_scope(
+            &mut fake,
+            Scope {
+                roots: vec!["C:\\".into()],
+                ..named
+            },
+        )
         .expect("the new scope");
-    assert_eq!(paths(&index, &fake), vec!["C:\\top.txt".to_string()], "after the root went");
+    assert_eq!(
+        paths(&index, &fake),
+        vec!["C:\\top.txt".to_string()],
+        "after the root went"
+    );
     if let Err(problem) = index.search().liveness(&fake.store) {
         panic!("after the root went the store answers what the walk hides: {problem}");
     }
     index.start(false);
     finish_job(&mut index, &mut fake);
-    assert!(index.settled(), "the rewrite did not install: {:?}", index.job());
-    assert_eq!(paths(&index, &fake), vec!["C:\\top.txt".to_string()], "after the rewrite");
+    assert!(
+        index.settled(),
+        "the rewrite did not install: {:?}",
+        index.job()
+    );
+    assert_eq!(
+        paths(&index, &fake),
+        vec!["C:\\top.txt".to_string()],
+        "after the rewrite"
+    );
     if let Err(problem) = index.search().liveness(&fake.store) {
         panic!("after the rewrite the store answers what the walk hides: {problem}");
     }
@@ -1117,16 +1332,36 @@ fn a_named_root_below_a_link_in_an_excluded_folder_answers() {
     let mut world = World::new();
     world.put(ROOT, file("top.txt", 1, 1));
     world.mkdir(ROOT, "K");
-    world.folders.get_mut(&ROOT).expect("the root").children.get_mut("K").expect("K").kind =
-        Kind::Link;
+    world
+        .folders
+        .get_mut(&ROOT)
+        .expect("the root")
+        .children
+        .get_mut("K")
+        .expect("K")
+        .kind = Kind::Link;
     let p = world.mkdir(ROOT, "P");
     world.put(p, file("p.txt", 1, 1));
     let l = world.mkdir(p, "L");
     let r = world.mkdir(l, "R");
     world.put(r, file("r.txt", 1, 1));
     // L is a link; its listing by path names only the chain to the root below it.
-    world.folders.get_mut(&p).expect("P").children.get_mut("L").expect("L").kind = Kind::Link;
-    world.folders.get_mut(&l).expect("L").children.get_mut("R").expect("R").kind = Kind::Chain;
+    world
+        .folders
+        .get_mut(&p)
+        .expect("P")
+        .children
+        .get_mut("L")
+        .expect("L")
+        .kind = Kind::Link;
+    world
+        .folders
+        .get_mut(&l)
+        .expect("L")
+        .children
+        .get_mut("R")
+        .expect("R")
+        .kind = Kind::Chain;
     let scope = Scope {
         roots: vec!["C:\\".into(), "C:\\P\\L\\R".into()],
         excluded: vec!["C:\\P".into(), "C:\\K".into()],
@@ -1134,7 +1369,10 @@ fn a_named_root_below_a_link_in_an_excluded_folder_answers() {
     };
     let mut index = Index::open(&mut fake, 1, scope, small_bounds(), vec![meta()]).expect("open");
     batch(&mut index, &mut fake, world.all()).expect("a batch");
-    let paths: Vec<String> = rows(&index, &fake).into_iter().map(|row| row.path).collect();
+    let paths: Vec<String> = rows(&index, &fake)
+        .into_iter()
+        .map(|row| row.path)
+        .collect();
     assert_eq!(
         paths,
         vec![
@@ -1182,18 +1420,35 @@ fn a_folder_renamed_out_of_an_exclusion_keeps_its_content_when_markers_wait() {
         excluded: vec!["C:\\X".into()],
         ..scope()
     };
-    index.set_scope(&mut fake, excluding).expect("the exclusion");
+    index
+        .set_scope(&mut fake, excluding)
+        .expect("the exclusion");
     batch(&mut index, &mut fake, vec![world.listing(ROOT)]).expect("the root's listing");
     let end = index.pair(0).expect("a pair").2;
     fake.store.full = true;
-    index.set_scope(&mut fake, scope()).expect("the exclusion removed");
+    index
+        .set_scope(&mut fake, scope())
+        .expect("the exclusion removed");
     fake.store.full = false;
-    assert_eq!(index.pair(0).expect("a pair").2, end, "the full disk took the markers");
+    assert_eq!(
+        index.pair(0).expect("a pair").2,
+        end,
+        "the full disk took the markers"
+    );
     // Renamed out of the removed exclusion, one file changed.
     world.mv(x, ROOT, "Y");
     world.put(x, file("b.txt", 1, 5));
-    batch(&mut index, &mut fake, vec![world.listing(ROOT), world.listing(x)]).expect("a batch");
-    assert_eq!(rows(&index, &fake), world.rows(), "after the rename out of the exclusion");
+    batch(
+        &mut index,
+        &mut fake,
+        vec![world.listing(ROOT), world.listing(x)],
+    )
+    .expect("a batch");
+    assert_eq!(
+        rows(&index, &fake),
+        world.rows(),
+        "after the rename out of the exclusion"
+    );
 
     // X in a base, then excluded, a record made under the exclusion; the disk full until a stop:
     // the SCOPE that opens X never lands, and the next open compares the settings with the list's
@@ -1209,15 +1464,23 @@ fn a_folder_renamed_out_of_an_exclusion_keeps_its_content_when_markers_wait() {
         excluded: vec!["C:\\X".into()],
         ..scope()
     };
-    index.set_scope(&mut fake, excluding).expect("the exclusion");
+    index
+        .set_scope(&mut fake, excluding)
+        .expect("the exclusion");
     // A record under the exclusion makes its SCOPE the list's effective one (1.4).
     world.put(ROOT, file("top.txt", 1, 1));
     batch(&mut index, &mut fake, vec![world.listing(ROOT)]).expect("a record under the exclusion");
     world.put(x, file("b.txt", 1, 2));
     let end = index.pair(0).expect("a pair").2;
     fake.store.full = true;
-    index.set_scope(&mut fake, scope()).expect("the exclusion removed");
-    assert_eq!(index.pair(0).expect("a pair").2, end, "the full disk took the SCOPE");
+    index
+        .set_scope(&mut fake, scope())
+        .expect("the exclusion removed");
+    assert_eq!(
+        index.pair(0).expect("a pair").2,
+        end,
+        "the full disk took the SCOPE"
+    );
     drop(index);
     fake.store.stop(StopKind::Kill);
     fake.store.reopen();
@@ -1227,9 +1490,16 @@ fn a_folder_renamed_out_of_an_exclusion_keeps_its_content_when_markers_wait() {
         .into_iter()
         .filter(|row| row.path.starts_with("C:\\X\\"))
         .collect();
-    assert!(inside.is_empty(), "what X held before the exclusion answers after the open: {inside:?}");
+    assert!(
+        inside.is_empty(),
+        "what X held before the exclusion answers after the open: {inside:?}"
+    );
     batch(&mut index, &mut fake, vec![world.listing(x)]).expect("its own listing");
-    assert_eq!(rows(&index, &fake), world.rows(), "X's own listing after the open");
+    assert_eq!(
+        rows(&index, &fake),
+        world.rows(),
+        "X's own listing after the open"
+    );
 }
 
 /// A flushed exclusion and its removal stand across a stop even when no `REPL` or moved `COMMIT`
@@ -1250,7 +1520,9 @@ fn a_flushed_exclusion_and_its_removal_hold_across_a_stop_without_a_record() {
         excluded: vec!["C:\\X".into()],
         ..scope()
     };
-    index.set_scope(&mut fake, excluding.clone()).expect("exclude X");
+    index
+        .set_scope(&mut fake, excluding.clone())
+        .expect("exclude X");
     world.remove(x, "stale.txt");
     world.put(x, file("fresh.txt", 1, 2));
     index.set_scope(&mut fake, scope()).expect("un-exclude X");
@@ -1267,7 +1539,11 @@ fn a_flushed_exclusion_and_its_removal_hold_across_a_stop_without_a_record() {
         "seed 639 shape: stale rows answered after a stop following a flushed un-exclusion: {stale:?}"
     );
     batch(&mut index, &mut fake, vec![world.listing(x)]).expect("X lists");
-    assert_eq!(rows(&index, &fake), world.rows(), "after X lists (seed 639 shape)");
+    assert_eq!(
+        rows(&index, &fake),
+        world.rows(),
+        "after X lists (seed 639 shape)"
+    );
 
     // Seed 576 shape: excluded and flushed with no record written, stopped while excluded, and
     // reopened under the non-excluding scope so rescope must see the exclusion and date X.
@@ -1294,7 +1570,11 @@ fn a_flushed_exclusion_and_its_removal_hold_across_a_stop_without_a_record() {
         "seed 576 shape: stale rows answered after a stop across a flushed exclusion: {stale:?}"
     );
     batch(&mut index, &mut fake, vec![world.listing(x)]).expect("X lists");
-    assert_eq!(rows(&index, &fake), world.rows(), "after X lists (seed 576 shape)");
+    assert_eq!(
+        rows(&index, &fake),
+        world.rows(),
+        "after X lists (seed 576 shape)"
+    );
 }
 
 fn back_from_an_exclusion(full: bool) {
@@ -1310,14 +1590,18 @@ fn back_from_an_exclusion(full: bool) {
         excluded: vec!["C:\\X".into()],
         ..scope()
     };
-    index.set_scope(&mut fake, excluding).expect("the exclusion");
+    index
+        .set_scope(&mut fake, excluding)
+        .expect("the exclusion");
     batch(&mut index, &mut fake, vec![world.listing(ROOT)]).expect("the root's listing");
     // It changes while excluded: no listing of it comes.
     world.remove(x, "a.txt");
     world.put(x, file("b.txt", 1, 2));
     let end = index.pair(0).expect("a pair").2;
     fake.store.full = full;
-    index.set_scope(&mut fake, scope()).expect("the exclusion removed");
+    index
+        .set_scope(&mut fake, scope())
+        .expect("the exclusion removed");
     fake.store.full = false;
     let after = index.pair(0).expect("a pair").2;
     if full {
@@ -1331,9 +1615,15 @@ fn back_from_an_exclusion(full: bool) {
         .into_iter()
         .filter(|row| row.path.starts_with("C:\\X\\"))
         .collect();
-    assert!(inside.is_empty(), "what X held before the exclusion answers: {inside:?}");
+    assert!(
+        inside.is_empty(),
+        "what X held before the exclusion answers: {inside:?}"
+    );
     let tree = index.tree(0).expect("a tree");
-    assert!(tree.owed.contains(&x), "X is not unlisted once the exclusion went");
+    assert!(
+        tree.owed.contains(&x),
+        "X is not unlisted once the exclusion went"
+    );
     if let Err(problem) = index.search().liveness(&fake.store) {
         panic!("the store answers what the walk hides: {problem}");
     }
@@ -1360,8 +1650,15 @@ fn a_refused_append_s_bytes_are_never_replayed() {
     let end = index.pair(0).expect("a pair").2;
     let listings = vec![world.listing(p), world.listing(q)];
     fake.store.fail_flush = true;
-    assert_eq!(batch(&mut index, &mut fake, listings), Err(StoreError::Full));
-    assert_eq!(index.pair(0).expect("a pair").2, end, "a refused append moved the end");
+    assert_eq!(
+        batch(&mut index, &mut fake, listings),
+        Err(StoreError::Full)
+    );
+    assert_eq!(
+        index.pair(0).expect("a pair").2,
+        end,
+        "a refused append moved the end"
+    );
     world.remove(p, &long).expect("P's file");
     world.remove(q, "q.txt").expect("Q's file");
     world.put(p, file("p.txt", 1, 1));
@@ -1372,7 +1669,11 @@ fn a_refused_append_s_bytes_are_never_replayed() {
     fake.store.stop(StopKind::Kill);
     fake.store.reopen();
     let index = open(&mut fake, 1).expect("open");
-    assert_eq!(rows(&index, &fake), world.rows(), "what the refused append left was replayed");
+    assert_eq!(
+        rows(&index, &fake),
+        world.rows(),
+        "what the refused append left was replayed"
+    );
 }
 
 /// A rebuild's floor is a stamp of its own. After an open forgets the content stamps, a rebuild
@@ -1433,20 +1734,34 @@ fn a_folder_that_becomes_a_link_answers_none_of_its_files() {
     kind_of_x(&mut world, Kind::Link);
     batch(&mut index, &mut fake, vec![world.listing(p)]).expect("a batch");
     let answered = inside(&index, &fake);
-    assert!(answered.is_empty(), "the link's stored files answer: {answered:?}");
+    assert!(
+        answered.is_empty(),
+        "the link's stored files answer: {answered:?}"
+    );
     if let Err(problem) = index.search().liveness(&fake.store) {
         panic!("the store answers what the walk hides below the link: {problem}");
     }
     assert_eq!(rows(&index, &fake), world.rows(), "with X a link");
     index.start(false);
     finish_job(&mut index, &mut fake);
-    assert!(index.settled(), "the rewrite did not install: {:?}", index.job());
+    assert!(
+        index.settled(),
+        "the rewrite did not install: {:?}",
+        index.job()
+    );
     let answered = inside(&index, &fake);
-    assert!(answered.is_empty(), "after the rewrite the link's files answer: {answered:?}");
+    assert!(
+        answered.is_empty(),
+        "after the rewrite the link's files answer: {answered:?}"
+    );
     if let Err(problem) = index.search().liveness(&fake.store) {
         panic!("after the rewrite the store answers what the walk hides: {problem}");
     }
-    assert_eq!(rows(&index, &fake), world.rows(), "with X a link, after the rewrite");
+    assert_eq!(
+        rows(&index, &fake),
+        world.rows(),
+        "with X a link, after the rewrite"
+    );
     // A folder again, holding c.txt alone. Between P's listing and X's own, X's old content is
     // usable again: making X unlisted there is card F1.2b's stamp-based unlisted rule ("one
     // whose reparse point was removed", design 4.2), so only X's own listing is asserted here.
@@ -1454,7 +1769,12 @@ fn a_folder_that_becomes_a_link_answers_none_of_its_files() {
     world.remove(x, "b.txt");
     world.put(x, file("c.txt", 1, 3));
     kind_of_x(&mut world, Kind::Folder);
-    batch(&mut index, &mut fake, vec![world.listing(p), world.listing(x)]).expect("a batch");
+    batch(
+        &mut index,
+        &mut fake,
+        vec![world.listing(p), world.listing(x)],
+    )
+    .expect("a batch");
     assert_eq!(rows(&index, &fake), world.rows(), "after X lists again");
     if let Err(problem) = index.search().liveness(&fake.store) {
         panic!("after X lists again the store answers what the walk hides: {problem}");
@@ -1528,7 +1848,10 @@ fn in_place_edit_answers_once() {
             "edit {edit}: {path} answers {} times: {answering:?}",
             answering.len()
         );
-        assert_eq!((answering[0].kib, answering[0].time), (facts.kib, facts.time));
+        assert_eq!(
+            (answering[0].kib, answering[0].time),
+            (facts.kib, facts.time)
+        );
     }
     assert_eq!(rows(&index, &fake), world.rows());
 }
@@ -1595,8 +1918,16 @@ fn the_job_unit_is_the_job_s_or_the_busiest() {
     assert!(index.job().is_some(), "no first base fell due");
     assert_eq!(index.job_unit(), Some(0), "not the running job's unit");
     finish_job(&mut index, &mut fake);
-    assert!(index.settled(), "the rebuild did not install: {:?}", index.job());
-    assert_eq!(index.job_unit(), Some(1), "not the unit with the most folders with records");
+    assert!(
+        index.settled(),
+        "the rebuild did not install: {:?}",
+        index.job()
+    );
+    assert_eq!(
+        index.job_unit(),
+        Some(1),
+        "not the unit with the most folders with records"
+    );
 }
 
 /// A scanner holds `CURRENT` without delete sharing for 50 batches: the new pair is kept, the
@@ -1633,7 +1964,11 @@ fn commit_replace_retries() {
     );
     assert_eq!(installed, base + 1, "the new pair never installed");
     assert_eq!(index.counts.rebuilds - rebuilds, 1, "a rebuild was redone");
-    assert_eq!(index.counts.switch_tries - tries, 52, "the switch was not retried each batch");
+    assert_eq!(
+        index.counts.switch_tries - tries,
+        52,
+        "the switch was not retried each batch"
+    );
     let base = build::read(&fake.store, 0, installed, false).expect("the new base reads");
     let checked = index.counts.crc_bytes - checked;
     assert_eq!(
@@ -1658,7 +1993,10 @@ fn handle_rename_passes_a_sharing_holder() {
     fake.store.hold(&storage::current_name(0), true);
     index.start(true);
     finish_job(&mut index, &mut fake);
-    assert!(!index.waiting(), "the switch waits for a holder that shares delete");
+    assert!(
+        !index.waiting(),
+        "the switch waits for a holder that shares delete"
+    );
     assert_eq!(index.counts.switch_tries - tries, 1);
     assert_eq!(index.pair(0).expect("a pair").0, base + 1);
     assert_eq!(rows(&index, &fake), world.rows());
@@ -1674,10 +2012,10 @@ fn publish_after_the_widest_folder() {
     let wide = *world.folders.keys().nth(1).expect("the wide folder");
     // Every row mapped once, as the search side holds it between publishes.
     rows(&index, &fake);
-    let anchored = index.shared().borrow().anchoring.anchored;
+    let anchored = index.shared().read().unwrap().anchoring.anchored;
     world.put(wide, file("report 2026.pdf", 40, 99));
     assert!(batch(&mut index, &mut fake, vec![world.listing(wide)]).expect("a batch"));
-    let anchors = index.shared().borrow().anchoring.anchored - anchored;
+    let anchors = index.shared().read().unwrap().anchoring.anchored - anchored;
     let began = Instant::now();
     let found = index
         .search()

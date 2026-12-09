@@ -616,6 +616,10 @@ pub struct LauncherView {
     walked: history::Walked,
     /// The row standing in for files that cannot be searched, asked again at every summon.
     gap: Option<Row>,
+    /// Coalesces rapid `FileIndexChanged` events and throttles background re-searches (F1.6 M1).
+    file_index_refreshing: bool,
+    file_index_refresh_pending: bool,
+    last_file_index_refresh: Option<std::time::Instant>,
     /// The update pill, drawn where the status line is while it says nothing.
     update: Option<footer::UpdatePill>,
     /// Whether the update pill is drawn at all.
@@ -1064,6 +1068,9 @@ impl LauncherView {
             past: Vec::new(),
             walked: None,
             gap: None,
+            file_index_refreshing: false,
+            file_index_refresh_pending: false,
+            last_file_index_refresh: None,
             update,
             pill_drawn: false,
             reduce_motion,
@@ -3456,12 +3463,61 @@ impl LauncherView {
     }
 
     /// Asks again which row stands in for files that cannot be searched.
-    fn ask_file_search_gap(&mut self, cx: &mut Context<Self>) {
+    pub fn ask_file_search_gap(&mut self, cx: &mut Context<Self>) {
         let answer = self.brain.file_search_gap();
         cx.spawn(async move |view, cx| {
             polled("why files cannot be searched", async move {
                 let gap = answer.await;
                 let _ = view.update(cx, |view, _| view.gap = gap);
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// Refreshes the file-search gap status and conditionally re-runs the active search when
+    /// the native file index publishes new results or settles, preserving trailing settled events
+    /// without starving `elsewhere::DELAY`, swallowing held Enter, or thrashing on background NTFS
+    /// writes (F1.6 Round 3 M2 + M3).
+    pub fn file_index_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.up {
+            self.file_index_refresh_pending = false;
+            return;
+        }
+        if self.file_index_refreshing {
+            self.file_index_refresh_pending = true;
+            return;
+        }
+        self.file_index_refreshing = true;
+        let answer = self.brain.file_search_gap();
+        cx.spawn(async move |view, cx| {
+            polled("file index changed refresh", async move {
+                let gap = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.file_index_refreshing = false;
+                    let gap_changed = view.gap != gap;
+                    view.gap = gap;
+                    let has_query = !view.query(cx).trim().is_empty();
+                    let no_held_enter =
+                        view.open_when_files.is_none() && view.open_when_shown.is_none();
+                    let ready_for_live_refresh = view.files_landed == Some(view.searched)
+                        && view
+                            .last_file_index_refresh
+                            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(250));
+                    if view.up
+                        && has_query
+                        && no_held_enter
+                        && (gap_changed || ready_for_live_refresh)
+                    {
+                        view.last_file_index_refresh = Some(std::time::Instant::now());
+                        view.search(cx);
+                    }
+                    let trailing = std::mem::take(&mut view.file_index_refresh_pending);
+                    if trailing && view.up {
+                        view.file_index_changed(cx);
+                    }
+                    cx.notify();
+                });
             })
             .await
         })

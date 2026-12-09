@@ -129,12 +129,10 @@ pub struct Core {
     pub extension_updates: crate::store::updates::ExtensionUpdates,
     /// Whether this is the first run here, and whether the summon key has been asked for yet.
     pub first_run: crate::FirstRun,
-    /// The file index of the folders the preferences name, and where it is cached.
-    pub catalog: crate::state::CatalogState,
-    /// The watcher that keeps the file index current, while there are folders to watch.
-    pub watching: crate::state::Watching,
-    /// File search through Everything: the thread that asks it, once a search has started it.
-    pub everything: crate::everything_ipc::Everything,
+    /// The shared memory hysteresis state read by `resources` and `flashrail-index` (F1.6).
+    pub memory: Arc<flashrail_index::engine::memory::MemoryState>,
+    /// FlashRail's native file index service (`flashrail-index`, F1.6).
+    pub file_index: crate::file_index::FileIndex,
     /// The AI's approval cards waiting on somebody.
     pub approval: crate::ai::approval::Pending,
     /// Whether the AI turn in flight has been told to stop.
@@ -323,7 +321,19 @@ impl Core {
         chat.load(config.paths.data_dir());
         let ledger = crate::ai::ledger::Ledger::new();
         ledger.load(config.paths.data_dir());
-        let file_index = config.paths.data_dir().join("file-index.bin");
+        let memory = Arc::new(flashrail_index::engine::memory::MemoryState::new(
+            #[cfg(windows)]
+            flashrail_index::engine::memory::Rules::Windows,
+            #[cfg(target_os = "macos")]
+            flashrail_index::engine::memory::Rules::Darwin,
+            #[cfg(not(any(windows, target_os = "macos")))]
+            flashrail_index::engine::memory::Rules::Linux,
+        ));
+        let file_index = crate::file_index::FileIndex::new(
+            config.paths.data_dir().to_path_buf(),
+            Arc::clone(&memory),
+            read.files.index,
+        );
         let threads = Threads::new()?;
         // Each table of reads of somebody's paths reads through the platform, so an entry point
         // that asks a table cannot read inline without going round it.
@@ -374,12 +384,8 @@ impl Core {
             forecast: crate::weather::Forecast::default(),
             extension_updates: crate::store::updates::ExtensionUpdates::default(),
             first_run,
-            catalog: crate::state::CatalogState {
-                cache: Arc::new(Some(file_index)),
-                ..Default::default()
-            },
-            watching: crate::state::Watching::default(),
-            everything: crate::everything_ipc::Everything::new(),
+            memory,
+            file_index,
             approval: crate::ai::approval::Pending::new(),
             halt: crate::ai::approval::Halt::new(),
             activity: crate::activity::Activity::default(),

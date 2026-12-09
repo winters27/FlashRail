@@ -161,7 +161,8 @@ fn rich_w94_brain() -> Arc<FakeSettingsBrain> {
         s.diagnostics = Diagnostics {
             version: "0.5.0".to_string(),
             data_dir: r"C:\Users\test\AppData\Roaming\Flashrail".to_string(),
-            everything_running: true,
+            file_index_entries: 42_000,
+            file_index_ready: true,
             indexed_commands: 128,
             launched_entries: 42,
             node_installed: true,

@@ -930,7 +930,7 @@ pub const SETTINGS: &[Setting] = &[
         "files",
         "File Search",
         "Search files",
-        "everything voidtools enable",
+        "file index enable search",
     ),
     s(
         "files",
@@ -1181,10 +1181,7 @@ pub fn records() -> Vec<CommandRecord> {
             // leaves the launcher to decide which wins, and the deep link does
             // not need this: `entrypoint` is the panel and `OpenFlashrailSetting`
             // opens what the target names.
-            panel: setting
-                .icon
-                .is_none()
-                .then(|| setting.panel.to_string()),
+            panel: setting.icon.is_none().then(|| setting.panel.to_string()),
             // Only extension commands carry any.
             preferences: serde_json::Value::Null,
             manifest: None,

@@ -40,9 +40,13 @@ fn check_against_oracle(
         // Also test `advance_to` on midpoint & past-end.
         if let Some(&mid) = expected.get(expected.len() / 2) {
             let mut cur2 = Cursor::open(&post_bytes, off).expect("cursor open");
-            assert_eq!(cur2.advance_to(&post_bytes, mid).expect("advance_to"), Some(mid));
             assert_eq!(
-                cur2.advance_to(&post_bytes, u32::MAX).expect("advance past end"),
+                cur2.advance_to(&post_bytes, mid).expect("advance_to"),
+                Some(mid)
+            );
+            assert_eq!(
+                cur2.advance_to(&post_bytes, u32::MAX)
+                    .expect("advance past end"),
                 None
             );
         }
@@ -63,7 +67,11 @@ fn check_against_oracle(
             .filter(|k| k.starts_with(pfx))
             .cloned()
             .collect();
-        assert_eq!(visited as usize, expected_terms.len(), "prefix {pfx:?} count");
+        assert_eq!(
+            visited as usize,
+            expected_terms.len(),
+            "prefix {pfx:?} count"
+        );
         let got_keys: Vec<Vec<u8>> = got_terms.iter().map(|(k, _)| k.clone()).collect();
         assert_eq!(got_keys, expected_terms, "prefix {pfx:?} keys");
     }
@@ -86,7 +94,10 @@ fn check_against_oracle(
         .into_iter()
         .filter(|f| f.ends_with(".tmp"))
         .collect();
-    assert!(leftovers.is_empty(), "leftover scratch files: {leftovers:?}");
+    assert!(
+        leftovers.is_empty(),
+        "leftover scratch files: {leftovers:?}"
+    );
 }
 
 /// F1.3b T1 (SECTION-F13B 10): postings written by `TermRuns` (in-memory single run, multi-run
@@ -146,20 +157,23 @@ fn post_bin_holds_the_terms() {
 
         for step in 0u32..20_000 {
             let giant_id = (step.wrapping_mul(7919)) % 25_000;
-            runs.push(&mut store, b"xtxt", giant_id).expect("push giant");
+            runs.push(&mut store, b"xtxt", giant_id)
+                .expect("push giant");
             oracle.entry(b"xtxt".to_vec()).or_default().insert(giant_id);
 
             if step % 10 == 0 {
                 let bucket = next_u32() % 64;
                 let term = format!("srun{bucket:02}");
                 let id = next_u32() % 500_000;
-                runs.push(&mut store, term.as_bytes(), id).expect("push term");
+                runs.push(&mut store, term.as_bytes(), id)
+                    .expect("push term");
                 oracle.entry(term.into_bytes()).or_default().insert(id);
                 // Intentional duplicate across adjacent pushes and across runs.
                 if step % 50 == 0 {
                     runs.push(&mut store, b"s\0", id).expect("push marker");
                     oracle.entry(b"s\0".to_vec()).or_default().insert(id);
-                    runs.push(&mut store, b"fdir", id % 200).expect("push folder");
+                    runs.push(&mut store, b"fdir", id % 200)
+                        .expect("push folder");
                     oracle.entry(b"fdir".to_vec()).or_default().insert(id % 200);
                 }
             }
@@ -182,7 +196,11 @@ fn post_bin_holds_the_terms() {
                 Ok(())
             })
             .expect("finish disk");
-        assert!(built.runs >= 10, "expected many spilled runs, got {}", built.runs);
+        assert!(
+            built.runs >= 10,
+            "expected many spilled runs, got {}",
+            built.runs
+        );
         assert!(
             oracle[b"xtxt".as_slice()].len() > 16_384,
             "giant term must exercise giant-term streaming path"
@@ -215,7 +233,9 @@ fn post_bin_holds_the_terms() {
                 .expect("push");
         }
         store.full = true;
-        let err = runs.finish(&mut store, "terms.fst", "post.bin").unwrap_err();
+        let err = runs
+            .finish(&mut store, "terms.fst", "post.bin")
+            .unwrap_err();
         assert_eq!(err, StoreError::Full);
         assert!(
             store.files().iter().all(|f| !f.ends_with(".tmp")),
@@ -246,8 +266,14 @@ fn a_dictionary_of_too_many_terms_is_refused() {
 
     // 1. Open refused when declared count exceeds `max_terms`.
     assert!(Dict::open(&fst_bytes, 25).is_ok());
-    assert_eq!(Dict::open(&fst_bytes, 24).err(), Some(TermsError::TooManyTerms));
-    assert_eq!(Dict::open(&fst_bytes, 0).err(), Some(TermsError::TooManyTerms));
+    assert_eq!(
+        Dict::open(&fst_bytes, 24).err(),
+        Some(TermsError::TooManyTerms)
+    );
+    assert_eq!(
+        Dict::open(&fst_bytes, 0).err(),
+        Some(TermsError::TooManyTerms)
+    );
 
     // 2. Crafted FST whose footer lies (`len` patched down to 1 while automaton yields 25 terms):
     //    `Dict::open(..., 5)` accepts the lied-about footer, and `for_each_prefix` refuses at
@@ -273,18 +299,27 @@ fn a_dictionary_of_too_many_terms_is_refused() {
         })
         .unwrap_err();
     assert_eq!(err, TermsError::TooManyTerms);
-    assert_eq!(yielded, 5, "walk must stop as soon as term 6 exceeds max_terms=5");
+    assert_eq!(
+        yielded, 5,
+        "walk must stop as soon as term 6 exceeds max_terms=5"
+    );
 
     // 3. Corrupt FST and corrupt/truncated post.bin return clean decode errors.
     assert_eq!(Dict::open(&[], 10).err(), Some(TermsError::CorruptFst));
-    assert_eq!(Dict::open(b"not an fst", 10).err(), Some(TermsError::CorruptFst));
+    assert_eq!(
+        Dict::open(b"not an fst", 10).err(),
+        Some(TermsError::CorruptFst)
+    );
     assert_eq!(
         Cursor::open(&post_bytes, post_bytes.len() as u64 + 10).err(),
         Some(TermsError::CorruptPost)
     );
     let mut trunc = Cursor::open(&[5u8, 1u8], 0).expect("header ok");
     assert_eq!(trunc.try_next(&[5u8, 1u8]).expect("first"), Some(1));
-    assert_eq!(trunc.try_next(&[5u8, 1u8]).err(), Some(TermsError::CorruptPost));
+    assert_eq!(
+        trunc.try_next(&[5u8, 1u8]).err(),
+        Some(TermsError::CorruptPost)
+    );
 }
 
 // ------------------------------------------------------------------ B1 tests
@@ -292,9 +327,7 @@ fn a_dictionary_of_too_many_terms_is_refused() {
 mod b1 {
     use std::collections::{BTreeMap, HashMap};
 
-    use flashrail_index::engine::base::{
-        self, Base, MAX_STORED_SETS, STORED_SET_CAP,
-    };
+    use flashrail_index::engine::base::{self, Base, MAX_STORED_SETS, STORED_SET_CAP};
     use flashrail_index::engine::build::{self, BuildJob, FolderContent, Live, Plan, Progress};
     use flashrail_index::engine::index::{Bounds, Index, Listed, Scope, UnitBatch, UnitMeta};
     use flashrail_index::engine::memory::State;
@@ -329,11 +362,14 @@ mod b1 {
             _io: &dyn Storage,
             key: u64,
         ) -> Result<Option<FolderContent>, StoreError> {
-            Ok(self.folders.get(&key).map(|(outcome, entries)| FolderContent {
-                outcome: *outcome,
-                case_sensitive: false,
-                entries: entries.clone(),
-            }))
+            Ok(self
+                .folders
+                .get(&key)
+                .map(|(outcome, entries)| FolderContent {
+                    outcome: *outcome,
+                    case_sensitive: false,
+                    entries: entries.clone(),
+                }))
         }
     }
 
@@ -359,7 +395,13 @@ mod b1 {
         }
     }
 
-    fn listed(key: u64, parent: u64, path_parts: &[&str], outcome: Outcome, mut entries: Vec<Entry>) -> Listed {
+    fn listed(
+        key: u64,
+        parent: u64,
+        path_parts: &[&str],
+        outcome: Outcome,
+        mut entries: Vec<Entry>,
+    ) -> Listed {
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         let names: Vec<Vec<u8>> = path_parts.iter().map(|s| s.as_bytes().to_vec()).collect();
         Listed {
@@ -389,7 +431,7 @@ mod b1 {
 
     fn unit_strict(index: &Index, unit_id: u32) -> bool {
         let shared = index.shared();
-        let shared = shared.borrow();
+        let shared = shared.read().unwrap_or_else(|e| e.into_inner());
         let mapped = shared.mapped.as_ref().expect("mapped publish");
         mapped
             .units
@@ -510,7 +552,10 @@ mod b1 {
             "expected > {STORED_SET_CAP} f terms for 'a', got {}",
             a_entry.f_terms
         );
-        assert!(a_entry.set_idx.is_some(), "prefix 'a' must have a stored set");
+        assert!(
+            a_entry.set_idx.is_some(),
+            "prefix 'a' must have a stored set"
+        );
         assert!(pfx.set_count() >= 1 && pfx.set_count() <= MAX_STORED_SETS);
 
         // Independently walk `terms.fst` for every stored set and compare byte-for-byte.
@@ -633,14 +678,19 @@ mod b1 {
         let d_off = dict.get(b"d").expect("d term present");
         let mut d_cur = Cursor::open(view.post_bytes(), d_off).expect("d cur");
         let mut d_tpos = Vec::new();
-        d_cur.collect_into(view.post_bytes(), &mut d_tpos).expect("d collect");
+        d_cur
+            .collect_into(view.post_bytes(), &mut d_tpos)
+            .expect("d collect");
         let expected_d: Vec<u32> = (0..view.entries())
             .filter(|&tpos| {
                 let r = view.time_rank(tpos);
                 matches!(view.entry(r).kind, Kind::Folder | Kind::Partial)
             })
             .collect();
-        assert_eq!(d_tpos, expected_d, "d postings must be all Folder|Partial in time order");
+        assert_eq!(
+            d_tpos, expected_d,
+            "d postings must be all Folder|Partial in time order"
+        );
 
         let lnk_off = dict.get(b"xlnk").expect("xlnk term present for Link");
         let mut lnk_cur = Cursor::open(view.post_bytes(), lnk_off).expect("xlnk cur");
@@ -649,7 +699,10 @@ mod b1 {
             .collect_into(view.post_bytes(), &mut lnk_tpos)
             .expect("xlnk collect");
         assert_eq!(lnk_tpos.len(), 1);
-        assert_eq!(view.entry(view.time_rank(lnk_tpos[0])).name, b"shortcut.lnk");
+        assert_eq!(
+            view.entry(view.time_rank(lnk_tpos[0])).name,
+            b"shortcut.lnk"
+        );
     }
 
     /// 6.4 nested-root demotion: outer before inner keeps everything demoted; inner before outer
@@ -766,27 +819,38 @@ mod b1 {
         let dem2 = base_demoted(&index2, &fake2);
         assert_eq!(dem2["Program Files"], true);
         assert_eq!(dem2["Steam"], true, "Steam's own row is yielded by C:\\");
-        assert_eq!(dem2["app.exe"], false, "inner root takes over for its children");
-        assert_eq!(dem2["Windows"], true, "Windows directly under inner root is demoted");
-        assert_eq!(dem2["inner.txt"], true, "inside inner root's Windows is demoted");
+        assert_eq!(
+            dem2["app.exe"], false,
+            "inner root takes over for its children"
+        );
+        assert_eq!(
+            dem2["Windows"], true,
+            "Windows directly under inner root is demoted"
+        );
+        assert_eq!(
+            dem2["inner.txt"], true,
+            "inside inner root's Windows is demoted"
+        );
         let rows2 = index2
             .search()
             .query(&fake2.store, "app.exe", &[], 20, 1_800_000_000, 0, true);
         assert_eq!(rows2.len(), 1);
         assert!(!rows2[0].demoted);
-        let rows2_win = index2
-            .search()
-            .query(&fake2.store, "inner.txt", &[], 20, 1_800_000_000, 0, true);
+        let rows2_win =
+            index2
+                .search()
+                .query(&fake2.store, "inner.txt", &[], 20, 1_800_000_000, 0, true);
         assert_eq!(rows2_win.len(), 1);
         assert!(rows2_win[0].demoted);
 
         // Case 3: first root `C:\Program Files\Steam` is Refused at L -> absent from `Plan.roots`;
         // once it unlocks and answers, `roots_hash` differs -> loose until rebuilt, then strict.
-        let (mut index3, mut fake3) = build_scenario(
-            vec!["C:\\Program Files\\Steam".into(), "C:\\".into()],
-            true,
+        let (mut index3, mut fake3) =
+            build_scenario(vec!["C:\\Program Files\\Steam".into(), "C:\\".into()], true);
+        assert!(
+            unit_strict(&index3, 0),
+            "locked at L, base matches answering roots [C:\\]"
         );
-        assert!(unit_strict(&index3, 0), "locked at L, base matches answering roots [C:\\]");
         let unlocked = vec![
             listed(
                 3,
@@ -860,8 +924,12 @@ mod b1 {
 
         // Write v2 header, empty list, and CURRENT pointing to (base 1, list 0).
         let hdr_path = base::file_name(0, 1, "header.bin");
-        fake.store.create(&hdr_path, false).expect("create v2 header");
-        fake.store.write(&hdr_path, 0, &v2).expect("write v2 header");
+        fake.store
+            .create(&hdr_path, false)
+            .expect("create v2 header");
+        fake.store
+            .write(&hdr_path, 0, &v2)
+            .expect("write v2 header");
         fake.store.flush(&hdr_path).expect("flush v2 header");
 
         let list_path = storage::list_name(0, 1, 0);
@@ -905,9 +973,11 @@ mod b1 {
             present: true,
             time_bias: 0,
         };
-        assert!(base::Header::decode(&v2).is_none(), "v2 header must not decode");
-        let mut index =
-            Index::open(&mut fake, 1, scope, Bounds::FULL, vec![meta]).expect("open");
+        assert!(
+            base::Header::decode(&v2).is_none(),
+            "v2 header must not decode"
+        );
+        let mut index = Index::open(&mut fake, 1, scope, Bounds::FULL, vec![meta]).expect("open");
         assert_eq!(
             index.pair(0).map(|p| p.0),
             Some(0),
@@ -971,7 +1041,13 @@ mod b1 {
                     unit: 0,
                     listings: vec![
                         listed(1, 0, &[], Outcome::Listed, vec![dir("Work", 10)]),
-                        listed(10, 1, &["Work"], Outcome::Listed, vec![file("a.txt", 1, 200)]),
+                        listed(
+                            10,
+                            1,
+                            &["Work"],
+                            Outcome::Listed,
+                            vec![file("a.txt", 1, 200)],
+                        ),
                     ],
                     cursor: None,
                 }],
@@ -992,7 +1068,13 @@ mod b1 {
                     unit: 0,
                     listings: vec![
                         listed(1, 0, &[], Outcome::Listed, vec![dir("Work", 20)]),
-                        listed(20, 1, &["Work"], Outcome::Listed, vec![file("b.txt", 1, 300)]),
+                        listed(
+                            20,
+                            1,
+                            &["Work"],
+                            Outcome::Listed,
+                            vec![file("b.txt", 1, 300)],
+                        ),
                     ],
                     cursor: None,
                 }],
@@ -1053,11 +1135,16 @@ mod b1 {
         let mut stored_scope = flashrail_index::engine::scope::StoredScope::default();
         stored_scope.noise_version = 1;
         stored_scope.defaults_version = 1;
-        stored_scope.scope = index.tables(0).expect("t").base.header.digest
+        stored_scope.scope = index
+            .tables(0)
+            .expect("t")
+            .base
+            .header
+            .digest
             .eq(&old_digest)
             .then(|| {
                 let shared = index.shared();
-                let shared = shared.borrow();
+                let shared = shared.read().unwrap_or_else(|e| e.into_inner());
                 shared.mapped.as_ref().unwrap().units[0].scope.clone()
             })
             .unwrap();
@@ -1071,7 +1158,10 @@ mod b1 {
         }
         .encode();
         let off = list_hdr.encode().len() as u64;
-        fake2.store.write(&list_path, off, &scope_bytes).expect("scope");
+        fake2
+            .store
+            .write(&list_path, off, &scope_bytes)
+            .expect("scope");
         fake2
             .store
             .write(&list_path, off + scope_bytes.len() as u64, &commit_bytes)
@@ -1098,7 +1188,9 @@ mod b1 {
             !unit_strict(&index2, 0),
             "different system_hash -> must be loose even with matching digest and roots_hash"
         );
-        index2.retry(&mut fake2).expect("wake starts system_hash rebuild");
+        index2
+            .retry(&mut fake2)
+            .expect("wake starts system_hash rebuild");
         assert!(
             index2.wants_a_step(),
             "different system_hash alone must mark and start a rebuild"
@@ -1143,13 +1235,19 @@ mod b1 {
                         State::Calm
                     }
                 };
-                match job.step(&mut store, &mut live, &mut memory, 100).expect("step") {
+                match job
+                    .step(&mut store, &mut live, &mut memory, 100)
+                    .expect("step")
+                {
                     Progress::Working => {}
                     Progress::Abandoned => break true,
                     Progress::Done(..) => break false,
                 }
             };
-            assert!(holds_nothing(&store), "critical at {at} leaked scratch or map");
+            assert!(
+                holds_nothing(&store),
+                "critical at {at} leaked scratch or map"
+            );
             if ended
                 && store.exists(&base::file_name(0, 1, "kidx.bin"))
                 && !store.exists(&base::file_name(0, 1, "header.bin"))
@@ -1169,7 +1267,10 @@ mod b1 {
             let mut store = FakeStore::new(52);
             store.fail_write = Some(nth);
             let res = build::build(&mut store, &base_plan(vec![1], 4096), &mut live);
-            assert!(holds_nothing(&store), "full at write {nth} leaked scratch or map");
+            assert!(
+                holds_nothing(&store),
+                "full at write {nth} leaked scratch or map"
+            );
             match res {
                 Ok(_) => break,
                 Err(_) => {
@@ -1181,7 +1282,10 @@ mod b1 {
                 }
             }
         }
-        assert!(hit_terms_full, "never triggered StoreError::Full during Phase::Terms");
+        assert!(
+            hit_terms_full,
+            "never triggered StoreError::Full during Phase::Terms"
+        );
     }
 
     /// Opening an installed base (`crcs = false`) maps its files and reads zero bytes from
@@ -1219,7 +1323,9 @@ mod b1 {
                 self.inner.mapped(map)
             }
             fn view_at(&self, map: MapId, off: u64, len: usize) -> Result<Vec<u8>, StoreError> {
-                self.reads.borrow_mut().push(format!("view_at:{map}:{off}:{len}"));
+                self.reads
+                    .borrow_mut()
+                    .push(format!("view_at:{map}:{off}:{len}"));
                 self.inner.view_at(map, off, len)
             }
             fn unmap(&mut self, map: MapId) {
@@ -1414,7 +1520,7 @@ mod n1 {
 
     fn verify_all_slot_anchors(index: &Index, fake: &Fake, label: &str) {
         let shared = index.shared();
-        let shared = shared.borrow();
+        let shared = shared.read().unwrap_or_else(|e| e.into_inner());
         let mapped = shared.mapped.as_ref().expect("mapped");
         let slots = shared.scan.view(&fake.store).expect("slots");
         for unit in &mapped.units {
@@ -1503,23 +1609,14 @@ mod n1 {
                     .map(|i| file(&format!("f{i:02}.txt"), i, 200 + i * 17))
                     .collect(),
             );
-            live_map.insert(
-                3,
-                vec![dir("Steam", 4), file("pf.dll", 10, 400)],
-            );
+            live_map.insert(3, vec![dir("Steam", 4), file("pf.dll", 10, 400)]);
             live_map.insert(
                 4,
-                vec![
-                    file("steam.exe", 20, 600),
-                    file("README.md", 1, 300),
-                ],
+                vec![file("steam.exe", 20, 600), file("README.md", 1, 300)],
             );
             live_map.insert(
                 5,
-                vec![
-                    file("notepad.exe", 5, 700),
-                    file("README.md", 1, 300),
-                ],
+                vec![file("notepad.exe", 5, 700), file("README.md", 1, 300)],
             );
             live_map.insert(
                 6,
@@ -1859,7 +1956,8 @@ mod n1 {
                 // tests SYSTEM; otherwise inherits `folder_demoted`.
                 let at_governing_root = folder == 1 || (scenario == 2 && folder == 4);
                 let demoted = folder_demoted
-                    || (at_governing_root && flashrail_match::scope::SYSTEM.contains(&name.as_str()));
+                    || (at_governing_root
+                        && flashrail_match::scope::SYSTEM.contains(&name.as_str()));
                 let d_bit = if demoted { 1u32 << 31 } else { 0 };
                 let path = if prefix.is_empty() {
                     name.as_bytes().to_vec()
@@ -1868,10 +1966,10 @@ mod n1 {
                 };
                 let my_rk = (demoted, order::chars(name.as_bytes()), path.clone());
                 let my_tk = (demoted, Reverse(time), path);
-                let want_rank = d_bit
-                    | base_rank_keys.iter().filter(|k| **k < my_rk).count() as u32;
-                let want_time = d_bit
-                    | base_time_keys.iter().filter(|k| **k < my_tk).count() as u32;
+                let want_rank =
+                    d_bit | base_rank_keys.iter().filter(|k| **k < my_rk).count() as u32;
+                let want_time =
+                    d_bit | base_time_keys.iter().filter(|k| **k < my_tk).count() as u32;
                 assert_eq!(
                     got_rank, want_rank,
                     "scenario {scenario} folder {folder} ({prefix}) name {name}: rank word mismatch"
@@ -1937,9 +2035,27 @@ mod n1 {
                                 dir("Windows", 4),
                             ],
                         ),
-                        listed(2, 1, &["A"], Outcome::Listed, vec![file("base.txt", 1, 100)]),
-                        listed(3, 1, &["Mid"], Outcome::Listed, vec![file("mid.txt", 1, 200)]),
-                        listed(4, 1, &["Windows"], Outcome::Listed, vec![file("win.exe", 1, 300)]),
+                        listed(
+                            2,
+                            1,
+                            &["A"],
+                            Outcome::Listed,
+                            vec![file("base.txt", 1, 100)],
+                        ),
+                        listed(
+                            3,
+                            1,
+                            &["Mid"],
+                            Outcome::Listed,
+                            vec![file("mid.txt", 1, 200)],
+                        ),
+                        listed(
+                            4,
+                            1,
+                            &["Windows"],
+                            Outcome::Listed,
+                            vec![file("win.exe", 1, 300)],
+                        ),
                         listed(
                             5,
                             1,
@@ -1975,7 +2091,11 @@ mod n1 {
                             1,
                             &["A"],
                             Outcome::Listed,
-                            vec![file("base.txt", 1, 100), file("c1.txt", 1, 250), file("c2.txt", 1, 260)],
+                            vec![
+                                file("base.txt", 1, 100),
+                                file("c1.txt", 1, 250),
+                                file("c2.txt", 1, 260),
+                            ],
                         ),
                         listed(
                             6,
@@ -1993,8 +2113,8 @@ mod n1 {
 
         // 1. Rename A -> Z in one batch (A's own listing has no changed children, so c1.txt &
         //    c2.txt keep their exact `(unit, folder=2, record, item)` slot IDs and MUST re-anchor!).
-        let was_written = index.shared().borrow().scan.written();
-        let was_order = index.shared().borrow().scan.order_written();
+        let was_written = index.shared().read().unwrap().scan.written();
+        let was_order = index.shared().read().unwrap().scan.order_written();
         index
             .batch(
                 &mut fake,
@@ -2018,7 +2138,11 @@ mod n1 {
                             1,
                             &["Z"],
                             Outcome::Listed,
-                            vec![file("base.txt", 1, 100), file("c1.txt", 1, 250), file("c2.txt", 1, 260)],
+                            vec![
+                                file("base.txt", 1, 100),
+                                file("c1.txt", 1, 250),
+                                file("c2.txt", 1, 260),
+                            ],
                         ),
                     ],
                     cursor: None,
@@ -2027,11 +2151,11 @@ mod n1 {
             .expect("rename A->Z");
         verify_all_slot_anchors(&index, &fake, "after rename A->Z");
         assert!(
-            index.shared().borrow().scan.written() > was_written,
+            index.shared().read().unwrap().scan.written() > was_written,
             "rename must write updated anchors"
         );
         assert!(
-            index.shared().borrow().scan.order_written() >= was_order,
+            index.shared().read().unwrap().scan.order_written() >= was_order,
             "order tables updated"
         );
 
@@ -2061,7 +2185,11 @@ mod n1 {
                             4,
                             &["Windows", "Z"],
                             Outcome::Listed,
-                            vec![file("base.txt", 1, 100), file("c1.txt", 1, 250), file("c2.txt", 1, 260)],
+                            vec![
+                                file("base.txt", 1, 100),
+                                file("c1.txt", 1, 250),
+                                file("c2.txt", 1, 260),
+                            ],
                         ),
                     ],
                     cursor: None,
@@ -2074,8 +2202,8 @@ mod n1 {
         //    `C:\Program Files\Steam` ahead of `C:\` -> `mod.dll` flips from demoted (1) to
         //    undemoted (0) while keeping its exact slot, writing ONLY 8 bytes to `slots` and 0 to
         //    `index`!
-        let was_written = index.shared().borrow().scan.written();
-        let was_maps = index.shared().borrow().scan.maps_held();
+        let was_written = index.shared().read().unwrap().scan.written();
+        let was_maps = index.shared().read().unwrap().scan.maps_held();
         index
             .set_scope(
                 &mut fake,
@@ -2088,7 +2216,7 @@ mod n1 {
             .expect("scope edit");
         verify_all_slot_anchors(&index, &fake, "after scope root reorder");
         if was_maps == 4 {
-            let delta = index.shared().borrow().scan.written() - was_written;
+            let delta = index.shared().read().unwrap().scan.written() - was_written;
             assert_eq!(
                 delta, 8,
                 "re-anchoring 1 kept slot (mod.dll) must write exactly 8 bytes to slots and 0 to index, wrote {delta}"
@@ -2150,8 +2278,7 @@ mod n1 {
             defaults_version: 1,
         };
         let mut fake = Fake::new(91);
-        let mut index =
-            Index::open(&mut fake, 1, scope, Bounds::FULL, vec![meta]).expect("open");
+        let mut index = Index::open(&mut fake, 1, scope, Bounds::FULL, vec![meta]).expect("open");
         index
             .batch(
                 &mut fake,
@@ -2197,7 +2324,12 @@ mod n1 {
         assert_ne!((old_n, old_k), (cur_n, cur_k));
 
         // Report the stale `(0, old_n, old_k)` pair: MUST NOT withdraw the new pair!
-        index.shared().borrow_mut().sick.insert((0, old_n, old_k));
+        index
+            .shared()
+            .write()
+            .unwrap()
+            .sick
+            .insert((0, old_n, old_k));
         index.retry(&mut fake).expect("heal ignores stale pair");
         assert_eq!(
             index.counts.quarantined, 0,
@@ -2206,7 +2338,12 @@ mod n1 {
         assert_eq!(index.pair(0).map(|(n, k, _)| (n, k)), Some((cur_n, cur_k)));
 
         // Report the current `(0, cur_n, cur_k)` pair: MUST withdraw unit 0!
-        index.shared().borrow_mut().sick.insert((0, cur_n, cur_k));
+        index
+            .shared()
+            .write()
+            .unwrap()
+            .sick
+            .insert((0, cur_n, cur_k));
         index.retry(&mut fake).expect("heal withdraws current pair");
         assert_eq!(index.counts.quarantined, 1);
         assert_eq!(index.take_withdrawn(), vec![0]);
@@ -2218,7 +2355,9 @@ mod n1 {
 // =========================================================================
 mod h1 {
     use flashrail_index::engine::base;
-    use flashrail_index::engine::index::{Bounds, ForceRoute, Index, Scope, SearchBounds, UnitBatch, UnitMeta, Listed};
+    use flashrail_index::engine::index::{
+        Bounds, ForceRoute, Index, Listed, Scope, SearchBounds, UnitBatch, UnitMeta,
+    };
     use flashrail_index::engine::publish::Row;
     use flashrail_index::engine::records::{Entry, Header as RecHeader, Kind, Outcome};
     use flashrail_index::engine::search::Stopped;
@@ -2258,7 +2397,13 @@ mod h1 {
         }
     }
 
-    pub(super) fn listed(key: u64, parent: u64, name: &str, path: &str, mut entries: Vec<Entry>) -> Listed {
+    pub(super) fn listed(
+        key: u64,
+        parent: u64,
+        name: &str,
+        path: &str,
+        mut entries: Vec<Entry>,
+    ) -> Listed {
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         Listed {
             header: RecHeader {
@@ -2309,7 +2454,13 @@ mod h1 {
     }
 
     fn assert_strict(index: &Index, unit: u32) {
-        let mapped = index.shared().borrow().mapped.clone().expect("mapped");
+        let mapped = index
+            .shared()
+            .read()
+            .unwrap()
+            .mapped
+            .clone()
+            .expect("mapped");
         let uv = mapped.units.iter().find(|u| u.unit == unit).expect("unit");
         assert!(uv.strict, "unit {unit} expected strict");
     }
@@ -2391,7 +2542,9 @@ mod h1 {
         assert_strict(&index, 0);
 
         // `a`: dense (> 20), `ext_open == false` -> pass stops right after the 30 short `aXX` entries!
-        let (got_a, work_a) = index.search().query_work(&fake.store, "a", &[], 20, 1000, 0, false);
+        let (got_a, work_a) = index
+            .search()
+            .query_work(&fake.store, "a", &[], 20, 1000, 0, false);
         let want_a = oracle(&index, &fake, "a", 20, &[], 1000, 0, false);
         assert_eq!(got_a, want_a, "dense letter `a` must match oracle");
         assert!(
@@ -2401,9 +2554,14 @@ mod h1 {
         );
 
         // `e`: dense (> 20), `ext_open == true` (> 16 `.e` files) -> pass MUST reach the longer `.e` files!
-        let (got_e, _) = index.search().query_work(&fake.store, "e", &[], 20, 1000, 0, false);
+        let (got_e, _) = index
+            .search()
+            .query_work(&fake.store, "e", &[], 20, 1000, 0, false);
         let want_e = oracle(&index, &fake, "e", 20, &[], 1000, 0, false);
-        assert_eq!(got_e, want_e, "dense letter `e` with ext_open=true must find `.e` files");
+        assert_eq!(
+            got_e, want_e,
+            "dense letter `e` with ext_open=true must find `.e` files"
+        );
         assert!(
             got_e.iter().all(|r| r.name().ends_with(".e")),
             "all 20 top results for `e` must be preferred `.e` files"
@@ -2434,7 +2592,11 @@ mod h1 {
 
         let mut entries = Vec::new();
         for i in 0..20u32 {
-            entries.push(file(&format!("very_long_report_name_{i:02}.rs"), 1, 100 + i));
+            entries.push(file(
+                &format!("very_long_report_name_{i:02}.rs"),
+                1,
+                100 + i,
+            ));
         }
         for i in 0..150u32 {
             entries.push(file(&format!("rs_{i:03}.txt"), 1, 200 + i));
@@ -2452,7 +2614,9 @@ mod h1 {
         rebuild_all(&mut index, &mut fake);
         assert_strict(&index, 0);
 
-        let (got, work) = index.search().query_work(&fake.store, "rs", &[], 20, 1000, 0, false);
+        let (got, work) = index
+            .search()
+            .query_work(&fake.store, "rs", &[], 20, 1000, 0, false);
         let want = oracle(&index, &fake, "rs", 20, &[], 1000, 0, false);
         assert_eq!(got, want);
         assert_eq!(work.seeds, 20, "must read all 20 `.rs` extension seeds");
@@ -2509,7 +2673,9 @@ mod h1 {
             ("ext:png", 5),
             ("kind:folder", 10),
         ] {
-            let (got, work) = index.search().query_work(&fake.store, q, &[], lim, 2000, 0, false);
+            let (got, work) = index
+                .search()
+                .query_work(&fake.store, q, &[], lim, 2000, 0, false);
             let want = oracle(&index, &fake, q, lim, &[], 2000, 0, false);
             assert_eq!(got, want, "query {q:?} limit {lim}");
             if q == "kind:folder" {
@@ -2532,7 +2698,8 @@ mod h1 {
     #[test]
     fn dates_by_hand() {
         // 2026-08-22 00:00:00 UTC = 1787356800 (check: 2026-08-22 in days since 1970-01-01 = 20687; 20687*86400 = 1787356800? Let's verify via `operators_zoned`!)
-        let (_, f_utc) = flashrail_match::filters::operators_zoned("date:2026-08-22", 1_790_000_000, 0);
+        let (_, f_utc) =
+            flashrail_match::filters::operators_zoned("date:2026-08-22", 1_790_000_000, 0);
         let win_utc = f_utc.modified().expect("date window");
         let mid_utc = win_utc.low + 3600; // 01:00 UTC on 2026-08-22
         let late_utc = win_utc.high - 1800; // 23:30 UTC on 2026-08-22
@@ -2577,7 +2744,11 @@ mod h1 {
                             "",
                             vec![
                                 // raw = mid_utc - bias -> UTC = mid_utc (inside 2026-08-22!)
-                                file("fat_in.txt", 1, (i64::from(mid_utc) - i64::from(bias)) as u32),
+                                file(
+                                    "fat_in.txt",
+                                    1,
+                                    (i64::from(mid_utc) - i64::from(bias)) as u32,
+                                ),
                                 // raw = mid_utc -> UTC = mid_utc + 4h (still inside 2026-08-22 UTC,
                                 // but shifts when offset_secs != 0)
                                 file("fat_shifted.txt", 1, mid_utc),
@@ -2611,7 +2782,15 @@ mod h1 {
         // Specifically confirm `fat_in.txt` IS in `date:2026-08-22` (UTC) and `fat_out.txt` is NOT.
         let got = index
             .search()
-            .query_work(&fake.store, "date:2026-08-22", &[], 50, late_utc + 100, 0, false)
+            .query_work(
+                &fake.store,
+                "date:2026-08-22",
+                &[],
+                50,
+                late_utc + 100,
+                0,
+                false,
+            )
             .0;
         assert!(got.iter().any(|r| r.name() == "fat_in.txt"));
         assert!(!got.iter().any(|r| r.name() == "fat_out.txt"));
@@ -2709,9 +2888,10 @@ mod h1 {
         rebuild_all(&mut index, &mut fake);
         assert_strict(&index, 0);
 
-        let (got, work) = index
-            .search()
-            .query_work(&fake.store, "a ext:log", &[], 20, 1000, 0, false);
+        let (got, work) =
+            index
+                .search()
+                .query_work(&fake.store, "a ext:log", &[], 20, 1000, 0, false);
         let want = oracle(&index, &fake, "a ext:log", 20, &[], 1000, 0, false);
         assert_eq!(got, want);
         assert!(
@@ -2840,7 +3020,10 @@ mod h1 {
             .0;
         let want_old = oracle(&index, &fake, "ext:txt", 20, &only_old, 1000, 0, false);
         assert_eq!(got_old, want_old);
-        assert!(got_old.is_empty(), "moved folder old path must not keep base interval");
+        assert!(
+            got_old.is_empty(),
+            "moved folder old path must not keep base interval"
+        );
 
         // Moved folder new path `C:\Other\MoveMe`: finds `stale.txt` via change list!
         let only_new = vec!["C:\\Other\\MoveMe".to_string()];
@@ -2916,9 +3099,10 @@ mod h1 {
             )
             .expect("change batch");
 
-        let (got, work) = index
-            .search()
-            .query_work(&fake.store, "ext:log", &[], 20, 1000, 0, false);
+        let (got, work) =
+            index
+                .search()
+                .query_work(&fake.store, "ext:log", &[], 20, 1000, 0, false);
         let want = oracle(&index, &fake, "ext:log", 20, &[], 1000, 0, false);
         assert_eq!(got, want, "a_no_name_query_stops_in_the_list mismatch");
         // All 17 new + 3 base logs (times 199, 198, 197) fill top-20 -> none of the 4 demoted
@@ -3022,7 +3206,10 @@ mod h1 {
             .query_work(&fake.store, "ext:log", &[], 20, 2000, 0, false)
             .0;
         let want_loose = oracle(&index, &fake, "ext:log", 20, &[], 2000, 0, false);
-        assert_eq!(got_loose, want_loose, "strict D: + loose C: must match model");
+        assert_eq!(
+            got_loose, want_loose,
+            "strict D: + loose C: must match model"
+        );
     }
 
     /// A M1: `C:\zz` (new folder not in base) with 20 `README.md` beside 20 in `C:\aa`, limits 1 & 20.
@@ -3094,7 +3281,10 @@ mod h1 {
                 .query_work(&fake.store, "README.md", &[], lim, 1000, 0, false)
                 .0;
             let want = oracle(&index, &fake, "README.md", lim, &[], 1000, 0, false);
-            assert_eq!(got, want, "new folder `zz` must sort after `aa_*` at limit {lim}");
+            assert_eq!(
+                got, want,
+                "new folder `zz` must sort after `aa_*` at limit {lim}"
+            );
             assert!(
                 got.iter().all(|r| r.path.starts_with("C:\\aa_")),
                 "none of `zz` should beat `aa_*` at limit {lim}"
@@ -3169,9 +3359,20 @@ mod h1 {
         rebuild_all(&mut index, &mut fake);
         assert_strict(&index, 0);
         assert_strict(&index, 1);
-        let mapped = index.shared().borrow().mapped.clone().expect("mapped");
+        let mapped = index
+            .shared()
+            .read()
+            .unwrap()
+            .mapped
+            .clone()
+            .expect("mapped");
         assert!(
-            !mapped.units.iter().find(|u| u.unit == 2).expect("u2").strict,
+            !mapped
+                .units
+                .iter()
+                .find(|u| u.unit == 2)
+                .expect("u2")
+                .strict,
             "unit 2 with lowercase spelling must be loose/walked"
         );
 
@@ -3181,7 +3382,10 @@ mod h1 {
                 .query_work(&fake.store, q, &[], lim, 10_000, 0, false)
                 .0;
             let want = oracle(&index, &fake, q, lim, &[], 10_000, 0, false);
-            assert_eq!(got, want, "two_volumes_tie_by_path failed for {q:?} lim {lim}");
+            assert_eq!(
+                got, want,
+                "two_volumes_tie_by_path failed for {q:?} lim {lim}"
+            );
         }
     }
 
@@ -3223,11 +3427,14 @@ mod h1 {
         );
         assert!(rows.is_empty(), "judge panic must return empty rows");
         assert!(
-            index.shared().borrow().sick.is_empty(),
+            index.shared().read().unwrap().sick.is_empty(),
             "judge panic must name NO unit in shared.sick"
         );
         index.retry(&mut fake).expect("retry");
-        assert_eq!(index.counts.quarantined, 0, "judge panic must quarantine 0 units");
+        assert_eq!(
+            index.counts.quarantined, 0,
+            "judge panic must quarantine 0 units"
+        );
     }
 
     /// Section 6.9: a damaged byte in `terms.fst`, `post.bin`, or `pfx.bin` on unit 0 marks ONLY
@@ -3285,13 +3492,18 @@ mod h1 {
             // Query: for `pfx.bin`, a 1-letter query `a` reads `pfx.bin`; for `terms.fst` and
             // `post.bin`, `alpha` reads both!
             let q = if bad_file == "pfx.bin" { "a" } else { "alpha" };
-            let got = index.search().query(&fake.store, q, &[], 20, 1000, 0, false);
+            let got = index
+                .search()
+                .query(&fake.store, q, &[], 20, 1000, 0, false);
             assert!(
                 !got.is_empty() && got.iter().all(|r| r.unit == 1),
                 "{bad_file}: unit 1 must still answer while unit 0 is corrupt: {got:?}"
             );
             index.retry(&mut fake).expect("heal");
-            assert_eq!(index.counts.quarantined, 1, "{bad_file}: only unit 0 withdrawn");
+            assert_eq!(
+                index.counts.quarantined, 1,
+                "{bad_file}: only unit 0 withdrawn"
+            );
             assert_eq!(index.take_withdrawn(), vec![0], "{bad_file}: withdrawn=[0]");
         }
     }
@@ -3349,12 +3561,21 @@ mod h1 {
                         stop
                     },
                 );
-                assert_eq!(res, Err(Stopped), "{q:?} stop_at={stop_at} must return Stopped");
+                assert_eq!(
+                    res,
+                    Err(Stopped),
+                    "{q:?} stop_at={stop_at} must return Stopped"
+                );
             }
             // Next unstopped query must NOT return an empty cached result!
-            let got = index.search().query(&fake.store, q, &[], 20, 1000, 0, false);
+            let got = index
+                .search()
+                .query(&fake.store, q, &[], 20, 1000, 0, false);
             let want = oracle(&index, &fake, q, 20, &[], 1000, 0, false);
-            assert_eq!(got, want, "next answer after stop must equal model for {q:?}");
+            assert_eq!(
+                got, want,
+                "next answer after stop must equal model for {q:?}"
+            );
             assert_eq!(got.len(), 20);
         }
     }
@@ -3387,12 +3608,18 @@ mod h1 {
             .expect("batch");
         rebuild_all(&mut index, &mut fake);
 
-        let r5 = index.search().query(&fake.store, "note", &[], 5, 1000, 0, false);
+        let r5 = index
+            .search()
+            .query(&fake.store, "note", &[], 5, 1000, 0, false);
         assert_eq!(r5.len(), 5);
-        let r3 = index.search().query(&fake.store, "note", &[], 3, 1000, 0, false);
+        let r3 = index
+            .search()
+            .query(&fake.store, "note", &[], 3, 1000, 0, false);
         assert_eq!(r3, r5[..3]);
         // Wider ask at 20 MUST re-query and return 20 rows, NOT the cached 5!
-        let r20 = index.search().query(&fake.store, "note", &[], 20, 1000, 0, false);
+        let r20 = index
+            .search()
+            .query(&fake.store, "note", &[], 20, 1000, 0, false);
         let want20 = oracle(&index, &fake, "note", 20, &[], 1000, 0, false);
         assert_eq!(r20, want20);
         assert_eq!(r20.len(), 20);
@@ -3471,15 +3698,16 @@ mod h1 {
             )
             .expect("batch 50");
         rebuild_all(&mut index2, &mut fake2);
-        let (got50, work50) = index2
-            .search()
-            .query_work(&fake2.store, "txt", &[], 20, 1000, 0, false);
+        let (got50, work50) =
+            index2
+                .search()
+                .query_work(&fake2.store, "txt", &[], 20, 1000, 0, false);
         let want50 = oracle(&index2, &fake2, "txt", 20, &[], 1000, 0, false);
         assert_eq!(got50, want50);
         assert_eq!(work50.seeds, 20);
         // Also ensure ForceRoute::Pass and ForceRoute::Routes produce exact same rows.
         for force in [ForceRoute::Pass, ForceRoute::Routes] {
-            index2.shared().borrow_mut().search_bounds.force = force;
+            index2.shared().write().unwrap().search_bounds.force = force;
             let got_f = index2
                 .search()
                 .query_work(&fake2.store, "txt", &[], 20, 1000, 0, false)
@@ -3524,7 +3752,13 @@ mod h2 {
         }
     }
 
-    pub(super) fn listed(key: u64, parent: u64, name: &str, path: &str, mut entries: Vec<Entry>) -> Listed {
+    pub(super) fn listed(
+        key: u64,
+        parent: u64,
+        name: &str,
+        path: &str,
+        mut entries: Vec<Entry>,
+    ) -> Listed {
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         Listed {
             header: RecHeader {
@@ -3653,7 +3887,13 @@ mod h2 {
                                     file("bxxxe.txt", 1, 100),
                                 ],
                             ),
-                            listed(10, 1, "k1", "k1", vec![file("k2_k3_k4_k5_k6_k7_k8_k9.txt", 1, 100)]),
+                            listed(
+                                10,
+                                1,
+                                "k1",
+                                "k1",
+                                vec![file("k2_k3_k4_k5_k6_k7_k8_k9.txt", 1, 100)],
+                            ),
                             listed(11, 1, "k2", "k2", vec![file("x.txt", 1, 100)]),
                             listed(12, 1, "k3", "k3", vec![file("x.txt", 1, 100)]),
                             listed(13, 1, "k4", "k4", vec![file("x.txt", 1, 100)]),
@@ -3673,10 +3913,7 @@ mod h2 {
                                 0,
                                 "",
                                 "",
-                                vec![
-                                    dir("child", 2, 100),
-                                    file("direct.rs", 1, 100),
-                                ],
+                                vec![dir("child", 2, 100), file("direct.rs", 1, 100)],
                             ),
                             listed(2, 1, "child", "child", vec![file("nested.rs", 1, 100)]),
                         ],
@@ -3723,7 +3960,7 @@ mod h2 {
                 ..SearchBounds::FULL
             },
         ] {
-            index.shared().borrow_mut().search_bounds = mode;
+            index.shared().write().unwrap().search_bounds = mode;
             for q in queries {
                 for bucket in [false, true] {
                     let got = index
@@ -3737,27 +3974,81 @@ mod h2 {
         }
 
         // Verify hand expectations explicitly!
-        index.shared().borrow_mut().search_bounds = SearchBounds::FULL;
-        let rock = index.search().query_work(&fake.store, "rock n roll", &[], 20, 1000, 0, false).0;
-        assert_eq!(rock.iter().map(|r| r.name()).collect::<Vec<_>>(), vec!["Rock 'n' Roll"]);
+        index.shared().write().unwrap().search_bounds = SearchBounds::FULL;
+        let rock = index
+            .search()
+            .query_work(&fake.store, "rock n roll", &[], 20, 1000, 0, false)
+            .0;
+        assert_eq!(
+            rock.iter().map(|r| r.name()).collect::<Vec<_>>(),
+            vec!["Rock 'n' Roll"]
+        );
 
-        let foobar = index.search().query_work(&fake.store, "foo bar", &[], 20, 1000, 0, false).0;
-        assert_eq!(foobar.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), vec!["C:\\bar\\'foo"]);
+        let foobar = index
+            .search()
+            .query_work(&fake.store, "foo bar", &[], 20, 1000, 0, false)
+            .0;
+        assert_eq!(
+            foobar.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+            vec!["C:\\bar\\'foo"]
+        );
 
-        let marks = index.search().query_work(&fake.store, "a .", &[], 20, 1000, 0, false).0;
-        assert_eq!(marks.len(), 2, "`a .` must find both `C:\\a\\-` and `C:\\-\\a`");
+        let marks = index
+            .search()
+            .query_work(&fake.store, "a .", &[], 20, 1000, 0, false)
+            .0;
+        assert_eq!(
+            marks.len(),
+            2,
+            "`a .` must find both `C:\\a\\-` and `C:\\-\\a`"
+        );
 
-        let root_direct = index.search().query_work(&fake.store, "rootwork direct", &[], 20, 1000, 0, false).0;
-        assert_eq!(root_direct.len(), 1, "2nd-to-last mount component matches direct child");
+        let root_direct = index
+            .search()
+            .query_work(&fake.store, "rootwork direct", &[], 20, 1000, 0, false)
+            .0;
+        assert_eq!(
+            root_direct.len(),
+            1,
+            "2nd-to-last mount component matches direct child"
+        );
 
-        let proj_nested = index.search().query_work(&fake.store, "projleaf nested", &[], 20, 1000, 0, false).0;
-        assert_eq!(proj_nested.len(), 1, "last mount component spreads to child folder");
+        let proj_nested = index
+            .search()
+            .query_work(&fake.store, "projleaf nested", &[], 20, 1000, 0, false)
+            .0;
+        assert_eq!(
+            proj_nested.len(),
+            1,
+            "last mount component spreads to child folder"
+        );
 
-        let root_nested = index.search().query_work(&fake.store, "rootwork nested", &[], 20, 1000, 0, false).0;
-        assert!(root_nested.is_empty(), "2nd-to-last mount component does NOT reach grandchild");
+        let root_nested = index
+            .search()
+            .query_work(&fake.store, "rootwork nested", &[], 20, 1000, 0, false)
+            .0;
+        assert!(
+            root_nested.is_empty(),
+            "2nd-to-last mount component does NOT reach grandchild"
+        );
 
-        let nine = index.search().query_work(&fake.store, "k1 k2 k3 k4 k5 k6 k7 k8 k9", &[], 20, 1000, 0, false).0;
-        assert_eq!(nine.len(), 1, "nine-word query past 8 bit sets must still find match");
+        let nine = index
+            .search()
+            .query_work(
+                &fake.store,
+                "k1 k2 k3 k4 k5 k6 k7 k8 k9",
+                &[],
+                20,
+                1000,
+                0,
+                false,
+            )
+            .0;
+        assert_eq!(
+            nine.len(),
+            1,
+            "nine-word query past 8 bit sets must still find match"
+        );
     }
 
     /// SECTION-F13B 10: `spread_folder_bits` reaches exactly 2 levels (own folder + direct child
@@ -3796,10 +4087,34 @@ mod h2 {
                     unit: 0,
                     listings: vec![
                         listed(1, 0, "", "", vec![dir("target", 2, 100)]),
-                        listed(2, 1, "target", "target", vec![dir("child", 3, 100), file("f1.txt", 1, 100)]),
-                        listed(3, 2, "child", "target\\child", vec![dir("grand", 4, 100), file("f2.txt", 1, 100)]),
-                        listed(4, 3, "grand", "target\\child\\grand", vec![dir("great", 5, 100), file("f3.txt", 1, 100)]),
-                        listed(5, 4, "great", "target\\child\\grand\\great", vec![file("f4.txt", 1, 100)]),
+                        listed(
+                            2,
+                            1,
+                            "target",
+                            "target",
+                            vec![dir("child", 3, 100), file("f1.txt", 1, 100)],
+                        ),
+                        listed(
+                            3,
+                            2,
+                            "child",
+                            "target\\child",
+                            vec![dir("grand", 4, 100), file("f2.txt", 1, 100)],
+                        ),
+                        listed(
+                            4,
+                            3,
+                            "grand",
+                            "target\\child\\grand",
+                            vec![dir("great", 5, 100), file("f3.txt", 1, 100)],
+                        ),
+                        listed(
+                            5,
+                            4,
+                            "great",
+                            "target\\child\\grand\\great",
+                            vec![file("f4.txt", 1, 100)],
+                        ),
                     ],
                     cursor: None,
                 }],
@@ -3807,7 +4122,13 @@ mod h2 {
             .expect("batch");
         rebuild_all(&mut index, &mut fake);
 
-        let mapped = index.shared().borrow().mapped.clone().expect("mapped");
+        let mapped = index
+            .shared()
+            .read()
+            .unwrap()
+            .mapped
+            .clone()
+            .expect("mapped");
         let base = mapped.units[0].base.view(&fake.store).expect("view");
         let target_ord = base.ordinal(2).expect("target");
         let mut bits = vec![0u64; (base.folders() as usize).div_ceil(64).max(1)];
@@ -3894,9 +4215,10 @@ mod h2 {
         rebuild_all(&mut index, &mut fake);
 
         // `0 r`: `ext_open == false` -> pass stops early after finding 20 short `0_rXX`!
-        let (got_r, work_r) = index
-            .search()
-            .query_work(&fake.store, "0 r", &[], 20, 1000, 0, false);
+        let (got_r, work_r) =
+            index
+                .search()
+                .query_work(&fake.store, "0 r", &[], 20, 1000, 0, false);
         let want_r = oracle(&index, &fake, "0 r", 20, &[], 1000, false);
         assert_eq!(got_r, want_r);
         assert!(
@@ -4003,18 +4325,9 @@ mod h3 {
                                 2,
                                 "sub",
                                 "docs\\sub",
-                                vec![
-                                    file("alpha.rs", 8, 950),
-                                    file("beta.txt", 4, 960),
-                                ],
+                                vec![file("alpha.rs", 8, 950), file("beta.txt", 4, 960)],
                             ),
-                            listed(
-                                3,
-                                1,
-                                "mark",
-                                "mark",
-                                vec![dir("grandchild", 30, 100)],
-                            ),
+                            listed(3, 1, "mark", "mark", vec![dir("grandchild", 30, 100)]),
                             listed(
                                 30,
                                 3,
@@ -4025,41 +4338,11 @@ mod h3 {
                                     file("sib_two_target.rs", 6, 710),
                                 ],
                             ),
-                            listed(
-                                4,
-                                1,
-                                "Café",
-                                "Café",
-                                vec![file("menu.txt", 1, 600)],
-                            ),
-                            listed(
-                                5,
-                                1,
-                                "Straße",
-                                "Straße",
-                                vec![file("karte.pdf", 3, 610)],
-                            ),
-                            listed(
-                                6,
-                                1,
-                                "a1",
-                                "a1",
-                                vec![dir("b2", 60, 100)],
-                            ),
-                            listed(
-                                60,
-                                6,
-                                "b2",
-                                "a1\\b2",
-                                vec![dir("c3", 61, 100)],
-                            ),
-                            listed(
-                                61,
-                                60,
-                                "c3",
-                                "a1\\b2\\c3",
-                                vec![file("d4_e5.txt", 1, 620)],
-                            ),
+                            listed(4, 1, "Café", "Café", vec![file("menu.txt", 1, 600)]),
+                            listed(5, 1, "Straße", "Straße", vec![file("karte.pdf", 3, 610)]),
+                            listed(6, 1, "a1", "a1", vec![dir("b2", 60, 100)]),
+                            listed(60, 6, "b2", "a1\\b2", vec![dir("c3", 61, 100)]),
+                            listed(61, 60, "c3", "a1\\b2\\c3", vec![file("d4_e5.txt", 1, 620)]),
                         ],
                         cursor: None,
                     },
@@ -4071,18 +4354,9 @@ mod h3 {
                                 0,
                                 "",
                                 "",
-                                vec![
-                                    dir("src", 2, 100),
-                                    file("proj_readme.md", 2, 920),
-                                ],
+                                vec![dir("src", 2, 100), file("proj_readme.md", 2, 920)],
                             ),
-                            listed(
-                                2,
-                                1,
-                                "src",
-                                "src",
-                                vec![file("lib.rs", 12, 980)],
-                            ),
+                            listed(2, 1, "src", "src", vec![file("lib.rs", 12, 980)]),
                         ],
                         cursor: None,
                     },
@@ -4118,10 +4392,7 @@ mod h3 {
                             1,
                             "src",
                             "src",
-                            vec![
-                                file("lib.rs", 12, 980),
-                                file("main_new.rs", 20, 995),
-                            ],
+                            vec![file("lib.rs", 12, 980), file("main_new.rs", 20, 995)],
                         )],
                         cursor: None,
                     },
@@ -4184,7 +4455,7 @@ mod h3 {
                 ..SearchBounds::FULL
             },
         ] {
-            index.shared().borrow_mut().search_bounds = mode;
+            index.shared().write().unwrap().search_bounds = mode;
             for &(q, oi) in cases {
                 for bucket in [false, true] {
                     let got = index
@@ -4198,7 +4469,7 @@ mod h3 {
         }
 
         // Verify key hand results explicitly.
-        index.shared().borrow_mut().search_bounds = SearchBounds::FULL;
+        index.shared().write().unwrap().search_bounds = SearchBounds::FULL;
         let docs_slash = index
             .search()
             .query_work(&fake.store, "path:docs\\", &[], 50, 1000, 0, false)
@@ -4208,7 +4479,9 @@ mod h3 {
             "`path:docs\\` must not match C:\\docs itself"
         );
         assert!(
-            docs_slash.iter().any(|r| r.path == "C:\\docs\\sub\\gamma_new.jpg"),
+            docs_slash
+                .iter()
+                .any(|r| r.path == "C:\\docs\\sub\\gamma_new.jpg"),
             "`path:docs\\` must include change-list entry in C:\\docs\\sub"
         );
         let sibs = index
@@ -4281,9 +4554,10 @@ mod h3 {
         rebuild_all(&mut index, &mut fake);
 
         // Sparse `word path:x`: hits 1 folder out of 41 -> lazy climb visits only 2 folders!
-        let (got_sparse, work_sparse) = index
-            .search()
-            .query_work(&fake.store, "rareneedle path:even", &[], 20, 1000, 0, false);
+        let (got_sparse, work_sparse) =
+            index
+                .search()
+                .query_work(&fake.store, "rareneedle path:even", &[], 20, 1000, 0, false);
         assert_eq!(got_sparse.len(), 1);
         assert!(
             work_sparse.folders <= 4,
@@ -4293,9 +4567,10 @@ mod h3 {
 
         // Broad `word path:x`: hits all 40 folders (> 25% of 41) -> switches to pass, visiting
         // each folder at most once (<= 41).
-        let (got_broad, work_broad) = index
-            .search()
-            .query_work(&fake.store, "common path:even", &[], 50, 1000, 0, false);
+        let (got_broad, work_broad) =
+            index
+                .search()
+                .query_work(&fake.store, "common path:even", &[], 50, 1000, 0, false);
         let want_broad = oracle(&index, &fake, "common path:even", 50, &[], 1000, false);
         assert_eq!(got_broad, want_broad);
         assert_eq!(got_broad.len(), 20);
@@ -4365,10 +4640,7 @@ mod h4 {
                             1,
                             "Docs",
                             "Docs",
-                            vec![
-                                file("guide.md", 2, 800),
-                                file("alpha_report.txt", 12, 850),
-                            ],
+                            vec![file("guide.md", 2, 800), file("alpha_report.txt", 12, 850)],
                         ),
                         listed(
                             3,
@@ -4382,10 +4654,7 @@ mod h4 {
                             3,
                             "App",
                             "Program Files\\App",
-                            vec![
-                                file("a.exe", 50, 900),
-                                file("launcher.rs", 8, 950),
-                            ],
+                            vec![file("a.exe", 50, 900), file("launcher.rs", 8, 950)],
                         ),
                     ],
                     cursor: None,
@@ -4457,7 +4726,15 @@ mod h4 {
             )
             .expect("set_scope 1");
         assert!(
-            !index.shared().borrow().mapped.as_ref().expect("m").units[0].strict,
+            !index
+                .shared()
+                .read()
+                .unwrap()
+                .mapped
+                .as_ref()
+                .expect("m")
+                .units[0]
+                .strict,
             "unit must be loose after scope change without rebuild"
         );
 
@@ -4468,7 +4745,10 @@ mod h4 {
             .query_work(&fake.store, "guide", &[], 20, 1000, 0, false)
             .0;
         assert_eq!(
-            two_spell.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+            two_spell
+                .iter()
+                .map(|r| r.path.as_str())
+                .collect::<Vec<_>>(),
             vec!["C:\\Docs\\guide.md", "c:\\docs\\guide.md"],
             "two roots in two cases must yield two rows"
         );
@@ -4498,7 +4778,7 @@ mod h4 {
                 ..SearchBounds::FULL
             },
         ] {
-            index.shared().borrow_mut().search_bounds = mode;
+            index.shared().write().unwrap().search_bounds = mode;
             for &(q, oi) in queries {
                 for bucket in [false, true] {
                     for limit in [1usize, 3, 20] {
@@ -4534,13 +4814,16 @@ mod h4 {
                 },
             )
             .expect("set_scope 2");
-        index.shared().borrow_mut().search_bounds = SearchBounds::FULL;
+        index.shared().write().unwrap().search_bounds = SearchBounds::FULL;
         let one_spell = index
             .search()
             .query_work(&fake.store, "guide", &[], 20, 1000, 0, false)
             .0;
         assert_eq!(
-            one_spell.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+            one_spell
+                .iter()
+                .map(|r| r.path.as_str())
+                .collect::<Vec<_>>(),
             vec!["C:\\Docs\\guide.md"],
             "two roots with the same spelling must deduplicate to one row"
         );
@@ -4618,7 +4901,13 @@ mod h4 {
                     unit: 0,
                     listings: vec![
                         listed(1, 0, "", "", vec![chain_bin, file("top.txt", 1, 100)]),
-                        listed(2, 1, "$Recycle.Bin", "$Recycle.Bin", vec![dir("R184", 3, 100)]),
+                        listed(
+                            2,
+                            1,
+                            "$Recycle.Bin",
+                            "$Recycle.Bin",
+                            vec![dir("R184", 3, 100)],
+                        ),
                         listed(
                             3,
                             2,
@@ -4678,7 +4967,15 @@ mod h4 {
             )
             .expect("relist bin and R184");
         assert!(
-            index.shared().borrow().mapped.as_ref().expect("m").units[0].strict,
+            index
+                .shared()
+                .read()
+                .unwrap()
+                .mapped
+                .as_ref()
+                .expect("m")
+                .units[0]
+                .strict,
             "unit must remain strict when only `$Recycle.Bin`'s kind changes in the list"
         );
         for q in ["R184", "item", "R184 item", "path:recycle"] {
@@ -4789,7 +5086,17 @@ mod h4 {
         let mut loose_scope = index.scope().clone();
         loose_scope.roots = vec!["c:\\".into()];
         index.set_scope(&mut fake, loose_scope).expect("set_scope");
-        assert!(!index.shared().borrow().mapped.as_ref().expect("m").units[0].strict);
+        assert!(
+            !index
+                .shared()
+                .read()
+                .unwrap()
+                .mapped
+                .as_ref()
+                .expect("m")
+                .units[0]
+                .strict
+        );
         check_all(&index, &fake, "loose");
     }
 
@@ -4827,7 +5134,13 @@ mod h4 {
                     unit: 0,
                     listings: vec![
                         listed(1, 0, "", "", vec![dir("$Recycle.Bin", 2, 100)]),
-                        listed(2, 1, "$Recycle.Bin", "$Recycle.Bin", vec![dir(".git", 3, 100)]),
+                        listed(
+                            2,
+                            1,
+                            "$Recycle.Bin",
+                            "$Recycle.Bin",
+                            vec![dir(".git", 3, 100)],
+                        ),
                         listed(
                             3,
                             2,
@@ -4873,14 +5186,23 @@ mod h4 {
         s3.excluded.clear();
         index.set_scope(&mut fake, s3).expect("unexclude bin");
 
-        let mapped = index.shared().borrow().mapped.clone().expect("mapped");
+        let mapped = index
+            .shared()
+            .read()
+            .unwrap()
+            .mapped
+            .clone()
+            .expect("mapped");
         let u0 = &mapped.units[0];
         let bv = u0.base.view(&fake.store).expect("view");
         assert!(
             !u0.tree.is_current(&bv, 2),
             "$Recycle.Bin must be blind after exclusion removal without re-list"
         );
-        assert!(u0.tree.is_current(&bv, 3), ".git named root must stay current");
+        assert!(
+            u0.tree.is_current(&bv, 3),
+            ".git named root must stay current"
+        );
 
         let rows = index.search().rows(&fake.store).expect("rows");
         let kept_row = rows

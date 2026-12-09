@@ -14,9 +14,7 @@ use flashrail_index::engine::base::{self, Base};
 use flashrail_index::engine::build::{self, FolderContent, Live, Plan};
 use flashrail_index::engine::index::{Scope, SearchBounds};
 use flashrail_index::engine::publish::{Published, RootAt, Search, Shared, UnitView};
-use flashrail_index::engine::records::{
-    Commit, Entry, Kind, ListHeader, Outcome, Repl,
-};
+use flashrail_index::engine::records::{Commit, Entry, Kind, ListHeader, Outcome, Repl};
 use flashrail_index::engine::scan::Scan;
 use flashrail_index::engine::scope::{self, Dates, UnitScope};
 use flashrail_index::engine::search::SearchWork;
@@ -124,9 +122,25 @@ mod cpu {
 // ------------------------------------------------------------------ P0 loader & base builder
 
 const NOISE: &[&str] = &[
-    "node_modules", "target", ".git", "dist", "build", ".svelte-kit", "__pycache__", ".next",
-    ".cargo", ".rustup", ".gradle", ".m2", "AppData", ".claude", ".venv", "venv", "vendor",
-    ".pnpm-store", ".cache",
+    "node_modules",
+    "target",
+    ".git",
+    "dist",
+    "build",
+    ".svelte-kit",
+    "__pycache__",
+    ".next",
+    ".cargo",
+    ".rustup",
+    ".gradle",
+    ".m2",
+    "AppData",
+    ".claude",
+    ".venv",
+    "venv",
+    "vendor",
+    ".pnpm-store",
+    ".cache",
 ];
 const EXCLUDED: &[&str] = &[
     r"C:\Users\Brandon\Apple\MobileSync",
@@ -160,12 +174,9 @@ struct P0Entry {
 }
 
 fn entries_dir() -> PathBuf {
-    PathBuf::from(
-        std::env::var_os("FLASHRAIL_F1_ENTRIES")
-            .unwrap_or_else(|| {
-                r"C:\Users\Brandon\.claude\plans\sill-gpui-frontend\spikes\entries".into()
-            }),
-    )
+    PathBuf::from(std::env::var_os("FLASHRAIL_F1_ENTRIES").unwrap_or_else(|| {
+        r"C:\Users\Brandon\.claude\plans\sill-gpui-frontend\spikes\entries".into()
+    }))
 }
 
 fn load_p0() -> Vec<P0Entry> {
@@ -336,7 +347,7 @@ fn build_p0_search() -> (FakeStore, Search, Arc<Base>) {
     shared.search_bounds = SearchBounds::FULL;
     shared.mapped = Some(published);
     let search = Search {
-        shared: std::rc::Rc::new(std::cell::RefCell::new(shared)),
+        shared: std::sync::Arc::new(std::sync::RwLock::new(shared)),
     };
     (store, search, base)
 }
@@ -380,10 +391,36 @@ fn load_several_word_rows(path: &Path) -> BTreeMap<&'static str, Vec<String>> {
         }
     }
     let dense: Vec<String> = [
-        "0 window", "js d", "test a", "a b", "e s", "s e", "a a", "c d", "1 2", "0 1",
-        "src a", "src index", "users a", "brandon e", "png a", "json e", "windows s",
-        "lib lib", "index js", "a json", "js js", "dll system", "t e", "a e i",
-        "microsoft windows", "main rs", "readme md", "system32 dll", "images a", "data a",
+        "0 window",
+        "js d",
+        "test a",
+        "a b",
+        "e s",
+        "s e",
+        "a a",
+        "c d",
+        "1 2",
+        "0 1",
+        "src a",
+        "src index",
+        "users a",
+        "brandon e",
+        "png a",
+        "json e",
+        "windows s",
+        "lib lib",
+        "index js",
+        "a json",
+        "js js",
+        "dll system",
+        "t e",
+        "a e i",
+        "microsoft windows",
+        "main rs",
+        "readme md",
+        "system32 dll",
+        "images a",
+        "data a",
     ]
     .iter()
     .map(|s| (*s).to_string())
@@ -435,9 +472,7 @@ fn h2_several_words_p0() {
 
     let others_before = cpu::sample_before();
     let (ctrl_b_med, ctrl_b_min, ctrl_b_max) = run_control(&base, &store, per_ms);
-    println!(
-        "CONTROL before median={ctrl_b_med:.3} ms min={ctrl_b_min:.3} max={ctrl_b_max:.3}"
-    );
+    println!("CONTROL before median={ctrl_b_med:.3} ms min={ctrl_b_min:.3} max={ctrl_b_max:.3}");
 
     let t_cpu = cpu::now();
     let mut r7_l20_ms: Option<(f64, f64, f64, String)> = None;
@@ -578,8 +613,26 @@ fn h3_path_p0() {
         path_alone.push(format!("path:{f}"));
     }
     for f in [
-        "a", "e", "x", "1", "users", "brandon", "sill", "windows", "src", "port", "data",
-        "program", "documents", "downloads", "crates", "c:", "zzqqxx", "qqq", "iphone", "backup",
+        "a",
+        "e",
+        "x",
+        "1",
+        "users",
+        "brandon",
+        "sill",
+        "windows",
+        "src",
+        "port",
+        "data",
+        "program",
+        "documents",
+        "downloads",
+        "crates",
+        "c:",
+        "zzqqxx",
+        "qqq",
+        "iphone",
+        "backup",
     ] {
         path_alone.push(format!("path:{f}"));
     }
@@ -623,7 +676,9 @@ fn h3_path_p0() {
         };
         path_plus_op.push((format!("path:{f} {}", ops[i % ops.len()]), Vec::new()));
     }
-    for f in ["src", "data", "system", "lib", "bin", "docs", "test", "config"] {
+    for f in [
+        "src", "data", "system", "lib", "bin", "docs", "test", "config",
+    ] {
         path_plus_op.push((format!("path:{f}"), vec!["C:\\Users\\Brandon".to_string()]));
     }
 
@@ -676,23 +731,44 @@ fn h3_path_p0() {
         }
     }
 
-    let path_alone_pairs: Vec<(String, Vec<String>)> = path_alone
-        .into_iter()
-        .map(|q| (q, Vec::new()))
-        .collect();
+    let path_alone_pairs: Vec<(String, Vec<String>)> =
+        path_alone.into_iter().map(|q| (q, Vec::new())).collect();
 
-    let groups: &[(&str, &[(String, Vec<String>)], (f64, f64, f64), (f64, f64, f64))] = &[
-        ("path: alone", &path_alone_pairs, (8.0, 45.0, 50.0), (8.0, 45.0, 50.0)),
-        ("path: + operator", &path_plus_op, (12.0, 50.0, 60.0), (12.0, 50.0, 60.0)),
-        ("two path:", &two_path, (12.0, 50.0, 60.0), (12.0, 50.0, 60.0)),
-        ("word path:x", &word_path, (4.0, 25.0, 40.0), (5.0, 30.0, 40.0)),
+    let groups: &[(
+        &str,
+        &[(String, Vec<String>)],
+        (f64, f64, f64),
+        (f64, f64, f64),
+    )] = &[
+        (
+            "path: alone",
+            &path_alone_pairs,
+            (8.0, 45.0, 50.0),
+            (8.0, 45.0, 50.0),
+        ),
+        (
+            "path: + operator",
+            &path_plus_op,
+            (12.0, 50.0, 60.0),
+            (12.0, 50.0, 60.0),
+        ),
+        (
+            "two path:",
+            &two_path,
+            (12.0, 50.0, 60.0),
+            (12.0, 50.0, 60.0),
+        ),
+        (
+            "word path:x",
+            &word_path,
+            (4.0, 25.0, 40.0),
+            (5.0, 30.0, 40.0),
+        ),
     ];
 
     let others_before = cpu::sample_before();
     let (ctrl_b_med, ctrl_b_min, ctrl_b_max) = run_control(&base, &store, per_ms);
-    println!(
-        "CONTROL before median={ctrl_b_med:.3} ms min={ctrl_b_min:.3} max={ctrl_b_max:.3}"
-    );
+    println!("CONTROL before median={ctrl_b_med:.3} ms min={ctrl_b_min:.3} max={ctrl_b_max:.3}");
 
     let t_cpu = cpu::now();
     let mut results: Vec<(usize, &str, f64, f64, f64, String, (f64, f64, f64))> = Vec::new();
@@ -779,7 +855,7 @@ fn h4_loose_p0() {
     let (store, search, base) = build_p0_search();
     // Flip `strict = false` on unit 0 to force loose order on P0 (simulating digest mismatch).
     {
-        let mut sh = search.shared.borrow_mut();
+        let mut sh = search.shared.write().unwrap_or_else(|e| e.into_inner());
         let old = sh.mapped.take().expect("mapped");
         let mut units = old.units.clone();
         units[0].strict = false;
@@ -795,23 +871,65 @@ fn h4_loose_p0() {
     println!("CLOCK {:.3} Gcycles/s", per_ms / 1e6);
 
     let single_words: Vec<String> = [
-        "codegen", "readme", "index", "config", "cargo", "windows", "system32", "desktop.ini",
-        "a", "e", "s", "x", "1", "zz", "json", "dll", "tets", "testdec", "main", "lib",
+        "codegen",
+        "readme",
+        "index",
+        "config",
+        "cargo",
+        "windows",
+        "system32",
+        "desktop.ini",
+        "a",
+        "e",
+        "s",
+        "x",
+        "1",
+        "zz",
+        "json",
+        "dll",
+        "tets",
+        "testdec",
+        "main",
+        "lib",
     ]
     .iter()
     .map(|s| s.to_string())
     .collect();
     let op_only: Vec<String> = [
-        ".dll", ".rs", ".json", ".txt", "kind:image", "kind:document", "kind:folder", "dm:week",
-        "dm:month", "size:>1mb", "size:<10kb", "content:x", "content:x ext:txt",
+        ".dll",
+        ".rs",
+        ".json",
+        ".txt",
+        "kind:image",
+        "kind:document",
+        "kind:folder",
+        "dm:week",
+        "dm:month",
+        "size:>1mb",
+        "size:<10kb",
+        "content:x",
+        "content:x ext:txt",
     ]
     .iter()
     .map(|s| s.to_string())
     .collect();
     let several_words: Vec<String> = [
-        "users a", "loc e", "pyc test", "cargo toml", "read me", "src index", "brandon e",
-        "windows s", "main rs", "readme md", "system32 dll", "a e i", "std stru", "testi test",
-        "src index .json", "windows test kind:document",
+        "users a",
+        "loc e",
+        "pyc test",
+        "cargo toml",
+        "read me",
+        "src index",
+        "brandon e",
+        "windows s",
+        "main rs",
+        "readme md",
+        "system32 dll",
+        "a e i",
+        "std stru",
+        "testi test",
+        "src index .json",
+        "windows test kind:document",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -842,9 +960,7 @@ fn h4_loose_p0() {
 
     let others_before = cpu::sample_before();
     let (ctrl_b_med, ctrl_b_min, ctrl_b_max) = run_control(&base, &store, per_ms);
-    println!(
-        "CONTROL before median={ctrl_b_med:.3} ms min={ctrl_b_min:.3} max={ctrl_b_max:.3}"
-    );
+    println!("CONTROL before median={ctrl_b_med:.3} ms min={ctrl_b_min:.3} max={ctrl_b_max:.3}");
     let t_cpu = cpu::now();
     let mut results: Vec<(usize, &str, f64, f64, f64, String)> = Vec::new();
 
@@ -1084,7 +1200,7 @@ fn build_p0_state(
     shared.mapped = Some(published);
     shared.scan = scan;
     let search = Search {
-        shared: std::rc::Rc::new(std::cell::RefCell::new(shared)),
+        shared: std::sync::Arc::new(std::sync::RwLock::new(shared)),
     };
     println!(
         "P0 STATE list_k={list_k} changes={live_changes} exclude_win={exclude_windows} hide_newest={hide_newest} hidden={hidden_count} built={:.2}s",
@@ -1156,7 +1272,10 @@ fn search_equals_the_walk_on_p0() {
     queries.push(("a".into(), vec!["C:\\Users\\Brandon".into()]));
     queries.push(("ext:rs".into(), vec!["C:\\Sill".into()]));
     queries.push(("path:src".into(), vec!["C:\\Users\\Brandon".into()]));
-    queries.push(("content:x".into(), vec!["C:\\Users\\Brandon\\Downloads".into()]));
+    queries.push((
+        "content:x".into(),
+        vec!["C:\\Users\\Brandon\\Downloads".into()],
+    ));
     // Every 10th R7 several-words query + every 5th dense/filter query.
     for (i, q) in sev_map["R7 several words"].iter().enumerate() {
         if i % 10 == 0 {
@@ -1220,7 +1339,10 @@ fn search_equals_the_walk_on_p0() {
                 );
             }
         }
-        println!("P0 ORACLE {label} PASSED ({} queries x 3 limits = 0 diffs)", queries.len());
+        println!(
+            "P0 ORACLE {label} PASSED ({} queries x 3 limits = 0 diffs)",
+            queries.len()
+        );
     }
 }
 
@@ -1280,12 +1402,22 @@ fn h5_release_readings_p0() {
     let word_dm: Vec<(String, Vec<String>)> = (0..60)
         .map(|i| {
             let s = &singles[rng.below(singles.len())];
-            let d = ["today", "week", "month", "year", "2026-08-21", ">=2026-11-01"][i % 6];
+            let d = [
+                "today",
+                "week",
+                "month",
+                "year",
+                "2026-08-21",
+                ">=2026-11-01",
+            ][i % 6];
             (format!("{s} dm:{d}"), Vec::new())
         })
         .collect();
     let hard_content_in: Vec<(String, Vec<String>)> = vec![
-        ("content:x".into(), vec!["C:\\Users\\Brandon\\Downloads".into()]),
+        (
+            "content:x".into(),
+            vec!["C:\\Users\\Brandon\\Downloads".into()],
+        ),
         ("content:x".into(), vec!["C:\\Users\\Brandon".into()]),
     ];
     let mut path_alone: Vec<(String, Vec<String>)> = Vec::new();
@@ -1296,17 +1428,49 @@ fn h5_release_readings_p0() {
         path_alone.push((format!("path:{f}"), Vec::new()));
     }
     for f in [
-        "a", "e", "x", "1", "users", "brandon", "sill", "windows", "src", "port", "data",
-        "program", "documents", "downloads", "crates", "c:", "zzqqxx", "qqq", "iphone", "backup",
-        "c:\\sill", "users\\brandon", "sill\\crates", "crates\\", "\\src\\", "windows\\system32",
-        "\\a", "zzqq\\xx",
+        "a",
+        "e",
+        "x",
+        "1",
+        "users",
+        "brandon",
+        "sill",
+        "windows",
+        "src",
+        "port",
+        "data",
+        "program",
+        "documents",
+        "downloads",
+        "crates",
+        "c:",
+        "zzqqxx",
+        "qqq",
+        "iphone",
+        "backup",
+        "c:\\sill",
+        "users\\brandon",
+        "sill\\crates",
+        "crates\\",
+        "\\src\\",
+        "windows\\system32",
+        "\\a",
+        "zzqq\\xx",
     ] {
         path_alone.push((format!("path:{f}"), Vec::new()));
     }
     let mut path_op: Vec<(String, Vec<String>)> = Vec::new();
     let ops = [
-        ".dll", ".json", ".rs", "kind:image", "kind:document", "kind:folder", "dm:month",
-        "dm:week", "size:>1mb", "size:<10kb",
+        ".dll",
+        ".json",
+        ".rs",
+        "kind:image",
+        "kind:document",
+        "kind:folder",
+        "dm:month",
+        "dm:week",
+        "size:>1mb",
+        "size:<10kb",
     ];
     for i in 0..32 {
         let f = if i % 2 == 0 {
@@ -1316,7 +1480,9 @@ fn h5_release_readings_p0() {
         };
         path_op.push((format!("path:{f} {}", ops[i % ops.len()]), Vec::new()));
     }
-    for f in ["src", "data", "system", "lib", "bin", "docs", "test", "config"] {
+    for f in [
+        "src", "data", "system", "lib", "bin", "docs", "test", "config",
+    ] {
         path_op.push((format!("path:{f}"), vec!["C:\\Users\\Brandon".into()]));
     }
     let mut two_path: Vec<(String, Vec<String>)> = Vec::new();
@@ -1336,7 +1502,11 @@ fn h5_release_readings_p0() {
     }
     for i in 0..20 {
         two_path.push((
-            format!("path:{} path:{}", frag[i % frag.len()], part[i % part.len()]),
+            format!(
+                "path:{} path:{}",
+                frag[i % frag.len()],
+                part[i % part.len()]
+            ),
             Vec::new(),
         ));
     }
@@ -1350,7 +1520,9 @@ fn h5_release_readings_p0() {
         };
         word_path.push((format!("{w} path:{f}"), Vec::new()));
     }
-    for w in ["a", "e", "readme", "index", "test", "main", "json", "config", "cargo", "x"] {
+    for w in [
+        "a", "e", "readme", "index", "test", "main", "json", "config", "cargo", "x",
+    ] {
         for f in ["sill", "users\\brandon", "zzqqxx", "downloads"] {
             word_path.push((format!("{w} path:{f}"), Vec::new()));
         }
@@ -1368,8 +1540,20 @@ fn h5_release_readings_p0() {
         .map(|q| (q.clone(), Vec::new()))
         .collect();
     let core_ops: Vec<(String, Vec<String>)> = [
-        ".dll", ".rs", ".json", ".txt", "kind:image", "kind:document", "kind:folder", "dm:today",
-        "dm:week", "dm:month", "date:2026-08-21", "size:>1mb", "size:<10kb", "content:x",
+        ".dll",
+        ".rs",
+        ".json",
+        ".txt",
+        "kind:image",
+        "kind:document",
+        "kind:folder",
+        "dm:today",
+        "dm:week",
+        "dm:month",
+        "date:2026-08-21",
+        "size:>1mb",
+        "size:<10kb",
+        "content:x",
     ]
     .iter()
     .map(|q| (q.to_string(), Vec::new()))
@@ -1381,26 +1565,44 @@ fn h5_release_readings_p0() {
         .collect();
 
     // (label, queries, empty_ceiling (p50, p99, max), cap_adds_6ms)
-    let rows_spec: &[(&str, &[(String, Vec<String>)], Option<(f64, f64, f64)>, bool)] = &[
+    let rows_spec: &[(
+        &str,
+        &[(String, Vec<String>)],
+        Option<(f64, f64, f64)>,
+        bool,
+    )] = &[
         ("R7 several words", &r7_sev, Some((2.0, 5.0, 15.0)), false),
-        ("several words + filter", &sev_filt, Some((3.0, 15.0, 15.0)), true),
-        ("several words, dense", &sev_dense, Some((3.0, 15.0, 25.0)), true),
+        (
+            "several words + filter",
+            &sev_filt,
+            Some((3.0, 15.0, 15.0)),
+            true,
+        ),
+        (
+            "several words, dense",
+            &sev_dense,
+            Some((3.0, 15.0, 25.0)),
+            true,
+        ),
         ("path: alone", &path_alone, Some((8.0, 45.0, 50.0)), true),
         ("path: + operator", &path_op, Some((12.0, 50.0, 60.0)), true),
         ("two path:", &two_path, Some((12.0, 50.0, 60.0)), true),
         ("word path:x", &word_path, Some((4.0, 25.0, 40.0)), true),
         ("one letter", &one_letter, Some((0.4, 15.0, 16.0)), true),
         ("word dm:", &word_dm, Some((20.0, 20.0, 20.0)), true),
-        ("hard content:x in:", &hard_content_in, Some((49.0, 49.0, 49.0)), true),
+        (
+            "hard content:x in:",
+            &hard_content_in,
+            Some((49.0, 49.0, 49.0)),
+            true,
+        ),
         ("single word (100)", &single_sample, None, true),
         ("operator-only", &core_ops, None, true),
     ];
 
     let others_before = cpu::sample_before();
     let (ctrl_b_med, ctrl_b_min, ctrl_b_max) = run_control(&base, &store, per_ms);
-    println!(
-        "CONTROL before median={ctrl_b_med:.3} ms min={ctrl_b_min:.3} max={ctrl_b_max:.3}"
-    );
+    println!("CONTROL before median={ctrl_b_med:.3} ms min={ctrl_b_min:.3} max={ctrl_b_max:.3}");
 
     let t_cpu = cpu::now();
     let mut gate_checks: Vec<(String, f64, f64, f64, String, (f64, f64, f64))> = Vec::new();

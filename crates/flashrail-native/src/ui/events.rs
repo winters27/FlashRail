@@ -16,6 +16,7 @@ use flashrail_core::bus::{Bus, Event, Subscription};
 use flashrail_core::commands::extension_updates::ExtensionUpdatesChanged;
 use flashrail_core::commands::settings::PreferencesChanged;
 use flashrail_core::commands::store::StoreInstall;
+use flashrail_core::file_index::FileIndexChanged;
 use flashrail_core::questions::{FrontQuestion, QuestionChanged};
 use flashrail_core::session::SystemSettingChanged;
 use flashrail_core::update::UpdateChanged;
@@ -46,6 +47,7 @@ impl<E: Event> Slot<E> {
 pub struct Changes {
     pub preferences: Option<<PreferencesChanged as Event>::Payload>,
     pub registry: Option<<RegistryUpdated as Event>::Payload>,
+    pub file_index: Option<<FileIndexChanged as Event>::Payload>,
     pub update: Option<<UpdateChanged as Event>::Payload>,
     pub extension_updates: Option<<ExtensionUpdatesChanged as Event>::Payload>,
     pub store_install: Option<<StoreInstall as Event>::Payload>,
@@ -62,6 +64,7 @@ impl Changes {
     pub fn is_empty(&self) -> bool {
         self.preferences.is_none()
             && self.registry.is_none()
+            && self.file_index.is_none()
             && self.update.is_none()
             && self.extension_updates.is_none()
             && self.store_install.is_none()
@@ -75,6 +78,7 @@ impl Changes {
 pub struct Events {
     preferences: Slot<PreferencesChanged>,
     registry: Slot<RegistryUpdated>,
+    file_index: Slot<FileIndexChanged>,
     update: Slot<UpdateChanged>,
     extension_updates: Slot<ExtensionUpdatesChanged>,
     store_install: Slot<StoreInstall>,
@@ -87,9 +91,10 @@ pub struct Events {
 }
 
 /// The names of the events [`Events::subscribe`] listens to, as the brain publishes them.
-pub const SUBSCRIBED: [&str; 8] = [
+pub const SUBSCRIBED: [&str; 9] = [
     PreferencesChanged::NAME,
     RegistryUpdated::NAME,
+    FileIndexChanged::NAME,
     UpdateChanged::NAME,
     ExtensionUpdatesChanged::NAME,
     StoreInstall::NAME,
@@ -105,6 +110,7 @@ impl Events {
         let events = Arc::new(Events {
             preferences: Slot::default(),
             registry: Slot::default(),
+            file_index: Slot::default(),
             update: Slot::default(),
             extension_updates: Slot::default(),
             store_install: Slot::default(),
@@ -118,6 +124,7 @@ impl Events {
         let subscriptions = vec![
             follow::<PreferencesChanged>(bus, &events, |e| &e.preferences),
             follow::<RegistryUpdated>(bus, &events, |e| &e.registry),
+            follow::<FileIndexChanged>(bus, &events, |e| &e.file_index),
             follow::<UpdateChanged>(bus, &events, |e| &e.update),
             follow::<ExtensionUpdatesChanged>(bus, &events, |e| &e.extension_updates),
             follow::<StoreInstall>(bus, &events, |e| &e.store_install),
@@ -147,6 +154,7 @@ impl Events {
         Changes {
             preferences: self.preferences.take(),
             registry: self.registry.take(),
+            file_index: self.file_index.take(),
             update: self.update.take(),
             extension_updates: self.extension_updates.take(),
             store_install: self.store_install.take(),
@@ -221,7 +229,7 @@ mod tests {
         let changes = events.take();
         assert_eq!(changes.system_settings, Some(settings));
         assert!(changes.registry.is_none() && changes.update.is_none());
-        assert_eq!(SUBSCRIBED.len(), 8);
+        assert_eq!(SUBSCRIBED.len(), 9);
         assert_eq!(bus.subscribers::<SystemSettingChanged>(), 1);
         events.unsubscribe();
         assert_eq!(bus.subscribers::<SystemSettingChanged>(), 0);
@@ -243,7 +251,8 @@ mod tests {
     /// No name the launcher follows is one the brain keeps for an intent.
     #[test]
     fn no_subscription_is_an_intent() {
-        let path = std::path::Path::new(env!("FLASHRAIL_WORKSPACE_ROOT")).join("scripts/events.json");
+        let path =
+            std::path::Path::new(env!("FLASHRAIL_WORKSPACE_ROOT")).join("scripts/events.json");
         let text = std::fs::read_to_string(&path).expect("scripts/events.json");
         let listed: serde_json::Value = serde_json::from_str(&text).expect("events.json parses");
         let intents: Vec<&str> = listed["intents"]

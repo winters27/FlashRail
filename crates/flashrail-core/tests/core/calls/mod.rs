@@ -19,7 +19,6 @@ pub mod clipboard;
 pub mod commands;
 pub mod dictation;
 pub mod enter;
-pub mod everything_ipc;
 pub mod exthost;
 pub mod host;
 pub mod host_bridge;
@@ -104,9 +103,15 @@ fn keep_main_through_capture() {
 
     flashrail_core::keep_main_through_capture(core);
     flashrail_core::keep_main_through_capture(core);
-    assert!(core.dismiss_on_blur.held(), "the overlay taking the keyboard is not clicking away");
+    assert!(
+        core.dismiss_on_blur.held(),
+        "the overlay taking the keyboard is not clicking away"
+    );
     assert!(!core.dismiss_on_blur.dismisses());
-    assert!(core.dismiss_on_blur.wanted(), "the setting is left as it was");
+    assert!(
+        core.dismiss_on_blur.wanted(),
+        "the setting is left as it was"
+    );
 
     flashrail_core::capture_over(core);
     built.shell.run_pending();
@@ -126,13 +131,19 @@ fn capture_over() {
 
     flashrail_core::keep_main_through_capture(core);
     flashrail_core::capture_over(core);
-    assert_eq!(built.shell.calls(), vec![Call::RefocusLauncher, Call::RunOnMain]);
+    assert_eq!(
+        built.shell.calls(),
+        vec![Call::RefocusLauncher, Call::RunOnMain]
+    );
     assert!(
         !core.dismiss_on_blur.dismisses(),
         "the hold was let go before the launcher had the keyboard back"
     );
     built.shell.run_pending();
-    assert!(core.dismiss_on_blur.dismisses(), "the hold was never let go");
+    assert!(
+        core.dismiss_on_blur.dismisses(),
+        "the hold was never let go"
+    );
 
     flashrail_core::capture_over(core);
     built.shell.run_pending();
@@ -159,7 +170,10 @@ fn report_summon_trouble() {
         let built = crate::support::core_in(temp.path());
         assert_eq!(built.core.first_run.owed(), first);
         flashrail_core::report_summon_trouble(built.core, "Alt+Space", windows_key);
-        assert!(built.shell.calls().is_empty(), "a key that was never refused reported something");
+        assert!(
+            built.shell.calls().is_empty(),
+            "a key that was never refused reported something"
+        );
 
         built.platform.refuse("Alt+Space");
         flashrail_core::hotkey_host::register(built.core, "Alt+Space", Target::Summon);
@@ -168,7 +182,12 @@ fn report_summon_trouble() {
 
         flashrail_core::report_summon_trouble(built.core, "Alt+Space", windows_key);
         assert!(
-            built.core.status.all().iter().any(|one| one.id == "summon-hotkey"),
+            built
+                .core
+                .status
+                .all()
+                .iter()
+                .any(|one| one.id == "summon-hotkey"),
             "the refused summon key raised no trouble"
         );
         // The report also queues the tray's tooltip; only the windows opened count here.
@@ -182,16 +201,25 @@ fn report_summon_trouble() {
     };
 
     let (_first, opened) = refused(true, false);
-    assert!(opened.is_empty(), "a first run opened settings over the welcome");
+    assert!(
+        opened.is_empty(),
+        "a first run opened settings over the welcome"
+    );
 
     let (_later, opened) = refused(false, false);
     assert_eq!(
         opened,
-        vec![Call::Open(Window::Settings, "settings?section=general".to_string())]
+        vec![Call::Open(
+            Window::Settings,
+            "settings?section=general".to_string()
+        )]
     );
 
     let (_beside, opened) = refused(false, true);
-    assert!(opened.is_empty(), "settings opened over a refused chord with the Windows key working");
+    assert!(
+        opened.is_empty(),
+        "settings opened over a refused chord with the Windows key working"
+    );
 }
 
 /// The crate root's `FirstRun`, as the core holds it: a folder with no settings file owes a
@@ -202,11 +230,20 @@ fn first_run() {
     let built = crate::support::core_in(temp.path());
     let first = &built.core.first_run;
     assert!(first.owed());
-    assert!(!first.answerable(), "nothing has asked Windows for the summon key yet");
+    assert!(
+        !first.answerable(),
+        "nothing has asked Windows for the summon key yet"
+    );
     assert!(!first.take());
 
-    flashrail_core::hotkey_host::start(built.core, &flashrail_core::preferences::Preferences::default());
-    assert!(!first.answerable(), "queued behind the registration, not before it");
+    flashrail_core::hotkey_host::start(
+        built.core,
+        &flashrail_core::preferences::Preferences::default(),
+    );
+    assert!(
+        !first.answerable(),
+        "queued behind the registration, not before it"
+    );
     built.shell.run_pending();
     assert!(first.answerable());
     assert!(first.take(), "the welcome is handed over");

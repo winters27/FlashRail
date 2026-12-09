@@ -59,8 +59,8 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         None,
         None,
         None,
-        "Keep FlashRail's own file index",
-        Some("Indexes your chosen folders locally so file search stays instant even without Everything.".into()),
+        "Keep FlashRail's native file index",
+        Some("Indexes your drives and chosen folders locally for instant file search.".into()),
         toggle(
             "files-own-index",
             files.index,
@@ -69,7 +69,11 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
             move |next, _, cx| {
                 if let Some(v) = e_idx.upgrade() {
                     v.update(cx, |view, cx| {
-                        view.update_prefs(|p| p.files.index = next, cx);
+                        view.update_prefs_and_refresh(
+                            |p| p.files.index = next,
+                            crate::ui::settings::PostSaveRefresh::Drives,
+                            cx,
+                        );
                     });
                 }
             },
@@ -194,7 +198,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
 
     let matching_section = section(
         "Matching",
-        Some("Applies to both FlashRail's native index and Everything.".into()),
+        Some("Applies to FlashRail's file search.".into()),
         vec![
             match_path_row.into_any_element(),
             match_case_row.into_any_element(),
@@ -317,8 +321,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     } else {
         for (idx, drive) in view.panels.drives.iter().enumerate() {
             let root = drive.root.clone();
-            let is_indexed =
-                files.index && files.roots.iter().any(|r| r.eq_ignore_ascii_case(&root));
+            let is_indexed = drive.indexed && files.index;
             let (kind_hint, is_caution) = drive_kind_note(drive.kind);
             let title = if drive.label.trim().is_empty() {
                 drive.root.clone()
@@ -378,17 +381,30 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
                                     cx.spawn(async move |weak, cx| {
                                         polled("settings index folder drive", async move {
                                             let res = brain.index_folder(target_root, next).await;
+                                            let drives = if res.is_ok() {
+                                                brain.list_drives().await.ok()
+                                            } else {
+                                                None
+                                            };
+                                            let fresh_prefs = if res.is_ok() {
+                                                brain.get_preferences().await.ok()
+                                            } else {
+                                                None
+                                            };
                                             let _ = weak.update(cx, |view, cx| {
                                                 match res {
                                                     Ok(roots) => {
-                                                        // Sync both live prefs and last_saved_prefs
-                                                        // from Ok(roots) so subsequent saves never
-                                                        // revert the drive change (M5).
-                                                        let indexed = !roots.is_empty();
-                                                        view.prefs.files.index = indexed;
-                                                        view.prefs.files.roots = roots.clone();
-                                                        view.last_saved_prefs.files.index = indexed;
-                                                        view.last_saved_prefs.files.roots = roots;
+                                                        if let Some(p) = fresh_prefs {
+                                                            view.prefs.files = p.files.clone();
+                                                            view.last_saved_prefs.files = p.files;
+                                                        } else {
+                                                            view.prefs.files.roots = roots.clone();
+                                                            view.last_saved_prefs.files.roots =
+                                                                roots;
+                                                        }
+                                                        if let Some(d) = drives {
+                                                            view.panels.drives = d;
+                                                        }
                                                         view.panels.files_note = None;
                                                     }
                                                     Err(err) => {
@@ -418,7 +434,9 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let roots_header = view.row_anchor(
         RowAnchor::FilesRoots,
         "Folders",
-        Some("Folders FlashRail indexes itself. Empty means your Windows home folder.".into()),
+        Some(
+            "Extra folders or network shares FlashRail indexes alongside your fixed drives.".into(),
+        ),
         div().into_any_element(),
         true,
         false,
@@ -431,7 +449,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
             .child(editable_list(
                 "files-roots",
                 &files.roots,
-                "Default: indexing your Windows home folder.",
+                "Default: all fixed drives on this PC.",
                 "Add folder...",
                 &t,
                 move |_, cx| {
@@ -446,7 +464,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
                                     {
                                         let _ =
                                             weak.update(cx, |view, cx| {
-                                                view.update_prefs(
+                                                view.update_prefs_and_refresh(
                                                     |p| {
                                                         if !p.files.roots.iter().any(|r| {
                                                             r.eq_ignore_ascii_case(&folder)
@@ -455,6 +473,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
                                                         }
                                                         p.files.index = true;
                                                     },
+                                                    crate::ui::settings::PostSaveRefresh::Drives,
                                                     cx,
                                                 );
                                             });
@@ -469,12 +488,13 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
                 move |idx, _, cx| {
                     if let Some(v) = e_root_rm.upgrade() {
                         v.update(cx, |view, cx| {
-                            view.update_prefs(
+                            view.update_prefs_and_refresh(
                                 |p| {
                                     if idx < p.files.roots.len() {
                                         p.files.roots.remove(idx);
                                     }
                                 },
+                                crate::ui::settings::PostSaveRefresh::Drives,
                                 cx,
                             );
                         });
@@ -496,10 +516,11 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
             move |_, cx| {
                 if let Some(v) = e_ex_restore.upgrade() {
                     v.update(cx, |view, cx| {
-                        view.update_prefs(
+                        view.update_prefs_and_refresh(
                             |p| {
                                 p.files.excluded_folders = default_excluded_folders();
                             },
+                            crate::ui::settings::PostSaveRefresh::Drives,
                             cx,
                         );
                     });
@@ -533,7 +554,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
                                     {
                                         let _ =
                                             weak.update(cx, |view, cx| {
-                                                view.update_prefs(
+                                                view.update_prefs_and_refresh(
                                                     |p| {
                                                         if !p.files.excluded_folders.iter().any(
                                                             |r| r.eq_ignore_ascii_case(&folder),
@@ -541,6 +562,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
                                                             p.files.excluded_folders.push(folder);
                                                         }
                                                     },
+                                                    crate::ui::settings::PostSaveRefresh::Drives,
                                                     cx,
                                                 );
                                             });
@@ -555,12 +577,13 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
                 move |idx, _, cx| {
                     if let Some(v) = e_ex_rm.upgrade() {
                         v.update(cx, |view, cx| {
-                            view.update_prefs(
+                            view.update_prefs_and_refresh(
                                 |p| {
                                     if idx < p.files.excluded_folders.len() {
                                         p.files.excluded_folders.remove(idx);
                                     }
                                 },
+                                crate::ui::settings::PostSaveRefresh::Drives,
                                 cx,
                             );
                         });

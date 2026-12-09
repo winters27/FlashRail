@@ -1259,7 +1259,6 @@ else if (Number(css[1]) !== Number(rust[1])) {
      * P2-07 and they are not fixed yet. Named here so the count cannot grow
      * quietly while they wait.
      */
-    "everything_ipc.rs": ["QUERIES"],
   };
 
   const held = /^\s*static\s+([A-Z][A-Z0-9_]*)\s*:/gm;

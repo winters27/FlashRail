@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 
 use crate::core::Core;
-use crate::everything_ipc;
 use crate::registry::CommandRecord;
 use crate::state::data_dir;
 
@@ -13,8 +12,10 @@ use crate::state::data_dir;
 pub struct Diagnostics {
     pub version: String,
     pub data_dir: String,
-    /// Everything responds to an IPC query, so file search works.
-    pub everything_running: bool,
+    /// Number of entries currently held by FlashRail's native file index.
+    pub file_index_entries: u64,
+    /// Whether the native file index has settled and is ready to answer queries.
+    pub file_index_ready: bool,
     pub indexed_commands: usize,
     /// Distinct entries that have ever been launched.
     pub launched_entries: usize,
@@ -81,9 +82,8 @@ pub fn gather(core: &'static Core) -> Diagnostics {
     Diagnostics {
         version: env!("CARGO_PKG_VERSION").to_string(),
         data_dir: core.paths.data_dir().to_string_lossy().into_owned(),
-        // Asked live rather than cached: Everything is a separate program the
-        // user can quit at any moment, so a remembered answer goes stale.
-        everything_running: everything_ipc::available(),
+        file_index_entries: core.file_index.entry_count(),
+        file_index_ready: core.file_index.is_settled() || core.file_index.entry_count() > 0,
         indexed_commands: index.commands.len(),
         launched_entries: ranking.frecency.len(),
         // Asked live for the same reason Everything is: somebody can install
@@ -159,7 +159,10 @@ pub async fn export_diagnostics(core: &'static Core) -> Result<String, String> {
 
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
-    let path = dir.join(format!("flashrail-diagnostics-{}.txt", crate::bundle::filed()));
+    let path = dir.join(format!(
+        "flashrail-diagnostics-{}.txt",
+        crate::bundle::filed()
+    ));
     std::fs::write(&path, text).map_err(|e| e.to_string())?;
 
     let shown = path.to_string_lossy().into_owned();
@@ -188,8 +191,12 @@ fn readings(facts: &Diagnostics) -> Vec<(&'static str, String)> {
         ),
         ("Data folder", facts.data_dir.clone()),
         (
-            "File search (Everything)",
-            yes_no(facts.everything_running, "running", "not running"),
+            "File index",
+            format!(
+                "{} ({} entries)",
+                yes_no(facts.file_index_ready, "ready", "indexing"),
+                facts.file_index_entries,
+            ),
         ),
         (
             "Extensions (Node)",

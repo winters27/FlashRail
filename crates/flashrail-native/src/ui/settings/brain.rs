@@ -1305,15 +1305,23 @@ impl SettingsBrain for FakeSettingsBrain {
         let roots = self.with_state(|s| {
             s.calls
                 .push(SettingsCall::IndexFolder(path.clone(), indexed));
+            let is_fixed = s.drives.iter().any(|d| {
+                d.kind == flashrail_core::catalog::Kind::Fixed && d.root.eq_ignore_ascii_case(&path)
+            });
             if indexed {
-                if !s
-                    .prefs
+                s.prefs
                     .files
-                    .roots
-                    .iter()
-                    .any(|r| r.eq_ignore_ascii_case(&path))
+                    .excluded_folders
+                    .retain(|e| !e.eq_ignore_ascii_case(&path));
+                if !is_fixed
+                    && !s
+                        .prefs
+                        .files
+                        .roots
+                        .iter()
+                        .any(|r| r.eq_ignore_ascii_case(&path))
                 {
-                    s.prefs.files.roots.push(path);
+                    s.prefs.files.roots.push(path.clone());
                 }
                 s.prefs.files.index = true;
             } else {
@@ -1321,8 +1329,20 @@ impl SettingsBrain for FakeSettingsBrain {
                     .files
                     .roots
                     .retain(|r| !r.eq_ignore_ascii_case(&path));
-                if s.prefs.files.roots.is_empty() {
-                    s.prefs.files.index = false;
+                if is_fixed
+                    && !s
+                        .prefs
+                        .files
+                        .excluded_folders
+                        .iter()
+                        .any(|e| e.eq_ignore_ascii_case(&path))
+                {
+                    s.prefs.files.excluded_folders.push(path.clone());
+                }
+            }
+            for d in &mut s.drives {
+                if d.root.eq_ignore_ascii_case(&path) {
+                    d.indexed = indexed;
                 }
             }
             s.prefs.files.roots.clone()

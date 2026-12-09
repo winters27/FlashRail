@@ -258,8 +258,29 @@ impl Engine {
         inputs: Inputs,
         bounds: Bounds,
     ) -> Result<Engine, StoreError> {
+        Self::open_with_memory(
+            io,
+            owner,
+            scope,
+            inputs,
+            bounds,
+            std::sync::Arc::new(super::memory::MemoryState::new(
+                super::memory::Rules::Windows,
+            )),
+        )
+    }
+
+    /// Opens the engine sharing `memory` with the core (design 9, F1.6).
+    pub fn open_with_memory<P: Platform>(
+        io: &mut P,
+        owner: u32,
+        scope: Scope,
+        inputs: Inputs,
+        bounds: Bounds,
+        memory: std::sync::Arc<super::memory::MemoryState>,
+    ) -> Result<Engine, StoreError> {
         let derived = io.derive();
-        let index = Index::open(io, owner, scope, bounds, metas_of(&derived))?;
+        let index = Index::open_with_memory(io, owner, scope, bounds, metas_of(&derived), memory)?;
         let mounts = mounts_of(&derived);
         let global_read = global_of(io, &mounts, &inputs);
         let global = global_read.rules(&inputs.cwd);
@@ -302,6 +323,49 @@ impl Engine {
 
     pub fn search(&self) -> Search {
         self.index.search()
+    }
+
+    /// The shared memory hysteresis state (design 9, F1.6).
+    pub fn memory(&self) -> &std::sync::Arc<super::memory::MemoryState> {
+        self.index.memory()
+    }
+
+    /// Clean shutdown inside `SHUTDOWN_BOUND` (design 9, F1.6 M6): abandons any open shown window,
+    /// commits each unit's applied cursor ONLY when no owed/unfinished crawl work sits behind it
+    /// (one flush per moved unit), then abandons any in-flight `Rebuild` or `Rewrite` without
+    /// waiting on listings.
+    pub fn flush_for_quit<P: Platform>(&mut self, io: &mut P) {
+        self.shown = false;
+        self.index.hide();
+        let mut batches: Vec<UnitBatch> = Vec::new();
+        let mut kept = BTreeMap::new();
+        for (&id, follow) in &self.units {
+            if !follow.info.present
+                || !follow.owed.is_empty()
+                || !follow.busy_paths.is_empty()
+                || !follow.crawl.is_idle()
+            {
+                continue;
+            }
+            let Some(applied) = follow.read else {
+                continue;
+            };
+            if self.index.cursor(id) == Some(applied) {
+                continue;
+            }
+            let mut k = self.index.kept(id).unwrap_or_default();
+            k.pending = follow.pending.encode_keys();
+            kept.insert(id, (k, true, None, None));
+            batches.push(UnitBatch {
+                unit: id,
+                listings: Vec::new(),
+                cursor: Some(applied),
+            });
+        }
+        if !batches.is_empty() {
+            let _ = self.index.batch_kept(io, batches, &kept);
+        }
+        let _ = self.index.let_job_go(io);
     }
 
     /// Whether nothing waits: no job mid-way and no switch waiting, and every present unit's
@@ -428,12 +492,47 @@ impl Engine {
     /// ends.
     pub fn volumes_changed<P: Platform>(&mut self, io: &mut P) -> Result<(), StoreError> {
         let derived = io.derive();
-        self.index.set_units(io, metas_of(&derived))?;
+        let derived_ids: HashSet<UnitId> = derived.iter().map(|info| info.id).collect();
+        let departed_ids: Vec<UnitId> = self
+            .units
+            .iter()
+            .filter_map(|(&id, follow)| {
+                (follow.info.present && !derived_ids.contains(&id)).then_some(id)
+            })
+            .collect();
+        let mut metas = metas_of(&derived);
+        for &id in &departed_ids {
+            if let Some(follow) = self.units.get(&id) {
+                let mut absent = follow.info.clone();
+                absent.present = false;
+                absent.display.clear();
+                absent.mounts.clear();
+                metas.extend(metas_of(&[absent]));
+            }
+        }
+        self.index.set_units(io, metas)?;
         self.mounts = mounts_of(&derived);
+        for id in departed_ids {
+            if let Some(follow) = self.units.get_mut(&id) {
+                follow.info.present = false;
+                follow.info.display.clear();
+                follow.info.mounts.clear();
+                follow.crawl = CrawlState::default();
+                follow.asked.clear();
+                follow.owed.clear();
+                follow.busy_paths.clear();
+                follow.read = None;
+                told(&mut self.index, follow);
+            }
+            self.forget_unit(id);
+        }
         for info in derived {
             let id = info.id;
             let present = info.present;
-            let was = self.units.get(&id).is_some_and(|follow| follow.info.present);
+            let was = self
+                .units
+                .get(&id)
+                .is_some_and(|follow| follow.info.present);
             match self.units.get_mut(&id) {
                 Some(follow) => follow.info = info,
                 None => {
@@ -563,10 +662,7 @@ impl Engine {
             }
             for key in &outcome.refused {
                 let still_busy = outcome.busy.iter().any(|(busy, _)| busy == key);
-                let resolved_deep = outcome
-                    .resolved
-                    .iter()
-                    .any(|(at, deep)| at == key && *deep);
+                let resolved_deep = outcome.resolved.iter().any(|(at, deep)| at == key && *deep);
                 let needs_deep =
                     !resolved_deep && pending.get(*key).is_some_and(|entry| entry.deep);
                 if !still_busy && !needs_deep {
@@ -703,7 +799,10 @@ impl Engine {
             let early: Vec<u64> = listings
                 .iter()
                 .enumerate()
-                .filter(|(n, listed)| at.get(&listed.header.parent).is_some_and(|parent| parent > n))
+                .filter(|(n, listed)| {
+                    at.get(&listed.header.parent)
+                        .is_some_and(|parent| parent > n)
+                })
                 .map(|(_, listed)| listed.header.key)
                 .chain(named)
                 .collect();
@@ -996,7 +1095,10 @@ impl Engine {
         wake.extend(std::mem::take(&mut follow.busy_paths));
         wake.extend(asks);
         let due = follow.pending.due(now);
-        wake.extend(due.into_iter().map(|(key, deep)| (Target::Key(u128::from(key)), deep)));
+        wake.extend(
+            due.into_iter()
+                .map(|(key, deep)| (Target::Key(u128::from(key)), deep)),
+        );
         let mut wake = merged(wake);
         // Parents first, by pointer depth (D331 item 3): a folder's rule files are read before its
         // descendants' listings, and an owed folder is not paid by a listing stamped before its
@@ -1203,8 +1305,12 @@ impl Engine {
         for &key in &confirmed_deep {
             follow.crawl.push_deep(key);
         }
-        follow.busy_paths.extend(chunk.outcome.busy_paths.iter().cloned());
-        follow.owed.extend(parents.into_iter().map(|target| (target, false)));
+        follow
+            .busy_paths
+            .extend(chunk.outcome.busy_paths.iter().cloned());
+        follow
+            .owed
+            .extend(parents.into_iter().map(|target| (target, false)));
         prune(&self.index, store, follow, false)?;
         // Any deep wake listing (rule change, deep pending retry, CREATE/RENAME_NEW, or
         // `case_sensitive` flip) stays in `deep_owed` until the unit's deep queue empties
@@ -1850,12 +1956,13 @@ impl Engine {
         self.watched = others;
         self.unlearned.retain(|wanted| wanted.repo != Some(at));
         self.missing.retain(|m| m.repo != Some(at));
-        let own = OnDisk::new(&mut *io, &self.mounts)
-            .locate(path)
-            .map(|(unit, mut names, last)| {
-                names.push(last);
-                (unit, names)
-            });
+        let own =
+            OnDisk::new(&mut *io, &self.mounts)
+                .locate(path)
+                .map(|(unit, mut names, last)| {
+                    names.push(last);
+                    (unit, names)
+                });
         self.learn_files(io, &before, chain, Some(at), own.as_ref());
     }
 
@@ -1988,9 +2095,9 @@ impl Engine {
                     .iter()
                     .find(|one| one.unit == wanted.unit && one.names == wanted.names)
                     .or_else(|| {
-                        before
-                            .iter()
-                            .find(|one| one.unit == wanted.unit && same_names(&one.names, &wanted.names))
+                        before.iter().find(|one| {
+                            one.unit == wanted.unit && same_names(&one.names, &wanted.names)
+                        })
                     });
                 match old {
                     Some(old) => learned.push(wanted.at(old.key)),
@@ -2052,7 +2159,11 @@ impl Engine {
     /// Lists a repository deep in its unit, when present (R7 5.3), its rule files forgotten
     /// first when `forget`; the listing is kept in each `COMMIT` until it ends (D329).
     fn deep(&mut self, at: (UnitId, u64), forget: bool) {
-        let Some(follow) = self.units.get_mut(&at.0).filter(|follow| follow.info.present) else {
+        let Some(follow) = self
+            .units
+            .get_mut(&at.0)
+            .filter(|follow| follow.info.present)
+        else {
             return;
         };
         if forget {
@@ -2335,7 +2446,9 @@ fn refused_of(index: &Index, store: &dyn Storage, id: UnitId) -> Result<Vec<u64>
                     break;
                 };
                 if content.iter().any(|entry| {
-                    entry.kind == Kind::Probe && entry.kib == 1 && same_name(case, &entry.name, next)
+                    entry.kind == Kind::Probe
+                        && entry.kib == 1
+                        && same_name(case, &entry.name, next)
                 }) {
                     out.push(at);
                     break;
@@ -2417,12 +2530,11 @@ fn repositories_of(
                     if !tree.is_placed(base, at) {
                         break;
                     }
-                    let non_listed = matches!(
-                        tree.kind_of(base, at),
-                        Some(Kind::Link | Kind::Partial)
-                    ) || read
-                        .header(at)
-                        .is_some_and(|header| header.outcome != Outcome::Listed);
+                    let non_listed =
+                        matches!(tree.kind_of(base, at), Some(Kind::Link | Kind::Partial))
+                            || read
+                                .header(at)
+                                .is_some_and(|header| header.outcome != Outcome::Listed);
                     if non_listed {
                         keys.push(at);
                     }
@@ -2684,9 +2796,7 @@ impl Look<'_, '_> {
                 Some(step(scope, dates, &above, case, &name, Kind::Folder).context)
             }),
         };
-        context.is_some_and(|context| {
-            context.role == Role::Way || context.leads().next().is_some()
-        })
+        context.is_some_and(|context| context.role == Role::Way || context.leads().next().is_some())
     }
 
     /// What records ask (3.4, 3.6), each judged by itself: the folders to list, each with whether
@@ -2773,7 +2883,8 @@ impl Look<'_, '_> {
                         Some(entry) => {
                             let case = self.tree.case_of(&self.read.base, at);
                             let (scope, dates) = (&self.scope.scope, &self.scope.dates);
-                            let judged = step(scope, dates, &context, case, &entry.name, entry.kind);
+                            let judged =
+                                step(scope, dates, &context, case, &entry.name, entry.kind);
                             if judged.context.role != Role::Shut {
                                 out.push((Target::Path(own.clone()), deep));
                             }
@@ -2843,7 +2954,9 @@ impl Look<'_, '_> {
             if !self.placed(parent) || !self.tree.is_current(base, parent) {
                 return false;
             }
-            let held = self.held(parent, key).filter(|entry| entry.kind == Kind::Partial);
+            let held = self
+                .held(parent, key)
+                .filter(|entry| entry.kind == Kind::Partial);
             let Some(entry) = held else {
                 return false;
             };

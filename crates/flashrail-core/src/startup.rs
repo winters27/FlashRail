@@ -39,11 +39,15 @@ pub trait Startup: Send + Sync {
     fn environment_changed(&self, core: &'static Core);
     /// Reads last run's index and ranking, then scans what is installed.
     fn load_index(&self, core: &'static Core);
-    /// Reads last run's file index of `scope`'s roots, walks them again and watches them, less
-    /// its excluded folders.
+    /// Starts FlashRail's native file index for `settings` at monotonic `change` (F1.6).
     ///
-    /// Called on the blocking pool.
-    fn index_files(&self, core: &'static Core, scope: crate::catalog::Scope);
+    /// Called on the blocking pool or from [`crate::file_index::FileIndex::apply_scope`].
+    fn index_files(
+        &self,
+        core: &'static Core,
+        change: u64,
+        settings: crate::preferences::FileSearch,
+    );
     /// The command line this process was started with.
     fn args(&self) -> Vec<String>;
 }
@@ -99,15 +103,13 @@ impl Startup for RealStartup {
         crate::load_registry(core);
     }
 
-    fn index_files(&self, core: &'static Core, scope: crate::catalog::Scope) {
-        // In this order: `warm` puts last run's index up and `rebuild`
-        // replaces it, and the other way round would show the stale one after
-        // the fresh one had already arrived. The index read back was walked with the
-        // exclusions of its own run; the rebuild after it walks with these.
-        core.catalog.warm(&scope.roots);
-        core.catalog.rebuild(&core.threads, scope.clone());
-        core.watching
-            .re_root(&core.threads, core.catalog.clone(), scope);
+    fn index_files(
+        &self,
+        core: &'static Core,
+        change: u64,
+        settings: crate::preferences::FileSearch,
+    ) {
+        core.file_index.start(core, change, settings);
     }
 
     fn args(&self) -> Vec<String> {
@@ -120,7 +122,10 @@ impl Startup for RealStartup {
 pub enum StartupCall {
     Reached(&'static str),
     ArmKeyboardHook,
-    ApplyDictation { enabled: bool, paused: bool },
+    ApplyDictation {
+        enabled: bool,
+        paused: bool,
+    },
     WatchInstalls(Vec<PathBuf>),
     /// The folders watched for what WinGet installs, beside the install roots.
     WatchTools(Vec<PathBuf>),
@@ -205,8 +210,13 @@ impl Startup for FakeStartup {
         self.record(StartupCall::LoadIndex);
     }
 
-    fn index_files(&self, _core: &'static Core, scope: crate::catalog::Scope) {
-        self.record(StartupCall::IndexFiles(scope.roots));
+    fn index_files(
+        &self,
+        _core: &'static Core,
+        _change: u64,
+        settings: crate::preferences::FileSearch,
+    ) {
+        self.record(StartupCall::IndexFiles(settings.indexed_roots()));
     }
 
     fn args(&self) -> Vec<String> {
@@ -278,7 +288,12 @@ fn extension_events(core: &'static Core, _prefs: &Preferences) {
 ///
 /// A job queued behind the registration, so it runs once the answer is in.
 fn summon_answer(core: &'static Core, prefs: &Preferences) {
-    let summon = prefs.hotkey.open_chords().next().unwrap_or_default().to_string();
+    let summon = prefs
+        .hotkey
+        .open_chords()
+        .next()
+        .unwrap_or_default()
+        .to_string();
     let windows_key = prefs.hotkey.windows_key();
     core.shell.run_on_main(Box::new(move || {
         crate::report_summon_trouble(core, &summon, windows_key);
@@ -356,17 +371,11 @@ fn reads(core: &'static Core, prefs: &Preferences) {
         );
         core.startup
             .watch_installs(core, install_roots(&prefs), tool_folders(&prefs));
-        let scope = prefs.files.indexed_scope();
-        // As the preferences were built, so a settings change that applied its own folders
-        // while this one resolved is not walked over with the start's.
-        core.catalog.settle(crate::state::AS_BUILT, &scope, || {
-            // Wanted whether or not there is an index to build: every file source leaves out
-            // what it leaves out.
-            core.catalog.want(scope.clone());
-            if !scope.roots.is_empty() {
-                core.startup.index_files(core, scope.clone());
-            }
-        });
+        // Native file index (F1.6): apply the startup scope monotonically at `AS_BUILT` so
+        // earlier saves (change >= 1) can never be clobbered, `indexing_enabled` reflects
+        // `prefs.files.index`, and real runs start `flashrail-index` through `Startup::index_files`.
+        core.file_index
+            .apply_scope(core, crate::state::AS_BUILT, prefs.files.clone());
         crate::reload_snippets(core);
         crate::reload_quicklinks(core);
         crate::reload_scripts(core);
@@ -448,7 +457,10 @@ mod tests {
         let links = crate::apps::winget_link_folders();
         assert!(!links.is_empty(), "no Links folder is named");
         for link in links {
-            assert!(folders.contains(&link), "{link:?} is not watched: {folders:?}");
+            assert!(
+                folders.contains(&link),
+                "{link:?} is not watched: {folders:?}"
+            );
         }
     }
 

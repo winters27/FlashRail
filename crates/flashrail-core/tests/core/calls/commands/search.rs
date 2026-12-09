@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use flashrail_core::commands::search as search;
+use flashrail_core::commands::search;
 use flashrail_core::platform::PlatformCall;
 
 use crate::support::{core_in, Built};
@@ -14,7 +14,9 @@ fn quiet(built: &Built, change: impl FnOnce(&mut flashrail_core::preferences::Pr
     let mut prefs = crate::support::quiet_prefs(core);
     change(&mut prefs);
     runtime
-        .block_on(flashrail_core::commands::settings::set_preferences(core, prefs))
+        .block_on(flashrail_core::commands::settings::set_preferences(
+            core, prefs,
+        ))
         .expect("saved");
 }
 
@@ -107,7 +109,10 @@ fn window_preview() {
     let core = built.core;
     let runtime = core.threads.handle();
 
-    assert_eq!(runtime.block_on(search::window_preview(core, "not a window".into())), Ok(None));
+    assert_eq!(
+        runtime.block_on(search::window_preview(core, "not a window".into())),
+        Ok(None)
+    );
     core.privacy.set(true);
     assert_eq!(
         runtime.block_on(search::window_preview(core, "65552".into())),
@@ -136,7 +141,9 @@ fn file_preview() {
     assert_eq!((look.kind, look.body.as_str()), ("text", "milk\neggs\n"));
 
     std::fs::write(&file, "bread\n").expect("the file changes");
-    let kept = runtime.block_on(search::file_preview(core, path.clone(), asked_at)).expect("ran");
+    let kept = runtime
+        .block_on(search::file_preview(core, path.clone(), asked_at))
+        .expect("ran");
     assert_eq!(
         kept.as_ref().as_ref().map(|look| look.body.as_str()),
         Some("milk\neggs\n"),
@@ -146,7 +153,10 @@ fn file_preview() {
     let fresh = runtime
         .block_on(search::file_preview(core, path, core.previews.generation()))
         .expect("ran");
-    assert_eq!(fresh.as_ref().as_ref().map(|look| look.body.as_str()), Some("bread\n"));
+    assert_eq!(
+        fresh.as_ref().as_ref().map(|look| look.body.as_str()),
+        Some("bread\n")
+    );
 }
 
 /// A file read that waits (a share gone quiet) is asked through the core's table at the entry
@@ -161,7 +171,9 @@ fn file_preview_leaves_the_workers_free_while_a_read_waits() {
     let gate = flashrail_core::platform::ReadGate::shares();
     built.platform.hold_reads(gate.clone());
     let runtime = core.threads.handle();
-    let paths: Vec<String> = (0..6).map(|n| format!(r"\\nas{n}\share\notes.txt")).collect();
+    let paths: Vec<String> = (0..6)
+        .map(|n| format!(r"\\nas{n}\share\notes.txt"))
+        .collect();
     let asks: Vec<_> = paths
         .iter()
         .map(|path| {
@@ -202,8 +214,15 @@ fn a_look_asked_for_before_a_forget_is_not_kept() {
     search::forget_file_previews(core);
     gate.release();
     let look = runtime.block_on(ask).expect("joined").expect("answered");
-    assert_eq!(look.as_ref().as_ref().map(|look| look.body.as_str()), Some("a line\n"));
-    assert_eq!(core.previews.kept(&path), None, "the look was kept while hidden");
+    assert_eq!(
+        look.as_ref().as_ref().map(|look| look.body.as_str()),
+        Some("a line\n")
+    );
+    assert_eq!(
+        core.previews.kept(&path),
+        None,
+        "the look was kept while hidden"
+    );
 }
 
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
@@ -238,7 +257,10 @@ fn painted() {
     let built = core_in(temp.path());
     let core = built.core;
 
-    assert_eq!(search::painted(core, "keystrokeAnswered".into(), vec![1_000, 3_000]), Ok(()));
+    assert_eq!(
+        search::painted(core, "keystrokeAnswered".into(), vec![1_000, 3_000]),
+        Ok(())
+    );
     assert_eq!(
         search::painted(core, "somethingElse".into(), vec![1]),
         Err("nothing called \"somethingElse\" is measured here".to_string())
@@ -251,7 +273,10 @@ fn painted() {
         .find(|cost| cost.name == "keystrokeAnswered")
         .expect("the batch is in the report");
     assert_eq!((answered.count, answered.slowest_us), (2, 3_000));
-    assert!(report.summons.is_empty(), "no summon was in flight to finish");
+    assert!(
+        report.summons.is_empty(),
+        "no summon was in flight to finish"
+    );
 }
 
 #[test]
@@ -281,8 +306,13 @@ fn timings() {
 /// The answers that need nothing of the core read the machine and Flashrail's own tables.
 #[test]
 fn list_monitors() {
-    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
-    assert!(!runtime.block_on(search::list_monitors()).expect("read").is_empty());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    assert!(!runtime
+        .block_on(search::list_monitors())
+        .expect("read")
+        .is_empty());
     let engines = runtime.block_on(search::search_engines()).expect("read");
     assert_eq!(engines.len(), flashrail_core::websearch::ENGINES.len());
     if let Some(path) = runtime.block_on(search::default_browser()).expect("read") {
@@ -296,14 +326,18 @@ fn list_monitors() {
 
 #[test]
 fn default_browser() {
-    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
     let found = runtime.block_on(search::default_browser()).expect("read");
     assert!(found.is_none_or(|path| path.to_lowercase().ends_with(".exe")));
 }
 
 #[test]
 fn search_engines() {
-    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
     assert!(runtime
         .block_on(search::search_engines())
         .expect("read")
@@ -313,7 +347,9 @@ fn search_engines() {
 
 #[test]
 fn browser_profiles() {
-    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
     let found = runtime.block_on(search::browser_profiles()).expect("read");
     assert!(found.iter().all(|one| !one.name.is_empty()));
 }
@@ -351,12 +387,23 @@ fn complete_path_off_the_workers() {
     wait_for("every read begins", || gate.begun().len() == 6);
     assert_free(core);
     // A second Tab into a folder whose read is stuck waits on it: nothing more is read.
-    let again = runtime.spawn(search::complete_path_off_the_workers(core, r"\\nas0\share\Doc".into()));
+    let again = runtime.spawn(search::complete_path_off_the_workers(
+        core,
+        r"\\nas0\share\Doc".into(),
+    ));
     std::thread::sleep(Duration::from_millis(150));
-    assert_eq!(gate.begun().len(), 6, "a second Tab into the folder read it again");
+    assert_eq!(
+        gate.begun().len(),
+        6,
+        "a second Tab into the folder read it again"
+    );
     gate.release();
     for ask in asks.into_iter().chain([again]) {
-        assert_eq!(runtime.block_on(ask).expect("joined"), None, "a share that is not there");
+        assert_eq!(
+            runtime.block_on(ask).expect("joined"),
+            None,
+            "a share that is not there"
+        );
     }
 }
 
@@ -373,20 +420,27 @@ fn folders_that_differ_only_in_case_are_read_apart() {
     let gate = flashrail_core::platform::ReadGate::only(&format!(r"{root}\src\"));
     built.platform.hold_reads(gate.clone());
     let runtime = core.threads.handle();
-    let stuck = runtime.spawn(search::complete_path_off_the_workers(core, format!(r"{root}\src\Al")));
+    let stuck = runtime.spawn(search::complete_path_off_the_workers(
+        core,
+        format!(r"{root}\src\Al"),
+    ));
     wait_for("the stuck read begins", || gate.begun().len() == 1);
     let (done, answered) = std::sync::mpsc::channel();
     runtime.spawn(async move {
-        let _ = done.send(
-            search::complete_path_off_the_workers(core, format!(r"{root}\Src\Al")).await,
-        );
+        let _ =
+            done.send(search::complete_path_off_the_workers(core, format!(r"{root}\Src\Al")).await);
     });
     // The stuck read is let go only after this answers, so a completion that waits on it never
     // answers; the 20 s only turns that hang into a failure.
     let completed = answered
         .recv_timeout(Duration::from_secs(20))
         .expect("a folder spelled in another case waited on this one's read");
-    assert!(completed.as_deref().is_some_and(|text| text.ends_with(r"Alpha\")), "{completed:?}");
+    assert!(
+        completed
+            .as_deref()
+            .is_some_and(|text| text.ends_with(r"Alpha\")),
+        "{completed:?}"
+    );
     gate.release();
     let _ = runtime.block_on(stuck);
 }
@@ -423,8 +477,15 @@ fn a_quit_does_not_wait_on_a_stuck_read() {
     let gate = flashrail_core::platform::ReadGate::shares();
     built.platform.hold_reads(gate.clone());
     let runtime = core.threads.handle();
-    let tab = runtime.spawn(search::complete_path_off_the_workers(core, r"\\nas\share\Do".into()));
-    let look = runtime.spawn(search::file_preview(core, r"\\nas\share\notes.txt".into(), 0));
+    let tab = runtime.spawn(search::complete_path_off_the_workers(
+        core,
+        r"\\nas\share\Do".into(),
+    ));
+    let look = runtime.spawn(search::file_preview(
+        core,
+        r"\\nas\share\notes.txt".into(),
+        0,
+    ));
     wait_for("both reads begin", || gate.begun().len() == 2);
     // A quit that waited on a stuck read would hold until its own deadline (`SHUTDOWN_BOUND`)
     // and then leave the thread that waits on the read: a worker left behind is how it shows.
@@ -443,7 +504,10 @@ fn file_search_missing() {
     quiet(&built, |prefs| prefs.files.enabled = false);
     let runtime = core.threads.handle();
 
-    assert_eq!(runtime.block_on(search::file_search_missing(core)), Ok(None));
+    assert_eq!(
+        runtime.block_on(search::file_search_missing(core)),
+        Ok(None)
+    );
     assert_eq!(
         runtime.block_on(search::start_file_search(core)),
         Ok("File search is already working.".to_string())
@@ -467,7 +531,10 @@ fn start_file_search() {
 fn index_building() {
     let temp = crate::support::data_dir();
     let built = core_in(temp.path());
-    assert!(search::index_building(built.core), "a core that has read nothing is still reading");
+    assert!(
+        search::index_building(built.core),
+        "a core that has read nothing is still reading"
+    );
 }
 
 /// Turning Flashrail's own index on, as the row offered when it indexes no folders does, saves
@@ -494,42 +561,23 @@ fn turning_the_index_on_watches_its_folders() {
         &flashrail_core::preferences::path(temp.path()),
     )
     .files;
-    assert!(on_disk.enabled && on_disk.index, "the index was not saved on");
-    assert!(core.watching.watches(), "turning the index on left its folders unwatched");
+    assert!(
+        on_disk.enabled && on_disk.index,
+        "the index was not saved on"
+    );
+    assert!(
+        core.file_index.is_indexing_enabled(),
+        "turning the index on did not enable file_index"
+    );
 
     quiet(&built, |prefs| prefs.files.index = false);
-    assert!(!core.watching.watches(), "the index switched off is still watched");
+    assert!(
+        !core.file_index.is_indexing_enabled(),
+        "the index switched off still reports indexing enabled"
+    );
 }
 
-/// Everything is started through the platform when it is installed, and refused when it is not.
-#[test]
-fn start_everything() {
-    let temp = crate::support::data_dir();
-    let built = core_in(temp.path());
-    let core = built.core;
-    let answer = core.threads.handle().block_on(search::start_everything(core));
-    match flashrail_core::files::EVERYTHING
-        .iter()
-        .find(|path| std::path::Path::new(path).is_file())
-    {
-        Some(program) => {
-            assert_eq!(answer, Ok("Starting whole drive search.".to_string()));
-            assert_eq!(
-                built.platform.calls(),
-                vec![PlatformCall::Open {
-                    target: program.to_string(),
-                    with: None
-                }]
-            );
-        }
-        None => {
-            assert_eq!(answer, Err("Cannot find it to start.".to_string()));
-            assert!(built.platform.calls().is_empty());
-        }
-    }
-}
-
-/// The drives are this machine's, and the one a named root is on reads as indexed.
+/// The drives are this machine's, and fixed drives read as indexed when `files.index` is on.
 #[test]
 fn list_drives() {
     let temp = crate::support::data_dir();
@@ -541,10 +589,16 @@ fn list_drives() {
         prefs.files.index = true;
     });
 
-    let drives = core.threads.handle().block_on(search::list_drives(core)).expect("read");
+    let drives = core
+        .threads
+        .handle()
+        .block_on(search::list_drives(core))
+        .expect("read");
     let letter = root[..2].to_uppercase();
     assert!(
-        drives.iter().any(|drive| drive.root.to_uppercase().starts_with(&letter)),
+        drives
+            .iter()
+            .any(|drive| drive.root.to_uppercase().starts_with(&letter)),
         "the drive the data folder is on: {drives:?}"
     );
 }
@@ -562,7 +616,10 @@ fn index_folder() {
     let path = folder.to_string_lossy().into_owned();
     let runtime = core.threads.handle();
     let on_disk = || {
-        flashrail_core::preferences::Preferences::load(&flashrail_core::preferences::path(temp.path())).files
+        flashrail_core::preferences::Preferences::load(&flashrail_core::preferences::path(
+            temp.path(),
+        ))
+        .files
     };
 
     assert_eq!(
@@ -571,14 +628,17 @@ fn index_folder() {
     );
     assert_eq!(on_disk().roots, vec![path.clone()]);
     assert!(on_disk().index);
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while core.catalog.indexed() == 0 {
-        assert!(std::time::Instant::now() < deadline, "the folder was never walked");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    assert_eq!(
+        core.file_index.wanted_scope().roots,
+        vec![folder.clone()],
+        "the new folder scope did not reach file_index"
+    );
 
-    assert_eq!(runtime.block_on(search::index_folder(core, path, false)), Ok(Vec::new()));
-    assert!(!on_disk().index, "no folders is no index");
+    assert_eq!(
+        runtime.block_on(search::index_folder(core, path, false)),
+        Ok(Vec::new())
+    );
+    assert!(on_disk().roots.is_empty());
     assert_eq!(
         runtime.block_on(search::index_folder(core, "  ".into(), true)),
         Err("No folder given.".to_string())
@@ -596,13 +656,22 @@ fn open_path() {
     let file = file.to_string_lossy().into_owned();
     let runtime = core.threads.handle();
 
-    assert_eq!(runtime.block_on(search::open_path(core, file.clone())), Ok(()));
+    assert_eq!(
+        runtime.block_on(search::open_path(core, file.clone())),
+        Ok(())
+    );
     assert!(runtime
-        .block_on(search::open_path(core, temp.path().join("gone.txt").to_string_lossy().into_owned()))
+        .block_on(search::open_path(
+            core,
+            temp.path().join("gone.txt").to_string_lossy().into_owned()
+        ))
         .is_err());
     assert_eq!(
         built.platform.calls(),
-        vec![PlatformCall::Open { target: file, with: None }]
+        vec![PlatformCall::Open {
+            target: file,
+            with: None
+        }]
     );
 }
 
@@ -622,7 +691,10 @@ fn row(id: &str, title: &str) -> flashrail_core::registry::CommandRecord {
 
 /// The ids and titles of a list of results, in order.
 fn titles(found: &[flashrail_core::registry::SearchResult]) -> Vec<(&str, &str)> {
-    found.iter().map(|one| (one.id.as_str(), one.title.as_str())).collect()
+    found
+        .iter()
+        .map(|one| (one.id.as_str(), one.title.as_str()))
+        .collect()
 }
 
 /// Ranks the core's index with its aliases; a sum answers first; a switch says how it is set;
@@ -639,10 +711,12 @@ fn search_commands() {
             row("test:ledger", "Quillwort Ledger"),
             row("flashrail:private-mode", "Private Mode"),
         ],
-        Some(flashrail_core::registry::Aliases::new(&[flashrail_core::registry::Alias {
-            alias: "ql".into(),
-            command: "test:ledger".into(),
-        }])),
+        Some(flashrail_core::registry::Aliases::new(&[
+            flashrail_core::registry::Alias {
+                alias: "ql".into(),
+                command: "test:ledger".into(),
+            },
+        ])),
     ));
 
     let found = runtime
@@ -654,7 +728,10 @@ fn search_commands() {
     let sum = runtime
         .block_on(search::search_commands(core, "2+3".into()))
         .expect("searched");
-    assert_eq!((sum[0].id.as_str(), sum[0].title.as_str()), ("flashrail:answer", "5"));
+    assert_eq!(
+        (sum[0].id.as_str(), sum[0].title.as_str()),
+        ("flashrail:answer", "5")
+    );
 
     core.privacy.set(true);
     let switch = runtime
@@ -683,8 +760,16 @@ fn search_commands() {
         .block_on(search::search_commands(core, String::new()))
         .expect("searched");
     assert_eq!(
-        (root[0].id.as_str(), root[0].title.as_str(), root[0].subtitle.as_str()),
-        ("flashrail:extensions-behind", "Update 1 extension", "Hacker News")
+        (
+            root[0].id.as_str(),
+            root[0].title.as_str(),
+            root[0].subtitle.as_str()
+        ),
+        (
+            "flashrail:extensions-behind",
+            "Update 1 extension",
+            "Hacker News"
+        )
     );
 }
 
@@ -695,7 +780,10 @@ fn system_states() {
     let built = core_in(temp.path());
     let core = built.core;
     let runtime = core.threads.handle();
-    let ids = vec!["flashrail:private-mode".to_string(), "test:ledger".to_string()];
+    let ids = vec![
+        "flashrail:private-mode".to_string(),
+        "test:ledger".to_string(),
+    ];
 
     core.privacy.set(true);
     assert_eq!(
@@ -703,7 +791,10 @@ fn system_states() {
         Ok(vec![Some(true), None])
     );
     core.privacy.set(false);
-    assert_eq!(runtime.block_on(search::system_states(core, ids)), Ok(vec![Some(false), None]));
+    assert_eq!(
+        runtime.block_on(search::system_states(core, ids)),
+        Ok(vec![Some(false), None])
+    );
 }
 
 /// Runs `ask` with the reading `seed` puts in the cache first, again if the reading aged out first.
@@ -732,21 +823,31 @@ fn search_app_volume() {
         muted: false,
         path: String::new(),
     };
-    let playing = vec![session("a", "Quillwort Radio"), session("b", "Bramble Player")];
+    let playing = vec![
+        session("a", "Quillwort Radio"),
+        session("b", "Bramble Player"),
+    ];
     let seed = || {
         core.fresh_volume.get(|| playing.clone());
     };
 
     let all = seeded(seed, || {
-        let found = runtime.block_on(search::search_app_volume(core, String::new())).ok()?;
+        let found = runtime
+            .block_on(search::search_app_volume(core, String::new()))
+            .ok()?;
         (found.len() == 2).then_some(found)
     });
     assert_eq!(
         titles(&all),
-        vec![("audio-session:a", "Quillwort Radio"), ("audio-session:b", "Bramble Player")]
+        vec![
+            ("audio-session:a", "Quillwort Radio"),
+            ("audio-session:b", "Bramble Player")
+        ]
     );
     let one = seeded(seed, || {
-        let found = runtime.block_on(search::search_app_volume(core, "bramble".into())).ok()?;
+        let found = runtime
+            .block_on(search::search_app_volume(core, "bramble".into()))
+            .ok()?;
         (!found.is_empty()).then_some(found)
     });
     assert_eq!(titles(&one), vec![("audio-session:b", "Bramble Player")]);
@@ -766,21 +867,32 @@ fn search_processes() {
         bytes: 1,
         visible: true,
     };
-    let running = vec![process(41, "quillwort.exe"), process(42, "svchost.exe"), process(43, "bramble.exe")];
+    let running = vec![
+        process(41, "quillwort.exe"),
+        process(42, "svchost.exe"),
+        process(43, "bramble.exe"),
+    ];
     let seed = || {
         core.fresh_processes.get(|| running.clone());
     };
 
     let all = seeded(seed, || {
-        let found = runtime.block_on(search::search_processes(core, String::new())).ok()?;
+        let found = runtime
+            .block_on(search::search_processes(core, String::new()))
+            .ok()?;
         (found.len() == 2).then_some(found)
     });
     assert_eq!(
         titles(&all),
-        vec![("process:41", "quillwort.exe"), ("process:43", "bramble.exe")]
+        vec![
+            ("process:41", "quillwort.exe"),
+            ("process:43", "bramble.exe")
+        ]
     );
     let one = seeded(seed, || {
-        let found = runtime.block_on(search::search_processes(core, "bramble".into())).ok()?;
+        let found = runtime
+            .block_on(search::search_processes(core, "bramble".into()))
+            .ok()?;
         (!found.is_empty()).then_some(found)
     });
     assert_eq!(titles(&one), vec![("process:43", "bramble.exe")]);
@@ -798,7 +910,9 @@ fn search_controls() {
     let runtime = core.threads.handle();
 
     assert_eq!(
-        runtime.block_on(search::search_controls(core, String::new())).map(|found| found.len()),
+        runtime
+            .block_on(search::search_controls(core, String::new()))
+            .map(|found| found.len()),
         Err("nothing was in front when Flashrail opened".to_string())
     );
 
@@ -823,21 +937,29 @@ fn search_controls() {
         titles(&all),
         vec![("control:4242:k1", "Save"), ("control:4242:k2", "Cancel")]
     );
-    assert_eq!((all[0].subtitle.as_str(), all[0].extension_title.as_str()), ("Button", "Editor"));
+    assert_eq!(
+        (all[0].subtitle.as_str(), all[0].extension_title.as_str()),
+        ("Button", "Editor")
+    );
     let one = runtime
         .block_on(search::search_controls(core, "canc".into()))
         .expect("read");
     assert_eq!(titles(&one), vec![("control:4242:k2", "Cancel")]);
     assert_eq!(
         built.platform.calls(),
-        vec![PlatformCall::WindowControls(4242), PlatformCall::WindowControls(4242)]
+        vec![
+            PlatformCall::WindowControls(4242),
+            PlatformCall::WindowControls(4242)
+        ]
     );
 
     built
         .platform
         .set_in_front(7, Err("that window closed while it was being read".into()));
     assert_eq!(
-        runtime.block_on(search::search_controls(core, String::new())).map(|found| found.len()),
+        runtime
+            .block_on(search::search_controls(core, String::new()))
+            .map(|found| found.len()),
         Err("that window closed while it was being read".to_string())
     );
 }
@@ -876,7 +998,11 @@ fn a_controls_search_waits_on_a_window_that_stopped_answering_as_a_press_does() 
             .block_on(search::search_controls(core, keystroke.into()))
             .map(|found| found.len());
         let took = asked.elapsed();
-        assert_eq!(answer, Err(NOT_ANSWERING.to_string()), "keystroke {keystroke:?}");
+        assert_eq!(
+            answer,
+            Err(NOT_ANSWERING.to_string()),
+            "keystroke {keystroke:?}"
+        );
         // The held read lets go at 60 s: an answer before 30 s was the search's own wait.
         assert!(
             took >= PRESS_WAIT && took < Duration::from_secs(30),
@@ -891,7 +1017,10 @@ fn a_controls_search_waits_on_a_window_that_stopped_answering_as_a_press_does() 
     gate.release();
     let until = std::time::Instant::now() + Duration::from_secs(20);
     while core.control_reads.in_flight() > 0 {
-        assert!(std::time::Instant::now() < until, "the read let go did not end");
+        assert!(
+            std::time::Instant::now() < until,
+            "the read let go did not end"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(
@@ -914,10 +1043,17 @@ fn search_windows() {
         .block_on(search::search_windows(core, String::new()))
         .expect("read");
     assert!(all.len() <= flashrail_core::registry::SEARCH_LIMIT);
-    assert!(all.iter().all(|one| one.mode == "window"), "{:?}", titles(&all));
+    assert!(
+        all.iter().all(|one| one.mode == "window"),
+        "{:?}",
+        titles(&all)
+    );
     assert_eq!(
         runtime
-            .block_on(search::search_windows(core, "zq no window is called this xq".into()))
+            .block_on(search::search_windows(
+                core,
+                "zq no window is called this xq".into()
+            ))
             .map(|found| found.len()),
         Ok(0)
     );
@@ -939,11 +1075,17 @@ fn search_emoji() {
         ("party popper", "\u{1F389}")
     );
     let inline = runtime
-        .block_on(search::search_emoji(core, "party popper".into(), Some(true)))
+        .block_on(search::search_emoji(
+            core,
+            "party popper".into(),
+            Some(true),
+        ))
         .expect("searched");
     assert!(!inline.is_empty() && inline.len() <= 4, "{}", inline.len());
 
-    quiet(&built, |prefs| prefs.emoji.tone = flashrail_core::emoji::Tone::Dark);
+    quiet(&built, |prefs| {
+        prefs.emoji.tone = flashrail_core::emoji::Tone::Dark
+    });
     let waving = runtime
         .block_on(search::search_emoji(core, "waving hand".into(), None))
         .expect("searched");
@@ -973,11 +1115,14 @@ fn search_elsewhere() {
     runtime
         .block_on(search::index_folder(core, folder.clone(), true))
         .expect("indexed");
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while core.catalog.indexed() == 0 {
-        assert!(std::time::Instant::now() < deadline, "the folder was never walked");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    core.file_index
+        .set_test_rows(vec![flashrail_core::files::FileHit {
+            name: "quillwort-ledger.txt".to_string(),
+            path: file.clone(),
+            is_dir: false,
+            snippet: None,
+            demoted: false,
+        }]);
 
     // The files are handed back on their own as well, the same files (CB2B M4).
     let early: std::sync::Arc<std::sync::Mutex<Option<Vec<String>>>> = Default::default();
@@ -986,15 +1131,30 @@ fn search_elsewhere() {
         *handed.lock().expect("handed") = Some(hits.into_iter().map(|hit| hit.path).collect());
     });
     let found = runtime
-        .block_on(search::search_elsewhere(core, "quillwort".into(), Some(first), None))
+        .block_on(search::search_elsewhere(
+            core,
+            "quillwort".into(),
+            Some(first),
+            None,
+        ))
         .expect("searched");
     assert_eq!(
         early.lock().expect("handed").clone(),
         Some(found.files.iter().map(|hit| hit.path.clone()).collect()),
         "the files were not handed back on their own"
     );
-    assert_eq!(found.files.first().map(|hit| hit.path.as_str()), Some(file.as_str()));
-    assert_eq!(found.files.iter().filter(|hit| hit.path.eq_ignore_ascii_case(&file)).count(), 1);
+    assert_eq!(
+        found.files.first().map(|hit| hit.path.as_str()),
+        Some(file.as_str())
+    );
+    assert_eq!(
+        found
+            .files
+            .iter()
+            .filter(|hit| hit.path.eq_ignore_ascii_case(&file))
+            .count(),
+        1
+    );
     assert!(found.pages.is_empty() && found.tabs.is_empty());
 
     // With the page search held (the browsers' lane busy with another making), the files are
@@ -1077,7 +1237,10 @@ fn search_elsewhere() {
         .expect("searched");
     runtime.block_on(lane).expect("the lane's job");
     assert_eq!(answer.files.len(), 1);
-    assert!(!pages_early, "the pages answered before the lane was let go");
+    assert!(
+        !pages_early,
+        "the pages answered before the lane was let go"
+    );
     assert_eq!(
         pages.recv_timeout(Duration::from_secs(10)),
         Ok(true),

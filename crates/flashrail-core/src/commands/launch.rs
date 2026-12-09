@@ -66,8 +66,12 @@ pub async fn launch_command(
         save_ranking_soon(core, &path, text);
     }
 
-    let object = Object::from_record(&record)
-        .ok_or_else(|| format!("{} is a kind of thing Flashrail cannot act on", record.title))?;
+    let object = Object::from_record(&record).ok_or_else(|| {
+        format!(
+            "{} is a kind of thing Flashrail cannot act on",
+            record.title
+        )
+    })?;
 
     let actions = &core.actions;
     let action = actions
@@ -109,10 +113,7 @@ pub async fn launch_command(
      * one the action's own dismiss decision used a moment earlier.
      */
     let toggle = if record.mode == "system" {
-        crate::system::toggle_state(
-            &record.entrypoint,
-            &crate::system::live(&core.fresh_live),
-        )
+        crate::system::toggle_state(&record.entrypoint, &crate::system::live(&core.fresh_live))
     } else {
         None
     };
@@ -230,8 +231,7 @@ pub async fn perform_builtin(
         "Action.CopyToClipboard" => {
             let content = text_of(props.get("content"))
                 .ok_or_else(|| "that action carried nothing to copy".to_string())?;
-            core
-                .platform
+            core.platform
                 .set_clipboard_text(&content)
                 .map_err(|e| e.to_string())?;
             Ok("Copied".to_string())
@@ -249,8 +249,7 @@ pub async fn perform_builtin(
             // Flashrail opens get through.
             let target = crate::reach::target(target)?;
 
-            core
-                .platform
+            core.platform
                 .open(&target, None)
                 .map_err(|e| e.to_string())?;
             Ok("Opened".to_string())
@@ -259,8 +258,7 @@ pub async fn perform_builtin(
         "Action.Paste" => {
             let content = text_of(props.get("content"))
                 .ok_or_else(|| "that action carried nothing to paste".to_string())?;
-            core
-                .platform
+            core.platform
                 .set_clipboard_text(&content)
                 .map_err(|e| e.to_string())?;
 
@@ -353,7 +351,12 @@ pub async fn search_destinations(
         .map(|parent| parent.to_string_lossy().to_string())
         .unwrap_or_default();
 
-    let recent = { core.registry.ranking().frecency.recent_with_prefix(MOVED_TO, 8) };
+    let recent = {
+        core.registry
+            .ranking()
+            .frecency
+            .recent_with_prefix(MOVED_TO, 8)
+    };
 
     // Always. These are read off the disk rather than looked up, so a folder
     // made a minute ago is here even though no index has seen it yet, and a
@@ -381,15 +384,11 @@ pub async fn search_destinations(
         let settings = core.prefs.inner.lock().await.files.clone();
         let wanted = settings.max_results as usize;
 
-        // Then the index, for everywhere else on the machine. Flashrail's own only:
-        // the whole-volume indexer answers with files as well and cannot be
-        // asked for folders alone, so it would spend a search returning things
-        // that cannot be a destination.
+        // Then FlashRail's native file index, filtered to directories only.
         let found = core
-            .catalog
-            .inner
-            .load()
-            .search(typed, wanted, &settings.only_in);
+            .file_index
+            .search_dirs(typed.to_string(), settings.only_in, wanted)
+            .await;
 
         near.extend(
             found

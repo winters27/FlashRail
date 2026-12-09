@@ -186,8 +186,11 @@ pub trait Platform: Send + Sync {
     /// Starts a console program's spec ([`crate::opener::console_spec`]) in a console window of
     /// its own, or elevated through the shell's `runas` verb. Nothing says whether the program
     /// ran: the window is the person's from here.
-    fn start_console(&self, spec: &crate::helper::Spec, elevated: bool)
-        -> Result<(), PlatformError>;
+    fn start_console(
+        &self,
+        spec: &crate::helper::Spec,
+        elevated: bool,
+    ) -> Result<(), PlatformError>;
 
     /// The operating system's own settings rows (SECTION-CS2 8): its pages, the rows it retired
     /// and its policy. Called at an index build, off the UI thread, never at rest. None by
@@ -210,7 +213,9 @@ pub trait Platform: Send + Sync {
     /// that asks for administrator rights gets the system's prompt. It may wait while that prompt
     /// is up: call it off the runtime's workers.
     fn start(&self, program: &str, _parameters: &str) -> Result<(), PlatformError> {
-        Err(PlatformError(format!("there is no shell to start {program} with")))
+        Err(PlatformError(format!(
+            "there is no shell to start {program} with"
+        )))
     }
 
     /// The rectangle every screen together covers, as left, top, width and
@@ -340,10 +345,12 @@ impl ReadGate {
 }
 
 /// The machine's memory as [`Platform::memory_status`] reads it: how much of physical memory
-/// is in use, in percent, and the commit left and its limit, in bytes.
+/// is in use (percent + total/available bytes), and the commit left and its limit, in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemoryStatus {
     pub load_percent: u32,
+    pub total_bytes: u64,
+    pub available_bytes: u64,
     pub commit_left: u64,
     pub commit_limit: u64,
 }
@@ -352,13 +359,25 @@ impl MemoryStatus {
     /// Half of memory in use and half the commit left: not tight.
     pub const EASY: MemoryStatus = MemoryStatus {
         load_percent: 50,
+        total_bytes: 32 << 30,
+        available_bytes: 16 << 30,
         commit_left: 16 << 30,
         commit_limit: 32 << 30,
     };
-    /// Nine tenths of memory in use: tight.
+    /// Nine tenths of memory in use: tight (Pressure, not Critical).
     pub const TIGHT: MemoryStatus = MemoryStatus {
         load_percent: 90,
+        total_bytes: 32 << 30,
+        available_bytes: 3 << 30,
         commit_left: 16 << 30,
+        commit_limit: 32 << 30,
+    };
+    /// Nearly exhausted physical memory and commit: Critical.
+    pub const CRITICAL: MemoryStatus = MemoryStatus {
+        load_percent: 96,
+        total_bytes: 32 << 30,
+        available_bytes: 1 << 30,
+        commit_left: 512 << 20,
         commit_limit: 32 << 30,
     };
 }
@@ -399,7 +418,10 @@ pub enum PlatformCall {
     WriteRunCommand(Option<String>),
     WriteRunApproved(Vec<u8>),
     SetClipboardText(String),
-    SetClipboardHtml { html: String, plain: String },
+    SetClipboardHtml {
+        html: String,
+        plain: String,
+    },
     SetClipboardImage(ClipboardImage),
     ClearClipboard,
     /// A wait for clipboard changes began.
@@ -409,9 +431,15 @@ pub enum PlatformCall {
     /// Ctrl+V was pressed into whatever had the keyboard.
     Paste,
     /// Something was opened, with the program named or the shell's choice.
-    Open { target: String, with: Option<String> },
+    Open {
+        target: String,
+        with: Option<String>,
+    },
     /// A program was started through the shell, its parameters whole.
-    Start { program: String, parameters: String },
+    Start {
+        program: String,
+        parameters: String,
+    },
     /// An address was opened with a program and arguments before it.
     OpenWithArgs {
         target: String,
@@ -593,7 +621,10 @@ impl FakePlatform {
 
     /// The schemes `settings_schemes` answers; `settings_url_ok` is the Windows shape check.
     pub fn set_settings_schemes(&self, schemes: &'static [&'static str]) {
-        *self.settings_schemes.lock().unwrap_or_else(|p| p.into_inner()) = schemes;
+        *self
+            .settings_schemes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = schemes;
     }
 
     /// Every `start` waits until the hold is dropped.
@@ -636,7 +667,10 @@ impl FakePlatform {
 
     /// What the clipboard holds now.
     pub fn clipboard(&self) -> FakeClipboard {
-        self.clipboard.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        self.clipboard
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// Copies `text`, or something that is not text with `None`, as another program would.
@@ -653,7 +687,10 @@ impl FakePlatform {
 
     /// How many clipboard waits are in progress.
     pub fn watching_clipboard(&self) -> usize {
-        self.watchers.lock().unwrap_or_else(|p| p.into_inner()).len()
+        self.watchers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .len()
     }
 
     /// Sets the microphones, their format, what they hear and whether they open.
@@ -714,7 +751,10 @@ impl FakePlatform {
         if self.quiet.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
-        self.calls.lock().unwrap_or_else(|p| p.into_inner()).push(call);
+        self.calls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(call);
     }
 
     /// Keeps no more calls from now on, for a case that counts what the core holds over many
@@ -769,7 +809,11 @@ impl FakePlatform {
 
     /// Waits where a case holds the reads, and says whether this read then reads the disk.
     fn waiting_on(&self, what: &str) -> bool {
-        let gate = self.reading.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let gate = self
+            .reading
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         gate.is_none_or(|gate| gate.hold(what))
     }
 }
@@ -784,7 +828,9 @@ impl Platform for FakePlatform {
             .iter()
             .any(|c| c.eq_ignore_ascii_case(chord))
         {
-            return Err(PlatformError(format!("{chord} is registered by another program")));
+            return Err(PlatformError(format!(
+                "{chord} is registered by another program"
+            )));
         }
         let mut next = self.next_id.lock().unwrap_or_else(|p| p.into_inner());
         let id = *next;
@@ -999,7 +1045,10 @@ impl Platform for FakePlatform {
     }
 
     fn settings_schemes(&self) -> &'static [&'static str] {
-        *self.settings_schemes.lock().unwrap_or_else(|p| p.into_inner())
+        *self
+            .settings_schemes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
     }
 
     fn settings_url_ok(&self, url: &str) -> bool {
@@ -1095,7 +1144,10 @@ impl Platform for FakePlatform {
     }
 
     fn open_windows(&self) -> Vec<crate::windowing::Window> {
-        self.windows.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        self.windows
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     fn memory_status(&self) -> Option<MemoryStatus> {

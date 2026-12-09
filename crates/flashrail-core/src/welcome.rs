@@ -46,8 +46,6 @@ pub enum Does {
     ChooseKey,
     /// Open Settings on the folders file search covers.
     ChooseFolders,
-    /// Start the whole-drive indexer that is already on this machine.
-    StartEverything,
     /// Show every key Flashrail answers to.
     ShowKeys,
     /// Put the welcome away and search.
@@ -101,10 +99,6 @@ pub struct Facts<'a> {
     pub tray: bool,
     /// The folders Flashrail indexes itself, as they would be shown.
     pub roots: Vec<String>,
-    /// Whether a whole-drive indexer is running and answering.
-    pub everything_running: bool,
-    /// Whether one is on this machine at all.
-    pub everything_installed: bool,
 }
 
 /// The words of the welcome, for one particular machine on one particular day.
@@ -145,7 +139,8 @@ fn opening(chord: &str, taken: bool) -> Said {
     if chord.is_empty() {
         return Said {
             headline: "No key opens Flashrail yet".to_string(),
-            body: "Choose one below and Flashrail is one press away from wherever you are.".to_string(),
+            body: "Choose one below and Flashrail is one press away from wherever you are."
+                .to_string(),
         };
     }
 
@@ -218,10 +213,6 @@ fn steps(facts: &Facts<'_>, chord: &str, taken: bool) -> Vec<Step> {
     }
 
     steps.push(folders(&facts.roots));
-    steps.push(whole_drives(
-        facts.everything_running,
-        facts.everything_installed,
-    ));
 
     steps.push(Step {
         id: "keys",
@@ -251,9 +242,10 @@ fn folders(roots: &[String]) -> Step {
         return Step {
             id: "folders",
             title: "Choose what Flashrail searches".to_string(),
-            subtitle: "Flashrail is not indexing any folders of its own yet, so typing a file name \
+            subtitle:
+                "Flashrail is not indexing any folders of its own yet, so typing a file name \
                        finds nothing."
-                .to_string(),
+                    .to_string(),
             does: Does::ChooseFolders,
         };
     }
@@ -283,46 +275,6 @@ fn listed(roots: &[String]) -> String {
     }
 }
 
-/// Whether the rest of the machine is searched, and what to do about it.
-///
-/// Three states and three sentences. Naming the program is a fact about how
-/// file search works here rather than a recommendation, and there is no row
-/// that installs anything: `P1-15` found this exact row running
-/// `winget install` while its own subtitle talked about Flashrail's index, and a
-/// welcome is the last place that should be able to happen.
-fn whole_drives(running: bool, installed: bool) -> Step {
-    if running {
-        return Step {
-            id: "everything",
-            title: "Whole drive search is already on".to_string(),
-            subtitle: "Everything is running, so Flashrail asks it as well and sees the rest of the \
-                       machine."
-                .to_string(),
-            does: Does::ChooseFolders,
-        };
-    }
-
-    if installed {
-        return Step {
-            id: "everything",
-            title: "Start Everything".to_string(),
-            subtitle: "It is on this machine and not running. While it runs, Flashrail searches \
-                       whole drives through it."
-                .to_string(),
-            does: Does::StartEverything,
-        };
-    }
-
-    Step {
-        id: "everything",
-        title: "Search whole drives too".to_string(),
-        subtitle: "Flashrail searches the folders it indexes. It also asks Everything, a separate \
-                   file indexer, whenever that is running, and it is not on this machine."
-            .to_string(),
-        does: Does::ChooseFolders,
-    }
-}
-
 /// Whether a refused summon key should also open the settings window.
 ///
 /// It should, normally: with the key taken there is no launcher to read a
@@ -347,8 +299,6 @@ mod tests {
             summon_taken: false,
             tray: true,
             roots: vec![r"C:\Users\someone".to_string()],
-            everything_running: false,
-            everything_installed: false,
         }
     }
 
@@ -363,10 +313,19 @@ mod tests {
                 summon_taken: taken,
                 ..facts()
             });
-            assert_eq!(welcome.opening.headline, "Tap the Windows key to open Flashrail");
-            assert!(!welcome.summon_taken, "{summon:?}: a refused chord marked the line");
+            assert_eq!(
+                welcome.opening.headline,
+                "Tap the Windows key to open Flashrail"
+            );
             assert!(
-                welcome.steps.iter().all(|step| step.does != Does::ChooseKey),
+                !welcome.summon_taken,
+                "{summon:?}: a refused chord marked the line"
+            );
+            assert!(
+                welcome
+                    .steps
+                    .iter()
+                    .all(|step| step.does != Does::ChooseKey),
                 "{summon:?}: the welcome asked for a key with the Windows key working"
             );
         }
@@ -410,9 +369,16 @@ mod tests {
         });
         let said = everything_said(&refused);
 
-        assert!(said.contains("Press Alt+Space"), "the key still opens Flashrail: {:?}", refused.opening);
+        assert!(
+            said.contains("Press Alt+Space"),
+            "the key still opens Flashrail: {:?}",
+            refused.opening
+        );
         assert!(said.contains("keyboard hook"), "and the reader is told how");
-        assert!(said.contains("does nothing"), "and where to look if it does not");
+        assert!(
+            said.contains("does nothing"),
+            "and where to look if it does not"
+        );
 
         let works = greeting(&facts());
         assert!(
@@ -491,48 +457,9 @@ mod tests {
     /// the last screen that should be able to do that.
     #[test]
     fn no_row_offers_to_install_anything() {
-        for (running, installed) in [(true, true), (false, true), (false, false)] {
-            let welcome = greeting(&Facts {
-                everything_running: running,
-                everything_installed: installed,
-                ..facts()
-            });
-
-            let said = everything_said(&welcome).to_lowercase();
-            assert!(!said.contains("install"), "{said}");
-        }
-    }
-
-    /// Starting it is only offered when there is something to start.
-    #[test]
-    fn starting_the_indexer_is_offered_only_when_it_is_there_and_asleep() {
-        let asleep = greeting(&Facts {
-            everything_installed: true,
-            ..facts()
-        });
-        assert!(
-            asleep
-                .steps
-                .iter()
-                .any(|step| step.does == Does::StartEverything),
-            "an installed indexer sitting closed was not offered a start"
-        );
-
-        for (running, installed) in [(true, true), (false, false)] {
-            let welcome = greeting(&Facts {
-                everything_running: running,
-                everything_installed: installed,
-                ..facts()
-            });
-
-            assert!(
-                !welcome
-                    .steps
-                    .iter()
-                    .any(|step| step.does == Does::StartEverything),
-                "offered to start an indexer that is running: {running}, installed: {installed}"
-            );
-        }
+        let welcome = greeting(&facts());
+        let said = everything_said(&welcome).to_lowercase();
+        assert!(!said.contains("install"), "{said}");
     }
 
     /// The folders row names what is indexed rather than claiming in general.
@@ -594,21 +521,17 @@ mod tests {
     fn no_two_rows_share_an_id() {
         for taken in [true, false] {
             for roots in [Vec::new(), vec!["one".to_string()]] {
-                for (running, installed) in [(true, true), (false, true), (false, false)] {
-                    let welcome = greeting(&Facts {
-                        summon_taken: taken,
-                        roots: roots.clone(),
-                        everything_running: running,
-                        everything_installed: installed,
-                        ..facts()
-                    });
+                let welcome = greeting(&Facts {
+                    summon_taken: taken,
+                    roots: roots.clone(),
+                    ..facts()
+                });
 
-                    let mut ids: Vec<&str> = welcome.steps.iter().map(|step| step.id).collect();
-                    let count = ids.len();
-                    ids.sort_unstable();
-                    ids.dedup();
-                    assert_eq!(ids.len(), count, "{ids:?}");
-                }
+                let mut ids: Vec<&str> = welcome.steps.iter().map(|step| step.id).collect();
+                let count = ids.len();
+                ids.sort_unstable();
+                ids.dedup();
+                assert_eq!(ids.len(), count, "{ids:?}");
             }
         }
     }

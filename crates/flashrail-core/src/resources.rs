@@ -11,7 +11,7 @@
 //! start `memory:`, and the last says `memory: end`.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// How hard a trim asks an owner to let go, lightest first.
@@ -93,9 +93,10 @@ pub struct Registry {
     /// How many times memory has recovered ([`Registry::forget_pending`]), so a retry in flight
     /// at the recovery can tell and tell its owner again.
     recoveries: AtomicU64,
-    /// Whether memory has been tight since the last Pressure trim a hide ran: a tight period is
-    /// trimmed once, at its first hide.
-    tight: AtomicBool,
+    /// Highest trim level already fired in the current tight period (`0` = Calm, `1` = Pressure,
+    /// `2` = Critical): a tight period trims once at Pressure and escalates once to Critical
+    /// without repeating on every hide. Cleared on return to Calm and in `forget_pending`.
+    last_trim: AtomicU8,
 }
 
 impl Registry {
@@ -218,7 +219,7 @@ impl Registry {
         for held in self.lock().iter_mut() {
             held.pending = None;
         }
-        self.tight.store(false, Ordering::SeqCst);
+        self.last_trim.store(0, Ordering::SeqCst);
         self.recoveries.fetch_add(1, Ordering::SeqCst);
         // Told with the lock let go, like every other call to an owner.
         for resource in self.every() {
@@ -264,23 +265,27 @@ impl Registry {
     }
 }
 
-/// The file index: what every file search answers from, at the first key typed.
-struct FileIndex(&'static crate::state::CatalogState);
+/// The native file index (`flashrail-index`): what every file search answers from, at the first
+/// key typed. Reports private heap bytes; mapped index files live in OS page cache separately.
+struct FileIndex(&'static crate::file_index::FileIndex);
 
 impl Resource for FileIndex {
     fn name(&self) -> &'static str {
         "file index"
     }
     fn bytes(&self) -> usize {
-        self.0.inner.load().bytes()
+        self.0.private_bytes()
     }
-    /// Kept at every level: a search reads it on the first key, and making it again is a walk
-    /// of every root or a read of the whole saved index.
-    fn trim(&self, _level: Trim) -> Trimmed {
+    fn trim(&self, level: Trim) -> Trimmed {
+        if matches!(level, Trim::Pressure | Trim::Critical) {
+            self.0.trim(level);
+        }
         Trimmed::Freed(0)
     }
-    fn acts_at(&self, _level: Trim) -> bool {
-        false
+    /// Only acts on `Pressure` and `Critical`, never on `Hidden`/`Background`, so hiding the
+    /// launcher never arms a 30-second rest timer for the file index alone (F1.6 M3).
+    fn acts_at(&self, level: Trim) -> bool {
+        matches!(level, Trim::Pressure | Trim::Critical)
     }
 }
 
@@ -309,7 +314,8 @@ impl Resource for RowIcons {
 
 /// Registers the brain's own owners with its registry.
 pub(crate) fn register_core(core: &'static crate::core::Core) {
-    core.resources.register(Arc::new(FileIndex(&core.catalog)));
+    core.resources
+        .register(Arc::new(FileIndex(&core.file_index)));
     core.resources
         .register(Arc::new(RowIcons(core.icons.as_ref())));
 }
@@ -581,8 +587,15 @@ pub fn watch_pressure(core: &'static crate::core::Core) -> std::io::Result<()> {
                 &high,
                 &wake,
                 || stop.requested(),
-                || trim(core, Trim::Critical),
-                || core.resources.forget_pending(),
+                || {
+                    core.memory.set_low(true);
+                    core.resources.last_trim.fetch_max(2, Ordering::SeqCst);
+                    trim(core, Trim::Critical);
+                },
+                || {
+                    core.memory.set_low(false);
+                    core.resources.forget_pending();
+                },
             );
         },
     )
@@ -606,16 +619,47 @@ pub fn after_a_hide(core: &'static crate::core::Core) {
     let Some(status) = core.platform.memory_status() else {
         return;
     };
-    if !memory_tight(status.load_percent, status.commit_left, status.commit_limit) {
-        core.resources.tight.store(false, Ordering::SeqCst);
-        return;
+    struct CoreMemoryProbe(flashrail_index::platform::Reading);
+    impl flashrail_index::platform::MemoryProbe for CoreMemoryProbe {
+        fn read(&self) -> flashrail_index::platform::Reading {
+            self.0
+        }
     }
-    if !core.resources.tight.swap(true, Ordering::SeqCst) {
-        let task = core
-            .threads
-            .handle()
-            .spawn_blocking(move || trim(core, Trim::Pressure));
-        core.launcher.trimming(task.abort_handle());
+    let reading = flashrail_index::platform::Reading {
+        total: status.total_bytes,
+        available: status.available_bytes,
+        load: Some(status.load_percent),
+        commit: Some(flashrail_index::platform::Commit {
+            limit: status.commit_limit,
+            available: status.commit_left,
+        }),
+        level: None,
+    };
+    use flashrail_index::engine::memory::State;
+    match core.memory.read(&CoreMemoryProbe(reading)) {
+        State::Calm => {
+            core.resources.last_trim.store(0, Ordering::SeqCst);
+        }
+        State::Pressure => {
+            let prev = core.resources.last_trim.fetch_max(1, Ordering::SeqCst);
+            if prev == 0 {
+                let task = core
+                    .threads
+                    .handle()
+                    .spawn_blocking(move || trim(core, Trim::Pressure));
+                core.launcher.trimming(task.abort_handle());
+            }
+        }
+        State::Critical => {
+            let prev = core.resources.last_trim.fetch_max(2, Ordering::SeqCst);
+            if prev < 2 {
+                let task = core
+                    .threads
+                    .handle()
+                    .spawn_blocking(move || trim(core, Trim::Critical));
+                core.launcher.trimming(task.abort_handle());
+            }
+        }
     }
 }
 
@@ -1228,10 +1272,20 @@ mod tests {
                 assert!(registry.trim(Trim::Pressure).is_empty());
             }
         }));
-        assert_eq!(between, 2, "the round did not look again after clearing its mark");
-        assert_eq!(late.asked.load(Ordering::SeqCst), 2, "the owner was never asked again");
+        assert_eq!(
+            between, 2,
+            "the round did not look again after clearing its mark"
+        );
+        assert_eq!(
+            late.asked.load(Ordering::SeqCst),
+            2,
+            "the owner was never asked again"
+        );
         assert_eq!(registry.pending(), 0);
-        assert!(!registry.retrying.load(Ordering::SeqCst), "the round left its mark up");
+        assert!(
+            !registry.retrying.load(Ordering::SeqCst),
+            "the round left its mark up"
+        );
     }
 
     /// Memory recovering tells every owner so, and an ask of a retry that was on its way at the
@@ -1270,7 +1324,11 @@ mod tests {
         let _ = owner.registry.set(registry);
         registry.register(owner.clone());
         registry.forget_pending();
-        assert_eq!(owner.over.load(Ordering::SeqCst), 1, "memory recovering told nobody");
+        assert_eq!(
+            owner.over.load(Ordering::SeqCst),
+            1,
+            "memory recovering told nobody"
+        );
         assert!(registry.trim(Trim::Pressure).is_empty());
         assert_eq!(registry.pending(), 1);
         owner.recovers.store(true, Ordering::SeqCst);
@@ -1280,7 +1338,11 @@ mod tests {
             3,
             "an ask that reached the owner after the recovery was not followed by the word"
         );
-        assert_eq!(registry.pending(), 0, "a busy answer after the recovery is asked for again");
+        assert_eq!(
+            registry.pending(),
+            0,
+            "a busy answer after the recovery is asked for again"
+        );
     }
 
     /// A summon forgets the rest's trims a busy owner missed and keeps one for low memory; memory
@@ -1371,7 +1433,12 @@ mod tests {
         let owner = RowIcons(icons);
         let held = owner.bytes();
         assert!(held >= 20 * 4000, "{held}");
-        let index: &'static crate::state::CatalogState = Box::leak(Box::default());
+        let memory = Arc::new(flashrail_index::engine::memory::MemoryState::new(
+            flashrail_index::engine::memory::Rules::Windows,
+        ));
+        let index: &'static crate::file_index::FileIndex = Box::leak(Box::new(
+            crate::file_index::FileIndex::new(std::env::temp_dir(), memory, true),
+        ));
         let file_index = FileIndex(index);
         for level in [
             Trim::Hidden,
@@ -1387,7 +1454,10 @@ mod tests {
                 "the brain's row icons were let go at {level:?}"
             );
             assert_eq!(trimmed, Trimmed::Freed(0));
-            assert!(!file_index.acts_at(level));
+            assert_eq!(
+                file_index.acts_at(level),
+                matches!(level, Trim::Pressure | Trim::Critical)
+            );
             assert_eq!(file_index.trim(level), Trimmed::Freed(0));
         }
         assert!(

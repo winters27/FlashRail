@@ -195,9 +195,9 @@ impl RealPlatform {
 
 impl Platform for RealPlatform {
     fn register_hotkey(&self, chord: &str) -> Result<HotkeyId, PlatformError> {
-        let hotkey: HotKey = chord
-            .parse()
-            .map_err(|err| PlatformError(format!("{chord} is not a key Windows can register: {err}")))?;
+        let hotkey: HotKey = chord.parse().map_err(|err| {
+            PlatformError(format!("{chord} is not a key Windows can register: {err}"))
+        })?;
         let mut hotkeys = self.hotkeys()?.borrow_mut();
         if hotkeys.manager.is_none() {
             let manager = GlobalHotKeyManager::new()
@@ -229,15 +229,16 @@ impl Platform for RealPlatform {
 
     fn create_tray(&self, tooltip: &str) -> Result<(), PlatformError> {
         let Some(tray) = self.tray() else {
-            return Err(PlatformError("the tray is made on the UI thread".to_string()));
+            return Err(PlatformError(
+                "the tray is made on the UI thread".to_string(),
+            ));
         };
         if tray.borrow().is_some() {
             return Ok(());
         }
         let wanted = tray_wanted();
-        let icon = tray_mark(wanted).map_err(|err| {
-            PlatformError(format!("the program carries no icon to show: {err}"))
-        })?;
+        let icon = tray_mark(wanted)
+            .map_err(|err| PlatformError(format!("the program carries no icon to show: {err}")))?;
         *self.tray_drawn.lock().unwrap_or_else(|p| p.into_inner()) = Some(wanted);
         let made = TrayIconBuilder::new()
             .with_icon(icon)
@@ -481,6 +482,8 @@ impl Platform for RealPlatform {
         unsafe { GlobalMemoryStatusEx(&mut status) }.ok()?;
         Some(crate::platform::MemoryStatus {
             load_percent: status.dwMemoryLoad,
+            total_bytes: status.ullTotalPhys,
+            available_bytes: status.ullAvailPhys,
             commit_left: status.ullAvailPageFile,
             commit_limit: status.ullTotalPageFile,
         })
@@ -531,8 +534,12 @@ mod tests {
                 })
                 .collect()
         }
-        let dark = sides(include_bytes!("../../flashrail-native/res/icons/tray-dark.ico"));
-        let light = sides(include_bytes!("../../flashrail-native/res/icons/tray-light.ico"));
+        let dark = sides(include_bytes!(
+            "../../flashrail-native/res/icons/tray-dark.ico"
+        ));
+        let light = sides(include_bytes!(
+            "../../flashrail-native/res/icons/tray-light.ico"
+        ));
         assert_eq!(tray_request(false, 96), (TRAY_ON_DARK, Some((16, 16))));
         assert_eq!(tray_request(true, 144), (TRAY_ON_LIGHT, Some((24, 24))));
         for dpi in [96, 120, 144, 168, 192, 216, 240, 288, 336, 384] {

@@ -59,14 +59,41 @@ static COUNTING: Counting = Counting;
 // ------------------------------------------------------------------ P0
 
 const NOISE: &[&str] = &[
-    "node_modules", "target", ".git", "dist", "build", ".svelte-kit", "__pycache__", ".next",
-    ".cargo", ".rustup", ".gradle", ".m2", "AppData", ".claude", ".venv", "venv", "vendor",
-    ".pnpm-store", ".cache",
+    "node_modules",
+    "target",
+    ".git",
+    "dist",
+    "build",
+    ".svelte-kit",
+    "__pycache__",
+    ".next",
+    ".cargo",
+    ".rustup",
+    ".gradle",
+    ".m2",
+    "AppData",
+    ".claude",
+    ".venv",
+    "venv",
+    "vendor",
+    ".pnpm-store",
+    ".cache",
 ];
 const SYSTEM: &[&str] = &[
-    "Windows", "Program Files", "Program Files (x86)", "ProgramData", "$Recycle.Bin",
-    "System Volume Information", "Recovery", "PerfLogs", "Config.Msi", "Documents and Settings",
-    "inetpub", "MSOCache", "$WinREAgent", "OneDriveTemp",
+    "Windows",
+    "Program Files",
+    "Program Files (x86)",
+    "ProgramData",
+    "$Recycle.Bin",
+    "System Volume Information",
+    "Recovery",
+    "PerfLogs",
+    "Config.Msi",
+    "Documents and Settings",
+    "inetpub",
+    "MSOCache",
+    "$WinREAgent",
+    "OneDriveTemp",
 ];
 const EXCLUDED: &[&str] = &[
     r"C:\Users\Brandon\Apple\MobileSync",
@@ -161,7 +188,11 @@ pub fn p0() -> Vec<P0Entry> {
             }
         }
     }
-    assert_eq!(out.len(), 1_080_766, "P0 is not the frozen entries' 1,080,766");
+    assert_eq!(
+        out.len(),
+        1_080_766,
+        "P0 is not the frozen entries' 1,080,766"
+    );
     out
 }
 
@@ -483,7 +514,9 @@ pub fn synthetic(fake: &mut Fake, folders: u32, files: u32) {
         },
     };
     fake.store.create(&list, false).expect("a list");
-    fake.store.write(&list, 0, &opening(&header)).expect("its opening");
+    fake.store
+        .write(&list, 0, &opening(&header))
+        .expect("its opening");
     fake.store.flush(&list).expect("a flush");
     flashrail_index::engine::storage::install(
         &mut fake.store,
@@ -588,17 +621,23 @@ fn open_and_publish_at_the_cap() {
         let per = changed / folders;
         let mut fake = Fake::new(11);
         synthetic(&mut fake, folders, files);
-        let mut index = Index::open(&mut fake, 1, scope(), Bounds::FULL, vec![meta()]).expect("open");
-        assert_eq!(index.pair(0).map(|pair| pair.0), Some(1), "the base was withdrawn");
+        let mut index =
+            Index::open(&mut fake, 1, scope(), Bounds::FULL, vec![meta()]).expect("open");
+        assert_eq!(
+            index.pair(0).map(|pair| pair.0),
+            Some(1),
+            "the base was withdrawn"
+        );
         change(&mut index, &mut fake, folders, files, per);
         drop(index);
-        fake.store.stop(flashrail_index::platform::fake::store::StopKind::Kill);
+        fake.store
+            .stop(flashrail_index::platform::fake::store::StopKind::Kill);
         fake.store.reopen();
         let began = Instant::now();
         let index = Index::open(&mut fake, 1, scope(), Bounds::FULL, vec![meta()]).expect("open");
         let took = began.elapsed().as_secs_f64();
         let shared = index.shared();
-        let work = shared.borrow().anchoring;
+        let work = shared.read().unwrap().anchoring;
         let with_records = index.tables(0).expect("tables").records() as u64;
         let listed = index.tree(0).expect("a tree").changed;
         println!(
@@ -609,9 +648,19 @@ fn open_and_publish_at_the_cap() {
             work.key_searches
         );
         assert_eq!(listed, u64::from(changed));
-        assert_eq!(index.counts.crc_bytes, 0, "the open checked the base's CRCs");
-        assert_eq!(work.descents, with_records, "not one descent a folder with records");
-        assert_eq!(work.order_searches, 2 * listed, "not two searches a changed entry");
+        assert_eq!(
+            index.counts.crc_bytes, 0,
+            "the open checked the base's CRCs"
+        );
+        assert_eq!(
+            work.descents, with_records,
+            "not one descent a folder with records"
+        );
+        assert_eq!(
+            work.order_searches,
+            2 * listed,
+            "not two searches a changed entry"
+        );
     }
 }
 
@@ -729,14 +778,22 @@ fn derive_below_named_roots() {
             let began = Instant::now();
             let (tree, _) = current_tree(&read, 1, scope, &Dates::default(), &mut Work::default());
             took.push(began.elapsed().as_secs_f64());
-            answering = tree.state.iter().filter(|state| **state & ANSWERS != 0).count();
+            answering = tree
+                .state
+                .iter()
+                .filter(|state| **state & ANSWERS != 0)
+                .count();
         }
         took.sort_by(f64::total_cmp);
         (took[2], answering)
     };
     let (rooted, at_root) = median(&UnitScope::whole());
     let (named, below_root) = median(&below);
-    assert_eq!(below_root + 1, at_root, "the roots below answer another set of folders");
+    assert_eq!(
+        below_root + 1,
+        at_root,
+        "the roots below answer another set of folders"
+    );
     println!(
         "BENCH derive_below_named_roots folders={} root named {rooted:.4} s, each child of the root named {named:.4} s ({:.2} times)",
         deep.folders(),
@@ -765,17 +822,24 @@ fn publish_at_p0_s_folders() {
     let bytes = copy.bytes();
     drop(copy);
     let began = Instant::now();
-    let mapped = flashrail_index::engine::base::Base::open_mapped(&mut fake.store, None, 0, 1, true)
-        .expect("the store reads")
-        .expect("the base reads");
+    let mapped =
+        flashrail_index::engine::base::Base::open_mapped(&mut fake.store, None, 0, 1, true)
+            .expect("the store reads")
+            .expect("the base reads");
     let in_place = began.elapsed().as_secs_f64();
     assert_eq!(mapped.checked, bytes, "not every file's CRC was checked");
     flashrail_index::engine::base::unmap(&mapped.maps(), &mut fake.store, None);
-    println!("BENCH publish_at_p0_s_folders read back by copy {copied:.3} s, in place {in_place:.3} s");
+    println!(
+        "BENCH publish_at_p0_s_folders read back by copy {copied:.3} s, in place {in_place:.3} s"
+    );
     let began = Instant::now();
     let mut index = Index::open(&mut fake, 1, scope(), Bounds::FULL, vec![meta()]).expect("open");
     let opened = began.elapsed().as_secs_f64();
-    assert_eq!(index.pair(0).map(|pair| pair.0), Some(1), "the base was withdrawn");
+    assert_eq!(
+        index.pair(0).map(|pair| pair.0),
+        Some(1),
+        "the base was withdrawn"
+    );
     let first_leaf = 1 + deep.before(3);
     let mut took = Vec::new();
     for at in 0..24u64 {
@@ -846,11 +910,12 @@ fn publish_of_a_moved_subtree() {
         key,
     };
     let sub = |at: u64| format!("S{at:05}");
-    let files = |count: u32| {
-        (0..count).map(move |one| entry(format!("f{one:06}.dat"), Kind::File, 0))
-    };
+    let files =
+        |count: u32| (0..count).map(move |one| entry(format!("f{one:06}.dat"), Kind::File, 0));
     let mut children: Vec<Vec<Entry>> = vec![vec![entry("M".into(), Kind::Folder, 2)]];
-    let mut inside: Vec<Entry> = (0..522).map(|at| entry(sub(at), Kind::Folder, at + 3)).collect();
+    let mut inside: Vec<Entry> = (0..522)
+        .map(|at| entry(sub(at), Kind::Folder, at + 3))
+        .collect();
     inside.extend(files(6));
     children.push(inside.clone());
     let whole: Vec<Entry> = files(515).collect();
@@ -860,7 +925,11 @@ fn publish_of_a_moved_subtree() {
     build::flush(&mut fake.store, 0, 1).expect("a flush");
     install_list(&mut fake);
     let mut index = Index::open(&mut fake, 1, scope(), Bounds::FULL, vec![meta()]).expect("open");
-    assert_eq!(index.pair(0).map(|pair| pair.0), Some(1), "the base was withdrawn");
+    assert_eq!(
+        index.pair(0).map(|pair| pair.0),
+        Some(1),
+        "the base was withdrawn"
+    );
     let listed = |key: u64, parent: u64, names: &[String], entries: Vec<Entry>| {
         let names: Vec<Vec<u8>> = names.iter().map(|name| name.clone().into_bytes()).collect();
         Listed {
@@ -887,17 +956,25 @@ fn publish_of_a_moved_subtree() {
         listed(1, 0, &[], vec![entry("N".into(), Kind::Folder, 2)]),
         listed(2, 1, &["N".into()], inside),
     ];
-    assert!(index.batch(&mut fake, vec![batch(moved)]).expect("the move"));
+    assert!(index
+        .batch(&mut fake, vec![batch(moved)])
+        .expect("the move"));
     assert_eq!(index.tree(0).expect("a tree").owed.len(), 522);
     let below: Vec<Listed> = (0..522)
         .map(|at| listed(at + 3, 2, &["N".into(), sub(at)], whole.clone()))
         .collect();
     let began = Instant::now();
-    assert!(index.batch(&mut fake, vec![batch(below)]).expect("the listings"));
+    assert!(index
+        .batch(&mut fake, vec![batch(below)])
+        .expect("the listings"));
     let took = began.elapsed().as_secs_f64();
     let tree = index.tree(0).expect("a tree");
     let answering = tree.changed;
-    assert_eq!(answering, 1 + 522 + 6 + 522 * 515, "the subtree does not answer whole");
+    assert_eq!(
+        answering,
+        1 + 522 + 6 + 522 * 515,
+        "the subtree does not answer whole"
+    );
     assert!(tree.owed.is_empty(), "{} folders are owed", tree.owed.len());
     drop(tree);
     // A publish alone, with nothing new in it.
@@ -1100,8 +1177,13 @@ fn private_by_rate() {
     for (at, (folders, files, touched, per, new_folders)) in cases.into_iter().enumerate() {
         let mut fake = Fake::new(12);
         synthetic(&mut fake, folders, files);
-        let mut index = Index::open(&mut fake, 1, scope(), Bounds::FULL, vec![meta()]).expect("open");
-        assert_eq!(index.pair(0).map(|pair| pair.0), Some(1), "the base was withdrawn");
+        let mut index =
+            Index::open(&mut fake, 1, scope(), Bounds::FULL, vec![meta()]).expect("open");
+        assert_eq!(
+            index.pair(0).map(|pair| pair.0),
+            Some(1),
+            "the base was withdrawn"
+        );
         if new_folders {
             change_folders(&mut index, &mut fake, touched, files, per);
         } else if per > 0 {
@@ -1182,7 +1264,10 @@ fn private_by_rate() {
     assert_rate(&readings, (6, 7), Term::BaseFolders, 2.0, all, "");
     // 0 a changed entry: 196,608 more of them may not cost a kilobyte.
     let grew = readings[3].whole - readings[1].whole;
-    assert!(grew <= 1_024, "the whole index grew {grew} for 196,608 more changed entries");
+    assert!(
+        grew <= 1_024,
+        "the whole index grew {grew} for 196,608 more changed entries"
+    );
     assert_rate(&readings, (10, 9), Term::Unlisted, 16.0, all, "");
     assert_rate(&readings, (8, 1), Term::Records, 48.0, all, "");
     let rest: (&str, fn(&Reading) -> isize) = ("the rest", |reading| reading.rest);
@@ -1234,8 +1319,15 @@ fn the_shown_cache_is_bounded_and_goes_at_hide() {
     }
     println!("SHOWN hidden {hidden} bytes, with 64, 128 and 192 queries asked {shown:?} more, S2 allows 2,000,000");
     assert!(shown.iter().all(|more| *more <= 2_000_000), "S2: {shown:?}");
-    assert!(shown[0] > 500_000, "the cache holds {} bytes: it proves nothing", shown[0]);
-    assert!(shown[2] <= shown[0] + shown[0] / 20, "the cache grows past 64 queries: {shown:?}");
+    assert!(
+        shown[0] > 500_000,
+        "the cache holds {} bytes: it proves nothing",
+        shown[0]
+    );
+    assert!(
+        shown[2] <= shown[0] + shown[0] / 20,
+        "the cache grows past 64 queries: {shown:?}"
+    );
     index.hide();
     let left = held() - hidden;
     assert!(left <= 1_024, "{left} bytes are left once the launcher hid");
@@ -1316,7 +1408,11 @@ fn disk_by_rate() {
     // S9 at the list empty, at the cap, at the priority point, and empty again after a rebuild.
     install_list(&mut fake);
     let mut index = Index::open(&mut fake, 1, scope(), Bounds::FULL, vec![meta()]).expect("open");
-    assert_eq!(index.pair(0).map(|pair| pair.0), Some(1), "the base was withdrawn");
+    assert_eq!(
+        index.pair(0).map(|pair| pair.0),
+        Some(1),
+        "the base was withdrawn"
+    );
     let folders: Vec<usize> = (0..entries.len())
         .filter(|at| entries[*at].dir && *at > 0)
         .take(512)
@@ -1332,11 +1428,17 @@ fn disk_by_rate() {
             "S9 {label}: base {} list {} (live {}) tables {} scan {} = {held} bytes, allowed {allowed:.0}, changed {}",
             parts.base, parts.list, parts.live, parts.tables, parts.scan, parts.changed
         );
-        assert!(held as f64 <= allowed, "S9 {label}: {held} over {allowed:.0}");
+        assert!(
+            held as f64 <= allowed,
+            "S9 {label}: {held} over {allowed:.0}"
+        );
     };
     s9(&index, &fake, "the list empty");
     let mut added = 0u32;
-    for (label, target) in [("at the cap", 65_536u32), ("at the priority point", 131_072)] {
+    for (label, target) in [
+        ("at the cap", 65_536u32),
+        ("at the priority point", 131_072),
+    ] {
         let per = (target - added) / folders.len() as u32;
         let mut listings = Vec::new();
         for &folder in &folders {
@@ -1423,7 +1525,9 @@ fn install_list(fake: &mut Fake) {
         last: records::Commit::default(),
     };
     fake.store.create(&list, false).expect("a list");
-    fake.store.write(&list, 0, &opening(&header)).expect("its opening");
+    fake.store
+        .write(&list, 0, &opening(&header))
+        .expect("its opening");
     fake.store.flush(&list).expect("a flush");
     flashrail_index::engine::storage::install(
         &mut fake.store,

@@ -531,7 +531,8 @@ fn seeded_preview_brain() -> Arc<FakeSettingsBrain> {
         s.diagnostics = Diagnostics {
             version: env!("CARGO_PKG_VERSION").to_string(),
             data_dir: r"C:\Users\Brandon\AppData\Roaming\Flashrail".into(),
-            everything_running: true,
+            file_index_entries: 184_200,
+            file_index_ready: true,
             indexed_commands: 1_428,
             launched_entries: 94,
             node_installed: true,

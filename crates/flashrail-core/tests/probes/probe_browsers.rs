@@ -332,7 +332,7 @@ fn how_late_the_pages_answer_on_scratch_browsers() {
     let deadline = Instant::now() + Duration::from_secs(120);
     let mut last = (0, Instant::now());
     while Instant::now() < deadline {
-        let now = core.catalog.indexed();
+        let now = core.file_index.entry_count();
         if now != last.0 {
             last = (now, Instant::now());
         } else if now > 0 && last.1.elapsed() > Duration::from_secs(3) {
@@ -340,7 +340,7 @@ fn how_late_the_pages_answer_on_scratch_browsers() {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    println!("{} files indexed", core.catalog.indexed());
+    println!("{} files indexed", core.file_index.entry_count());
 
     let took = |before: &flashrail_core::timing::Report,
                 after: &flashrail_core::timing::Report,

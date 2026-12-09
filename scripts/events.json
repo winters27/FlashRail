@@ -11,6 +11,7 @@
     { "name": "clipboard:changed", "type": "ClipboardChanged", "file": "crates/flashrail-core/src/clipboard/monitor.rs", "class": "change" },
     { "name": "clipboard:skipped", "type": "ClipboardSkipped", "file": "crates/flashrail-core/src/clipboard/monitor.rs", "class": "change" },
     { "name": "flashrail://extension-updates", "type": "ExtensionUpdatesChanged", "file": "crates/flashrail-core/src/commands/extension_updates.rs", "class": "change" },
+    { "name": "flashrail://file-index-changed", "type": "FileIndexChanged", "file": "crates/flashrail-core/src/file_index.rs", "class": "change" },
     { "name": "flashrail://preferences-changed", "type": "PreferencesChanged", "file": "crates/flashrail-core/src/commands/settings.rs", "class": "change" },
     { "name": "flashrail://script-done", "type": "ScriptDone", "file": "crates/flashrail-core/src/commands/scripts.rs", "class": "change" },
     { "name": "flashrail://tts-download", "type": "VoiceDownload", "file": "crates/flashrail-core/src/commands/system.rs", "class": "change" },

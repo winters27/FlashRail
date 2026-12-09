@@ -2192,6 +2192,7 @@ dependencies = [
  "cpal",
  "emojis",
  "fend-core",
+ "flashrail-index",
  "flashrail-match",
  "flashrail-supervisor",
  "flate2",

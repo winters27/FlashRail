@@ -350,6 +350,7 @@
     "register_capture_shortcut": "The capture keys are registered by hotkey_host::register through the platform, and pressing one runs hotkeys::dispatch, which puts the overlay up or copies every screen and then checks the hooks; cases calls::hotkey_host::register and calls::hotkey_host::pressed.",
     "register_summon_shortcut": "The summon key is registered by hotkey_host::register through the platform, which withdraws the summon trouble when it takes; a press toggles the launcher and then checks the hooks. Cases calls::hotkey_host::rebind and calls::hotkey_host::start.",
     "register_switcher_shortcut": "The switcher key is registered by hotkey_host::register through the platform; a press shows the switcher. Case calls::hotkey_host::pressed.",
-    "watch_focus": "The focus handler wired on the launcher's webview. Whatever draws the launcher wires its own loss of focus and asks summon::blurred, which holds the brain's half of it (the dismissal count and DismissOnBlur, built by Core::build from the preference and FLASHRAIL_NO_AUTOHIDE), with its case calls::summon::blurred."
+    "watch_focus": "The focus handler wired on the launcher's webview. Whatever draws the launcher wires its own loss of focus and asks summon::blurred, which holds the brain's half of it (the dismissal count and DismissOnBlur, built by Core::build from the preference and FLASHRAIL_NO_AUTOHIDE), with its case calls::summon::blurred.",
+    "commands::search::start_everything": "Everything integration removed in F1.6 per PLAN.md D308; the native flashrail-index engine owns file indexing and is started via start_file_search / Startup::index_files."
   }
 }

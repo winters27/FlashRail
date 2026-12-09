@@ -20,6 +20,8 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
@@ -75,6 +77,10 @@ struct MappedFile {
 
 // SAFETY: read-only memory-mapped view whose backing mapping & handle live for the struct's life.
 unsafe impl Send for MappedFile {}
+// SAFETY: `MappedFile` exposes only read-only bytes (`FILE_MAP_READ`). Bases are immutable once
+// mapped; lists are append-only past published offsets; scan tables are mutated only while the
+// writer holds `Shared`'s write lock (no search reader holds `Shared`'s read lock).
+unsafe impl Sync for MappedFile {}
 
 impl Drop for MappedFile {
     fn drop(&mut self) {
@@ -90,9 +96,17 @@ impl Drop for MappedFile {
 pub struct WinStorage {
     root: PathBuf,
     open: HashMap<String, OwnedHandle>,
-    maps: HashMap<MapId, MappedFile>,
+    /// Writer-owned map table backing `Storage::mapped(&self) -> Result<&[u8], StoreError>`.
+    local_maps: HashMap<MapId, Arc<MappedFile>>,
+    /// Mirrored map table shared with [`WinMapReader`] so `flashrail-index-search` snapshots
+    /// `Arc<MappedFile>` handles safely under the global lock order `shared -> shared_maps`.
+    shared_maps: Arc<RwLock<HashMap<MapId, Arc<MappedFile>>>>,
     next_map: MapId,
     lock_handle: Option<OwnedHandle>,
+    /// Cooperative shutdown flag (F1.6 M6): when true and not bypassed, I/O returns
+    /// `StoreError::Stopped` so long `open` replays or rebuild steps exit promptly.
+    stop: Arc<AtomicBool>,
+    stop_bypass: bool,
 }
 
 impl WinStorage {
@@ -103,9 +117,12 @@ impl WinStorage {
         Ok(Self {
             root,
             open: HashMap::new(),
-            maps: HashMap::new(),
+            local_maps: HashMap::new(),
+            shared_maps: Arc::new(RwLock::new(HashMap::new())),
             next_map: 1,
             lock_handle: None,
+            stop: Arc::new(AtomicBool::new(false)),
+            stop_bypass: false,
         })
     }
 
@@ -113,15 +130,47 @@ impl WinStorage {
         &self.root
     }
 
+    /// Attaches a shared stop flag so `Core::shutdown` interrupts long replays/rebuilds cleanly.
+    pub fn set_stop_flag(&mut self, stop: Arc<AtomicBool>) {
+        self.stop = stop;
+    }
+
+    /// Temporarily bypasses `stop` during `Engine::flush_for_quit`'s single final commit+flush.
+    pub fn set_stop_bypass(&mut self, bypass: bool) {
+        self.stop_bypass = bypass;
+    }
+
+    #[inline]
+    fn check_stopped(&self) -> Result<(), StoreError> {
+        if !self.stop_bypass && self.stop.load(Ordering::Acquire) {
+            Err(StoreError::Stopped)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Returns a `Send + Sync + Clone` reader handle for `flashrail-index-search`.
+    pub fn map_reader(&self) -> WinMapReader {
+        WinMapReader {
+            root: self.root.clone(),
+            shared_maps: Arc::clone(&self.shared_maps),
+        }
+    }
+
+    /// Total mapped bytes currently held by the writer (shared mappings, separate from private RAM).
+    pub fn mapped_bytes(&self) -> u64 {
+        self.local_maps.values().map(|m| m.len as u64).sum()
+    }
+
     /// Number of currently open mapped views.
     pub fn maps_held(&self) -> usize {
-        self.maps.len()
+        self.local_maps.len()
     }
 
     /// Returns the raw address and byte length of an open mapping (for registering with
     /// `WinMappingFaults`).
     pub fn mapping_range(&self, map: MapId) -> Option<(usize, usize)> {
-        let m = self.maps.get(&map)?;
+        let m = self.local_maps.get(&map)?;
         Some((m.view.Value as usize, m.len))
     }
 
@@ -199,6 +248,7 @@ impl WinStorage {
 
 impl Storage for WinStorage {
     fn create(&mut self, file: &str, delete_on_close: bool) -> Result<(), StoreError> {
+        self.check_stopped()?;
         let k = Self::key(file);
         // CHECK-DELTA-F12FIX-BUILD m3: close any handle we still hold on `file` before
         // `CREATE_ALWAYS` so a retry never meets its own open handle.
@@ -231,6 +281,7 @@ impl Storage for WinStorage {
     }
 
     fn write(&mut self, file: &str, offset: u64, bytes: &[u8]) -> Result<(), StoreError> {
+        self.check_stopped()?;
         let h = self.ensure_write_handle(file)?;
         let pos = i64::try_from(offset).map_err(|_| StoreError::Full)?;
         unsafe { SetFilePointerEx(h, pos, None, FILE_BEGIN) }
@@ -250,6 +301,7 @@ impl Storage for WinStorage {
     }
 
     fn set_len(&mut self, file: &str, len: u64) -> Result<(), StoreError> {
+        self.check_stopped()?;
         let h = self.ensure_write_handle(file)?;
         let pos = i64::try_from(len).map_err(|_| StoreError::Full)?;
         unsafe { SetFilePointerEx(h, pos, None, FILE_BEGIN) }
@@ -259,6 +311,7 @@ impl Storage for WinStorage {
     }
 
     fn flush(&mut self, file: &str) -> Result<(), StoreError> {
+        self.check_stopped()?;
         let h = self.ensure_write_handle(file)?;
         unsafe { FlushFileBuffers(h) }.map_err(|_| Self::map_err(unsafe { GetLastError().0 }))
     }
@@ -270,6 +323,7 @@ impl Storage for WinStorage {
     }
 
     fn map(&mut self, file: &str, delete_sharing: bool) -> Result<MapId, StoreError> {
+        self.check_stopped()?;
         let path = self.full_path(file);
         let wide = to_wide_null(&path);
         let share = if delete_sharing {
@@ -310,15 +364,17 @@ impl Storage for WinStorage {
 
         let id = self.next_map;
         self.next_map = self.next_map.wrapping_add(1).max(1);
-        self.maps.insert(
-            id,
-            MappedFile {
-                _file: file_owned,
-                _mapping: map_owned,
-                view,
-                len,
-            },
-        );
+        let mapped = Arc::new(MappedFile {
+            _file: file_owned,
+            _mapping: map_owned,
+            view,
+            len,
+        });
+        self.local_maps.insert(id, Arc::clone(&mapped));
+        self.shared_maps
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, mapped);
         Ok(id)
     }
 
@@ -327,7 +383,7 @@ impl Storage for WinStorage {
     }
 
     fn mapped(&self, map: MapId) -> Result<&[u8], StoreError> {
-        let m = self.maps.get(&map).ok_or(StoreError::Missing)?;
+        let m = self.local_maps.get(&map).ok_or(StoreError::Missing)?;
         // SAFETY: `m.view.Value` is a valid read-only mapped view of `m.len` bytes alive for
         // `&self`.
         Ok(unsafe { std::slice::from_raw_parts(m.view.Value as *const u8, m.len) })
@@ -335,13 +391,19 @@ impl Storage for WinStorage {
 
     fn view_at(&self, map: MapId, offset: u64, len: usize) -> Result<Vec<u8>, StoreError> {
         let slice = self.mapped(map)?;
-        let from = usize::try_from(offset).unwrap_or(slice.len()).min(slice.len());
+        let from = usize::try_from(offset)
+            .unwrap_or(slice.len())
+            .min(slice.len());
         let to = from.saturating_add(len).min(slice.len());
         Ok(slice[from..to].to_vec())
     }
 
     fn unmap(&mut self, map: MapId) {
-        self.maps.remove(&map);
+        self.local_maps.remove(&map);
+        self.shared_maps
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&map);
     }
 
     fn allocated(&self, file: &str) -> Result<u64, StoreError> {
@@ -490,7 +552,8 @@ impl Storage for WinStorage {
         let result = match open_del {
             Ok(raw) => {
                 let owned = OwnedHandle(raw);
-                let flags: u32 = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS;
+                let flags: u32 =
+                    FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS;
                 let ok = unsafe {
                     SetFileInformationByHandle(
                         owned.0,
@@ -529,6 +592,7 @@ impl Storage for WinStorage {
     }
 
     fn read(&self, file: &str) -> Result<Vec<u8>, StoreError> {
+        self.check_stopped()?;
         let path = self.full_path(file);
         let wide = to_wide_null(&path);
         let raw = unsafe {
@@ -601,7 +665,10 @@ impl Storage for WinStorage {
                 None,
             )
         }
-        .map_err(|_| Self::map_err(unsafe { GetLastError().0 }))?;
+        .map_err(|_| match Self::map_err(unsafe { GetLastError().0 }) {
+            StoreError::Sharing => StoreError::Locked,
+            other => other,
+        })?;
         let owned = OwnedHandle(raw);
         let mut ov = OVERLAPPED::default();
         unsafe {
@@ -622,15 +689,111 @@ impl Storage for WinStorage {
     fn free_space(&self) -> u64 {
         let wide = to_wide_null(&self.root);
         let mut avail = 0u64;
-        let ok = unsafe {
-            GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut avail), None, None)
-        }
-        .is_ok();
+        let ok =
+            unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut avail), None, None) }
+                .is_ok();
         if ok {
             avail
         } else {
             0
         }
+    }
+}
+
+/// Thread-safe handle for `flashrail-index-search` to snapshot read-only memory mappings from
+/// [`WinStorage`] under the strict lock order `shared -> shared_maps`.
+#[derive(Clone)]
+pub struct WinMapReader {
+    root: PathBuf,
+    shared_maps: Arc<RwLock<HashMap<MapId, Arc<MappedFile>>>>,
+}
+
+impl WinMapReader {
+    /// Clones the small map of `Arc<MappedFile>` handles (< 1 us) and drops the lock immediately.
+    /// Must be called while holding `Shared`'s read lock (F1.6 C2).
+    pub fn snapshot(&self) -> WinMapSnapshot {
+        let maps = self
+            .shared_maps
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        WinMapSnapshot {
+            root: self.root.clone(),
+            maps,
+        }
+    }
+}
+
+/// Immutable read-only [`Storage`] snapshot for one search query. Holds `Arc<MappedFile>` alive
+/// for the query's duration even if the writer unmaps old generations concurrently.
+pub struct WinMapSnapshot {
+    root: PathBuf,
+    maps: HashMap<MapId, Arc<MappedFile>>,
+}
+
+impl Storage for WinMapSnapshot {
+    fn create(&mut self, _file: &str, _delete_on_close: bool) -> Result<(), StoreError> {
+        Err(StoreError::Refused)
+    }
+    fn write(&mut self, _file: &str, _offset: u64, _bytes: &[u8]) -> Result<(), StoreError> {
+        Err(StoreError::Refused)
+    }
+    fn set_len(&mut self, _file: &str, _len: u64) -> Result<(), StoreError> {
+        Err(StoreError::Refused)
+    }
+    fn flush(&mut self, _file: &str) -> Result<(), StoreError> {
+        Err(StoreError::Refused)
+    }
+    fn close(&mut self, _file: &str) -> Result<(), StoreError> {
+        Ok(())
+    }
+    fn map(&mut self, _file: &str, _delete_sharing: bool) -> Result<MapId, StoreError> {
+        Err(StoreError::Refused)
+    }
+    fn view(&self, map: MapId) -> Result<Vec<u8>, StoreError> {
+        Ok(self.mapped(map)?.to_vec())
+    }
+    fn mapped(&self, map: MapId) -> Result<&[u8], StoreError> {
+        let m = self.maps.get(&map).ok_or(StoreError::Missing)?;
+        // SAFETY: `m.view.Value` is a valid read-only mapped view of `m.len` bytes kept alive by
+        // `Arc<MappedFile>` inside `self.maps` for `&self`.
+        Ok(unsafe { std::slice::from_raw_parts(m.view.Value as *const u8, m.len) })
+    }
+    fn view_at(&self, map: MapId, offset: u64, len: usize) -> Result<Vec<u8>, StoreError> {
+        let slice = self.mapped(map)?;
+        let from = usize::try_from(offset)
+            .unwrap_or(slice.len())
+            .min(slice.len());
+        let to = from.saturating_add(len).min(slice.len());
+        Ok(slice[from..to].to_vec())
+    }
+    fn unmap(&mut self, _map: MapId) {}
+    fn allocated(&self, _file: &str) -> Result<u64, StoreError> {
+        Err(StoreError::Refused)
+    }
+    fn replace(&mut self, _from: &str, _to: &str) -> Result<(), StoreError> {
+        Err(StoreError::Refused)
+    }
+    fn replace_by_move(&mut self, _from: &str, _to: &str) -> Result<(), StoreError> {
+        Err(StoreError::Refused)
+    }
+    fn delete(&mut self, _file: &str) -> Result<(), StoreError> {
+        Err(StoreError::Refused)
+    }
+    fn read(&self, _file: &str) -> Result<Vec<u8>, StoreError> {
+        Err(StoreError::Refused)
+    }
+    fn exists(&self, file: &str) -> bool {
+        self.root.join(file.replace('\\', "/")).is_file()
+    }
+    fn files(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn lock(&mut self, _owner: u32) -> Result<(), StoreError> {
+        Err(StoreError::Refused)
+    }
+    fn free_space(&self) -> u64 {
+        0
     }
 }
 

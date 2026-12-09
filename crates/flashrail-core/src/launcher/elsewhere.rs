@@ -274,13 +274,13 @@ pub fn gap_row(why: Missing) -> Row {
     let (title, subtitle) = match why {
         // One clause each: the row is read in passing, and the footer names the step.
         Missing::Indexing => ("Reading your files", "A first pass through your folders"),
+        Missing::Busy => (
+            "File index busy",
+            "Another FlashRail window holds the file index",
+        ),
         Missing::Absent => (
             "Turn on file search",
             "Flashrail is not reading any folders yet",
-        ),
-        Missing::Asleep => (
-            "Start file search",
-            "Everything is installed but not running",
         ),
     };
     let mut row = built(
@@ -298,9 +298,8 @@ pub fn gap_row(why: Missing) -> Row {
     // step Enter takes.
     row.kind = String::new();
     row.verb = match why {
-        Missing::Indexing => None,
+        Missing::Indexing | Missing::Busy => None,
         Missing::Absent => Some("Turn on"),
-        Missing::Asleep => Some("Start"),
     };
     row
 }
@@ -872,6 +871,7 @@ mod tests {
                 path: format!("C:\\{name}"),
                 is_dir: false,
                 snippet: None,
+                demoted: false,
             })
         };
         let rows = matched(
@@ -897,6 +897,7 @@ mod tests {
                 path: path.into(),
                 is_dir: false,
                 snippet: None,
+                demoted: false,
             })
         };
         let marked = |row: &Row| -> String {
@@ -944,6 +945,7 @@ mod tests {
             path: "C:\\a.txt".into(),
             is_dir: false,
             snippet: None,
+            demoted: false,
         });
         let tab = |title: &str| {
             tab_row(
@@ -997,6 +999,7 @@ mod tests {
                 name: format!("f{n}.txt"),
                 is_dir: false,
                 snippet: None,
+                demoted: false,
             })
         };
         let page = |title: &str| {
@@ -1075,6 +1078,7 @@ mod tests {
                 name: format!("f{n}.txt"),
                 is_dir: false,
                 snippet: None,
+                demoted: false,
             })
         };
         let tab = |title: &str| {
@@ -1195,8 +1199,16 @@ mod tests {
             name: "spotify-notes.txt".into(),
             is_dir: false,
             snippet: None,
+            demoted: false,
         });
-        let tab = tab_row("browser-tab:1:sp", "Spotify Web", "Edge", None, None, "1:0::x");
+        let tab = tab_row(
+            "browser-tab:1:sp",
+            "Spotify Web",
+            "Edge",
+            None,
+            None,
+            "1:0::x",
+        );
         let page = page_row(&Hit {
             title: "Spotify".into(),
             url: "https://open.spotify.com/".into(),
@@ -1392,6 +1404,7 @@ mod tests {
             path: r"D:\paint.net".into(),
             is_dir: true,
             snippet: None,
+            demoted: false,
         });
         let mut on_screen =
             with_typed_address(vec![command("app:x", "Paintbrush")], "paint.net", None);
@@ -1708,15 +1721,19 @@ mod tests {
         assert_eq!(indexing.kind, "");
         assert_eq!(indexing.verb, None);
         assert_eq!(gap_row(Missing::Absent).verb, Some("Turn on"));
-        assert_eq!(gap_row(Missing::Asleep).verb, Some("Start"));
-        assert_eq!(gap_row(Missing::Asleep).title, "Start file search");
+        assert_eq!(gap_row(Missing::Busy).verb, None);
+        assert_eq!(gap_row(Missing::Busy).title, "File index busy");
         assert_eq!(
-            gap_row(Missing::Asleep).subtitle,
-            "Everything is installed but not running"
+            gap_row(Missing::Busy).subtitle,
+            "Another FlashRail window holds the file index"
         );
         // While the files are being read there is nothing to do: no Open, and Enter does
         // nothing.
         assert_eq!(crate::launcher::footer::open_word(Some(&indexing)), None);
+        assert_eq!(
+            crate::launcher::footer::open_word(Some(&gap_row(Missing::Busy))),
+            None
+        );
         assert_eq!(
             crate::launcher::footer::open_word(Some(&gap_row(Missing::Absent))),
             Some("Turn on")
@@ -1727,6 +1744,7 @@ mod tests {
             path: "C:\\a.txt".into(),
             is_dir: false,
             snippet: None,
+            demoted: false,
         });
         assert_eq!(
             crate::launcher::footer::open_word(Some(&plain)),
@@ -1853,6 +1871,7 @@ mod tests {
             path: "C:\\notes.txt".into(),
             is_dir: false,
             snippet: None,
+            demoted: false,
         });
         assert_eq!(
             (file.id.as_str(), file.mode.as_str(), file.subtitle.as_str()),
@@ -1864,6 +1883,7 @@ mod tests {
             path: "C:\\notes.txt".into(),
             is_dir: true,
             snippet: Some("the line".into()),
+            demoted: false,
         });
         assert_eq!(found.subtitle, "the line");
 

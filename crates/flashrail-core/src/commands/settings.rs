@@ -3,7 +3,6 @@
 use crate::hotkeys::Target;
 use crate::{apply_autostart, apply_dictation, apply_window_size, same_dictation};
 
-use crate::state::PrefsState;
 use crate::{clipboard, preferences, preferences_transfer, settings_index, snippets, summon};
 
 /// The one report about pictures that would not convert.
@@ -440,9 +439,8 @@ pub(crate) async fn change_preferences(
         let (before, after) = (previous.clone(), prefs.clone());
         tokio::task::spawn_blocking(move || {
             let redo = preferences::Redo::between(&before, &after);
-            if let Some(scope) = &redo.file_roots {
-                core.catalog
-                    .re_scope(&core.threads, &core.watching, change, scope.clone());
+            if redo.file_roots.is_some() {
+                core.file_index.apply_scope(core, change, after.files);
             }
             redo
         })
@@ -1263,10 +1261,6 @@ pub async fn welcome(
             .iter()
             .map(|root| root.display().to_string())
             .collect(),
-        // Asked once, when the welcome is drawn. Both are a file test and a
-        // window lookup, and neither answer changes because somebody typed.
-        everything_running: crate::files::available(),
-        everything_installed: crate::files::installed(),
     })))
 }
 

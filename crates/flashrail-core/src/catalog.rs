@@ -1633,6 +1633,7 @@ impl Catalog {
                     path,
                     is_dir: slot.is_dir,
                     snippet: None,
+                    demoted: false,
                 }
             })
             .collect()
@@ -1773,6 +1774,7 @@ impl Catalog {
                     path,
                     is_dir: slot.is_dir,
                     snippet: None,
+                    demoted: false,
                 }
             })
             .collect()
@@ -2411,7 +2413,7 @@ fn match_case_sensitive(needle: &str, haystack: &str) -> Option<crate::registry:
 /// Zero-dependency linear-time regex matcher supporting common file search
 /// patterns (`^`, `$`, `.`, `*`, `+`, `?`, `[a-z]`, `[^a-z]`, `|`, `\.`, `\d`,
 /// `\w`, `\s`) without catastrophic backtracking.
-struct SimpleRegex {
+pub(crate) struct SimpleRegex {
     branches: Vec<RegexBranch>,
     case_sensitive: bool,
 }
@@ -2444,7 +2446,7 @@ enum RegexQuant {
 }
 
 impl SimpleRegex {
-    fn compile(pattern: &str, case_sensitive: bool) -> Option<Self> {
+    pub(crate) fn compile(pattern: &str, case_sensitive: bool) -> Option<Self> {
         if pattern.is_empty() {
             return None;
         }
@@ -2458,7 +2460,7 @@ impl SimpleRegex {
         })
     }
 
-    fn is_match(&self, text: &str) -> bool {
+    pub(crate) fn is_match(&self, text: &str) -> bool {
         let chars: Vec<char> = if self.case_sensitive {
             text.chars().collect()
         } else {

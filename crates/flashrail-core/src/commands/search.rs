@@ -1,6 +1,6 @@
 //! Searching, and opening what was found.
 
-use crate::state::{now_seconds, CatalogState};
+use crate::state::now_seconds;
 use crate::{browsers, calculator, catalog, files, registry, windowing};
 
 /// What the row offering a conversation back says underneath the question.
@@ -1831,10 +1831,6 @@ pub async fn search_elsewhere(
         (prefs.files.clone(), prefs.browsers.clone())
     };
 
-    // Cloned out of the guard so the snapshot can be handed to a task that
-    // outlives this borrow.
-    let catalog = std::sync::Arc::clone(&core.catalog.inner.load_full());
-
     /*
      * The Recent folder, read at most once every few seconds.
      *
@@ -1874,16 +1870,8 @@ pub async fn search_elsewhere(
     let (files, tabs) = tokio::join!(
         async {
             let _timing = clock.timing("files");
-            let found = matching_files(
-                core,
-                &query,
-                files_settings,
-                catalog,
-                traces,
-                searching,
-                token,
-            )
-            .await;
+            let found =
+                matching_files(core, &query, files_settings, traces, searching, token).await;
             hand_back(files_first.take(), &found);
             found
         },
@@ -1917,12 +1905,11 @@ pub async fn search_elsewhere(
     })
 }
 
-/// Files matching a query, from Flashrail's index and from Everything.
+/// Files matching a query, from FlashRail's native file index and the Recent folder.
 async fn matching_files(
     core: &'static crate::core::Core,
     query: &str,
     settings: crate::preferences::FileSearch,
-    catalog: std::sync::Arc<crate::catalog::Catalog>,
     traces: std::sync::Arc<Vec<files::Trace>>,
     searching: &crate::state::Searching,
     token: u64,
@@ -1935,15 +1922,6 @@ async fn matching_files(
 
     let wanted = settings.max_results as usize;
 
-    /*
-     * What the query asked to look for inside the files themselves.
-     *
-     * Taken out here rather than inside the index, because it is the one
-     * operator the index cannot answer: it holds names. What it does instead
-     * is narrow the field to something worth opening, so the candidate list
-     * is asked to be as wide as the content search is allowed to read rather
-     * than as wide as the window will draw.
-     */
     let bounds = crate::content::Bounds::default();
     let content = catalog::operators(&query).1.content().map(str::to_string);
     let looking_at = match content {
@@ -1951,62 +1929,41 @@ async fn matching_files(
         None => wanted,
     };
 
-    // Flashrail's own index first. It knows the folders somebody actually works in
-    // and it answers in a few milliseconds without a second program being
-    // installed, so it is the answer rather than the fallback.
-    //
-    // Narrowed by the same setting that narrows the other source. It says
-    // "only show results in", and a filter that only applied to one of two
-    // sources would be a setting that half worked, which is worse than one
-    // that does not exist.
-    let ours = catalog.search_with_options(
-        query.trim(),
-        looking_at,
-        &settings.only_in,
-        catalog::MatchOptions {
-            match_path: settings.match_path,
-            match_case: settings.match_case,
-            regex: settings.regex,
-        },
-    );
+    let claim = searching.claim(token);
+    let stop: std::sync::Arc<dyn Fn() -> bool + Send + Sync> =
+        std::sync::Arc::new(move || !claim.still_wanted());
 
-    /*
-     * Then what was open lately, which is a different question.
-     *
-     * The index answers "what is on this machine called that". The Recent
-     * folder answers "what did you have open", and the two disagree often
-     * enough to be worth both: a document under a folder nobody added as a
-     * root is not in the index at all, and the thing somebody wants is usually
-     * the thing they were just looking at.
-     *
-     * **A query that used an operator sits this out.** `ext:`, `size:` and
-     * `date:` are questions about a file's metadata, answered from numbers the
-     * index holds. The Recent folder holds shortcuts, so answering the same
-     * question of it would mean opening every one of them and then asking the
-     * disk about whatever each points at. Half-applying the operators would be
-     * worse: a `size:>1mb` that quietly listed small files from one source is a
-     * filter that cannot be trusted, which is worse than one that says less.
-     */
-    // A folder left out of the index is left out of file search: the Recent folder's answers
-    // inside one are dropped too (Everything's, in `files::search_with`), by the scope the
-    // index is wanted for now.
-    let left_out = core.catalog.wanted.load().folded();
+    let ours = core
+        .file_index
+        .search(
+            query.trim().to_string(),
+            settings.only_in.clone(),
+            looking_at,
+            catalog::MatchOptions {
+                match_path: settings.match_path,
+                match_case: settings.match_case,
+                regex: settings.regex,
+            },
+            stop,
+        )
+        .await;
+
+    let wanted_scope = core.file_index.wanted_scope();
+    let left_out = wanted_scope.folded();
     let ours = if catalog::operators(&query).1.asked_for_nothing() {
-        let lately =
-            files::from_recent(&traces, query.trim(), wanted, &settings.only_in, &left_out);
-        blend(ours, lately, query.trim(), wanted)
+        let lately = files::from_recent_with_roots(
+            &traces,
+            query.trim(),
+            wanted,
+            &settings.only_in,
+            &left_out,
+            &wanted_scope.roots,
+        );
+        blend(ours, lately, query.trim(), looking_at)
     } else {
         ours
     };
 
-    /*
-     * Then, only when asked, what is inside them.
-     *
-     * On a worker thread because it reads files, and carrying its own claim
-     * to still being wanted so a query overtaken while it reads stops within
-     * one file rather than finishing its two hundred. The bounds are in
-     * `content`; what is decided here is only which files it looks at.
-     */
     let ours = match content {
         None => ours,
         Some(needle) => {
@@ -2033,13 +1990,6 @@ async fn matching_files(
                 .unwrap_or(Ok(Vec::new()))
                 .map_err(|err| format!("looking inside those files failed: {err}"))?;
 
-            /*
-             * In the order the content search found them, which is the order
-             * the index offered them, so a name that matched well stays above
-             * one that matched poorly. The line goes on the row: it is what
-             * says whether this is the right file, and the path is already
-             * the thing every other file row shows.
-             */
             let mut lines: std::collections::HashMap<String, String> =
                 found.into_iter().map(|one| (one.path, one.line)).collect();
 
@@ -2053,74 +2003,18 @@ async fn matching_files(
         }
     };
 
-    /*
-     * Our own index is a few milliseconds and has already run. The other one
-     * is a different matter, so this is where an overtaken search stops.
-     *
-     * The rows found so far are still returned rather than thrown away: they
-     * cost nothing more, and the window will discard them if it has moved on.
-     */
-    if !searching.is_current(token) {
-        return Ok(ours.into_iter().take(wanted).collect());
-    }
-
-    // Then a whole-volume indexer, when one is running. It sees the rest of
-    // the machine, which our index deliberately does not.
-    let scoped = files::scope(&query, &settings.only_in);
-    let theirs = files_from_everything(
-        core,
-        token,
-        scoped,
-        wanted,
-        (settings.match_path, settings.match_case, settings.regex),
-    )
-    .await;
-
-    Ok(merge(ours, theirs, wanted))
+    Ok(ours.into_iter().take(wanted).collect())
 }
 
-/// What a whole-volume indexer answers the keystroke `token` asked `scoped`, `wanted` hits at
-/// most, with the match settings `matching` (path, case, regex): through `Lanes::files`, and
-/// nothing once the keystroke is overtaken, its wait included, so its place in the lane goes
-/// to the newer keystroke at once rather than after Everything's answer.
-pub async fn files_from_everything(
-    core: &'static crate::core::Core,
-    token: u64,
-    scoped: String,
-    wanted: usize,
-    matching: (bool, bool, bool),
-) -> Vec<files::FileHit> {
-    core.threads
-        .lanes
-        .files
-        .run_if(
-            || core.searching.is_current(token),
-            move || {
-                files::search_while(core, &scoped, wanted, matching, token, &|| {
-                    core.searching.is_current(token)
-                })
-            },
-        )
-        .await
-        .and_then(Result::ok)
-        .unwrap_or_default()
-}
-
-/// Two ranked lists of files made into one ranking.
+/// Two ranked lists of files (FlashRail's native index `ours` and Recent `lately`) made into
+/// one ranking (F1.6 m1):
 ///
-/// Not concatenated, and the difference matters. Flashrail's index and the Recent
-/// folder both rank with `registry::match_name`, so their classes are directly
-/// comparable, and putting one list after the other would sit a weak match from
-/// the index above an exact one from the Recent folder. That is the same fault
-/// `search_commands` had while open windows were a second list appended to the
-/// results, and the note there says it: two lists concatenated is not a ranking.
-///
-/// The sort is stable and the index goes in first, so two rows of equal class
-/// and equal length keep the index's own order and its tie-break on the path.
-///
-/// [`merge`] below is the other case and stays as it is: a whole-volume indexer
-/// ranks by its own rules, which are not these, so its answers fill in after
-/// rather than being sorted against them.
+/// - Never deduplicates index rows (`ours`) against each other so a case-sensitive folder pair
+///   (`README.md` + `readme.md`) from the index always survives intact.
+/// - Drops a Recent row when its canonical path matches an index row exactly (including through
+///   a junction) OR when its lowercase canonical path matches an index row whose lowercase form
+///   appears once in `ours`.
+/// - Stable sorts by `(MatchClass, demoted, name_len)` with index rows before Recent rows.
 pub fn blend(
     ours: Vec<files::FileHit>,
     lately: Vec<files::FileHit>,
@@ -2131,72 +2025,58 @@ pub fn blend(
         return ours.into_iter().take(limit).collect();
     }
 
-    let needle: Vec<char> = query.to_lowercase().chars().collect();
+    let mut exact_ours: std::collections::HashSet<String> =
+        std::collections::HashSet::with_capacity(ours.len());
+    let mut lower_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::with_capacity(ours.len());
+    for hit in &ours {
+        exact_ours.insert(hit.path.clone());
+        *lower_counts.entry(hit.path.to_lowercase()).or_insert(0) += 1;
+    }
 
-    let mut ranked: Vec<(registry::MatchClass, usize, files::FileHit)> = ours
+    let mut seen_lately: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let kept_lately: Vec<files::FileHit> = lately
         .into_iter()
-        .chain(lately)
-        .map(|hit| {
-            // A row that reached here matched at the source, so a miss means
-            // the two are asking slightly different questions rather than that
-            // the row is wrong. Last is the honest place for it.
-            let class = registry::match_name(&needle, &hit.name)
-                .map(|(class, _)| class)
-                .unwrap_or(registry::MatchClass::TitleTypo);
-
-            (class, hit.name.chars().count(), hit)
+        .filter(|hit| {
+            let lower = hit.path.to_lowercase();
+            if exact_ours.contains(&hit.path) {
+                return false;
+            }
+            if lower_counts.get(&lower).copied() == Some(1) {
+                return false;
+            }
+            seen_lately.insert(lower)
         })
         .collect();
 
-    ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut out = Vec::with_capacity(limit.min(ranked.len()));
-
-    for (_, _, hit) in ranked {
-        if out.len() >= limit {
-            break;
-        }
-
-        if seen.insert(hit.path.to_lowercase()) {
-            out.push(hit);
-        }
+    if kept_lately.is_empty() {
+        return ours.into_iter().take(limit).collect();
     }
 
-    out
-}
+    let needle: Vec<char> = query.to_lowercase().chars().collect();
+    let mut ranked: Vec<(registry::MatchClass, bool, usize, files::FileHit)> = ours
+        .into_iter()
+        .chain(kept_lately)
+        .map(|hit| {
+            let class = registry::match_name(&needle, &hit.name)
+                .map(|(class, _)| class)
+                .unwrap_or(registry::MatchClass::TitleTypo);
+            let len = hit.name.chars().count();
+            (class, hit.demoted, len, hit)
+        })
+        .collect();
 
-/// Puts two sets of file results together without repeating anything.
-///
-/// Ours first and in its own order, because it ranks with the same code as
-/// every other row and a whole-volume indexer has its own idea of relevance
-/// that does not agree. Theirs fills the rest, which is where anything outside
-/// the indexed folders comes from.
-///
-/// Paths are compared case-insensitively: Windows does, and the same file
-/// arriving from both sources under different capitalisation would otherwise
-/// be listed twice.
-pub fn merge(
-    ours: Vec<files::FileHit>,
-    theirs: Vec<files::FileHit>,
-    limit: usize,
-) -> Vec<files::FileHit> {
-    let mut seen: std::collections::HashSet<String> =
-        ours.iter().map(|hit| hit.path.to_lowercase()).collect();
-    let mut out = ours;
+    ranked.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
 
-    for hit in theirs {
-        if out.len() >= limit {
-            break;
-        }
-
-        if seen.insert(hit.path.to_lowercase()) {
-            out.push(hit);
-        }
-    }
-
-    out.truncate(limit);
-    out
+    ranked
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, _, hit)| hit)
+        .collect()
 }
 
 /// Finishes a path somebody is part way through typing.
@@ -2241,8 +2121,9 @@ pub async fn file_search_missing(
 
     Ok(files::missing(
         enabled,
-        core.catalog.inner.load().len(),
-        busy(&core.catalog),
+        core.file_index.entry_count(),
+        core.file_index.is_building(),
+        core.file_index.is_busy_locked(),
     ))
 }
 
@@ -2260,67 +2141,29 @@ pub fn index_building(core: &'static crate::core::Core) -> bool {
         .load(std::sync::atomic::Ordering::Acquire)
 }
 
-/// Starts the whole-drive indexer that is already on this machine.
-///
-/// Its own command rather than a branch of `start_file_search`, which answers
-/// the question "what is stopping file search from answering" and rightly says
-/// nothing at all when Flashrail's own index is working. This is the other case:
-/// file search answers, and there is still a program sitting closed that would
-/// see the rest of the machine.
-pub async fn start_everything(core: &'static crate::core::Core) -> Result<String, String> {
-    files::start(core).map(|()| "Starting whole drive search.".to_string())
-}
-
-/// Whether the index is being rebuilt right now.
-fn busy(catalog: &CatalogState) -> bool {
-    catalog.building.load(std::sync::atomic::Ordering::Acquire)
-}
-
 /// Does whatever the thing standing in the way needs.
-///
-/// One command rather than two, because the launcher offers one row and the
-/// row does the right thing. Which of the two it is was already decided by
-/// [`files::missing`], and asking again here keeps the decision in one place.
-///
-/// Nothing here installs anything. It used to, and the row that ran it said
-/// something else entirely while it did; see the `Absent` arm below.
 pub async fn start_file_search(core: &'static crate::core::Core) -> Result<String, String> {
-    let (state, catalog) = (&core.prefs, &core.catalog);
-    let enabled = state.inner.lock().await.files.enabled;
-    let indexed = catalog.inner.load().len();
+    let enabled = core.prefs.inner.lock().await.files.enabled;
+    let indexed = core.file_index.entry_count();
+    let building = core.file_index.is_building();
+    let busy = core.file_index.is_busy_locked();
 
-    match files::missing(enabled, indexed, busy(catalog)) {
+    match files::missing(enabled, indexed, building, busy) {
         Some(files::Missing::Indexing) => Ok("Still reading your files.".to_string()),
-        None => Ok("File search is already working.".to_string()),
-        Some(files::Missing::Asleep) => {
-            files::start(core).map(|()| "Starting file search.".to_string())
+        Some(files::Missing::Busy) => {
+            Ok("The file index is busy in another FlashRail window.".to_string())
         }
-        /*
-         * Flashrail's own index, turned on.
-         *
-         * This used to run winget and install Everything, a program the row
-         * does not mention: it says "Flashrail is not indexing any folders" and
-         * offers to set that up, and choosing it opened a console window
-         * installing something else. A launcher row that installs third party
-         * software without saying so is not a row anybody should be able to
-         * press by accident.
-         *
-         * Flashrail has an index of its own and this is what it is for. Everything
-         * is still used when it happens to be running, and adding it is a
-         * choice somebody can make in Settings, where the drive list already
-         * lives and where it can be described honestly.
-         */
+        None => Ok("File search is already working.".to_string()),
         Some(files::Missing::Absent) => turn_the_index_on(core).await,
     }
 }
 
-/// Turns Flashrail's own index on, as the row offered when it indexes no folders does: saved,
-/// then the folders it covers watched and walked (`CatalogState::re_scope`, the watcher first),
-/// unless a later change's scope already is applied.
+/// Turns FlashRail's native file index on, persists the preference, and applies the scope
+/// monotonically to [`crate::file_index::FileIndex`].
 #[doc(hidden)]
 pub async fn turn_the_index_on(core: &'static crate::core::Core) -> Result<String, String> {
-    let (state, catalog, watching) = (&core.prefs, &core.catalog, &core.watching);
-    let (files, change) = {
+    let state = &core.prefs;
+    let (prefs_snapshot, files, change) = {
         let mut prefs = state.inner.lock().await;
         let change = state
             .stamp(&prefs)
@@ -2332,83 +2175,113 @@ pub async fn turn_the_index_on(core: &'static crate::core::Core) -> Result<Strin
             .save(&prefs, change)
             .map_err(|err| format!("Could not save: {err}"))?;
 
-        (prefs.files.clone(), change)
+        (prefs.clone(), prefs.files.clone(), change)
     };
-    // Resolved against the disk off the preferences' lock and the runtime's workers.
     tokio::task::spawn_blocking(move || {
-        catalog.re_scope(&core.threads, watching, change, files.indexed_scope());
+        core.file_index.apply_scope(core, change, files);
     })
     .await
     .map_err(|err| format!("Could not read the folders: {err}"))?;
+    core.bus
+        .publish::<crate::commands::settings::PreferencesChanged>(prefs_snapshot);
 
     Ok("Reading your files. This happens once.".to_string())
 }
 
-/// Every mounted drive, and whether Flashrail is indexing it.
+/// Every mounted drive, and whether FlashRail is indexing it.
 ///
-/// Asked when the settings that show them are opened, never on a timer. A
-/// drive appearing is something a person did, and they are looking at the
-/// list when they do it.
+/// Under whole-machine indexing (D196/D308), fixed drives are indexed by default whenever
+/// `files.index` is true unless explicitly excluded in `excluded_folders`.
 pub async fn list_drives(
     core: &'static crate::core::Core,
 ) -> Result<Vec<crate::catalog::Drive>, String> {
-    let roots = core.prefs.inner.lock().await.files.indexed_roots();
-
-    Ok(crate::catalog::drives(&roots))
+    let files = core.prefs.inner.lock().await.files.clone();
+    let roots = files.indexed_roots();
+    let mut drives = crate::catalog::drives(&roots);
+    for drive in &mut drives {
+        let excluded = files
+            .excluded_folders
+            .iter()
+            .any(|ex| crate::catalog::same_folder(ex, &drive.root));
+        if !files.index {
+            drive.indexed = false;
+        } else if excluded {
+            drive.indexed = false;
+        } else if drive.kind == crate::catalog::Kind::Fixed {
+            drive.indexed = true;
+        }
+    }
+    Ok(drives)
 }
 
-/// Starts or stops indexing one folder, and rebuilds either way.
+/// Starts or stops indexing one folder or drive, and applies the updated scope monotonically.
 ///
-/// One command for both directions because the settings offer one switch. What
-/// it does is decided by what the folder is now, not by what the window
-/// believed when it drew itself.
+/// Toggling a fixed drive off excludes it via `excluded_folders` (without flipping
+/// `files.index = false`, preserving all other fixed drives); toggling it back on removes the
+/// exclusion and ensures `files.index = true` (F1.6 Round 2 M2).
 pub async fn index_folder(
     core: &'static crate::core::Core,
     path: String,
     wanted: bool,
 ) -> Result<Vec<String>, String> {
-    let (state, catalog, watching) = (&core.prefs, &core.catalog, &core.watching);
+    let state = &core.prefs;
     let path = path.trim().to_string();
     if path.is_empty() {
         return Err("No folder given.".to_string());
     }
 
-    let (roots, snapshot, change) = {
+    let is_fixed_drive = crate::catalog::drives(&[]).into_iter().any(|d| {
+        d.kind == crate::catalog::Kind::Fixed && crate::catalog::same_folder(&d.root, &path)
+    });
+
+    let (files_next, snapshot, change) = {
         let mut prefs = state.inner.lock().await;
         let change = state
             .stamp(&prefs)
             .map_err(|err| format!("Could not save: {err}"))?;
 
-        // Written into the list as it was given, but compared without case or
-        // trailing separators, since `C:/` and `C:\` are the same folder and
-        // adding both would index it twice.
-        let already = prefs
+        let root_pos = prefs
             .files
             .roots
             .iter()
             .position(|root| crate::catalog::same_folder(root, &path));
+        let excl_pos = prefs
+            .files
+            .excluded_folders
+            .iter()
+            .position(|ex| crate::catalog::same_folder(ex, &path));
 
-        match (wanted, already) {
-            (true, None) => prefs.files.roots.push(path),
-            (false, Some(at)) => {
-                prefs.files.roots.remove(at);
+        let mut changed = false;
+        if wanted {
+            if let Some(at) = excl_pos {
+                prefs.files.excluded_folders.remove(at);
+                changed = true;
             }
-            // Already as asked. Falling through would rebuild for nothing.
-            _ => return Ok(prefs.files.roots.clone()),
-        }
-
-        // Empty means the home folder, which is not the same as indexing
-        // nothing. Somebody who removes their last root means to stop, so it
-        // is written down rather than left to be read as the default.
-        if prefs.files.roots.is_empty() {
-            prefs.files.index = false;
+            if !is_fixed_drive && root_pos.is_none() {
+                prefs.files.roots.push(path);
+                changed = true;
+            }
+            if !prefs.files.index {
+                prefs.files.index = true;
+                changed = true;
+            }
         } else {
-            prefs.files.index = true;
+            if let Some(at) = root_pos {
+                prefs.files.roots.remove(at);
+                changed = true;
+            }
+            if is_fixed_drive {
+                if excl_pos.is_none() {
+                    prefs.files.excluded_folders.push(path);
+                    changed = true;
+                }
+            }
         }
 
-        // Reported rather than dropped. A change that cannot be written down
-        // comes back on the next start, and silently indexing a folder
-        // somebody removed is worse than saying the save failed.
+        if !changed {
+            return Ok(prefs.files.roots.clone());
+        }
+
         state
             .save(&prefs, change)
             .map_err(|err| format!("Could not save: {err}"))?;
@@ -2416,14 +2289,9 @@ pub async fn index_folder(
         (prefs.files.clone(), prefs.clone(), change)
     };
 
-    // Resolved against the disk on the blocking pool, not on a runtime worker. The watcher
-    // follows the folders. Without this it kept watching whatever the list held at startup, so
-    // a folder added here was walked once and then never noticed again, and a folder removed
-    // went on waking the index up. Unless a later change's scope already is applied.
-    let listed = roots.roots.clone();
+    let listed = files_next.roots.clone();
     tokio::task::spawn_blocking(move || {
-        let indexed = roots.indexed_scope();
-        catalog.re_scope(&core.threads, watching, change, indexed);
+        core.file_index.apply_scope(core, change, files_next);
     })
     .await
     .map_err(|err| format!("Could not read the folders: {err}"))?;
@@ -2998,6 +2866,7 @@ mod tests {
             path: r"C:\a.txt".into(),
             is_dir: false,
             snippet: None,
+            demoted: false,
         };
         super::hand_back(hand(&handed), &Ok(vec![hit]));
         assert_eq!(*handed.lock().expect("handed"), Some(1));

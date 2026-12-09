@@ -52,6 +52,10 @@ use super::handles::{CountedHandle, DrainOutcome, VolumeHandles};
 use super::port::CompletionPort;
 use crate::platform::{Addressing, FolderKey, SourceKind, UnitId, UnitInfo, Volumes};
 
+/// IOCP completion key posted by [`VolumeWatcher`] on `DBT_DEVICEARRIVAL` /
+/// `DBT_DEVICEREMOVECOMPLETE` so `flashrail-index` re-derives volumes immediately (F1.6 M1).
+pub const WAKE_VOLUME_EVENT: usize = 0x564F_4C45;
+
 /// Windows drive type constants (`GetDriveTypeW`).
 pub const DRIVE_UNKNOWN: u32 = 0;
 pub const DRIVE_NO_ROOT_DIR: u32 = 1;
@@ -279,7 +283,11 @@ pub fn display_mount(mounts: &[String]) -> Option<String> {
     }
     mounts
         .iter()
-        .min_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.as_bytes().cmp(b.as_bytes())))
+        .min_by(|a, b| {
+            a.len()
+                .cmp(&b.len())
+                .then_with(|| a.as_bytes().cmp(b.as_bytes()))
+        })
         .map(|m| normalize_mount_display(m))
 }
 
@@ -376,11 +384,13 @@ struct VolumeSlot {
 struct NetworkSlot {
     id: UnitId,
     unc_root: String,
+    handles: Arc<VolumeHandles>,
     present: Arc<Mutex<NetworkProbeState>>,
 }
 
 struct NetworkProbeState {
     last_known: bool,
+    probed: bool,
     in_flight: bool,
     started: Option<Instant>,
 }
@@ -464,8 +474,10 @@ impl<O: VolumeOs> WinVolumes<O> {
                         NetworkSlot {
                             id,
                             unc_root: unc,
+                            handles: Arc::new(VolumeHandles::new()),
                             present: Arc::new(Mutex::new(NetworkProbeState {
                                 last_known: false,
+                                probed: false,
                                 in_flight: false,
                                 started: None,
                             })),
@@ -477,17 +489,34 @@ impl<O: VolumeOs> WinVolumes<O> {
         self.network.retain(|k, _| wanted_unc.contains(k));
     }
 
+    /// Marks every registered network share for one fresh reachability probe on the next
+    /// [`Volumes::derive`] call (invoked on explicit OS device/volume events, never on
+    /// `WAKE_PROBE_DONE`, so steady-state probing never spins; F1.6 Round 2 C1).
+    pub fn mark_network_reprobe(&mut self) {
+        for net in self.network.values() {
+            let mut st = net.present.lock().unwrap_or_else(|e| e.into_inner());
+            if !st.in_flight {
+                st.probed = false;
+            }
+        }
+    }
+
     fn alloc_id(&mut self) -> UnitId {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
         id
     }
 
-    /// Returns the `VolumeHandles` pool for a local unit (used by `WinLister` and F1.5 sources).
+    /// Returns the `VolumeHandles` pool for a local or network unit (used by `WinLister` and F1.5 sources).
     pub fn handles_of(&self, unit: UnitId) -> Option<Arc<VolumeHandles>> {
-        let guid = self.id_to_guid.get(&unit)?;
-        let slot = self.by_guid.get(guid)?;
-        Some(Arc::clone(&slot.handles))
+        if let Some(guid) = self.id_to_guid.get(&unit) {
+            let slot = self.by_guid.get(guid)?;
+            return Some(Arc::clone(&slot.handles));
+        }
+        self.network
+            .values()
+            .find(|slot| slot.id == unit)
+            .map(|slot| Arc::clone(&slot.handles))
     }
 
     /// Returns the synchronous root handle raw value for an NTFS unit (for `OpenFileById` hint),
@@ -697,11 +726,19 @@ impl<O: VolumeOs> WinVolumes<O> {
                 let mut st = net.present.lock().unwrap_or_else(|e| e.into_inner());
                 if st.in_flight {
                     if st.started.is_some_and(|s| s.elapsed() >= deadline) {
-                        // Past 2 s deadline -> absent while probe hangs (design 3.7).
+                        // Past 2 s deadline -> absent while probe hangs (design 3.7); clear
+                        // `last_known` so an eventual `ok = true` sees `changed == true` and
+                        // posts `WAKE_PROBE_DONE` (F1.6 Round 3 m1).
+                        st.last_known = false;
                         present = false;
                     } else {
                         present = st.last_known;
                     }
+                    should_spawn = false;
+                } else if st.probed {
+                    // Already probed at steady state: return cached presence without spawning a
+                    // new probe thread (prevents infinite WAKE_PROBE_DONE spin loop, F1.6 C1).
+                    present = st.last_known;
                     should_spawn = false;
                 } else {
                     present = st.last_known;
@@ -720,19 +757,31 @@ impl<O: VolumeOs> WinVolumes<O> {
                     .spawn(move || {
                         let ok = os.probe_network_root(&unc);
                         let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
+                        let changed = g.last_known != ok;
                         g.last_known = ok;
+                        g.probed = true;
                         g.in_flight = false;
                         g.started = None;
                         drop(g);
-                        if let Some(p) = port {
-                            let _ = p.post(WAKE_PROBE_DONE, 0, 0);
+                        if changed {
+                            if let Some(p) = port {
+                                let _ = p.post(WAKE_PROBE_DONE, 0, 0);
+                            }
                         }
                     });
             }
             out.push(UnitInfo {
                 id: net.id,
-                mounts: vec![net.unc_root.clone()],
-                display: net.unc_root.clone(),
+                mounts: if present {
+                    vec![net.unc_root.clone()]
+                } else {
+                    Vec::new()
+                },
+                display: if present {
+                    net.unc_root.clone()
+                } else {
+                    String::new()
+                },
                 fs: "SMB".to_string(),
                 fixed: false,
                 addressing: Addressing::Path,
@@ -841,7 +890,9 @@ impl<O: VolumeOs> Volumes for WinVolumes<O> {
             if !slot.os_present {
                 continue;
             }
-            let is_sys_or_home = sys_guid.as_deref().is_some_and(|g| g.eq_ignore_ascii_case(guid))
+            let is_sys_or_home = sys_guid
+                .as_deref()
+                .is_some_and(|g| g.eq_ignore_ascii_case(guid))
                 || home_guid
                     .as_deref()
                     .is_some_and(|g| g.eq_ignore_ascii_case(guid));
@@ -908,8 +959,19 @@ impl<O: VolumeOs> Volumes for WinVolumes<O> {
             };
             out.push(UnitInfo {
                 id: slot.id,
-                mounts: slot.mounts.iter().map(|m| normalize_mount_display(m)).collect(),
-                display: slot.display.clone(),
+                mounts: if present {
+                    slot.mounts
+                        .iter()
+                        .map(|m| normalize_mount_display(m))
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+                display: if present {
+                    slot.display.clone()
+                } else {
+                    String::new()
+                },
                 fs: slot.identity.fs.clone(),
                 fixed,
                 addressing,
@@ -946,7 +1008,9 @@ impl<O: VolumeOs> Volumes for WinVolumes<O> {
             if net.id == unit {
                 let g = net.present.lock().unwrap_or_else(|e| e.into_inner());
                 return g.last_known
-                    && !(g.in_flight && g.started.is_some_and(|s| s.elapsed() >= self.probe_deadline));
+                    && !(g.in_flight
+                        && g.started
+                            .is_some_and(|s| s.elapsed() >= self.probe_deadline));
             }
         }
         false
@@ -962,12 +1026,205 @@ fn normalize_guid(guid: &str) -> String {
 }
 
 fn to_wide_null(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 fn from_wide_nul(buf: &[u16]) -> String {
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..end])
+}
+
+/// Hidden top-level Win32 message window listening for `WM_DEVICECHANGE` volume arrival/removal
+/// (`GUID_DEVINTERFACE_VOLUME` via `RegisterDeviceNotificationW` + broadcast `WM_DEVICECHANGE`)
+/// and posting [`WAKE_VOLUME_EVENT`] to the index IOCP port (F1.6 M1).
+///
+/// Uses a hidden top-level window (NOT `HWND_MESSAGE`, which never receives broadcast
+/// `WM_DEVICECHANGE`). `Drop` posts `WM_CLOSE` to the watcher HWND so the watcher thread runs
+/// `UnregisterDeviceNotification`, `DestroyWindow`, and `PostQuitMessage(0)` and joins cleanly
+/// inside `SHUTDOWN_BOUND`.
+pub struct VolumeWatcher {
+    hwnd: isize,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl VolumeWatcher {
+    pub fn start(port: CompletionPort) -> Option<Self> {
+        use std::sync::mpsc;
+        let (tx, rx) = mpsc::channel::<isize>();
+        let thread = std::thread::Builder::new()
+            .name("flashrail-volume-watch".to_string())
+            .spawn(move || volume_watch_loop(port, tx))
+            .ok()?;
+        let hwnd = rx.recv().unwrap_or(0);
+        if hwnd == 0 {
+            let _ = thread.join();
+            return None;
+        }
+        Some(Self {
+            hwnd,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for VolumeWatcher {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+        if self.hwnd != 0 {
+            let hwnd = HWND(self.hwnd as *mut std::ffi::c_void);
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+struct WatcherCtx {
+    port: CompletionPort,
+    dev_notify: windows::Win32::UI::WindowsAndMessaging::HDEVNOTIFY,
+}
+
+fn volume_watch_loop(port: CompletionPort, ready: std::sync::mpsc::Sender<isize>) {
+    use std::ffi::c_void;
+    use windows::core::GUID;
+    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+        GetWindowLongPtrW, PostQuitMessage, RegisterClassW, RegisterDeviceNotificationW,
+        SetWindowLongPtrW, TranslateMessage, UnregisterDeviceNotification,
+        DEVICE_NOTIFY_WINDOW_HANDLE, GWLP_USERDATA, HDEVNOTIFY, MSG, WINDOW_EX_STYLE, WM_CLOSE,
+        WM_DESTROY, WM_DEVICECHANGE, WNDCLASSW, WS_OVERLAPPED,
+    };
+
+    const DBT_DEVICEARRIVAL: usize = 0x8000;
+    const DBT_DEVICEREMOVECOMPLETE: usize = 0x8004;
+    const DBT_DEVTYP_DEVICEINTERFACE: u32 = 5;
+    const GUID_DEVINTERFACE_VOLUME: GUID =
+        GUID::from_u128(0x53f5_630d_b6bf_11d0_94f2_00a0_c91e_fb8b);
+
+    #[repr(C)]
+    struct DevBroadcastDeviceInterfaceW {
+        size: u32,
+        devicetype: u32,
+        reserved: u32,
+        classguid: GUID,
+        name: [u16; 1],
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_DEVICECHANGE => {
+                if wparam.0 == DBT_DEVICEARRIVAL || wparam.0 == DBT_DEVICEREMOVECOMPLETE {
+                    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WatcherCtx;
+                    if !ptr.is_null() {
+                        let ctx = &*ptr;
+                        let _ = ctx.port.post(WAKE_VOLUME_EVENT, wparam.0 as u32, 0);
+                    }
+                }
+                LRESULT(1)
+            }
+            WM_CLOSE => {
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WatcherCtx;
+                if !ptr.is_null() {
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                    let ctx = Box::from_raw(ptr);
+                    if !ctx.dev_notify.is_invalid() {
+                        let _ = UnregisterDeviceNotification(ctx.dev_notify);
+                    }
+                }
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    let hmodule = match unsafe { GetModuleHandleW(None) } {
+        Ok(m) => m,
+        Err(_) => {
+            let _ = ready.send(0);
+            return;
+        }
+    };
+    let hinstance = HINSTANCE(hmodule.0);
+    let class_name: Vec<u16> = "FlashRailVolumeWatch\0".encode_utf16().collect();
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(wnd_proc),
+        hInstance: hinstance,
+        lpszClassName: PCWSTR(class_name.as_ptr()),
+        ..Default::default()
+    };
+    unsafe {
+        let _ = RegisterClassW(&wc);
+    }
+    let hwnd = match unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(class_name.as_ptr()),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(hinstance),
+            None,
+        )
+    } {
+        Ok(h) if !h.0.is_null() => h,
+        _ => {
+            let _ = ready.send(0);
+            return;
+        }
+    };
+
+    let filter = DevBroadcastDeviceInterfaceW {
+        size: std::mem::size_of::<DevBroadcastDeviceInterfaceW>() as u32,
+        devicetype: DBT_DEVTYP_DEVICEINTERFACE,
+        reserved: 0,
+        classguid: GUID_DEVINTERFACE_VOLUME,
+        name: [0],
+    };
+    let dev_notify = unsafe {
+        RegisterDeviceNotificationW(
+            HANDLE(hwnd.0),
+            (&filter as *const DevBroadcastDeviceInterfaceW) as *const c_void,
+            DEVICE_NOTIFY_WINDOW_HANDLE,
+        )
+        .unwrap_or(HDEVNOTIFY(std::ptr::null_mut()))
+    };
+    let ctx = Box::new(WatcherCtx { port, dev_notify });
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(ctx) as isize);
+    }
+    let _ = ready.send(hwnd.0 as isize);
+
+    let mut msg = MSG::default();
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
 }
 
 /// Real Win32 implementation of [`VolumeOs`].
@@ -985,10 +1242,9 @@ impl RealVolumeOs {
         }
         let mut guid_buf = vec![0u16; 128];
         // SAFETY: `mount_buf` is NUL-terminated from `GetVolumePathNameW`.
-        let ok2 = unsafe {
-            GetVolumeNameForVolumeMountPointW(PCWSTR(mount_buf.as_ptr()), &mut guid_buf)
-        }
-        .is_ok();
+        let ok2 =
+            unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(mount_buf.as_ptr()), &mut guid_buf) }
+                .is_ok();
         if !ok2 {
             return None;
         }
@@ -1107,7 +1363,8 @@ impl RealVolumeOs {
             return Err(ERROR_INSUFFICIENT_BUFFER.0);
         }
         // SAFETY: `buf` is at least `size_of::<STORAGE_DEVICE_DESCRIPTOR>()`; read unaligned.
-        let desc = unsafe { std::ptr::read_unaligned(buf.as_ptr() as *const STORAGE_DEVICE_DESCRIPTOR) };
+        let desc =
+            unsafe { std::ptr::read_unaligned(buf.as_ptr() as *const STORAGE_DEVICE_DESCRIPTOR) };
         let bus_i32 = desc.BusType.0;
         Ok(DiskExtentBus {
             disk_number,
@@ -1150,7 +1407,8 @@ impl VolumeOs for RealVolumeOs {
                         let used = (ret_len as usize).min(pbuf.len());
                         let mut start = 0;
                         while start < used {
-                            let Some(rel_end) = pbuf[start..used].iter().position(|&c| c == 0) else {
+                            let Some(rel_end) = pbuf[start..used].iter().position(|&c| c == 0)
+                            else {
                                 break;
                             };
                             if rel_end == 0 {
@@ -1285,7 +1543,8 @@ impl VolumeOs for RealVolumeOs {
                 Ok(n) => break n,
                 Err(code) if code == ERROR_MORE_DATA.0 => {
                     if buf.len() >= 4 {
-                        let count = u32::from_le_bytes(buf[0..4].try_into().unwrap_or([0; 4])) as usize;
+                        let count =
+                            u32::from_le_bytes(buf[0..4].try_into().unwrap_or([0; 4])) as usize;
                         let needed = 8 + count.saturating_mul(24) + 32;
                         if needed > buf.len() && needed <= 1024 * 1024 {
                             buf.resize(needed, 0);
@@ -1313,7 +1572,9 @@ impl VolumeOs for RealVolumeOs {
             if off + 4 > ext_len {
                 break;
             }
-            disk_nums.push(u32::from_le_bytes(buf[off..off + 4].try_into().unwrap_or([0; 4])));
+            disk_nums.push(u32::from_le_bytes(
+                buf[off..off + 4].try_into().unwrap_or([0; 4]),
+            ));
         }
         if disk_nums.is_empty() {
             return ProbeAnswer::Refused(1);

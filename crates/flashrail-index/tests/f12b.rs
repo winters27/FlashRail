@@ -266,8 +266,15 @@ fn a_list_without_its_scope_is_withdrawn() {
             !fake.store.exists(&storage::current_name(0)),
             "{what}: the pair is still named"
         );
-        assert_eq!(fake.store.maps_held(), 0, "{what}: the base is still mapped");
-        assert!(fake.faults.ranges.is_empty(), "{what}: its ranges are still there");
+        assert_eq!(
+            fake.store.maps_held(),
+            0,
+            "{what}: the base is still mapped"
+        );
+        assert!(
+            fake.faults.ranges.is_empty(),
+            "{what}: its ranges are still there"
+        );
     }
 }
 
@@ -309,7 +316,11 @@ fn a_scope_goes_before_the_records_made_under_it() {
         .expect("the exclusion");
     let end = index.pair(0).expect("a pair").2;
     assert!(!batch(&mut index, &mut fake, vec![d(&["a.txt"])]));
-    assert_eq!(index.pair(0).expect("a pair").2, end, "an equal listing wrote");
+    assert_eq!(
+        index.pair(0).expect("a pair").2,
+        end,
+        "an equal listing wrote"
+    );
     let before = kinds(&list_of(&index, &fake)).len();
     assert!(batch(&mut index, &mut fake, vec![d(&["a.txt", "b.txt"])]));
     assert!(batch(&mut index, &mut fake, vec![d(&["a.txt"])]));
@@ -322,15 +333,26 @@ fn a_scope_goes_before_the_records_made_under_it() {
         .set_scope(&mut fake, excluding(&["C:\\Other"]))
         .expect("another");
     settle(&mut index, &mut fake);
-    assert_eq!(index.pair(0).expect("a pair").0, 1, "the rebuild did not install");
+    assert_eq!(
+        index.pair(0).expect("a pair").0,
+        1,
+        "the rebuild did not install"
+    );
     assert_eq!(kinds(&list_of(&index, &fake)), [SCOPE, COMMIT]);
     assert!(batch(&mut index, &mut fake, vec![d(&["a.txt", "c.txt"])]));
-    assert_eq!(kinds(&list_of(&index, &fake)), [SCOPE, COMMIT, REPL, COMMIT]);
+    assert_eq!(
+        kinds(&list_of(&index, &fake)),
+        [SCOPE, COMMIT, REPL, COMMIT]
+    );
     // The rewrite, with another owed.
     index.set_scope(&mut fake, scope()).expect("none");
     index.start(false);
     settle(&mut index, &mut fake);
-    assert_eq!(index.pair(0).expect("a pair").1, 1, "the rewrite did not install");
+    assert_eq!(
+        index.pair(0).expect("a pair").1,
+        1,
+        "the rewrite did not install"
+    );
     assert_eq!(kinds(&list_of(&index, &fake)), [SCOPE, REPL, COMMIT]);
     let shown = paths(&index, &fake);
     ended(index, &mut fake);
@@ -351,22 +373,44 @@ fn exclusions_in_two_orders_are_equal_and_append_nothing() {
     let mut index = first(&mut fake, excluding(&["C:\\B\\X", "C:\\A", "C:\\B"]));
     let before = kinds(&list_of(&index, &fake)).len();
     index
-        .set_scope(&mut fake, excluding(&["C:\\a", "c:/b", "C:\\A", "C:\\B\\x\\"]))
+        .set_scope(
+            &mut fake,
+            excluding(&["C:\\a", "c:/b", "C:\\A", "C:\\B\\x\\"]),
+        )
         .expect("the same set");
     assert!(batch(&mut index, &mut fake, vec![d(&["a.txt", "b.txt"])]));
     assert_eq!(kinds(&list_of(&index, &fake))[before..], [REPL, COMMIT]);
     let one = Trie::of(vec![vec!["B".into()], vec!["A".into(), "X".into()]]);
-    let two = Trie::of(vec![vec!["A".into(), "X".into()], vec!["B".into()], vec!["B".into()]]);
+    let two = Trie::of(vec![
+        vec!["A".into(), "X".into()],
+        vec!["B".into()],
+        vec!["B".into()],
+    ]);
     assert_eq!(one, two);
-    assert_eq!(one.paths(), [vec!["A".to_string(), "X".into()], vec!["B".into()]]);
+    assert_eq!(
+        one.paths(),
+        [vec!["A".to_string(), "X".into()], vec!["B".into()]]
+    );
     // Which of the settings' roots a root is, is not part of it.
     let root = RootPath {
         names: vec![b"A".to_vec()],
         clears: true,
         written: 1,
     };
-    assert_eq!(root, RootPath { written: 2, ..root.clone() });
-    assert_ne!(root, RootPath { clears: false, ..root.clone() });
+    assert_eq!(
+        root,
+        RootPath {
+            written: 2,
+            ..root.clone()
+        }
+    );
+    assert_ne!(
+        root,
+        RootPath {
+            clears: false,
+            ..root.clone()
+        }
+    );
 }
 
 fn full_scope() -> StoredScope {
@@ -547,7 +591,10 @@ fn a_commit_carries_its_pending_set() {
     };
     let bytes = header.encode();
     assert_eq!(bytes.len(), HEADER);
-    assert!(ListHeader::decode(&bytes).is_some(), "the pending set ran past the header's sector");
+    assert!(
+        ListHeader::decode(&bytes).is_some(),
+        "the pending set ran past the header's sector"
+    );
     let read = ListHeader::decode(&bytes).expect("a header");
     assert_eq!((read.unit, read.base, read.list, read.floor), (3, 4, 5, 6));
     assert!(read.last.pending.is_empty());
@@ -590,8 +637,12 @@ fn the_decoder_refuses() {
     };
     edit("0x40", &repl, &|bytes| bytes[one] |= 0x40);
     edit("kind 7", &repl, &|bytes| bytes[one] = 7);
-    edit("a placed of 0", &repl, &|bytes| bytes[two + 17..two + 25].fill(0));
-    edit("an entered of 0", &repl, &|bytes| bytes[two + 25..two + 33].fill(0));
+    edit("a placed of 0", &repl, &|bytes| {
+        bytes[two + 17..two + 25].fill(0)
+    });
+    edit("an entered of 0", &repl, &|bytes| {
+        bytes[two + 25..two + 33].fill(0)
+    });
     edit("a byte after a REPL", &repl, &|bytes| bytes.push(0));
 
     let commit = body(
@@ -660,7 +711,10 @@ fn resolve_gives_each_path_to_its_deepest_mount() {
     assert_eq!(mnt.excluded.paths(), [folded(&["DEEP", "IN"])]);
     let data = resolve(&settings, &mounts, 2).expect("D:");
     assert_eq!(data.roots[0].names, [name("x"), name("Y")]);
-    assert_eq!((data.roots[1].names.len(), data.roots[1].clears), (0, false));
+    assert_eq!(
+        (data.roots[1].names.len(), data.roots[1].clears),
+        (0, false)
+    );
     assert_eq!(data.roots[1].written, 3);
     assert!(data.excluded.root());
     assert_eq!(resolve(&settings, &mounts, 3), None, "a unit with no mount");
@@ -681,11 +735,7 @@ fn resolve_gives_each_path_to_its_deepest_mount() {
 #[test]
 fn a_base_holds_its_scope_s_digest() {
     let mounts = [(0, "C:")];
-    let digest = |scope: &Scope| {
-        resolve(scope, &mounts, 0)
-            .expect("C:")
-            .digest()
-    };
+    let digest = |scope: &Scope| resolve(scope, &mounts, 0).expect("C:").digest();
     let named = Scope {
         roots: vec!["C:\\".into(), "C:\\D".into()],
         ..scope()
@@ -698,7 +748,12 @@ fn a_base_holds_its_scope_s_digest() {
         drop_system: true,
         ..scope()
     };
-    let all = [digest(&scope()), digest(&named), digest(&implicit), digest(&system)];
+    let all = [
+        digest(&scope()),
+        digest(&named),
+        digest(&implicit),
+        digest(&system),
+    ];
     for (at, one) in all.iter().enumerate() {
         assert!(!all[..at].contains(one), "digest {at} is another's");
     }
@@ -713,7 +768,9 @@ fn a_base_holds_its_scope_s_digest() {
     let mut index = first(&mut fake, named.clone());
     let made = build::read(&fake.store, 0, 0, true).expect("the first base");
     assert_eq!(made.header.digest, digest(&named));
-    index.set_scope(&mut fake, implicit.clone()).expect("a new scope");
+    index
+        .set_scope(&mut fake, implicit.clone())
+        .expect("a new scope");
     settle(&mut index, &mut fake);
     let built = build::read(&fake.store, 0, 1, true).expect("the new base");
     assert_eq!(built.header.digest, digest(&implicit));
@@ -824,7 +881,10 @@ fn a_build_in_steps_equals_one_at_once() {
         let mut whole = FakeStore::new(1);
         let (header, built) =
             build::build(&mut whole, &plan(run_bytes), &mut Kids::new()).expect("a build");
-        assert_eq!((header.folders, header.entries, header.digest), (13, 492, 77));
+        assert_eq!(
+            (header.folders, header.entries, header.digest),
+            (13, 492, 77)
+        );
         assert_eq!(built.runs > 0, run_bytes == 4096, "{} runs", built.runs);
         assert!(holds_nothing(&whole));
         for folders in [1, 5] {
@@ -844,7 +904,11 @@ fn a_build_in_steps_equals_one_at_once() {
                 }
             };
             assert_eq!(stepped, header);
-            assert_eq!(base_files(&store), base_files(&whole), "{folders} folders a step");
+            assert_eq!(
+                base_files(&store),
+                base_files(&whole),
+                "{folders} folders a step"
+            );
             assert!(holds_nothing(&store));
             // The start, the walk of 13 folders (its last step sees it is done), and seven more
             // (ranks, times, sizes, joins, keys, terms, header).
@@ -910,7 +974,10 @@ fn a_build_abandons_at_critical_and_holds_nothing() {
     }
     assert!(abandoned >= 12, "only {abandoned} readings");
     assert!(inside >= 3, "only {inside} of them inside a step");
-    assert!(ranks_inside >= 3, "only {ranks_inside} of them inside the rank pass");
+    assert!(
+        ranks_inside >= 3,
+        "only {ranks_inside} of them inside the rank pass"
+    );
 }
 
 /// Under Pressure the sorts a build has not begun take runs of 1 MB, and its base is the same.
@@ -953,7 +1020,11 @@ fn a_tail_is_laid_over_the_new_base() {
     index.step(&mut fake).expect("the merge");
     assert!(batch(&mut index, &mut fake, vec![d(&["b.txt"])]));
     settle(&mut index, &mut fake);
-    assert_eq!(index.pair(0).expect("a pair").0, 1, "the rebuild did not install");
+    assert_eq!(
+        index.pair(0).expect("a pair").0,
+        1,
+        "the rebuild did not install"
+    );
     assert_eq!(paths(&index, &fake), ["C:\\D\\b.txt", "C:\\top.txt"]);
 }
 
@@ -987,13 +1058,22 @@ fn a_mapped_base_reads_as_its_files() {
             (b.folder, b.name, b.kind, b.flags, b.time, b.kib)
         );
         assert_eq!(one.sig(rank), two.sig(rank));
-        assert_eq!((one.xh(rank), one.prank(rank)), (two.xh(rank), two.prank(rank)));
-        assert_eq!((one.time_rank(rank), one.tpos(rank)), (two.time_rank(rank), two.tpos(rank)));
+        assert_eq!(
+            (one.xh(rank), one.prank(rank)),
+            (two.xh(rank), two.prank(rank))
+        );
+        assert_eq!(
+            (one.time_rank(rank), one.tpos(rank)),
+            (two.time_rank(rank), two.tpos(rank))
+        );
     }
     for ordinal in 0..13 {
         let key = one.folder_key(ordinal);
         assert_eq!(key, two.folder_key(ordinal));
-        assert_eq!((one.ordinal(key), two.ordinal(key)), (Some(ordinal), Some(ordinal)));
+        assert_eq!(
+            (one.ordinal(key), two.ordinal(key)),
+            (Some(ordinal), Some(ordinal))
+        );
         assert_eq!(one.sub(ordinal), two.sub(ordinal));
         assert_eq!(one.folder_parent(ordinal), two.folder_parent(ordinal));
         assert_eq!(one.folder_facts(ordinal), two.folder_facts(ordinal));
@@ -1008,17 +1088,23 @@ fn a_mapped_base_reads_as_its_files() {
 /// Every mapping the index should hold between jobs: what its publish names, and its tables'.
 fn maps(index: &Index) -> usize {
     let shared = index.shared();
-    let shared = shared.borrow();
+    let shared = shared.read().unwrap_or_else(|e| e.into_inner());
     let units = &shared.mapped.as_ref().expect("a publish").units;
     let held = |unit: u32| index.tables(unit).expect("tables").maps_held();
-    let pairs: usize = units.iter().map(|view| view.maps.len() + held(view.unit)).sum();
+    let pairs: usize = units
+        .iter()
+        .map(|view| view.maps.len() + held(view.unit))
+        .sum();
     pairs + shared.scan.maps_held()
 }
 
 /// The scan array's files the store names.
 fn scan_files(fake: &Fake) -> usize {
     let files = fake.store.files();
-    files.iter().filter(|file| file.starts_with("scan-")).count()
+    files
+        .iter()
+        .filter(|file| file.starts_with("scan-"))
+        .count()
 }
 
 /// The units of the first two whose dates table holds a child: each has a `t-dates` file, the
@@ -1038,7 +1124,7 @@ fn table_files(fake: &Fake) -> usize {
 /// Where each mapped file of the published pair is, and each fault range, both sorted.
 fn places(index: &Index, fake: &Fake) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
     let shared = index.shared();
-    let shared = shared.borrow();
+    let shared = shared.read().unwrap_or_else(|e| e.into_inner());
     let maps = &shared.mapped.as_ref().expect("a publish").units[0].maps;
     let mut files: Vec<(usize, usize)> = maps
         .iter()
@@ -1070,7 +1156,10 @@ fn a_base_s_mappings_and_ranges_are_its_own() {
         settle(index, fake);
         let (files, ranges) = places(index, fake);
         assert!(files.len() > 1, "round {round}: no base is mapped");
-        assert_eq!(files, ranges, "round {round}: the ranges are not the files'");
+        assert_eq!(
+            files, ranges,
+            "round {round}: the ranges are not the files'"
+        );
         assert_eq!(fake.store.maps_held(), maps(index), "round {round}");
         let name = format!("n{round:02}.txt");
         assert!(batch(index, fake, vec![d(&["a.txt", &name])]));
@@ -1079,14 +1168,21 @@ fn a_base_s_mappings_and_ranges_are_its_own() {
     for round in 0..20 {
         check(&mut index, &mut fake, true, round);
     }
-    assert_eq!(index.pair(0).expect("a pair").0, 20, "a rebuild did not install");
+    assert_eq!(
+        index.pair(0).expect("a pair").0,
+        20,
+        "a rebuild did not install"
+    );
     for round in 20..40 {
         check(&mut index, &mut fake, false, round);
     }
     let (n, k, _) = index.pair(0).expect("a pair");
     assert_eq!((n, k), (20, 20), "a rewrite did not install");
     fake.process_ended();
-    assert!(fake.faults.ranges.is_empty(), "a range outlived its process");
+    assert!(
+        fake.faults.ranges.is_empty(),
+        "a range outlived its process"
+    );
 }
 
 /// A new base that does not read back is withdrawn with nothing of it left mapped or registered,
@@ -1098,16 +1194,29 @@ fn a_base_that_does_not_read_back_is_let_go() {
     let shown = paths(&index, &fake);
     step_to(&mut index, &mut fake, 3);
     let nodes = base::file_name(0, 1, "nodes.bin");
-    fake.store.write(&nodes, 0, &[0xEE]).expect("the corruption");
+    fake.store
+        .write(&nodes, 0, &[0xEE])
+        .expect("the corruption");
     let held = (fake.store.maps_held(), fake.faults.ranges.len());
     index.step(&mut fake).expect("the read-back");
-    assert!(index.job().is_none(), "a corrupt base is kept: {:?}", index.job());
+    assert!(
+        index.job().is_none(),
+        "a corrupt base is kept: {:?}",
+        index.job()
+    );
     let now = (fake.store.maps_held(), fake.faults.ranges.len());
-    assert_eq!(now, held, "its files are still mapped, or its ranges still there");
+    assert_eq!(
+        now, held,
+        "its files are still mapped, or its ranges still there"
+    );
     assert_eq!(paths(&index, &fake), shown);
     index.start(true);
     settle(&mut index, &mut fake);
-    assert_eq!(index.pair(0).expect("a pair").0, 1, "the next rebuild did not install");
+    assert_eq!(
+        index.pair(0).expect("a pair").0,
+        1,
+        "the next rebuild did not install"
+    );
     assert_eq!(paths(&index, &fake), shown);
 }
 
@@ -1123,13 +1232,21 @@ fn a_stop_ends_every_read() {
         .expect("an exclusion");
     fake.store.stop(StopKind::Kill);
     let tables = index.tables(0).expect("tables");
-    assert_eq!(tables.read(&fake.store).map(|_| ()), Err(StoreError::Stopped));
-    assert_eq!(tables.base.view(&fake.store).map(|_| ()), Err(StoreError::Stopped));
+    assert_eq!(
+        tables.read(&fake.store).map(|_| ()),
+        Err(StoreError::Stopped)
+    );
+    assert_eq!(
+        tables.base.view(&fake.store).map(|_| ()),
+        Err(StoreError::Stopped)
+    );
     assert_eq!(index.parts(&fake).map(|_| ()), Err(StoreError::Stopped));
     assert!(index.describe(&fake.store, 0, &[]).contains("Stopped"));
     let search = index.search();
     assert!(search.rows(&fake.store).is_none());
-    assert!(search.query(&fake.store, "top", &[], 10, 0, 0, true).is_empty());
+    assert!(search
+        .query(&fake.store, "top", &[], 10, 0, 0, true)
+        .is_empty());
     assert!(search.liveness(&fake.store).is_err());
     let unit = UnitBatch {
         unit: 0,
@@ -1137,7 +1254,10 @@ fn a_stop_ends_every_read() {
         cursor: None,
     };
     assert_eq!(index.batch(&mut fake, vec![unit]), Err(StoreError::Stopped));
-    assert_eq!(index.set_scope(&mut fake, scope()), Err(StoreError::Stopped));
+    assert_eq!(
+        index.set_scope(&mut fake, scope()),
+        Err(StoreError::Stopped)
+    );
     index.start(true);
     assert_eq!(index.step(&mut fake), Err(StoreError::Stopped));
 }
@@ -1216,7 +1336,11 @@ fn the_tables_hold_what_their_records_say() {
         }
         said.insert(key, now);
         let read = tables.read(&store).expect("a read");
-        assert_eq!(read.content(key).as_ref(), said.get(&key), "step {step}: folder {key}");
+        assert_eq!(
+            read.content(key).as_ref(),
+            said.get(&key),
+            "step {step}: folder {key}"
+        );
         assert_eq!(read.content_stamp(key), stamp, "step {step}: folder {key}");
         assert!(read.known(key));
     }
@@ -1258,7 +1382,10 @@ fn the_tables_hold_what_their_records_say() {
     tables.close(&mut store).expect("the end");
     store.unmap(map);
     assert!(holds_nothing(&store));
-    assert!(!store.files().iter().any(|file| file.contains("\\t-")), "a table's file is left");
+    assert!(
+        !store.files().iter().any(|file| file.contains("\\t-")),
+        "a table's file is left"
+    );
 }
 
 /// A table whose file cannot be made stays in memory and answers the same; with room it moves
@@ -1272,15 +1399,26 @@ fn a_table_without_its_file_answers_from_memory() {
     store.full = true;
     let stamps: Vec<(u64, u64)> = (1..=200).map(|key| (key, key + 7)).collect();
     tables.stamp(&mut store, &stamps).expect("the stamps");
-    assert_eq!((tables.maps_held(), tables.stamped(), tables.written()), (0, 200, 0));
+    assert_eq!(
+        (tables.maps_held(), tables.stamped(), tables.written()),
+        (0, 200, 0)
+    );
     let read = tables.read(&store).expect("a read");
-    assert!(stamps.iter().all(|(key, stamp)| read.content_stamp(*key) == *stamp));
+    assert!(stamps
+        .iter()
+        .all(|(key, stamp)| read.content_stamp(*key) == *stamp));
     store.full = false;
     tables.settle(&mut store).expect("a file");
     assert_eq!((tables.maps_held(), tables.records()), (1, 0));
-    assert_eq!(tables.bytes(&store), 512 * 16, "not 200 stamps at three quarters of their slots");
+    assert_eq!(
+        tables.bytes(&store),
+        512 * 16,
+        "not 200 stamps at three quarters of their slots"
+    );
     let read = tables.read(&store).expect("a read");
-    assert!(stamps.iter().all(|(key, stamp)| read.content_stamp(*key) == *stamp));
+    assert!(stamps
+        .iter()
+        .all(|(key, stamp)| read.content_stamp(*key) == *stamp));
     assert_eq!(read.stamps.iter().count(), 200);
     // A growth that does not fit takes the table to memory: an equal listing is never refused.
     store.full = true;
@@ -1291,10 +1429,15 @@ fn a_table_without_its_file_answers_from_memory() {
     tables.stamp(&mut store, &more[..1]).expect("a stamp");
     assert_eq!((tables.maps_held(), tables.stamped()), (1, 500));
     let read = tables.read(&store).expect("a read");
-    assert!(stamps.iter().all(|(key, stamp)| read.content_stamp(*key) == *stamp));
+    assert!(stamps
+        .iter()
+        .all(|(key, stamp)| read.content_stamp(*key) == *stamp));
     tables.close(&mut store).expect("the end");
     assert!(holds_nothing(&store));
-    assert!(!store.files().iter().any(|file| file.contains("\\t-")), "a table's file is left");
+    assert!(
+        !store.files().iter().any(|file| file.contains("\\t-")),
+        "a table's file is left"
+    );
 }
 
 /// A table's write that fails past the `COMMIT`, whichever it is: the batch stands, the tables
@@ -1320,12 +1463,25 @@ fn a_table_write_failing_after_the_commit_keeps_the_index_whole() {
             break;
         }
         failed += 1;
-        assert_eq!(index.counts.reloads, 1, "write {nth}: the tables were not built again");
-        assert!(index.pair(0).expect("a pair").2 > end, "write {nth}: the batch is gone");
-        assert_eq!(index.tables(0).expect("tables").stamped(), stamped, "write {nth}");
+        assert_eq!(
+            index.counts.reloads, 1,
+            "write {nth}: the tables were not built again"
+        );
+        assert!(
+            index.pair(0).expect("a pair").2 > end,
+            "write {nth}: the batch is gone"
+        );
+        assert_eq!(
+            index.tables(0).expect("tables").stamped(),
+            stamped,
+            "write {nth}"
+        );
         let shown = ["C:\\D\\b.txt", "C:\\D\\c.txt", "C:\\top.txt"];
         assert_eq!(paths(&index, &fake), shown, "write {nth}");
-        assert_eq!((fake.store.maps_held(), table_files(&fake)), (maps(&index), 3));
+        assert_eq!(
+            (fake.store.maps_held(), table_files(&fake)),
+            (maps(&index), 3)
+        );
         assert!(batch(&mut index, &mut fake, vec![d(&["c.txt", "e.txt"])]));
         let shown = ["C:\\D\\c.txt", "C:\\D\\e.txt", "C:\\top.txt"];
         assert_eq!(paths(&index, &fake), shown, "write {nth}: the next batch");
@@ -1334,7 +1490,10 @@ fn a_table_write_failing_after_the_commit_keeps_the_index_whole() {
         let index = open(&mut fake);
         assert_eq!(paths(&index, &fake), shown, "write {nth}: a reopen");
     }
-    assert!(failed >= 3, "only {failed} table writes followed the COMMIT");
+    assert!(
+        failed >= 3,
+        "only {failed} table writes followed the COMMIT"
+    );
 }
 
 /// A full disk opens an index, its tables in memory; they move to their files once there is room.
@@ -1354,7 +1513,13 @@ fn the_tables_stay_in_memory_on_a_full_disk() {
     fake.store.full = false;
     assert!(batch(&mut index, &mut fake, vec![d(&["c.txt"])]));
     assert_eq!(paths(&index, &fake), ["C:\\D\\c.txt", "C:\\top.txt"]);
-    assert_eq!((index.tables(0).expect("tables").maps_held(), table_files(&fake)), (3, 3));
+    assert_eq!(
+        (
+            index.tables(0).expect("tables").maps_held(),
+            table_files(&fake)
+        ),
+        (3, 3)
+    );
     assert_eq!(index.counts.reloads, 0);
 }
 
@@ -1381,7 +1546,11 @@ fn table_writes_follow_the_changed_names() {
         let name = format!("z{round:04}.txt");
         assert!(batch(&mut index, &mut fake, vec![with(&name)]));
         let after = index.tables(0).expect("tables").written();
-        assert!(after - was <= 24 + 16 + 4 * 40, "round {round}: {} bytes", after - was);
+        assert!(
+            after - was <= 24 + 16 + 4 * 40,
+            "round {round}: {} bytes",
+            after - was
+        );
         assert!(!batch(&mut index, &mut fake, vec![with(&name)]));
         let equal = index.tables(0).expect("tables").written() - after;
         assert_eq!(equal, 16, "round {round}: an equal listing");
@@ -1437,7 +1606,11 @@ fn no_table_file_mapping_or_range_is_left_over() {
     let ranges = fake.faults.ranges.len();
     for round in 0..20 {
         drop(index);
-        let how = if round % 2 == 0 { StopKind::Kill } else { StopKind::PowerLoss };
+        let how = if round % 2 == 0 {
+            StopKind::Kill
+        } else {
+            StopKind::PowerLoss
+        };
         fake.store.stop(how);
         fake.store.reopen();
         fake.process_ended();
@@ -1458,7 +1631,9 @@ fn a_failed_append_past_a_growth_leaks_no_mapping() {
     let mut index = first(&mut fake, scope());
     settle(&mut index, &mut fake);
     assert!(batch(&mut index, &mut fake, vec![d(&["b.txt"])]));
-    let long: Vec<String> = (0..300).map(|at| format!("a name long enough {at:03}.txt")).collect();
+    let long: Vec<String> = (0..300)
+        .map(|at| format!("a name long enough {at:03}.txt"))
+        .collect();
     let long: Vec<&str> = long.iter().map(String::as_str).collect();
     let unit = || UnitBatch {
         unit: 0,
@@ -1470,7 +1645,11 @@ fn a_failed_append_past_a_growth_leaks_no_mapping() {
     assert_eq!(paths(&index, &fake), ["C:\\D\\b.txt", "C:\\top.txt"]);
     assert_eq!(index.batch(&mut fake, vec![unit()]), Ok(true));
     assert_eq!(paths(&index, &fake).len(), 301);
-    assert_eq!(fake.store.maps_held(), maps(&index), "the list's old mapping is held");
+    assert_eq!(
+        fake.store.maps_held(),
+        maps(&index),
+        "the list's old mapping is held"
+    );
     assert!(batch(&mut index, &mut fake, vec![d(&["b.txt"])]));
     assert_eq!(fake.store.maps_held(), maps(&index));
 }
@@ -1576,7 +1755,11 @@ fn based_on(fake: &mut Fake, scope: Scope, disk: &Disk) -> Index {
     let mut index = open_under(fake, scope);
     assert!(batch(&mut index, fake, disk.all()));
     settle(&mut index, fake);
-    assert_eq!(index.pair(0).expect("a pair").0, 1, "the first base did not install");
+    assert_eq!(
+        index.pair(0).expect("a pair").0,
+        1,
+        "the first base did not install"
+    );
     index
 }
 
@@ -1639,7 +1822,11 @@ fn a_folder_moved_back_answers_nothing_stale() {
     assert_eq!(paths(&index, &fake), ["C:\\top.txt"]);
     let end = index.pair(0).expect("a pair").2;
     assert!(
-        batch(&mut index, &mut fake, vec![disk.listing(3), disk.listing(5)]),
+        batch(
+            &mut index,
+            &mut fake,
+            vec![disk.listing(3), disk.listing(5)]
+        ),
         "the equal listings were not written"
     );
     assert!(index.pair(0).expect("a pair").2 > end);
@@ -1671,7 +1858,11 @@ fn a_case_rename_keeps_a_busy_folder_s_rows() {
     // A folder with a record of its own under the old spelling.
     disk.mkdir(1, "F", 3);
     disk.put(3, file("f.txt", 1));
-    assert!(batch(&mut index, &mut fake, vec![disk.listing(1), disk.listing(3)]));
+    assert!(batch(
+        &mut index,
+        &mut fake,
+        vec![disk.listing(1), disk.listing(3)]
+    ));
     disk.rename(3, "f");
     assert!(batch(&mut index, &mut fake, vec![disk.listing(1)]));
     assert_eq!(
@@ -1702,13 +1893,21 @@ fn a_fold_carries_every_debt() {
     disk.rename(2, "P");
     assert!(batch(&mut index, &mut fake, vec![disk.listing(1)]));
     settle(&mut index, &mut fake);
-    assert_eq!(index.pair(0).expect("a pair").0, 2, "A: the rebuild did not install");
+    assert_eq!(
+        index.pair(0).expect("a pair").0,
+        2,
+        "A: the rebuild did not install"
+    );
     assert!(
         paths(&index, &fake).is_empty(),
         "A: P answers what it held before it went"
     );
     assert!(batch(&mut index, &mut fake, vec![disk.listing(2)]));
-    assert_eq!(paths(&index, &fake), ["C:\\P\\p2.txt"], "A: P's own listing");
+    assert_eq!(
+        paths(&index, &fake),
+        ["C:\\P\\p2.txt"],
+        "A: P's own listing"
+    );
 
     // B.
     let mut fake = Fake::new(2);
@@ -1750,7 +1949,11 @@ fn a_fold_carries_every_debt() {
     let listings = vec![disk.listing(1), disk.listing(2), disk.listing(3)];
     assert!(batch(&mut index, &mut fake, listings));
     settle(&mut index, &mut fake);
-    assert_eq!(index.pair(0).expect("a pair").0, 2, "B2: the rebuild did not install");
+    assert_eq!(
+        index.pair(0).expect("a pair").0,
+        2,
+        "B2: the rebuild did not install"
+    );
     let tables = index.tables(0).expect("tables");
     let header = tables
         .read(&fake.store)
@@ -1787,7 +1990,11 @@ fn a_fold_carries_every_debt() {
         "C: what was below p answers stale"
     );
     assert!(batch(&mut index, &mut fake, vec![disk.listing(5)]));
-    assert_eq!(paths(&index, &fake), ["C:\\O\\p\\d\\d2.txt"], "C: d's own listing");
+    assert_eq!(
+        paths(&index, &fake),
+        ["C:\\O\\p\\d\\d2.txt"],
+        "C: d's own listing"
+    );
 
     // D.
     let mut fake = Fake::new(4);
@@ -1805,7 +2012,11 @@ fn a_fold_carries_every_debt() {
     late.header.stamp = early;
     assert!(batch(&mut index, &mut fake, vec![late]));
     settle(&mut index, &mut fake);
-    assert_eq!(index.pair(0).expect("a pair").0, 2, "D: the rebuild did not install");
+    assert_eq!(
+        index.pair(0).expect("a pair").0,
+        2,
+        "D: the rebuild did not install"
+    );
     assert!(
         index.tree(0).expect("a tree").owes(2),
         "D: a listing from before the snapshot made F current"
@@ -1817,7 +2028,11 @@ fn a_fold_carries_every_debt() {
     disk.mkdir(1, "N", 2);
     disk.put(2, file("n.txt", 1));
     let mut index = open(&mut fake);
-    assert!(batch(&mut index, &mut fake, vec![disk.listing(2), disk.listing(1)]));
+    assert!(batch(
+        &mut index,
+        &mut fake,
+        vec![disk.listing(2), disk.listing(1)]
+    ));
     assert_eq!(
         paths(&index, &fake),
         ["C:\\N\\n.txt"],
@@ -1916,7 +2131,10 @@ fn a_listing_that_walks_to_shut_is_written_unlisted() {
         (header.outcome, header.parent, header.name.as_slice()),
         (Outcome::Unlisted, 2, &b"K"[..])
     );
-    assert!(paths(&index, &fake).is_empty(), "D answers at its old place");
+    assert!(
+        paths(&index, &fake).is_empty(),
+        "D answers at its old place"
+    );
     assert!(index.tree(0).expect("a tree").owes(3), "D is not owed");
 }
 
@@ -1965,7 +2183,10 @@ fn a_root_s_way_and_a_newer_word_below_are_asked_alone() {
     disk.mv(3, 4);
     assert!(batch(&mut index, &mut fake, vec![disk.listing(3)]));
     let tree = index.tree(0).expect("a tree");
-    assert!(tree.owes(2), "the folder whose listing is stale is not asked");
+    assert!(
+        tree.owes(2),
+        "the folder whose listing is stale is not asked"
+    );
     let tables = index.tables(0).expect("tables");
     let read = tables.read(&fake.store).expect("a read");
     assert_eq!(tree.debt(&read.base, 2), Some(Debt::Look));
@@ -1999,7 +2220,11 @@ fn a_folder_two_current_folders_list_owes_each_a_listing() {
         );
     }
     // P lists without C, and C lists itself: C is held once, in Q, and nothing is owed.
-    assert!(batch(&mut index, &mut fake, vec![disk.listing(2), disk.listing(3)]));
+    assert!(batch(
+        &mut index,
+        &mut fake,
+        vec![disk.listing(2), disk.listing(3)]
+    ));
     let tree = index.tree(0).expect("a tree");
     assert!(
         !tree.owes(2) && !tree.owes(4),
@@ -2017,7 +2242,11 @@ fn a_folder_two_current_folders_list_owes_each_a_listing() {
     disk.mkdir(1, "Q", 4);
     let mut index = based_on(&mut fake, scope(), &disk);
     disk.mv(3, 4);
-    assert!(batch(&mut index, &mut fake, vec![disk.listing(4), disk.listing(3)]));
+    assert!(batch(
+        &mut index,
+        &mut fake,
+        vec![disk.listing(4), disk.listing(3)]
+    ));
     let tree = index.tree(0).expect("a tree");
     let tables = index.tables(0).expect("tables");
     let read = tables.read(&fake.store).expect("a read");
@@ -2044,7 +2273,11 @@ fn a_folder_s_own_word_asks_the_parent_that_does_not_list_it() {
     let mut index = based_on(&mut fake, scope(), &disk);
     // C moves from P into Q. P lists and C lists itself; Q does not, so nothing lists C.
     disk.mv(3, 4);
-    assert!(batch(&mut index, &mut fake, vec![disk.listing(2), disk.listing(3)]));
+    assert!(batch(
+        &mut index,
+        &mut fake,
+        vec![disk.listing(2), disk.listing(3)]
+    ));
     {
         let tree = index.tree(0).expect("a tree");
         let tables = index.tables(0).expect("tables");
@@ -2057,7 +2290,11 @@ fn a_folder_s_own_word_asks_the_parent_that_does_not_list_it() {
         );
     }
     // Q lists, placing C anew, and C lists again under it.
-    assert!(batch(&mut index, &mut fake, vec![disk.listing(4), disk.listing(3)]));
+    assert!(batch(
+        &mut index,
+        &mut fake,
+        vec![disk.listing(4), disk.listing(3)]
+    ));
     assert!(
         !index.tree(0).expect("a tree").owes(4),
         "Q is still asked after it listed"
@@ -2154,8 +2391,16 @@ fn a_rebuild_writes_a_folder_two_folders_list_in_the_newer_alone() {
     );
     index.start(true);
     settle(&mut index, &mut fake);
-    assert_eq!(index.pair(0).expect("a pair").0, 2, "the rebuild did not install");
-    assert_eq!(at(&index, &fake), ["C:\\Q\\C"], "C answers at two paths after the rebuild");
+    assert_eq!(
+        index.pair(0).expect("a pair").0,
+        2,
+        "the rebuild did not install"
+    );
+    assert_eq!(
+        at(&index, &fake),
+        ["C:\\Q\\C"],
+        "C answers at two paths after the rebuild"
+    );
 }
 
 /// The rows named `C` that answer, sorted: a folder's, or a link's, which is no folder row.
@@ -2347,11 +2592,17 @@ fn a_scope_change_s_marks_start_at_the_quiet() {
     fake.person.last_input_ms = fake.clock.millis;
     fake.person.full_screen = true;
     index.retry(&mut fake).expect("a wake");
-    assert!(index.job().is_none(), "a purge started under a full-screen app");
+    assert!(
+        index.job().is_none(),
+        "a purge started under a full-screen app"
+    );
     fake.person.full_screen = false;
     index.show();
     index.retry(&mut fake).expect("a wake");
-    assert!(index.job().is_none(), "a purge started while the launcher showed");
+    assert!(
+        index.job().is_none(),
+        "a purge started while the launcher showed"
+    );
     index.hide();
     let asked = fake.person.idle_asked;
     index.retry(&mut fake).expect("a wake");
@@ -2394,7 +2645,10 @@ fn hidden_entries_mark_a_rebuild() {
     );
     disk.remove(1, "X");
     assert!(batch(&mut index, &mut fake, vec![disk.listing(1)]));
-    assert!(index.tree(0).expect("a tree").hidden >= 100, "X's entries are not hidden");
+    assert!(
+        index.tree(0).expect("a tree").hidden >= 100,
+        "X's entries are not hidden"
+    );
     fake.person.last_input_ms = fake.clock.millis;
     index.retry(&mut fake).expect("a wake");
     assert!(
@@ -2409,7 +2663,11 @@ fn hidden_entries_mark_a_rebuild() {
     );
     settle(&mut index, &mut fake);
     assert_eq!(index.pair(0).expect("a pair").0, built + 1);
-    assert_eq!(index.tree(0).expect("a tree").hidden, 0, "the rebuild left X's entries hidden");
+    assert_eq!(
+        index.tree(0).expect("a tree").hidden,
+        0,
+        "the rebuild left X's entries hidden"
+    );
 }
 
 /// A root added moves the scope's digest: its mark starts at the quiet with the person at the
@@ -2449,7 +2707,10 @@ fn a_digest_mark_starts_at_the_quiet() {
     assert_eq!(index.pair(0).expect("a pair").0, built + 1);
     fake.clock.advance(61_000);
     index.retry(&mut fake).expect("a wake");
-    assert!(index.job().is_none(), "the digest mark outlived its rebuild");
+    assert!(
+        index.job().is_none(),
+        "the digest mark outlived its rebuild"
+    );
 }
 
 /// A rebuild a mark started that memory abandons arms no timer: the mark starts it again at a
@@ -2459,7 +2720,11 @@ fn a_marked_rebuild_abandoned_for_memory_arms_no_timer() {
     use flashrail_index::platform::fake::memory::{windows_reading, FakeProbe};
     let mut fake = Fake::new(1);
     let mut index = slow(&mut fake, 64);
-    assert!(batch(&mut index, &mut fake, vec![root(), d(&["a.txt", "b.txt"])]));
+    assert!(batch(
+        &mut index,
+        &mut fake,
+        vec![root(), d(&["a.txt", "b.txt"])]
+    ));
     settle(&mut index, &mut fake);
     index
         .set_scope(&mut fake, excluding(&["C:\\D"]))
@@ -2519,9 +2784,15 @@ fn a_paid_region_folds_while_it_pays() {
         batch(&mut index, &mut fake, vec![disk.listing(2)]),
         "E's equal listing was not written"
     );
-    assert!(index.job().is_none(), "a rewrite was asked while a deep listing paid");
+    assert!(
+        index.job().is_none(),
+        "a rewrite was asked while a deep listing paid"
+    );
     let below: Vec<Listed> = (0..12u64).map(|at| disk.listing(10 + at)).collect();
-    assert!(batch(&mut index, &mut fake, below), "the paid listings were not written");
+    assert!(
+        batch(&mut index, &mut fake, below),
+        "the paid listings were not written"
+    );
     assert!(
         matches!(index.job(), Some(index::Job::Rebuild { .. })),
         "a paid region did not fold at its bound"
@@ -2614,13 +2885,25 @@ fn a_listing_dates_what_it_places_and_enters() {
     let mut index = first(&mut fake, scope());
     let placed = dates_of(&index, &fake, 2).0;
     assert!(placed > 0, "the first listing did not place D");
-    assert_eq!(dates_of(&index, &fake, 2).1, 0, "the first listing entered D");
+    assert_eq!(
+        dates_of(&index, &fake, 2).1,
+        0,
+        "the first listing entered D"
+    );
     let (listed, _) = root_with(&mut index, "d", Kind::Folder, false);
     assert!(batch(&mut index, &mut fake, vec![listed]));
-    assert_eq!(dates_of(&index, &fake, 2), (placed, 0), "a rename by case alone placed it");
+    assert_eq!(
+        dates_of(&index, &fake, 2),
+        (placed, 0),
+        "a rename by case alone placed it"
+    );
     let (listed, renamed) = root_with(&mut index, "E", Kind::Folder, false);
     assert!(batch(&mut index, &mut fake, vec![listed]));
-    assert_eq!(dates_of(&index, &fake, 2), (renamed, 0), "a rename did not place it");
+    assert_eq!(
+        dates_of(&index, &fake, 2),
+        (renamed, 0),
+        "a rename did not place it"
+    );
     let (listed, exact) = root_with(&mut index, "e", Kind::Folder, true);
     assert!(batch(&mut index, &mut fake, vec![listed]));
     assert_eq!(
@@ -2630,22 +2913,45 @@ fn a_listing_dates_what_it_places_and_enters() {
     );
     let (listed, _) = root_with(&mut index, "e", Kind::Link, true);
     assert!(batch(&mut index, &mut fake, vec![listed]));
-    assert_eq!(dates_of(&index, &fake, 2), (exact, 0), "a folder become a link was dated");
+    assert_eq!(
+        dates_of(&index, &fake, 2),
+        (exact, 0),
+        "a folder become a link was dated"
+    );
     let (listed, back) = root_with(&mut index, "e", Kind::Folder, true);
     assert!(batch(&mut index, &mut fake, vec![listed]));
-    assert_eq!(dates_of(&index, &fake, 2), (exact, back), "a link become a folder was not entered");
+    assert_eq!(
+        dates_of(&index, &fake, 2),
+        (exact, back),
+        "a link become a folder was not entered"
+    );
     let (listed, _) = root_with(&mut index, "e", Kind::Chain, true);
     assert!(batch(&mut index, &mut fake, vec![listed]));
     let (listed, again) = root_with(&mut index, "e", Kind::Folder, true);
     assert!(batch(&mut index, &mut fake, vec![listed]));
-    assert_eq!(dates_of(&index, &fake, 2), (exact, again), "a chain become a folder was not entered");
+    assert_eq!(
+        dates_of(&index, &fake, 2),
+        (exact, again),
+        "a chain become a folder was not entered"
+    );
     let (listed, _) = root_with(&mut index, "e", Kind::Folder, true);
-    assert!(!batch(&mut index, &mut fake, vec![listed]), "an equal listing wrote");
-    assert_eq!(dates_of(&index, &fake, 2), (exact, again), "an equal listing dated");
+    assert!(
+        !batch(&mut index, &mut fake, vec![listed]),
+        "an equal listing wrote"
+    );
+    assert_eq!(
+        dates_of(&index, &fake, 2),
+        (exact, again),
+        "an equal listing dated"
+    );
     fake.store = ended(index, &mut fake);
     fake.process_ended();
     let index = open(&mut fake);
-    assert_eq!(dates_of(&index, &fake, 2), (exact, again), "the open lost the dates");
+    assert_eq!(
+        dates_of(&index, &fake, 2),
+        (exact, again),
+        "the open lost the dates"
+    );
 
     // A chain become a folder that is a named root is not entered.
     let mut fake = Fake::new(2);
@@ -2673,8 +2979,16 @@ fn a_switch_carries_the_dates_above_its_floor() {
     let mut fake = Fake::new(1);
     let mut index = first(&mut fake, scope());
     settle(&mut index, &mut fake);
-    assert_eq!(index.pair(0).expect("a pair").0, 1, "the first base did not install");
-    assert_eq!(dates_of(&index, &fake, 2), (0, 0), "a date at or below the floor was carried");
+    assert_eq!(
+        index.pair(0).expect("a pair").0,
+        1,
+        "the first base did not install"
+    );
+    assert_eq!(
+        dates_of(&index, &fake, 2),
+        (0, 0),
+        "a date at or below the floor was carried"
+    );
     assert_eq!(index.tables(0).expect("tables").dated(), 0);
     index.start(true);
     index.step(&mut fake).expect("the rebuild's first step");
@@ -2685,8 +2999,16 @@ fn a_switch_carries_the_dates_above_its_floor() {
     listed.entries.sort_by(|a, b| a.name.cmp(&b.name));
     assert!(batch(&mut index, &mut fake, vec![listed]));
     settle(&mut index, &mut fake);
-    assert_eq!(index.pair(0).expect("a pair").0, 2, "the rebuild did not install");
-    assert_eq!(dates_of(&index, &fake, 3), (stamp, 0), "the switch lost a date above its floor");
+    assert_eq!(
+        index.pair(0).expect("a pair").0,
+        2,
+        "the rebuild did not install"
+    );
+    assert_eq!(
+        dates_of(&index, &fake, 3),
+        (stamp, 0),
+        "the switch lost a date above its floor"
+    );
     fake.store = ended(index, &mut fake);
     fake.process_ended();
     let index = open(&mut fake);
@@ -2720,7 +3042,11 @@ fn a_switch_carries_the_dates_above_its_floor() {
     home.header.stamp = back;
     assert!(batch(&mut index, &mut fake, vec![home]));
     settle(&mut index, &mut fake);
-    assert_eq!(index.pair(0).expect("a pair").0, 2, "the rebuild did not install");
+    assert_eq!(
+        index.pair(0).expect("a pair").0,
+        2,
+        "the rebuild did not install"
+    );
     assert_eq!(
         dates_of(&index, &fake, 4),
         (0, 0),
@@ -2754,13 +3080,28 @@ fn a_crawl_s_stamps_end_with_its_switch() {
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     listings.insert(0, Listed { entries, ..root() });
     assert!(batch(&mut index, &mut fake, listings));
-    assert_eq!(index.counts.reloads, 0, "the batch had no room for its dates");
+    assert_eq!(
+        index.counts.reloads, 0,
+        "the batch had no room for its dates"
+    );
     let tables = index.tables(0).expect("tables");
-    assert_eq!((tables.stamped(), tables.dated()), (301, 300), "the crawl's stamps and dates");
+    assert_eq!(
+        (tables.stamped(), tables.dated()),
+        (301, 300),
+        "the crawl's stamps and dates"
+    );
     settle(&mut index, &mut fake);
-    assert_eq!(index.pair(0).expect("a pair").0, 1, "the rebuild did not install");
+    assert_eq!(
+        index.pair(0).expect("a pair").0,
+        1,
+        "the rebuild did not install"
+    );
     let tables = index.tables(0).expect("tables");
-    assert_eq!((tables.stamped(), tables.dated()), (0, 0), "the switch kept the crawl's stamps");
+    assert_eq!(
+        (tables.stamped(), tables.dated()),
+        (0, 0),
+        "the switch kept the crawl's stamps"
+    );
     assert_eq!(table_files(&fake), 0, "a table's file outlived the switch");
 }
 
@@ -2794,7 +3135,10 @@ fn a_place_is_24_bytes_and_its_name() {
         .iter()
         .map(|(key, place)| (key, place.name.to_vec()))
         .collect();
-    assert!(places.windows(2).all(|two| two[0].0 < two[1].0), "{places:?}");
+    assert!(
+        places.windows(2).all(|two| two[0].0 < two[1].0),
+        "{places:?}"
+    );
     assert!(places.len() >= 41, "{places:?}");
     for (key, place) in tree.placed.iter() {
         assert_eq!(tree.placed.get(key), Some(place));
@@ -2870,13 +3214,7 @@ fn a_scan_holds_what_it_was_given() {
             let read = tables.read(&store).expect("a read");
             let scope = UnitScope::whole();
             let dates = Dates::default();
-            let (tree, _) = current_tree(
-                &read,
-                1,
-                &scope,
-                &dates,
-                &mut Work::default(),
-            );
+            let (tree, _) = current_tree(&read, 1, &scope, &dates, &mut Work::default());
             let changes: Vec<Changed> = given
                 .iter()
                 .map(|rank| Changed {
@@ -2886,17 +3224,7 @@ fn a_scan_holds_what_it_was_given() {
                 .collect();
             let mut next = scan.begin();
             scan.unit(
-                &store,
-                &mut next,
-                0,
-                pair,
-                &read,
-                &tree,
-                &scope,
-                &dates,
-                false,
-                None,
-                &changes,
+                &store, &mut next, 0, pair, &read, &tree, &scope, &dates, false, None, &changes,
             )
             .expect("worked out");
             next
@@ -2943,20 +3271,30 @@ fn a_scan_holds_what_it_was_given() {
         want.sort();
         assert_eq!(held, want, "round {round}");
         assert_eq!(scan::stale(slots, 0, &[], view), 0, "round {round}");
-        for slot in slots.chunks_exact(68).filter(|slot| slot[36..44] != [0u8; 8]) {
+        for slot in slots
+            .chunks_exact(68)
+            .filter(|slot| slot[36..44] != [0u8; 8])
+        {
             let rank = u32::from_le_bytes(slot[44..48].try_into().expect("four"));
             let entry = view.entry(rank);
             assert_eq!(slot[48..52], entry.kib.to_le_bytes(), "round {round}");
             assert_eq!(slot[52..56], entry.time.to_le_bytes(), "round {round}");
         }
         assert_eq!(scan::entries(slots, 1, &[], view).count(), 0);
-        let files = store.files().iter().filter(|file| file.starts_with("scan-")).count();
+        let files = store
+            .files()
+            .iter()
+            .filter(|file| file.starts_with("scan-"))
+            .count();
         assert_eq!(files, scan.maps_held(), "round {round}");
         most = most.max(given.len());
         if round % 37 == 36 {
             scan.shrink(&mut store).expect("shrunk");
             let slots = scan.view(&store).expect("the slots");
-            assert_eq!(scan::entries(slots, 0, &[], view_of(&base, &store)).count(), given.len());
+            assert_eq!(
+                scan::entries(slots, 0, &[], view_of(&base, &store)).count(),
+                given.len()
+            );
             check_orders(&scan, &store, &format!("round {round} after shrink"));
         }
     }
@@ -2996,19 +3334,22 @@ fn the_scan_array_writes_what_came_and_what_left() {
         let came = now.iter().filter(|name| !names.contains(name)).count();
         let left = names.iter().filter(|name| !now.contains(name)).count();
         let shown: Vec<&str> = now.iter().map(String::as_str).collect();
-        let was = index.shared().borrow().scan.written();
-        let order_was = index.shared().borrow().scan.order_written();
-        let maps_were = index.shared().borrow().scan.maps_held();
+        let was = index.shared().read().unwrap().scan.written();
+        let order_was = index.shared().read().unwrap().scan.order_written();
+        let maps_were = index.shared().read().unwrap().scan.maps_held();
         let appended = batch(&mut index, &mut fake, vec![d(&shown)]);
         assert_eq!(appended, came + left > 0 || round == 0, "round {round}");
-        let wrote = index.shared().borrow().scan.written() - was;
-        let order_wrote = index.shared().borrow().scan.order_written() - order_was;
+        let wrote = index.shared().read().unwrap().scan.written() - was;
+        let order_wrote = index.shared().read().unwrap().scan.order_written() - order_was;
         // A slot and at most two places of the index each, and the index built again; the files'
         // making aside.
         if maps_were == 4 {
             checked_rounds += 1;
             let most_now = 68 * came.max(left) + 4 * (came + left) + 4 * 64;
-            assert!(wrote <= most_now as u64, "round {round}: {wrote} bytes for {came} and {left}");
+            assert!(
+                wrote <= most_now as u64,
+                "round {round}: {wrote} bytes for {came} and {left}"
+            );
             assert!(
                 order_wrote <= 8 * now.len() as u64,
                 "round {round}: order_written {order_wrote} > 8 * {}",
@@ -3019,22 +3360,38 @@ fn the_scan_array_writes_what_came_and_what_left() {
         let mut got = paths(&index, &fake);
         got.retain(|path| path.starts_with("C:\\D\\"));
         assert_eq!(got, want, "round {round}");
-        assert_eq!(index.shared().borrow().changed_in(&fake.store, 0, 2), now.len());
+        assert_eq!(
+            index.shared().read().unwrap().changed_in(&fake.store, 0, 2),
+            now.len()
+        );
         assert_eq!(fake.store.maps_held(), maps(&index), "round {round}");
         assert!(scan_files(&fake) <= 4, "round {round}");
-        assert!(index.search().liveness(&fake.store).is_ok(), "round {round}");
+        assert!(
+            index.search().liveness(&fake.store).is_ok(),
+            "round {round}"
+        );
         most = most.max(now.len());
         names = now;
     }
     assert!(checked_rounds >= 1, "maps_were == 4 bound never ran");
     assert!(most > 10, "the entries were at most {most}");
-    let was = index.shared().borrow().scan.written();
+    let was = index.shared().read().unwrap().scan.written();
     let shown: Vec<&str> = names.iter().map(String::as_str).collect();
     assert!(!batch(&mut index, &mut fake, vec![d(&shown)]));
-    assert_eq!(index.shared().borrow().scan.written(), was, "an equal listing wrote");
+    assert_eq!(
+        index.shared().read().unwrap().scan.written(),
+        was,
+        "an equal listing wrote"
+    );
     index.start(true);
     settle(&mut index, &mut fake);
-    assert_eq!((scan_files(&fake), index.shared().borrow().scan.maps_held()), (0, 0));
+    assert_eq!(
+        (
+            scan_files(&fake),
+            index.shared().read().unwrap().scan.maps_held()
+        ),
+        (0, 0)
+    );
     assert_eq!(fake.store.maps_held(), maps(&index));
 }
 
@@ -3069,7 +3426,10 @@ fn a_scan_array_grows_shrinks_and_reads_the_base() {
         "{shrunk} after a rewrite, {grown} before"
     );
     assert_eq!(paths(&index, &fake).len(), 1_501);
-    assert_eq!(index.shared().borrow().changed_in(&fake.store, 0, 2), 1_500);
+    assert_eq!(
+        index.shared().read().unwrap().changed_in(&fake.store, 0, 2),
+        1_500
+    );
     // Into the base, then D moves to E: its files answer from the base's bytes.
     index.start(true);
     settle(&mut index, &mut fake);
@@ -3084,12 +3444,18 @@ fn a_scan_array_grows_shrinks_and_reads_the_base() {
     assert!(batch(&mut index, &mut fake, vec![root, moved]));
     let got = paths(&index, &fake);
     assert_eq!((got.len(), got[0].as_str()), (1_501, "C:\\E\\n00000.txt"));
-    assert_eq!(index.shared().borrow().changed_in(&fake.store, 0, 2), 1_500);
+    assert_eq!(
+        index.shared().read().unwrap().changed_in(&fake.store, 0, 2),
+        1_500
+    );
     fake.store = ended(index, &mut fake);
     fake.process_ended();
     let index = open(&mut fake);
     assert_eq!(paths(&index, &fake), got);
-    assert_eq!((scan_files(&fake), fake.store.maps_held()), (4, maps(&index)));
+    assert_eq!(
+        (scan_files(&fake), fake.store.maps_held()),
+        (4, maps(&index))
+    );
 }
 
 /// A scan write that fails, whichever it is, fails no publish: the entries answer from memory,
@@ -3103,22 +3469,42 @@ fn a_scan_write_that_fails_fails_no_publish() {
         settle(&mut index, &mut fake);
         assert!(batch(&mut index, &mut fake, vec![d(&["a.txt", "b.txt"])]));
         fake.store.fail_table_write = Some(nth);
-        assert!(batch(&mut index, &mut fake, vec![d(&["a.txt", "b.txt", "c.txt"])]));
+        assert!(batch(
+            &mut index,
+            &mut fake,
+            vec![d(&["a.txt", "b.txt", "c.txt"])]
+        ));
         if fake.store.fail_table_write.take().is_some() {
             break;
         }
-        let shown = ["C:\\D\\a.txt", "C:\\D\\b.txt", "C:\\D\\c.txt", "C:\\top.txt"];
+        let shown = [
+            "C:\\D\\a.txt",
+            "C:\\D\\b.txt",
+            "C:\\D\\c.txt",
+            "C:\\top.txt",
+        ];
         assert_eq!(paths(&index, &fake), shown, "write {nth}");
         assert_eq!(index.search().liveness(&fake.store), Ok(()), "write {nth}");
         if index.counts.reloads == 0 {
             // Past the tables' own: any of the scan's four puts (slots, index, rank, time).
             failed += 1;
-            assert_eq!(index.shared().borrow().scan.maps_held(), 3, "write {nth}");
+            assert_eq!(
+                index.shared().read().unwrap().scan.maps_held(),
+                3,
+                "write {nth}"
+            );
         }
         assert!(batch(&mut index, &mut fake, vec![d(&["a.txt", "b.txt"])]));
-        assert_eq!(index.shared().borrow().scan.maps_held(), 4, "write {nth}");
+        assert_eq!(
+            index.shared().read().unwrap().scan.maps_held(),
+            4,
+            "write {nth}"
+        );
         assert_eq!(fake.store.maps_held(), maps(&index), "write {nth}");
-        assert_eq!(paths(&index, &fake), ["C:\\D\\a.txt", "C:\\D\\b.txt", "C:\\top.txt"]);
+        assert_eq!(
+            paths(&index, &fake),
+            ["C:\\D\\a.txt", "C:\\D\\b.txt", "C:\\top.txt"]
+        );
     }
     assert!(failed >= 4, "only {failed} writes were the scan's");
 }
@@ -3215,7 +3601,9 @@ fn withdrawn(fake: &mut Fake, mut index: Index, reads: Reads, what: &str) {
         Reads::Query => {
             // SECTION-F13B 6.9: a decode panic marks unit 0 sick and retries the query without it
             // so the healthy drive (unit 1) still answers.
-            let found = index.search().query(&fake.store, "txt", &[], 50, 0, 0, false);
+            let found = index
+                .search()
+                .query(&fake.store, "txt", &[], 50, 0, 0, false);
             assert!(
                 !found.is_empty() && found.iter().all(|row| row.unit == 1),
                 "{what}: {found:?}"
@@ -3260,15 +3648,27 @@ fn withdrawn(fake: &mut Fake, mut index: Index, reads: Reads, what: &str) {
     let listings = again(vec![root(), d(&["a.txt", "b.txt"])]);
     assert_eq!(index.batch(fake, listings), Ok(true), "{what}");
     let mut whole = vec!["C:\\D\\a.txt", "C:\\D\\b.txt", "C:\\top.txt"];
-    assert_eq!(paths_of(&index, fake, "C:\\"), whole, "{what}: it came back");
+    assert_eq!(
+        paths_of(&index, fake, "C:\\"),
+        whole,
+        "{what}: it came back"
+    );
     settle(&mut index, fake);
-    assert_eq!(paths_of(&index, fake, "C:\\"), whole, "{what}: after its rebuild");
+    assert_eq!(
+        paths_of(&index, fake, "C:\\"),
+        whole,
+        "{what}: after its rebuild"
+    );
     assert_eq!(fake.store.maps_held(), maps(&index), "{what}");
     fake.store = ended(index, fake);
     fake.process_ended();
     let index = open(fake);
     whole.sort_unstable();
-    assert_eq!(paths_of(&index, fake, "C:\\"), whole, "{what}: after a reopen");
+    assert_eq!(
+        paths_of(&index, fake, "C:\\"),
+        whole,
+        "{what}: after a reopen"
+    );
 }
 
 fn paths_of(index: &Index, fake: &Fake, root: &str) -> Vec<String> {
@@ -3287,7 +3687,9 @@ fn a_corrupt_base_is_withdrawn_wherever_it_is_read() {
         for name in ["nodes.bin", "fents.bin", "kidx.bin", "kids.bin"] {
             let file = base::file_name(0, n, name);
             let len = fake.store.bytes(&file).expect("a file").len();
-            fake.store.write(&file, 0, &vec![0xEE; len]).expect("the damage");
+            fake.store
+                .write(&file, 0, &vec![0xEE; len])
+                .expect("the damage");
         }
         withdrawn(&mut fake, index, reads, &format!("{reads:?}"));
     }
@@ -3351,7 +3753,9 @@ fn a_reload_that_does_not_replay_withdraws_the_unit() {
         .find(|(_, _, kind)| *kind == COMMIT)
         .expect("a COMMIT");
     // A `COMMIT` is read by a replay alone.
-    fake.store.write(&list, at as u64 + 4, &[0xEE; 4]).expect("the damage");
+    fake.store
+        .write(&list, at as u64 + 4, &[0xEE; 4])
+        .expect("the damage");
     let other = paths_of(&index, &fake, "D:\\");
     fake.store.fail_table_write = Some(0);
     let answer = index.batch(&mut fake, changed_batch(0));
@@ -3391,7 +3795,14 @@ fn an_open_that_fails_leaves_nothing() {
     };
     let opened = Index::open(&mut fake, 1, scope(), bounds, vec![meta]);
     assert_eq!(opened.map(|_| ()).err(), Some(StoreError::Full));
-    assert_eq!((fake.store.maps_held(), table_files(&fake), scan_files(&fake)), (0, 0, 0));
+    assert_eq!(
+        (
+            fake.store.maps_held(),
+            table_files(&fake),
+            scan_files(&fake)
+        ),
+        (0, 0, 0)
+    );
     assert!(fake.faults.ranges.is_empty());
     let index = open(&mut fake);
     assert_eq!(paths(&index, &fake), shown);
@@ -3496,11 +3907,22 @@ fn batches_between_the_steps_of_a_rebuild_survive_it() {
             assert_eq!(paths(&index, &fake), want(&folders), "round {round}");
         }
         settle_all(&mut index, &mut fake);
-        assert_eq!(paths(&index, &fake), want(&folders), "round {round}: after the switch");
+        assert_eq!(
+            paths(&index, &fake),
+            want(&folders),
+            "round {round}: after the switch"
+        );
         assert_eq!(fake.store.maps_held(), maps(&index), "round {round}");
-        assert!(table_files(&fake) <= 4, "round {round}: {}", table_files(&fake));
+        assert!(
+            table_files(&fake) <= 4,
+            "round {round}: {}",
+            table_files(&fake)
+        );
     }
-    assert!(between >= 100 && made >= 5, "{between} batches between steps, {made} new folders");
+    assert!(
+        between >= 100 && made >= 5,
+        "{between} batches between steps, {made} new folders"
+    );
     assert_eq!(index.counts.reloads, 0);
     fake.store = ended(index, &mut fake);
     fake.process_ended();
@@ -3532,7 +3954,10 @@ fn a_critical_reading_mid_build_abandons_it_and_waits() {
     let shown = paths(&index, &fake);
     let held = fake.store.maps_held();
     for (at, delay) in [0usize, 1, 2, 2].into_iter().enumerate() {
-        assert!(matches!(index.job(), Some(index::Job::Rebuild { step: 0, .. })), "attempt {at}");
+        assert!(
+            matches!(index.job(), Some(index::Job::Rebuild { step: 0, .. })),
+            "attempt {at}"
+        );
         // Critical once its first files are there.
         step_to(&mut index, &mut fake, 1);
         let nodes = base::file_name(0, 1, "nodes.bin");
@@ -3542,18 +3967,36 @@ fn a_critical_reading_mid_build_abandons_it_and_waits() {
             }
             index.step(&mut fake).expect("a step");
         }
-        assert!(fake.store.exists(&nodes), "attempt {at}: no base file was begun");
+        assert!(
+            fake.store.exists(&nodes),
+            "attempt {at}: no base file was begun"
+        );
         fake.probe = FakeProbe::new(vec![critical]);
         index.step(&mut fake).expect("a step");
         assert!(index.job().is_none(), "attempt {at}: not abandoned");
         let state = index.retry_state(0);
-        assert_eq!((state.abandons, state.failures), (at as u32 + 1, 0), "attempt {at}");
+        assert_eq!(
+            (state.abandons, state.failures),
+            (at as u32 + 1, 0),
+            "attempt {at}"
+        );
         let until = fake.clock.millis + REBUILD_BACKOFF_MS[delay];
-        assert_eq!((state.next_rebuild_ms, fake.clock.timer), (Some(until), Some(until)));
+        assert_eq!(
+            (state.next_rebuild_ms, fake.clock.timer),
+            (Some(until), Some(until))
+        );
         let left = fake.store.files();
         let of_it = |file: &&String| file.contains("base-1\\") || file.contains("\\build-");
-        assert_eq!(left.iter().filter(of_it).count(), 0, "attempt {at}: {left:?}");
-        assert_eq!((fake.store.maps_held(), table_files(&fake)), (held, 4), "attempt {at}");
+        assert_eq!(
+            left.iter().filter(of_it).count(),
+            0,
+            "attempt {at}: {left:?}"
+        );
+        assert_eq!(
+            (fake.store.maps_held(), table_files(&fake)),
+            (held, 4),
+            "attempt {at}"
+        );
         assert_eq!(paths(&index, &fake), shown);
         fake.probe = FakeProbe::new(vec![calm]);
         // Wakes before it: none begins one, whatever the reading.
@@ -3596,7 +4039,9 @@ fn a_critical_reading_mid_build_abandons_it_and_waits() {
         time_bias: 0,
     };
     let mut small = Index::open(&mut other, 1, scope(), bounds, vec![meta]).expect("open");
-    let names: Vec<String> = (0..400).map(|at| format!("a name long enough {at:03}.txt")).collect();
+    let names: Vec<String> = (0..400)
+        .map(|at| format!("a name long enough {at:03}.txt"))
+        .collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     assert!(batch(&mut small, &mut other, vec![root(), d(&names)]));
     for _ in 0..64 {
@@ -3606,7 +4051,13 @@ fn a_critical_reading_mid_build_abandons_it_and_waits() {
         other.probe = FakeProbe::new(vec![calm, critical]);
         small.step(&mut other).expect("a step");
     }
-    assert_eq!((small.retry_state(0).abandons, small.pair(0).expect("a pair").0), (1, 0));
+    assert_eq!(
+        (
+            small.retry_state(0).abandons,
+            small.pair(0).expect("a pair").0
+        ),
+        (1, 0)
+    );
 }
 
 /// A panic while a build reads: the build ends as a failure with nothing of it left, and the unit
@@ -3633,20 +4084,34 @@ fn a_panic_in_a_build_ends_it() {
         let n = index.pair(0).expect("a pair").0;
         let file = base::file_name(0, n, "kidx.bin");
         let len = fake.store.bytes(&file).expect("a file").len();
-        fake.store.write(&file, 0, &vec![0xEE; len]).expect("the damage");
+        fake.store
+            .write(&file, 0, &vec![0xEE; len])
+            .expect("the damage");
         for _ in 0..8 {
             if index.job().is_some() {
                 index.step(&mut fake).expect("a step");
             }
         }
-        assert!(index.job().is_none() && index.run_bytes().is_none(), "{:?}", index.job());
+        assert!(
+            index.job().is_none() && index.run_bytes().is_none(),
+            "{:?}",
+            index.job()
+        );
         let state = index.retry_state(0);
-        assert_eq!((state.failures, state.abandons, state.ended), (1, 0, 1), "{replayed}");
+        assert_eq!(
+            (state.failures, state.abandons, state.ended),
+            (1, 0, 1),
+            "{replayed}"
+        );
         let left = fake.store.files();
         let next = format!("base-{}\\", n + 1);
         let of_it = |file: &&String| file.contains(&next) || file.contains("\\build-");
         assert_eq!(left.iter().filter(of_it).count(), 0, "{replayed}: {left:?}");
-        assert_eq!((fake.store.maps_held(), table_files(&fake)), held, "{replayed}");
+        assert_eq!(
+            (fake.store.maps_held(), table_files(&fake)),
+            held,
+            "{replayed}"
+        );
         assert_eq!(fake.clock.timer, None, "a failure set a timer");
         let answer = index.batch(&mut fake, changed_batch(0));
         assert_eq!(answer, Err(StoreError::Missing), "{replayed}");
@@ -3661,7 +4126,11 @@ fn a_panic_in_a_build_ends_it() {
 fn a_query_at_every_step_answers_the_same() {
     let mut fake = Fake::new(1);
     let mut index = slow(&mut fake, 64 << 20);
-    assert!(batch(&mut index, &mut fake, vec![root(), d(&["a.txt", "b.txt"])]));
+    assert!(batch(
+        &mut index,
+        &mut fake,
+        vec![root(), d(&["a.txt", "b.txt"])]
+    ));
     let search = index.search();
     let ask = |fake: &Fake| search.query(&fake.store, "txt", &[], 50, 0, 0, false).len();
     let (mut asked, mut installed) = (0, 0);
@@ -3766,11 +4235,19 @@ fn a_pending_folder_waits_longer_and_keeps_its_debt() {
     assert_eq!(set.due(now), [(5, true)]);
     set.mark_busy(5, false, now);
     assert_eq!(set.next_ms(), None, "a summon is one try");
-    assert_eq!(set.get(5).expect("pending").deep, true, "the debt was dropped");
+    assert_eq!(
+        set.get(5).expect("pending").deep,
+        true,
+        "the debt was dropped"
+    );
     set.changed(5, false, now);
     assert_eq!(set.due(now), [(5, true)]);
     set.mark_busy(5, false, now);
-    assert_eq!(set.next_ms(), Some(now + BACKOFF_MS[0]), "a record starts again");
+    assert_eq!(
+        set.next_ms(),
+        Some(now + BACKOFF_MS[0]),
+        "a record starts again"
+    );
 
     set.mark_busy(u64::MAX, false, now);
     assert_eq!(set.encode_keys(), [(5, true), (u64::MAX, false)]);
@@ -3781,7 +4258,10 @@ fn a_pending_folder_waits_longer_and_keeps_its_debt() {
 
     set.committed();
     set.mark_busy(5, false, now);
-    assert!(!set.dirty(), "a later try is no change of what a COMMIT keeps");
+    assert!(
+        !set.dirty(),
+        "a later try is no change of what a COMMIT keeps"
+    );
     set.mark_refused(5);
     assert!(set.dirty() && set.get(5).is_none());
     assert_eq!(set.refused(), [5]);
@@ -3825,7 +4305,11 @@ fn a_rebuild_waits_longer_after_each_failure() {
         let until = 50 + REBUILD_BACKOFF_MS[delay];
         assert_eq!(retry.next_rebuild_ms, Some(until));
         assert!(!retry.may_rebuild(until - 1) && retry.may_rebuild(until));
-        assert_eq!(retry.notice, (at >= 2).then_some(Notice::DiskLow), "refusal {at}");
+        assert_eq!(
+            retry.notice,
+            (at >= 2).then_some(Notice::DiskLow),
+            "refusal {at}"
+        );
     }
     assert!(retry.precheck(1_000, need, 0));
     assert_eq!((retry.notice, retry.consecutive_refusals), (None, 0));
@@ -3835,17 +4319,30 @@ fn a_rebuild_waits_longer_after_each_failure() {
     }
     // What ended them: a store error alone counts for nothing more, an abandon makes the next one
     // small, and two failures, whatever came between, make it a crawl.
-    assert_eq!((retry.run_bytes(8 << 20), retry.wants_crawl()), (8 << 20, false));
+    assert_eq!(
+        (retry.run_bytes(8 << 20), retry.wants_crawl()),
+        (8 << 20, false)
+    );
     retry.ended(End::Memory, 70);
-    assert_eq!((retry.run_bytes(8 << 20), retry.wants_crawl()), (1 << 20, false));
-    for (why, crawl) in [(End::Failed, false), (End::Memory, false), (End::Failed, true)] {
+    assert_eq!(
+        (retry.run_bytes(8 << 20), retry.wants_crawl()),
+        (1 << 20, false)
+    );
+    for (why, crawl) in [
+        (End::Failed, false),
+        (End::Memory, false),
+        (End::Failed, true),
+    ] {
         retry.ended(why, 70);
         assert_eq!(retry.wants_crawl(), crawl, "{why:?}");
     }
     assert_eq!((retry.ended, retry.failures, retry.abandons), (8, 2, 2));
     retry.installed();
     assert_eq!(retry, RetryState::default());
-    assert!(!RetryState::default().precheck(u64::MAX, u64::MAX - 1, 0), "an overflow");
+    assert!(
+        !RetryState::default().precheck(u64::MAX, u64::MAX - 1, 0),
+        "an overflow"
+    );
 }
 
 // ------------------------------------------------------------------ the one rule
@@ -4154,7 +4651,14 @@ fn step_equals_the_model_s_walk() {
     let dates = Dates::default();
     let plain = unit_scope(&[""], &[], &[], false);
     let top = start(&plain, &dates);
-    let odd = step(&plain, &dates, &top, false, &[0xED, 0xA0, 0x80], Kind::Folder);
+    let odd = step(
+        &plain,
+        &dates,
+        &top,
+        false,
+        &[0xED, 0xA0, 0x80],
+        Kind::Folder,
+    );
     assert!(!odd.shows && odd.context.role == Role::Shut);
     let foo = unit_scope(&["Foo"], &[], &[], false);
     let top = start(&foo, &dates);
@@ -4163,15 +4667,25 @@ fn step_equals_the_model_s_walk() {
             .context
             .role
     };
-    assert_eq!((role(true, "Foo"), role(true, "foo")), (Role::Full, Role::Shut));
-    assert_eq!((role(false, "Foo"), role(false, "foo")), (Role::Full, Role::Full));
+    assert_eq!(
+        (role(true, "Foo"), role(true, "foo")),
+        (Role::Full, Role::Shut)
+    );
+    assert_eq!(
+        (role(false, "Foo"), role(false, "foo")),
+        (Role::Full, Role::Full)
+    );
     // The exclusion of `foo` is folded, and so is the root that clears it: both answer, and only
     // `Foo` is the root.
     let cleared = unit_scope(&["", "Foo"], &[], &["foo"], false);
     let top = start(&cleared, &dates);
     for (name, root) in [("Foo", true), ("foo", false)] {
         let judged = step(&cleared, &dates, &top, true, name.as_bytes(), Kind::Folder);
-        assert_eq!((judged.context.role, judged.shows), (Role::Full, true), "{name}");
+        assert_eq!(
+            (judged.context.role, judged.shows),
+            (Role::Full, true),
+            "{name}"
+        );
         assert_eq!(!judged.named.is_empty(), root, "{name}");
     }
 }
@@ -4220,7 +4734,10 @@ fn a_system_folder_is_dropped_by_the_rule() {
         ..scope()
     };
     let mut index = based_on(&mut fake, keeping.clone(), &disk);
-    assert_eq!(paths(&index, &fake), ["C:\\D\\Windows\\x.txt", "C:\\Windows\\w.txt"]);
+    assert_eq!(
+        paths(&index, &fake),
+        ["C:\\D\\Windows\\x.txt", "C:\\Windows\\w.txt"]
+    );
     let dropping = Scope {
         drop_system: true,
         ..keeping.clone()
@@ -4240,7 +4757,10 @@ fn a_system_folder_is_dropped_by_the_rule() {
         "a dropped folder answers what it held when dropped"
     );
     assert!(batch(&mut index, &mut fake, vec![disk.listing(2)]));
-    assert_eq!(paths(&index, &fake), ["C:\\D\\Windows\\x.txt", "C:\\Windows\\w2.txt"]);
+    assert_eq!(
+        paths(&index, &fake),
+        ["C:\\D\\Windows\\x.txt", "C:\\Windows\\w2.txt"]
+    );
 
     // `step` alone.
     let dates = Dates::default();
@@ -4256,13 +4776,25 @@ fn a_system_folder_is_dropped_by_the_rule() {
     assert_eq!(judge(&on, "D", "Windows", Kind::Folder), (true, Role::Full));
     let shut = unit_scope(&["", "D"], &[], &["D"], true);
     // A typed root at the exclusion clears it, so the outer walk enters D still.
-    assert_eq!(judge(&shut, "D", "Windows", Kind::Folder), (true, Role::Full));
+    assert_eq!(
+        judge(&shut, "D", "Windows", Kind::Folder),
+        (true, Role::Full)
+    );
     let shut = unit_scope(&["", "E\\D"], &[], &["E"], true);
-    assert_eq!(judge(&shut, "E\\D", "Windows", Kind::Folder), (false, Role::Shut));
-    assert_eq!(judge(&shut, "E\\D", "Users", Kind::Folder), (true, Role::Full));
+    assert_eq!(
+        judge(&shut, "E\\D", "Windows", Kind::Folder),
+        (false, Role::Shut)
+    );
+    assert_eq!(
+        judge(&shut, "E\\D", "Users", Kind::Folder),
+        (true, Role::Full)
+    );
     // A system folder that is a root itself answers inside, and its own row stays dropped.
     let named = unit_scope(&["", "Windows"], &[], &[], true);
-    assert_eq!(judge(&named, "", "Windows", Kind::Folder), (false, Role::Full));
+    assert_eq!(
+        judge(&named, "", "Windows", Kind::Folder),
+        (false, Role::Full)
+    );
     assert!(at(&named, &dates, "Windows").top);
     let off = unit_scope(&["", "D"], &[], &[], false);
     assert_eq!(judge(&off, "", "Windows", Kind::Folder), (true, Role::Full));
@@ -4326,7 +4858,15 @@ fn a_carried_path_is_entered_from_any_placed_parent() {
     let scope = unit_scope(&[""], &[], &[], false);
     let passes = |dates: &Dates, above: &str, name: &str| {
         let context = at(&scope, dates, above);
-        step(&scope, dates, &context, false, name.as_bytes(), Kind::Folder).passes
+        step(
+            &scope,
+            dates,
+            &context,
+            false,
+            name.as_bytes(),
+            Kind::Folder,
+        )
+        .passes
     };
     let carried = dated("E\\D\\R", 5, 9);
     assert!(passes(&carried, "", "E"));
@@ -4334,10 +4874,16 @@ fn a_carried_path_is_entered_from_any_placed_parent() {
     assert!(passes(&carried, "E\\D", "R"));
     assert!(!passes(&carried, "E\\D\\R", "S"), "below the carried path");
     assert!(!passes(&carried, "E", "K"), "beside its way");
-    assert!(!passes(&dated("E\\D\\R", 9, 9), "", "E"), "not followed until the change");
+    assert!(
+        !passes(&dated("E\\D\\R", 9, 9), "", "E"),
+        "not followed until the change"
+    );
     assert!(!passes(&dated("", 5, 9), "", "E"), "the unit's root");
     let root = unit_scope(&["E\\D\\R"], &[], &[], false);
-    assert!(start(&root, &carried) == start(&root, &Dates::default()), "a root now");
+    assert!(
+        start(&root, &carried) == start(&root, &Dates::default()),
+        "a root now"
+    );
 }
 
 /// What each kind of scope change dates, over `C:\E\D\R`: the paths it touches, each with its own
@@ -4542,8 +5088,8 @@ fn crawl_whole(
         if crawl.is_idle() {
             break;
         }
-        let mut out = step_chunk(fake, index, site, &mut crawl, cache, filters, Vec::new())
-            .expect("a chunk");
+        let mut out =
+            step_chunk(fake, index, site, &mut crawl, cache, filters, Vec::new()).expect("a chunk");
         assert!(
             out.busy.is_empty() && out.gone.is_empty(),
             "a quiet disk answered busy or gone"
@@ -4648,7 +5194,13 @@ impl Crawled {
                 bounds: self.bounds,
             };
             let mut cache = RuleCache::new(self.global.clone());
-            crawl_whole(&mut self.fake, &mut self.index, &site, &mut cache, &self.filters);
+            crawl_whole(
+                &mut self.fake,
+                &mut self.index,
+                &site,
+                &mut cache,
+                &self.filters,
+            );
         }
     }
 
@@ -4671,7 +5223,15 @@ impl Crawled {
             mounts: &self.mounts,
             bounds: self.bounds,
         };
-        step_chunk(&mut self.fake, &mut self.index, &site, crawl, cache, &self.filters, wake)
+        step_chunk(
+            &mut self.fake,
+            &mut self.index,
+            &site,
+            crawl,
+            cache,
+            &self.filters,
+            wake,
+        )
     }
 
     fn chunk(
@@ -4685,7 +5245,11 @@ impl Crawled {
 
     /// The key of the folder at `path` in unit 0.
     fn key(&self, path: &str) -> u64 {
-        self.fake.disk.node(0, &names_of(path)).expect("a folder").key as u64
+        self.fake
+            .disk
+            .node(0, &names_of(path))
+            .expect("a folder")
+            .key as u64
     }
 
     /// The rows the model admits that do not answer, and those that answer that it does not.
@@ -4729,9 +5293,15 @@ fn a_crawl_admits_what_the_model_admits() {
         "a folder was listed twice: {lists:?}"
     );
     let excluded = u128::from(world.key("Users\\me\\Apple\\MobileSync"));
-    assert!(!lists.contains_key(&excluded), "an excluded folder was listed");
+    assert!(
+        !lists.contains_key(&excluded),
+        "an excluded folder was listed"
+    );
     let noise = u128::from(world.key("Users\\me\\node_modules"));
-    assert!(!lists.contains_key(&noise), "a folder the filters drop was listed");
+    assert!(
+        !lists.contains_key(&noise),
+        "a folder the filters drop was listed"
+    );
 }
 
 /// A crawl of the seeds' world after 30 steps of each of 60 seeds' changes answers what the model
@@ -4779,7 +5349,11 @@ fn a_crawl_reads_the_rules_above_a_folder_it_lists_cold() {
         .flat_map(|listed| listed.entries.iter())
         .map(|entry| String::from_utf8_lossy(&entry.name).into_owned())
         .collect();
-    assert_eq!(names, ["lib.rs", "main.rs"], "a cold crawl lost the rules above it");
+    assert_eq!(
+        names,
+        ["lib.rs", "main.rs"],
+        "a cold crawl lost the rules above it"
+    );
     cache.settle();
     assert_eq!(
         (cache.held(), cache.built()),
@@ -4807,9 +5381,15 @@ fn an_error_inside_a_chunk_puts_back_what_it_took() {
     world.fake.store.stopped = true;
     let failed = world.try_chunk(&mut crawl, &mut cache, Vec::new());
     world.fake.store.stopped = false;
-    assert!(failed.is_err(), "a chunk over a store that does not read answered");
+    assert!(
+        failed.is_err(),
+        "a chunk over a store that does not read answered"
+    );
     let order: Vec<u64> = crawl.deep.keys().collect();
-    assert_eq!(order, keys, "an error inside a chunk lost or reordered what it took");
+    assert_eq!(
+        order, keys,
+        "an error inside a chunk lost or reordered what it took"
+    );
 }
 
 /// A record's listing of a folder whose `.gitignore` changed lists the folder deep: `out`, no
@@ -4824,7 +5404,11 @@ fn a_changed_rule_file_lists_its_folder_deep() {
     let mut crawl = CrawlState::default();
     let mut cache = world.cache();
     let same = world.chunk(&mut crawl, &mut cache, wake());
-    assert_eq!(same.listings.len(), 1, "an unchanged folder was listed deep");
+    assert_eq!(
+        same.listings.len(),
+        1,
+        "an unchanged folder was listed deep"
+    );
     let content = FsOp::Content {
         unit: 0,
         path: names_of("Users\\me\\Projects\\app\\.gitignore"),
@@ -4882,9 +5466,10 @@ fn a_way_folder_keeps_a_rule_file_a_rule_admits() {
     for round in 0..2 {
         let mut crawl = CrawlState::default();
         let wake = vec![(Target::Key(2), false)];
-        let mut out =
-            step_chunk(&mut fake, &mut index, &site, &mut crawl, &mut cache, &filters, wake)
-                .expect("a chunk");
+        let mut out = step_chunk(
+            &mut fake, &mut index, &site, &mut crawl, &mut cache, &filters, wake,
+        )
+        .expect("a chunk");
         assert_eq!(
             out.listings.len(),
             1,
@@ -4920,7 +5505,8 @@ fn refused_way() -> Fake {
     let mut x = FakeNode::new("x.txt".encode_utf16().collect(), false, 0);
     x.kib = 1;
     w.children.push(x);
-    w.children.push(FakeNode::new("Y".encode_utf16().collect(), true, 4));
+    w.children
+        .push(FakeNode::new("Y".encode_utf16().collect(), true, 4));
     r.children.push(w);
     root.children.push(r);
     fake.disk.add_unit(0, "C:", SourceKind::Journal, root);
@@ -4935,8 +5521,16 @@ fn entries_of_r(fake: &mut Fake, index: &mut Index) -> Vec<Entry> {
     let mut crawl = CrawlState::default();
     let wake = vec![(Target::Key(2), false)];
     let site = c_site(&mounts, Bounds::FULL);
-    let out = step_chunk(fake, index, &site, &mut crawl, &mut cache, &Filters::default(), wake)
-        .expect("a chunk");
+    let out = step_chunk(
+        fake,
+        index,
+        &site,
+        &mut crawl,
+        &mut cache,
+        &Filters::default(),
+        wake,
+    )
+    .expect("a chunk");
     out.listings
         .into_iter()
         .find(|listed| listed.header.key == 2)
@@ -4981,7 +5575,13 @@ fn a_folder_on_a_way_that_lists_nothing_probes_its_next_name() {
     let mounts = vec![(0, "C:".to_string())];
     let mut cache = RuleCache::new(Gitignore::empty());
     let site = c_site(&mounts, Bounds::FULL);
-    crawl_whole(&mut fake, &mut index, &site, &mut cache, &Filters::default());
+    crawl_whole(
+        &mut fake,
+        &mut index,
+        &site,
+        &mut cache,
+        &Filters::default(),
+    );
     assert!(
         paths(&index, &fake).contains(&"C:\\R\\W\\x.txt".to_string()),
         "the root below a refused folder answered nothing"
@@ -5056,7 +5656,13 @@ fn a_root_below_a_placeholder_and_a_refused_folder_answers() {
     let mounts = vec![(0, "C:".to_string())];
     let site = c_site(&mounts, Bounds::FULL);
     let mut cache = RuleCache::new(Gitignore::empty());
-    crawl_whole(&mut fake, &mut index, &site, &mut cache, &Filters::default());
+    crawl_whole(
+        &mut fake,
+        &mut index,
+        &site,
+        &mut cache,
+        &Filters::default(),
+    );
     assert_eq!(
         paths(&index, &fake),
         ["C:\\U\\M\\P\\T\\t.txt"],
@@ -5109,7 +5715,10 @@ fn a_chunk_ends_at_its_bounds_and_puts_back_what_it_took() {
     assert_eq!(out.listings.len(), 16, "a chunk listed past its folders");
     crawl.rollback(&out);
     let order: Vec<u64> = crawl.deep.keys().collect();
-    assert_eq!(order, keys, "a rolled-back chunk lost or reordered what it took");
+    assert_eq!(
+        order, keys,
+        "a rolled-back chunk lost or reordered what it took"
+    );
     let at_once = Bounds {
         chunk_ms: 0,
         ..Bounds::FULL
@@ -5288,11 +5897,17 @@ fn made(fake: &mut Fake, path: &str, folder: bool, at: u32) {
 fn a_record_is_listed_only_where_its_return_is_not_dated() {
     let mut fake = small(SourceKind::Journal);
     let mut engine = engine_on(&mut fake, scope(), 16);
-    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the first crawl did not settle"
+    );
     engine
         .apply_scope(&mut fake, excluding(&["C:\\E"]), Filters::default())
         .expect("a scope");
-    assert!(rested(&mut engine, &mut fake), "a scope change did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "a scope change did not settle"
+    );
     fake.calls = Some(Vec::new());
     let write = FsOp::Write {
         unit: 0,
@@ -5300,7 +5915,10 @@ fn a_record_is_listed_only_where_its_return_is_not_dated() {
         kib: 2,
     };
     assert!(fake.disk.apply(&write, 10));
-    assert!(rested(&mut engine, &mut fake), "a dropped record did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "a dropped record did not settle"
+    );
     assert!(
         listed(&fake).is_empty(),
         "a record below an excluded folder was listed: {:?}",
@@ -5315,7 +5933,10 @@ fn a_record_is_listed_only_where_its_return_is_not_dated() {
         [2, n],
         "a new folder was not listed deep with its record's folder"
     );
-    assert!(rested(&mut engine, &mut fake), "the new folder did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the new folder did not settle"
+    );
     assert!(
         paths(&engine.index, &fake).contains(&"C:\\A\\N\\n.txt".to_string()),
         "the new folder's file did not answer"
@@ -5329,11 +5950,17 @@ fn a_record_is_listed_only_where_its_return_is_not_dated() {
 fn a_watch_record_is_walked_by_its_path() {
     let mut fake = small(SourceKind::Watch);
     let mut engine = engine_on(&mut fake, scope(), 16);
-    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the first crawl did not settle"
+    );
     engine
         .apply_scope(&mut fake, excluding(&["C:\\E"]), Filters::default())
         .expect("a scope");
-    assert!(rested(&mut engine, &mut fake), "a scope change did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "a scope change did not settle"
+    );
     fake.calls = Some(Vec::new());
     let write = FsOp::Write {
         unit: 0,
@@ -5341,7 +5968,10 @@ fn a_watch_record_is_walked_by_its_path() {
         kib: 2,
     };
     assert!(fake.disk.apply(&write, 10));
-    assert!(rested(&mut engine, &mut fake), "a dropped record did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "a dropped record did not settle"
+    );
     assert!(
         listed(&fake).is_empty() && listed_paths(&fake).is_empty(),
         "a watch record below an excluded folder was listed"
@@ -5354,7 +5984,10 @@ fn a_watch_record_is_walked_by_its_path() {
         [names_of("A"), names_of("A\\N")],
         "a watch record's folder and its new folder were not each listed by path once"
     );
-    assert!(rested(&mut engine, &mut fake), "the new folder did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the new folder did not settle"
+    );
     assert!(
         paths(&engine.index, &fake).contains(&"C:\\A\\N\\n.txt".to_string()),
         "the new folder's file did not answer"
@@ -5368,9 +6001,14 @@ fn a_watch_record_is_walked_by_its_path() {
 fn a_busy_folder_s_record_survives_a_stop_in_the_pending_set() {
     let mut fake = small(SourceKind::Journal);
     let mut engine = engine_on(&mut fake, scope(), 16);
-    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the first crawl did not settle"
+    );
     made(&mut fake, "A\\new.txt", false, 10);
-    fake.disk.hold_busy(0, &names_of("A"), 1_000, false).expect("held");
+    fake.disk
+        .hold_busy(0, &names_of("A"), 1_000, false)
+        .expect("held");
     assert!(rested(&mut engine, &mut fake), "a busy folder did not rest");
     assert_eq!(
         engine.index.kept(0).expect("a unit").pending,
@@ -5389,7 +6027,10 @@ fn a_busy_folder_s_record_survives_a_stop_in_the_pending_set() {
     fake.process_ended();
     fake.disk.step = 1_000;
     let mut engine = engine_on(&mut fake, scope(), 16);
-    assert!(rested(&mut engine, &mut fake), "the reopened engine did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the reopened engine did not settle"
+    );
     assert!(
         paths(&engine.index, &fake).contains(&"C:\\A\\new.txt".to_string()),
         "the record of a busy folder was lost across a stop"
@@ -5414,10 +6055,16 @@ fn made_deep(fake: &mut Fake, name: &str, at: u32) {
 fn the_index_is_told_each_end_of_a_deep_listing() {
     let mut fake = small(SourceKind::Journal);
     let mut engine = engine_on(&mut fake, scope(), 1);
-    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the first crawl did not settle"
+    );
     made_deep(&mut fake, "A\\N", 10);
     assert_eq!(engine.wake(&mut fake), Woke::Worked);
-    assert!(engine.index.deep_running(0), "a deep listing that runs was not told");
+    assert!(
+        engine.index.deep_running(0),
+        "a deep listing that runs was not told"
+    );
     assert!(rested(&mut engine, &mut fake), "a deep listing did not end");
     assert!(
         !engine.index.deep_running(0),
@@ -5425,17 +6072,26 @@ fn the_index_is_told_each_end_of_a_deep_listing() {
     );
     made_deep(&mut fake, "B\\M", 20);
     assert_eq!(engine.wake(&mut fake), Woke::Worked);
-    assert!(engine.index.deep_running(0), "a second deep listing was not told");
+    assert!(
+        engine.index.deep_running(0),
+        "a second deep listing was not told"
+    );
     fake.disk.unit_mut(0).expect("a unit").journal.recreate();
     assert_eq!(engine.wake(&mut fake), Woke::Worked);
     assert!(
         !engine.index.deep_running(0) && engine.crawl(0).expect("a unit").comparing(),
         "a compare crawl left the deep listing told"
     );
-    assert!(rested(&mut engine, &mut fake), "a compare crawl did not end");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "a compare crawl did not end"
+    );
     made_deep(&mut fake, "A\\K", 30);
     assert_eq!(engine.wake(&mut fake), Woke::Worked);
-    assert!(engine.index.deep_running(0), "a third deep listing was not told");
+    assert!(
+        engine.index.deep_running(0),
+        "a third deep listing was not told"
+    );
     assert!(fake.disk.apply(&FsOp::Present { unit: 0, on: false }, 40));
     engine.volumes_changed(&mut fake).expect("the units");
     assert!(
@@ -5449,7 +6105,8 @@ fn the_index_is_told_each_end_of_a_deep_listing() {
 /// has passed, and `D:` is back.
 fn held_world() -> (Fake, Engine, Option<u64>) {
     let mut fake = small(SourceKind::Journal);
-    fake.disk.add_unit(1, "D:", SourceKind::Journal, small_tree());
+    fake.disk
+        .add_unit(1, "D:", SourceKind::Journal, small_tree());
     assert!(fake.disk.apply(&FsOp::Present { unit: 1, on: false }, 1));
     fake.store.free_bytes = Some(1);
     let two = Scope {
@@ -5457,7 +6114,10 @@ fn held_world() -> (Fake, Engine, Option<u64>) {
         ..scope()
     };
     let mut engine = engine_on(&mut fake, two, 16);
-    assert!(rested(&mut engine, &mut fake), "a refused rebuild did not rest");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "a refused rebuild did not rest"
+    );
     let held = engine.index.retry_state(0).next_rebuild_ms;
     assert!(held.is_some(), "the free space refused no rebuild");
     assert_eq!(
@@ -5488,11 +6148,17 @@ fn an_abandon_keeps_another_unit_s_earlier_timer() {
         assert_ne!(engine.wake(&mut fake), Woke::Died, "the store stopped");
     }
     assert!(
-        matches!(engine.index.job(), Some(index::Job::Rebuild { unit: 1, .. })),
+        matches!(
+            engine.index.job(),
+            Some(index::Job::Rebuild { unit: 1, .. })
+        ),
         "the other unit's rebuild did not begin"
     );
     engine.abandon(&mut fake).expect("an abandon");
-    assert!(engine.index.job().is_none(), "the rebuild was not abandoned");
+    assert!(
+        engine.index.job().is_none(),
+        "the rebuild was not abandoned"
+    );
     assert_eq!(
         fake.clock.timer, held,
         "an abandon left another unit's earlier wait with no timer"
@@ -5505,7 +6171,10 @@ fn an_abandon_keeps_another_unit_s_earlier_timer() {
 #[test]
 fn one_timer_serves_every_unit() {
     let (mut fake, mut engine, held) = held_world();
-    assert!(rested(&mut engine, &mut fake), "the other unit's rebuild did not rest");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the other unit's rebuild did not rest"
+    );
     assert!(
         engine.index.pair(1).is_some_and(|(n, _, _)| n > 0),
         "the other unit's first base was not built"
@@ -5515,7 +6184,10 @@ fn one_timer_serves_every_unit() {
         "another unit's rebuild left the held one with no timer"
     );
     fake.clock.advance_to(held.expect("a time"));
-    assert!(rested(&mut engine, &mut fake), "the held rebuild did not rest");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the held rebuild did not rest"
+    );
     assert!(
         engine.index.pair(0).is_some_and(|(n, _, _)| n > 0),
         "the held unit's first base was not built"
@@ -5530,8 +6202,13 @@ fn one_timer_serves_every_unit() {
 fn an_owed_folder_is_asked_once_a_stretch() {
     let mut fake = small(SourceKind::Journal);
     let mut engine = engine_on(&mut fake, excluding(&["C:\\E"]), 16);
-    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
-    fake.disk.hold_busy(0, &names_of("E"), 1_000, false).expect("held");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the first crawl did not settle"
+    );
+    fake.disk
+        .hold_busy(0, &names_of("E"), 1_000, false)
+        .expect("held");
     fake.calls = Some(Vec::new());
     engine
         .apply_scope(&mut fake, scope(), Filters::default())
@@ -5552,7 +6229,10 @@ fn an_owed_folder_is_asked_once_a_stretch() {
         Some(fake.clock.millis),
         "a summon asked no wake for the pending folders"
     );
-    assert!(rested(&mut engine, &mut fake), "a retried folder did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "a retried folder did not settle"
+    );
     assert!(
         paths(&engine.index, &fake).contains(&"C:\\E\\D\\d.txt".to_string()),
         "a folder back from an exclusion did not answer once it listed"
@@ -5685,7 +6365,12 @@ fn a_repository_s_exclude_changed_outside_any_listing_is_read_again() {
         rested_in(&mut engine, &mut fake, 256),
         "a deleted info folder did not rest"
     );
-    made(&mut fake, "Users\\me\\Projects\\app\\.git\\info", true, 1_800_000_003);
+    made(
+        &mut fake,
+        "Users\\me\\Projects\\app\\.git\\info",
+        true,
+        1_800_000_003,
+    );
     let again = FsOp::Create {
         unit: 0,
         parent: info,
@@ -5783,7 +6468,10 @@ fn a_global_excludes_folder_created_after_open_is_followed() {
         1_799_000_001,
     ));
     let mut engine = world_open(&mut fake, 16);
-    assert!(rested_in(&mut engine, &mut fake, 512), "initial crawl did not settle");
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "initial crawl did not settle"
+    );
     let log = "C:\\Users\\me\\Projects\\app-wt\\build.log".to_string();
     assert!(
         paths(&engine.index, &fake).contains(&log),
@@ -5792,10 +6480,16 @@ fn a_global_excludes_folder_created_after_open_is_followed() {
 
     // Step 1: create `.config` alone and settle (`read == self.global_read`, watch advances).
     made(&mut fake, "Users\\me\\.config", true, 1_800_000_001);
-    assert!(rested_in(&mut engine, &mut fake, 256), "mkdir .config did not settle");
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "mkdir .config did not settle"
+    );
     // Step 2: create `.config\git` alone and settle (watch advances to `.config\git`).
     made(&mut fake, "Users\\me\\.config\\git", true, 1_800_000_002);
-    assert!(rested_in(&mut engine, &mut fake, 256), "mkdir .config\\git did not settle");
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "mkdir .config\\git did not settle"
+    );
     // Step 3: create `.config\git\ignore` hiding `*.log`.
     assert!(fake.disk.apply(
         &FsOp::Create {
@@ -5809,7 +6503,10 @@ fn a_global_excludes_folder_created_after_open_is_followed() {
         },
         1_800_000_003,
     ));
-    assert!(rested_in(&mut engine, &mut fake, 512), "create global ignore did not settle");
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "create global ignore did not settle"
+    );
     assert!(
         !paths(&engine.index, &fake).contains(&log),
         "global excludes created after open must hide build.log"
@@ -5857,7 +6554,10 @@ fn a_global_excludes_folder_recovered_by_case_flag_clear_is_followed() {
         1_799_000_003,
     ));
     let mut engine = world_open(&mut fake, 16);
-    assert!(rested_in(&mut engine, &mut fake, 512), "initial crawl did not settle");
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "initial crawl did not settle"
+    );
     let log = "C:\\Users\\ME\\Projects\\app-wt\\build.log".to_string();
     assert!(
         paths(&engine.index, &fake).contains(&log),
@@ -5874,7 +6574,10 @@ fn a_global_excludes_folder_recovered_by_case_flag_clear_is_followed() {
         },
         1_800_000_001,
     ));
-    assert!(rested_in(&mut engine, &mut fake, 256), "CaseFlagClear did not settle");
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "CaseFlagClear did not settle"
+    );
 
     assert!(fake.disk.apply(
         &FsOp::Create {
@@ -5888,7 +6591,10 @@ fn a_global_excludes_folder_recovered_by_case_flag_clear_is_followed() {
         },
         1_800_000_002,
     ));
-    assert!(rested_in(&mut engine, &mut fake, 512), "create ignore after CaseFlagClear did not settle");
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "create ignore after CaseFlagClear did not settle"
+    );
     assert!(
         !paths(&engine.index, &fake).contains(&log),
         "global excludes created after CaseFlagClear must hide build.log"
@@ -5917,7 +6623,10 @@ fn a_global_excludes_change_applies_before_another_unit_lists() {
         1_799_000_000,
     ));
     let mut engine = world_open(&mut fake, 16);
-    assert!(rested_in(&mut engine, &mut fake, 512), "initial crawl did not settle");
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "initial crawl did not settle"
+    );
     let keep = "D:\\keep.tmp".to_string();
     assert!(
         paths(&engine.index, &fake).contains(&keep),
@@ -5925,8 +6634,12 @@ fn a_global_excludes_change_applies_before_another_unit_lists() {
     );
 
     // Take D: away, then enable `*.tmp` in C:'s global excludes while D: is absent.
-    assert!(fake.disk.apply(&FsOp::Present { unit: 1, on: false }, 1_800_000_000));
-    engine.volumes_changed(&mut fake).expect("volumes_changed gone");
+    assert!(fake
+        .disk
+        .apply(&FsOp::Present { unit: 1, on: false }, 1_800_000_000));
+    engine
+        .volumes_changed(&mut fake)
+        .expect("volumes_changed gone");
     assert!(fake.disk.apply(
         &FsOp::Content {
             unit: 0,
@@ -5941,8 +6654,12 @@ fn a_global_excludes_change_applies_before_another_unit_lists() {
     );
 
     // Bring D: back AND remove `*.tmp` from C:'s global excludes before the very next wake.
-    assert!(fake.disk.apply(&FsOp::Present { unit: 1, on: true }, 1_800_000_002));
-    engine.volumes_changed(&mut fake).expect("volumes_changed arrive");
+    assert!(fake
+        .disk
+        .apply(&FsOp::Present { unit: 1, on: true }, 1_800_000_002));
+    engine
+        .volumes_changed(&mut fake)
+        .expect("volumes_changed arrive");
     assert!(fake.disk.apply(
         &FsOp::Content {
             unit: 0,
@@ -5999,7 +6716,10 @@ fn a_watched_ancestor_flipping_case_sensitive_rereads_global_excludes() {
         1_799_000_001,
     ));
     let mut engine = world_open(&mut fake, 16);
-    assert!(rested_in(&mut engine, &mut fake, 512), "initial crawl did not settle");
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "initial crawl did not settle"
+    );
     let log = "C:\\Users\\ME\\Projects\\app-wt\\build.log".to_string();
     assert!(
         !paths(&engine.index, &fake).contains(&log),
@@ -6077,7 +6797,10 @@ fn an_unlisted_watched_ancestor_flipping_case_sensitive_rereads_excludes() {
         1_799_000_002,
     ));
     let mut engine = world_open(&mut fake, 16);
-    assert!(rested_in(&mut engine, &mut fake, 512), "initial crawl did not settle");
+    assert!(
+        rested_in(&mut engine, &mut fake, 512),
+        "initial crawl did not settle"
+    );
     let log = "C:\\Users\\me\\Projects\\app-wt\\build.log".to_string();
     let secret = "C:\\Users\\me\\Projects\\app\\src\\secret.key".to_string();
     assert!(
@@ -6175,7 +6898,10 @@ fn a_refused_folder_is_asked_once_an_open() {
     };
     assert!(fake.disk.apply(&refuse("A", true, false), 1));
     let mut engine = engine_on(&mut fake, scope(), 16);
-    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the first crawl did not settle"
+    );
     assert!(fake.disk.apply(&refuse("B", true, true), 2));
     assert!(
         rested(&mut engine, &mut fake),
@@ -6209,7 +6935,10 @@ fn a_refused_folder_is_asked_once_an_open() {
     assert_eq!(asked, [2, 3], "a refused folder was not asked once at open");
     assert!(fake.disk.apply(&refuse("A", false, false), 3));
     let mut engine = reopened(&mut fake, engine, 16);
-    assert!(rested(&mut engine, &mut fake), "a freed folder did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "a freed folder did not settle"
+    );
     assert!(
         paths(&engine.index, &fake).contains(&"C:\\A\\a.txt".to_string()),
         "a refused folder freed while nothing ran did not answer at the next open"
@@ -6234,7 +6963,10 @@ fn a_case_sensitive_folder_cleared_without_a_record_is_asked_at_open() {
     sc.excluded.push("C:\\A".into());
     sc.roots.push("C:\\A\\SUB".into());
     let mut engine = engine_on(&mut fake, sc.clone(), 16);
-    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the first crawl did not settle"
+    );
     assert!(
         !paths(&engine.index, &fake).contains(&"C:\\A\\SUB\\hello.txt".to_string()),
         "precondition: C:\\A\\SUB\\hello.txt must not answer while A is case-sensitive"
@@ -6268,7 +7000,10 @@ fn a_case_sensitive_folder_cleared_without_a_record_is_asked_at_open() {
     fake.store.reopen();
     fake.process_ended();
     let mut engine = engine_on(&mut fake, sc, 16);
-    assert!(rested(&mut engine, &mut fake), "second reopen did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "second reopen did not settle"
+    );
     assert!(
         !listed(&fake).contains(&2),
         "A should not be asked at open once case_sensitive is false: {:?}",
@@ -6304,7 +7039,10 @@ fn a_case_variant_root_under_a_case_sensitive_folder_answers() {
     sc.roots.push("C:\\A\\ME\\Apple".into());
     sc.roots.push("C:\\A\\me\\WORK".into());
     let mut engine = engine_on(&mut fake, sc.clone(), 16);
-    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "initial crawl did not settle"
+    );
     assert!(
         !paths(&engine.index, &fake).contains(&"C:\\A\\ME\\work\\pair.txt".to_string()),
         "precondition: C:\\A\\ME\\work\\pair.txt must not answer before matching-case root is added"
@@ -6342,7 +7080,10 @@ fn a_case_variant_subroot_on_a_case_insensitive_folder_keeps_it_current() {
     let mut sc = scope();
     sc.roots.push("C:\\Wide".into());
     let mut engine = engine_on(&mut fake, sc.clone(), 16);
-    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "initial crawl did not settle"
+    );
     assert!(
         paths(&engine.index, &fake).contains(&"C:\\Wide\\keep.txt".to_string())
             || paths(&engine.index, &fake).contains(&"C:\\wIDE\\keep.txt".to_string()),
@@ -6397,7 +7138,10 @@ fn a_case_variant_root_does_not_blind_its_case_sensitive_sibling() {
         .key as u64;
     let mut sc = scope();
     let mut engine = engine_on(&mut fake, sc.clone(), 16);
-    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "initial crawl did not settle"
+    );
     assert!(
         paths(&engine.index, &fake).contains(&"C:\\A\\work\\keep.txt".to_string()),
         "precondition: C:\\A\\work\\keep.txt must answer before scope change"
@@ -6480,14 +7224,13 @@ fn a_switch_preserves_unpaid_way_and_dated_shut_debts_past_floor() {
             },
             2,
         ));
-        let r_key = fake
-            .disk
-            .node(0, &names_of("R"))
-            .expect("R on disk")
-            .key as u64;
+        let r_key = fake.disk.node(0, &names_of("R")).expect("R on disk").key as u64;
         let mut sc = scope();
         let mut engine = engine_on(&mut fake, sc.clone(), 16);
-        assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+        assert!(
+            rested(&mut engine, &mut fake),
+            "initial crawl did not settle"
+        );
         // Add a named root below refused `C:\R`, making `C:\R` owed via `tree.ways`.
         sc.roots.push("C:\\R\\sub\\leaf".into());
         engine
@@ -6542,15 +7285,14 @@ fn a_switch_preserves_unpaid_way_and_dated_shut_debts_past_floor() {
             },
             2,
         ));
-        let a_key = fake
-            .disk
-            .node(0, &names_of("A"))
-            .expect("A on disk")
-            .key as u64;
+        let a_key = fake.disk.node(0, &names_of("A")).expect("A on disk").key as u64;
         let mut sc = scope();
         sc.excluded.push("C:\\A\\lnk".into());
         let mut engine = engine_on(&mut fake, sc.clone(), 16);
-        assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+        assert!(
+            rested(&mut engine, &mut fake),
+            "initial crawl did not settle"
+        );
         // Remove the exclusion on `C:\A\lnk`: `C:\A` stays `current == true` and becomes owed via
         // the dated `Kind::Link` loop (`shut_dates`).
         sc.excluded.clear();
@@ -6592,7 +7334,10 @@ fn a_scope_change_reasks_a_folder_with_a_stale_look_debt() {
         ..scope()
     };
     let mut engine = engine_on(&mut fake, sc.clone(), 16);
-    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "initial crawl did not settle"
+    );
 
     // Hold `C:\R` busy while adding root `C:\R\sub1`: `C:\R` is placed via `C:\` (`Way`) and its
     // `Debt::Look` listing hits `Busy`, leaving `follow.asked[R] = Debt::Look` with `owed` empty
@@ -6669,7 +7414,10 @@ fn a_placeholder_ignore_change_under_disk_full_still_relists_deep() {
     let mut sc = scope();
     sc.roots.push("C:\\P\\R".into());
     let mut engine = engine_on(&mut fake, sc, 16);
-    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "initial crawl did not settle"
+    );
     assert!(
         paths(&engine.index, &fake).contains(&"C:\\P\\R\\keep.txt".to_string()),
         "precondition: C:\\P\\R\\keep.txt must answer"
@@ -6736,7 +7484,10 @@ fn a_case_sensitive_flip_recrawls_its_subtree_across_power_loss() {
             ..scope()
         };
         let mut engine = engine_on(&mut fake, sc.clone(), 16);
-        assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+        assert!(
+            rested(&mut engine, &mut fake),
+            "initial crawl did not settle"
+        );
         assert!(
             paths(&engine.index, &fake)
                 .iter()
@@ -6809,7 +7560,10 @@ fn a_d330_parent_time_update_skips_when_an_ancestor_was_renamed() {
         made(&mut fake, "docs\\old\\child", true, 10);
         made(&mut fake, "docs\\old\\child\\a.txt", false, 10);
         let mut engine = engine_on(&mut fake, scope(), 16);
-        assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+        assert!(
+            rested(&mut engine, &mut fake),
+            "initial crawl did not settle"
+        );
         let rows_before = engine.search().rows(&fake.store).expect("rows");
         let child_before = rows_before
             .iter()
@@ -6895,7 +7649,10 @@ fn a_d330_parent_time_update_runs_across_case_insensitive_ancestor_case_rename()
     made(&mut fake, "docs\\old\\child", true, 10);
     made(&mut fake, "docs\\old\\child\\a.txt", false, 10);
     let mut engine = engine_on(&mut fake, scope(), 16);
-    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "initial crawl did not settle"
+    );
 
     // Hold ONLY `docs` (`case_sensitive = false`) busy; leave `docs\old` readable.
     assert!(
@@ -6940,7 +7697,10 @@ fn a_d330_parent_time_update_runs_across_case_insensitive_ancestor_case_rename()
     // Un-busy `docs` and settle: `C:\docs\OLD\child` must answer with mtime 200!
     fake.disk.unit_mut(0).unwrap().busy.clear();
     fake.clock.advance(60_000);
-    assert!(rested(&mut engine, &mut fake), "settle after un-busying docs");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "settle after un-busying docs"
+    );
     let rows = engine
         .search()
         .rows(&fake.store)
@@ -6966,7 +7726,10 @@ fn a_deleted_pointer_cycle_does_not_livelock_parents_of() {
     made(&mut fake, "p1\\p2", true, 10);
     made(&mut fake, "p1\\p2\\leaf.txt", false, 10);
     let mut engine = engine_on(&mut fake, scope(), 16);
-    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "initial crawl did not settle"
+    );
 
     // Hold `p1\p2` busy, move `p2` into `box\p2`, then move `p1` inside `box\p2\p1` and wake so
     // `p1` is listed with `pointer(p1) = p2` while `p2` (busy) still holds `pointer(p2) = p1`.
@@ -7051,7 +7814,10 @@ fn a_moved_folder_made_unplaced_does_not_resurrect_at_its_old_parent() {
             ..scope()
         };
         let mut engine = engine_on(&mut fake, sc.clone(), 16);
-        assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+        assert!(
+            rested(&mut engine, &mut fake),
+            "initial crawl did not settle"
+        );
         if with_rebuild {
             engine.index.start(true);
             assert!(rested(&mut engine, &mut fake), "rebuild did not settle");
@@ -7137,7 +7903,10 @@ fn a_moved_folder_relisted_unlisted_does_not_resurrect_at_its_old_parent() {
             ..scope()
         };
         let mut engine = engine_on(&mut fake, sc.clone(), 16);
-        assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+        assert!(
+            rested(&mut engine, &mut fake),
+            "initial crawl did not settle"
+        );
         if with_rebuild {
             engine.index.start(true);
             assert!(rested(&mut engine, &mut fake), "rebuild did not settle");
@@ -7225,7 +7994,10 @@ fn a_rewrite_and_reopen_keep_a_returned_placeholder_entry() {
     ));
     let sc = scope();
     let mut engine = engine_on(&mut fake, sc.clone(), 16);
-    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "initial crawl did not settle"
+    );
     engine.index.start(true);
     assert!(rested(&mut engine, &mut fake), "rebuild did not settle");
     assert!(
@@ -7252,7 +8024,10 @@ fn a_rewrite_and_reopen_keep_a_returned_placeholder_entry() {
         },
         21,
     ));
-    assert!(rested(&mut engine, &mut fake), "move to other did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "move to other did not settle"
+    );
     assert!(fake.disk.apply(
         &FsOp::Recall {
             unit: 0,
@@ -7270,7 +8045,10 @@ fn a_rewrite_and_reopen_keep_a_returned_placeholder_entry() {
         },
         23,
     ));
-    assert!(rested(&mut engine, &mut fake), "return to parent did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "return to parent did not settle"
+    );
     assert!(
         has_row(&engine, &fake, "C:\\parent\\p"),
         "precondition: C:\\parent\\p must answer after return"
@@ -7320,9 +8098,15 @@ fn a_rebuild_keeps_a_placed_child_stripped_from_a_newer_holder() {
     let mut sc = scope();
     sc.roots.push("C:\\src\\lnk".into());
     let mut engine = engine_on(&mut fake, sc.clone(), 16);
-    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "initial crawl did not settle"
+    );
     engine.index.start(true);
-    assert!(rested(&mut engine, &mut fake), "initial rebuild did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "initial rebuild did not settle"
+    );
     assert!(
         has_row(&engine, &fake, "C:\\src\\lnk"),
         "precondition: C:\\src\\lnk must answer after initial rebuild"
@@ -7423,7 +8207,10 @@ fn a_write_through_a_newly_rooted_unknown_folder_updates_its_hard_link() {
         ..scope()
     };
     let mut engine = engine_on(&mut fake, sc.clone(), 16);
-    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "initial crawl did not settle"
+    );
     assert_eq!(
         kib_of(&engine, &fake, "C:\\b.txt"),
         Some(10),
@@ -7444,7 +8231,10 @@ fn a_write_through_a_newly_rooted_unknown_folder_updates_its_hard_link() {
         },
         20,
     ));
-    assert!(rested(&mut engine, &mut fake), "wake after write did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "wake after write did not settle"
+    );
     assert_eq!(
         kib_of(&engine, &fake, "C:\\b.txt"),
         Some(99),
@@ -7472,7 +8262,10 @@ fn an_83_alias_watch_record_defers_when_its_parent_is_busy() {
         10,
     ));
     let mut engine = engine_on(&mut fake, scope(), 16);
-    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "initial crawl did not settle"
+    );
     assert!(
         !paths(&engine.index, &fake).contains(&"C:\\parent\\_.AO~879.bak\\child.txt".to_string()),
         "precondition: child.txt must be hidden while _.AO~879.bak is Refused"
@@ -7518,7 +8311,10 @@ fn an_83_alias_watch_record_defers_when_its_parent_is_busy() {
 
     // Un-busy `parent` and settle: the deferred alias expands and `child.txt` answers.
     fake.disk.unit_mut(0).expect("unit 0").busy.clear();
-    assert!(rested(&mut engine, &mut fake), "un-busy wake did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "un-busy wake did not settle"
+    );
     assert!(
         paths(&engine.index, &fake).contains(&"C:\\parent\\_.AO~879.bak\\child.txt".to_string()),
         "C:\\parent\\_.AO~879.bak\\child.txt was lost after busy parent deferred 8.3 alias"
@@ -7547,7 +8343,10 @@ fn a_gone_case_sensitive_sibling_with_a_tilde_child_does_not_livelock_busy_paths
     made(&mut fake, "dir\\SUB", true, 10);
     made(&mut fake, "dir\\SUB\\keep.txt", false, 10);
     let mut engine = engine_on(&mut fake, scope(), 16);
-    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "initial crawl did not settle"
+    );
     let got = paths(&engine.index, &fake);
     assert!(got.contains(&"C:\\dir\\sub\\b~child\\x.txt".to_string()));
     assert!(got.contains(&"C:\\dir\\SUB\\keep.txt".to_string()));
@@ -7594,7 +8393,10 @@ fn a_gone_case_sensitive_sibling_with_a_tilde_child_does_not_livelock_busy_paths
 
     // Once `dir\SUB` un-busies, quiet rest matches disk.
     fake.disk.unit_mut(0).expect("unit 0").busy.clear();
-    assert!(rested(&mut engine, &mut fake), "un-busy wake did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "un-busy wake did not settle"
+    );
     let got = paths(&engine.index, &fake);
     assert!(
         got.contains(&"C:\\dir\\SUB\\keep.txt".to_string()),
@@ -7631,7 +8433,10 @@ fn a_rebuild_drops_an_unplaced_entry_disproven_by_its_newer_listing() {
         ..scope()
     };
     let mut engine = engine_on(&mut fake, sc.clone(), 16);
-    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "initial crawl did not settle"
+    );
     assert!(
         has_row(&engine, &fake, "C:\\parent\\old_name"),
         "precondition: C:\\parent\\old_name must answer"
@@ -7745,7 +8550,10 @@ fn a_write_through_a_moved_unplaced_folder_updates_its_hard_link() {
         ..scope()
     };
     let mut engine = engine_on(&mut fake, sc.clone(), 16);
-    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "initial crawl did not settle"
+    );
     assert_eq!(
         row_of(&engine, &fake, "C:\\draft.md"),
         Some((4749, 10)),
@@ -7834,7 +8642,10 @@ fn a_way_probe_in_the_same_chunk_sees_its_parent_s_updated_case_flag() {
         ..scope()
     };
     let mut engine = engine_on(&mut fake, sc, 16);
-    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "initial crawl did not settle"
+    );
     assert!(
         paths(&engine.index, &fake)
             .iter()
@@ -7900,7 +8711,10 @@ fn ignored_tree() -> Fake {
 fn a_rule_change_s_deep_listing_survives_a_stop() {
     let mut fake = ignored_tree();
     let mut engine = engine_on(&mut fake, scope(), 1);
-    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the first crawl did not settle"
+    );
     let file = "C:\\G\\H\\I\\a.tmp".to_string();
     assert!(
         !paths(&engine.index, &fake).contains(&file),
@@ -7965,7 +8779,10 @@ fn a_busy_deep_retry_survives_a_power_loss_mid_chunk() {
         ..Bounds::FULL
     };
     let mut engine = Engine::open(&mut fake, 1, scope(), hidden_off, bounds).expect("open");
-    assert!(rested(&mut engine, &mut fake), "initial crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "initial crawl did not settle"
+    );
     let dot = "C:\\A\\sub\\.gitignore".to_string();
     assert!(
         paths(&engine.index, &fake).contains(&dot),
@@ -7974,7 +8791,9 @@ fn a_busy_deep_retry_survives_a_power_loss_mid_chunk() {
     // Hold `C:\A` busy while `Skip { Hidden: true }` runs `Compare` so `A` lands in `pending`
     // (`deep = true`) and `Compare` finishes under `skips.hidden = true`.
     assert!(
-        fake.disk.hold_busy(0, &names_of("A"), u64::MAX, false).is_some(),
+        fake.disk
+            .hold_busy(0, &names_of("A"), u64::MAX, false)
+            .is_some(),
         "C:\\A was not held busy"
     );
     engine
@@ -7998,7 +8817,10 @@ fn a_busy_deep_retry_survives_a_power_loss_mid_chunk() {
     let mut engine =
         Engine::open(&mut fake, 1, scope(), Inputs::default(), bounds).expect("reopen while busy");
     made(&mut fake, "B\\tick.txt", false, 2);
-    assert!(rested(&mut engine, &mut fake), "tick while A busy did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "tick while A busy did not settle"
+    );
 
     // Free `C:\A` and advance clock past backoff so the next wake retries `A` (`deep = true`).
     // With `chunk_folders = 1`, Chunk 1 lists `A` alone and leaves `A\sub` in `crawl.deep`.
@@ -8027,7 +8849,12 @@ fn a_busy_deep_retry_survives_a_power_loss_mid_chunk() {
         "C:\\A\\sub\\.gitignore survived a mid-chunk PowerLoss because deep retry was not durable"
     );
     assert!(
-        engine.index.kept(0).expect("kept at rest").pending.is_empty(),
+        engine
+            .index
+            .kept(0)
+            .expect("kept at rest")
+            .pending
+            .is_empty(),
         "COMMIT.pending must clear once deep retry finishes"
     );
 }
@@ -8086,7 +8913,9 @@ fn a_repository_the_index_holds_is_followed_from_a_start() {
         1,
         "a repository with no .git was still followed"
     );
-    assert!(fake.disk.apply(&FsOp::Present { unit: 0, on: false }, 1_800_000_002));
+    assert!(fake
+        .disk
+        .apply(&FsOp::Present { unit: 0, on: false }, 1_800_000_002));
     engine.volumes_changed(&mut fake).expect("the units");
     assert_eq!(
         engine.repositories(),
@@ -8288,7 +9117,10 @@ fn row_time(engine: &Engine, fake: &Fake, path: &str) -> Option<u32> {
 fn a_folder_s_row_takes_its_own_time_from_its_listing() {
     let mut fake = small(SourceKind::Journal);
     let mut engine = engine_on(&mut fake, scope(), 16);
-    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the first crawl did not settle"
+    );
     assert_eq!(
         row_time(&engine, &fake, "C:\\A"),
         Some(0),
@@ -8297,7 +9129,11 @@ fn a_folder_s_row_takes_its_own_time_from_its_listing() {
     fake.calls = Some(Vec::new());
     made(&mut fake, "A\\new.txt", false, 50);
     assert!(rested(&mut engine, &mut fake), "a record did not settle");
-    assert_eq!(listed(&fake), [2], "the parent was listed for its folder's time");
+    assert_eq!(
+        listed(&fake),
+        [2],
+        "the parent was listed for its folder's time"
+    );
     assert_eq!(
         row_time(&engine, &fake, "C:\\A"),
         Some(50),
@@ -8311,7 +9147,10 @@ fn a_folder_s_row_takes_its_own_time_from_its_listing() {
 fn a_placeholder_s_row_takes_its_own_time() {
     let mut fake = small(SourceKind::Journal);
     let mut engine = engine_on(&mut fake, scope(), 16);
-    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the first crawl did not settle"
+    );
     let recall = FsOp::Recall {
         unit: 0,
         path: names_of("A"),
@@ -8321,7 +9160,10 @@ fn a_placeholder_s_row_takes_its_own_time() {
     assert!(rested(&mut engine, &mut fake), "a recall did not settle");
     fake.calls = Some(Vec::new());
     made(&mut fake, "A\\new.txt", false, 60);
-    assert!(rested(&mut engine, &mut fake), "a record in a placeholder did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "a record in a placeholder did not settle"
+    );
     assert_eq!(
         listed(&fake),
         [2],
@@ -8340,7 +9182,10 @@ fn a_placeholder_s_row_takes_its_own_time() {
 fn a_watch_placeholder_s_row_takes_its_own_time() {
     let mut fake = small(SourceKind::Watch);
     let mut engine = engine_on(&mut fake, scope(), 16);
-    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the first crawl did not settle"
+    );
     let recall = FsOp::Recall {
         unit: 0,
         path: names_of("A"),
@@ -8350,7 +9195,10 @@ fn a_watch_placeholder_s_row_takes_its_own_time() {
     assert!(rested(&mut engine, &mut fake), "a recall did not settle");
     fake.calls = Some(Vec::new());
     made(&mut fake, "A\\new.txt", false, 60);
-    assert!(rested(&mut engine, &mut fake), "a record in a placeholder did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "a record in a placeholder did not settle"
+    );
     assert_eq!(
         listed_paths(&fake),
         [names_of("A")],
@@ -8370,7 +9218,10 @@ fn a_watch_placeholder_s_row_takes_its_own_time() {
 fn an_unpointed_placeholder_s_row_takes_its_own_time() {
     let mut fake = small(SourceKind::Journal);
     let mut engine = engine_on(&mut fake, scope(), 16);
-    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the first crawl did not settle"
+    );
     // Create `C:\Cloud`, add a child, dehydrate `Cloud`, and truncate the journal so the gap
     // compare crawl meets `Cloud` as `Kind::Partial` and never lists `Cloud` itself.
     made(&mut fake, "Cloud", true, 20);
@@ -8389,7 +9240,10 @@ fn an_unpointed_placeholder_s_row_takes_its_own_time() {
     if let Some(unit) = fake.disk.unit_mut(0) {
         unit.journal.truncate();
     }
-    assert!(rested(&mut engine, &mut fake), "the gap crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the gap crawl did not settle"
+    );
     assert_eq!(
         row_time(&engine, &fake, "C:\\Cloud"),
         Some(20),
@@ -8463,7 +9317,10 @@ fn seeds_engine() -> (Model, Fake, Engine) {
         ..Bounds::FULL
     };
     let mut engine = Engine::open(&mut fake, 1, scope, inputs, bounds).expect("open");
-    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the first crawl did not settle"
+    );
     (model, fake, engine)
 }
 
@@ -8501,7 +9358,10 @@ fn a_link_s_row_keeps_its_time_after_a_write_through_it() {
         content: Vec::new(),
     };
     both(&mut model, &mut fake, &made_through, 1_900_000_100);
-    assert!(rested(&mut engine, &mut fake), "a write through a link did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "a write through a link did not settle"
+    );
     assert_eq!(
         model.node(0, &src).expect("src").time,
         before,
@@ -8552,7 +9412,10 @@ fn repository_to_be() -> Fake {
 fn a_folder_moved_below_a_new_repository_is_judged_by_its_rules() {
     let mut fake = repository_to_be();
     let mut engine = engine_on(&mut fake, scope(), 1);
-    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the first crawl did not settle"
+    );
     assert!(
         row_time(&engine, &fake, "C:\\Q\\Taxes\\t.txt").is_some(),
         "the folder to be moved did not answer"
@@ -8574,7 +9437,10 @@ fn a_folder_moved_below_a_new_repository_is_judged_by_its_rules() {
         hidden(&engine, &fake),
         "a folder moved below a new repository answered a row its rules hide"
     );
-    assert!(rested(&mut engine, &mut fake), "the new repository did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the new repository did not settle"
+    );
     assert!(
         hidden(&engine, &fake),
         "at rest, a folder moved below a new repository answered a row its rules hide"
@@ -8585,11 +9451,17 @@ fn a_folder_moved_below_a_new_repository_is_judged_by_its_rules() {
 fn an_asked_debt() -> (Fake, Engine) {
     let mut fake = small(SourceKind::Journal);
     let mut engine = engine_on(&mut fake, scope(), 16);
-    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the first crawl did not settle"
+    );
     engine
         .apply_scope(&mut fake, excluding(&["C:\\E"]), Filters::default())
         .expect("a scope");
-    assert!(rested(&mut engine, &mut fake), "an exclusion did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "an exclusion did not settle"
+    );
     engine
         .apply_scope(&mut fake, scope(), Filters::default())
         .expect("a scope");
@@ -8619,7 +9491,10 @@ fn a_debt_renamed_in_its_own_wake_is_paid() {
         !engine.index.tree(0).expect("a tree").owes(4),
         "a debt renamed in its own wake was paid before its parent placed it"
     );
-    assert!(rested(&mut engine, &mut fake), "a renamed debt did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "a renamed debt did not settle"
+    );
     assert!(
         paths(&engine.index, &fake).contains(&"C:\\E2\\new.txt".to_string()),
         "a renamed debt's file did not answer"
@@ -8639,7 +9514,10 @@ fn a_debt_moved_below_a_sibling_is_asked_again() {
         name: utf16("E2"),
     };
     assert!(fake.disk.apply(&moved, 31));
-    assert!(rested(&mut engine, &mut fake), "a moved debt did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "a moved debt did not settle"
+    );
     assert!(
         !engine.index.tree(0).expect("a tree").owes(4),
         "a debt listed before its new parent stayed owed"
@@ -8658,11 +9536,17 @@ fn a_debt_moved_below_a_sibling_is_asked_again() {
 fn a_debt_placed_by_a_later_chunk_is_asked_again() {
     let mut fake = small(SourceKind::Journal);
     let mut engine = engine_on(&mut fake, scope(), 16);
-    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the first crawl did not settle"
+    );
     engine
         .apply_scope(&mut fake, excluding(&["C:\\E\\D"]), Filters::default())
         .expect("a scope");
-    assert!(rested(&mut engine, &mut fake), "an exclusion did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "an exclusion did not settle"
+    );
     engine
         .apply_scope(&mut fake, scope(), Filters::default())
         .expect("a scope");
@@ -8671,7 +9555,9 @@ fn a_debt_placed_by_a_later_chunk_is_asked_again() {
         "a folder back from an exclusion was not owed"
     );
     made(&mut fake, "E\\D\\new.txt", false, 30);
-    fake.disk.hold_busy(0, &names_of("E"), 1_000, false).expect("held");
+    fake.disk
+        .hold_busy(0, &names_of("E"), 1_000, false)
+        .expect("held");
     let renamed = FsOp::Rename {
         unit: 0,
         from: names_of("E\\D"),
@@ -8679,10 +9565,16 @@ fn a_debt_placed_by_a_later_chunk_is_asked_again() {
         name: utf16("D2"),
     };
     assert!(fake.disk.apply(&renamed, 31));
-    assert!(rested(&mut engine, &mut fake), "a debt renamed in a busy folder did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "a debt renamed in a busy folder did not settle"
+    );
     fake.disk.step = 1_000;
     engine.summon(&mut fake).expect("a summon");
-    assert!(rested(&mut engine, &mut fake), "a freed folder did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "a freed folder did not settle"
+    );
     assert!(
         !engine.index.tree(0).expect("a tree").owes(5),
         "a debt its freed parent placed anew stayed owed"
@@ -8708,7 +9600,10 @@ fn a_record_s_listing_reads_no_rule_file_again() {
             kib: 10 + round,
         };
         assert!(fake.disk.apply(&write, 100 + round));
-        assert!(rested(&mut engine, &mut fake), "round {round}: a record did not settle");
+        assert!(
+            rested(&mut engine, &mut fake),
+            "round {round}: a record did not settle"
+        );
         let read = fake
             .calls
             .as_ref()
@@ -8730,14 +9625,20 @@ fn a_record_s_listing_reads_no_rule_file_again() {
 fn a_folder_the_filters_drop_is_not_crawled() {
     let mut fake = small(SourceKind::Journal);
     let mut engine = engine_on(&mut fake, scope(), 16);
-    assert!(rested(&mut engine, &mut fake), "the first crawl did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the first crawl did not settle"
+    );
     fake.calls = Some(Vec::new());
     made(&mut fake, "A\\node_modules", true, 20);
     made(&mut fake, "A\\node_modules\\pkg", true, 21);
     made(&mut fake, "A\\node_modules\\pkg\\index.js", false, 22);
     made(&mut fake, "A\\.git", true, 23);
     made(&mut fake, "A\\.git\\objects", true, 24);
-    assert!(rested(&mut engine, &mut fake), "the made folders did not settle");
+    assert!(
+        rested(&mut engine, &mut fake),
+        "the made folders did not settle"
+    );
     assert_eq!(
         listed(&fake),
         [2],
@@ -8849,7 +9750,10 @@ fn each_switch_off() -> [(&'static str, Skips, &'static str); 3] {
         ),
         (
             "hidden",
-            Skips { hidden: false, ..on },
+            Skips {
+                hidden: false,
+                ..on
+            },
             "C:\\Users\\me\\Private\\diary.txt",
         ),
     ]
@@ -9025,7 +9929,11 @@ fn a_flip_cut_short_by_a_stop_crawls_at_the_next_open() {
         0,
         "a start followed a repository with the rules off"
     );
-    assert_eq!(reads(&fake), 0, "a start read a rule file with the rules off");
+    assert_eq!(
+        reads(&fake),
+        0,
+        "a start read a rule file with the rules off"
+    );
     model.scope.skips.rules = true;
     engine
         .apply_scope(&mut fake, scope_of_model(&model), filters_of_model(&model))
@@ -9268,16 +10176,18 @@ fn a_partial_multi_unit_batch_lands_the_committed_unit_under_disk_full() {
         kept_0.pending
     );
     assert!(
-        engine
-            .pending(0)
-            .is_some_and(|p| p.get(docs_key).is_some()),
+        engine.pending(0).is_some_and(|p| p.get(docs_key).is_some()),
         "unit 0 committed Documents to disk but undo dropped it from in-memory follow.pending"
     );
     // Depart and re-arrive unit 0 (clearing `follow.owed`, keeping `follow.pending`), free
     // `Documents` and `full`, and verify `report final.docx` updates to `kib = 777`.
-    assert!(fake.disk.apply(&FsOp::Present { unit: 0, on: false }, 1_800_000_003));
+    assert!(fake
+        .disk
+        .apply(&FsOp::Present { unit: 0, on: false }, 1_800_000_003));
     engine.volumes_changed(&mut fake).expect("depart unit 0");
-    assert!(fake.disk.apply(&FsOp::Present { unit: 0, on: true }, 1_800_000_004));
+    assert!(fake
+        .disk
+        .apply(&FsOp::Present { unit: 0, on: true }, 1_800_000_004));
     engine.volumes_changed(&mut fake).expect("arrive unit 0");
     fake.disk.unit_mut(0).expect("unit 0").busy.clear();
     fake.store.full = false;
@@ -9320,7 +10230,10 @@ fn a_child_listed_earlier_in_a_chunk_relists_when_an_ancestor_changes_rules() {
         content: Vec::new(),
     };
     assert!(fake.disk.apply(&keep, 1_800_000_000));
-    assert!(rested_in(&mut engine, &mut fake, 64), "keep.keep did not settle");
+    assert!(
+        rested_in(&mut engine, &mut fake, 64),
+        "keep.keep did not settle"
+    );
     let keep_path = "C:\\Users\\me\\Projects\\app\\src\\keep.keep".to_string();
     assert!(
         paths(&engine.index, &fake).contains(&keep_path),
@@ -9343,11 +10256,7 @@ fn a_child_listed_earlier_in_a_chunk_relists_when_an_ancestor_changes_rules() {
         content: b"*.keep\n".to_vec(),
     };
     assert!(fake.disk.apply(&ancestor, 1_800_000_001));
-    fake.disk
-        .unit_mut(0)
-        .expect("unit 0")
-        .journal
-        .roll_back(1);
+    fake.disk.unit_mut(0).expect("unit 0").journal.roll_back(1);
     let child_rule = FsOp::Create {
         unit: 0,
         parent: names_of("Users\\me\\Projects\\app\\src"),
@@ -9722,13 +10631,19 @@ fn a_probe_that_was_busy_is_asked_again() {
     );
     // Survives a rewrite, a rebuild, and a reopen while Target stays busy.
     engine.index.start(false);
-    assert!(rested_in(&mut engine, &mut fake, 128), "rewrite did not rest");
+    assert!(
+        rested_in(&mut engine, &mut fake, 128),
+        "rewrite did not rest"
+    );
     assert!(
         engine.index.tree(0).expect("tree").owes(2),
         "busy Probe debt lost across rewrite"
     );
     engine.index.start(true);
-    assert!(rested_in(&mut engine, &mut fake, 128), "rebuild did not rest");
+    assert!(
+        rested_in(&mut engine, &mut fake, 128),
+        "rebuild did not rest"
+    );
     assert!(
         engine.index.tree(0).expect("tree").owes(2),
         "busy Probe debt lost across rebuild"
@@ -9738,7 +10653,10 @@ fn a_probe_that_was_busy_is_asked_again() {
     fake.store.reopen();
     fake.process_ended();
     let mut engine = engine_on(&mut fake, busy_root.clone(), 16);
-    assert!(rested_in(&mut engine, &mut fake, 128), "reopen did not rest");
+    assert!(
+        rested_in(&mut engine, &mut fake, 128),
+        "reopen did not rest"
+    );
     assert!(
         engine.index.tree(0).expect("tree").owes(2),
         "busy Probe debt lost across reopen"
@@ -9760,10 +10678,14 @@ fn a_probe_that_was_busy_is_asked_again() {
     let mut fake = Fake::new(2);
     let mut hold = dir("Hold", 2, vec![dir("Target", 3, vec![leaf("found.txt")])]);
     hold.recall = true;
-    fake.disk.add_unit(0, "C:", SourceKind::Journal, dir("", 1, vec![hold]));
+    fake.disk
+        .add_unit(0, "C:", SourceKind::Journal, dir("", 1, vec![hold]));
     fake.elsewhere.insert((0, 3), names_of("Elsewhere\\Target"));
     let mut engine = engine_on(&mut fake, busy_root.clone(), 16);
-    assert!(rested_in(&mut engine, &mut fake, 128), "elsewhere did not rest");
+    assert!(
+        rested_in(&mut engine, &mut fake, 128),
+        "elsewhere did not rest"
+    );
     assert!(
         !engine.index.tree(0).expect("tree").owes(2),
         "a probe opened elsewhere left a debt"
@@ -9777,10 +10699,14 @@ fn a_probe_that_was_busy_is_asked_again() {
     let mut fake = Fake::new(3);
     let mut hold = dir("Hold", 2, vec![dir("Target", 3, vec![leaf("secret.txt")])]);
     hold.recall = true;
-    fake.disk.add_unit(0, "C:", SourceKind::Journal, dir("", 1, vec![hold]));
+    fake.disk
+        .add_unit(0, "C:", SourceKind::Journal, dir("", 1, vec![hold]));
     fake.probe_refused.insert((0, 3));
     let mut engine = engine_on(&mut fake, busy_root.clone(), 16);
-    assert!(rested_in(&mut engine, &mut fake, 128), "refused probe did not rest");
+    assert!(
+        rested_in(&mut engine, &mut fake, 128),
+        "refused probe did not rest"
+    );
     let hold_content = engine
         .index
         .tables(0)
@@ -9805,7 +10731,10 @@ fn a_probe_that_was_busy_is_asked_again() {
     // Unrefuse without a record: wakes do not re-probe Hold while open, but reopen asks Hold once.
     fake.probe_refused.remove(&(0, 3));
     engine.summon(&mut fake).expect("summon");
-    assert!(rested_in(&mut engine, &mut fake, 32), "resting refused probe woke");
+    assert!(
+        rested_in(&mut engine, &mut fake, 32),
+        "resting refused probe woke"
+    );
     assert!(
         !paths(&engine.index, &fake).contains(&"C:\\Hold\\Target\\secret.txt".to_string()),
         "refused probe polled before reopen"
@@ -9815,7 +10744,10 @@ fn a_probe_that_was_busy_is_asked_again() {
     fake.store.reopen();
     fake.process_ended();
     let mut engine = engine_on(&mut fake, busy_root, 16);
-    assert!(rested_in(&mut engine, &mut fake, 128), "reopen after unrefuse did not rest");
+    assert!(
+        rested_in(&mut engine, &mut fake, 128),
+        "reopen after unrefuse did not rest"
+    );
     assert!(
         paths(&engine.index, &fake).contains(&"C:\\Hold\\Target\\secret.txt".to_string()),
         "reopen did not ask Hold for its refused Probe"
@@ -9835,7 +10767,11 @@ fn kept_records_mark_a_rebuild() {
         0,
         "C:",
         SourceKind::Journal,
-        dir("", 1, vec![dir("E", 2, sub), dir("Stuck", 99, vec![leaf("b.txt")])]),
+        dir(
+            "",
+            1,
+            vec![dir("E", 2, sub), dir("Stuck", 99, vec![leaf("b.txt")])],
+        ),
     );
     let bounds = Bounds {
         growth: 4096,
@@ -9844,10 +10780,16 @@ fn kept_records_mark_a_rebuild() {
         ..Bounds::FULL
     };
     let mut engine = Engine::open(&mut fake, 1, scope(), Inputs::default(), bounds).expect("open");
-    assert!(rested_in(&mut engine, &mut fake, 128), "initial crawl did not rest");
+    assert!(
+        rested_in(&mut engine, &mut fake, 128),
+        "initial crawl did not rest"
+    );
     // Build a base first so `built` advances on the marked rebuild.
     engine.index.start(true);
-    assert!(rested_in(&mut engine, &mut fake, 128), "initial rebuild did not rest");
+    assert!(
+        rested_in(&mut engine, &mut fake, 128),
+        "initial rebuild did not rest"
+    );
     let built = engine.index.pair(0).expect("pair").0;
     // Hold Stuck busy, touch it so it becomes owed and cannot pay while E is excluded & un-excluded.
     assert!(
@@ -9857,12 +10799,19 @@ fn kept_records_mark_a_rebuild() {
         "Stuck held busy"
     );
     engine
-        .apply_scope(&mut fake, excluding(&["C:\\Stuck", "C:\\E"]), Filters::default())
+        .apply_scope(
+            &mut fake,
+            excluding(&["C:\\Stuck", "C:\\E"]),
+            Filters::default(),
+        )
         .expect("exclude");
     engine
         .apply_scope(&mut fake, scope(), Filters::default())
         .expect("un-exclude");
-    assert!(rested_in(&mut engine, &mut fake, 256), "re-list did not rest");
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "re-list did not rest"
+    );
     assert!(
         engine.index.tree(0).expect("tree").owes(99),
         "Stuck is not owed"
@@ -9875,7 +10824,10 @@ fn kept_records_mark_a_rebuild() {
         matches!(engine.index.job(), Some(index::Job::Rebuild { .. })),
         "kept records through Engine did not start a marked rebuild"
     );
-    assert!(rested_in(&mut engine, &mut fake, 256), "marked rebuild did not finish");
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "marked rebuild did not finish"
+    );
     assert_eq!(
         engine.index.pair(0).expect("pair").0,
         built + 1,
@@ -9900,7 +10852,11 @@ fn marks_start_once() {
         0,
         "C:",
         SourceKind::Journal,
-        dir("", 1, vec![dir("Big", 2, files), dir("Keep", 3, vec![leaf("k.txt")])]),
+        dir(
+            "",
+            1,
+            vec![dir("Big", 2, files), dir("Keep", 3, vec![leaf("k.txt")])],
+        ),
     );
     fake.disk.add_unit(
         1,
@@ -9941,7 +10897,10 @@ fn marks_start_once() {
     // setting `purge` when Big is simply deleted/hidden, or wait: use exclusion for hidden mark
     // by deleting 70 files in Big so dead_count >= 64 with no purge!).
     engine.index.start(true);
-    assert!(rested_in(&mut engine, &mut fake, 128), "base build did not rest");
+    assert!(
+        rested_in(&mut engine, &mut fake, 128),
+        "base build did not rest"
+    );
     // Keep the person active at the keyboard while deleting so the hidden mark does not start
     // during `rested_in`.
     fake.person.last_input_ms = fake.clock.millis;
@@ -9954,7 +10913,10 @@ fn marks_start_once() {
             1_800_000_000 + at,
         ));
     }
-    assert!(rested_in(&mut engine, &mut fake, 128), "deletes did not rest");
+    assert!(
+        rested_in(&mut engine, &mut fake, 128),
+        "deletes did not rest"
+    );
     assert!(
         engine.index.tree(0).expect("tree").dead_count >= 70,
         "deletes did not leave at least 70 dead entries marked"
@@ -9997,15 +10959,21 @@ fn marks_start_once() {
         },
         1_800_001_000,
     ));
-    assert!(rested_in(&mut engine, &mut fake, 64), "20h touch did not rest");
+    assert!(
+        rested_in(&mut engine, &mut fake, 64),
+        "20h touch did not rest"
+    );
     assert!(engine.index.job().is_none(), "started at 20 h while active");
 
     fake.clock.advance(5 * 3_600 * 1_000); // now > 24 h since first mark
     fake.person.last_input_ms = fake.clock.millis; // still active!
-    // Full screen blocks even past 24 h.
+                                                   // Full screen blocks even past 24 h.
     fake.person.full_screen = true;
     let _ = engine.wake(&mut fake);
-    assert!(engine.index.job().is_none(), "started under full screen past 24 h");
+    assert!(
+        engine.index.job().is_none(),
+        "started under full screen past 24 h"
+    );
     fake.person.full_screen = false;
     // Battery saver blocks.
     fake.power.set(true);
@@ -10021,14 +10989,20 @@ fn marks_start_once() {
     // holds precheck refusal (which records a failure and arms NO timer).
     fake.probe = FakeProbe::new(vec![windows_reading(95, 4)]);
     let _ = engine.wake(&mut fake);
-    assert!(engine.index.job().is_none(), "started under memory pressure");
+    assert!(
+        engine.index.job().is_none(),
+        "started under memory pressure"
+    );
     fake.store.free_bytes = Some(1);
     fake.probe = FakeProbe::new(vec![windows_reading(20, 64)]);
     fake.clock.timer = None;
     for _ in 0..4 {
         let _ = engine.wake(&mut fake);
     }
-    assert!(engine.index.job().is_none(), "started past precheck refusal");
+    assert!(
+        engine.index.job().is_none(),
+        "started past precheck refusal"
+    );
     assert!(
         engine.index.retry_state(0).consecutive_refusals >= 1,
         "precheck refusal was not reached"
@@ -10054,10 +11028,16 @@ fn marks_start_once() {
     ));
     let _ = engine.wake(&mut fake);
     assert!(
-        matches!(engine.index.job(), Some(index::Job::Rebuild { unit: 0, .. })),
+        matches!(
+            engine.index.job(),
+            Some(index::Job::Rebuild { unit: 0, .. })
+        ),
         "wake of another unit past 24 h (with 20 h edit) did not start unit 0's marked rebuild"
     );
-    assert!(rested_in(&mut engine, &mut fake, 256), "marked rebuild did not finish");
+    assert!(
+        rested_in(&mut engine, &mut fake, 256),
+        "marked rebuild did not finish"
+    );
     assert_eq!(engine.index.pair(0).expect("pair").0, built + 1);
 
     // 5. Undo cancels a purge mark, and idle 5 min starts a fresh hidden mark.
@@ -10125,7 +11105,10 @@ fn a_way_folder_s_files_write_nothing() {
         ..scope()
     };
     let mut engine = engine_on(&mut fake, s, 16);
-    assert!(rested_in(&mut engine, &mut fake, 128), "way crawl did not rest");
+    assert!(
+        rested_in(&mut engine, &mut fake, 128),
+        "way crawl did not rest"
+    );
     assert_eq!(
         paths(&engine.index, &fake),
         ["C:\\AppData\\Roaming\\User\\settings.json"]
@@ -10165,7 +11148,10 @@ fn an_added_exclusion_stops_its_rows_with_no_listing() {
         !paths(&engine.index, &fake).contains(&"C:\\A\\a.txt".to_string()),
         "C:\\A\\a.txt still answered immediately after apply_scope"
     );
-    assert!(rested_in(&mut engine, &mut fake, 32), "exclusion did not rest");
+    assert!(
+        rested_in(&mut engine, &mut fake, 32),
+        "exclusion did not rest"
+    );
     assert!(
         listed(&fake).is_empty(),
         "adding an exclusion listed folders: {:?}",
@@ -10257,7 +11243,8 @@ fn a_nested_root_stays_through_every_scope_change() {
             );
         }
         assert!(
-            !got.iter().any(|p| p == "C:\\Excl\\excl.txt" || p == "C:\\Excl\\Way\\way.txt"),
+            !got.iter()
+                .any(|p| p == "C:\\Excl\\excl.txt" || p == "C:\\Excl\\Way\\way.txt"),
             "{phase}: excluded sibling leaked into {got:?}"
         );
     };
@@ -10278,7 +11265,10 @@ fn a_nested_root_stays_through_every_scope_change() {
         .apply_scope(&mut fake, base_scope.clone(), Filters::default())
         .expect("unexclude Other");
     check_roots(&engine.index, &fake, "unexclude Other");
-    assert!(rested_in(&mut engine, &mut fake, 64), "unexclude Other rest");
+    assert!(
+        rested_in(&mut engine, &mut fake, 64),
+        "unexclude Other rest"
+    );
 
     // Scope change 2 (the ordinary form): exclude Top, then unexclude Top while Top stays busy
     // (blind) so Mid must pass as an ordinary folder leading to named root R2.
@@ -10304,10 +11294,16 @@ fn a_nested_root_stays_through_every_scope_change() {
 
     // Rewrite, rebuild, and reopen while Top stays busy and blind.
     engine.index.start(false);
-    assert!(rested_in(&mut engine, &mut fake, 128), "rewrite did not rest");
+    assert!(
+        rested_in(&mut engine, &mut fake, 128),
+        "rewrite did not rest"
+    );
     check_roots(&engine.index, &fake, "after rewrite");
     engine.index.start(true);
-    assert!(rested_in(&mut engine, &mut fake, 128), "rebuild did not rest");
+    assert!(
+        rested_in(&mut engine, &mut fake, 128),
+        "rebuild did not rest"
+    );
     check_roots(&engine.index, &fake, "after rebuild");
 
     drop(engine);
@@ -10316,13 +11312,19 @@ fn a_nested_root_stays_through_every_scope_change() {
     fake.process_ended();
     let mut engine = engine_on(&mut fake, base_scope, 16);
     check_roots(&engine.index, &fake, "reopen first publish");
-    assert!(rested_in(&mut engine, &mut fake, 128), "reopen did not rest");
+    assert!(
+        rested_in(&mut engine, &mut fake, 128),
+        "reopen did not rest"
+    );
     check_roots(&engine.index, &fake, "reopen settled");
 
     // Free Top -> ordinary rows under Top and Mid answer again too.
     fake.disk.unit_mut(0).expect("C:").busy.clear();
     engine.summon(&mut fake).expect("summon");
-    assert!(rested_in(&mut engine, &mut fake, 128), "free Top did not rest");
+    assert!(
+        rested_in(&mut engine, &mut fake, 128),
+        "free Top did not rest"
+    );
     check_roots(&engine.index, &fake, "after Top freed");
     let got = paths(&engine.index, &fake);
     assert!(
@@ -10343,20 +11345,31 @@ fn a_scope_change_survives_a_stop_at_every_write() {
             0,
             "C:",
             SourceKind::Journal,
-            dir("", 1, vec![dir("E", 2, vec![leaf("c.txt")]), leaf("c_top.txt")]),
+            dir(
+                "",
+                1,
+                vec![dir("E", 2, vec![leaf("c.txt")]), leaf("c_top.txt")],
+            ),
         );
         fake.disk.add_unit(
             1,
             "D:",
             SourceKind::Journal,
-            dir("", 1, vec![dir("E", 2, vec![leaf("d.txt")]), leaf("d_top.txt")]),
+            dir(
+                "",
+                1,
+                vec![dir("E", 2, vec![leaf("d.txt")]), leaf("d_top.txt")],
+            ),
         );
         let open_scope = Scope {
             roots: vec!["C:\\".into(), "D:\\".into()],
             ..scope()
         };
         let mut engine = engine_on(&mut fake, open_scope.clone(), 16);
-        assert!(rested_in(&mut engine, &mut fake, 128), "initial two-unit crawl");
+        assert!(
+            rested_in(&mut engine, &mut fake, 128),
+            "initial two-unit crawl"
+        );
         drop(engine);
         fake.store.stop(StopKind::Kill);
         fake.store.reopen();
@@ -10395,7 +11408,9 @@ fn a_scope_change_survives_a_stop_at_every_write() {
                 let mut engine = engine_on(&mut fake, excl_scope.clone(), 16);
                 let first = paths(&engine.index, &fake);
                 assert!(
-                    !first.iter().any(|p| p == "C:\\E\\c.txt" || p == "D:\\E\\d.txt"),
+                    !first
+                        .iter()
+                        .any(|p| p == "C:\\E\\c.txt" || p == "D:\\E\\d.txt"),
                     "{stop_kind:?}/{write_kind:?}@{at}: excluded row answered on reopen: {first:?}"
                 );
                 assert!(rested_in(&mut engine, &mut fake, 128), "reopen rest");
@@ -10420,21 +11435,29 @@ fn a_scope_change_survives_a_stop_at_every_write() {
             0,
             "C:",
             SourceKind::Journal,
-            dir("", 1, vec![dir("E", 2, vec![leaf("c.txt")]), leaf("c_top.txt")]),
+            dir(
+                "",
+                1,
+                vec![dir("E", 2, vec![leaf("c.txt")]), leaf("c_top.txt")],
+            ),
         );
         fake.disk.add_unit(
             1,
             "D:",
             SourceKind::Journal,
-            dir("", 1, vec![dir("E", 2, vec![leaf("d.txt")]), leaf("d_top.txt")]),
+            dir(
+                "",
+                1,
+                vec![dir("E", 2, vec![leaf("d.txt")]), leaf("d_top.txt")],
+            ),
         );
         let bounds = Bounds {
             growth: 1,
             chunk_folders: 16,
             ..Bounds::FULL
         };
-        let mut engine =
-            Engine::open(&mut fake, 1, open_scope.clone(), Inputs::default(), bounds).expect("open");
+        let mut engine = Engine::open(&mut fake, 1, open_scope.clone(), Inputs::default(), bounds)
+            .expect("open");
         assert!(rested_in(&mut engine, &mut fake, 128), "full baseline");
         fake.store.full = true;
         let _ = engine.apply_scope(&mut fake, excl_scope.clone(), Filters::default());
@@ -10458,7 +11481,9 @@ fn a_scope_change_survives_a_stop_at_every_write() {
         fake.store = base_fake.store.clone();
         let mut engine = engine_on(&mut fake, open_scope.clone(), 16);
         assert!(rested_in(&mut engine, &mut fake, 64), "absent baseline");
-        assert!(fake.disk.apply(&FsOp::Present { unit: 1, on: false }, 1_800_000_000));
+        assert!(fake
+            .disk
+            .apply(&FsOp::Present { unit: 1, on: false }, 1_800_000_000));
         engine.volumes_changed(&mut fake).expect("D: absent");
         engine
             .apply_scope(&mut fake, excl_scope.clone(), Filters::default())
@@ -10468,10 +11493,14 @@ fn a_scope_change_survives_a_stop_at_every_write() {
         fake.store.stop(StopKind::Kill);
         fake.store.reopen();
         fake.process_ended();
-        assert!(fake.disk.apply(&FsOp::Present { unit: 1, on: true }, 1_800_000_010));
+        assert!(fake
+            .disk
+            .apply(&FsOp::Present { unit: 1, on: true }, 1_800_000_010));
         let engine = engine_on(&mut fake, excl_scope.clone(), 16);
         assert!(
-            !paths(&engine.index, &fake).iter().any(|p| p == "D:\\E\\d.txt"),
+            !paths(&engine.index, &fake)
+                .iter()
+                .any(|p| p == "D:\\E\\d.txt"),
             "D:\\E\\d.txt leaked on return after exclusion while absent"
         );
     }
@@ -10518,7 +11547,9 @@ fn a_scope_change_survives_a_stop_at_every_write() {
         );
         let mut engine = engine_on(&mut fake, open_scope, 16);
         assert!(
-            !paths(&engine.index, &fake).iter().any(|p| p == "C:\\E\\c.txt"),
+            !paths(&engine.index, &fake)
+                .iter()
+                .any(|p| p == "C:\\E\\c.txt"),
             "D342: stale pre-exclusion c.txt answered after undo across a stop"
         );
         fake.disk.unit_mut(0).expect("C:").busy.clear();
@@ -10591,7 +11622,10 @@ fn a_debt_is_paid_once() {
             ..scope()
         };
         let mut engine = engine_on(&mut fake, missing, 16);
-        assert!(rested_in(&mut engine, &mut fake, 128), "missing root did not rest");
+        assert!(
+            rested_in(&mut engine, &mut fake, 128),
+            "missing root did not rest"
+        );
         fake.calls = Some(Vec::new());
         assert!(rested_in(&mut engine, &mut fake, 16), "missing root woke");
         assert!(
@@ -10636,10 +11670,7 @@ fn a_debt_is_paid_once() {
             rested_in(&mut engine, &mut fake, 128),
             "unlisted child under busy parent did not settle"
         );
-        let child_lists = listed(&fake)
-            .into_iter()
-            .filter(|&k| k == 3)
-            .count();
+        let child_lists = listed(&fake).into_iter().filter(|&k| k == 3).count();
         assert!(
             child_lists <= 2,
             "Child listed {child_lists} times while Busy stayed busy"
@@ -10696,9 +11727,14 @@ fn a_debt_is_paid_once() {
                 Filters::default(),
             )
             .expect("unexclude E");
-        assert!(rested_in(&mut engine, &mut fake, 128), "way below busy E rest");
         assert!(
-            paths(&engine.index, &fake).iter().any(|p| p == "C:\\E\\R\\r2.txt"),
+            rested_in(&mut engine, &mut fake, 128),
+            "way below busy E rest"
+        );
+        assert!(
+            paths(&engine.index, &fake)
+                .iter()
+                .any(|p| p == "C:\\E\\R\\r2.txt"),
             "way key R below busy blind E was not asked: {:?}",
             paths(&engine.index, &fake)
         );
@@ -10708,7 +11744,12 @@ fn a_debt_is_paid_once() {
     // asked as soon as the unit returns.
     {
         let mut fake = Fake::new(5);
-        fake.disk.add_unit(0, "C:", SourceKind::Journal, dir("", 1, vec![leaf("c.txt")]));
+        fake.disk.add_unit(
+            0,
+            "C:",
+            SourceKind::Journal,
+            dir("", 1, vec![leaf("c.txt")]),
+        );
         fake.disk.add_unit(
             1,
             "D:",
@@ -10729,20 +11770,32 @@ fn a_debt_is_paid_once() {
         engine
             .apply_scope(&mut fake, excl_d, Filters::default())
             .expect("exclude D:\\Sub");
-        assert!(rested_in(&mut engine, &mut fake, 64), "exclude D:\\Sub rest");
+        assert!(
+            rested_in(&mut engine, &mut fake, 64),
+            "exclude D:\\Sub rest"
+        );
         // Unit 1 goes absent, then D:\Sub is unexcluded while absent -> debt skipped, not asked.
-        assert!(fake.disk.apply(&FsOp::Present { unit: 1, on: false }, 1_800_000_000));
+        assert!(fake
+            .disk
+            .apply(&FsOp::Present { unit: 1, on: false }, 1_800_000_000));
         engine.volumes_changed(&mut fake).expect("D: absent");
         engine
             .apply_scope(&mut fake, both, Filters::default())
             .expect("unexclude D:\\Sub while absent");
-        assert!(rested_in(&mut engine, &mut fake, 32), "unexclude while absent rest");
+        assert!(
+            rested_in(&mut engine, &mut fake, 32),
+            "unexclude while absent rest"
+        );
         // Unit 1 returns -> D:\Sub must now be asked and x.txt must answer.
-        assert!(fake.disk.apply(&FsOp::Present { unit: 1, on: true }, 1_800_000_010));
+        assert!(fake
+            .disk
+            .apply(&FsOp::Present { unit: 1, on: true }, 1_800_000_010));
         engine.volumes_changed(&mut fake).expect("D: back");
         assert!(rested_in(&mut engine, &mut fake, 128), "D: return rest");
         assert!(
-            paths(&engine.index, &fake).iter().any(|p| p == "D:\\Sub\\x.txt"),
+            paths(&engine.index, &fake)
+                .iter()
+                .any(|p| p == "D:\\Sub\\x.txt"),
             "key skipped while D: was absent was marked asked and never listed on return: {:?}",
             paths(&engine.index, &fake)
         );
@@ -10820,9 +11873,14 @@ fn unhide_rewrite_crash_before_deep_relist() {
         },
         1_800_000_012,
     ));
-    assert!(rested_in(&mut engine, &mut fake, 128), "unhide while Sub busy rest");
     assert!(
-        !paths(&engine.index, &fake).iter().any(|p| p == "C:\\H\\Sub\\x.txt"),
+        rested_in(&mut engine, &mut fake, 128),
+        "unhide while Sub busy rest"
+    );
+    assert!(
+        !paths(&engine.index, &fake)
+            .iter()
+            .any(|p| p == "C:\\H\\Sub\\x.txt"),
         "stale x.txt answered before Sub relisted"
     );
     assert!(
@@ -10841,7 +11899,9 @@ fn unhide_rewrite_crash_before_deep_relist() {
     // Reopen: Sub must still be owed (no stale x.txt), and freeing Sub must answer y.txt.
     let mut engine = engine_on(&mut fake, scope(), 16);
     assert!(
-        !paths(&engine.index, &fake).iter().any(|p| p == "C:\\H\\Sub\\x.txt"),
+        !paths(&engine.index, &fake)
+            .iter()
+            .any(|p| p == "C:\\H\\Sub\\x.txt"),
         "stale x.txt answered after rewrite + power loss"
     );
     assert!(
@@ -10880,10 +11940,7 @@ fn an_added_root_is_found_by_its_debts_alone() {
                     dir(
                         "AppData",
                         10,
-                        vec![
-                            leaf("noise.txt"),
-                            dir("Keep", 11, vec![leaf("a.txt")]),
-                        ],
+                        vec![leaf("noise.txt"), dir("Keep", 11, vec![leaf("a.txt")])],
                     ),
                     lnk,
                     deny,
@@ -11026,7 +12083,9 @@ fn an_added_root_is_found_by_its_debts_alone() {
             .expect("add D9 root");
         assert!(rested_in(&mut engine, &mut fake, 128), "D9 busy rest");
         assert!(
-            !paths(&engine.index, &fake).iter().any(|p| p.contains("old.txt")),
+            !paths(&engine.index, &fake)
+                .iter()
+                .any(|p| p.contains("old.txt")),
             "D9: stale old.txt answered from renamed way: {:?}",
             paths(&engine.index, &fake)
         );
@@ -11046,7 +12105,10 @@ fn an_added_root_is_found_by_its_debts_alone() {
     {
         let mut fake = small(SourceKind::Journal);
         let mut engine = engine_on(&mut fake, scope(), 16);
-        assert!(rested_in(&mut engine, &mut fake, 128), "nonexistent baseline");
+        assert!(
+            rested_in(&mut engine, &mut fake, 128),
+            "nonexistent baseline"
+        );
         let ghost = Scope {
             roots: vec!["C:\\".into(), "C:\\NoSuch\\Root".into()],
             ..scope()
@@ -11147,7 +12209,10 @@ fn unhidden_folder_is_listed() {
         },
         1_800_000_020,
     ));
-    assert!(rested_in(&mut engine, &mut fake, 128), "move into Vault rest");
+    assert!(
+        rested_in(&mut engine, &mut fake, 128),
+        "move into Vault rest"
+    );
     assert!(paths(&engine.index, &fake).is_empty());
     assert!(fake.disk.apply(
         &FsOp::Delete {
@@ -11246,9 +12311,14 @@ fn a_folder_back_from_an_exclusion_answers_nothing_stale_with_the_real_follower(
     engine
         .apply_scope(&mut fake, scope(), Filters::default())
         .expect("unexclude E");
-    assert!(rested_in(&mut engine, &mut fake, 128), "unexclude while Sub busy");
     assert!(
-        !paths(&engine.index, &fake).iter().any(|p| p == "C:\\E\\Sub\\old.txt"),
+        rested_in(&mut engine, &mut fake, 128),
+        "unexclude while Sub busy"
+    );
+    assert!(
+        !paths(&engine.index, &fake)
+            .iter()
+            .any(|p| p == "C:\\E\\Sub\\old.txt"),
         "stale old.txt answered while Sub stayed busy: {:?}",
         paths(&engine.index, &fake)
     );
@@ -11349,7 +12419,10 @@ fn a_record_is_dropped_only_where_its_return_is_dated() {
             ),
         );
         let mut engine = engine_on(&mut fake, excluding(&["C:\\Me\\Excl"]), 16);
-        assert!(rested_in(&mut engine, &mut fake, 128), "rename-in-place initial");
+        assert!(
+            rested_in(&mut engine, &mut fake, 128),
+            "rename-in-place initial"
+        );
         assert_eq!(paths(&engine.index, &fake), ["C:\\Me\\Open\\Sub\\a.txt"]);
         assert!(fake.disk.apply(
             &FsOp::Rename {
@@ -11360,7 +12433,10 @@ fn a_record_is_dropped_only_where_its_return_is_dated() {
             },
             1_800_000_000,
         ));
-        assert!(rested_in(&mut engine, &mut fake, 128), "rename to Excl rest");
+        assert!(
+            rested_in(&mut engine, &mut fake, 128),
+            "rename to Excl rest"
+        );
         assert!(paths(&engine.index, &fake).is_empty());
         fake.calls = Some(Vec::new());
         for i in 0..5u32 {
@@ -11372,7 +12448,10 @@ fn a_record_is_dropped_only_where_its_return_is_dated() {
                 1_800_000_010 + i,
             ));
         }
-        assert!(rested_in(&mut engine, &mut fake, 64), "post-rename touch rest");
+        assert!(
+            rested_in(&mut engine, &mut fake, 64),
+            "post-rename touch rest"
+        );
         let calls = listed(&fake);
         assert!(
             !calls.iter().any(|&k| k == 3 || k == 4),
@@ -11477,7 +12556,10 @@ fn a_record_is_dropped_only_where_its_return_is_dated() {
             },
             1_800_000_001,
         ));
-        assert!(rested_in(&mut engine, &mut fake, 128), "edit below blind rest");
+        assert!(
+            rested_in(&mut engine, &mut fake, 128),
+            "edit below blind rest"
+        );
         fake.disk.unit_mut(0).expect("C:").busy.clear();
         engine.summon(&mut fake).expect("summon");
         assert!(rested_in(&mut engine, &mut fake, 128), "free blind E rest");
@@ -11541,7 +12623,10 @@ fn a_record_is_dropped_only_where_its_return_is_dated() {
             },
             1_800_000_002,
         ));
-        assert!(rested_in(&mut engine, &mut fake, 128), "cycle record did not end");
+        assert!(
+            rested_in(&mut engine, &mut fake, 128),
+            "cycle record did not end"
+        );
         fake.disk.unit_mut(0).expect("C:").busy.clear();
         engine.summon(&mut fake).expect("summon");
         assert!(rested_in(&mut engine, &mut fake, 128), "cycle free rest");
@@ -11591,7 +12676,10 @@ fn a_record_is_dropped_only_where_its_return_is_dated() {
             },
             1_800_000_000,
         ));
-        assert!(rested_in(&mut engine, &mut fake, 128), "D21 rename to K rest");
+        assert!(
+            rested_in(&mut engine, &mut fake, 128),
+            "D21 rename to K rest"
+        );
         assert!(
             paths(&engine.index, &fake).is_empty(),
             "D21: placed folder moved to excluded E\\K did not leave at once: {:?}",
@@ -11618,7 +12706,10 @@ fn a_record_is_dropped_only_where_its_return_is_dated() {
             },
             1_800_000_011,
         ));
-        assert!(rested_in(&mut engine, &mut fake, 128), "D21 edit M while excluded rest");
+        assert!(
+            rested_in(&mut engine, &mut fake, 128),
+            "D21 edit M while excluded rest"
+        );
 
         // Hold M busy, rename E\K back to E\D -> D lists durable, M stays busy.
         assert!(
@@ -11636,7 +12727,10 @@ fn a_record_is_dropped_only_where_its_return_is_dated() {
             },
             1_800_000_020,
         ));
-        assert!(rested_in(&mut engine, &mut fake, 128), "D21 return with M held rest");
+        assert!(
+            rested_in(&mut engine, &mut fake, 128),
+            "D21 return with M held rest"
+        );
 
         // Stop and reopen with M still held: M must be blind (not current with stale m.txt).
         drop(engine);
@@ -11645,7 +12739,9 @@ fn a_record_is_dropped_only_where_its_return_is_dated() {
         fake.process_ended();
         let mut engine = engine_on(&mut fake, s, 16);
         assert!(
-            !paths(&engine.index, &fake).iter().any(|p| p == "C:\\E\\D\\M\\m.txt"),
+            !paths(&engine.index, &fake)
+                .iter()
+                .any(|p| p == "C:\\E\\D\\M\\m.txt"),
             "D21: stale m.txt answered across stop after return from excluded E\\K: {:?}",
             paths(&engine.index, &fake)
         );
@@ -11762,7 +12858,10 @@ fn a_root_removed_below_a_blind_folder_keeps_its_rows() {
             },
             1_800_000_000,
         ));
-        assert!(rested_in(&mut engine, &mut fake, 128), "D-b edit in window rest");
+        assert!(
+            rested_in(&mut engine, &mut fake, 128),
+            "D-b edit in window rest"
+        );
         assert_eq!(
             paths(&engine.index, &fake),
             ["C:\\E\\R\\r.txt", "C:\\E\\R\\r2.txt"],
@@ -11939,26 +13038,45 @@ fn an_absent_unit_keeps_its_time_and_is_swept_after_thirty_days() {
 
     let mut fake = Fake::new(1);
     fake.clock.millis = 1_700_000_000_000;
-    fake.disk.add_unit(0, "C:", SourceKind::Journal, dir("", 1, vec![leaf("c.txt")]));
-    fake.disk.add_unit(1, "D:", SourceKind::Journal, dir("", 1, vec![leaf("d.txt")]));
+    fake.disk.add_unit(
+        0,
+        "C:",
+        SourceKind::Journal,
+        dir("", 1, vec![leaf("c.txt")]),
+    );
+    fake.disk.add_unit(
+        1,
+        "D:",
+        SourceKind::Journal,
+        dir("", 1, vec![leaf("d.txt")]),
+    );
     let both = Scope {
         roots: vec!["C:\\".into(), "D:\\".into()],
         ..scope()
     };
     let mut engine = engine_on(&mut fake, both.clone(), 16);
-    assert!(rested_in(&mut engine, &mut fake, 128), "initial two-unit rest");
+    assert!(
+        rested_in(&mut engine, &mut fake, 128),
+        "initial two-unit rest"
+    );
     assert_eq!(
-        storage::read_current(&fake.store, 1).expect("D: CURRENT").absent_since,
+        storage::read_current(&fake.store, 1)
+            .expect("D: CURRENT")
+            .absent_since,
         0
     );
 
     // D: goes absent -> absent_since recorded in CURRENT.
     fake.clock.millis += 10_000;
     let went_at = fake.clock.millis;
-    assert!(fake.disk.apply(&FsOp::Present { unit: 1, on: false }, 1_800_000_000));
+    assert!(fake
+        .disk
+        .apply(&FsOp::Present { unit: 1, on: false }, 1_800_000_000));
     engine.volumes_changed(&mut fake).expect("D: absent");
     assert_eq!(
-        storage::read_current(&fake.store, 1).expect("D: CURRENT").absent_since,
+        storage::read_current(&fake.store, 1)
+            .expect("D: CURRENT")
+            .absent_since,
         went_at,
         "absent_since was not persisted when D: went absent"
     );
@@ -11975,15 +13093,21 @@ fn an_absent_unit_keeps_its_time_and_is_swept_after_thirty_days() {
         "D: was swept before 30 days"
     );
     assert_eq!(
-        storage::read_current(&fake.store, 1).expect("D: CURRENT").absent_since,
+        storage::read_current(&fake.store, 1)
+            .expect("D: CURRENT")
+            .absent_since,
         went_at
     );
 
     // D: returns before 30 days -> absent_since clears back to 0 and d.txt answers.
-    assert!(fake.disk.apply(&FsOp::Present { unit: 1, on: true }, 1_800_000_010));
+    assert!(fake
+        .disk
+        .apply(&FsOp::Present { unit: 1, on: true }, 1_800_000_010));
     engine.volumes_changed(&mut fake).expect("D: back");
     assert_eq!(
-        storage::read_current(&fake.store, 1).expect("D: CURRENT").absent_since,
+        storage::read_current(&fake.store, 1)
+            .expect("D: CURRENT")
+            .absent_since,
         0,
         "absent_since did not clear when D: returned"
     );
@@ -11995,7 +13119,9 @@ fn an_absent_unit_keeps_its_time_and_is_swept_after_thirty_days() {
     // D: goes absent again, then 30 days pass -> swept whole at open (CURRENT and files gone).
     fake.clock.millis += 5_000;
     let second_went = fake.clock.millis;
-    assert!(fake.disk.apply(&FsOp::Present { unit: 1, on: false }, 1_800_000_020));
+    assert!(fake
+        .disk
+        .apply(&FsOp::Present { unit: 1, on: false }, 1_800_000_020));
     engine.volumes_changed(&mut fake).expect("D: absent again");
     drop(engine);
     fake.store.stop(StopKind::Kill);
@@ -12151,7 +13277,11 @@ fn a_held_due_rebuild_skips_live_bytes() {
         time_bias: 0,
     };
     let mut index = Index::open(&mut fake, 1, scope(), bounds, vec![meta]).expect("open");
-    assert!(batch(&mut index, &mut fake, vec![root(), d(&["a.txt", "b.txt"])]));
+    assert!(batch(
+        &mut index,
+        &mut fake,
+        vec![root(), d(&["a.txt", "b.txt"])]
+    ));
     settle(&mut index, &mut fake);
     // Hold rebuilds with battery saver while pushing changed entries over `Bounds.cap` (2).
     fake.power.set(true);
@@ -12160,7 +13290,10 @@ fn a_held_due_rebuild_skips_live_bytes() {
         &mut fake,
         vec![d(&["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"])]
     ));
-    assert!(index.job().is_none(), "held rebuild should not have started");
+    assert!(
+        index.job().is_none(),
+        "held rebuild should not have started"
+    );
     let before = index.counts.live_checks;
     for _ in 0..5 {
         index.retry(&mut fake).expect("retry");
@@ -12349,7 +13482,11 @@ mod k13 {
         visit(&u.root, key, &mut Vec::new())
     }
 
-    fn find_parent_and_name_by_key(disk: &FakeDisk, unit: u32, key: u128) -> Option<(u128, String)> {
+    fn find_parent_and_name_by_key(
+        disk: &FakeDisk,
+        unit: u32,
+        key: u128,
+    ) -> Option<(u128, String)> {
         fn visit(node: &FakeNode, key: u128) -> Option<(u128, String)> {
             for child in &node.children {
                 if child.folder {
@@ -12391,7 +13528,9 @@ mod k13 {
     }
 
     fn is_named_root(unit: u32, path: &[String], marks: u8) -> bool {
-        named_roots(unit, marks).iter().any(|r| r.as_slice() == path)
+        named_roots(unit, marks)
+            .iter()
+            .any(|r| r.as_slice() == path)
     }
 
     fn leads_to_named(unit: u32, path: &[String], marks: u8) -> bool {
@@ -12400,7 +13539,11 @@ mod k13 {
             .any(|r| r.len() > path.len() && r[..path.len()] == *path)
     }
 
-    fn leads_to_carried(unit: u32, path: &[String], carried: &BTreeSet<(u32, Vec<String>)>) -> bool {
+    fn leads_to_carried(
+        unit: u32,
+        path: &[String],
+        carried: &BTreeSet<(u32, Vec<String>)>,
+    ) -> bool {
         carried
             .iter()
             .any(|(u, p)| *u == unit && p.len() > path.len() && p[..path.len()] == *path)
@@ -12465,7 +13608,8 @@ mod k13 {
                     let excl = is_excluded(unit, path, marks);
                     let named = is_named_root(unit, path, marks);
                     let leads = leads_to_named(unit, path, marks);
-                    let ordinary = role == WalkRole::Full && !excl && !child.hidden && !child.reparse;
+                    let ordinary =
+                        role == WalkRole::Full && !excl && !child.hidden && !child.reparse;
                     let next_role = if ordinary || (named && !child.reparse) {
                         Some(WalkRole::Full)
                     } else if leads {
@@ -12479,7 +13623,14 @@ mod k13 {
                     path.pop();
                 }
             }
-            visit(u.id, &u.root, &mut Vec::new(), WalkRole::Full, marks, &mut out);
+            visit(
+                u.id,
+                &u.root,
+                &mut Vec::new(),
+                WalkRole::Full,
+                marks,
+                &mut out,
+            );
         }
         out
     }
@@ -12517,9 +13668,12 @@ mod k13 {
             let Some(mut path) = find_path_by_key(disk, unit, folder_key) else {
                 return;
             };
-            let file_name = disk
-                .node(unit, &path)
-                .and_then(|n| n.children.iter().find(|c| !c.folder).map(|c| c.name.clone()));
+            let file_name = disk.node(unit, &path).and_then(|n| {
+                n.children
+                    .iter()
+                    .find(|c| !c.folder)
+                    .map(|c| c.name.clone())
+            });
             if let Some(name) = file_name {
                 path.push(name);
                 self.next_kib += 1;
@@ -12617,8 +13771,12 @@ mod k13 {
             for u in [0u32, 1u32] {
                 for r in named_roots(u, old_marks) {
                     if !is_named_root(u, &r, new_marks)
-                        && old_roles.values().any(|(p, role)| *role == WalkRole::Full && p == &r)
-                        && new_roles.values().any(|(p, role)| *role == WalkRole::Full && p == &r)
+                        && old_roles
+                            .values()
+                            .any(|(p, role)| *role == WalkRole::Full && p == &r)
+                        && new_roles
+                            .values()
+                            .any(|(p, role)| *role == WalkRole::Full && p == &r)
                     {
                         next_carried.insert((u, r));
                     }
@@ -12632,8 +13790,10 @@ mod k13 {
         /// passing children (`LiveTree::live`, SECTION-SCOPE 2.5 / 6.1).
         fn on_rebuild(&mut self, unit: u32) {
             let reached = &self.last_reached;
-            self.rec.retain(|&(u, k), _| u != unit || reached.contains(&(u, k)));
-            self.in_base.retain(|&(u, k)| u != unit || reached.contains(&(u, k)));
+            self.rec
+                .retain(|&(u, k), _| u != unit || reached.contains(&(u, k)));
+            self.in_base
+                .retain(|&(u, k)| u != unit || reached.contains(&(u, k)));
             for &(u, k) in reached {
                 if u != unit {
                     continue;
@@ -12665,8 +13825,9 @@ mod k13 {
         fn on_rewrite(&mut self, unit: u32) {
             let reached = &self.last_reached;
             let in_base = &self.in_base;
-            self.rec
-                .retain(|&(u, k), _| u != unit || reached.contains(&(u, k)) || in_base.contains(&(u, k)));
+            self.rec.retain(|&(u, k), _| {
+                u != unit || reached.contains(&(u, k)) || in_base.contains(&(u, k))
+            });
         }
 
         /// Computes the expected file rows `(path, kib)` at rest using SECTION-SCOPE 9.1's
@@ -12691,7 +13852,8 @@ mod k13 {
                     if !held.contains(&(unit, node.key)) && !node.reparse {
                         for c in &node.children {
                             if c.folder {
-                                free_places.insert((unit, c.key), (node.key, fold(&u16_to_str(&c.name))));
+                                free_places
+                                    .insert((unit, c.key), (node.key, fold(&u16_to_str(&c.name))));
                             }
                         }
                     }
@@ -12736,8 +13898,8 @@ mod k13 {
                     saw_diff: &mut bool,
                 ) {
                     let is_held = held.contains(&(unit, key));
-                    let live_node = find_path_by_key(disk, unit, key)
-                        .and_then(|p| disk.node(unit, &p));
+                    let live_node =
+                        find_path_by_key(disk, unit, key).and_then(|p| disk.node(unit, &p));
 
                     // Determine children source (free -> disk; held unbroken -> recorded;
                     // held broken -> recorded passing children only for named/carried ways).
@@ -12814,10 +13976,12 @@ mod k13 {
                         if let Some(node) = live_node {
                             let live_kids = disk_children(node);
                             if live_kids.len() != rf.children.len()
-                                || live_kids
-                                    .iter()
-                                    .zip(&rf.children)
-                                    .any(|(a, b)| a.name != b.name || a.kib != b.kib || a.hidden != b.hidden || a.link != b.link)
+                                || live_kids.iter().zip(&rf.children).any(|(a, b)| {
+                                    a.name != b.name
+                                        || a.kib != b.kib
+                                        || a.hidden != b.hidden
+                                        || a.link != b.link
+                                })
                             {
                                 *saw_diff = true;
                             }
@@ -12880,8 +14044,9 @@ mod k13 {
                             let is_carried = !is_link
                                 && !child.link
                                 && carried.contains(&(unit, folded_path.clone()));
-                            let leads_c =
-                                !is_link && !child.link && leads_to_carried(unit, folded_path, carried);
+                            let leads_c = !is_link
+                                && !child.link
+                                && leads_to_carried(unit, folded_path, carried);
 
                             let ordinary = !is_link
                                 && role == WalkRole::Full
@@ -12899,8 +14064,7 @@ mod k13 {
                             let passes =
                                 next_role.is_some() && (named || leads || is_carried || leads_c);
 
-                            let can_enter =
-                                !moved_to_free && (answers_files || passes) && pointed;
+                            let can_enter = !moved_to_free && (answers_files || passes) && pointed;
                             if can_enter {
                                 if let Some(nr) = next_role {
                                     let mut child_prefixes: Vec<(Vec<String>, bool)> = Vec::new();
@@ -13088,10 +14252,7 @@ mod k13 {
                                         dir(
                                             "R",
                                             4,
-                                            vec![
-                                                leaf("r.txt"),
-                                                dir("S", 5, vec![leaf("s.txt")]),
-                                            ],
+                                            vec![leaf("r.txt"), dir("S", 5, vec![leaf("s.txt")])],
                                         ),
                                     ],
                                 ),
@@ -13419,10 +14580,14 @@ mod k13 {
                 if let Some(dp) = find_path_by_key(&fake.disk, 0, 3) {
                     let on = !world.d_link;
                     let t = world.bump_time();
-                    if fake
-                        .disk
-                        .apply(&FsOp::Reparse { unit: 0, path: dp, on }, t)
-                    {
+                    if fake.disk.apply(
+                        &FsOp::Reparse {
+                            unit: 0,
+                            path: dp,
+                            on,
+                        },
+                        t,
+                    ) {
                         world.d_link = on;
                     }
                 }
@@ -13432,10 +14597,14 @@ mod k13 {
                 if let Some(dp) = find_path_by_key(&fake.disk, 0, 3) {
                     let on = !world.d_hidden;
                     let t = world.bump_time();
-                    if fake
-                        .disk
-                        .apply(&FsOp::Hidden { unit: 0, path: dp, on }, t)
-                    {
+                    if fake.disk.apply(
+                        &FsOp::Hidden {
+                            unit: 0,
+                            path: dp,
+                            on,
+                        },
+                        t,
+                    ) {
                         world.d_hidden = on;
                     }
                 }
@@ -13547,8 +14716,7 @@ mod k13 {
                     if world.marks & X1 != 0
                         && (upper.starts_with("C:\\E\\") || upper.starts_with("D:\\E\\"))
                     {
-                        let under_r1 =
-                            world.marks & R1 != 0 && upper.starts_with("C:\\E\\D\\R\\");
+                        let under_r1 = world.marks & R1 != 0 && upper.starts_with("C:\\E\\D\\R\\");
                         let under_r2 =
                             world.marks & R2 != 0 && upper.starts_with("C:\\E\\D\\R\\S\\");
                         if !under_r1 && !under_r2 {
@@ -13597,7 +14765,12 @@ mod k13 {
             if got != expected {
                 let u0 = eng.index.tables(0).map(|t| (t.records(), t.base.entries()));
                 let u1 = eng.index.tables(1).map(|t| (t.records(), t.base.entries()));
-                let c2 = eng.index.tables(0).and_then(|t| t.read(&fake.store).ok()).and_then(|r| r.content(2)).map(|v| v.len());
+                let c2 = eng
+                    .index
+                    .tables(0)
+                    .and_then(|t| t.read(&fake.store).ok())
+                    .and_then(|r| r.content(2))
+                    .map(|v| v.len());
                 return Err(format!(
                     "start={start_idx} ops={ops:?} step={step_idx} op={op}: got={got:?} expected={expected:?} (u0={u0:?} u1={u1:?} c2={c2:?} rewrites={} rebuilds={} installs={})",
                     eng.index.counts.rewrites, eng.index.counts.rebuilds, eng.index.counts.installs
@@ -13628,17 +14801,17 @@ mod k13 {
         }
         // Named 3-step sabotage witnesses from SECTION-SCOPE 9.1 (1016, 1079, 1147, D-b).
         let witnesses: &[(usize, &[u8])] = &[
-            (X1 as usize, &[24, 9, 24]),                // 1016: unit 1 away, toggle x1 while stopped, unit 1 back (held)
-            (16 + X2 as usize, &[14, 19, 14]),          // 1079: {x2} base: swap, hold D, swap
-            (16 + X2 as usize, &[14, 20, 14]),          // 1147: {x2} base: swap, hold R, swap
-            (16 + (X1 | R1) as usize, &[18, 0, 2]),     // D-b: hold E, unexclude x1, remove r1
-            (16 + (X1 | R1) as usize, &[20, 0]),        // hold R, toggle x1
-            (16 + (X1 | R1) as usize, &[18, 0]),        // hold E, toggle x1
-            (X2 as usize, &[18, 14]),                   // {x2}: hold E, swap
-            (X2 as usize, &[10, 11, 23]),               // {x2}: toggle+undo x1 across stop, edit all, reopen
-            (X1 as usize, &[14, 2, 0]),                 // {x1}: swap D/K while excluded, add R1 (Way cuts K), remove X1
-            ((X1 | R2) as usize, &[20, 2, 3]),          // {x1, r2}: hold R, add R1, remove R2 (carried S below blind root R1)
-            (4, &[19, 10, 13]),                         // V6 witness: outer root crossing blind parent never shadows active named root (Seed 82)
+            (X1 as usize, &[24, 9, 24]), // 1016: unit 1 away, toggle x1 while stopped, unit 1 back (held)
+            (16 + X2 as usize, &[14, 19, 14]), // 1079: {x2} base: swap, hold D, swap
+            (16 + X2 as usize, &[14, 20, 14]), // 1147: {x2} base: swap, hold R, swap
+            (16 + (X1 | R1) as usize, &[18, 0, 2]), // D-b: hold E, unexclude x1, remove r1
+            (16 + (X1 | R1) as usize, &[20, 0]), // hold R, toggle x1
+            (16 + (X1 | R1) as usize, &[18, 0]), // hold E, toggle x1
+            (X2 as usize, &[18, 14]),    // {x2}: hold E, swap
+            (X2 as usize, &[10, 11, 23]), // {x2}: toggle+undo x1 across stop, edit all, reopen
+            (X1 as usize, &[14, 2, 0]), // {x1}: swap D/K while excluded, add R1 (Way cuts K), remove X1
+            ((X1 | R2) as usize, &[20, 2, 3]), // {x1, r2}: hold R, add R1, remove R2 (carried S below blind root R1)
+            (4, &[19, 10, 13]), // V6 witness: outer root crossing blind parent never shadows active named root (Seed 82)
         ];
         for &(start, ops) in witnesses {
             let d = run_history(start, ops).unwrap_or_else(|e| panic!("K13 witness: {e}"));
@@ -13722,4 +14895,139 @@ fn every_short_scope_history_equals_the_model() {
 #[ignore = "release, gate V6, through build-slot"]
 fn scope_histories_long() {
     k13::run_all_long();
+}
+
+/// F1.6 M6: `flush_for_quit` commits a clean moved cursor and abandons an in-flight rewrite,
+/// while refusing to advance the durable cursor of a unit with owed listings still pending so
+/// a reopen replays and indexes every owed change cleanly.
+#[test]
+fn flush_for_quit_respects_owed_and_abandons_rewrite() {
+    let mut fake = small(SourceKind::Journal);
+    let mut engine = engine_on(&mut fake, excluding(&["C:\\E"]), 1);
+    assert!(
+        rested(&mut engine, &mut fake),
+        "initial crawl did not settle"
+    );
+    let settled_cursor = engine.index.cursor(0);
+
+    // Part 1: an excluded write advances `follow.read` without adding owed work; start an
+    // in-flight rewrite job (`start(false)` -> `Job::Rewrite`), step it once, and verify
+    // `flush_for_quit` commits the moved cursor and abandons the rewrite cleanly.
+    let write_excluded = FsOp::Write {
+        unit: 0,
+        path: names_of("E\\D\\d.txt"),
+        kib: 2,
+    };
+    assert!(fake.disk.apply(&write_excluded, 10));
+    assert!(
+        matches!(engine.wake(&mut fake), Woke::Worked | Woke::Idle),
+        "wake after excluded write"
+    );
+    engine.index.start(false);
+    let _ = engine.index.step(&mut fake);
+    assert!(
+        matches!(
+            engine.index.job(),
+            Some(flashrail_index::engine::index::Job::Rewrite { .. })
+        ),
+        "expected an active Job::Rewrite before flush_for_quit, got {:?}",
+        engine.index.job()
+    );
+
+    engine.flush_for_quit(&mut fake);
+    assert!(
+        engine.index.job().is_none(),
+        "flush_for_quit must abandon any in-flight rebuild/rewrite"
+    );
+    let cursor_after_clean_flush = engine.index.cursor(0);
+    assert_ne!(
+        cursor_after_clean_flush, settled_cursor,
+        "flush_for_quit must commit a clean unit's moved cursor"
+    );
+
+    // Part 2: create a state where `follow.read != engine.index.cursor(0)` AND `follow.owed`
+    // is the SOLE guard blocking `flush_for_quit` (`follow.crawl.is_idle() == true`):
+    // advance `follow.read` past `cursor(0)` via an excluded write + wake, then add a new named
+    // root `C:\A\NewRoot` below already-listed `C:\A` (which queues `Debt::Look` -> `Ask::Alone`
+    // directly into `follow.owed` while `crawl.is_idle()` stays `true`). `flush_for_quit` MUST
+    // NOT advance `cursor(0)`, and reopening must recover every file cleanly.
+    let write_excluded_2 = FsOp::Write {
+        unit: 0,
+        path: names_of("E\\D\\d.txt"),
+        kib: 3,
+    };
+    assert!(fake.disk.apply(&write_excluded_2, 15));
+    assert!(
+        matches!(engine.wake(&mut fake), Woke::Worked | Woke::Idle),
+        "wake after second excluded write"
+    );
+    made(&mut fake, "A\\q_mid.txt", false, 20);
+    let mut scope_with_look = excluding(&["C:\\E"]);
+    scope_with_look.roots.push("C:\\A\\NewRoot".into());
+    engine
+        .apply_scope(&mut fake, scope_with_look, Filters::default())
+        .expect("add named root C:\\A\\NewRoot to queue Debt::Look in follow.owed");
+    assert!(
+        engine.crawl(0).expect("unit 0").is_idle(),
+        "crawl must be idle so only follow.owed blocks flush_for_quit"
+    );
+    assert!(
+        !engine.settled(),
+        "follow.owed must be non-empty before flush_for_quit"
+    );
+    let cursor_before_owed_flush = engine.index.cursor(0);
+    assert_eq!(
+        cursor_before_owed_flush, cursor_after_clean_flush,
+        "durable cursor should still sit behind the second excluded write's follow.read"
+    );
+    engine.flush_for_quit(&mut fake);
+    assert_eq!(
+        engine.index.cursor(0),
+        cursor_before_owed_flush,
+        "flush_for_quit must NOT advance durable cursor while owed work remains"
+    );
+    drop(engine);
+    fake.store.stop(StopKind::Kill);
+    fake.store.reopen();
+    fake.process_ended();
+
+    // Reopen on the same store and verify both the un-excluded subtree and mid-crawl file recover.
+    let mut reopened = engine_on(&mut fake, scope(), 16);
+    assert!(rested(&mut reopened, &mut fake), "reopen did not settle");
+    let hits: Vec<String> = reopened
+        .search()
+        .query(
+            flashrail_index::platform::EngineIo::storage(&mut fake),
+            "q_mid",
+            &[],
+            16,
+            0,
+            0,
+            false,
+        )
+        .into_iter()
+        .map(|row| row.path)
+        .collect();
+    assert!(
+        hits.iter().any(|p| p.ends_with("q_mid.txt")),
+        "expected q_mid.txt to be recovered after flush_for_quit + reopen, got {hits:?}"
+    );
+    let d_hits: Vec<String> = reopened
+        .search()
+        .query(
+            flashrail_index::platform::EngineIo::storage(&mut fake),
+            "d.txt",
+            &[],
+            16,
+            0,
+            0,
+            false,
+        )
+        .into_iter()
+        .map(|row| row.path)
+        .collect();
+    assert!(
+        d_hits.iter().any(|p| p.ends_with("d.txt")),
+        "expected E\\D\\d.txt to be recovered after flush_for_quit + reopen, got {d_hits:?}"
+    );
 }

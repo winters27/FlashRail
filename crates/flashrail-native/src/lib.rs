@@ -290,6 +290,9 @@ fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
                         if changes.registry.is_some() {
                             view.index_changed(cx);
                         }
+                        if changes.file_index.is_some() {
+                            view.file_index_changed(cx);
+                        }
                         if let Some(progress) = &changes.update {
                             view.set_update(progress, cx);
                         }

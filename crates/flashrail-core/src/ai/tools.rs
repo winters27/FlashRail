@@ -380,7 +380,7 @@ pub async fn run(core: &'static crate::core::Core, name: &str, args: &Value) -> 
 
     match name {
         "search_flashrail" => search_flashrail(core, &text("query")).await,
-        "find_files" => find_files(core, &text("query")),
+        "find_files" => find_files(core, &text("query")).await,
         "search_web" => super::searching::run(core, &text("query")).await,
         "read_file" => read_file(core, &text("path")).await,
         "list_directory" => list_directory(core, &text("path")).await,
@@ -449,18 +449,38 @@ fn kind_of(mode: &str) -> &'static str {
         .unwrap_or("result")
 }
 
-fn find_files(core: &'static crate::core::Core, query: &str) -> Value {
+async fn find_files(core: &'static crate::core::Core, query: &str) -> Value {
     if query.is_empty() {
         return json!({ "error": "Give it something to search for." });
     }
 
-    if !crate::files::available() {
+    let settings = core.prefs.inner.lock().await.files.clone();
+    if !settings.enabled || !settings.index {
         return json!({
-            "error": "File search is not available: Everything is not running on this machine."
+            "error": "File search is turned off in FlashRail settings."
         });
     }
 
-    let found: Vec<Value> = crate::files::search(core, query, MOST_ROWS)
+    if core.file_index.is_busy_locked() {
+        return json!({
+            "error": "The file index is busy in another FlashRail window."
+        });
+    }
+
+    let found: Vec<Value> = core
+        .file_index
+        .search(
+            query.to_string(),
+            Vec::new(),
+            MOST_ROWS,
+            crate::catalog::MatchOptions {
+                match_path: settings.match_path,
+                match_case: settings.match_case,
+                regex: settings.regex,
+            },
+            std::sync::Arc::new(|| false),
+        )
+        .await
         .into_iter()
         .map(|hit| json!({ "name": hit.name, "path": hit.path, "folder": hit.is_dir }))
         .collect();
@@ -539,9 +559,7 @@ async fn permitted(
     let (path, how) = crate::reach::readable(path).map_err(|why| json!({ "error": why }))?;
 
     if how == crate::reach::Reading::IfAllowed {
-        if let Some(refused) =
-            ask(core, title, &path.display().to_string(), touches).await
-        {
+        if let Some(refused) = ask(core, title, &path.display().to_string(), touches).await {
             return Err(refused);
         }
     }
@@ -812,7 +830,10 @@ pub async fn read_screen(core: &'static crate::core::Core, args: &Value) -> Valu
         Err(why) => return json!({ "error": why }),
     };
 
-    let shot = match core.platform.capture_region(&allowed, (left, top, width, height)) {
+    let shot = match core
+        .platform
+        .capture_region(&allowed, (left, top, width, height))
+    {
         Ok(shot) => shot,
         Err(why) => return json!({ "error": format!("Could not look at the screen: {why}") }),
     };

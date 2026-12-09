@@ -952,6 +952,7 @@ fn found_elsewhere() -> Vec<Row> {
             path: path.into(),
             is_dir,
             snippet: None,
+            demoted: false,
         })
     };
     let page = |title: &str, url: &str, bookmark: bool| {
@@ -1146,6 +1147,7 @@ impl Brain for Counting {
                     path: r"D:\Tools\paint.net".to_string(),
                     is_dir: true,
                     snippet: None,
+                    demoted: false,
                 },
             )]
         } else if self.scripted && query == LATE_PAGES {
@@ -1157,6 +1159,7 @@ impl Brain for Counting {
                     path: r"D:\Notes\Wiki export.html".to_string(),
                     is_dir: false,
                     snippet: None,
+                    demoted: false,
                 },
             )]
         } else {
@@ -1524,6 +1527,7 @@ fn previewed_rows() -> Vec<Row> {
             path: path.into(),
             is_dir: false,
             snippet: None,
+            demoted: false,
         })
     };
     flashrail_core::launcher::elsewhere::matched(

@@ -11,10 +11,8 @@
 //! writes over what it left: a mapped list cannot be truncated (1224), and a replay counts only
 //! records a `COMMIT` follows.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use flashrail_match::scope::folded;
@@ -318,7 +316,7 @@ pub struct Index {
     bounds: Bounds,
     scope: Scope,
     units: BTreeMap<u32, Unit>,
-    shared: Rc<RefCell<Shared>>,
+    shared: Arc<RwLock<Shared>>,
     deletes: Deletes,
     job: Option<Job>,
     /// A switch or a rewrite whose `CURRENT` a holder refused: retried at each batch.
@@ -336,7 +334,7 @@ pub struct Index {
     /// Each unit's rebuilds that ended without an install, until one installs.
     retries: BTreeMap<u32, RetryState>,
     /// The one memory state, and how long a due rebuild waited for it last.
-    memory: MemoryState,
+    memory: Arc<MemoryState>,
     memory_wait_ms: u64,
     /// When memory's wait over a rebuild the bounds made due ends (`next_wake`).
     memory_until: Option<u64>,
@@ -371,11 +369,7 @@ struct LiveTree<'a> {
 }
 
 impl Live for LiveTree<'_> {
-    fn content(
-        &mut self,
-        io: &dyn Storage,
-        key: u64,
-    ) -> Result<Option<FolderContent>, StoreError> {
+    fn content(&mut self, io: &dyn Storage, key: u64) -> Result<Option<FolderContent>, StoreError> {
         let tables = self.tables.read(io)?;
         if self.kept.is_none() {
             *self.kept = Some(kept_of(&tables, self.tree));
@@ -405,13 +399,7 @@ impl Live for LiveTree<'_> {
 /// Whether an unplaced child entry `(parent, name, child)` is already disproven by `child`'s own
 /// strictly newer listing header (including `Outcome::Unlisted` with `parent != 0`), matching
 /// `tree.rs` Step 4 and Step 5 (V5 seeds 2015, 158, 940, and 4525).
-fn disproven_unplaced(
-    tables: &Read<'_>,
-    parent: u64,
-    case: bool,
-    name: &[u8],
-    child: u64,
-) -> bool {
+fn disproven_unplaced(tables: &Read<'_>, parent: u64, case: bool, name: &[u8], child: u64) -> bool {
     if child == 0 {
         return false;
     }
@@ -455,7 +443,9 @@ fn kept_of(tables: &Read<'_>, tree: &Tree) -> HashMap<u64, u64> {
     }
     let mut kept = HashMap::new();
     for (key, mut held) in holders {
-        let place = base.ordinal(key).and_then(|ordinal| base.folder_parent(ordinal));
+        let place = base
+            .ordinal(key)
+            .and_then(|ordinal| base.folder_parent(ordinal));
         if let Some((parent, name)) = place {
             let parent = base.folder_key(parent);
             let case = tree.case_of(base, parent);
@@ -675,7 +665,15 @@ fn kept_in_a_way(
             .iter()
             .any(|rule| same_name(case, &entry.name, rule.as_bytes()))
         || context.is_some_and(|context| {
-            step(&scope.scope, &scope.dates, context, case, &entry.name, entry.kind).passes
+            step(
+                &scope.scope,
+                &scope.dates,
+                context,
+                case,
+                &entry.name,
+                entry.kind,
+            )
+            .passes
         })
 }
 
@@ -701,7 +699,12 @@ fn role_of(
     listings: &[Listed],
     header: &Header,
 ) -> Option<(Role, Context, Vec<u64>)> {
-    let newest = |key: u64| listings.iter().rev().find(|listed| listed.header.key == key);
+    let newest = |key: u64| {
+        listings
+            .iter()
+            .rev()
+            .find(|listed| listed.header.key == key)
+    };
     let mut steps: Vec<(u64, Vec<u8>, u64)> = Vec::new();
     let mut at = header.key;
     let mut pointer = Some((header.parent, header.name.clone()));
@@ -739,7 +742,9 @@ fn role_of(
                     .map(|entry| entry.kind),
             ),
             None => (
-                tables.header(*parent).is_some_and(|header| header.case_sensitive),
+                tables
+                    .header(*parent)
+                    .is_some_and(|header| header.case_sensitive),
                 tables
                     .child(*parent, name)
                     .filter(|entry| entry.key == *child)
@@ -866,7 +871,13 @@ fn switch_dates(
         }
     }
     let read = dry.over(view, &list).ok_or(StoreError::Missing)?;
-    let (tree, _) = current_tree(&read, root, &scope.scope, &scope.dates, &mut Work::default());
+    let (tree, _) = current_tree(
+        &read,
+        root,
+        &scope.scope,
+        &scope.dates,
+        &mut Work::default(),
+    );
     let folded_path = |names: &[Vec<u8>]| -> Vec<String> {
         names
             .iter()
@@ -978,6 +989,25 @@ impl Index {
         bounds: Bounds,
         metas: Vec<UnitMeta>,
     ) -> Result<Index, StoreError> {
+        Self::open_with_memory(
+            io,
+            owner,
+            scope,
+            bounds,
+            metas,
+            Arc::new(MemoryState::new(Rules::Windows)),
+        )
+    }
+
+    /// Opens the index sharing `memory` with the core (design 9, F1.6).
+    pub fn open_with_memory(
+        io: &mut dyn EngineIo,
+        owner: u32,
+        scope: Scope,
+        bounds: Bounds,
+        metas: Vec<UnitMeta>,
+        memory: Arc<MemoryState>,
+    ) -> Result<Index, StoreError> {
         io.storage().lock(owner)?;
         let mut shared = Shared::default();
         shared.search_bounds = bounds.search;
@@ -985,7 +1015,7 @@ impl Index {
             bounds,
             scope,
             units: BTreeMap::new(),
-            shared: Rc::new(RefCell::new(shared)),
+            shared: Arc::new(RwLock::new(shared)),
             deletes: Deletes::default(),
             job: None,
             waiting: false,
@@ -995,7 +1025,7 @@ impl Index {
             built: None,
             built_trimmed: HashMap::new(),
             retries: BTreeMap::new(),
-            memory: MemoryState::new(Rules::Windows),
+            memory,
             memory_wait_ms: 0,
             memory_until: None,
             sick: BTreeSet::new(),
@@ -1018,7 +1048,10 @@ impl Index {
     fn load(&mut self, io: &mut dyn EngineIo, metas: Vec<UnitMeta>) -> Result<(), StoreError> {
         let index = self;
         let files = io.stored().files();
-        let stored: HashSet<u32> = files.iter().filter_map(|file| storage::unit_of(file)).collect();
+        let stored: HashSet<u32> = files
+            .iter()
+            .filter_map(|file| storage::unit_of(file))
+            .collect();
         let now = io.clock_now_ms();
         let mut currents = Vec::new();
         for id in stored {
@@ -1263,8 +1296,31 @@ impl Index {
         }
     }
 
-    pub fn shared(&self) -> Rc<RefCell<Shared>> {
+    pub fn shared(&self) -> Arc<RwLock<Shared>> {
         self.shared.clone()
+    }
+
+    /// The shared memory hysteresis state (design 9, F1.6).
+    pub fn memory(&self) -> &Arc<MemoryState> {
+        &self.memory
+    }
+
+    /// Current published snapshot generation (0 before the first publish).
+    pub fn published_generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Whether the launcher is currently shown.
+    pub fn is_shown(&self) -> bool {
+        self.shown
+    }
+
+    /// Shrinks the scan array to its live size (F1.6 pressure/critical trim).
+    pub fn shrink_scan(&mut self, io: &mut dyn EngineIo) -> Result<(), StoreError> {
+        self.shared
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .shrink(io.storage())
     }
 
     /// Each unit's durable cursor: where its last `COMMIT` left the follower.
@@ -1315,7 +1371,8 @@ impl Index {
 
     /// Whether a job's next step waits for a wake that happens anyway, and why.
     pub fn blocked(&self) -> Option<StoreError> {
-        self.blocked.then_some(self.blocked_by.unwrap_or(StoreError::Refused))
+        self.blocked
+            .then_some(self.blocked_by.unwrap_or(StoreError::Refused))
     }
 
     /// Whether no job is mid-way and no switch waits (D227's quiet, the index's half).
@@ -1330,7 +1387,11 @@ impl Index {
     }
 
     /// Derivation's word: units arriving, going, or new.
-    pub fn set_units(&mut self, io: &mut dyn EngineIo, metas: Vec<UnitMeta>) -> Result<(), StoreError> {
+    pub fn set_units(
+        &mut self,
+        io: &mut dyn EngineIo,
+        metas: Vec<UnitMeta>,
+    ) -> Result<(), StoreError> {
         self.heal(io)?;
         let now = io.clock_now_ms();
         let mut changed = false;
@@ -1466,16 +1527,9 @@ impl Index {
             let made = guarded(|| {
                 let tables = unit.tables.read(io.stored())?;
                 let old = &unit.scope;
-                let placed = |path: &[String]| {
-                    placed_all(&unit.tree, &tables, &old.scope, &old.dates, path)
-                };
-                let dates = dates_after_placed(
-                    &old.scope,
-                    &resolved,
-                    &old.dates,
-                    &placed,
-                    stamp,
-                );
+                let placed =
+                    |path: &[String]| placed_all(&unit.tree, &tables, &old.scope, &old.dates, path);
+                let dates = dates_after_placed(&old.scope, &resolved, &old.dates, &placed, stamp);
                 // 6.1: a purge entry goes where the change opens its path again, and comes for
                 // each path it takes out of Full over what the store may hold.
                 let mut purge: Vec<Purge> = old
@@ -1581,10 +1635,7 @@ impl Index {
         let changed = unit.tree.changed;
         let first = unit.tables.base.entries() == 0 && changed > 0;
         let paid = unit.paying && unit.header_only >= self.bounds.paid;
-        first
-            || changed >= self.bounds.cap
-            || unit.tree.dead_count >= self.bounds.dead
-            || paid
+        first || changed >= self.bounds.cap || unit.tree.dead_count >= self.bounds.dead || paid
     }
 
     /// The scope and table in force in a unit (SECTION-SCOPE 1.3).
@@ -1607,7 +1658,13 @@ impl Index {
         };
         let found = guarded(|| {
             let tables = unit.tables.read(io)?;
-            Ok(role_of(&tables, unit.meta.root, &unit.scope, listings, header))
+            Ok(role_of(
+                &tables,
+                unit.meta.root,
+                &unit.scope,
+                listings,
+                header,
+            ))
         })?;
         Ok(found.flatten().map(|(_, context, above)| (context, above)))
     }
@@ -1650,11 +1707,7 @@ impl Index {
             last: commit.clone(),
         };
         let (_, end, len) = self.write_list(io, &list, &header, &scope, &[], commit)?;
-        let absent_since = if present {
-            0
-        } else {
-            io.clock_now_ms()
-        };
+        let absent_since = if present { 0 } else { io.clock_now_ms() };
         storage::install(
             io.storage(),
             Current {
@@ -1804,7 +1857,9 @@ impl Index {
         // a newer one that undoes it (seed 153).
         let mut newest: HashMap<u64, u64> = HashMap::new();
         for listed in &listings {
-            let stamp = newest.entry(listed.header.key).or_insert(listed.header.stamp);
+            let stamp = newest
+                .entry(listed.header.key)
+                .or_insert(listed.header.stamp);
             *stamp = (*stamp).max(listed.header.stamp);
         }
         listings.retain(|listed| newest[&listed.header.key] == listed.header.stamp);
@@ -2046,7 +2101,10 @@ impl Index {
         let mut fresh = Tables::new(id, unit.tables.base.clone(), unit.tables.floor);
         {
             let was = unit.tables.read(io.stored())?;
-            let list = was.list.get(..unit.end as usize).ok_or(StoreError::Missing)?;
+            let list = was
+                .list
+                .get(..unit.end as usize)
+                .ok_or(StoreError::Missing)?;
             let (records, end) = records::replay(list);
             if end != unit.end {
                 return Err(StoreError::Missing);
@@ -2471,7 +2529,11 @@ impl Index {
         unit.scope = scope.clone();
         unit.stored = Some(scope);
         unit.ragged = 0;
-        unit.header_only = written.0.iter().filter(|(_, repl)| header_only(repl)).count() as u64;
+        unit.header_only = written
+            .0
+            .iter()
+            .filter(|(_, repl)| header_only(repl))
+            .count() as u64;
         let mut gone = build::files_of(id, old.0);
         gone.push(storage::list_name(id, old.0, old.1));
         self.job = None;
@@ -2484,7 +2546,10 @@ impl Index {
         let unit = self.units.get_mut(&id).expect("a known unit");
         unit.tables.settle(io.storage())?;
         io.reach(Point::InsideSwitch(2));
-        self.shared.borrow_mut().shrink(io.storage())?;
+        self.shared
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .shrink(io.storage())?;
         self.retire(io)?;
         self.deletes.retry(io.storage())?;
         Ok(())
@@ -2522,7 +2587,12 @@ impl Index {
         Ok((placed, end, len))
     }
 
-    fn step_rewrite(&mut self, io: &mut dyn EngineIo, id: u32, step: u32) -> Result<(), StoreError> {
+    fn step_rewrite(
+        &mut self,
+        io: &mut dyn EngineIo,
+        id: u32,
+        step: u32,
+    ) -> Result<(), StoreError> {
         let unit = &self.units[&id];
         // With nothing owed the rewrite clears every date with every stamp (2.5).
         let scope = if unit.tree.owed.is_empty() {
@@ -2630,7 +2700,11 @@ impl Index {
                 unit.scope = scope.clone();
                 unit.stored = Some(scope);
                 unit.ragged = 0;
-                unit.header_only = written.0.iter().filter(|(_, repl)| header_only(repl)).count() as u64;
+                unit.header_only = written
+                    .0
+                    .iter()
+                    .filter(|(_, repl)| header_only(repl))
+                    .count() as u64;
                 let n = unit.n;
                 self.job = None;
                 self.waiting = false;
@@ -2640,7 +2714,10 @@ impl Index {
                 let unit = self.units.get_mut(&id).expect("a known unit");
                 unit.tables.settle(io.storage())?;
                 io.reach(Point::InsideRewrite(2));
-                self.shared.borrow_mut().shrink(io.storage())?;
+                self.shared
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .shrink(io.storage())?;
                 self.retire(io)?;
                 self.deletes.retry(io.storage())?;
             }
@@ -2663,16 +2740,17 @@ impl Index {
     /// Unmaps every retired pair the search side no longer answers from, and deletes it. One it
     /// still names waits.
     fn retire(&mut self, io: &mut dyn EngineIo) -> Result<(), StoreError> {
-        if self.shared.borrow().pending.is_some() {
-            return Ok(());
-        }
-        let used: HashSet<MapId> = self
-            .shared
-            .borrow()
-            .mapped
-            .iter()
-            .flat_map(|value| value.units.iter().flat_map(|unit| unit.maps.clone()))
-            .collect();
+        let used: HashSet<MapId> = {
+            let shared = self.shared.read().unwrap_or_else(|e| e.into_inner());
+            if shared.pending.is_some() {
+                return Ok(());
+            }
+            shared
+                .mapped
+                .iter()
+                .flat_map(|value| value.units.iter().flat_map(|unit| unit.maps.clone()))
+                .collect()
+        };
         for (maps, files) in std::mem::take(&mut self.retired) {
             if maps.iter().any(|(map, _)| used.contains(map)) {
                 self.retired.push((maps, files));
@@ -2691,59 +2769,68 @@ impl Index {
     fn publish(&mut self, io: &mut dyn EngineIo) -> Result<(), StoreError> {
         let mut units = Vec::new();
         // A unit whose bytes do not decode is withdrawn, and the rest is worked out again.
-        let prev_mapped = self.shared.borrow().mapped.clone();
+        let prev_mapped = self
+            .shared
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .mapped
+            .clone();
         let next = loop {
-            let mut next = self.shared.borrow().scan.begin();
-            let mut sick = None;
-            for unit in self.units.values_mut() {
-                let mut work = Work::default();
-                let scope = &unit.scope;
-                let old = prev_mapped.as_ref().and_then(|mapped| {
-                    mapped
-                        .units
-                        .iter()
-                        .find(|u| u.unit == unit.meta.id)
-                        .map(|u| super::scan::OldUnit {
-                            pair: (u.n, u.k),
-                            tree: &u.tree,
-                            scope: &u.scope,
-                            dates: &u.dates,
-                            drop_system: mapped.drop_system,
-                        })
-                });
-                let derived = guarded(|| {
-                    let tables = unit.tables.read(io.stored())?;
-                    let (tree, changes) = current_tree(
-                        &tables,
-                        unit.meta.root,
-                        &scope.scope,
-                        &scope.dates,
-                        &mut work,
-                    );
-                    let pair = (unit.n, unit.k);
-                    self.shared.borrow().scan.unit(
-                        io.stored(),
-                        &mut next,
-                        unit.meta.id,
-                        pair,
-                        &tables,
-                        &tree,
-                        &scope.scope,
-                        &scope.dates,
-                        self.scope.drop_system,
-                        old,
-                        &changes,
-                    )?;
-                    Ok(tree)
-                })?;
-                let Some(tree) = derived else {
-                    sick = Some(unit.meta.id);
-                    break;
-                };
-                unit.tree = Arc::new(tree);
-                self.counts.tree.folders += work.folders;
-                self.counts.tree.names += work.names;
-            }
+            let (next, sick) = {
+                let shared = self.shared.read().unwrap_or_else(|e| e.into_inner());
+                let mut next = shared.scan.begin();
+                let mut sick = None;
+                for unit in self.units.values_mut() {
+                    let mut work = Work::default();
+                    let scope = &unit.scope;
+                    let old = prev_mapped.as_ref().and_then(|mapped| {
+                        mapped
+                            .units
+                            .iter()
+                            .find(|u| u.unit == unit.meta.id)
+                            .map(|u| super::scan::OldUnit {
+                                pair: (u.n, u.k),
+                                tree: &u.tree,
+                                scope: &u.scope,
+                                dates: &u.dates,
+                                drop_system: mapped.drop_system,
+                            })
+                    });
+                    let derived = guarded(|| {
+                        let tables = unit.tables.read(io.stored())?;
+                        let (tree, changes) = current_tree(
+                            &tables,
+                            unit.meta.root,
+                            &scope.scope,
+                            &scope.dates,
+                            &mut work,
+                        );
+                        let pair = (unit.n, unit.k);
+                        shared.scan.unit(
+                            io.stored(),
+                            &mut next,
+                            unit.meta.id,
+                            pair,
+                            &tables,
+                            &tree,
+                            &scope.scope,
+                            &scope.dates,
+                            self.scope.drop_system,
+                            old,
+                            &changes,
+                        )?;
+                        Ok(tree)
+                    })?;
+                    let Some(tree) = derived else {
+                        sick = Some(unit.meta.id);
+                        break;
+                    };
+                    unit.tree = Arc::new(tree);
+                    self.counts.tree.folders += work.folders;
+                    self.counts.tree.names += work.names;
+                }
+                (next, sick)
+            };
             match sick {
                 None => break next,
                 Some(id) => self.quarantine(io, id)?,
@@ -2867,18 +2954,33 @@ impl Index {
             drop_system: self.scope.drop_system,
         });
         {
-            let mut shared = self.shared.borrow_mut();
+            let mut shared = self.shared.write().unwrap_or_else(|e| e.into_inner());
             shared.pending = Some(value);
             shared.next = Some(next);
         }
         io.reach(Point::PublishThenMap);
-        self.shared.borrow_mut().adopt(io.storage())
+        self.shared
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .adopt(io.storage())
     }
 
     /// The launcher hid: the answers it kept go, and a marked rebuild may start (6.2).
     pub fn hide(&mut self) {
         self.shown = false;
-        self.shared.borrow_mut().hide();
+        self.shared
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .hide();
+    }
+
+    /// Drops the search answer cache under memory pressure without mutating `shown`, so a
+    /// `Critical` trim while the launcher is visible cannot start a marked rebuild (F1.6).
+    pub fn clear_search_cache(&mut self) {
+        self.shared
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .hide();
     }
 
     /// What the index holds along a unit-relative path, for a failure's report: each folder's
@@ -2964,7 +3066,11 @@ impl Index {
             parts.private += unit.tree.private_bytes();
             parts.folders_with_records += unit.tables.records() as u64;
         }
-        parts.scan = self.shared.borrow().scan_bytes(io.stored());
+        parts.scan = self
+            .shared
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .scan_bytes(io.stored());
         Ok(parts)
     }
 }
