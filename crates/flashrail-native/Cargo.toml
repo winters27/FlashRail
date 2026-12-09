@@ -48,6 +48,11 @@ raw-window-handle = "0.6.2"
 # Draws what GPUI cannot (radial gradients) into pictures: the chroma wash, a keycap's face.
 # The version GPUI's resvg already brings, with its PNG encoding.
 tiny-skia = "=0.11.4"
+# Geist and Noto Sans OpenType shaping and hinted mask rasterization for the capture UI.
+skrifa = "=0.44.0"
+zeno = "=0.3.3"
+# Constructs RenderImage frames straight from BGRA bytes without PNG round-trips.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp", "webp", "gif", "tiff", "ico"] }
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_DirectWrite",

@@ -8,6 +8,12 @@
 //! zero `.hover(...)` / `hover_style`, 100% `guard(...)` / `polled(...)`
 //! wrapping, and explicit GPU texture cleanup via `cx.drop_image`.
 
+pub mod backdrop;
+pub mod geist_tables;
+pub mod painter;
+pub mod pixels;
+pub mod text_ui;
+
 pub mod markup;
 pub mod overlay;
 pub mod pin;
@@ -506,4 +512,369 @@ pub fn action_glyph(kind: ActionGlyph, colour: Hsla) -> impl IntoElement {
     )
     .size(px(12.0))
     .flex_none()
+}
+
+/// Padded base-tile partitioner and `canvas` + `window.paint_image` fractional-DPI alignment.
+pub mod tiles {
+    use std::sync::Arc;
+
+    use gpui_kit::{point, px, size, Bounds, Corners, Pixels, RenderImage, Window};
+
+    use super::pixels::bgra_to_render_image;
+
+    /// Hardware D3D11 / wgpu texture slice ceiling for base virtual-desktop and Tall buffers.
+    pub const MAX_TILE_SIDE: u32 = 4096;
+
+    /// One `[inner]` tile backed by a `(w + 2) x (h + 2)` straight-BGRA `RenderImage` with
+    /// 1px neighbor (or edge-clamped) padding around every side to prevent seam bleeding.
+    #[derive(Clone)]
+    pub struct PaddedTile {
+        pub x: i32,
+        pub y: i32,
+        pub w: u32,
+        pub h: u32,
+        pub image: Arc<RenderImage>,
+    }
+
+    /// Logical `bounds` and padded `image_bounds` for `window.paint_image`.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct TilePaintBounds {
+        pub bounds: Bounds<Pixels>,
+        pub image_bounds: Bounds<Pixels>,
+    }
+
+    /// Partitions `[0..total)` at any interior points in `breaks`, then subdivides any
+    /// remaining span exceeding `max_tile` so every chunk has length in `1..=max_tile`.
+    pub fn partition_axis(total: u32, max_tile: u32, breaks: &[u32]) -> Vec<(u32, u32)> {
+        if total == 0 {
+            return Vec::new();
+        }
+        let max_tile = max_tile.max(1);
+        let mut pts: Vec<u32> = Vec::with_capacity(breaks.len() + 2);
+        pts.push(0);
+        for &b in breaks {
+            if b > 0 && b < total {
+                pts.push(b);
+            }
+        }
+        pts.push(total);
+        pts.sort_unstable();
+        pts.dedup();
+
+        let mut spans = Vec::new();
+        for pair in pts.windows(2) {
+            let mut cur = pair[0];
+            let end = pair[1];
+            while cur < end {
+                let next = (cur + max_tile).min(end);
+                spans.push((cur, next));
+                cur = next;
+            }
+        }
+        spans
+    }
+
+    /// Computes exact GPUI `bounds` and `image_bounds` for painting a 1px-padded tile at
+    /// physical rectangle `(tile_x, tile_y, tile_w, tile_h)` under window scale `ws`.
+    pub fn tile_paint_bounds(
+        tile_x: i32,
+        tile_y: i32,
+        tile_w: u32,
+        tile_h: u32,
+        ws: f32,
+    ) -> TilePaintBounds {
+        let ws = flashrail_core::display_map::sanitize_scale(ws);
+        let left = tile_x as f32 / ws;
+        let top = tile_y as f32 / ws;
+        let width = tile_w as f32 / ws;
+        let height = tile_h as f32 / ws;
+
+        let pad_left = (tile_x - 1) as f32 / ws;
+        let pad_top = (tile_y - 1) as f32 / ws;
+        let pad_width = (tile_w + 2) as f32 / ws;
+        let pad_height = (tile_h + 2) as f32 / ws;
+
+        TilePaintBounds {
+            bounds: Bounds {
+                origin: point(px(left), px(top)),
+                size: size(px(width), px(height)),
+            },
+            image_bounds: Bounds {
+                origin: point(px(pad_left), px(pad_top)),
+                size: size(px(pad_width), px(pad_height)),
+            },
+        }
+    }
+
+    /// Paints `tile` into `window` with its 1px border cropped outside `bounds`.
+    pub fn paint_base_tile(
+        window: &mut Window,
+        tile: &PaddedTile,
+        offset_px: (i32, i32),
+    ) -> gpui_kit::Result<()> {
+        let tp = tile_paint_bounds(
+            tile.x + offset_px.0,
+            tile.y + offset_px.1,
+            tile.w,
+            tile.h,
+            window.scale_factor(),
+        );
+        window.paint_image(
+            tp.bounds,
+            tp.image_bounds,
+            Corners::default(),
+            tile.image.clone(),
+            0,
+            false,
+        )
+    }
+
+    /// Slices an RGBA8 buffer (`width x height`) into `<= max_tile` tiles with 1px neighbor
+    /// (or clamped outer-edge) border padding and straight BGRA `RenderImage` payloads.
+    pub fn build_padded_tiles_rgba(
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+        max_tile: u32,
+        x_breaks: &[u32],
+        y_breaks: &[u32],
+    ) -> Vec<PaddedTile> {
+        if width == 0 || height == 0 {
+            return Vec::new();
+        }
+        assert!(
+            rgba.len() >= width as usize * height as usize * 4,
+            "RGBA buffer too small for {width}x{height}"
+        );
+        let xs = partition_axis(width, max_tile, x_breaks);
+        let ys = partition_axis(height, max_tile, y_breaks);
+        let mut tiles = Vec::with_capacity(xs.len() * ys.len());
+        let (max_x, max_y) = (width as i32 - 1, height as i32 - 1);
+
+        for &(y0, y1) in &ys {
+            for &(x0, x1) in &xs {
+                let tw = x1 - x0;
+                let th = y1 - y0;
+                let pw = tw + 2;
+                let ph = th + 2;
+                let mut bgra = Vec::with_capacity(pw as usize * ph as usize * 4);
+                for dy in -1..(th as i32 + 1) {
+                    let sy = (y0 as i32 + dy).clamp(0, max_y) as usize;
+                    let row = sy * width as usize;
+                    for dx in -1..(tw as i32 + 1) {
+                        let sx = (x0 as i32 + dx).clamp(0, max_x) as usize;
+                        let i = (row + sx) * 4;
+                        bgra.extend_from_slice(&[rgba[i + 2], rgba[i + 1], rgba[i], 255]);
+                    }
+                }
+                tiles.push(PaddedTile {
+                    x: x0 as i32,
+                    y: y0 as i32,
+                    w: tw,
+                    h: th,
+                    image: bgra_to_render_image(pw, ph, bgra),
+                });
+            }
+        }
+        tiles
+    }
+
+    /// Slices an opaque `0x00RRGGBB` word buffer (`width x height`) into 1px-padded BGRA tiles.
+    pub fn build_padded_tiles_xrgb(
+        words: &[u32],
+        width: u32,
+        height: u32,
+        max_tile: u32,
+        x_breaks: &[u32],
+        y_breaks: &[u32],
+    ) -> Vec<PaddedTile> {
+        if width == 0 || height == 0 {
+            return Vec::new();
+        }
+        assert!(
+            words.len() >= width as usize * height as usize,
+            "XRGB buffer too small for {width}x{height}"
+        );
+        let xs = partition_axis(width, max_tile, x_breaks);
+        let ys = partition_axis(height, max_tile, y_breaks);
+        let mut tiles = Vec::with_capacity(xs.len() * ys.len());
+        let (max_x, max_y) = (width as i32 - 1, height as i32 - 1);
+
+        for &(y0, y1) in &ys {
+            for &(x0, x1) in &xs {
+                let tw = x1 - x0;
+                let th = y1 - y0;
+                let pw = tw + 2;
+                let ph = th + 2;
+                let mut bgra = Vec::with_capacity(pw as usize * ph as usize * 4);
+                for dy in -1..(th as i32 + 1) {
+                    let sy = (y0 as i32 + dy).clamp(0, max_y) as usize;
+                    let row = sy * width as usize;
+                    for dx in -1..(tw as i32 + 1) {
+                        let sx = (x0 as i32 + dx).clamp(0, max_x) as usize;
+                        let w = words[row + sx];
+                        bgra.extend_from_slice(&[
+                            (w & 0xFF) as u8,
+                            ((w >> 8) & 0xFF) as u8,
+                            ((w >> 16) & 0xFF) as u8,
+                            255,
+                        ]);
+                    }
+                }
+                tiles.push(PaddedTile {
+                    x: x0 as i32,
+                    y: y0 as i32,
+                    w: tw,
+                    h: th,
+                    image: bgra_to_render_image(pw, ph, bgra),
+                });
+            }
+        }
+        tiles
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// Exact mirror of `vendor/gpui-pre/src/util.rs::round_half_toward_zero`.
+        #[inline]
+        fn gpui_round_half_toward_zero(v: f32) -> f32 {
+            (v.abs() - 0.5).ceil().copysign(v)
+        }
+
+        /// Exact mirror of `vendor/gpui-pre/src/window.rs::snap_bounds` + `sub_tile`.
+        fn gpui_snap_and_sub_tile(
+            tp: TilePaintBounds,
+            tile_w_px: i32,
+            tile_h_px: i32,
+            ws: f32,
+        ) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
+            let visible = tp.bounds.intersect(&tp.image_bounds);
+            let unit = px(1.0);
+            assert!(
+                visible.size.width / unit > 0.0 && visible.size.height / unit > 0.0,
+                "empty visible bounds at ws={ws}"
+            );
+            let left = gpui_round_half_toward_zero((visible.left() / unit) * ws);
+            let top = gpui_round_half_toward_zero((visible.top() / unit) * ws);
+            let right = gpui_round_half_toward_zero((visible.right() / unit) * ws).max(left);
+            let bottom = gpui_round_half_toward_zero((visible.bottom() / unit) * ws).max(top);
+            let snapped = (
+                left as i32,
+                top as i32,
+                (right - left) as i32,
+                (bottom - top) as i32,
+            );
+
+            let x_offset_ratio =
+                (visible.origin.x - tp.image_bounds.origin.x) / tp.image_bounds.size.width;
+            let y_offset_ratio =
+                (visible.origin.y - tp.image_bounds.origin.y) / tp.image_bounds.size.height;
+            let width_ratio = visible.size.width / tp.image_bounds.size.width;
+            let height_ratio = visible.size.height / tp.image_bounds.size.height;
+
+            let sub_x = (x_offset_ratio * tile_w_px as f32).round() as i32;
+            let sub_y = (y_offset_ratio * tile_h_px as f32).round() as i32;
+            let sub_w = (width_ratio * tile_w_px as f32).round() as i32;
+            let sub_h = (height_ratio * tile_h_px as f32).round() as i32;
+
+            (
+                snapped,
+                (
+                    sub_x.clamp(0, tile_w_px),
+                    sub_y.clamp(0, tile_h_px),
+                    sub_w.min(tile_w_px - sub_x.clamp(0, tile_w_px)).max(0),
+                    sub_h.min(tile_h_px - sub_y.clamp(0, tile_h_px)).max(0),
+                ),
+            )
+        }
+
+        #[test]
+        fn padded_tile_bounds_and_sub_tile_match_gpui_snap_across_fractional_dpi() {
+            let splits = [0u32, 1280, 2048, 5622];
+            for ws in [1.0f32, 1.25, 1.5, 1.75, 2.0] {
+                let mut prev_right = 0;
+                for w in splits.windows(2) {
+                    let (x0, x1) = (w[0] as i32, w[1] as i32);
+                    let tw = (x1 - x0) as u32;
+                    assert!(tw <= MAX_TILE_SIDE);
+                    for (y0, th) in [(0, 1440u32), (1440, 2160u32)] {
+                        let tp = tile_paint_bounds(x0, y0, tw, th, ws);
+                        let (snapped, sub) =
+                            gpui_snap_and_sub_tile(tp, (tw + 2) as i32, (th + 2) as i32, ws);
+                        assert_eq!(
+                            snapped,
+                            (x0, y0, tw as i32, th as i32),
+                            "snap_bounds mismatch for [{x0}..{x1}] at ws={ws}"
+                        );
+                        assert_eq!(
+                            sub,
+                            (1, 1, tw as i32, th as i32),
+                            "sub_tile mismatch for [{x0}..{x1}] at ws={ws}"
+                        );
+                    }
+                    let tp = tile_paint_bounds(x0, 0, tw, 1440, ws);
+                    let (snapped, _) = gpui_snap_and_sub_tile(tp, (tw + 2) as i32, 1442, ws);
+                    assert_eq!(snapped.0, prev_right, "seam gap/overlap at ws={ws}");
+                    prev_right = snapped.0 + snapped.2;
+                }
+                assert_eq!(prev_right, 5622);
+            }
+        }
+
+        #[test]
+        fn padded_tile_builder_copies_neighbor_and_clamped_outer_edges() {
+            let (w, h) = (6u32, 3u32);
+            let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h {
+                for x in 0..w {
+                    rgba.extend_from_slice(&[(x * 10 + 1) as u8, (y * 20 + 2) as u8, 7, 255]);
+                }
+            }
+            let tiles = build_padded_tiles_rgba(&rgba, w, h, 4, &[2], &[]);
+            assert_eq!(tiles.len(), 2);
+            assert_eq!(
+                (tiles[0].x, tiles[0].y, tiles[0].w, tiles[0].h),
+                (0, 0, 2, 3)
+            );
+            assert_eq!(
+                (tiles[1].x, tiles[1].y, tiles[1].w, tiles[1].h),
+                (2, 0, 4, 3)
+            );
+
+            let b0 = tiles[0].image.as_bytes(0).unwrap();
+            let b1 = tiles[1].image.as_bytes(0).unwrap();
+            assert_eq!(b0.len(), 4 * 5 * 4);
+            assert_eq!(b1.len(), 6 * 5 * 4);
+
+            // Tile 0 top-left outer pad (dy=-1, dx=-1) clamps to pixel (0, 0): R=1, G=2, B=7, A=255 -> BGRA [7, 2, 1, 255]
+            assert_eq!(&b0[0..4], &[7, 2, 1, 255]);
+            // Tile 0 row 1 right neighbor pad (dy=0, dx=2 -> source x=2): R=21, G=2, B=7 -> [7, 2, 21, 255]
+            let row1_idx = 4;
+            assert_eq!(
+                &b0[(row1_idx + 3) * 4..(row1_idx + 4) * 4],
+                &[7, 2, 21, 255]
+            );
+            // Tile 1 row 1 left neighbor pad (dy=0, dx=-1 -> source x=1): R=11, G=2, B=7 -> [7, 2, 11, 255]
+            let t1_row1_idx = 6;
+            assert_eq!(
+                &b1[t1_row1_idx * 4..(t1_row1_idx + 1) * 4],
+                &[7, 2, 11, 255]
+            );
+            // Tile 1 row 1 right outer pad (dy=0, dx=4 -> clamped source x=5): R=51, G=2, B=7 -> [7, 2, 51, 255]
+            assert_eq!(
+                &b1[(t1_row1_idx + 5) * 4..(t1_row1_idx + 6) * 4],
+                &[7, 2, 51, 255]
+            );
+        }
+
+        #[test]
+        fn partition_axis_enforces_max_4096_and_custom_splits() {
+            let spans = partition_axis(5622, MAX_TILE_SIDE, &[1280, 2048]);
+            assert_eq!(spans, vec![(0, 1280), (1280, 2048), (2048, 5622)]);
+            let auto_tall = partition_axis(9000, MAX_TILE_SIDE, &[]);
+            assert_eq!(auto_tall, vec![(0, 4096), (4096, 8192), (8192, 9000)]);
+        }
+    }
 }

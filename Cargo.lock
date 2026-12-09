@@ -2262,11 +2262,14 @@ dependencies = [
  "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-windows",
+ "image",
  "raw-window-handle",
  "serde_json",
+ "skrifa 0.44.0",
  "tiny-skia",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "zeno",
 ]
 
 [[package]]
