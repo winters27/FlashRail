@@ -10,15 +10,34 @@
 
 use std::path::PathBuf;
 
-use flashrail_core::commands::system::EditorHeld;
+use flashrail_core::commands::system::{EditorHeld, Purpose, Region};
+use flashrail_core::display_map::MonitorRect;
 use flashrail_core::file_name::NameFacts;
+use flashrail_core::preferences::CaptureSettings;
 use flashrail_core::read::ReadKind;
+use flashrail_core::record::contract::record_rect_from_selection;
+use flashrail_core::record::RecordArea;
 use flashrail_core::windows_list::OnScreenWindow;
 use image::RgbaImage;
 
-use super::editor::{ChosenRegion, Overlay, OverlayOutcome, PinPayload, RecordPick, VideoCommit};
+use super::editor::{
+    ChosenRegion, Overlay, OverlayOutcome, PinPayload, RecordPick, TallChosen, VideoCommit,
+};
 
 type Rect4 = (i32, i32, i32, i32);
+
+/// What a recording needs of a picked region, per side, in pixels.
+const MIN_RECORD_SIDE: i32 = 16;
+
+/// Said when a picked region is too small to record.
+pub const RECORD_TOO_SMALL: &str = "Pick a larger area. A recording needs at least 16x16 pixels.";
+
+/// Said when a region was picked on a desktop that is no longer known.
+pub const RECORD_DESKTOP_UNKNOWN: &str =
+    "The screen the region was picked on is no longer known.";
+
+/// Said when the monitor a recording pick named is no longer there.
+pub const RECORD_SCREEN_UNKNOWN: &str = "The screen that was picked is no longer known.";
 
 /// Outcomes that hand a finished picture out of an in-place capture. The selection they came
 /// from is then the region "Capture last region" takes again.
@@ -138,9 +157,11 @@ pub enum Command {
     /// Scroll this area (desktop pixels) and stitch it; the flag: the switch key was held.
     StartScroll(Rect4, bool),
     /// Open the picked region in its own editor window, on the clipboard first when `copy_first`.
+    /// `held` is the core's `editor_open` flag, handed on to whoever opens the window.
     OpenChosen {
         chosen: Box<ChosenRegion>,
         copy_first: bool,
+        held: Option<EditorHeld>,
     },
     /// Burn the ink into `video` as a new annotated clip.
     BurnAnnotations { video: PathBuf, commit: VideoCommit },
@@ -236,6 +257,13 @@ impl Outcome {
             picked = Some(r);
         }
         let closes = closes_editor(&out);
+        // A picked region's editor is opened by someone else once this window is gone, and
+        // takes the flag with it; anything else this closes lets the flag go with the window.
+        let handed = if matches!(out, OverlayOutcome::Chosen(_)) {
+            self.held.take()
+        } else {
+            None
+        };
         match &out {
             OverlayOutcome::PickScreenColor => steps.push(Command::OpenColorPick),
             OverlayOutcome::SaveAs(img) => steps.push(Command::SaveAs(img.clone())),
@@ -266,6 +294,7 @@ impl Outcome {
             OverlayOutcome::Chosen(chosen) => steps.push(Command::OpenChosen {
                 chosen,
                 copy_first: args.copy_first,
+                held: handed,
             }),
             OverlayOutcome::AcceptedVideo(commit) => {
                 if let Some(video) = self.video_annotate.take() {
@@ -315,6 +344,173 @@ pub fn color_pick_answered(out: &OverlayOutcome) -> Option<ColorAnswer> {
         OverlayOutcome::ColorPicked(c) => Some(ColorAnswer::Picked(*c)),
         OverlayOutcome::Cancelled => Some(ColorAnswer::Cancelled),
         _ => None,
+    }
+}
+
+/// A picture on its way to an editor window of its own.
+pub enum Opening {
+    Region(Box<ChosenRegion>),
+    Tall(Box<TallChosen>),
+}
+
+/// A picture waiting for the editor window that opens it, with the `editor_open` flag it holds.
+pub struct PendingChosen {
+    pub opening: Opening,
+    pub copy_first: bool,
+    pub held: Option<EditorHeld>,
+}
+
+/// The editor session a waiting region chooser is answered through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChooserSession {
+    /// The capture picker.
+    Picker,
+    /// The capture picker, opened in a reading mode.
+    Reading(ReadKind),
+    /// The capture picker, opened in Scroll mode.
+    Scroll,
+    /// The record picker.
+    RegionRecord,
+    /// The color pick over the frozen screen.
+    ColorPick,
+}
+
+/// The session the host opens for what a chooser waits on; `None` when nobody chooses and the
+/// capture runs its own flows.
+pub fn chooser_session(purpose: Purpose) -> Option<ChooserSession> {
+    match purpose {
+        Purpose::Copy => None,
+        Purpose::Choose => Some(ChooserSession::Picker),
+        Purpose::Qr => Some(ChooserSession::Reading(ReadKind::Qr)),
+        Purpose::Scroll => Some(ChooserSession::Scroll),
+        Purpose::RecordVideo | Purpose::RecordGif => Some(ChooserSession::RegionRecord),
+        Purpose::Colour => Some(ChooserSession::ColorPick),
+    }
+}
+
+/// The capture settings a chooser's session runs on, a copy of the user's: a plain choose picks
+/// a region and answers, so the selection is not left open for editing.
+pub fn chooser_capture(session: ChooserSession, capture: &CaptureSettings) -> CaptureSettings {
+    let mut settings = capture.clone();
+    if session == ChooserSession::Picker {
+        settings.resizable_selection = false;
+    }
+    settings
+}
+
+/// What the host knows when a chooser's session answers.
+pub struct ChooserFacts<'a> {
+    /// The picker's selection, virtual-screen pixels.
+    pub picker_rect: Option<Rect4>,
+    /// Where the pointer last was, virtual-screen pixels.
+    pub pointer: (i32, i32),
+    /// The frozen desktop: its origin and size.
+    pub desktop: (i32, i32, u32, u32),
+    /// Its monitors.
+    pub monitors: &'a [MonitorRect],
+}
+
+fn region_of(r: Rect4) -> Region {
+    Region {
+        left: r.0,
+        top: r.1,
+        width: r.2,
+        height: r.3,
+    }
+}
+
+fn monitor_region(monitors: &[MonitorRect], at: (i32, i32)) -> Option<Region> {
+    monitors.iter().find(|m| m.contains(at)).map(|m| Region {
+        left: m.x,
+        top: m.y,
+        width: m.width as i32,
+        height: m.height as i32,
+    })
+}
+
+/// The rectangle a chooser is handed back for what its session answered, in virtual-screen
+/// pixels; `None` when the answer is not the one the chooser waits on, which closes the overlay
+/// and tells the chooser nothing was chosen.
+pub fn chooser_region(
+    purpose: Purpose,
+    out: &OverlayOutcome,
+    facts: &ChooserFacts<'_>,
+) -> Option<Region> {
+    match (purpose, out) {
+        (Purpose::Choose, OverlayOutcome::Chosen(chosen)) => {
+            let at = chosen.placement.picture_at;
+            let pos = chosen.placement.pos;
+            Some(region_of((
+                pos.0 + at.0,
+                pos.1 + at.1,
+                chosen.picture.width() as i32,
+                chosen.picture.height() as i32,
+            )))
+        }
+        (Purpose::Qr, OverlayOutcome::ReadText(_, ReadKind::Qr, _)) => {
+            facts.picker_rect.map(region_of)
+        }
+        (Purpose::Scroll, OverlayOutcome::Scroll(rect, _)) => Some(region_of(*rect)),
+        (Purpose::RecordVideo | Purpose::RecordGif, OverlayOutcome::Record(pick)) => match pick {
+            RecordPick::Region(r) => Some(record_rect_from_selection(region_of(*r), facts.desktop)),
+            RecordPick::Screen(at) => monitor_region(facts.monitors, *at),
+            RecordPick::AllScreens => Some(region_of((
+                facts.desktop.0,
+                facts.desktop.1,
+                facts.desktop.2 as i32,
+                facts.desktop.3 as i32,
+            ))),
+        },
+        (Purpose::Colour, OverlayOutcome::ColorPicked(_)) => Some(Region {
+            left: facts.pointer.0,
+            top: facts.pointer.1,
+            width: 1,
+            height: 1,
+        }),
+        _ => None,
+    }
+}
+
+/// What a recording started from the capture window covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Covers {
+    /// A rectangle, or `None` for a whole monitor or every monitor.
+    pub region: Option<Region>,
+    pub area: RecordArea,
+}
+
+/// What a record pick covers: a region kept inside the desktop it was picked on and evened for
+/// H.264 (`desktop`: its origin and size), a monitor, or all of them. A region that ends up
+/// under 16 x 16 is refused in words. `setting` is the Capture area setting a region keeps.
+pub fn covers_of(
+    pick: RecordPick,
+    desktop: Option<(i32, i32, u32, u32)>,
+    monitors: &[MonitorRect],
+    setting: RecordArea,
+) -> Result<Covers, &'static str> {
+    match pick {
+        RecordPick::Region(r) => {
+            let desktop = desktop.ok_or(RECORD_DESKTOP_UNKNOWN)?;
+            let kept = record_rect_from_selection(region_of(r), desktop);
+            if kept.width.min(kept.height) < MIN_RECORD_SIDE {
+                return Err(RECORD_TOO_SMALL);
+            }
+            Ok(Covers {
+                region: Some(kept),
+                area: setting,
+            })
+        }
+        RecordPick::Screen(at) => {
+            let screen = monitor_region(monitors, at).ok_or(RECORD_SCREEN_UNKNOWN)?;
+            Ok(Covers {
+                region: Some(screen),
+                area: RecordArea::Monitor,
+            })
+        }
+        RecordPick::AllScreens => Ok(Covers {
+            region: None,
+            area: RecordArea::All,
+        }),
     }
 }
 
@@ -726,5 +922,316 @@ mod tests {
         assert!(!hands_out_picture(&OverlayOutcome::Record(
             RecordPick::AllScreens
         )));
+    }
+
+    fn chosen_at(pos: (i32, i32), at: (i32, i32), size: (u32, u32)) -> ChosenRegion {
+        use super::super::editor::EditorPlacement;
+        ChosenRegion {
+            picture: RgbaImage::new(size.0, size.1),
+            placement: EditorPlacement {
+                pos,
+                size: (size.0 + 40, size.1 + 40),
+                picture_at: at,
+                scale: 1.0,
+            },
+        }
+    }
+
+    fn flag() -> &'static CapturingFlag {
+        Box::leak(Box::new(CapturingFlag::new()))
+    }
+
+    fn chosen_answer(outcome: &mut Outcome) -> Vec<Command> {
+        run(
+            outcome,
+            &mut Window::new(),
+            OverlayOutcome::Chosen(Box::new(chosen_at((0, 0), (0, 0), (1, 1)))),
+            ARGS,
+        )
+    }
+
+    #[test]
+    fn the_editor_flag_leaves_with_the_chosen_region_and_nothing_releases_it_early() {
+        let flag = flag();
+        let mut outcome = Outcome::default();
+        outcome.hold(flag.try_acquire());
+        let mut steps = chosen_answer(&mut outcome);
+        assert!(!outcome.holds_editor(), "the window's own hold is given up");
+        assert!(flag.is_capturing(), "the flag travels with the picture");
+        let Some(Command::OpenChosen { held, .. }) = steps.pop() else {
+            panic!("the region opens its editor last");
+        };
+        assert!(held.is_some());
+        outcome.close_editor(&OverlayOutcome::Cancelled);
+        assert!(flag.is_capturing(), "closing the picker after the hand-off lets nothing go");
+        drop(held);
+        assert!(!flag.is_capturing(), "the editor that takes it lets it go when it closes");
+    }
+
+    #[test]
+    fn a_chosen_region_from_a_window_holding_nothing_carries_nothing() {
+        let mut outcome = Outcome::default();
+        let mut steps = chosen_answer(&mut outcome);
+        assert!(matches!(
+            steps.pop(),
+            Some(Command::OpenChosen { held: None, .. })
+        ));
+    }
+
+    #[test]
+    fn recording_and_scrolling_let_go_of_the_editor_flag_before_they_start() {
+        for out in [
+            OverlayOutcome::Record(RecordPick::AllScreens),
+            OverlayOutcome::Scroll((0, 0, 100, 100), false),
+        ] {
+            let flag = flag();
+            let mut outcome = Outcome::default();
+            outcome.hold(flag.try_acquire());
+            let steps = run(&mut outcome, &mut Window::new(), out, ARGS);
+            assert!(!flag.is_capturing(), "free before the start step runs");
+            assert!(matches!(
+                steps.last(),
+                Some(Command::Record(_) | Command::StartScroll(..))
+            ));
+        }
+    }
+
+    fn desk(monitors: &[MonitorRect]) -> ChooserFacts<'_> {
+        ChooserFacts {
+            picker_rect: Some((10, 20, 30, 40)),
+            pointer: (7, 9),
+            desktop: (-100, 0, 300, 100),
+            monitors,
+        }
+    }
+
+    const SCREENS: [MonitorRect; 2] = [MonitorRect::new(-100, 0, 100, 100), MonitorRect::new(0, 0, 200, 100)];
+
+    fn region(left: i32, top: i32, width: i32, height: i32) -> Region {
+        Region {
+            left,
+            top,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn every_purpose_but_a_plain_copy_has_a_session_to_answer_through() {
+        assert_eq!(chooser_session(Purpose::Copy), None);
+        assert_eq!(chooser_session(Purpose::Choose), Some(ChooserSession::Picker));
+        assert_eq!(
+            chooser_session(Purpose::Qr),
+            Some(ChooserSession::Reading(ReadKind::Qr))
+        );
+        assert_eq!(chooser_session(Purpose::Scroll), Some(ChooserSession::Scroll));
+        assert_eq!(
+            chooser_session(Purpose::RecordVideo),
+            Some(ChooserSession::RegionRecord)
+        );
+        assert_eq!(
+            chooser_session(Purpose::RecordGif),
+            Some(ChooserSession::RegionRecord)
+        );
+        assert_eq!(chooser_session(Purpose::Colour), Some(ChooserSession::ColorPick));
+    }
+
+    #[test]
+    fn only_a_plain_choose_gives_up_the_resizable_selection() {
+        let user = CaptureSettings::default();
+        assert!(user.resizable_selection);
+        for session in [
+            ChooserSession::Reading(ReadKind::Qr),
+            ChooserSession::Scroll,
+            ChooserSession::RegionRecord,
+            ChooserSession::ColorPick,
+        ] {
+            assert_eq!(chooser_capture(session, &user), user);
+        }
+        let choose = chooser_capture(ChooserSession::Picker, &user);
+        assert!(!choose.resizable_selection);
+        assert_eq!(
+            CaptureSettings {
+                resizable_selection: true,
+                ..choose
+            },
+            user,
+            "nothing else changes"
+        );
+    }
+
+    #[test]
+    fn a_choose_is_answered_with_the_chosen_pictures_rectangle() {
+        let facts = desk(&SCREENS);
+        let chosen = OverlayOutcome::Chosen(Box::new(chosen_at((100, 50), (20, 8), (30, 40))));
+        assert_eq!(
+            chooser_region(Purpose::Choose, &chosen, &facts),
+            Some(region(120, 58, 30, 40))
+        );
+        assert_eq!(
+            chooser_region(Purpose::Choose, &OverlayOutcome::Cancelled, &facts),
+            None
+        );
+        assert_eq!(
+            chooser_region(Purpose::Choose, &OverlayOutcome::Accepted(picture()), &facts),
+            None
+        );
+    }
+
+    #[test]
+    fn a_qr_is_answered_by_its_read_with_the_pickers_rectangle() {
+        let facts = desk(&SCREENS);
+        let qr = OverlayOutcome::ReadText(picture(), ReadKind::Qr, false);
+        assert_eq!(
+            chooser_region(Purpose::Qr, &qr, &facts),
+            Some(region(10, 20, 30, 40))
+        );
+        let text = OverlayOutcome::ReadText(picture(), ReadKind::Text, false);
+        assert_eq!(chooser_region(Purpose::Qr, &text, &facts), None);
+        assert_eq!(chooser_region(Purpose::Qr, &OverlayOutcome::Cancelled, &facts), None);
+    }
+
+    #[test]
+    fn a_scroll_is_answered_with_the_part_that_will_scroll() {
+        let facts = desk(&SCREENS);
+        assert_eq!(
+            chooser_region(
+                Purpose::Scroll,
+                &OverlayOutcome::Scroll((3, 4, 50, 60), true),
+                &facts
+            ),
+            Some(region(3, 4, 50, 60))
+        );
+        assert_eq!(
+            chooser_region(Purpose::Scroll, &OverlayOutcome::Cancelled, &facts),
+            None
+        );
+    }
+
+    #[test]
+    fn a_recording_choice_is_a_region_a_monitor_or_the_whole_desktop() {
+        let facts = desk(&SCREENS);
+        for purpose in [Purpose::RecordVideo, Purpose::RecordGif] {
+            assert_eq!(
+                chooser_region(
+                    purpose,
+                    &OverlayOutcome::Record(RecordPick::Region((-50, 10, 61, 33))),
+                    &facts
+                ),
+                Some(region(-50, 10, 60, 32)),
+                "kept on the desktop and evened"
+            );
+            assert_eq!(
+                chooser_region(
+                    purpose,
+                    &OverlayOutcome::Record(RecordPick::Screen((150, 40))),
+                    &facts
+                ),
+                Some(region(0, 0, 200, 100))
+            );
+            assert_eq!(
+                chooser_region(
+                    purpose,
+                    &OverlayOutcome::Record(RecordPick::AllScreens),
+                    &facts
+                ),
+                Some(region(-100, 0, 300, 100))
+            );
+        }
+        assert_eq!(
+            chooser_region(
+                Purpose::RecordVideo,
+                &OverlayOutcome::Record(RecordPick::Screen((900, 900))),
+                &facts
+            ),
+            None,
+            "a screen that is not there answers nothing"
+        );
+    }
+
+    #[test]
+    fn a_colour_choice_is_the_pixel_under_the_pointer() {
+        let facts = desk(&SCREENS);
+        let color = flashrail_core::markup::Rgba {
+            r: 1,
+            g: 2,
+            b: 3,
+            a: 255,
+        };
+        assert_eq!(
+            chooser_region(Purpose::Colour, &OverlayOutcome::ColorPicked(color), &facts),
+            Some(region(7, 9, 1, 1))
+        );
+        assert_eq!(
+            chooser_region(Purpose::Colour, &OverlayOutcome::Cancelled, &facts),
+            None
+        );
+    }
+
+    #[test]
+    fn a_plain_copy_answers_no_chooser() {
+        let facts = desk(&SCREENS);
+        assert_eq!(
+            chooser_region(Purpose::Copy, &OverlayOutcome::Cancelled, &facts),
+            None
+        );
+    }
+
+    #[test]
+    fn a_recording_from_the_capture_window_covers_what_was_picked() {
+        let desktop = Some((-100, 0, 300, 100));
+        let covers = |pick| covers_of(pick, desktop, &SCREENS, RecordArea::All);
+        assert_eq!(
+            covers(RecordPick::Region((10, 10, 61, 33))),
+            Ok(Covers {
+                region: Some(region(10, 10, 60, 32)),
+                area: RecordArea::All,
+            }),
+            "a region keeps the area setting"
+        );
+        assert_eq!(
+            covers(RecordPick::Screen((-50, 10))),
+            Ok(Covers {
+                region: Some(region(-100, 0, 100, 100)),
+                area: RecordArea::Monitor,
+            })
+        );
+        assert_eq!(
+            covers(RecordPick::AllScreens),
+            Ok(Covers {
+                region: None,
+                area: RecordArea::All,
+            })
+        );
+    }
+
+    #[test]
+    fn a_recording_region_under_sixteen_pixels_a_side_is_refused_in_words() {
+        let desktop = Some((0, 0, 300, 100));
+        assert_eq!(
+            covers_of(
+                RecordPick::Region((10, 10, 40, 15)),
+                desktop,
+                &SCREENS,
+                RecordArea::Monitor
+            ),
+            Err("Pick a larger area. A recording needs at least 16x16 pixels.")
+        );
+        assert!(covers_of(
+            RecordPick::Region((10, 10, 16, 16)),
+            desktop,
+            &SCREENS,
+            RecordArea::Monitor
+        )
+        .is_ok());
+        assert_eq!(
+            covers_of(
+                RecordPick::Region((10, 10, 40, 40)),
+                None,
+                &SCREENS,
+                RecordArea::Monitor
+            ),
+            Err(RECORD_DESKTOP_UNKNOWN)
+        );
     }
 }

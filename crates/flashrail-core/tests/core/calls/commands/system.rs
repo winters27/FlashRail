@@ -494,6 +494,66 @@ fn begin_capture() {
     assert!(flashrail_core::commands::system::forget_frozen(core).is_some(), "the screen was held");
 }
 
+/// A capture started while another capture window or editor is open is refused in words, and the
+/// first one keeps its screen and its flag.
+#[test]
+fn a_second_capture_start_is_refused_while_the_first_is_open() {
+    let (_temp, built) = drawn();
+    let core = built.core;
+    up(&built);
+
+    assert_eq!(
+        block(core, flashrail_core::commands::system::begin_capture(core)),
+        Err("Finish what is open first, then try again.".to_string())
+    );
+    assert!(core.editor_open.is_capturing(), "the first one still holds its flag");
+    assert!(
+        flashrail_core::commands::system::forget_frozen(core).is_some(),
+        "the first one still holds its screen"
+    );
+}
+
+/// Starting a recording over a region or over what a pick covers refuses by the same words, so the
+/// pick that names no region is held to what a region is.
+#[test]
+fn start_recording_covering_refuses_as_start_recording_region_does() {
+    use flashrail_core::record::{RecordArea, RecordFormat};
+
+    let (_temp, built) = drawn();
+    let core = built.core;
+    let region = Region { left: 0, top: 0, width: 640, height: 480 };
+    let by_region = |core| {
+        block(
+            core,
+            flashrail_core::commands::system::start_recording_region(core, region, RecordFormat::Mp4),
+        )
+    };
+    let covering = |core, region, area| {
+        block(
+            core,
+            flashrail_core::commands::system::start_recording_covering(
+                core,
+                region,
+                area,
+                RecordFormat::Mp4,
+            ),
+        )
+    };
+
+    core.privacy.set(true);
+    let private = by_region(core);
+    assert!(private.is_err());
+    assert_eq!(covering(core, Some(region), RecordArea::Monitor), private);
+    assert_eq!(covering(core, None, RecordArea::All), private);
+    core.privacy.set(false);
+
+    up(&built);
+    let busy = by_region(core);
+    assert_eq!(busy, Err("Finish what is open first, then try again.".to_string()));
+    assert_eq!(covering(core, Some(region), RecordArea::Monitor), busy);
+    assert_eq!(covering(core, None, RecordArea::All), busy);
+}
+
 /// This desktop's windows, read only; one of Flashrail's own is never offered, nor a minimised one.
 #[test]
 fn capture_targets() {

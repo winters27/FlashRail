@@ -43,6 +43,11 @@ impl NameFacts {
             h,
         }
     }
+
+    /// [`NameFacts::at`] the current local time.
+    pub fn now(w: u32, h: u32) -> NameFacts {
+        NameFacts::at(Local::now(), w, h)
+    }
 }
 
 /// Returns the preset index in [`PRESETS`] matching `pattern`, if any.
@@ -229,6 +234,15 @@ mod tests {
             "unknown tokens stay"
         );
         assert_eq!(render("half {date", &facts()), "half {date");
+    }
+
+    #[test]
+    fn now_carries_the_size_and_no_app_or_title() {
+        let before = Local::now();
+        let f = NameFacts::now(640, 480);
+        assert!(f.now >= before && f.now <= Local::now());
+        assert_eq!((f.w, f.h), (640, 480));
+        assert!(f.app.is_empty() && f.title.is_empty());
     }
 
     #[test]

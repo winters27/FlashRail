@@ -616,10 +616,22 @@ pub async fn start_recording_region(
     region: Region,
     format: crate::record::RecordFormat,
 ) -> Result<String, String> {
+    start_recording_covering(core, Some(region), crate::record::RecordArea::Monitor, format).await
+}
+
+/// Starts countdown + native Recording HUD over what a pick covers: `region` when it is a
+/// rectangle, else the monitor or every monitor `area` names.
+pub async fn start_recording_covering(
+    core: &'static Core,
+    region: Option<Region>,
+    area: crate::record::RecordArea,
+    format: crate::record::RecordFormat,
+) -> Result<String, String> {
     crate::privacy::allow(&core.privacy)?;
     refuse_when_busy(core)?;
     let cfg = crate::record::RecordConfig {
-        region: Some(region),
+        region,
+        area,
         format,
         ..crate::record::RecordConfig::default()
     };
