@@ -2382,6 +2382,17 @@ mod tests {
             links_open: false,
         };
         draw_reading_frame(&mut c, (850, 450, 200, 150), &read, Some("Browser"));
+        let bounds = (0, 600, w as i32, 220);
+        super::super::video::draw_timeline_bar(
+            &mut c,
+            bounds,
+            30.0,
+            90.0,
+            "End",
+            &[10.0, 30.0],
+            Grip::Rest,
+        );
+        panels.push((super::super::video::timeline_bar_rect(bounds), 10));
         glass::draw_pick(&mut c, (300, 690, 500, 740), 1.0);
 
         let at = |x: i32, y: i32| px[y as usize * w + x as usize];
@@ -2427,6 +2438,7 @@ mod tests {
         let files = [
             ("chrome.rs", include_str!("chrome.rs")),
             ("dock.rs", include_str!("dock.rs")),
+            ("video.rs", include_str!("video.rs")),
         ];
         for (name, src) in files {
             let code = src.split("#[cfg(test)]").next().unwrap();
