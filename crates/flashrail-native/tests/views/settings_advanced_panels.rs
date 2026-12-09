@@ -1,0 +1,325 @@
+//! Headless GPUI tests for Slice W9.4 Power & System Panels:
+//! AI, Dictation, Text to Speech, Extensions, Scripts, MCP Servers,
+//! Automations, Advanced, and About.
+
+use std::sync::Arc;
+
+use flashrail_core::ai::provider::{Provider, Wire};
+use flashrail_core::commands::automation::{Offer as AutomationOffer, Row as AutomationRow};
+use flashrail_core::commands::diagnostics::Diagnostics;
+use flashrail_core::commands::store::{Installed, InstalledCommand, PermissionState};
+use flashrail_core::commands::system::{VoiceDownloading, VoiceStatus};
+use flashrail_core::dictation::assets::{Engine as DictationEngine, WhisperModel};
+use flashrail_core::dictation::history::{Entry as DictationEntry, Stats as DictationStats};
+use flashrail_core::dictation::models::{AudioInputDevice, SetupProgress};
+use flashrail_core::preferences::{Appearance, McpAction, McpServer};
+use flashrail_core::presenter::Look;
+use flashrail_core::update::Progress as UpdateProgress;
+use flashrail_native::ui::launcher::gpui_key_input;
+use flashrail_native::ui::settings::brain::FakeSettingsBrain;
+use flashrail_native::ui::settings::panels;
+use flashrail_native::ui::settings::search::{PanelId, RowAnchor};
+use flashrail_native::ui::settings::{intercept_settings_keys, SettingsView};
+use flashrail_native::ui::theme::{self, Loaded};
+use gpui::{px, size, Entity, TestAppContext, VisualTestContext};
+
+struct AdvancedHarness<'a> {
+    view: Entity<SettingsView>,
+    cx: &'a mut VisualTestContext,
+    #[allow(dead_code)]
+    brain: Arc<FakeSettingsBrain>,
+}
+
+fn open_advanced_harness(
+    cx: &mut TestAppContext,
+    brain: Arc<FakeSettingsBrain>,
+) -> AdvancedHarness<'_> {
+    let look = Look::of(&Appearance::default());
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply(look, Loaded::default(), cx);
+    });
+    let face = theme::typeface(look.font, Loaded::default());
+    let view_brain = brain.clone();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = SettingsView::new(view_brain, look, face, true, window, cx);
+        view.read_keys_with(gpui_key_input);
+        view
+    });
+    cx.update(|_, cx| {
+        intercept_settings_keys(&view, |_| true, cx);
+    });
+    cx.simulate_resize(size(px(1240.0), px(840.0)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+    AdvancedHarness { view, cx, brain }
+}
+
+fn rich_w94_brain() -> Arc<FakeSettingsBrain> {
+    let brain = Arc::new(FakeSettingsBrain::new());
+    brain.with_state(|s| {
+        s.prefs.ai.provider = "openai".to_string();
+        s.prefs.ai.providers = vec![Provider {
+            id: "openai".to_string(),
+            name: "OpenAI".to_string(),
+            wire: Wire::OpenAi,
+            base_url: "https://api.openai.com/v1".to_string(),
+            api_key: "sk-test-1234".to_string(),
+            model: "gpt-5.2".to_string(),
+        }];
+        s.prefs.mcp.servers = vec![McpServer {
+            name: "filesystem".to_string(),
+            command: "npx".to_string(),
+            args: vec![
+                "-y".to_string(),
+                "@modelcontextprotocol/server-filesystem".to_string(),
+            ],
+            actions: vec![McpAction {
+                tool: "read_file".to_string(),
+                title: "Read with MCP".to_string(),
+                acts_on: vec!["file".to_string()],
+                argument: "path".to_string(),
+            }],
+        }];
+        s.devices = vec![
+            AudioInputDevice {
+                id: "mic-1".to_string(),
+                name: "USB Studio Mic".to_string(),
+                is_default: true,
+            },
+            AudioInputDevice {
+                id: "mic-2".to_string(),
+                name: "Bluetooth Headset".to_string(),
+                is_default: false,
+            },
+        ];
+        s.whisper_models = vec![WhisperModel {
+            id: "small.en".to_string(),
+            label: "Small (recommended)".to_string(),
+            size_bytes: 487_614_201,
+            installed: true,
+            engine: DictationEngine::Whisper,
+        }];
+        s.dictation_history = vec![DictationEntry {
+            at: 1_700_000_000,
+            text: "Hello from FlashRail native settings".to_string(),
+            words: 5,
+            spoken_ms: 2_100,
+            transcribe_ms: 350,
+            provider: "local".to_string(),
+            model: "small.en".to_string(),
+            app: Some("Code.exe".to_string()),
+        }];
+        s.dictation_stats = DictationStats {
+            dictations: 12,
+            total_words: 940,
+            spoken_seconds: 320,
+            words_per_minute: 176,
+            seconds_saved: 1_090,
+        };
+        s.piper_voices = vec![VoiceStatus {
+            id: "en_US-amy-medium".to_string(),
+            label: "Amy".to_string(),
+            locale: "English (US)".to_string(),
+            note: "Warm and even.".to_string(),
+            installed: true,
+            bytes: 63_201_294,
+        }];
+        s.installed_extensions = vec![Installed {
+            extension: "github".to_string(),
+            title: "GitHub".to_string(),
+            icon: None,
+            commands: vec![InstalledCommand {
+                id: "github.search".to_string(),
+                title: "Search Repositories".to_string(),
+                subtitle: "GitHub".to_string(),
+                mode: "view".to_string(),
+                runnable: true,
+            }],
+            source: "store".to_string(),
+            revision: "abc1234".to_string(),
+            path: String::new(),
+            installed_at: 1_700_000_000,
+            permissions: vec![PermissionState {
+                capability: flashrail_core::action::Capability::Network,
+                plainly: "Reach the network",
+                granted: true,
+            }],
+        }];
+        s.automations = vec![AutomationRow {
+            name: "Morning notes".to_string(),
+            enabled: true,
+            next: Some("Tomorrow 09:00".to_string()),
+            title: Some("Open URL".to_string()),
+            target: Some("https://example.com".to_string()),
+            suspect: None,
+        }];
+        s.schedulable = vec![AutomationOffer {
+            id: "flashrail.openUrl".to_string(),
+            title: "Open URL".to_string(),
+        }];
+        s.diagnostics = Diagnostics {
+            version: "0.5.0".to_string(),
+            data_dir: r"C:\Users\test\AppData\Roaming\Flashrail".to_string(),
+            everything_running: true,
+            indexed_commands: 128,
+            launched_entries: 42,
+            node_installed: true,
+            ..Diagnostics::default()
+        };
+    });
+    brain
+}
+
+#[gpui::test]
+fn w94_all_nine_power_and_system_panels_render_cleanly_at_wide_and_narrow_widths(
+    cx: &mut TestAppContext,
+) {
+    let harness = open_advanced_harness(cx, rich_w94_brain());
+
+    let w94_panels = [
+        PanelId::Ai,
+        PanelId::Dictation,
+        PanelId::Tts,
+        PanelId::Extensions,
+        PanelId::Scripts,
+        PanelId::Mcp,
+        PanelId::Automations,
+        PanelId::Advanced,
+        PanelId::About,
+    ];
+
+    for width in [1240.0f32, 640.0f32] {
+        harness.cx.simulate_resize(size(px(width), px(840.0)));
+        for panel in w94_panels {
+            harness.cx.update(|window, cx| {
+                harness
+                    .view
+                    .update(cx, |view, cx| view.select_panel(panel, None, window, cx));
+            });
+            harness.cx.run_until_parked();
+            harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+            harness.cx.run_until_parked();
+            assert_eq!(
+                harness
+                    .view
+                    .read_with(harness.cx, |view, _| view.active_panel()),
+                panel
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn w94_dictation_deep_link_history_scrolls_to_transcripts_anchor(cx: &mut TestAppContext) {
+    let harness = open_advanced_harness(cx, rich_w94_brain());
+
+    harness.cx.update(|window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.navigate_deep_link("history", window, cx)
+        });
+    });
+    harness.cx.run_until_parked();
+    harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+    harness.cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+    harness.cx.run_until_parked();
+
+    let (panel, hi, scroll_y) = harness.view.read_with(harness.cx, |view, _| {
+        (
+            view.active_panel(),
+            view.highlighted_anchor(),
+            view.scroll_offset_y(),
+        )
+    });
+    assert_eq!(panel, PanelId::Dictation);
+    assert_eq!(hi, Some(RowAnchor::DictationTranscripts));
+    assert!(
+        scroll_y < 0.0,
+        "deep-linking \"history\" should scroll down to DictationTranscripts, got scroll_y={scroll_y}"
+    );
+}
+
+#[gpui::test]
+fn w94_live_download_progress_and_about_update_transitions_and_validators(cx: &mut TestAppContext) {
+    // Pure validation contracts
+    assert!(panels::ai::validate_http_url("", "Address").is_none());
+    assert!(panels::ai::validate_http_url("https://api.openai.com/v1", "Address").is_none());
+    assert!(panels::ai::validate_http_url("ftp://bad.example", "Address").is_some());
+
+    assert_eq!(panels::scripts::parse_timeout_seconds("60"), Ok(60));
+    assert!(panels::scripts::parse_timeout_seconds("0").is_err());
+    assert!(panels::scripts::parse_timeout_seconds("3601").is_err());
+    assert!(panels::scripts::parse_timeout_seconds("abc").is_err());
+
+    assert_eq!(
+        panels::dictation::split_trigger_chord("Ctrl+Alt+D"),
+        ("Control+Alt".to_string(), "D".to_string())
+    );
+
+    let harness = open_advanced_harness(cx, rich_w94_brain());
+
+    // Live DictationSetup progress bar
+    harness.cx.update(|window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.select_panel(PanelId::Dictation, None, window, cx);
+            view.apply_dictation_setup(
+                SetupProgress::Model {
+                    bytes_downloaded: 240_000_000,
+                    total_bytes: 480_000_000,
+                },
+                cx,
+            );
+        });
+    });
+    harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // Live Piper VoiceDownload progress bar
+    harness.cx.update(|window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.select_panel(PanelId::Tts, None, window, cx);
+            view.apply_voice_download(
+                VoiceDownloading {
+                    fraction: 0.65,
+                    stage: "Downloading Amy...".to_string(),
+                },
+                cx,
+            );
+        });
+    });
+    harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // Live About update state machine transitions
+    harness.cx.update(|window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.select_panel(PanelId::About, None, window, cx)
+        });
+    });
+    for progress in [
+        UpdateProgress::UpToDate,
+        UpdateProgress::Available {
+            version: "0.6.0".to_string(),
+            notes: Some("Native GPUI Settings".to_string()),
+        },
+        UpdateProgress::Downloading {
+            version: "0.6.0".to_string(),
+            percent: Some(42),
+        },
+        UpdateProgress::Ready {
+            version: "0.6.0".to_string(),
+        },
+        UpdateProgress::Failed {
+            why: "Offline".to_string(),
+        },
+    ] {
+        harness.cx.update(|_, cx| {
+            harness
+                .view
+                .update(cx, |view, cx| view.apply_update_progress(progress, cx));
+        });
+        harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    harness.cx.run_until_parked();
+}

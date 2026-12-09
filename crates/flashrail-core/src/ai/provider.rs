@@ -389,7 +389,7 @@ pub(crate) fn chosen(settings: &crate::preferences::Ai) -> Option<Provider> {
 }
 
 /// What this provider still needs, if anything.
-pub(crate) fn what_is_missing(chosen: &Provider) -> Option<String> {
+pub fn what_is_missing(chosen: &Provider) -> Option<String> {
     if chosen.wire == Wire::ClaudeCode {
         return crate::ai::claude_code::locate().is_none().then(|| {
             "Claude Code is not installed, or not somewhere Flashrail can find it.".to_string()

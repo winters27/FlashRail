@@ -215,7 +215,6 @@ impl Action for Launch {
         "ArrowNe"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         matches!(
             kind,
@@ -259,10 +258,11 @@ impl Action for Launch {
             // A packaged app has no path to open. Explorer resolves an
             // AppUserModelID through the Apps folder, which is how the Start
             // Menu launches them too.
-            crate::helper::spawn_person(
-                crate::helper::Spec::person("explorer.exe")
-                    .arg(format!("{}{}", crate::apps::APPS_FOLDER, app_id)),
-            )
+            crate::helper::spawn_person(crate::helper::Spec::person("explorer.exe").arg(format!(
+                "{}{}",
+                crate::apps::APPS_FOLDER,
+                app_id
+            )))
             .map_err(|err| format!("could not launch {}: {err}", object.title))?;
         } else {
             // A record in the index is normally a path, but an extension
@@ -291,7 +291,6 @@ impl Action for RunExtensionCommand {
     fn icon(&self) -> &'static str {
         "Code"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::ExtensionCommand
@@ -480,7 +479,6 @@ impl Action for OpenSystemSetting {
         "Gear"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::SystemSetting
     }
@@ -515,7 +513,6 @@ impl Action for OpenFlashrailSetting {
         "Gear"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Setting
     }
@@ -531,6 +528,7 @@ impl Action for OpenFlashrailSetting {
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
         // The target IS the panel, so nothing has to be looked up.
         crate::commands::settings::settings_window(ctx.core, Some(&object.target))?;
+        crate::commands::system::dismiss(ctx.core);
         Ok(Outcome::done(format!("Opened {}", object.title)))
     }
 }
@@ -550,7 +548,6 @@ impl Action for RunBuiltin {
     fn icon(&self) -> &'static str {
         "Play"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Builtin
@@ -573,7 +570,8 @@ impl Action for RunBuiltin {
                 crate::commands::settings::settings_window(
                     core,
                     crate::launcher::rows::settings_section_of(target).flatten(),
-                )?
+                )?;
+                crate::commands::system::dismiss(core);
             }
             "ask" => crate::commands::ai::ask_window(core)?,
             "reload" => crate::reload_index(ctx.core),
@@ -776,7 +774,6 @@ impl Action for ToggleSystem {
         "Switch"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::SystemControl
     }
@@ -892,9 +889,9 @@ pub async fn nudge(
 
     let level = tokio::task::spawn_blocking(move || {
         let now = crate::app_volume::sessions(&core.fresh_volume)
-        .into_iter()
-        .find(|session| session.id == id)
-        .ok_or_else(|| "that program is not playing anything any more".to_string())?;
+            .into_iter()
+            .find(|session| session.id == id)
+            .ok_or_else(|| "that program is not playing anything any more".to_string())?;
 
         let level = to(now.volume).clamp(0.0, 1.0);
         crate::app_volume::set_volume(&id, level)?;
@@ -934,7 +931,6 @@ impl Action for ToggleSessionMute {
         "SpeakerSlash"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::AudioSession
     }
@@ -957,9 +953,9 @@ impl Action for ToggleSessionMute {
         // drawn a moment ago and something else may have changed it since.
         let muted = tokio::task::spawn_blocking(move || {
             let now = crate::app_volume::sessions(&core.fresh_volume)
-            .into_iter()
-            .find(|session| session.id == id)
-            .ok_or_else(|| "that program is not playing anything any more".to_string())?;
+                .into_iter()
+                .find(|session| session.id == id)
+                .ok_or_else(|| "that program is not playing anything any more".to_string())?;
 
             crate::app_volume::set_muted(&id, !now.muted)?;
             Ok::<bool, String>(!now.muted)
@@ -992,7 +988,6 @@ impl Action for SessionLouder {
         "SpeakerHigh"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::AudioSession
     }
@@ -1020,7 +1015,6 @@ impl Action for SessionQuieter {
     fn icon(&self) -> &'static str {
         "SpeakerLow"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::AudioSession
@@ -1050,7 +1044,6 @@ impl Action for SessionHalf {
         "SpeakerLow"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::AudioSession
     }
@@ -1078,7 +1071,6 @@ impl Action for SessionFull {
     fn icon(&self) -> &'static str {
         "SpeakerHigh"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::AudioSession
@@ -1133,7 +1125,6 @@ impl Action for PlayPause {
         "Play"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::NowPlaying
     }
@@ -1181,7 +1172,6 @@ impl Action for NextTrack {
     fn icon(&self) -> &'static str {
         "Forward"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::NowPlaying
@@ -1260,7 +1250,6 @@ impl Action for QuitProcess {
         "StopFilled"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Process
     }
@@ -1315,7 +1304,6 @@ impl Action for ForceQuitProcess {
         "Power"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Process
     }
@@ -1360,7 +1348,6 @@ impl Action for UninstallApp {
     fn icon(&self) -> &'static str {
         "Trash"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Application
@@ -1634,7 +1621,6 @@ impl Action for PasteSnippet {
         "Clipboard"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Snippet
     }
@@ -1693,7 +1679,6 @@ impl Action for PasteEmoji {
         "Clipboard"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Emoji
     }
@@ -1735,7 +1720,6 @@ impl Action for OpenQuicklink {
     fn icon(&self) -> &'static str {
         "Link"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Quicklink
@@ -1780,7 +1764,6 @@ impl Action for CopyAnswer {
         "CopyClipboard"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Answer
     }
@@ -1806,7 +1789,9 @@ impl Action for CopyAnswer {
         if let Some(input) = ctx.argument() {
             let path = crate::sums::path(&crate::state::data_dir(ctx.core));
             if let Err(why) =
-                ctx.core.sums.remember(&path, input, &object.target, crate::state::now_seconds())
+                ctx.core
+                    .sums
+                    .remember(&path, input, &object.target, crate::state::now_seconds())
             {
                 crate::say!("could not remember the sum: {why}");
             }
@@ -1835,7 +1820,6 @@ impl Action for TerminalHere {
     fn icon(&self) -> &'static str {
         "Terminal"
     }
-
 
     fn shortcut(&self) -> Option<crate::action_keys::Shortcut> {
         // T for terminal.
@@ -1933,7 +1917,6 @@ impl Action for JumpInDialog {
         "Folder"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         matches!(kind, ObjectKind::File | ObjectKind::Folder)
     }
@@ -2006,7 +1989,6 @@ impl Action for OpenTerminalProfile {
         "Terminal"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::TerminalProfile
     }
@@ -2053,7 +2035,6 @@ impl Action for RecycleFile {
     fn icon(&self) -> &'static str {
         "Trash"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         matches!(kind, ObjectKind::File | ObjectKind::Folder)
@@ -2177,7 +2158,10 @@ pub fn recyclable(path: &std::path::Path) -> Result<(), String> {
     // SAFETY: `wide` is a null terminated root path that outlives both calls,
     // and the info struct is sized as the API requires.
     let kind = unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) };
-    if matches!(kind, DRIVE_REMOVABLE | DRIVE_REMOTE | DRIVE_CDROM | DRIVE_RAMDISK) {
+    if matches!(
+        kind,
+        DRIVE_REMOVABLE | DRIVE_REMOTE | DRIVE_CDROM | DRIVE_RAMDISK
+    ) {
         return Err(refused());
     }
 
@@ -2284,7 +2268,6 @@ impl Action for CopyPath {
         "CopyClipboard"
     }
 
-
     fn shortcut(&self) -> Option<crate::action_keys::Shortcut> {
         // C for copy, and Shift because Ctrl+C is the clipboard's own Copy.
         chord("Ctrl+Shift+C")
@@ -2328,7 +2311,6 @@ impl Action for RevealInFolder {
         "Folder"
     }
 
-
     fn shortcut(&self) -> Option<crate::action_keys::Shortcut> {
         // E for Explorer, which is the window this opens.
         chord("Ctrl+Shift+E")
@@ -2350,16 +2332,132 @@ impl Action for RevealInFolder {
             return Err(format!("{} has no folder on disk", object.title));
         }
 
-        // `/select,` needs the path as one argument and Explorer is famously
-        // particular about the comma being attached to it.
-        crate::helper::spawn_person(
-            crate::helper::Spec::person("explorer.exe").arg(format!("/select,{}", object.target)),
-        )
-        .map_err(|err| format!("could not open the folder: {err}"))?;
+        let target = object.target.clone();
+        let title = object.title.clone();
+        tokio::task::spawn_blocking(move || reveal_in_folder(&target, &title))
+            .await
+            .map_err(|err| format!("could not open the folder: {err}"))??;
 
         crate::dismiss_main(ctx.core);
         Ok(Outcome::done("Opened the folder"))
     }
+}
+
+/// Normalizes a filesystem path for Windows Shell item selection (`ILCreateFromPathW`):
+/// trims outer whitespace and quotes, converts `/` to `\`, and strips `\\?\` extended-length
+/// prefixes (`\\?\UNC\` to `\\`, `\\?\C:\...` to `C:\...`) which `ILCreateFromPathW` rejects.
+fn normalize_reveal_path(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let unquoted = trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(trimmed)
+        .trim();
+    if unquoted.is_empty() {
+        return Err("nothing to show in a folder".to_string());
+    }
+    let slashes = unquoted.replace('/', "\\");
+    let cleaned = if let Some(rest) = slashes.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = slashes.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        slashes
+    };
+    Ok(cleaned)
+}
+
+/// Validates that `target` names an existing filesystem item (not a virtual `shell:AppsFolder\`
+/// entry) and returns the normalized path ready for the Windows Shell.
+fn validate_reveal_target(target: &str, title: &str) -> Result<String, String> {
+    if target.starts_with(crate::apps::APPS_FOLDER) {
+        return Err(format!("{title} has no folder on disk"));
+    }
+    let path = normalize_reveal_path(target)?;
+    if std::fs::symlink_metadata(&path).is_err() {
+        return Err(format!("{title} could not be found on disk"));
+    }
+    Ok(path)
+}
+
+/// Opens the parent folder in File Explorer with `target` highlighted via
+/// `SHOpenFolderAndSelectItems`, avoiding `explorer.exe /select,` argument quoting quirks
+/// (where a leading quote before `/select,` on paths with spaces falls back to Documents).
+fn reveal_in_folder(target: &str, title: &str) -> Result<(), String> {
+    let path = validate_reveal_target(target, title)?;
+    reveal_in_folder_platform(&path)
+}
+
+#[cfg(windows)]
+fn reveal_in_folder_platform(path: &str) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: `self.0` is true only when `CoInitializeEx` on this thread returned
+                // `S_OK` or `S_FALSE`, so this balances that exact initialization.
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    struct PidlGuard(*mut ITEMIDLIST);
+    impl Drop for PidlGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` is a non-null PIDL allocated by `ILCreateFromPathW` and is
+                // freed exactly once here when the guard drops.
+                unsafe { ILFree(Some(self.0.cast_const())) };
+            }
+        }
+    }
+
+    // SAFETY: `CoInitializeEx` takes a reserved null pointer and valid `COINIT` flags; the
+    // returned `HRESULT` is checked below and paired with `CoUninitialize` only on success.
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let _com = if hr.is_ok() {
+        ComGuard(true)
+    } else if hr == RPC_E_CHANGED_MODE {
+        // Thread already belongs to another COM apartment; do not uninitialize it.
+        ComGuard(false)
+    } else {
+        return Err(format!(
+            "could not initialize Windows Shell (0x{:08X})",
+            hr.0 as u32
+        ));
+    };
+
+    let wide: Vec<u16> = std::ffi::OsStr::new(path)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    // SAFETY: `wide` is null-terminated UTF-16 valid for the duration of this call; the returned
+    // PIDL is owned by `PidlGuard` and released via `ILFree` before `_com` drops.
+    let pidl = PidlGuard(unsafe { ILCreateFromPathW(PCWSTR(wide.as_ptr())) });
+    if pidl.0.is_null() {
+        return Err("could not locate that item in Windows Explorer".to_string());
+    }
+
+    // SAFETY: `pidl.0` is a valid non-null absolute ITEMIDLIST pointing to the item to select;
+    // passing `None` (`cidl = 0`) opens its parent folder with that item selected.
+    unsafe { SHOpenFolderAndSelectItems(pidl.0.cast_const(), None, 0) }
+        .map_err(|err| format!("could not open the folder: {err}"))?;
+
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn reveal_in_folder_platform(_path: &str) -> Result<(), String> {
+    Err("Show in Folder is only available on Windows.".to_string())
 }
 
 /// Copies what a thing is called.
@@ -2377,7 +2475,6 @@ impl Action for CopyName {
     fn icon(&self) -> &'static str {
         "CopyClipboard"
     }
-
 
     fn shortcut(&self) -> Option<crate::action_keys::Shortcut> {
         // N for name. It sits beside Copy Path on nearly every row.
@@ -2449,7 +2546,6 @@ impl Action for Transform {
         "Text"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         // Anything that *is* text. A clipboard row and a selection are the
         // same thing to a transform, which is the point of dispatching on a
@@ -2493,7 +2589,6 @@ impl Action for RestoreWorkspace {
         "AppWindowGrid2x2"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Workspace
     }
@@ -2508,8 +2603,7 @@ impl Action for RestoreWorkspace {
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
         let moved =
-            crate::commands::system::restore_workspace(ctx.core, object.target.clone())
-                .await?;
+            crate::commands::system::restore_workspace(ctx.core, object.target.clone()).await?;
 
         Ok(Outcome::done(match moved {
             0 => "Nothing from that workspace could be put back".to_string(),
@@ -2535,7 +2629,6 @@ impl Action for MakeWorkspacePortable {
         "Monitor"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Workspace
     }
@@ -2545,10 +2638,8 @@ impl Action for MakeWorkspacePortable {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        let named = crate::commands::system::make_workspace_portable(
-            ctx.core,
-            object.target.clone(),
-        )?;
+        let named =
+            crate::commands::system::make_workspace_portable(ctx.core, object.target.clone())?;
 
         Ok(Outcome::done(match named {
             0 => "None of those windows sit in a named position, so the arrangement still holds their exact sizes"
@@ -2574,7 +2665,6 @@ impl Action for ForgetWorkspace {
     fn icon(&self) -> &'static str {
         "Trash"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Workspace
@@ -2615,7 +2705,6 @@ impl Action for ForgetConversation {
     fn icon(&self) -> &'static str {
         "Trash"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Conversation
@@ -2662,7 +2751,6 @@ impl Action for CopyConversation {
     fn icon(&self) -> &'static str {
         "CopyClipboard"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Conversation
@@ -2715,7 +2803,6 @@ impl Action for CopyStoreSource {
     fn icon(&self) -> &'static str {
         "Link"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::StoreListing
@@ -2780,7 +2867,6 @@ impl Action for RemoveExtension {
     fn icon(&self) -> &'static str {
         "Trash"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::StoreListing
@@ -2865,7 +2951,6 @@ impl Action for ReadAloud {
         "SpeakerHigh"
     }
 
-
     fn shortcut(&self) -> Option<crate::action_keys::Shortcut> {
         // S for speak. R is taken by nothing yet, but reads as reload.
         chord("Ctrl+Shift+S")
@@ -2909,7 +2994,6 @@ impl Action for StopReading {
     fn icon(&self) -> &'static str {
         "Stop"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         matches!(kind, ObjectKind::ClipboardEntry | ObjectKind::Text)
@@ -2959,7 +3043,11 @@ fn transforms() -> Vec<Box<dyn Action>> {
         ("flashrail.text.urlEncode", "URL Encode", |s| {
             Ok(crate::text::url_encode(s))
         }),
-        ("flashrail.text.urlDecode", "URL Decode", crate::text::url_decode),
+        (
+            "flashrail.text.urlDecode",
+            "URL Decode",
+            crate::text::url_decode,
+        ),
         (
             "flashrail.text.jsonPretty",
             "Format JSON",
@@ -2998,7 +3086,6 @@ impl Action for CopyClipboardEntry {
     fn icon(&self) -> &'static str {
         "CopyClipboard"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         matches!(
@@ -3062,7 +3149,10 @@ impl Action for CopyClipboardEntry {
 /// `None` when the object is not a history row at all, or when the row is gone
 /// between being chosen and being acted on. Both fall back to the text the
 /// window sent, which is the only thing left to copy.
-pub fn stored_payload(ctx: &ActionCtx, object: &Object) -> Option<crate::clipboard::write::Payload> {
+pub fn stored_payload(
+    ctx: &ActionCtx,
+    object: &Object,
+) -> Option<crate::clipboard::write::Payload> {
     if object.kind != ObjectKind::ClipboardEntry {
         return None;
     }
@@ -3116,7 +3206,6 @@ impl Action for PlaceInLayout {
         "AppWindowGrid2x2"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Window
     }
@@ -3168,7 +3257,6 @@ impl Action for FocusWindow {
         "AppWindow"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Window
     }
@@ -3202,7 +3290,6 @@ impl Action for CloseWindow {
     fn icon(&self) -> &'static str {
         "XMarkCircle"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Window
@@ -3245,7 +3332,6 @@ impl Action for WindowState {
         "Maximize"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Window
     }
@@ -3283,7 +3369,6 @@ impl Action for KeepOnTop {
     fn icon(&self) -> &'static str {
         "Pin"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Window
@@ -3329,7 +3414,6 @@ impl Action for SnapWindow {
         "AppWindow"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Window
     }
@@ -3368,7 +3452,6 @@ impl Action for NextDisplay {
     fn icon(&self) -> &'static str {
         "Monitor"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Window
@@ -3409,7 +3492,6 @@ impl Action for SwitchToTab {
     fn icon(&self) -> &'static str {
         "Globe"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::BrowserTab
@@ -3552,17 +3634,19 @@ impl Action for CloseTab {
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
         let want = crate::uia::Where::parse(&object.target)
             .ok_or_else(|| format!("{} is not a tab", object.title))?;
-        Ok(Outcome::done(match ctx.core.open_tabs.close(&want).await? {
-            crate::uia::Closed::Done => format!("Closed {}", object.title),
-            // Asked, and not seen to finish: the browser may still close it (CB2 m5).
-            crate::uia::Closed::Asked => format!("Asked the browser to close {}", object.title),
-            // Still in the strip after the asking (CB2B M7). Why is not guessed (CB3 M9).
-            crate::uia::Closed::Kept => format!("{} stayed open", object.title),
-            // The keys reached another tab, which is gone; the one asked for is still open.
-            crate::uia::Closed::Instead(other) => {
-                format!("Closed {other} instead; {} stayed open", object.title)
-            }
-        }))
+        Ok(Outcome::done(
+            match ctx.core.open_tabs.close(&want).await? {
+                crate::uia::Closed::Done => format!("Closed {}", object.title),
+                // Asked, and not seen to finish: the browser may still close it (CB2 m5).
+                crate::uia::Closed::Asked => format!("Asked the browser to close {}", object.title),
+                // Still in the strip after the asking (CB2B M7). Why is not guessed (CB3 M9).
+                crate::uia::Closed::Kept => format!("{} stayed open", object.title),
+                // The keys reached another tab, which is gone; the one asked for is still open.
+                crate::uia::Closed::Instead(other) => {
+                    format!("Closed {other} instead; {} stayed open", object.title)
+                }
+            },
+        ))
     }
 }
 
@@ -3601,7 +3685,6 @@ impl Action for PressControl {
     fn icon(&self) -> &'static str {
         "Bolt"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::ScreenControl
@@ -3643,10 +3726,9 @@ impl Action for PressControl {
         let stop = ctx.core.threads.quitting();
         let until = crate::uia::Deadline::after(crate::controls::PRESS_WAIT);
         let press = self.press;
-        let pressing = crate::threads::abandonable(&stop, "flashrail-press", move || {
-            press(&want, &until)
-        })
-        .map_err(|err| format!("pressing that control failed: {err}"))?;
+        let pressing =
+            crate::threads::abandonable(&stop, "flashrail-press", move || press(&want, &until))
+                .map_err(|err| format!("pressing that control failed: {err}"))?;
         let pressed = tokio::task::spawn_blocking(move || {
             pressing.wait(&stop, Some(crate::controls::PRESS_WAIT))
         })
@@ -3729,7 +3811,6 @@ impl Action for MarkUp {
         "Highlight"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::ClipboardEntry
     }
@@ -3776,7 +3857,6 @@ impl Action for ExtractText {
     fn icon(&self) -> &'static str {
         "Text"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::ClipboardEntry
@@ -3851,7 +3931,6 @@ impl Action for ReadQr {
     fn icon(&self) -> &'static str {
         "BarCode"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::ClipboardEntry
@@ -3928,12 +4007,20 @@ async fn web_search_of(
     core: &'static crate::core::Core,
     object: &Object,
 ) -> Result<(String, Option<std::path::PathBuf>), String> {
-    let search = core.prefs.inner.lock().await.search.clone();
+    let (search, web_search) = {
+        let prefs = core.prefs.inner.lock().await;
+        (prefs.search.clone(), prefs.web_search.clone())
+    };
     let command = if object.id.starts_with(crate::websearch::ROW_PREFIX) {
-        crate::websearch::by_row_id(&search.fallbacks, &object.id)
-            .ok_or_else(|| format!("{} is no longer one of your fallback commands", object.title))?
+        crate::websearch::by_row_id_effective(&search.fallbacks, &web_search, &object.id)
+            .ok_or_else(|| {
+                format!(
+                    "{} is no longer one of your fallback commands",
+                    object.title
+                )
+            })?
     } else {
-        crate::websearch::first_web(&search.fallbacks)
+        crate::websearch::first_web_effective(&search.fallbacks, &web_search)
     };
     let crate::websearch::Command::Web { url, .. } = command else {
         return Err(format!("{} has no address", object.title));
@@ -4111,7 +4198,6 @@ impl Action for OpenUrl {
         "Globe"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Url
     }
@@ -4166,7 +4252,6 @@ impl Action for CopyUrl {
         "Link"
     }
 
-
     fn shortcut(&self) -> Option<crate::action_keys::Shortcut> {
         // The same key as Copy Path: a web address has no path, so the two are never on one list together.
         chord("Ctrl+Shift+C")
@@ -4219,7 +4304,6 @@ impl Action for HashFile {
         "Fingerprint"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::File
     }
@@ -4261,7 +4345,6 @@ impl Action for CompressFile {
     fn icon(&self) -> &'static str {
         "Box"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         matches!(kind, ObjectKind::File | ObjectKind::Folder)
@@ -4321,7 +4404,6 @@ impl Action for ConvertImage {
     fn icon(&self) -> &'static str {
         "Image"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         // A folder holds pictures rather than being one, and the kind is all
@@ -4422,7 +4504,6 @@ impl Action for RenameClipboardEntry {
         "Pencil"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::ClipboardEntry
     }
@@ -4483,7 +4564,6 @@ impl Action for EditClipboardEntry {
     fn icon(&self) -> &'static str {
         "Pencil"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::ClipboardEntry
@@ -4547,7 +4627,6 @@ impl Action for CopyFontName {
         "CopyClipboard"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Font
     }
@@ -4589,7 +4668,6 @@ impl Action for SetDisplayMode {
     fn icon(&self) -> &'static str {
         "Monitor"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::DisplayMode
@@ -4664,7 +4742,10 @@ impl Action for SetDisplayMode {
             set(was.clone(), Commit::Try)
                 .await
                 .map_err(|err| format!("could not put the display back: {err}"))??;
-            return Ok(Outcome::done(format!("Put back {}", crate::displays::said(&was))));
+            return Ok(Outcome::done(format!(
+                "Put back {}",
+                crate::displays::said(&was)
+            )));
         }
 
         // Kept: applied again and saved. What this answers is the mode being kept, never the
@@ -4700,7 +4781,6 @@ impl Action for RenameFile {
     fn icon(&self) -> &'static str {
         "Pencil"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         matches!(kind, ObjectKind::File | ObjectKind::Folder)
@@ -4763,7 +4843,6 @@ impl Action for MoveFile {
     fn icon(&self) -> &'static str {
         "Folder"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         matches!(kind, ObjectKind::File | ObjectKind::Folder)
@@ -4841,7 +4920,6 @@ impl Action for VerifyFile {
         "CheckCircle"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::File
     }
@@ -4870,7 +4948,10 @@ impl Action for VerifyFile {
         // reporting it as a mismatch sends somebody off to re-download a file
         // that was fine.
         if kind != crate::files_ops::Checksum::Sha256 {
-            return Err(format!("that is a {} and Flashrail checks SHA-256", kind.name()));
+            return Err(format!(
+                "that is a {} and Flashrail checks SHA-256",
+                kind.name()
+            ));
         }
 
         let path = std::path::PathBuf::from(&object.target);
@@ -4913,7 +4994,6 @@ impl Action for LookUpFile {
         "Eye"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::File
     }
@@ -4936,7 +5016,10 @@ impl Action for LookUpFile {
 
         ctx.core
             .platform
-            .open(&format!("https://www.virustotal.com/gui/file/{digest}"), None)
+            .open(
+                &format!("https://www.virustotal.com/gui/file/{digest}"),
+                None,
+            )
             .map_err(|err| format!("could not open that: {err}"))?;
 
         crate::dismiss_main(ctx.core);
@@ -4969,7 +5052,6 @@ impl Action for RunScript {
     fn icon(&self) -> &'static str {
         "Terminal"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         matches!(kind, ObjectKind::Script)
@@ -5198,7 +5280,6 @@ impl Action for OpenNote {
         "BlankDocument"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Note
     }
@@ -5253,7 +5334,6 @@ impl Action for CopyNote {
         "CopyClipboard"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Note
     }
@@ -5301,7 +5381,6 @@ impl Action for SetReminder {
     fn icon(&self) -> &'static str {
         "Bell"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Reminder
@@ -5406,7 +5485,6 @@ impl Action for ShowReminder {
     fn icon(&self) -> &'static str {
         "Alarm"
     }
-
 
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Reminder
@@ -5740,13 +5818,19 @@ mod moving_to_the_recycle_bin {
     fn a_share_is_refused_before_anything_is_deleted() {
         let refused = recyclable(std::path::Path::new(r"\\server\share\report.docx"));
 
-        assert!(refused.is_err(), "a UNC path was offered to the recycle bin");
+        assert!(
+            refused.is_err(),
+            "a UNC path was offered to the recycle bin"
+        );
         assert!(refused.unwrap_err().contains("report.docx"));
     }
 
     #[test]
     fn only_a_lettered_drive_has_a_root() {
-        assert_eq!(drive_root(std::path::Path::new(r"\\server\share\x.txt")), None);
+        assert_eq!(
+            drive_root(std::path::Path::new(r"\\server\share\x.txt")),
+            None
+        );
         assert_eq!(
             drive_root(std::path::Path::new(r"C:\Users\x.txt")),
             Some(r"C:\".to_string())
@@ -5780,5 +5864,68 @@ mod moving_to_the_recycle_bin {
         use windows::Win32::UI::Shell::FOF_WANTNUKEWARNING;
 
         assert_ne!(RECYCLE_FLAGS.0 & FOF_WANTNUKEWARNING.0, 0);
+    }
+}
+
+#[cfg(test)]
+mod showing_in_folder {
+    use super::*;
+
+    #[test]
+    fn missing_path_returns_explicit_error() {
+        let missing = std::env::temp_dir().join("flashrail-reveal-does-not-exist-987654.lnk");
+        let err = validate_reveal_target(&missing.to_string_lossy(), "StreamNook")
+            .expect_err("a missing path must fail instead of falling back to Documents");
+        assert!(err.contains("StreamNook"), "unexpected error: {err}");
+        assert!(err.contains("not be found"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn apps_folder_target_has_no_folder_on_disk() {
+        let target = format!(
+            "{}Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+            crate::apps::APPS_FOLDER
+        );
+        let err = validate_reveal_target(&target, "Calculator")
+            .expect_err("AppsFolder targets must be refused");
+        assert_eq!(err, "Calculator has no folder on disk");
+    }
+
+    #[test]
+    fn path_normalization_preserves_spaces_lnk_and_normalizes_slashes() {
+        assert_eq!(
+            normalize_reveal_path(
+                "C:/Users/Brandon/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/StreamNook.lnk"
+            ),
+            Ok(r"C:\Users\Brandon\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\StreamNook.lnk".to_string())
+        );
+        assert_eq!(
+            normalize_reveal_path(r#""C:\Program Files\My App\My App.exe""#),
+            Ok(r"C:\Program Files\My App\My App.exe".to_string())
+        );
+        assert_eq!(
+            normalize_reveal_path(r"\\?\C:\Users\Brandon\Start Menu\StreamNook.lnk"),
+            Ok(r"C:\Users\Brandon\Start Menu\StreamNook.lnk".to_string())
+        );
+        assert_eq!(
+            normalize_reveal_path(r"\\?\UNC\server\share\My Folder\Doc.txt"),
+            Ok(r"\\server\share\My Folder\Doc.txt".to_string())
+        );
+        assert!(normalize_reveal_path("   ").is_err());
+    }
+
+    #[test]
+    fn existing_path_with_spaces_and_lnk_suffix_validates_cleanly() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let nested = dir.path().join("Start Menu").join("Programs");
+        std::fs::create_dir_all(&nested).expect("create nested dir");
+        let shortcut = nested.join("Stream Nook.lnk");
+        std::fs::write(&shortcut, b"placeholder").expect("write lnk");
+
+        let forward = shortcut.to_string_lossy().replace('\\', "/");
+        let normalized = validate_reveal_target(&forward, "StreamNook")
+            .expect("existing path with spaces and .lnk should validate");
+        assert!(normalized.ends_with(r"Start Menu\Programs\Stream Nook.lnk"));
+        assert!(!normalized.contains('/'));
     }
 }

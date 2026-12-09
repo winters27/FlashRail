@@ -21,8 +21,8 @@ use flashrail_core::launcher::panel::{self, PanelKey};
 use flashrail_core::launcher::preview;
 use flashrail_core::launcher::question::{self, Button, CardStep};
 use flashrail_core::launcher::rows::{moved, selection_after, Row};
-use flashrail_core::questions::FrontQuestion;
 use flashrail_core::navigation::Move;
+use flashrail_core::questions::FrontQuestion;
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     div, img, point, prelude::*, px, AnyElement, BoxShadow, ClickEvent, Context, Entity,
@@ -68,7 +68,7 @@ pub const ROW_INSET: f32 = 8.0;
 pub const ROW_GAP: f32 = 12.0;
 pub const ROW_RADIUS: f32 = 8.0;
 /// A row's title, its source and its kind.
-pub const TITLE_SIZE: f32 = 15.0;
+pub const TITLE_SIZE: f32 = 14.0;
 pub const TITLE_LINE: f32 = 20.0;
 pub const META_SIZE: f32 = 12.0;
 /// A second line of meta under a title (`--line-meta`): set, or GPUI gives 12 px text about
@@ -84,7 +84,7 @@ pub const SPECTRAL_MENU_RADIUS: f32 = 10.0;
 pub const KEY_RADIUS: f32 = 4.0;
 /// A Spectral keycap: its height and least width, its side padding, its legend's size, and the
 /// room either side of a chord's `+` (SECTION-CE 2.3).
-pub const KEY_HEIGHT: f32 = 20.0;
+pub const KEY_HEIGHT: f32 = 22.0;
 pub const KEY_INSET: f32 = 7.0;
 pub const KEY_SIZE: f32 = 12.0;
 pub const KEY_PLUS_GAP: f32 = 4.0;
@@ -201,7 +201,7 @@ pub const CHIN_HEIGHT: f32 = 40.0;
 pub const CHIN_INSET: f32 = 8.0;
 /// A control on the footer: its height, its corners, its inset; Flashrail's mark on the menu button.
 pub const CONTROL_HEIGHT: f32 = 30.0;
-pub const CONTROL_RADIUS: f32 = 8.0;
+pub const CONTROL_RADIUS: f32 = 6.0;
 pub const CONTROL_INSET: f32 = 8.0;
 /// How far the Actions box reaches past the footer's inset: to the rows' edge, where the action
 /// panel's edge is.
@@ -519,6 +519,8 @@ pub fn current(cx: &gpui_kit::App) -> Option<Entity<LauncherView>> {
 }
 
 /// The launcher's view.
+type FooterBounds = Vec<(&'static str, gpui_kit::Bounds<gpui_kit::Pixels>)>;
+
 pub struct LauncherView {
     field: Entity<InputState>,
     colours: RowColours,
@@ -574,6 +576,8 @@ pub struct LauncherView {
     viewport: f32,
     /// The pointer chose the selection, so it is not scrolled into view.
     pointer_selected: bool,
+    /// The person explicitly moved or clicked a row under the current query.
+    selection_moved: bool,
     icons: Icons,
     /// The window's device pixels per point at the last draw: what a file icon's picture is
     /// made at.
@@ -685,8 +689,8 @@ pub struct LauncherView {
     /// that knows where it is), and where the pointer is: a control is lit when the pointer is
     /// inside the bounds it was last painted at, never by a hover event that a control no longer
     /// drawn would never end.
-    footer_at: std::rc::Rc<std::cell::RefCell<Vec<(&'static str, gpui_kit::Bounds<gpui_kit::Pixels>)>>>,
-    footer_drawn: Vec<(&'static str, gpui_kit::Bounds<gpui_kit::Pixels>)>,
+    footer_at: std::rc::Rc<std::cell::RefCell<FooterBounds>>,
+    footer_drawn: FooterBounds,
     footer_last: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
     mouse: gpui_kit::Point<gpui_kit::Pixels>,
     pointer_in_list: bool,
@@ -1040,6 +1044,7 @@ impl LauncherView {
             scroll_top: 0.0,
             viewport: 0.0,
             pointer_selected: false,
+            selection_moved: false,
             icons: Icons::default(),
             scale: 1.0,
             images_held: Arc::default(),
@@ -1701,8 +1706,33 @@ impl LauncherView {
             // Nothing composed before the dismissal answers for a key of this summon.
             self.read_composition(window, cx);
             self.composition_ended = None;
+            if self.keys.reset_on_summon {
+                self.reset_to_root(window, cx);
+            }
         }
         self.take_keyboard(window, cx);
+    }
+
+    /// Clears the query, open sub-views/menus, and selection back to the top of the root list
+    /// when `hotkey.resetOnSummon` is enabled.
+    fn reset_to_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let had_query = !self.query(cx).is_empty();
+        self.menu = None;
+        self.panel = None;
+        self.not_drawn = None;
+        self.walked = None;
+        self.selected = 0;
+        self.selection_moved = false;
+        self.scroll_top = 0.0;
+        if had_query {
+            self.field
+                .update(cx, |field, cx| field.set_value("", window, cx));
+            self.search(cx);
+        } else {
+            self.reveal();
+            self.fetch_actions(cx);
+            cx.notify();
+        }
     }
 
     /// What one summon asks of the brain and resets, once: the brain withdraws a restart's
@@ -1778,12 +1808,13 @@ impl LauncherView {
         .detach();
     }
 
-    /// A route to Flashrail's settings (Ctrl and comma, the Flashrail menu's entries, the unset chip's
-    /// press): named in place of the list, and nothing asked of the brain, as for every view
-    /// the native launcher does not draw yet. `section` is where the route would land.
-    fn settings(&mut self, section: Option<String>, cx: &mut Context<Self>) {
-        let _ = section;
-        self.refused(flashrail_core::launcher::enter::settings_not_drawn(), cx);
+    /// Opens the native GPUI Settings window (Ctrl+, the Flashrail menu's entries,
+    /// or clicking an unconfigured AI chip), routing directly to `section` when given.
+    /// Does not send `Command::Hide`: `commands::settings::open_settings` calls
+    /// `summon::forget_foreground()` and `dismiss()` strictly after opening Settings
+    /// so Windows foreground focus lands cleanly on the Settings window.
+    fn settings(&mut self, section: Option<String>, _cx: &mut Context<Self>) {
+        self.brain.open_settings(section);
     }
 
     /// The field focused, and its text selected so the next key replaces it, unless
@@ -1968,6 +1999,7 @@ impl LauncherView {
         if clicks >= 2 {
             self.selected = index;
             self.pointer_selected = true;
+            self.selection_moved = true;
             cx.notify();
             self.open_selected(cx);
         } else if index != self.selected {
@@ -1975,6 +2007,7 @@ impl LauncherView {
             self.drop_held_enter(cx);
             self.selected = index;
             self.pointer_selected = true;
+            self.selection_moved = true;
             self.fetch_actions(cx);
             cx.notify();
         }
@@ -2685,7 +2718,12 @@ impl LauncherView {
                         let drawn = self.icons.mark(
                             SPARKLE,
                             QUICK_AI_MARK as u32,
-                            (fill_of(colour).0, fill_of(colour).1, fill_of(colour).2, alpha),
+                            (
+                                fill_of(colour).0,
+                                fill_of(colour).1,
+                                fill_of(colour).2,
+                                alpha,
+                            ),
                         );
                         copies.push(
                             img(drawn)
@@ -2706,7 +2744,13 @@ impl LauncherView {
                     .relative()
                     .size(px(QUICK_AI_MARK))
                     .children(copies)
-                    .child(img(white).absolute().top_0().left_0().size(px(QUICK_AI_MARK)))
+                    .child(
+                        img(white)
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size(px(QUICK_AI_MARK)),
+                    )
                     .into_any_element()
             }
         };
@@ -2995,10 +3039,15 @@ impl LauncherView {
             return None;
         };
         let device = |logical: f32| (logical * scale).round().max(0.0) as u32;
-        let (w, h, s) = (device(width), device(height), (scale * 1000.0).round() as u32);
-        let same = self.grain.as_ref().is_some_and(|g| {
-            (g.width, g.height, g.scale) == (w, h, s) && g.material == m
-        });
+        let (w, h, s) = (
+            device(width),
+            device(height),
+            (scale * 1000.0).round() as u32,
+        );
+        let same = self
+            .grain
+            .as_ref()
+            .is_some_and(|g| (g.width, g.height, g.scale) == (w, h, s) && g.material == m);
         if !same {
             use crate::ui::material::{reflection, spill};
             let peak = m.light.intensity;
@@ -3065,8 +3114,8 @@ impl LauncherView {
         let Some(since) = self.light_since else {
             return (1.0, 1.0);
         };
-        let t = (now.saturating_duration_since(since).as_secs_f32() * 1000.0 / RISE_MS)
-            .clamp(0.0, 1.0);
+        let t =
+            (now.saturating_duration_since(since).as_secs_f32() * 1000.0 / RISE_MS).clamp(0.0, 1.0);
         // Out of the summon on an ease that settles: quick at first, gentle at the end.
         let eased = 1.0 - (1.0 - t).powi(3);
         (0.4 + 0.6 * eased, 2.0 - eased)
@@ -3184,10 +3233,8 @@ impl LauncherView {
                                 view.status = footer::sentence(&why);
                                 cx.notify();
                             }
-                            Ok(asker) if asker.ready => view.refused(
-                                flashrail_core::launcher::enter::not_drawn("AI Chat"),
-                                cx,
-                            ),
+                            Ok(asker) if asker.ready => view
+                                .refused(flashrail_core::launcher::enter::not_drawn("AI Chat"), cx),
                             Ok(_) => view.chip_pressed(cx),
                         });
                     })
@@ -3261,7 +3308,10 @@ impl LauncherView {
         cx.spawn(async move |view, cx| {
             polled("the launcher's keys", async move {
                 let keys = answer.await;
-                let _ = view.update(cx, |view, _| view.keys = keys);
+                let _ = view.update(cx, |view, cx| {
+                    view.keys = keys;
+                    cx.notify();
+                });
             })
             .await
         })
@@ -3399,6 +3449,7 @@ impl LauncherView {
             ),
         };
         self.pointer_selected = false;
+        self.selection_moved = true;
         self.reveal();
         self.fetch_actions(cx);
         cx.notify();
@@ -3507,9 +3558,8 @@ impl LauncherView {
                         .take()
                         .filter(|(search, _)| *search == id)
                     {
-                        if !offers.iter().any(|offer| offer.id == address.id) {
-                            offers.insert(0, address);
-                        }
+                        offers.retain(|offer| offer.id != address.id);
+                        offers.push(address);
                     }
                     view.show_below(offers, cx);
                     true
@@ -3596,10 +3646,14 @@ impl LauncherView {
                 self.address_aside = Some((self.searched, rows.remove(at)));
             }
         }
+        // Keep Web Search / offers right after main results and above Files, regardless of
+        // whether files, tabs, pages, or offers answered first.
+        let rows = elsewhere::order_typed(rows);
         self.show(rows, self.showing.clone(), cx);
         if let Some(id) = &follow {
             if let Some(at) = self.rows.iter().position(|row| row.id == *id) {
                 self.selected = at;
+                self.selection_moved = true;
                 self.reveal();
                 self.fetch_actions(cx);
                 cx.notify();
@@ -3616,8 +3670,19 @@ impl LauncherView {
         let rows = list::in_display_order(rows);
         self.search_failed = None;
         let same_query = query == self.showing;
+        if !same_query {
+            self.selection_moved = false;
+        }
+        // While the user has not explicitly moved selection away from row 0, stay pinned at
+        // the top result whenever async sources finish (e.g. cold index population, or Web Search
+        // arriving above a Browser hit when no app matched).
+        let keep_top = !self.selection_moved;
         let held = self.rows.get(self.selected).map(|row| row.id.as_str());
-        self.selected = selection_after(held, self.selected, &rows, same_query);
+        self.selected = if keep_top {
+            0
+        } else {
+            selection_after(held, self.selected, &rows, same_query)
+        };
         // A typed query's list draws its headings from the first paint, so tabs read late
         // land below it without moving a line.
         self.lines = list::lines_for(&rows, elsewhere::wanted(&query));
@@ -3631,6 +3696,8 @@ impl LauncherView {
         if !same_query {
             // Another query's list: each row's icon is counted again as it is first drawn.
             self.icon_arrival.next_list();
+            self.scroll_top = 0.0;
+        } else if keep_top {
             self.scroll_top = 0.0;
         }
         self.showing = query;
@@ -3745,6 +3812,7 @@ impl LauncherView {
                 self.field
                     .update(cx, |field, cx| field.set_value("", window, cx));
                 self.selected = 0;
+                self.selection_moved = false;
                 self.search(cx);
             }
             Follow::RefreshSwitches => self.refresh_switches(cx),
@@ -4169,7 +4237,9 @@ impl LauncherView {
 
     /// The question card drawn, and its state: the question's id and the focused button.
     pub fn card(&self) -> Option<(u64, Button)> {
-        self.card.as_ref().map(|(front, card)| (front.id, card.focus))
+        self.card
+            .as_ref()
+            .map(|(front, card)| (front.id, card.focus))
     }
 
     /// The card's buttons as the last frame drew them: each one's id, face, words, and whether
@@ -4186,7 +4256,12 @@ impl LauncherView {
     /// The card over the search row and the list, on its scrim (SECTION-CS3 4.2): its title,
     /// its text, the countdown or the questions waiting behind it, and its two buttons in
     /// Windows' order. Nothing about it animates.
-    fn card_element(&mut self, frame_height: f32, across: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn card_element(
+        &mut self,
+        frame_height: f32,
+        across: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let (front, card) = self.card.clone()?;
         let inks = self.colours.card;
         let now = cx.background_executor().now();
@@ -4204,7 +4279,11 @@ impl LauncherView {
             .debug_selector(|| "card".to_string())
             .track_focus(&self.card_focus)
             .role(Role::Dialog)
-            .aria_label(question::announced(&front.title, &front.text, &front.cancel))
+            .aria_label(question::announced(
+                &front.title,
+                &front.text,
+                &front.cancel,
+            ))
             .w(px(width))
             .relative()
             .flex()
@@ -4217,7 +4296,9 @@ impl LauncherView {
             .bg(inks.face)
             // The ring is a 1 px spread drawn behind the face, not a border: a border is painted
             // over the card's children, and it hid the lit top edge drawn on it.
-            .shadow(vec![BoxShadow::new(px(0.), px(0.), inks.ring).spread_radius(px(1.))])
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(0.), inks.ring).spread_radius(px(1.))
+            ])
             // A press on the card's body answers nothing, and reaches nothing under it.
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 guard("a press on the card", || cx.stop_propagation())
@@ -4357,10 +4438,13 @@ impl LauncherView {
             .text_color(ink)
             .whitespace_nowrap()
             .child(words);
-        self.pointed_at(id, element, cx)
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                guard("a press on the card's button", || view.card_clicked(which, cx))
-            }))
+        self.pointed_at(id, element, cx).on_click(cx.listener(
+            move |view, _: &ClickEvent, _, cx| {
+                guard("a press on the card's button", || {
+                    view.card_clicked(which, cx)
+                })
+            },
+        ))
     }
 
     /// The footer while a card is up: `Tab` Choose, then `Enter` and the focused button's word,
@@ -4373,7 +4457,9 @@ impl LauncherView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
         let colours = self.colours;
-        let split = colours.spectral.map_or(colours.hairline_strong, |s| s.border);
+        let split = colours
+            .spectral
+            .map_or(colours.hairline_strong, |s| s.border);
         let choose = self.hint_element(
             "card-tab",
             vec![footer::legend("Tab")],
@@ -4564,6 +4650,7 @@ impl LauncherView {
                 if at < self.rows.len() {
                     self.selected = at;
                     self.pointer_selected = false;
+                    self.selection_moved = true;
                     self.reveal();
                     cx.notify();
                     self.open_selected(cx);
@@ -4813,7 +4900,11 @@ fn bevel_element(
         row => (ring + thickness + (row - 1) as f32, 1.0),
     };
     let (inward, tall) = (inward / scale, tall / scale);
-    let y = if at_top { inward } else { height - inward - tall };
+    let y = if at_top {
+        inward
+    } else {
+        height - inward - tall
+    };
     light_run(
         90.,
         colour.opacity(run.from * strength),
@@ -4896,7 +4987,11 @@ fn window_light(
             .overflow_hidden()
     };
     let top = band("window-light")
-        .children(spill(&m, width).iter().map(|glow| glow_element(glow, white, 0.0)))
+        .children(
+            spill(&m, width)
+                .iter()
+                .map(|glow| glow_element(glow, white, 0.0)),
+        )
         .children(grain.map(|g| grain_element(g.top.clone(), m.grain_scale, rise, scale)))
         .children(
             bevel(&m, width, 1.0)
@@ -4938,7 +5033,7 @@ fn highlighted(title: &str, matched: &[usize], colour: Hsla) -> StyledText {
                 start..end,
                 HighlightStyle {
                     color: Some(colour),
-                    font_weight: Some(FontWeight::SEMIBOLD),
+                    font_weight: Some(FontWeight::MEDIUM),
                     ..Default::default()
                 },
             )),
@@ -5256,7 +5351,8 @@ fn engine_badge(engine: &str, colours: RowColours, selected: bool) -> gpui_kit::
 /// A plain globe in `colour` filling `bounds`: its rim, a meridian and the equator, as strokes.
 fn paint_globe(bounds: gpui_kit::Bounds<gpui_kit::Pixels>, colour: Hsla, window: &mut Window) {
     let unit = bounds.size.width / 24.0;
-    let at = |x: f32, y: f32| gpui_kit::point(bounds.origin.x + unit * x, bounds.origin.y + unit * y);
+    let at =
+        |x: f32, y: f32| gpui_kit::point(bounds.origin.x + unit * x, bounds.origin.y + unit * y);
     let mut stroke = gpui_kit::PathBuilder::stroke(unit * 2.0);
     let rim = gpui_kit::point(unit * 10.5, unit * 10.5);
     stroke.move_to(at(1.5, 12.0));
@@ -5400,10 +5496,15 @@ impl LauncherView {
         // Moved down off the row's middle onto the title's cap middle, which sits below it.
         let slot = icon_box().relative().top(px(TILE_DROP));
         let row = &self.rows[index];
-        // In Spectral a Windows page (Settings, Control Panel, Windows Tools) wears its glyph
-        // bare: kinds are told apart by shape (SECTION-CE 4.3).
-        let bare = self.colours.spectral.is_some() && row.mode == "setting";
-        let icon = row.icon.clone();
+        // Render Windows Setting rows with a clean monochrome glyph tile (gear/category glyph)
+        // instead of low-res Win7 Control Panel bitmaps; real apps keep their native icons (R1).
+        let bare = false;
+        let icon =
+            if row.mode == "setting" && matches!(row.icon, Icon::File { .. } | Icon::Letter(..)) {
+                Icon::Tile("general".to_string())
+            } else {
+                row.icon.clone()
+            };
         // A web search wears its engine's badge at the browser icon's bottom right (D240 a),
         // outside the icon's own clip.
         let engine = (row.mode == "websearch")
@@ -5500,18 +5601,35 @@ impl LauncherView {
                 slot.bg(fill)
                     .shadow(vec![glaze::shadow(colours.hairline, 0., 0., 0., 1., false)])
             }
-            Icon::Equals => slot.child(
-                div()
+            Icon::Equals => {
+                let tile = div()
+                    .debug_selector(|| "answer-equals-tile".to_string())
                     .size_full()
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_size(px(EQUALS_SIZE))
                     .font_family(self.face.display.clone())
-                    .text_color(colours.meta)
                     .child(style_probe("answer-equals", &self.styles))
-                    .child("="),
-            ),
+                    .child("=");
+                let tile = match colours.spectral {
+                    Some(s) => tile
+                        .rounded(px(SPECTRAL_TILE_RADIUS))
+                        .bg(gpui_kit::linear_gradient(
+                            180.,
+                            gpui_kit::linear_color_stop(s.tile.0, 0.),
+                            gpui_kit::linear_color_stop(s.tile.1, 1.),
+                        ))
+                        .shadow(vec![edge(s.edge_lit, 0., 1.)])
+                        .text_color(s.tile_glyph),
+                    None => tile
+                        .rounded(px(TILE_RADIUS))
+                        .bg(colours.tile)
+                        .shadow(bevel(colours))
+                        .text_color(colours.meta),
+                };
+                slot.child(tile)
+            }
             Icon::Tile(name) => {
                 let mark = self.icons.tables.mark(&name);
                 // White on the tile's hue, a light line on a mid-tone ground on every theme:
@@ -5573,9 +5691,7 @@ impl LauncherView {
                                 .child(img(image).size_full().object_fit(ObjectFit::Contain)),
                         )
                     }
-                    Held::Answered(None) | Held::Failed => {
-                        slot.child(lettered(&letter, colours))
-                    }
+                    Held::Answered(None) | Held::Failed => slot.child(lettered(&letter, colours)),
                     Held::Asking | Held::Unknown => slot,
                 }
             }
@@ -5697,10 +5813,10 @@ impl LauncherView {
         } else {
             colours.meta
         };
-        let (meta_size, meta_line) = if spectral.is_some() {
-            (SPECTRAL_META_SIZE, SPECTRAL_META_LINE)
+        let meta_size = if spectral.is_some() {
+            SPECTRAL_META_SIZE
         } else {
-            (META_SIZE, META_LINE)
+            META_SIZE
         };
         let title = div()
             .flex_shrink(1.)
@@ -5717,7 +5833,7 @@ impl LauncherView {
                     .child(style_probe("answer-title", &self.styles))
             })
             .line_height(px(TITLE_LINE))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(FontWeight::NORMAL)
             .text_color(colours.text)
             .child(highlighted(&row.title, &row.matched, colours.matched));
         let alias = row.alias.clone().map(|alias| {
@@ -5729,7 +5845,9 @@ impl LauncherView {
                 .rounded(px(TILE_RADIUS))
                 .bg(colours.chip)
                 .when_some(colours.spectral, |this, s| {
-                    this.rounded(px(KEY_RADIUS)).border_1().border_color(s.border)
+                    this.rounded(px(KEY_RADIUS))
+                        .border_1()
+                        .border_color(s.border)
                 })
                 .text_size(px(CHIP_SIZE))
                 .font_features(crate::ui::theme::tracked(face, TRACK_MICRO))
@@ -5763,19 +5881,26 @@ impl LauncherView {
                 .child(FONT_SAMPLE)
         });
         let source = (!row.source.is_empty()).then(|| {
-            // It gives up its room six times faster than the title, on a 14 px line as v0.4.8's
-            // `.source` set it.
+            // Gives up room six times faster than the title. Uses `TITLE_LINE` with a 0.5 px
+            // optical drop inside `.items_center()` so `overflow_hidden` boxes align on their
+            // text baselines instead of Taffy's bottom-margin fallback under `items_baseline()`.
             let text = div()
                 .debug_selector(move || format!("source-{index}"))
+                .relative()
+                .top(px(0.5))
                 .flex_shrink(6.)
                 .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_size(px(meta_size))
-                .line_height(px(meta_line))
+                .line_height(px(TITLE_LINE))
                 .text_color(secondary)
                 // A page's or a tab's address marked where it matched (D217 d), as a title is.
-                .child(highlighted(&row.source, &row.source_matched, colours.matched));
+                .child(highlighted(
+                    &row.source,
+                    &row.source_matched,
+                    colours.matched,
+                ));
             if row.keep_tail {
                 text.text_ellipsis_start()
             } else {
@@ -5898,7 +6023,7 @@ impl LauncherView {
                     .child(
                         div()
                             .flex()
-                            .items_baseline()
+                            .items_center()
                             .gap(px(TITLE_GAP))
                             .overflow_hidden()
                             .child(title)
@@ -5930,7 +6055,7 @@ impl LauncherView {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .items_baseline()
+                    .items_center()
                     .gap(px(TITLE_GAP))
                     .overflow_hidden()
                     .child(title)
@@ -5961,9 +6086,7 @@ impl LauncherView {
                 .pb(px(HEADING_BELOW))
                 .text_size(px(META_SIZE))
                 .map(|this| match self.colours.spectral {
-                    Some(s) => this
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(s.heading),
+                    Some(s) => this.font_weight(FontWeight::SEMIBOLD).text_color(s.heading),
                     None => this
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(self.colours.meta),
@@ -6001,16 +6124,10 @@ impl LauncherView {
         if self.up {
             self.ask_ahead(cx);
         }
-        // Rows running on under the footer fade into it, the thumb drawn over the fade. It ends
-        // in the footer's own colour, and in full for the last few pixels, so no sliver of the
-        // next row shows against the footer's edge. Not in Spectral: its footer is darker than
-        // the glass, so the fade read as a shadow along the footer's top edge (D287); the list
-        // is clipped at the footer's hairline instead.
-        if self.colours.spectral.is_none()
-            && list::runs_under(&self.lines, self.scroll_top, self.viewport)
-        {
-            let end = self.colours.fade;
-            let clear = end.opacity(0.0);
+        // Rows running on under the footer dissolve softly into the window's surface, the thumb
+        // drawn over the fade. Spectral fades into its smoked-glass fill over 22 px; other themes
+        // fade into the footer band as before (R1).
+        if list::runs_under(&self.lines, self.scroll_top, self.viewport) {
             let band = |top: f32, tall: f32| {
                 div()
                     .debug_selector(|| "list-fade-foot".to_string())
@@ -6020,21 +6137,54 @@ impl LauncherView {
                     .right_0()
                     .h(px(tall))
             };
-            let at = self.viewport - FADE;
-            drawn.push(
-                band(at, FADE - FADE_HELD)
-                    .bg(gpui_kit::linear_gradient(
-                        180.,
-                        gpui_kit::linear_color_stop(clear, 0.),
-                        gpui_kit::linear_color_stop(end, 1.),
-                    ))
-                    .into_any_element(),
-            );
-            drawn.push(
-                band(self.viewport - FADE_HELD, FADE_HELD)
-                    .bg(end)
-                    .into_any_element(),
-            );
+            if self.colours.spectral.is_some() {
+                let surface_opaque = self.colours.fill.opacity(1.0);
+                let cap_h = 3.0_f32.min(self.viewport);
+                let grad_h = 26.0_f32.min((self.viewport - cap_h).max(0.0));
+                drawn.push(
+                    div()
+                        .debug_selector(|| "list-fade-foot".to_string())
+                        .absolute()
+                        .bottom(px(cap_h))
+                        .left_0()
+                        .right_0()
+                        .h(px(grad_h))
+                        .bg(gpui_kit::linear_gradient(
+                            180.,
+                            gpui_kit::linear_color_stop(surface_opaque.opacity(0.0), 0.),
+                            gpui_kit::linear_color_stop(surface_opaque.opacity(0.98), 1.),
+                        ))
+                        .into_any_element(),
+                );
+                drawn.push(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(cap_h))
+                        .bg(surface_opaque)
+                        .into_any_element(),
+                );
+            } else {
+                let end = self.colours.fade;
+                let clear = end.opacity(0.0);
+                let at = self.viewport - FADE;
+                drawn.push(
+                    band(at, FADE - FADE_HELD)
+                        .bg(gpui_kit::linear_gradient(
+                            180.,
+                            gpui_kit::linear_color_stop(clear, 0.),
+                            gpui_kit::linear_color_stop(end, 1.),
+                        ))
+                        .into_any_element(),
+                );
+                drawn.push(
+                    band(self.viewport - FADE_HELD, FADE_HELD)
+                        .bg(end)
+                        .into_any_element(),
+                );
+            }
         }
         // Rows scrolled up under the search row fade into the window's surface there, as they
         // fade into the footer below: no row is cut by a hard edge.
@@ -6560,19 +6710,18 @@ impl LauncherView {
         let asker = self.ai_chip(window, cx);
         // In the bar while the field is empty, and still there when something said below it
         // opened the fold.
-        let favorites = if self.compact.is_some_and(|compact| compact.favorites)
-            && self.query(cx).is_empty()
-        {
-            // As many as fit beside the prompt and the chip.
-            self.favorites_fit = flashrail_core::launcher::fold::favorites_that_fit(
-                f64::from(window.viewport_size().width),
-                self.favorites.len(),
-            );
-            self.favorite_icons(cx)
-        } else {
-            self.favorite_at = None;
-            Vec::new()
-        };
+        let favorites =
+            if self.compact.is_some_and(|compact| compact.favorites) && self.query(cx).is_empty() {
+                // As many as fit beside the prompt and the chip.
+                self.favorites_fit = flashrail_core::launcher::fold::favorites_that_fit(
+                    f64::from(window.viewport_size().width),
+                    self.favorites.len(),
+                );
+                self.favorite_icons(cx)
+            } else {
+                self.favorite_at = None;
+                Vec::new()
+            };
         // While the scrollbar's thumb or track is held, every move and the release anywhere in
         // the window are its.
         let holding = (self.thumb_drag.is_some() || self.track_held.is_some()).then(|| {
@@ -6687,7 +6836,8 @@ impl LauncherView {
                 div()
                     .h(px(SEARCH_HEIGHT))
                     .flex_none()
-                    .px(px(SEARCH_INSET))
+                    .pl(px(SEARCH_INSET))
+                    .pr(px(SEARCH_INSET - 4.0))
                     .flex()
                     .items_center()
                     .gap(px(SEARCH_GAP))
@@ -7002,13 +7152,15 @@ impl LauncherView {
             .font_weight(weight)
             .text_color(if on { lit } else { ink })
             // Keys pressed one or the other (the arrows) are a cap each; a chord is one cap.
-            .children(if keys.len() > 1 && keys.iter().all(|key| key.chars().count() == 1) {
-                keys.iter()
-                    .flat_map(|key| chord_caps(std::slice::from_ref(key), colours, false))
-                    .collect()
-            } else {
-                chord_caps(&keys, colours, false)
-            })
+            .children(
+                if keys.len() > 1 && keys.iter().all(|key| key.chars().count() == 1) {
+                    keys.iter()
+                        .flat_map(|key| chord_caps(std::slice::from_ref(key), colours, false))
+                        .collect()
+                } else {
+                    chord_caps(&keys, colours, false)
+                },
+            )
             .child(div().whitespace_nowrap().child(words));
         let element = self.pointed_at(id, element, cx);
         match pressed {
@@ -7101,39 +7253,62 @@ impl LauncherView {
         // Beside the menu button only the status line or the update chip: the arrow keys need
         // no hint (D287).
         let left = status.or(pill.flatten());
-        // With the action panel open, Enter runs its highlighted entry, which is what the footer
-        // names; else what Enter does on the selected row, an emoji as its preference says.
-        let words = match self.panel_highlighted() {
-            Some(at) => Some(std::borrow::Cow::Owned(self.actions[at].title.clone())),
-            None => footer::enter_words(self.rows.get(self.selected), self.keys.emoji),
-        }
-        .filter(|_| self.search_failed.is_none() && self.not_drawn.is_none());
+        // With the footer menu open, Enter runs its highlighted entry and Actions hides;
+        // with the action panel open, Enter runs its highlighted entry (keeping the row's
+        // descriptive verb when the primary action is a generic "Open"); else what Enter
+        // does on the selected row.
+        let words = if let Some(at) = self.menu {
+            MENU.get(at)
+                .map(|entry| std::borrow::Cow::Borrowed(entry.label))
+        } else {
+            match self.panel_highlighted() {
+                Some(at) => {
+                    let entry = &self.actions[at];
+                    if entry.primary && entry.title == "Open" {
+                        footer::enter_words(self.rows.get(self.selected), self.keys.emoji)
+                            .or_else(|| Some(std::borrow::Cow::Owned(entry.title.clone())))
+                    } else {
+                        Some(std::borrow::Cow::Owned(entry.title.clone()))
+                    }
+                }
+                None => footer::enter_words(self.rows.get(self.selected), self.keys.emoji),
+            }
+            .filter(|_| self.search_failed.is_none() && self.not_drawn.is_none())
+        };
         let enter = words.map(|words| {
             self.hint_element(
                 "footer-open",
                 vec![footer::legend("Enter")],
                 SharedString::from(words.into_owned()),
                 (colours.text, FontWeight::MEDIUM),
-                Some(|view, cx| match view.panel_highlighted() {
-                    Some(at) => view.run_entry(at, cx),
-                    None => view.open_selected(cx),
+                Some(|view, cx| {
+                    if let Some(at) = view.menu {
+                        view.run_menu(at, cx);
+                    } else if let Some(at) = view.panel_highlighted() {
+                        view.run_entry(at, cx);
+                    } else {
+                        view.open_selected(cx);
+                    }
                 }),
                 cx,
             )
         });
         let chord = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
-        let actions = (!self.actions.is_empty() && self.not_drawn.is_none()).then(|| {
-            self.hint_element(
-                "footer-actions",
-                chord.clone(),
-                "Actions".into(),
-                (colours.footer, FontWeight::NORMAL),
-                Some(|view, cx| view.toggle_panel(cx)),
-                cx,
-            )
-        });
+        let actions = (self.menu.is_none() && !self.actions.is_empty() && self.not_drawn.is_none())
+            .then(|| {
+                self.hint_element(
+                    "footer-actions",
+                    chord.clone(),
+                    "Actions".into(),
+                    (colours.footer, FontWeight::NORMAL),
+                    Some(|view, cx| view.toggle_panel(cx)),
+                    cx,
+                )
+            });
+        let show_split = enter.is_some() && actions.is_some();
         let split = || {
             div()
+                .debug_selector(|| "footer-split".to_string())
                 .w(px(1.))
                 .h(px(SPLIT_HEIGHT))
                 .flex_none()
@@ -7197,10 +7372,14 @@ impl LauncherView {
                         None => room("footer-open-room", vec![footer::legend("Enter")], "Open")
                             .into_any_element(),
                     })
-                    .child(split())
-                    .child(match actions {
-                        Some(actions) => actions.into_any_element(),
-                        None => room("footer-actions-room", chord, "Actions").into_any_element(),
+                    .when(self.menu.is_none(), |this| {
+                        this.child(split().when(!show_split, |d| d.invisible()))
+                            .child(match actions {
+                                Some(actions) => actions.into_any_element(),
+                                None => {
+                                    room("footer-actions-room", chord, "Actions").into_any_element()
+                                }
+                            })
                     }),
             )
     }
@@ -7264,20 +7443,37 @@ impl LauncherView {
         // Open is offered only with something Enter can do: not after a failed search, with no
         // row, or on the notice that the files are being read. Its word is the selected row's
         // own where "Open" would not say what Enter does.
-        let verb = footer::open_word(self.rows.get(self.selected));
-        // Nothing to open or act on while the list says a view is not drawn.
-        let open_row = verb
-            .filter(|_| self.search_failed.is_none() && self.not_drawn.is_none())
-            .map(|verb| {
-            self.segment(
-                "footer-open",
-                verb,
-                vec!["\u{21b5}".to_string()],
-                |view, cx| view.open_selected(cx),
-                cx,
-            )
-        });
-        let actions_segment = (!self.actions.is_empty() && self.not_drawn.is_none()).then(|| {
+        let open_row = if let Some(at) = self.menu {
+            MENU.get(at).map(|entry| {
+                self.segment(
+                    "footer-open",
+                    entry.label,
+                    vec!["\u{21b5}".to_string()],
+                    |view, cx| {
+                        if let Some(at) = view.menu {
+                            view.run_menu(at, cx);
+                        }
+                    },
+                    cx,
+                )
+            })
+        } else {
+            let verb = footer::open_word(self.rows.get(self.selected));
+            verb.filter(|_| self.search_failed.is_none() && self.not_drawn.is_none())
+                .map(|verb| {
+                    self.segment(
+                        "footer-open",
+                        verb,
+                        vec!["\u{21b5}".to_string()],
+                        |view, cx| view.open_selected(cx),
+                        cx,
+                    )
+                })
+        };
+        let actions_segment = (self.menu.is_none()
+            && !self.actions.is_empty()
+            && self.not_drawn.is_none())
+        .then(|| {
             let caps = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
             self.segment(
                 "footer-actions",
@@ -7288,33 +7484,35 @@ impl LauncherView {
             )
         });
         // A row with no actions keeps the Actions control's room, drawn as nothing and taking
-        // no press, so Open stays where it is from one row to the next.
-        let actions_room = (actions_segment.is_none() && open_row.is_some()).then(|| {
-            let caps = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
+        // no press, so Open stays where it is from one row to the next (omitted when menu is open).
+        let actions_room = (self.menu.is_none() && actions_segment.is_none() && open_row.is_some())
+            .then(|| {
+                let caps = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
+                div()
+                    .debug_selector(|| "footer-actions-room".to_string())
+                    .invisible()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(CHIN_INSET))
+                    .child(div().w(px(1.)).h(px(SPLIT_HEIGHT)).flex_none())
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(px(CONTROL_HEIGHT))
+                            .px(px(CONTROL_INSET))
+                            .pr(px(CONTROL_INSET + ACTIONS_REACH))
+                            .mr(px(-ACTIONS_REACH))
+                            .flex()
+                            .items_center()
+                            .gap(px(CHIN_INSET))
+                            .child("Actions")
+                            .child(keycap(caps.join(" "), colours)),
+                    )
+            });
+        let split = (open_row.is_some() && actions_segment.is_some()).then(|| {
             div()
-                .debug_selector(|| "footer-actions-room".to_string())
-                .invisible()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(CHIN_INSET))
-                .child(div().w(px(1.)).h(px(SPLIT_HEIGHT)).flex_none())
-                .child(
-                    div()
-                        .flex_none()
-                        .h(px(CONTROL_HEIGHT))
-                        .px(px(CONTROL_INSET))
-                        .pr(px(CONTROL_INSET + ACTIONS_REACH))
-                        .mr(px(-ACTIONS_REACH))
-                        .flex()
-                        .items_center()
-                        .gap(px(CHIN_INSET))
-                        .child("Actions")
-                        .child(keycap(caps.join(" "), colours)),
-                )
-        });
-        let split = actions_segment.is_some().then(|| {
-            div()
+                .debug_selector(|| "footer-split".to_string())
                 .w(px(1.))
                 .h(px(SPLIT_HEIGHT))
                 .flex_none()
@@ -7484,6 +7682,7 @@ impl LauncherView {
         self.panel_lit.clear();
         let mut entries: Vec<AnyElement> = Vec::new();
         // What the panel acts on, named above its entries (D217 b), quieter than they are.
+        let has_header = panel::header(self.rows.get(self.selected)).is_some();
         if let Some(title) = panel::header(self.rows.get(self.selected)) {
             entries.push(
                 div()
@@ -7504,11 +7703,13 @@ impl LauncherView {
                     .into_any_element(),
             );
         }
+        let mut separator_count = 0usize;
         for (at, index) in shown.iter().copied().enumerate() {
             let entry = self.actions[index].clone();
             let chosen = at == open.selected;
             // The entry that takes something away sits last, a line above it, in the danger ink.
             if entry.danger && at > 0 {
+                separator_count += 1;
                 entries.push(
                     div()
                         .flex_none()
@@ -7540,7 +7741,14 @@ impl LauncherView {
                 outline,
                 MENU_GLYPH_BOX,
                 MENU_GLYPH_BOX,
-                (if entry.danger { words } else { colours.tile_text }, words),
+                (
+                    if entry.danger {
+                        words
+                    } else {
+                        colours.tile_text
+                    },
+                    words,
+                ),
                 lit,
             );
             let caps = entry
@@ -7683,7 +7891,29 @@ impl LauncherView {
                         .child(Input::new(&self.panel_field)),
                 )
         });
-        let tallest = (window_height * PANEL_MAX_SHARE).max(MENU_ITEM);
+        // Snap max height to whole MENU_ITEM increments + filter bar + padding so entries
+        // never clip mid-row, accounting for header + danger separator when computing overflow (R2).
+        let filter_h = if has_filter {
+            FILTER_HEIGHT + MENU_PADDING * 2.0 + 1.0
+        } else {
+            0.0
+        };
+        let list_pad_bottom = 12.0_f32;
+        let max_budget = (window_height * PANEL_MAX_SHARE)
+            .max(MENU_ITEM + filter_h + MENU_PADDING + list_pad_bottom);
+        let visible_slots = ((max_budget - filter_h - MENU_PADDING - list_pad_bottom) / MENU_ITEM)
+            .floor()
+            .max(1.0);
+        let tallest = visible_slots * MENU_ITEM + filter_h + MENU_PADDING + list_pad_bottom;
+        let total_rows = shown.len() + usize::from(has_header);
+        let sep_h = separator_count as f32 * (1.0 + SEPARATOR_MARGIN_Y * 2.0);
+        let content_h = total_rows as f32 * MENU_ITEM + sep_h + MENU_PADDING + list_pad_bottom;
+        let overflows = content_h > (tallest - filter_h);
+        let fade_base = colours
+            .spectral
+            .map(|s| s.elevated)
+            .unwrap_or(colours.fill)
+            .opacity(1.0);
         div()
             .id("action-panel-scrim")
             .absolute()
@@ -7701,23 +7931,60 @@ impl LauncherView {
                 }),
             )
             .child(Scaled::new(
-                // Its right edge on the rows' edge, so its keys end on the footer's keys.
+                // Its right edge aligned to CHIN_INSET, symmetric with the left menu popover.
                 self.popover("action-panel", across)
-                    .right(px(LIST_INSET))
+                    .right(px(CHIN_INSET))
                     .bottom(px(MENU_ABOVE - motion.lowered))
                     .opacity(motion.opacity)
                     .max_h(px(tallest))
                     .child(
                         div()
-                            .id("action-panel-entries")
+                            .relative()
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .p(px(MENU_PADDING))
                             .flex()
                             .flex_col()
-                            .children(entries)
-                            .children(empty),
+                            .child(
+                                div()
+                                    .id("action-panel-entries")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .p(px(MENU_PADDING))
+                                    .pb(px(list_pad_bottom))
+                                    .flex()
+                                    .flex_col()
+                                    .children(entries)
+                                    .children(empty),
+                            )
+                            .when(overflows, |this| {
+                                this.child(
+                                    div()
+                                        .debug_selector(|| "action-panel-fade".to_string())
+                                        .absolute()
+                                        .bottom(px(2.0))
+                                        .left_0()
+                                        .right_0()
+                                        .h(px(18.0))
+                                        .bg(gpui_kit::linear_gradient(
+                                            180.,
+                                            gpui_kit::linear_color_stop(fade_base.opacity(0.0), 0.),
+                                            gpui_kit::linear_color_stop(
+                                                fade_base.opacity(0.98),
+                                                1.,
+                                            ),
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .bottom_0()
+                                        .left_0()
+                                        .right_0()
+                                        .h(px(2.0))
+                                        .bg(fade_base),
+                                )
+                            }),
                     )
                     .children(filter)
                     .children(self.popover_light(across, tallest)),
@@ -7864,7 +8131,7 @@ impl LauncherView {
                     self.menu_radius(),
                     div()
                         .absolute()
-                        .left(px(MENU_EDGE))
+                        .left(px(CHIN_INSET))
                         .bottom(px(MENU_ABOVE - motion.lowered))
                         .opacity(motion.opacity)
                         .w(px(across))
@@ -7904,7 +8171,8 @@ fn mark_path(
     bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
 ) -> Option<gpui_kit::Path<gpui_kit::Pixels>> {
     let unit = bounds.size.width / 256.0;
-    let at = |x: f32, y: f32| gpui_kit::point(bounds.origin.x + unit * x, bounds.origin.y + unit * y);
+    let at =
+        |x: f32, y: f32| gpui_kit::point(bounds.origin.x + unit * x, bounds.origin.y + unit * y);
     let mut path = gpui_kit::PathBuilder::fill();
     let mut numbers: Vec<f32> = Vec::new();
     let mut command = ' ';
@@ -7946,7 +8214,7 @@ fn mark_path(
 
 /// Flashrail's mark drawn as a vector path in `colour`, `size` square: no picture in the
 /// window's atlas.
-fn mark_vector(colour: Hsla, size: f32) -> gpui_kit::Canvas<()> {
+pub(crate) fn mark_vector(colour: Hsla, size: f32) -> gpui_kit::Canvas<()> {
     gpui_kit::canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {

@@ -135,13 +135,16 @@ pub async fn search_commands(
         windowing::recent_records(core)
     };
 
+    // Exclude commands whose view is not drawn natively yet so root search never
+    // promises dead-end placeholders like Clipboard History or AI Chat (R1 C1).
+    let live_index = index
+        .everything()
+        .filter(|cmd| crate::launcher::rows::view_of_id(&cmd.id).is_none());
+
     // Chained, not collected: both sides are borrowed and nothing is copied. The root's own
     // order (SECTION-CS-SORT): every other caller keeps `search_excluding`'s.
     let mut results = registry::search_root(
-        index
-            .everything()
-            .chain(offered.iter())
-            .chain(windows.iter()),
+        live_index.chain(offered.iter()).chain(windows.iter()),
         &query,
         &ranking.frecency,
         &index.aliases,
@@ -214,7 +217,10 @@ pub async fn search_commands(
 
     // The open bindings' switches, read from what the hook answers to now: an atomic and a
     // swap of the chords, and only when one of the rows matched.
-    if results.iter().any(|hit| registry::is_open_binding(&hit.command.id)) {
+    if results
+        .iter()
+        .any(|hit| registry::is_open_binding(&hit.command.id))
+    {
         for hit in results.iter_mut() {
             if registry::is_open_binding(&hit.command.id) {
                 hit.command.toggle = Some(open_binding_on(core, &hit.command.id));
@@ -1363,7 +1369,7 @@ pub async fn browser_profiles() -> Result<Vec<KnownBrowser>, String> {
 }
 
 /// A browser Flashrail found, and the program behind it.
-#[derive(serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KnownBrowser {
     pub name: String,
@@ -1768,9 +1774,10 @@ fn vouch(
         vouched_within(
             &handle,
             crate::uia::VOUCH_WAIT,
-            core.threads.lanes.browsers.run(move || {
-                browsers::visited(&browser, &forms, &scratch, &core.history_copies)
-            }),
+            core.threads
+                .lanes
+                .browsers
+                .run(move || browsers::visited(&browser, &forms, &scratch, &core.history_copies)),
         )
     })
 }
@@ -1952,7 +1959,16 @@ async fn matching_files(
     // "only show results in", and a filter that only applied to one of two
     // sources would be a setting that half worked, which is worse than one
     // that does not exist.
-    let ours = catalog.search(query.trim(), looking_at, &settings.only_in);
+    let ours = catalog.search_with_options(
+        query.trim(),
+        looking_at,
+        &settings.only_in,
+        catalog::MatchOptions {
+            match_path: settings.match_path,
+            match_case: settings.match_case,
+            regex: settings.regex,
+        },
+    );
 
     /*
      * Then what was open lately, which is a different question.
@@ -1976,13 +1992,8 @@ async fn matching_files(
     // index is wanted for now.
     let left_out = core.catalog.wanted.load().folded();
     let ours = if catalog::operators(&query).1.asked_for_nothing() {
-        let lately = files::from_recent(
-            &traces,
-            query.trim(),
-            wanted,
-            &settings.only_in,
-            &left_out,
-        );
+        let lately =
+            files::from_recent(&traces, query.trim(), wanted, &settings.only_in, &left_out);
         blend(ours, lately, query.trim(), wanted)
     } else {
         ours
@@ -2362,7 +2373,7 @@ pub async fn index_folder(
         return Err("No folder given.".to_string());
     }
 
-    let (roots, change) = {
+    let (roots, snapshot, change) = {
         let mut prefs = state.inner.lock().await;
         let change = state
             .stamp(&prefs)
@@ -2402,7 +2413,7 @@ pub async fn index_folder(
             .save(&prefs, change)
             .map_err(|err| format!("Could not save: {err}"))?;
 
-        (prefs.files.clone(), change)
+        (prefs.files.clone(), prefs.clone(), change)
     };
 
     // Resolved against the disk on the blocking pool, not on a runtime worker. The watcher
@@ -2416,6 +2427,9 @@ pub async fn index_folder(
     })
     .await
     .map_err(|err| format!("Could not read the folders: {err}"))?;
+
+    core.bus
+        .publish::<crate::commands::settings::PreferencesChanged>(snapshot);
 
     Ok(listed)
 }
@@ -2498,9 +2512,8 @@ mod tests {
         fn search(
             &self,
             token: u64,
-        ) -> impl std::future::Future<Output = Result<Vec<crate::browsers::Hit>, String>>
-               + Send
-               + 'static {
+        ) -> impl std::future::Future<Output = Result<Vec<crate::browsers::Hit>, String>> + Send + 'static
+        {
             let settings = crate::preferences::Browsers {
                 enabled: true,
                 history: true,
@@ -2602,10 +2615,7 @@ mod tests {
             ),
         ) {
             let _ = go.send(());
-            self.runtime
-                .block_on(job)
-                .expect("ran")
-                .expect("the hold");
+            self.runtime.block_on(job).expect("ran").expect("the hold");
         }
 
         /// Whether a job on `lane` answers within `wait`.
@@ -2719,7 +2729,12 @@ mod tests {
         bench.seed();
         copies.forget();
         rusqlite::Connection::open(&bench.history)
-            .and_then(|db| db.execute("DELETE FROM urls WHERE url = 'https://deleted.example/'", []))
+            .and_then(|db| {
+                db.execute(
+                    "DELETE FROM urls WHERE url = 'https://deleted.example/'",
+                    [],
+                )
+            })
             .expect("the page deleted");
         let next = bench.runtime.spawn(bench.search(searching.begin()));
         let pages = bench.answered(next);
@@ -2728,7 +2743,10 @@ mod tests {
             "a page deleted from the browser's history appeared on the summon's first keystroke: \
              {pages:?}"
         );
-        assert!(pages.contains(&"https://before.example/".to_string()), "{pages:?}");
+        assert!(
+            pages.contains(&"https://before.example/".to_string()),
+            "{pages:?}"
+        );
     }
 
     /// **A search whose summon ends during its update's last making reads nothing** (CB4B M3): a
@@ -2924,7 +2942,12 @@ mod tests {
     #[test]
     fn a_row_with_no_points_is_under_the_line() {
         let rows = crate::registry::search_root(
-            &[crate::registry::app_record("Fax Viewer", "C:/fax.exe", None, "Application")],
+            &[crate::registry::app_record(
+                "Fax Viewer",
+                "C:/fax.exe",
+                None,
+                "Application",
+            )],
             "fax",
             &crate::registry::Frecency::default(),
             &crate::registry::Aliases::default(),
@@ -2933,7 +2956,10 @@ mod tests {
             crate::registry::Excluded::none(),
             &[],
         );
-        assert!(crate::registry::is_strong(rows[0].class), "a title that starts with it");
+        assert!(
+            crate::registry::is_strong(rows[0].class),
+            "a title that starts with it"
+        );
         let mut results = rows;
         let mut weak = results[0].clone();
         weak.class = crate::registry::MatchClass::TitleSubsequence;

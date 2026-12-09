@@ -2,10 +2,10 @@
 //! Tab key once something is typed, its tooltip below it, and a press naming the AI settings,
 //! which are not drawn natively yet.
 
-use gpui::{Modifiers, TestAppContext};
 use flashrail_core::launcher::chip::Asker;
-use flashrail_native::ui::brain::FakeBrain;
+use flashrail_native::ui::brain::{BrainCall, FakeBrain};
 use flashrail_native::ui::launcher::HintOn;
+use gpui::{Modifiers, TestAppContext};
 
 use crate::hint::{later, tooltip};
 use crate::{open_over, Launcher};
@@ -196,13 +196,13 @@ fn the_unset_chip_asks_for_a_setup_and_a_press_names_the_ai_settings(cx: &mut Te
         launcher
             .view
             .read_with(launcher.cx, |view, _| view.not_drawn().map(str::to_string)),
-        Some(flashrail_core::launcher::enter::settings_not_drawn()),
-        "a press did not name the settings"
+        None,
+        "a press should open native AI settings instead of showing not-drawn"
     );
     assert_eq!(
         launcher.calls()[before..],
-        [],
-        "a press on the chip asked the brain for something"
+        [BrainCall::OpenSettings(Some("ai".into()))],
+        "a press on the chip did not ask the brain to open AI settings"
     );
     let view = launcher.view.clone();
     assert!(

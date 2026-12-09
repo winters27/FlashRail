@@ -8,18 +8,18 @@ use crate::registry::CommandRecord;
 use crate::state::data_dir;
 
 /// What the About and Advanced panels report.
-#[derive(serde::Serialize)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Diagnostics {
-    pub(crate) version: String,
-    pub(crate) data_dir: String,
+    pub version: String,
+    pub data_dir: String,
     /// Everything responds to an IPC query, so file search works.
-    pub(crate) everything_running: bool,
-    pub(crate) indexed_commands: usize,
+    pub everything_running: bool,
+    pub indexed_commands: usize,
     /// Distinct entries that have ever been launched.
-    pub(crate) launched_entries: usize,
+    pub launched_entries: usize,
     /// One per installed extension, with how many commands it contributes.
-    pub(crate) extensions: Vec<ExtensionInfo>,
+    pub extensions: Vec<ExtensionInfo>,
     /// Whether the machine has the interpreter extensions run in.
     ///
     /// Reported rather than discovered on first use. Extensions are Node
@@ -27,13 +27,13 @@ pub struct Diagnostics {
     /// mentioned: the first sign of it was a spawn failing with "the system
     /// cannot find the file specified", naming a file the person reading it
     /// had never heard of.
-    pub(crate) node_installed: bool,
+    pub node_installed: bool,
     /// How many entries each source contributed, for the Sources panel.
-    pub(crate) by_source: Vec<SourceCount>,
+    pub by_source: Vec<SourceCount>,
     /// Whether Flashrail believes the keyboard hook is installed.
     ///
     /// Believing is the operative word, and why the count beside it exists.
-    pub(crate) keyboard_hook_installed: bool,
+    pub keyboard_hook_installed: bool,
     /// Keystrokes that hook has actually been called for.
     ///
     /// **Installed with this stuck at zero is the signature of a hook Windows
@@ -41,20 +41,20 @@ pub struct Diagnostics {
     /// runs long, and which leaves snippet expansion, the hyper key and
     /// double-tap all dead at once with nothing to look at. The dictation hook
     /// reports the same pair for the same reason.
-    pub(crate) keyboard_keys_seen: u64,
+    pub keyboard_keys_seen: u64,
 }
 
-#[derive(serde::Serialize)]
-pub(crate) struct ExtensionInfo {
-    pub(crate) id: String,
-    pub(crate) title: String,
-    pub(crate) commands: usize,
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct ExtensionInfo {
+    pub id: String,
+    pub title: String,
+    pub commands: usize,
 }
 
-#[derive(serde::Serialize)]
-pub(crate) struct SourceCount {
-    pub(crate) mode: String,
-    pub(crate) count: usize,
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct SourceCount {
+    pub mode: String,
+    pub count: usize,
 }
 
 pub async fn diagnostics(core: &'static Core) -> Result<Diagnostics, String> {

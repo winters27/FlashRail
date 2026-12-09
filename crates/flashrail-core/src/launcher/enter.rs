@@ -52,21 +52,20 @@ impl Opened {
 /// The words for a view the launcher does not draw natively yet: the headline drawn in place of
 /// the list.
 pub fn not_drawn(view: &str) -> String {
-    format!("{view} is not in Flashrail yet")
+    format!("{view} is not in {} yet", crate::PRODUCT_NAME)
 }
 
 /// What is drawn in place of the list for a summon that opens something the native launcher
-/// does not draw yet, by its name: the window switcher, acting on a selection, the welcome
-/// page, or the view a command run by its id opens (v0.4.8's `openHere`). `None` for a summon
-/// that only shows the launcher, and for a command that is launched.
+/// does not draw yet, by its name: the window switcher, acting on a selection, or the view a
+/// command run by its id opens (v0.4.8's `openHere`). `None` for first-run Welcome (lands on
+/// the live root list), a plain summon, or a command that is launched.
 pub fn summoned(summon: &crate::presenter::Summon) -> Option<String> {
     use crate::presenter::Summon;
     let view = match summon {
         Summon::Run(id) => crate::launcher::rows::view_of_id(id)?,
         Summon::Switcher => "the window switcher",
         Summon::ActOn(_) => "acting on a selection",
-        Summon::Welcome => "the welcome page",
-        Summon::Toggle { .. } | Summon::Show { .. } => return None,
+        Summon::Welcome | Summon::Toggle { .. } | Summon::Show { .. } => return None,
     };
     Some(not_drawn(&capitalised(view)))
 }
@@ -208,6 +207,11 @@ pub async fn open(core: &'static Core, row: Row, query: String) -> Result<Opened
                 Ok(Opened::not_drawn("A snippet's fields"))
             }
         }
+        Enter::OpenSettings(section) => {
+            count(core, &row, &query, true).await;
+            crate::commands::settings::open_settings(core, section).await?;
+            Ok(Opened::said(String::new(), Follow::Nothing))
+        }
         // Conversations opens only once something has been asked.
         Enter::View(view) => {
             if row.id == "flashrail:conversations"
@@ -275,16 +279,13 @@ mod tests {
     fn a_summon_names_what_the_native_launcher_does_not_draw() {
         assert_eq!(
             summoned(&Summon::Switcher).as_deref(),
-            Some("The window switcher is not in Flashrail yet")
+            Some("The window switcher is not in FlashRail yet")
         );
-        assert_eq!(
-            summoned(&Summon::Welcome).as_deref(),
-            Some("The welcome page is not in Flashrail yet")
-        );
+        assert_eq!(summoned(&Summon::Welcome), None);
         assert!(summoned(&Summon::ActOn(Vec::new())).is_some());
         assert_eq!(
             summoned(&Summon::Run("flashrail:clipboard".into())).as_deref(),
-            Some("The clipboard history is not in Flashrail yet")
+            Some("The clipboard history is not in FlashRail yet")
         );
         assert_eq!(summoned(&Summon::Run("app:notepad".into())), None);
         assert_eq!(

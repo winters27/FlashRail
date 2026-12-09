@@ -45,6 +45,9 @@ pub struct KeyPrefs {
     /// A summon leaves the field's text as it was, caret at its end, rather than selecting it
     /// (`hotkey.selectQueryOnSummon` off; on, the default, selects it).
     pub keep_query_unselected: bool,
+    /// A summon clears any typed query and open sub-view and returns to the top of the root list
+    /// (`hotkey.resetOnSummon`).
+    pub reset_on_summon: bool,
     /// What Enter does to an emoji (`emoji.primary`), which the footer names.
     pub emoji: flashrail_core::emoji::Primary,
 }
@@ -177,6 +180,8 @@ pub trait Brain: Send + Sync + 'static {
     fn question(&self) -> Option<flashrail_core::questions::FrontQuestion>;
     /// Answers question `id` with a press of its card.
     fn answer_question(&self, id: u64, answer: flashrail_core::questions::Answer);
+    /// The Settings window's dedicated backend contract.
+    fn settings_brain(&self) -> std::sync::Arc<dyn crate::ui::settings::brain::SettingsBrain>;
 }
 
 /// The search outside the index under way: its files as soon as they are found, ahead of the
@@ -495,8 +500,12 @@ impl Brain for CoreBrain {
     fn offers(&self, typed: String) -> Answer<Vec<Row>> {
         let core = self.0;
         let work = core.run(async move {
-            let search = core.prefs.inner.lock().await.search.clone();
-            let commands = flashrail_core::websearch::commands(&search.fallbacks);
+            let (search, web_search) = {
+                let prefs = core.prefs.inner.lock().await;
+                (prefs.search.clone(), prefs.web_search.clone())
+            };
+            let commands =
+                flashrail_core::websearch::effective_commands(&search.fallbacks, &web_search);
             let browser = flashrail_core::commands::search::default_browser()
                 .await
                 .ok()
@@ -567,12 +576,13 @@ impl Brain for CoreBrain {
     fn keys(&self) -> Answer<KeyPrefs> {
         let core = self.0;
         let work = core.run(async move {
-            let (numeric, page, keep_query_unselected, emoji) = {
+            let (numeric, page, keep_query_unselected, reset_on_summon, emoji) = {
                 let prefs = core.prefs.inner.lock().await;
                 (
                     prefs.navigation.numeric,
                     prefs.appearance.visible_rows as usize,
                     !prefs.hotkey.select_query_on_summon,
+                    prefs.hotkey.reset_on_summon,
                     prefs.emoji.primary,
                 )
             };
@@ -586,6 +596,7 @@ impl Brain for CoreBrain {
                 numeric,
                 page,
                 keep_query_unselected,
+                reset_on_summon,
                 emoji,
             }
         });
@@ -708,6 +719,11 @@ impl Brain for CoreBrain {
     }
 
     fn ai_ready(&self) -> Answer<Result<flashrail_core::launcher::chip::Asker, String>> {
+        if !flashrail_core::launcher::chip::available() {
+            return Box::pin(std::future::ready(Err(
+                flashrail_core::launcher::enter::not_drawn("AI Chat"),
+            )));
+        }
         let core = self.0;
         let work = core.run(flashrail_core::commands::ai::ai_ready(core));
         Box::pin(async move {
@@ -842,6 +858,10 @@ impl Brain for CoreBrain {
     fn answer_question(&self, id: u64, answer: flashrail_core::questions::Answer) {
         self.0.questions.answer(self.0, id, answer);
     }
+
+    fn settings_brain(&self) -> std::sync::Arc<dyn crate::ui::settings::brain::SettingsBrain> {
+        std::sync::Arc::new(crate::ui::settings::brain::CoreSettingsBrain(self.0))
+    }
 }
 
 /// Whether a forwarded command line asks for the memory readout rather than a summon.
@@ -952,8 +972,10 @@ pub struct FakeBrain {
     previews: Mutex<std::collections::HashMap<String, Result<Option<Seen>, String>>>,
     favorites: Mutex<Vec<Row>>,
     numeric: Mutex<bool>,
+    reset_on_summon: Mutex<bool>,
     emoji: Mutex<flashrail_core::emoji::Primary>,
     question: Mutex<Option<flashrail_core::questions::FrontQuestion>>,
+    settings_brain: std::sync::Arc<crate::ui::settings::brain::FakeSettingsBrain>,
 }
 
 impl Default for FakeBrain {
@@ -989,8 +1011,12 @@ impl Default for FakeBrain {
             previews: Mutex::new(std::collections::HashMap::new()),
             favorites: Mutex::new(Vec::new()),
             numeric: Mutex::new(false),
+            reset_on_summon: Mutex::new(false),
             emoji: Mutex::new(flashrail_core::emoji::Primary::default()),
             question: Mutex::new(None),
+            settings_brain: std::sync::Arc::new(
+                crate::ui::settings::brain::FakeSettingsBrain::new(),
+            ),
         }
     }
 }
@@ -1004,6 +1030,14 @@ impl FakeBrain {
     /// Whether Ctrl and a digit pick a row, as the keys the next read answers from.
     pub fn set_numeric(&self, on: bool) {
         *self.numeric.lock().unwrap_or_else(|p| p.into_inner()) = on;
+    }
+
+    /// Whether a summon clears the query and returns to the root list.
+    pub fn set_reset_on_summon(&self, on: bool) {
+        *self
+            .reset_on_summon
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = on;
     }
 
     /// What Enter does to an emoji, as the keys the next read answers from.
@@ -1150,7 +1184,10 @@ impl FakeBrain {
     /// File previews asked from now on wait, as a file on a share that does not answer does,
     /// until [`Self::let_asks_go`].
     pub fn hold_previews(&self) {
-        self.holding.lock().unwrap_or_else(|p| p.into_inner()).previews = true;
+        self.holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .previews = true;
     }
 
     /// Row icons asked from now on wait until [`Self::let_asks_go`].
@@ -1161,7 +1198,10 @@ impl FakeBrain {
     /// Searches asked from now on wait, as one over a slow index does, until
     /// [`Self::let_asks_go`]; each then answers what the brain was told to answer when it was asked.
     pub fn hold_searches(&self) {
-        self.holding.lock().unwrap_or_else(|p| p.into_inner()).searches = true;
+        self.holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .searches = true;
     }
 
     /// Searches outside the index asked from now on wait, files and all, until
@@ -1355,7 +1395,12 @@ impl Brain for FakeBrain {
             Some(why) => Err(why),
             None => Ok(self.rows.lock().unwrap_or_else(|p| p.into_inner()).clone()),
         };
-        if self.holding.lock().unwrap_or_else(|p| p.into_inner()).searches {
+        if self
+            .holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .searches
+        {
             let wait = self.held_ask();
             return Box::pin(async move {
                 let _ = wait.recv().await;
@@ -1377,11 +1422,7 @@ impl Brain for FakeBrain {
         // told to answer apart.
         let apart = self.apart.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let pages = move || FoundPages { rows: apart };
-        let pages_held = self
-            .holding
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .pages;
+        let pages_held = self.holding.lock().unwrap_or_else(|p| p.into_inner()).pages;
         let pages_wait = pages_held.then(|| self.held_ask());
         let files: Vec<Row> = found
             .as_ref()
@@ -1500,6 +1541,10 @@ impl Brain for FakeBrain {
         Box::pin(std::future::ready(KeyPrefs {
             navigation,
             numeric: *self.numeric.lock().unwrap_or_else(|p| p.into_inner()),
+            reset_on_summon: *self
+                .reset_on_summon
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()),
             emoji: *self.emoji.lock().unwrap_or_else(|p| p.into_inner()),
             page: Appearance::default().visible_rows as usize,
             ..KeyPrefs::default()
@@ -1637,7 +1682,12 @@ impl Brain for FakeBrain {
             .get(&path)
             .cloned()
             .unwrap_or(Ok(None));
-        if self.holding.lock().unwrap_or_else(|p| p.into_inner()).previews {
+        if self
+            .holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .previews
+        {
             let wait = self.held_ask();
             return Box::pin(async move {
                 let _ = wait.recv().await;
@@ -1667,7 +1717,10 @@ impl Brain for FakeBrain {
 
     // A read of state, as the system settings are, and not recorded.
     fn question(&self) -> Option<flashrail_core::questions::FrontQuestion> {
-        self.question.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        self.question
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     fn answer_question(&self, id: u64, answer: flashrail_core::questions::Answer) {
@@ -1676,6 +1729,10 @@ impl Brain for FakeBrain {
         if front.as_ref().is_some_and(|front| front.id == id) {
             *front = None;
         }
+    }
+
+    fn settings_brain(&self) -> std::sync::Arc<dyn crate::ui::settings::brain::SettingsBrain> {
+        self.settings_brain.clone()
     }
 }
 

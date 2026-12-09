@@ -19,7 +19,7 @@ pub struct Speck {
 }
 
 /// Below this share of the light's head nothing is grained.
-pub const FLOOR: f32 = 0.08;
+pub const FLOOR: f32 = 0.035;
 
 /// How many of the specks are light rather than shade: a lit exposure's grain is mostly bright.
 pub const LIGHT_SHARE: f32 = 0.62;

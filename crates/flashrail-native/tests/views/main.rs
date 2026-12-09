@@ -18,25 +18,29 @@ mod journey;
 mod list;
 mod look;
 mod motion;
-mod order;
 mod narrow;
 mod not_drawn;
+mod order;
 mod panel;
 mod pointer;
 mod preview;
 mod question;
 mod route;
 mod scrollbar;
+mod settings_advanced_panels;
+mod settings_core_panels;
+mod settings_productivity_panels;
+mod settings_shell;
 mod tab;
 
 use std::sync::Arc;
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
 use flashrail_core::launcher::rows::Row;
 use flashrail_core::preferences::Theme;
 use flashrail_native::shell::{Command, Receiver};
 use flashrail_native::ui::brain::{Brain, BrainCall, FakeBrain};
 use flashrail_native::ui::launcher::{gpui_key_input, LauncherView};
+use gpui::{Entity, TestAppContext, VisualTestContext};
 
 /// A launcher view in a test window, summoned, with its keys read and its first search answered.
 pub struct Launcher<'a> {
@@ -57,7 +61,9 @@ pub fn open(cx: &mut TestAppContext, rows: Vec<Row>) -> Launcher<'_> {
 pub fn open_over(cx: &mut TestAppContext, brain: Arc<FakeBrain>) -> Launcher<'_> {
     cx.update(|cx| {
         gpui_kit::init(cx);
-        let look = flashrail_core::presenter::Look::of(&flashrail_core::preferences::Appearance::default());
+        let look = flashrail_core::presenter::Look::of(
+            &flashrail_core::preferences::Appearance::default(),
+        );
         flashrail_native::ui::theme::apply(look, Default::default(), cx);
     });
     let (send, receive) = flashrail_native::shell::queue();
@@ -176,7 +182,9 @@ pub fn row(mode: &str, title: &str, source: &str, kind: &str) -> Row {
         subtitle: source.to_string(),
         target: title.to_string(),
         group: flashrail_core::launcher::rows::group(None, mode, kind),
-        icon: flashrail_core::launcher::marks::Icon::Letter(flashrail_core::launcher::marks::letter(title)),
+        icon: flashrail_core::launcher::marks::Icon::Letter(
+            flashrail_core::launcher::marks::letter(title),
+        ),
         ..Row::default()
     }
 }

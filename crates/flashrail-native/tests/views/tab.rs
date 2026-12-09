@@ -1,10 +1,10 @@
 //! Tab and `?` at the root: Tab finishes a path or asks the model what was typed, and `?` on an
 //! empty field is the keyboard reference's; neither types itself.
 
-use gpui::TestAppContext;
 use flashrail_core::launcher::chip::Asker;
 use flashrail_core::launcher::enter::not_drawn;
 use flashrail_native::ui::brain::{BrainCall, FakeBrain};
+use gpui::TestAppContext;
 
 use crate::{open_over, Launcher};
 
@@ -187,8 +187,14 @@ fn tab_on_an_empty_field_opens_quick_ai_or_its_settings(cx: &mut TestAppContext)
     launcher.pressed("tab");
     assert_eq!(
         named(&mut launcher),
-        Some(flashrail_core::launcher::enter::settings_not_drawn()),
-        "Tab on an empty field with nobody set up did not go to the AI settings"
+        None,
+        "Tab on an empty field with nobody set up should open native AI settings, not show not-drawn"
+    );
+    assert!(
+        launcher
+            .calls()
+            .contains(&BrainCall::OpenSettings(Some("ai".into()))),
+        "Tab on an empty field with nobody set up did not open the AI settings"
     );
     assert_eq!(launcher.query(), "");
     launcher.pressed("down");

@@ -8,10 +8,10 @@
 //! instances stop at 500 and 700), and the control proves it: a text system without Flashrail's
 //! bytes resolves 600 to something else.
 
-use gpui_kit::{Font, FontFeatures, FontRun, FontStyle, FontWeight, PlatformTextSystem, px};
-use flashrail_native::fonts::{SATOSHI_FAMILY, satoshi_woff2, unpack_woff2};
-use windows::Win32::Graphics::DirectWrite::*;
+use flashrail_native::fonts::{satoshi_woff2, unpack_woff2, SATOSHI_FAMILY};
+use gpui_kit::{px, Font, FontFeatures, FontRun, FontStyle, FontWeight, PlatformTextSystem};
 use windows::core::Interface;
+use windows::Win32::Graphics::DirectWrite::*;
 
 const SAMPLE: &str = "Hamburgefonstiv WWW mmm";
 
@@ -161,8 +161,13 @@ fn satoshi_lines_sit_where_a_browser_sets_them_and_keep_their_descenders() {
         .expect("the unpacked bytes load");
     const TEXT: &str = "Everything you copied";
     for (what, weight, size, line) in [
-        ("a row title", 500.0, TITLE_SIZE, TITLE_LINE),
-        ("Spectral's row meta", 400.0, SPECTRAL_META_SIZE, SPECTRAL_META_LINE),
+        ("a row title", 400.0, TITLE_SIZE, TITLE_LINE),
+        (
+            "Spectral's row meta",
+            400.0,
+            SPECTRAL_META_SIZE,
+            SPECTRAL_META_LINE,
+        ),
     ] {
         let font_id = text_system.font_id(&satoshi(weight)).unwrap();
         let metrics = text_system.font_metrics(font_id);
@@ -368,14 +373,24 @@ fn grayscale_coverage_levels_against_cleartype_collapsed() {
                                     (rect.right - rect.left).max(0) as usize,
                                     (rect.bottom - rect.top).max(0) as usize,
                                 );
-                                let per = if texture == DWRITE_TEXTURE_CLEARTYPE_3x1 { 3 } else { 1 };
+                                let per = if texture == DWRITE_TEXTURE_CLEARTYPE_3x1 {
+                                    3
+                                } else {
+                                    1
+                                };
                                 let mut bytes = vec![0u8; w * h * per];
                                 if !bytes.is_empty() {
-                                    analysis.CreateAlphaTexture(texture, &rect, &mut bytes).unwrap();
+                                    analysis
+                                        .CreateAlphaTexture(texture, &rect, &mut bytes)
+                                        .unwrap();
                                 }
                                 if per == 3 {
                                     into.add(bytes.chunks(3).map(|rgb| {
-                                        ((u16::from(rgb[0]) + u16::from(rgb[1]) + u16::from(rgb[2]) + 1) / 3) as u8
+                                        ((u16::from(rgb[0])
+                                            + u16::from(rgb[1])
+                                            + u16::from(rgb[2])
+                                            + 1)
+                                            / 3) as u8
                                     }));
                                 } else {
                                     into.add(bytes.into_iter());
@@ -419,7 +434,10 @@ fn layout_width(text_system: &dyn PlatformTextSystem, font: &Font) -> f32 {
         len: SAMPLE.len(),
         font_id,
     }];
-    text_system.layout_line(SAMPLE, px(40.), &runs).width.as_f32()
+    text_system
+        .layout_line(SAMPLE, px(40.), &runs)
+        .width
+        .as_f32()
 }
 
 #[test]
@@ -510,6 +528,13 @@ fn satoshi_loads_from_the_embedded_bytes_at_exact_weights() {
         .iter()
         .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.id.0))
         .collect();
-    assert_eq!(glyphs.len(), text.chars().count(), "one glyph per character: {glyphs:?}");
-    assert!(glyphs.iter().all(|id| *id != 0), ".notdef drawn: {glyphs:?}");
+    assert_eq!(
+        glyphs.len(),
+        text.chars().count(),
+        "one glyph per character: {glyphs:?}"
+    );
+    assert!(
+        glyphs.iter().all(|id| *id != 0),
+        ".notdef drawn: {glyphs:?}"
+    );
 }

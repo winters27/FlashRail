@@ -1,3 +1,6 @@
+/// Canonical user-facing product name across launcher, Settings, tray, and menus.
+pub const PRODUCT_NAME: &str = "FlashRail";
+
 pub mod action;
 pub mod action_keys;
 pub mod actions;
@@ -29,8 +32,8 @@ pub mod crash;
 pub mod dates;
 pub mod desktops;
 pub mod dialog;
-pub mod displays;
 pub mod dictation;
+pub mod displays;
 pub mod emoji;
 pub mod everything_ipc;
 pub mod explorer;
@@ -262,7 +265,8 @@ pub fn load_registry(core: &'static core::Core) {
         // application never disappeared.
         let ranking = state.ranking.load_full();
         let fresh = tokio::task::spawn_blocking(move || {
-            let start = |spec: &helper::Spec, tree: Option<&job::Job>| core.spawn_helper(spec, tree);
+            let start =
+                |spec: &helper::Spec, tree: Option<&job::Job>| core.spawn_helper(spec, tree);
             let settings = settings_records(core, &sources, &stated, &ranking.frecency);
             scan_everything(&start, &sources, &index_paths, &workspaces, settings)
         })
@@ -580,6 +584,23 @@ pub fn index_with_settings(
         .filter(|setting| program_of(setting).is_some())
         .map(|setting| fold(&setting.title))
         .collect();
+    // Fold duplicate UWP Settings (`SystemSettings` / `windows.immersivecontrolpanel_`)
+    // against the canonical `ms-settings:` Windows Setting row so "Settings [Win + I]"
+    // appears once instead of twice (R1 dedup).
+    let has_ms_settings = settings
+        .iter()
+        .any(|s| s.entrypoint.eq_ignore_ascii_case("ms-settings:"));
+    if has_ms_settings {
+        out.retain(|c| {
+            if c.mode != "app" {
+                return true;
+            }
+            let lower = c.entrypoint.to_ascii_lowercase();
+            let app_id = lower.strip_prefix("shell:appsfolder\\").unwrap_or("");
+            !(app_id.starts_with("windows.immersivecontrolpanel_")
+                || file(&lower) == "systemsettings.exe")
+        });
+    }
     let apps: std::collections::HashSet<(String, String)> = out
         .iter()
         .filter(|c| c.mode == "app")
@@ -593,16 +614,24 @@ pub fn index_with_settings(
             })
             .flatten()
             .map(|target| file(&target));
-            [Some(file(&c.entrypoint)), c.icon.as_deref().map(file), target]
-                .into_iter()
-                .flatten()
-                .map(move |f| (title.clone(), f))
+            [
+                Some(file(&c.entrypoint)),
+                c.icon.as_deref().map(file),
+                target,
+            ]
+            .into_iter()
+            .flatten()
+            .map(move |f| (title.clone(), f))
         })
         .collect();
-    out.extend(settings.into_iter().filter(|setting| match program_of(setting) {
-        Some(program) => !apps.contains(&(fold(&setting.title), program)),
-        None => true,
-    }));
+    out.extend(
+        settings
+            .into_iter()
+            .filter(|setting| match program_of(setting) {
+                Some(program) => !apps.contains(&(fold(&setting.title), program)),
+                None => true,
+            }),
+    );
     registry::one_per_id(out)
 }
 
@@ -1064,7 +1093,9 @@ impl FirstRun {
         let fresh = !preferences::path(data_dir).exists();
         let forced = std::env::var_os("FLASHRAIL_FIRST_RUN").is_some();
         if forced && !fresh {
-            println!("[flashrail] FLASHRAIL_FIRST_RUN set: showing the welcome without writing anything");
+            println!(
+                "[flashrail] FLASHRAIL_FIRST_RUN set: showing the welcome without writing anything"
+            );
         }
         Self::new(fresh || forced, fresh)
     }
@@ -1150,12 +1181,7 @@ const SUMMON_SECTION: &str = "general";
 /// way in: it is said, and no window opens over it.
 pub fn report_summon_trouble(core: &'static core::Core, summon: &str, windows_key: bool) {
     let first_run = core.first_run.owed();
-    let taken = core
-        .hotkeys
-        .conflicts
-        .all()
-        .iter()
-        .any(|key| key == summon);
+    let taken = core.hotkeys.conflicts.all().iter().any(|key| key == summon);
 
     if !taken {
         return;
@@ -1300,7 +1326,10 @@ mod tests {
         for title in TITLES {
             let of = |mode: &str| index.iter().any(|c| c.title == title && c.mode == mode);
             assert!(of("setting"), "the catalog has no {title} setting");
-            assert!(of("app"), "the {title} application was deleted by the setting");
+            assert!(
+                of("app"),
+                "the {title} application was deleted by the setting"
+            );
         }
     }
 
@@ -1374,6 +1403,57 @@ mod tests {
             conflicts.all().is_empty(),
             "a key that bound is still reported as taken"
         );
+    }
+
+    #[test]
+    fn index_with_settings_folds_duplicate_uwp_settings_app() {
+        use crate::{index_with_settings, CommandRecord};
+
+        let uwp_settings = CommandRecord {
+            id: "app:settings".into(),
+            extension: "app".into(),
+            extension_title: "Application".into(),
+            command: "settings".into(),
+            title: "Settings".into(),
+            subtitle: String::new(),
+            description: String::new(),
+            mode: "app".into(),
+            entrypoint:
+                r"shell:AppsFolder\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"
+                    .into(),
+            icon: None,
+            keywords: Vec::new(),
+            toggle: None,
+            panel: None,
+            preferences: serde_json::Value::Null,
+            manifest: None,
+            tuning: String::new().into(),
+        };
+        let ms_settings = CommandRecord {
+            id: "setting:ms-settings".into(),
+            extension: "setting".into(),
+            extension_title: "Windows Settings".into(),
+            command: "ms-settings".into(),
+            title: "Settings".into(),
+            subtitle: "System".into(),
+            description: String::new(),
+            mode: "setting".into(),
+            entrypoint: "ms-settings:".into(),
+            icon: None,
+            keywords: Vec::new(),
+            toggle: None,
+            panel: None,
+            preferences: serde_json::Value::Null,
+            manifest: None,
+            tuning: String::new().into(),
+        };
+        let combined = index_with_settings(vec![uwp_settings], vec![ms_settings]);
+        let settings_rows: Vec<&str> = combined
+            .iter()
+            .filter(|c| c.title == "Settings")
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(settings_rows, vec!["setting:ms-settings"]);
     }
 
     /// One refused key does not hide another.

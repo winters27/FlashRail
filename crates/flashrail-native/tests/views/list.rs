@@ -1,10 +1,10 @@
 //! The list as drawn: headings over its groups, the section keys, where the selection scrolls
 //! it, and the file icons it asks the brain for.
 
-use gpui::{size, TestAppContext};
 use flashrail_core::launcher::list::Line;
 use flashrail_core::launcher::marks::Icon;
 use flashrail_native::ui::brain::BrainCall;
+use gpui::{size, TestAppContext};
 
 use crate::{open, row, Launcher};
 
@@ -58,8 +58,8 @@ fn the_list_is_drawn_under_headings_and_the_section_keys_step_through_them(
     assert_eq!(launcher.selected(), 0);
 }
 
-/// A row's source is set on a 14 px line, as v0.4.8's `.source` was, not GPUI's default of
-/// about 1.6 times its size.
+/// A row's source matches `TITLE_LINE` (20 px) inside `.items_center()` so Taffy's
+/// `overflow_hidden` boxes keep the source and title on the same optical baseline.
 #[gpui::test]
 fn a_rows_source_sits_on_a_14_px_line(cx: &mut TestAppContext) {
     let mut launcher = open(
@@ -76,7 +76,11 @@ fn a_rows_source_sits_on_a_14_px_line(cx: &mut TestAppContext) {
         .cx
         .debug_bounds("source-0")
         .expect("the row's source");
-    assert_eq!(f32::from(source.size.height), 14.0, "the source's line");
+    assert_eq!(
+        f32::from(source.size.height),
+        20.0,
+        "the source matches TITLE_LINE (20 px) for baseline alignment with the title"
+    );
 }
 
 #[gpui::test]
@@ -229,7 +233,12 @@ fn a_forgotten_file_icon_leaves_the_texture_atlas(cx: &mut TestAppContext) {
     // Real PNGs, each its own bytes: a small square in a colour of its own.
     let png = |n: u32| {
         let mut square = tiny_skia::Pixmap::new(16, 16).expect("a pixmap");
-        square.fill(tiny_skia::Color::from_rgba8(n as u8, (n >> 8) as u8, 7, 255));
+        square.fill(tiny_skia::Color::from_rgba8(
+            n as u8,
+            (n >> 8) as u8,
+            7,
+            255,
+        ));
         square.encode_png().expect("a PNG")
     };
     let brain = std::sync::Arc::new(flashrail_native::ui::brain::FakeBrain::new());
@@ -327,7 +336,10 @@ fn a_rows_icon_is_drawn_at_the_tiles_size_in_device_pixels(cx: &mut TestAppConte
     large.fill(tiny_skia::Color::from_rgba8(20, 40, 160, 255));
     let brain = std::sync::Arc::new(flashrail_native::ui::brain::FakeBrain::new());
     brain.set_rows(vec![file]);
-    brain.set_icon("C:\\steam.exe", Ok(Some(large.encode_png().expect("a PNG"))));
+    brain.set_icon(
+        "C:\\steam.exe",
+        Ok(Some(large.encode_png().expect("a PNG"))),
+    );
     let launcher = crate::open_over(cx, brain);
     for _ in 0..3 {
         launcher.view.update(launcher.cx, |_, cx| cx.notify());
@@ -349,7 +361,9 @@ fn a_rows_icon_is_drawn_at_the_tiles_size_in_device_pixels(cx: &mut TestAppConte
          samples it down"
     );
     assert!(
-        launcher.cx.update(|window, _| window.has_image_atlas_entry(&image)),
+        launcher
+            .cx
+            .update(|window, _| window.has_image_atlas_entry(&image)),
         "the picture the row draws is not the one in the window's atlas"
     );
 }
@@ -476,7 +490,10 @@ fn a_hidden_launcher_keeps_the_icons_on_screen_under_pressure(cx: &mut TestAppCo
     put_away(&mut launcher);
     trim(&mut launcher, Trim::Background);
     let marks = kept(&mut launcher, &image).2;
-    assert!(marks > 0, "no mark was drawn, so the trim's keeping of marks is not read");
+    assert!(
+        marks > 0,
+        "no mark was drawn, so the trim's keeping of marks is not read"
+    );
     assert_eq!(
         kept(&mut launcher, &image),
         (true, true, marks, true),
@@ -517,7 +534,10 @@ fn a_pressure_trim_while_shown_waits_for_the_hide(cx: &mut TestAppContext) {
     use flashrail_core::resources::Trim;
     let (mut launcher, image, _) = drawn_icon(cx);
     trim(&mut launcher, Trim::Pressure);
-    assert!(kept(&mut launcher, &image).1, "a shown launcher let an icon go");
+    assert!(
+        kept(&mut launcher, &image).1,
+        "a shown launcher let an icon go"
+    );
     // Read in the same turn as the hide: GPUI's test window, unlike a hidden one, would draw
     // the rows again at the next park and ask for their icons.
     let view = launcher.view.clone();
@@ -554,7 +574,11 @@ fn a_pressure_trim_kept_for_the_hide_is_dropped_when_memory_recovers(cx: &mut Te
             window.has_image_atlas_entry(&image),
         )
     });
-    assert_eq!(after, (true, true), "the hide let go what memory no longer asked for");
+    assert_eq!(
+        after,
+        (true, true),
+        "the hide let go what memory no longer asked for"
+    );
 }
 
 /// A 64-pixel PNG of one color.
@@ -605,7 +629,11 @@ fn a_row_draws_the_icon_the_brain_holds_in_its_first_frame(cx: &mut TestAppConte
             .update(|window, _| window.has_image_atlas_entry(&image)),
         "the row's picture is not in the window's atlas"
     );
-    assert_eq!((strength, arrived), (1.0, None), "an icon drawn with its row faded in");
+    assert_eq!(
+        (strength, arrived),
+        (1.0, None),
+        "an icon drawn with its row faded in"
+    );
     assert_eq!(
         brain.waiting_asks(),
         1,
@@ -635,9 +663,9 @@ fn an_icon_that_comes_late_fades_in(cx: &mut TestAppContext) {
     brain.let_asks_go();
     launcher.cx.run_until_parked();
     launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
-    let (tally, arrived) = launcher
-        .view
-        .read_with(launcher.cx, |view, _| (view.icon_tally(), view.icon_arrived(path)));
+    let (tally, arrived) = launcher.view.read_with(launcher.cx, |view, _| {
+        (view.icon_tally(), view.icon_arrived(path))
+    });
     assert_eq!((tally.of, tally.with, tally.late), (1, 0, 1), "{tally:?}");
     let arrived = arrived.expect("the late icon's first frame");
     let strength = |launcher: &mut Launcher, ms: u64| {
@@ -645,10 +673,19 @@ fn an_icon_that_comes_late_fades_in(cx: &mut TestAppContext) {
             view.icon_strength(path, arrived + std::time::Duration::from_millis(ms))
         })
     };
-    assert!(strength(&mut launcher, 0) < 0.1, "a late icon came in at full strength");
+    assert!(
+        strength(&mut launcher, 0) < 0.1,
+        "a late icon came in at full strength"
+    );
     let half = strength(&mut launcher, 50);
-    assert!(half > 0.3 && half < 1.0, "half way in, the icon is drawn at {half}");
-    assert!(strength(&mut launcher, 100) >= 0.999, "the fade did not end at 100 ms");
+    assert!(
+        half > 0.3 && half < 1.0,
+        "half way in, the icon is drawn at {half}"
+    );
+    assert!(
+        strength(&mut launcher, 100) >= 0.999,
+        "the fade did not end at 100 ms"
+    );
     // The landing draw found the icon fading, so it asked for the frame after it.
     assert!(
         launcher
@@ -784,7 +821,11 @@ fn the_first_row_starts_right_under_the_search_rows_line(cx: &mut TestAppContext
         matches!(first_line(&mut launcher), Some(Line::Heading(_))),
         "the results start with no heading"
     );
-    assert_eq!(top(&mut launcher), under + HEADING_FIRST, "with a letter typed");
+    assert_eq!(
+        top(&mut launcher),
+        under + HEADING_FIRST,
+        "with a letter typed"
+    );
 }
 
 /// The footer offers Open only with something for Enter to do: not with no row, and not on the
@@ -819,7 +860,10 @@ fn open_is_offered_only_with_something_to_open(cx: &mut TestAppContext) {
     );
     brain.set_rows(vec![gap_row(flashrail_core::files::Missing::Absent)]);
     launcher.typed("i");
-    assert!(drawn(&mut launcher, "footer-open"), "Turn on is not offered");
+    assert!(
+        drawn(&mut launcher, "footer-open"),
+        "Turn on is not offered"
+    );
 }
 
 /// A search that fails shows why in place of the list: no row of the query before it stays on
@@ -966,13 +1010,23 @@ fn the_digits_show_only_while_ctrl_is_held(cx: &mut gpui::TestAppContext) {
         launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
         launcher.cx.debug_bounds(selector).is_some()
     };
-    assert!(!drawn(&mut launcher, "badge-0"), "a digit shows with Ctrl up");
-    launcher.cx.simulate_modifiers_change(gpui::Modifiers::control());
+    assert!(
+        !drawn(&mut launcher, "badge-0"),
+        "a digit shows with Ctrl up"
+    );
+    launcher
+        .cx
+        .simulate_modifiers_change(gpui::Modifiers::control());
     launcher.cx.run_until_parked();
     assert!(drawn(&mut launcher, "badge-0") && drawn(&mut launcher, "badge-1"));
-    launcher.cx.simulate_modifiers_change(gpui::Modifiers::default());
+    launcher
+        .cx
+        .simulate_modifiers_change(gpui::Modifiers::default());
     launcher.cx.run_until_parked();
-    assert!(!drawn(&mut launcher, "badge-0"), "a digit stayed with Ctrl let go");
+    assert!(
+        !drawn(&mut launcher, "badge-0"),
+        "a digit stayed with Ctrl let go"
+    );
     launcher.pressed("ctrl-2");
     assert!(
         launcher
@@ -981,5 +1035,114 @@ fn the_digits_show_only_while_ctrl_is_held(cx: &mut gpui::TestAppContext) {
             .any(|call| matches!(call, BrainCall::Open(id, _) if id == "app:Files")),
         "Ctrl and 2 did not open the second row: {:?}",
         launcher.calls()
+    );
+}
+
+/// On a cold launch with an empty query and untouched selection, background scanners finishing
+/// must keep the launcher pinned at row 0 (`scroll_top = 0.0`) rather than chasing the bootstrap
+/// row down past newly loaded Windows Settings. Once the user moves selection, an index update
+/// still follows the chosen row.
+#[gpui::test]
+fn cold_root_list_stays_at_top_when_index_populates(cx: &mut gpui::TestAppContext) {
+    let brain = std::sync::Arc::new(flashrail_native::ui::brain::FakeBrain::new());
+    let bootstrap = row("flashrail-setting", "Action keys", "", "FlashRail Settings");
+    brain.set_rows(vec![bootstrap.clone()]);
+    let mut launcher = crate::open_over(cx, brain.clone());
+    launcher
+        .cx
+        .simulate_resize(gpui::size(gpui::px(750.), gpui::px(475.)));
+    launcher.cx.update(|window, _| window.refresh());
+    launcher.cx.run_until_parked();
+    assert_eq!(launcher.selected(), 0);
+
+    let mut populated: Vec<_> = (0..25)
+        .map(|i| {
+            row(
+                "setting",
+                &format!("Setting {i:02}"),
+                "",
+                "Windows Settings",
+            )
+        })
+        .collect();
+    populated.push(bootstrap);
+    brain.set_rows(populated.clone());
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.index_changed(cx)));
+    launcher.cx.run_until_parked();
+
+    let (scroll_top, _) = launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.scroll());
+    assert_eq!(
+        launcher.selected(),
+        0,
+        "cold index population chased the bootstrap row instead of staying at row 0"
+    );
+    assert_eq!(
+        launcher.ids()[0],
+        "setting:Setting 00",
+        "top row should be the first newly populated root result"
+    );
+    assert_eq!(
+        scroll_top, 0.0,
+        "cold index population scrolled the untouched root list"
+    );
+
+    // Once the user moves selection, subsequent index updates follow their chosen row.
+    launcher.pressed("down");
+    assert_eq!(launcher.ids()[launcher.selected()], "setting:Setting 01");
+    let mut prepended = vec![row("app", "Alpha App", "", "Applications")];
+    prepended.extend(populated);
+    brain.set_rows(prepended);
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.index_changed(cx)));
+    launcher.cx.run_until_parked();
+    assert_eq!(
+        launcher.ids()[launcher.selected()],
+        "setting:Setting 01",
+        "user-chosen row should still be followed when the index updates"
+    );
+}
+
+/// When `hotkey.resetOnSummon` is enabled, summoning after typing a query and moving selection
+/// clears the field and returns selection + scroll cleanly to the top of the root list.
+#[gpui::test]
+fn reset_on_summon_clears_query_and_returns_to_root(cx: &mut gpui::TestAppContext) {
+    let brain = std::sync::Arc::new(flashrail_native::ui::brain::FakeBrain::new());
+    brain.set_reset_on_summon(true);
+    brain.set_rows(vec![
+        row("app", "Alpha", "", "Application"),
+        row("app", "Beta", "", "Application"),
+        row("app", "Gamma", "", "Application"),
+    ]);
+    let mut launcher = crate::open_over(cx, brain);
+    launcher.typed("be");
+    launcher.pressed("down");
+    assert_eq!(launcher.query(), "be");
+    assert_eq!(launcher.selected(), 1);
+
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|window, cx| view.update(cx, |v, cx| v.put_away(window, cx)));
+    launcher.cx.run_until_parked();
+    launcher
+        .cx
+        .update(|window, cx| view.update(cx, |v, cx| v.summoned(window, cx)));
+    launcher.cx.run_until_parked();
+
+    assert_eq!(
+        launcher.query(),
+        "",
+        "reset_on_summon must clear the previous query on summon"
+    );
+    assert_eq!(
+        launcher.selected(),
+        0,
+        "reset_on_summon must return selection to row 0"
     );
 }

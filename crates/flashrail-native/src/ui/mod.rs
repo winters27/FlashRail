@@ -1,6 +1,7 @@
 //! Everything Flashrail draws, and the UI thread's side of every request the brain makes.
 
 pub mod brain;
+pub mod confetti;
 pub mod dialog;
 pub mod drain;
 pub mod driver;
@@ -16,6 +17,7 @@ pub mod material;
 pub mod motion;
 pub mod paint;
 pub mod placed;
+pub mod settings;
 pub mod subclass;
 pub mod theme;
 #[cfg(test)]

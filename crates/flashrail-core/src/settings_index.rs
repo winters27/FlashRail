@@ -191,6 +191,24 @@ pub const SETTINGS: &[Setting] = &[
     s(
         "appearance",
         "Appearance",
+        "Visual effects",
+        "effects full reduced grain fringe spectral lighting",
+    ),
+    s(
+        "appearance",
+        "Appearance",
+        "Window mode",
+        "compact expanded bar mode window",
+    ),
+    s(
+        "appearance",
+        "Appearance",
+        "Show favorites in compact mode",
+        "favorites pinned icons compact bar",
+    ),
+    s(
+        "appearance",
+        "Appearance",
         "Rows before scrolling",
         "height size window rows",
     ),
@@ -517,6 +535,13 @@ pub const SETTINGS: &[Setting] = &[
         "learned names nicknames emoji search remember",
     ),
     // ----------------------------------------------------------- shortcuts
+    m(
+        "general",
+        "General",
+        "Open Flashrail with the Windows key",
+        "windows key win tap open summon start shortcut",
+        "mark:shortcuts",
+    ),
     m(
         "general",
         "General",
@@ -887,6 +912,19 @@ pub const SETTINGS: &[Setting] = &[
         "Maximum browser results",
         "browser limit count results pages",
     ),
+    s(
+        "websearch",
+        "Web",
+        "Fallback commands",
+        "fallback web search quick ai google duckduckgo engine",
+    ),
+    m(
+        "websearch",
+        "Web",
+        "Browser for web searches",
+        "browser default chrome edge firefox web search open",
+        "mark:browsers",
+    ),
     // --------------------------------------------------------------- files
     s(
         "files",
@@ -912,6 +950,30 @@ pub const SETTINGS: &[Setting] = &[
         "File Search",
         "Regular expression",
         "regex pattern",
+    ),
+    s(
+        "files",
+        "File Search",
+        "Follow .gitignore and .ignore rules",
+        "gitignore ignore rules skip repository build",
+    ),
+    s(
+        "files",
+        "File Search",
+        "Skip common junk folders",
+        "junk noise node_modules target build cache skip",
+    ),
+    s(
+        "files",
+        "File Search",
+        "Skip hidden files and folders",
+        "hidden dotfiles git dot skip",
+    ),
+    s(
+        "files",
+        "File Search",
+        "Excluded folders",
+        "exclude leave out ignore folders path skip",
     ),
     s(
         "files",

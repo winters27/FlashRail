@@ -459,6 +459,7 @@ impl Action for OpenCommandPreferences {
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
         crate::commands::settings::settings_window(ctx.core, Some("extensions"))?;
+        crate::commands::system::dismiss(ctx.core);
 
         Ok(Outcome::done(format!(
             "Opened the settings for {}.",
@@ -503,6 +504,7 @@ impl Action for SetGlobalShortcut {
      */
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
         crate::commands::settings::settings_window(ctx.core, Some("shortcuts"))?;
+        crate::commands::system::dismiss(ctx.core);
 
         Ok(Outcome::done(format!(
             "Pick a key for {} in Shortcuts.",

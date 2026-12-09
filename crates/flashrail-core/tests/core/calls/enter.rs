@@ -78,11 +78,16 @@ fn open() {
         "Enter on an answer did not copy it"
     );
 
-    let refused = run(row("flashrail:clipboard", "builtin", "Clipboard History", ""))
-        .expect("a view not drawn is refused, not failed");
+    let refused = run(row(
+        "flashrail:clipboard",
+        "builtin",
+        "Clipboard History",
+        "",
+    ))
+    .expect("a view not drawn is refused, not failed");
     assert_eq!(
         refused.message,
-        "The clipboard history is not in Flashrail yet"
+        "The clipboard history is not in FlashRail yet"
     );
     assert_eq!(refused.follow, Follow::NotDrawn);
 
@@ -108,10 +113,7 @@ fn open() {
     let asked = run(conversations()).expect("Conversations failed");
     assert_eq!(
         (asked.message.as_str(), asked.follow),
-        (
-            "Conversations is not in Flashrail yet",
-            Follow::NotDrawn
-        )
+        ("Conversations is not in FlashRail yet", Follow::NotDrawn)
     );
 
     assert_eq!(

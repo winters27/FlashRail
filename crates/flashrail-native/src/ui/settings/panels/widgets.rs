@@ -1,0 +1,520 @@
+//! Widgets Settings panel: one section per launcher chin widget (`Clock`,
+//! `World clock`, `Weather`) with geocoder lookup, direct latitude/longitude
+//! validation (`-90..=90`, `-180..=180`), and Fahrenheit/Celsius switcher.
+
+use gpui_kit::{
+    div, prelude::*, px, AnyElement, AppContext, Context, Div, FontWeight, SharedString,
+};
+
+use crate::ui::guard::polled;
+use crate::ui::settings::controls::{
+    editable_list, notice_banner, section, segmented, text_field, toggle, SegmentedOption,
+    ROW_PAD_X,
+};
+use crate::ui::settings::search::RowAnchor;
+use crate::ui::settings::SettingsView;
+
+/// Parses and validates a latitude (`-90..=90`) or longitude (`-180..=180`) string.
+pub fn parse_coordinate(raw: &str, is_latitude: bool) -> Result<f64, SharedString> {
+    let trimmed = raw.trim();
+    let value: f64 = trimmed.parse().map_err(|_| {
+        SharedString::from(if is_latitude {
+            "Enter a numeric latitude from -90 to 90."
+        } else {
+            "Enter a numeric longitude from -180 to 180."
+        })
+    })?;
+    let limit = if is_latitude { 90.0 } else { 180.0 };
+    if !value.is_finite() || value.abs() > limit {
+        return Err(SharedString::from(if is_latitude {
+            "A latitude runs from -90 to 90."
+        } else {
+            "A longitude runs from -180 to 180."
+        }));
+    }
+    Ok(value)
+}
+
+fn pin_widget(pinned: &mut Vec<String>, id: &str, on: bool) {
+    pinned.retain(|one| one != id);
+    if on {
+        pinned.push(id.to_string());
+    }
+}
+
+/// Renders the Widgets panel with all 5 `RowAnchor`s painted cleanly.
+pub fn render(
+    view: &SettingsView,
+    narrow: bool,
+    compact: bool,
+    cx: &mut Context<SettingsView>,
+) -> Div {
+    let t = view.tokens;
+    let w = &view.prefs.widgets;
+    let clock_pinned = w.pinned.iter().any(|p| p == "clock");
+    let world_pinned = w.pinned.iter().any(|p| p == "worldclock");
+    let weather_pinned = w.pinned.iter().any(|p| p == "weather");
+
+    // ------------------------------------------------------------------- Clock
+    let e_clock = cx.entity().downgrade();
+    let clock_row = view.row_anchor(
+        RowAnchor::WidgetsClock,
+        "Clock",
+        Some("Pin the local time along the bottom of the launcher.".into()),
+        toggle(
+            "widgets-pin-clock",
+            clock_pinned,
+            false,
+            &t,
+            move |next, _, cx| {
+                if let Some(v) = e_clock.upgrade() {
+                    v.update(cx, |view, cx| {
+                        view.update_prefs(|p| pin_widget(&mut p.widgets.pinned, "clock", next), cx);
+                    });
+                }
+            },
+        )
+        .into_any_element(),
+        narrow,
+        false,
+    );
+
+    let e_secs = cx.entity().downgrade();
+    let seconds_row = crate::ui::settings::controls::row(
+        None,
+        None,
+        None,
+        None,
+        "Count the seconds",
+        Some("Off by default to avoid redrawing the launcher every second while open.".into()),
+        toggle(
+            "widgets-clock-seconds",
+            w.seconds,
+            !clock_pinned,
+            &t,
+            move |next, _, cx| {
+                if let Some(v) = e_secs.upgrade() {
+                    v.update(cx, |view, cx| {
+                        view.update_prefs(|p| p.widgets.seconds = next, cx);
+                    });
+                }
+            },
+        )
+        .into_any_element(),
+        narrow,
+        false,
+        view.reduce_motion,
+        !clock_pinned,
+        &t,
+    );
+
+    let clock_section = section(
+        "Clock",
+        Some("Local date and time pinned in the launcher chin.".into()),
+        vec![clock_row.into_any_element(), seconds_row.into_any_element()],
+        &t,
+    );
+
+    // ------------------------------------------------------------- World clock
+    let e_world = cx.entity().downgrade();
+    let world_row = view.row_anchor(
+        RowAnchor::WidgetsWorldClock,
+        "World clock",
+        Some("Pin clocks for other cities using your PC's own Windows time zones.".into()),
+        toggle(
+            "widgets-pin-worldclock",
+            world_pinned,
+            false,
+            &t,
+            move |next, _, cx| {
+                if let Some(v) = e_world.upgrade() {
+                    v.update(cx, |view, cx| {
+                        view.update_prefs(
+                            |p| pin_widget(&mut p.widgets.pinned, "worldclock", next),
+                            cx,
+                        );
+                    });
+                }
+            },
+        )
+        .into_any_element(),
+        narrow,
+        false,
+    );
+
+    let e_city_add = cx.entity().downgrade();
+    let e_city_rm = cx.entity().downgrade();
+    let cities_header = view.row_anchor(
+        RowAnchor::WidgetsWorldClockCities,
+        "World clock cities",
+        Some("Type city or zone names Windows recognizes (e.g. Tokyo, Paris, Eastern).".into()),
+        div()
+            .when(narrow || compact, |this| this.w_full())
+            .when(!(narrow || compact), |this| this.w(px(280.0)))
+            .child(text_field(
+                "widgets-city-input",
+                &view.panels.widget_city_input,
+                false,
+                !world_pinned,
+                None,
+                None,
+                &t,
+                None,
+            ))
+            .into_any_element(),
+        narrow || compact,
+        !world_pinned,
+    );
+    let cities_list = if world_pinned {
+        div()
+            .w_full()
+            .px(px(ROW_PAD_X))
+            .pb(px(14.0))
+            .child(editable_list(
+                "widgets-world-cities",
+                &w.clocks,
+                "No world clock cities added yet.",
+                "Add city",
+                &t,
+                move |window, cx| {
+                    if let Some(v) = e_city_add.upgrade() {
+                        v.update(cx, |view, cx| {
+                            let city = view
+                                .panels
+                                .widget_city_input
+                                .read(cx)
+                                .value()
+                                .trim()
+                                .to_string();
+                            if city.is_empty() {
+                                return;
+                            }
+                            view.panels
+                                .widget_city_input
+                                .update(cx, |f, cx| f.set_value("", window, cx));
+                            view.update_prefs(
+                                |p| {
+                                    if !p
+                                        .widgets
+                                        .clocks
+                                        .iter()
+                                        .any(|c| c.eq_ignore_ascii_case(&city))
+                                    {
+                                        p.widgets.clocks.push(city);
+                                    }
+                                },
+                                cx,
+                            );
+                        });
+                    }
+                },
+                move |idx, _, cx| {
+                    if let Some(v) = e_city_rm.upgrade() {
+                        v.update(cx, |view, cx| {
+                            view.update_prefs(
+                                |p| {
+                                    if idx < p.widgets.clocks.len() {
+                                        p.widgets.clocks.remove(idx);
+                                    }
+                                },
+                                cx,
+                            );
+                        });
+                    }
+                },
+            ))
+    } else {
+        let note = if w.clocks.is_empty() {
+            "Pin World clock above to add cities.".to_string()
+        } else {
+            format!("Saved cities (unpinned): {}", w.clocks.join(", "))
+        };
+        div()
+            .w_full()
+            .px(px(ROW_PAD_X))
+            .pb(px(14.0))
+            .text_size(px(12.0))
+            .text_color(t.text_muted)
+            .opacity(0.6)
+            .child(note)
+    };
+
+    let world_section = section(
+        "World clock",
+        Some("Cities tick offline on Windows time zones; no network calls are made.".into()),
+        vec![
+            world_row.into_any_element(),
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(cities_header)
+                .child(cities_list)
+                .into_any_element(),
+        ],
+        &t,
+    );
+
+    // ----------------------------------------------------------------- Weather
+    let e_weather = cx.entity().downgrade();
+    let weather_row = view.row_anchor(
+        RowAnchor::WidgetsWeather,
+        "Weather",
+        Some("Pin current conditions for a place you choose below.".into()),
+        toggle(
+            "widgets-pin-weather",
+            weather_pinned,
+            false,
+            &t,
+            move |next, _, cx| {
+                if let Some(v) = e_weather.upgrade() {
+                    v.update(cx, |view, cx| {
+                        view.update_prefs(
+                            |p| pin_widget(&mut p.widgets.pinned, "weather", next),
+                            cx,
+                        );
+                    });
+                }
+            },
+        )
+        .into_any_element(),
+        narrow,
+        false,
+    );
+
+    let place_summary = if w.place.name.trim().is_empty() {
+        "No place set yet. Search by city name or enter coordinates directly.".to_string()
+    } else if w.place.region.trim().is_empty() {
+        format!(
+            "Current: {} ({:.3}, {:.3})",
+            w.place.name, w.place.latitude, w.place.longitude
+        )
+    } else {
+        format!(
+            "Current: {}, {} ({:.3}, {:.3})",
+            w.place.name, w.place.region, w.place.latitude, w.place.longitude
+        )
+    };
+
+    let e_find = cx.entity().downgrade();
+    let place_row = view.row_anchor(
+        RowAnchor::WidgetsWeatherPlace,
+        "Where the weather is for",
+        Some(place_summary.into()),
+        div()
+            .when(narrow || compact, |this| this.w_full())
+            .when(!(narrow || compact), |this| this.w(px(320.0)))
+            .flex()
+            .when(narrow || compact, |this| this.flex_col())
+            .items_center()
+            .gap(px(8.0))
+            .child(div().flex_1().min_w_0().w_full().child(text_field(
+                "widgets-weather-search",
+                &view.panels.weather_search_input,
+                false,
+                !weather_pinned,
+                None,
+                None,
+                &t,
+                None,
+            )))
+            .when(weather_pinned, |this| {
+                this.child(
+                    view.panel_button("widgets-weather-find", "Find", move |window, cx| {
+                        if let Some(v) = e_find.upgrade() {
+                            let window_handle = window.window_handle();
+                            v.update(cx, |view, cx| {
+                                let query = view
+                                    .panels
+                                    .weather_search_input
+                                    .read(cx)
+                                    .value()
+                                    .trim()
+                                    .to_string();
+                                if query.is_empty() {
+                                    return;
+                                }
+                                let brain = view.brain.clone();
+                                cx.spawn(async move |weak, cx| {
+                                    polled("settings weather find place", async move {
+                                        let res = brain.find_place(query).await;
+                                        let _ = cx.update_window(window_handle, |_, window, cx| {
+                                            if let Some(view) = weak.upgrade() {
+                                                view.update(cx, |view, cx| match res {
+                                                    Ok(found) => {
+                                                        view.panels.weather_error = None;
+                                                        view.panels
+                                                            .weather_search_input
+                                                            .update(cx, |f, cx| {
+                                                                f.set_value("", window, cx)
+                                                            });
+                                                        view.update_prefs(
+                                                            |p| p.widgets.place = found,
+                                                            cx,
+                                                        );
+                                                        view.panels.weather_dirty = false;
+                                                        let prefs = view.prefs.clone();
+                                                        view.panels
+                                                            .sync_from_prefs(&prefs, window, cx);
+                                                    }
+                                                    Err(err) => {
+                                                        view.panels.weather_error =
+                                                            Some(err.into());
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            }
+                                        });
+                                    })
+                                    .await
+                                })
+                                .detach();
+                            });
+                        }
+                    }),
+                )
+            })
+            .into_any_element(),
+        narrow || compact,
+        !weather_pinned,
+    );
+
+    let e_apply_coords = cx.entity().downgrade();
+    let coords_block = div()
+        .w_full()
+        .px(px(ROW_PAD_X))
+        .pb(px(14.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.text_secondary)
+                .child("Direct coordinates (Called / Latitude / Longitude)"),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .when(narrow || compact, |this| this.flex_col())
+                .gap(px(8.0))
+                .child(div().flex_1().min_w_0().child(text_field(
+                    "widgets-place-name",
+                    &view.panels.weather_name_input,
+                    false,
+                    !weather_pinned,
+                    None,
+                    None,
+                    &t,
+                    None,
+                )))
+                .child(div().w(px(110.0)).max_w_full().child(text_field(
+                    "widgets-place-lat",
+                    &view.panels.weather_lat_input,
+                    true,
+                    !weather_pinned,
+                    None,
+                    None,
+                    &t,
+                    None,
+                )))
+                .child(div().w(px(110.0)).max_w_full().child(text_field(
+                    "widgets-place-lon",
+                    &view.panels.weather_lon_input,
+                    true,
+                    !weather_pinned,
+                    None,
+                    None,
+                    &t,
+                    None,
+                )))
+                .when(weather_pinned && view.panels.weather_dirty, |this| {
+                    this.child(
+                        view.panel_button("widgets-place-apply", "Apply", move |_, cx| {
+                            if let Some(v) = e_apply_coords.upgrade() {
+                                v.update(cx, |view, cx| view.flush_weather_place(cx));
+                            }
+                        }),
+                    )
+                }),
+        )
+        .when_some(view.panels.weather_error.clone(), |this, err| {
+            this.child(notice_banner(err, true, &t))
+        });
+
+    let unit_val = if w.fahrenheit { "f" } else { "c" };
+    let unit_opts = [
+        SegmentedOption {
+            value: "f".into(),
+            label: "Fahrenheit".into(),
+        },
+        SegmentedOption {
+            value: "c".into(),
+            label: "Celsius".into(),
+        },
+    ];
+    let e_unit = cx.entity().downgrade();
+    let unit_row = crate::ui::settings::controls::row(
+        None,
+        None,
+        None,
+        None,
+        "Temperature scale",
+        Some("Units shown in the weather widget.".into()),
+        segmented(
+            "widgets-weather-unit",
+            &unit_opts,
+            unit_val,
+            !weather_pinned,
+            &t,
+            move |chosen, _, cx| {
+                let fahrenheit = chosen.as_ref() != "c";
+                if let Some(v) = e_unit.upgrade() {
+                    v.update(cx, |view, cx| {
+                        view.update_prefs(|p| p.widgets.fahrenheit = fahrenheit, cx);
+                    });
+                }
+            },
+        )
+        .into_any_element(),
+        narrow,
+        false,
+        view.reduce_motion,
+        !weather_pinned,
+        &t,
+    );
+
+    let weather_rows: Vec<AnyElement> = vec![
+        weather_row.into_any_element(),
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(place_row)
+            .child(coords_block)
+            .into_any_element(),
+        unit_row.into_any_element(),
+    ];
+
+    let weather_section = section(
+        "Weather",
+        Some("Only latitude and longitude are ever sent, and only for the place you name here. FlashRail never asks Windows where you are.".into()),
+        weather_rows,
+        &t,
+    );
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(div().w_full().pb(px(14.0)).child(notice_banner(
+            "Launcher chin widgets are not in the native app yet. Preferences saved here carry over when they arrive.",
+            false,
+            &t,
+        )))
+        .child(clock_section)
+        .child(world_section)
+        .child(weather_section)
+}

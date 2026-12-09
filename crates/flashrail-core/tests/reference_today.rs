@@ -368,6 +368,7 @@ fn today(roots: &[String], excluded: &[String]) -> Catalog {
         &CatalogScope {
             roots: roots.iter().map(PathBuf::from).collect(),
             excluded: excluded.iter().map(PathBuf::from).collect(),
+            ..Default::default()
         },
         &Stop::default(),
     )
@@ -602,6 +603,7 @@ fn rule_inputs_match_ignore() {
         let scope = CatalogScope {
             roots: roots.iter().map(PathBuf::from).collect(),
             excluded: excluded.iter().map(PathBuf::from).collect(),
+            ..Default::default()
         };
         let walked: Vec<PathBuf> = folders
             .iter()

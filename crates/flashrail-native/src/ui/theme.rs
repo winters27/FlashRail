@@ -363,7 +363,12 @@ pub fn spectral_of(m: crate::ui::material::Material) -> crate::ui::launcher::Spe
 /// Spectral's question card: `--elevated` over a `--canvas` scrim at 0.6, a `--text-1` face for
 /// a confirm that takes nothing away, `--selected-fill` faces for Cancel and a destructive
 /// confirm, whose words are the semantic red (SECTION-CS3 4.2, SECTION-CE 10).
-fn spectral_card(s: &crate::ui::launcher::Spectral, text_1: Hsla, text_2: Hsla, danger: Hsla) -> CardInks {
+fn spectral_card(
+    s: &crate::ui::launcher::Spectral,
+    text_1: Hsla,
+    text_2: Hsla,
+    danger: Hsla,
+) -> CardInks {
     CardInks {
         scrim: s.canvas.opacity(0.6),
         face: s.elevated,
@@ -396,6 +401,15 @@ pub fn spectral_colours(frosted: bool) -> RowColours {
 
 /// [`spectral_colours`] with the material `m` (the pick shots draw each strength through this).
 pub fn spectral_colours_of(frosted: bool, m: crate::ui::material::Material) -> RowColours {
+    spectral_colours_with_glass(frosted, 1.0, m)
+}
+
+/// [`spectral_colours_of`] scaled by `glass` (`0.0` solid -> `1.0` material glass opacity).
+pub fn spectral_colours_with_glass(
+    frosted: bool,
+    glass: f32,
+    m: crate::ui::material::Material,
+) -> RowColours {
     let s = spectral_of(m);
     let clear = hsla(0., 0., 0., 0.);
     let white = |alpha| hsla(0., 0., 1., alpha);
@@ -448,7 +462,9 @@ pub fn spectral_colours_of(frosted: bool, m: crate::ui::material::Material) -> R
         keycap_drop: clear,
         keycap_drop_raised: clear,
         fill: if frosted {
-            hex(m.glass.tint).opacity(m.glass.opacity)
+            let g = glass.clamp(0.0, 1.0);
+            let alpha = 1.0 - (1.0 - m.glass.opacity) * g;
+            hex(m.glass.tint).opacity(alpha)
         } else {
             surface
         },
@@ -489,7 +505,11 @@ pub fn colours_shown(look: &flashrail_core::presenter::Look, shown: bool) -> Row
         let frosted = shown
             && look.backdrop != flashrail_core::preferences::Backdrop::None
             && look.effects == flashrail_core::preferences::Effects::Full;
-        return spectral_colours(frosted);
+        return spectral_colours_with_glass(
+            frosted,
+            look.glass_strength,
+            crate::ui::material::MATERIAL,
+        );
     }
     row_colours(look.theme, look.glass_strength)
 }
@@ -497,7 +517,7 @@ pub fn colours_shown(look: &flashrail_core::presenter::Look, shown: bool) -> Row
 /// The launcher's colours for `theme` at the glass strength `glass` (Spectral frosted).
 pub fn row_colours(theme: flashrail_core::preferences::Theme, glass: f32) -> RowColours {
     if theme == flashrail_core::preferences::Theme::Spectral {
-        return spectral_colours(true);
+        return spectral_colours_with_glass(true, glass, crate::ui::material::MATERIAL);
     }
     let p = palette(theme);
     let light = p.light;
@@ -700,20 +720,13 @@ pub fn apply(look: flashrail_core::presenter::Look, loaded: Loaded, cx: &mut App
     });
 }
 
-/// The caret's blink as Windows has it: each phase of the blink time, stopping once the caret
-/// timeout has passed since the last keystroke; steady when Windows does not blink it.
+/// The caret's blink as Windows has it: each phase of the blink time, continuing while focused
+/// rather than freezing solid after Windows' 5-second idle timeout; steady when Windows does not
+/// blink it.
 pub fn caret_blink(settings: flashrail_core::session::SystemSettings) -> CursorBlink {
     match settings.caret_blink_ms {
         None => CursorBlink::steady(),
-        Some(ms) => {
-            let blink = CursorBlink::blinking(std::time::Duration::from_millis(ms.into()));
-            match settings.caret_timeout_ms {
-                Some(timeout) => {
-                    blink.with_idle_timeout(std::time::Duration::from_millis(timeout.into()))
-                }
-                None => blink,
-            }
-        }
+        Some(ms) => CursorBlink::blinking(std::time::Duration::from_millis(ms.into())),
     }
 }
 
@@ -732,8 +745,8 @@ mod tests {
     use super::*;
     use flashrail_core::preferences::Theme;
 
-    /// The caret blinks at Windows' blink time and stops at its timeout; a caret Windows
-    /// does not blink is steady.
+    /// The caret blinks at Windows' blink time without freezing after Windows' 5-second idle
+    /// timeout; a caret Windows does not blink is steady.
     #[test]
     fn the_caret_blinks_as_windows_has_it() {
         use flashrail_core::session::SystemSettings;
@@ -745,7 +758,7 @@ mod tests {
         };
         let blink = caret_blink(windows);
         assert_eq!(blink.interval(), Some(Duration::from_millis(530)));
-        assert_eq!(blink.idle_timeout(), Some(Duration::from_secs(5)));
+        assert_eq!(blink.idle_timeout(), None);
         let forever = caret_blink(SystemSettings {
             caret_timeout_ms: None,
             ..windows

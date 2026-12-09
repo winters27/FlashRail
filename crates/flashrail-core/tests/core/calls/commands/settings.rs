@@ -251,7 +251,7 @@ fn the_window_mode_resizes_the_launcher() {
 /// none of them does not.
 #[test]
 fn a_change_to_how_the_launcher_is_drawn_restyles_it() {
-    use flashrail_core::preferences::{InterfaceFont, Theme};
+    use flashrail_core::preferences::{Effects, InterfaceFont, Theme};
     let temp = crate::support::data_dir();
     let built = core_in(temp.path());
     let core = built.core;
@@ -269,12 +269,13 @@ fn a_change_to_how_the_launcher_is_drawn_restyles_it() {
     let before = restyled(&built);
     save(next.clone());
     assert_eq!(restyled(&built), before, "a save that changed nothing drawn restyled");
-    let changes: [fn(&mut Preferences); 4] = [
+    let changes: [fn(&mut Preferences); 5] = [
         // Frost and Graphite share the backdrop's tint.
         |p| p.appearance.theme = Theme::Graphite,
         |p| p.appearance.glass_strength = 0.5,
         |p| p.appearance.chroma_strength = 1.5,
         |p| p.appearance.font = InterfaceFont::Inter,
+        |p| p.appearance.effects = Effects::Reduced,
     ];
     for (at, change) in changes.iter().enumerate() {
         change(&mut next);

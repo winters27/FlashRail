@@ -156,7 +156,8 @@ pub fn enter_words(
         Enter::KindPrimary => kind_primary_words(&row.mode).unwrap_or("Open"),
         // One of Flashrail's own settings opens at its panel; the command that opens the whole
         // window is a command.
-        Enter::View(_) if row.mode == "flashrail-setting" => "Open Setting",
+        Enter::OpenSettings(_) if row.mode == "flashrail-setting" => "Open Setting",
+        Enter::OpenSettings(_) => "Open Command",
         Enter::View("the conversation") => "Open Conversation",
         Enter::View(_) => "Open Command",
         Enter::Capture(_) => "Run Command",
@@ -195,7 +196,7 @@ pub fn enter_words(
         "Game" => "Open Game",
         "Command" if has_view => "Open Command",
         "Command" | "System Control" => "Run Command",
-        "Windows Setting" | "Flashrail Setting" => "Open Setting",
+        "Windows Setting" | "FlashRail Setting" | "Flashrail Setting" => "Open Setting",
         "Control Panel" => "Open Control Panel Item",
         "Windows Tool" => "Open Windows Tool",
         "File" => "Open File",
@@ -291,7 +292,6 @@ pub fn legend(key: &str) -> String {
     .to_string()
 }
 
-
 /// What the Flashrail menu offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuItem {
@@ -348,14 +348,14 @@ pub const MENU: &[MenuEntry] = &[
     },
     MenuEntry {
         item: MenuItem::About,
-        label: "About Flashrail",
+        label: "About FlashRail",
         keys: &[],
         after_a_line: false,
         danger: false,
     },
     MenuEntry {
         item: MenuItem::Quit,
-        label: "Quit Flashrail",
+        label: "Quit FlashRail",
         keys: &[],
         after_a_line: true,
         danger: true,
@@ -466,7 +466,10 @@ mod tests {
         );
         assert_eq!(sentence("Could not open: x"), "Could not open: x");
         assert_eq!(sentence(""), "");
-        assert_eq!(sentence("\u{e9}chec de la mise \u{e0} jour"), "\u{c9}chec de la mise \u{e0} jour");
+        assert_eq!(
+            sentence("\u{e9}chec de la mise \u{e0} jour"),
+            "\u{c9}chec de la mise \u{e0} jour"
+        );
         assert_eq!(
             search_failed("the index is busy.").1,
             "The index is busy.",
@@ -640,9 +643,19 @@ mod tests {
         }
         assert_eq!(keycaps("Ctrl+Shift+F"), ["Ctrl", "Shift", "F"]);
         assert_eq!(keycaps("Super+E"), ["Win", "E"]);
-        let macos = ['\u{21b5}', '\u{232b}', '\u{2318}', '\u{2325}', '\u{21e7}', '\u{2303}', '\u{238b}'];
+        let macos = [
+            '\u{21b5}', '\u{232b}', '\u{2318}', '\u{2325}', '\u{21e7}', '\u{2303}', '\u{238b}',
+        ];
         for key in [
-            "Enter", "Backspace", "Escape", "Shift", "Ctrl", "Alt", "Super", "Delete", "Tab",
+            "Enter",
+            "Backspace",
+            "Escape",
+            "Shift",
+            "Ctrl",
+            "Alt",
+            "Super",
+            "Delete",
+            "Tab",
         ] {
             assert!(
                 !legend(key).contains(macos),
@@ -672,16 +685,36 @@ mod tests {
                 .unwrap_or_default()
         };
         for (one, said) in [
-            (row("app:code", "app", "Application", "Code"), "Open Application"),
+            (
+                row("app:code", "app", "Application", "Code"),
+                "Open Application",
+            ),
             (row("app:game", "app", "Game", "Hades"), "Open Game"),
             (
-                row("flashrail:clipboard", "builtin", "Command", "Clipboard History"),
+                row(
+                    "flashrail:clipboard",
+                    "builtin",
+                    "Command",
+                    "Clipboard History",
+                ),
                 "Open Command",
             ),
-            (row("flashrail:lock", "builtin", "Command", "Lock Screen"), "Run Command"),
-            (row("ext:x:view", "view", "Command", "Search Repos"), "Open Command"),
-            (row("ext:x:run", "no-view", "Command", "Toggle"), "Run Command"),
-            (row("system:wifi", "system", "System Control", "Wi-Fi"), "Run Command"),
+            (
+                row("flashrail:lock", "builtin", "Command", "Lock Screen"),
+                "Run Command",
+            ),
+            (
+                row("ext:x:view", "view", "Command", "Search Repos"),
+                "Open Command",
+            ),
+            (
+                row("ext:x:run", "no-view", "Command", "Toggle"),
+                "Run Command",
+            ),
+            (
+                row("system:wifi", "system", "System Control", "Wi-Fi"),
+                "Run Command",
+            ),
             (
                 row("setting:wifi", "setting", "Windows Setting", "Wi-Fi"),
                 "Open Setting",
@@ -695,26 +728,54 @@ mod tests {
                 "Open Windows Tool",
             ),
             (
-                row("flashrail-setting:x", "flashrail-setting", "Flashrail Setting", "Width"),
+                row(
+                    "flashrail-setting:x",
+                    "flashrail-setting",
+                    "FlashRail Setting",
+                    "Width",
+                ),
                 "Open Setting",
             ),
             (row("file:a", "file", "File", "a.txt"), "Open File"),
             (row("file:b", "file", "Folder", "b"), "Open Folder"),
             (row("url:a", "url", "Website", "a.com"), "Open Website"),
             (row("url:b", "url", "Bookmark", "b.com"), "Open Bookmark"),
-            (row("fallback:google", "websearch", "Command", "Google Search"), "Search Google"),
             (
-                row("fallback:duckduckgo", "websearch", "Command", "DuckDuckGo Search"),
+                row("fallback:google", "websearch", "Command", "Google Search"),
+                "Search Google",
+            ),
+            (
+                row(
+                    "fallback:duckduckgo",
+                    "websearch",
+                    "Command",
+                    "DuckDuckGo Search",
+                ),
                 "Search DuckDuckGo",
             ),
-            (row("fallback:quickAi", "websearch", "Command", "Quick AI"), "Ask Quick AI"),
+            (
+                row("fallback:quickAi", "websearch", "Command", "Quick AI"),
+                "Ask Quick AI",
+            ),
             (row("emoji:x", "emoji", "Emoji", "Fire"), "Paste"),
             (row("answer:x", "answer", "Answer", "4"), "Copy"),
-            (row("clipboard:1", "clipboard", "Picture", "Screenshot"), "Paste"),
-            (row("window:1", "window", "Window", "Notes"), "Switch to Window"),
-            (row("browser-tab:1", "browser-tab", "Tab", "Inbox"), "Switch to Tab"),
+            (
+                row("clipboard:1", "clipboard", "Picture", "Screenshot"),
+                "Paste",
+            ),
+            (
+                row("window:1", "window", "Window", "Notes"),
+                "Switch to Window",
+            ),
+            (
+                row("browser-tab:1", "browser-tab", "Tab", "Inbox"),
+                "Switch to Tab",
+            ),
             (row("note:x", "note", "Note", "Groceries"), "Open Note"),
-            (row("cli:x", "cli", "Application", "ffmpeg"), "Run in Terminal"),
+            (
+                row("cli:x", "cli", "Application", "ffmpeg"),
+                "Run in Terminal",
+            ),
         ] {
             assert_eq!(words(&one), said, "{} ({})", one.title, one.kind);
         }
@@ -729,12 +790,19 @@ mod tests {
         page.verb = Some("Open in Browser");
         assert_eq!(words(&page), "Open Page");
         assert_eq!(
-            enter_words(Some(&row("emoji:x", "emoji", "Emoji", "Fire")), Primary::Copy).as_deref(),
+            enter_words(
+                Some(&row("emoji:x", "emoji", "Emoji", "Fire")),
+                Primary::Copy
+            )
+            .as_deref(),
             Some("Copy")
         );
         assert_eq!(enter_words(None, Primary::Paste), None);
         assert_eq!(
-            enter_words(Some(&row("flashrail:file-search", "file-setup", "File", "x")), Primary::Paste),
+            enter_words(
+                Some(&row("flashrail:file-search", "file-setup", "File", "x")),
+                Primary::Paste
+            ),
             None
         );
     }
@@ -755,7 +823,10 @@ mod tests {
             ..Row::default()
         };
         let named = [
-            (row("x:1", "extensions-behind", "Command"), "Update Extensions"),
+            (
+                row("x:1", "extensions-behind", "Command"),
+                "Update Extensions",
+            ),
             (row("x:2", "snippet", "Snippet"), "Paste Snippet"),
             (row("x:3", "media", "Media"), "Play or Pause"),
             (row("x:4", "note", "Note"), "Open Note"),
@@ -763,12 +834,24 @@ mod tests {
             (row("x:6", "font", "Font"), "Copy Font Name"),
             (row("x:7", "display-mode", "Display Mode"), "Use This Mode"),
             (row("x:8", "terminal-profile", "Terminal"), "Open Terminal"),
-            (row("x:9", "conversation", "Conversation"), "Open Conversation"),
+            (
+                row("x:9", "conversation", "Conversation"),
+                "Open Conversation",
+            ),
             (row("x:10", "script", "Script"), "Open Command"),
             (row("x:11", "quicklink-arg", "Quicklink"), "Open Command"),
-            (row("flashrail:capture-area", "builtin", "Command"), "Run Command"),
-            (row("flashrail:settings", "builtin", "Command"), "Open Command"),
-            (row("x:12", "flashrail-setting", "Flashrail Setting"), "Open Setting"),
+            (
+                row("flashrail:capture-area", "builtin", "Command"),
+                "Run Command",
+            ),
+            (
+                row("flashrail:settings", "builtin", "Command"),
+                "Open Command",
+            ),
+            (
+                row("x:12", "flashrail-setting", "FlashRail Setting"),
+                "Open Setting",
+            ),
         ];
         for (one, said) in &named {
             assert_eq!(
@@ -779,10 +862,32 @@ mod tests {
             );
         }
         let modes = [
-            "emoji", "answer", "media", "note", "reminder", "font", "display-mode",
-            "extensions-behind", "flashrail-setting", "conversation", "script", "script-arg",
-            "snippet", "quicklink-arg", "file", "terminal-profile", "websearch", "url", "window",
-            "browser-tab", "app", "builtin", "view", "no-view", "setting", "clipboard",
+            "emoji",
+            "answer",
+            "media",
+            "note",
+            "reminder",
+            "font",
+            "display-mode",
+            "extensions-behind",
+            "flashrail-setting",
+            "conversation",
+            "script",
+            "script-arg",
+            "snippet",
+            "quicklink-arg",
+            "file",
+            "terminal-profile",
+            "websearch",
+            "url",
+            "window",
+            "browser-tab",
+            "app",
+            "builtin",
+            "view",
+            "no-view",
+            "setting",
+            "clipboard",
         ];
         for mode in modes {
             let one = row(&format!("{mode}:x"), mode, "Whatever");

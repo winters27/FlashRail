@@ -104,7 +104,8 @@ pub const PANELS: &[Panel] = &[
         // Private mode is shown here, and is in `NOT_RESET` rather than here:
         // it is a fact about the machine, overriding the clipboard, dictation
         // and capture at once, and resetting it would turn recording back on.
-        sections: &["general"],
+        // Double-tap modifier (`taps`) lives on General beside the summon keys.
+        sections: &["general", "taps"],
         // The rows General draws from the hotkey section: the two keys that
         // open the launcher and the three switches about what a summon does.
         fields: &[
@@ -138,11 +139,9 @@ pub const PANELS: &[Panel] = &[
     Panel {
         id: "shortcuts",
         // Not the hotkey section: none of its keys are drawn here. See
-        // `Panel::fields`.
+        // `Panel::fields`. `taps` lives on General and `aliases` lives on Advanced.
         sections: &[
             "bindings",
-            "aliases",
-            "taps",
             "hyper",
             "actionKeys",
             "navigation",
@@ -208,6 +207,12 @@ pub const PANELS: &[Panel] = &[
     Panel {
         id: "mcp",
         sections: &["mcp"],
+        fields: &[],
+    },
+    Panel {
+        id: "advanced",
+        // Per-command aliases are edited inside the Advanced index browser.
+        sections: &["aliases"],
         fields: &[],
     },
 ];
@@ -1727,10 +1732,16 @@ mod tests {
     fn assert_migrated(patch: &Value, what: &str) {
         use crate::preferences::{EXCLUDED_BY_DEFAULT, FIRST_DEFAULTS};
         let (back, _) = apply(&Preferences::default(), patch).expect("it applies");
-        assert_eq!(back.appearance.visible_rows, 9, "{what}: ten rows became nine");
+        assert_eq!(
+            back.appearance.visible_rows, 9,
+            "{what}: ten rows became nine"
+        );
         for folder in &EXCLUDED_BY_DEFAULT[FIRST_DEFAULTS..] {
             assert!(
-                back.files.excluded_folders.iter().any(|held| held == folder),
+                back.files
+                    .excluded_folders
+                    .iter()
+                    .any(|held| held == folder),
                 "{what}: {folder} was not given: {:?}",
                 back.files.excluded_folders
             );
@@ -1995,7 +2006,7 @@ mod tests {
     #[test]
     fn a_panel_with_nothing_to_reset_says_so() {
         assert!(reset(&Preferences::default(), "about").is_err());
-        assert!(reset(&Preferences::default(), "advanced").is_err());
+        assert!(reset(&Preferences::default(), "advanced").is_ok());
         assert!(reset(&Preferences::default(), "quicklinks").is_err());
         assert!(reset(&Preferences::default(), "nonsense").is_err());
     }

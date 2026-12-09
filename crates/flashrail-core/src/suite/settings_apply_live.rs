@@ -272,3 +272,47 @@ fn walking_the_script_folders_again_changes_the_commands() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn changing_visual_effects_triggers_a_live_restyle() {
+    let before = crate::preferences::Appearance::default();
+    let mut after = before.clone();
+    assert!(!crate::commands::settings::look_changed(&before, &after));
+
+    after.effects = crate::preferences::Effects::Reduced;
+    assert!(
+        crate::commands::settings::look_changed(&before, &after),
+        "changing appearance.effects must restyle open windows live"
+    );
+}
+
+#[test]
+fn d332_skip_switches_trigger_a_file_index_rescope() {
+    let before = Preferences::default();
+
+    let mut rules_off = before.clone();
+    rules_off.files.follow_ignore_rules = false;
+    assert!(Redo::asks_the_disk(&before, &rules_off));
+    let scope = Redo::between(&before, &rules_off)
+        .file_roots
+        .expect("turning follow_ignore_rules off asks for a rescope");
+    assert!(!scope.skips.rules);
+    assert!(scope.skips.junk);
+    assert!(scope.skips.hidden);
+
+    let mut junk_off = before.clone();
+    junk_off.files.skip_junk_folders = false;
+    assert!(Redo::asks_the_disk(&before, &junk_off));
+    let scope = Redo::between(&before, &junk_off)
+        .file_roots
+        .expect("turning skip_junk_folders off asks for a rescope");
+    assert!(!scope.skips.junk);
+
+    let mut hidden_off = before.clone();
+    hidden_off.files.skip_hidden = false;
+    assert!(Redo::asks_the_disk(&before, &hidden_off));
+    let scope = Redo::between(&before, &hidden_off)
+        .file_roots
+        .expect("turning skip_hidden off asks for a rescope");
+    assert!(!scope.skips.hidden);
+}

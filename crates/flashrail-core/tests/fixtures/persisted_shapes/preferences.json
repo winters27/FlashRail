@@ -168,7 +168,10 @@
       "%SystemDrive%\\$GetCurrent",
       "%SystemDrive%\\Windows10Upgrade"
     ],
-    "index": true
+    "index": true,
+    "followIgnoreRules": true,
+    "skipJunkFolders": true,
+    "skipHidden": true
   },
   "browsers": {
     "enabled": true,
