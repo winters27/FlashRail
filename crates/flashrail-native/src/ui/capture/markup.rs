@@ -17,8 +17,9 @@ use std::sync::Arc;
 
 use flashrail_core::commands::system;
 use flashrail_core::markup::{
-    edit, Annotation, AnnotationKind, ArrowHead, EditOp, EditableMarkup, History, OutputFrame,
-    Point2, Rect, Rgba, StepLook, StepShape, Stroke, Tool, PALETTES,
+    edit, output_frame_label, output_frame_margin, output_frame_size, Annotation, AnnotationKind,
+    EditOp, EditableMarkup, History, MarkLook, MarkStyle, OutputFrame, Palettes, Point2, Rect,
+    Rgba, StepLook, StepShape, Stroke, Tool,
 };
 use flashrail_core::preferences::Screenshot as ScreenshotPrefs;
 use flashrail_core::presenter::Look;
@@ -54,6 +55,10 @@ pub struct OpenedMarkup {
 #[derive(Clone, Debug)]
 enum ActiveDrag {
     Drawing(Annotation),
+    HighlightBox {
+        start: Point2,
+        current: Point2,
+    },
     Moving {
         index: usize,
         last_pt: Point2,
@@ -63,6 +68,15 @@ enum ActiveDrag {
     Cropping {
         start: Point2,
         current: Point2,
+    },
+}
+
+#[derive(Clone, Debug)]
+enum ViewOp {
+    Core,
+    Frame {
+        before: OutputFrame,
+        after: OutputFrame,
     },
 }
 
@@ -80,15 +94,16 @@ pub struct MarkupView {
     /// Live annotations, undo/redo history, active selection & drag.
     pub annotations: Vec<Annotation>,
     pub history: History,
+    undo_stack: Vec<ViewOp>,
+    redo_stack: Vec<ViewOp>,
     pub selected_index: Option<usize>,
     drag: Option<ActiveDrag>,
     /// Active tool & tool styling.
+    pub select_mode: bool,
     pub tool: Tool,
     pub palette_idx: usize,
     pub color: Rgba,
     pub thickness: f32,
-    pub filled: bool,
-    pub arrow_head: ArrowHead,
     pub step_shape: StepShape,
     step_from: u32,
     pub next_step: u32,
@@ -162,14 +177,15 @@ impl MarkupView {
             stale_images: Vec::new(),
             annotations,
             history: History::new(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
             selected_index: None,
             drag: None,
+            select_mode: false,
             tool: Tool::from_pref(&prefs.tool),
             palette_idx: 0,
             color,
             thickness: (prefs.weight.clamp(2, 12)) as f32,
-            filled: prefs.fill,
-            arrow_head: ArrowHead::from_pref(&prefs.tip),
             step_shape: StepShape::Ringed,
             step_from,
             next_step: step_from,
@@ -241,8 +257,11 @@ impl MarkupView {
         };
         self.annotations = annotations;
         self.history = History::new();
+        self.undo_stack.clear();
+        self.redo_stack.clear();
         self.selected_index = None;
         self.drag = None;
+        self.select_mode = false;
         self.frame = frame;
         self.crop = crop;
         self.crop_draft = None;
@@ -269,9 +288,12 @@ impl MarkupView {
         cx: &mut Context<Self>,
     ) {
         self.annotations = annotations;
+        self.select_mode = false;
         self.tool = tool;
         self.frame = frame;
         self.crop_draft = crop_draft;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
         self.recompute_next_step();
         self.rerender_composite();
         cx.notify();
@@ -321,7 +343,7 @@ impl MarkupView {
             Some((_, _, cw, ch)) => (cw.max(1) as u32, ch.max(1) as u32),
             None => (self.base.width, self.base.height),
         };
-        self.frame.framed_size(bw, bh)
+        output_frame_size(self.frame, bw, bh)
     }
 
     /// Computes `(draw_x, draw_y, draw_w, draw_h, scale)` of the composite image inside the studio viewport.
@@ -348,11 +370,7 @@ impl MarkupView {
         let (dx, dy, _, _, scale) = self.image_layout();
         let local_x = wx - self.canvas_origin.0 - dx;
         let local_y = wy - self.canvas_origin.1 - dy;
-        let margin = match self.frame {
-            OutputFrame::None => 0.0,
-            OutputFrame::Border => OutputFrame::BORDER_PX as f32,
-            OutputFrame::Shadow => OutputFrame::SHADOW_MARGIN_PX as f32,
-        };
+        let margin = output_frame_margin(self.frame);
         let (min_x, min_y, max_x, max_y) = match self.crop {
             Some((x, y, w, h)) => (
                 x as f32,
@@ -370,11 +388,7 @@ impl MarkupView {
 
     fn image_to_canvas_rect(&self, r: Rect) -> (f32, f32, f32, f32) {
         let (dx, dy, _, _, scale) = self.image_layout();
-        let margin = match self.frame {
-            OutputFrame::None => 0.0,
-            OutputFrame::Border => OutputFrame::BORDER_PX as f32,
-            OutputFrame::Shadow => OutputFrame::SHADOW_MARGIN_PX as f32,
-        };
+        let margin = output_frame_margin(self.frame);
         let (cx, cy) = self.crop.map(|(x, y, _, _)| (x as f32, y as f32)).unwrap_or((0.0, 0.0));
         (
             dx + (r.x - cx + margin) * scale,
@@ -386,32 +400,59 @@ impl MarkupView {
 
     // ----------------------------------------------------------------- Actions
 
+    fn record_core(&mut self, op: EditOp) {
+        self.history.record(op);
+        self.undo_stack.push(ViewOp::Core);
+        self.redo_stack.clear();
+    }
+
     pub fn undo(&mut self, cx: &mut Context<Self>) {
-        if let Some(op) = self.history.undo(&mut self.annotations) {
-            match op {
-                EditOp::Crop { before, .. } => self.crop = before,
-                EditOp::Frame { before, .. } => self.frame = before,
-                _ => {}
+        let Some(entry) = self.undo_stack.pop() else {
+            return;
+        };
+        match entry {
+            ViewOp::Frame { before, after } => {
+                self.frame = before;
+                self.redo_stack.push(ViewOp::Frame { before, after });
             }
-            self.selected_index = None;
-            self.recompute_next_step();
-            self.rerender_composite();
-            cx.notify();
+            ViewOp::Core => {
+                if let Some(op) = self.history.undo(&mut self.annotations) {
+                    if let EditOp::Crop { before, .. } = op {
+                        let full = (0, 0, self.base.width as i32, self.base.height as i32);
+                        self.crop = (before != full).then_some(before);
+                    }
+                    self.redo_stack.push(ViewOp::Core);
+                }
+            }
         }
+        self.selected_index = None;
+        self.recompute_next_step();
+        self.rerender_composite();
+        cx.notify();
     }
 
     pub fn redo(&mut self, cx: &mut Context<Self>) {
-        if let Some(op) = self.history.redo(&mut self.annotations) {
-            match op {
-                EditOp::Crop { after, .. } => self.crop = after,
-                EditOp::Frame { after, .. } => self.frame = after,
-                _ => {}
+        let Some(entry) = self.redo_stack.pop() else {
+            return;
+        };
+        match entry {
+            ViewOp::Frame { before, after } => {
+                self.frame = after;
+                self.undo_stack.push(ViewOp::Frame { before, after });
             }
-            self.selected_index = None;
-            self.recompute_next_step();
-            self.rerender_composite();
-            cx.notify();
+            ViewOp::Core => {
+                if let Some(op) = self.history.redo(&mut self.annotations) {
+                    if let EditOp::Crop { after, .. } = op {
+                        self.crop = Some(after);
+                    }
+                    self.undo_stack.push(ViewOp::Core);
+                }
+            }
         }
+        self.selected_index = None;
+        self.recompute_next_step();
+        self.rerender_composite();
+        cx.notify();
     }
 
     pub fn clear_all(&mut self, cx: &mut Context<Self>) {
@@ -419,7 +460,7 @@ impl MarkupView {
             return;
         }
         let wiped = std::mem::take(&mut self.annotations);
-        self.history.record(EditOp::Clear { annotations: wiped });
+        self.record_core(EditOp::Clear { annotations: wiped });
         self.selected_index = None;
         self.recompute_next_step();
         self.rerender_composite();
@@ -432,10 +473,11 @@ impl MarkupView {
         }
         let before = self.frame;
         self.frame = frame;
-        self.history.record(EditOp::Frame {
+        self.undo_stack.push(ViewOp::Frame {
             before,
             after: frame,
         });
+        self.redo_stack.clear();
         self.rerender_composite();
         cx.notify();
     }
@@ -455,13 +497,13 @@ impl MarkupView {
     }
 
     fn delete_selected(&mut self, cx: &mut Context<Self>) {
-        if self.tool != Tool::Select {
+        if !self.select_mode {
             return;
         }
         if let Some(idx) = self.selected_index.take() {
             if idx < self.annotations.len() {
                 let removed = self.annotations.remove(idx);
-                self.history.record(EditOp::Delete {
+                self.record_core(EditOp::Delete {
                     index: idx,
                     annotation: removed,
                 });
@@ -476,13 +518,17 @@ impl MarkupView {
         let Some(draft) = self.crop_draft.take() else {
             return;
         };
-        let before = self.crop;
-        let clamped = edit::clamp_crop(draft, self.base.width as i32, self.base.height as i32);
-        self.crop = clamped;
-        self.history.record(EditOp::Crop {
-            before,
-            after: clamped,
-        });
+        let full = (0, 0, self.base.width as i32, self.base.height as i32);
+        let before = self.crop.unwrap_or(full);
+        if let Some(clamped) = edit::clamp_crop(draft, self.base.width as i32, self.base.height as i32)
+        {
+            self.crop = Some(clamped);
+            self.record_core(EditOp::Crop {
+                before,
+                after: clamped,
+            });
+        }
+        self.select_mode = false;
         self.tool = Tool::Arrow;
         self.rerender_composite();
         cx.notify();
@@ -494,10 +540,15 @@ impl MarkupView {
         };
         let trimmed = text.trim();
         if !trimmed.is_empty() {
-            let ann = Annotation::text(self.color, pos, trimmed, (self.thickness * 4.5).clamp(16.0, 36.0));
+            let ann = Annotation::text_sized(
+                self.color,
+                pos,
+                trimmed,
+                (self.thickness * 4.5).clamp(16.0, 36.0),
+            );
             let idx = self.annotations.len();
             self.annotations.push(ann.clone());
-            self.history.record(EditOp::Add {
+            self.record_core(EditOp::Add {
                 index: idx,
                 annotation: ann,
             });
@@ -708,28 +759,31 @@ impl MarkupView {
             self.commit_text_draft(cx);
         }
 
-        match self.tool {
-            Tool::Select => {
-                if let Some(idx) = edit::hit_test_topmost(&self.annotations, pt) {
-                    self.selected_index = Some(idx);
-                    self.drag = Some(ActiveDrag::Moving {
-                        index: idx,
-                        last_pt: pt,
-                        total_dx: 0.0,
-                        total_dy: 0.0,
-                    });
-                } else {
-                    self.selected_index = None;
-                }
+        if self.select_mode {
+            if let Some(idx) = edit::hit_test_topmost(&self.annotations, pt) {
+                self.selected_index = Some(idx);
+                self.drag = Some(ActiveDrag::Moving {
+                    index: idx,
+                    last_pt: pt,
+                    total_dx: 0.0,
+                    total_dy: 0.0,
+                });
+            } else {
+                self.selected_index = None;
             }
+            cx.notify();
+            return;
+        }
+
+        match self.tool {
             Tool::Step => {
                 let num = self.next_step;
                 self.next_step = self.next_step.saturating_add(1);
                 let look = StepLook::recipe(self.step_shape, self.color);
-                let ann = Annotation::step(pt, num, look);
+                let ann = Annotation::step_styled(pt, num, look);
                 let idx = self.annotations.len();
                 self.annotations.push(ann.clone());
-                self.history.record(EditOp::Add {
+                self.record_core(EditOp::Add {
                     index: idx,
                     annotation: ann,
                 });
@@ -747,6 +801,13 @@ impl MarkupView {
                 });
                 self.crop_draft = Some((pt.x as i32, pt.y as i32, 0, 0));
             }
+            Tool::Highlight => {
+                self.selected_index = None;
+                self.drag = Some(ActiveDrag::HighlightBox {
+                    start: pt,
+                    current: pt,
+                });
+            }
             other => {
                 let stroke = Stroke {
                     color: self.color,
@@ -755,16 +816,14 @@ impl MarkupView {
                 let mark = match other {
                     Tool::Pen => Annotation::pen(stroke, pt),
                     Tool::Line => Annotation::line(stroke, pt),
-                    Tool::Arrow => Annotation::arrow(stroke, pt, self.arrow_head),
-                    Tool::Rectangle => Annotation::rectangle(stroke, pt, self.filled),
-                    Tool::Ellipse => Annotation::ellipse(stroke, pt, self.filled),
+                    Tool::Arrow => Annotation::arrow(stroke, pt),
+                    Tool::Rectangle => Annotation::rectangle(stroke, pt),
+                    Tool::Ellipse => Annotation::ellipse(stroke, pt),
                     Tool::Marker => Annotation::marker(stroke, pt, 150),
-                    Tool::Highlight => Annotation::highlight(self.color, pt),
-                    Tool::Pixelate => Annotation::pixelate(pt, (self.thickness * 2.5) as u32),
-                    Tool::Blur => Annotation::blur(pt, (self.thickness * 1.5) as u32),
+                    Tool::Pixelate => Annotation::pixelate(pt),
                     Tool::Spotlight => Annotation::spotlight(pt),
                     Tool::Magnify => Annotation::magnify(stroke, pt, self.magnify_zoom),
-                    Tool::Select | Tool::Step | Tool::Text | Tool::Crop => unreachable!(),
+                    Tool::Highlight | Tool::Step | Tool::Text | Tool::Crop => unreachable!(),
                 };
                 self.selected_index = None;
                 self.drag = Some(ActiveDrag::Drawing(mark));
@@ -797,6 +856,9 @@ impl MarkupView {
             Some(ActiveDrag::Drawing(mark)) => {
                 mark.extend(pt);
                 self.rerender_composite();
+            }
+            Some(ActiveDrag::HighlightBox { current, .. }) => {
+                *current = pt;
             }
             Some(ActiveDrag::Moving {
                 index,
@@ -847,9 +909,30 @@ impl MarkupView {
                 if !mark.is_degenerate() {
                     let idx = self.annotations.len();
                     self.annotations.push(mark.clone());
-                    self.history.record(EditOp::Add {
+                    self.record_core(EditOp::Add {
                         index: idx,
                         annotation: mark,
+                    });
+                    self.selected_index = None;
+                }
+                self.rerender_composite();
+            }
+            ActiveDrag::HighlightBox { start, current } => {
+                let rect = Rect::from_corners(start, current);
+                if rect.w >= 4.0 && rect.h >= 4.0 {
+                    let ann = Annotation::text_mark(
+                        vec![rect],
+                        MarkLook {
+                            style: MarkStyle::Marker,
+                            color: self.color.with_alpha(170),
+                            seed: 1,
+                        },
+                    );
+                    let idx = self.annotations.len();
+                    self.annotations.push(ann.clone());
+                    self.record_core(EditOp::Add {
+                        index: idx,
+                        annotation: ann,
                     });
                     self.selected_index = None;
                 }
@@ -862,7 +945,7 @@ impl MarkupView {
                 ..
             } => {
                 if total_dx.abs() > 0.5 || total_dy.abs() > 0.5 {
-                    self.history.record(EditOp::Move {
+                    self.record_core(EditOp::Move {
                         index,
                         dx: total_dx,
                         dy: total_dy,
@@ -940,14 +1023,17 @@ impl MarkupView {
             }
             key if !ctrl && !ev.keystroke.modifiers.alt && key.len() == 1 => {
                 if let Some(ch) = key.chars().next() {
-                    if let Some(t) = Tool::from_key(ch) {
+                    if ch.eq_ignore_ascii_case(&'s') {
+                        self.select_mode = true;
+                        self.crop_draft = None;
+                        cx.notify();
+                    } else if let Some(t) = Tool::from_key(ch) {
+                        self.select_mode = false;
                         self.tool = t;
                         if t != Tool::Crop {
                             self.crop_draft = None;
                         }
-                        if t != Tool::Select {
-                            self.selected_index = None;
-                        }
+                        self.selected_index = None;
                         cx.notify();
                     }
                 }
@@ -1128,7 +1214,7 @@ impl MarkupView {
                         SharedString::from("Undo"),
                         Some(ActionGlyph::Undo),
                         false,
-                        !self.history.can_undo(),
+                        self.undo_stack.is_empty(),
                         pal,
                         cx,
                         Box::new(|this, cx| this.undo(cx)),
@@ -1138,7 +1224,7 @@ impl MarkupView {
                         SharedString::from("Redo"),
                         Some(ActionGlyph::Redo),
                         false,
-                        !self.history.can_redo(),
+                        self.redo_stack.is_empty(),
                         pal,
                         cx,
                         Box::new(|this, cx| this.redo(cx)),
@@ -1248,12 +1334,93 @@ impl MarkupView {
                 inset: false,
             }]);
 
+        let select_active = self.select_mode;
+        let select_key = SharedString::from("mk-tool-Select");
+        let select_hovered = self.hovered_control.as_ref() == Some(&select_key);
+        let select_fg = if select_active {
+            pal.primary_fg
+        } else {
+            pal.text_muted
+        };
+        strip = strip
+            .child(
+                div()
+                    .id(select_key.clone())
+                    .w(px(30.0))
+                    .h(px(28.0))
+                    .rounded(px(7.0))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(if select_active {
+                        pal.primary_bg
+                    } else if select_hovered {
+                        pal.control_hover
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.0)
+                    })
+                    .on_hover(cx.listener(move |this, is_hovered, _, cx| {
+                        guard("markup select hover", || {
+                            let key = SharedString::from("mk-tool-Select");
+                            if *is_hovered {
+                                this.hovered_control = Some(key);
+                            } else if this.hovered_control.as_ref() == Some(&key) {
+                                this.hovered_control = None;
+                            }
+                            cx.notify();
+                        });
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            guard("markup select click", || {
+                                if this.text_draft.is_some() {
+                                    this.commit_text_draft(cx);
+                                }
+                                this.select_mode = true;
+                                this.crop_draft = None;
+                                cx.notify();
+                            });
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(
+                        gpui_kit::canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                let u = bounds.size.width / 14.0;
+                                let at = |x: f32, y: f32| {
+                                    gpui_kit::point(
+                                        bounds.origin.x + u * x,
+                                        bounds.origin.y + u * y,
+                                    )
+                                };
+                                let mut s = gpui_kit::PathBuilder::stroke(u * 1.35);
+                                s.move_to(at(3.0, 2.0));
+                                s.line_to(at(3.0, 11.2));
+                                s.line_to(at(5.8, 8.6));
+                                s.line_to(at(8.2, 12.2));
+                                s.line_to(at(9.6, 11.4));
+                                s.line_to(at(7.2, 7.8));
+                                s.line_to(at(10.8, 7.6));
+                                s.close();
+                                if let Ok(path) = s.build() {
+                                    window.paint_path(path, select_fg);
+                                }
+                            },
+                        )
+                        .size(px(14.0))
+                        .flex_none(),
+                    ),
+            )
+            .child(div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(pal.border));
+
         for (i, tool) in Tool::ALL.iter().copied().enumerate() {
-            // Subtle grouping dividers: Select | Shapes/Draw | Text/Step | Redact/Focus | Crop.
-            if matches!(i, 1 | 8 | 10 | 14) {
+            if matches!(i, 7 | 9 | 12) {
                 strip = strip.child(div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(pal.border));
             }
-            let active = self.tool == tool;
+            let active = !self.select_mode && self.tool == tool;
             let key = SharedString::from(format!("mk-tool-{}", tool.name()));
             let hovered = self.hovered_control.as_ref() == Some(&key);
             let kh = key.clone();
@@ -1301,13 +1468,12 @@ impl MarkupView {
                                 if this.text_draft.is_some() {
                                     this.commit_text_draft(cx);
                                 }
+                                this.select_mode = false;
                                 this.tool = tool;
                                 if tool != Tool::Crop {
                                     this.crop_draft = None;
                                 }
-                                if tool != Tool::Select {
-                                    this.selected_index = None;
-                                }
+                                this.selected_index = None;
                                 cx.notify();
                             });
                             cx.stop_propagation();
@@ -1319,7 +1485,11 @@ impl MarkupView {
 
         // Fixed active-tool / hovered-tool label chip right beside the icon strip
         // so every tool name & hotkey stays discoverable with zero layout shift.
-        let shown_tool = self.hovered_tool.unwrap_or(self.tool);
+        let shown_label: SharedString = match self.hovered_tool {
+            Some(t) => SharedString::from(t.label()),
+            None if self.select_mode => SharedString::from("Select (S)"),
+            None => SharedString::from(self.tool.label()),
+        };
         strip = strip
             .child(div().w(px(1.0)).h(px(18.0)).mx(px(4.0)).bg(pal.border))
             .child(
@@ -1335,7 +1505,7 @@ impl MarkupView {
                     .text_size(px(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(pal.text_muted)
-                    .child(shown_tool.label()),
+                    .child(shown_label),
             );
 
         div()
@@ -1353,7 +1523,7 @@ impl MarkupView {
         pal: &CapturePalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let palette = &PALETTES[self.palette_idx % PALETTES.len()];
+        let palette = &Palettes::ALL[self.palette_idx % Palettes::ALL.len()];
 
         // 1. Swatches (with 1px contrast ring on every disc so near-black & near-white never vanish)
         let inner_ring = hsla(0.0, 0.0, if pal.is_light { 0.0 } else { 1.0 }, 0.22);
@@ -1481,10 +1651,7 @@ impl MarkupView {
         }
 
         // 3. Contextual option (ONLY rendered for tools that have contextual options)
-        let has_ctx = matches!(
-            self.tool,
-            Tool::Arrow | Tool::Rectangle | Tool::Ellipse | Tool::Step | Tool::Magnify
-        );
+        let has_ctx = !self.select_mode && matches!(self.tool, Tool::Step | Tool::Magnify);
         let mut ctx_group = div()
             .flex()
             .items_center()
@@ -1493,115 +1660,6 @@ impl MarkupView {
             .rounded(px(8.0))
             .bg(pal.control);
         match self.tool {
-            Tool::Arrow => {
-                for head in ArrowHead::ALL {
-                    let active = self.arrow_head == head;
-                    let key = SharedString::from(format!("mk-head-{}", head.label()));
-                    let hovered = self.hovered_control.as_ref() == Some(&key);
-                    let kh = key.clone();
-                    let kl = key.clone();
-                    ctx_group = ctx_group.child(
-                        div()
-                            .id(key)
-                            .px(px(6.0))
-                            .py(px(3.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .bg(if active {
-                                pal.primary_bg
-                            } else if hovered {
-                                pal.control_hover
-                            } else {
-                                hsla(0.0, 0.0, 0.0, 0.0)
-                            })
-                            .text_size(px(11.0))
-                            .font_weight(if active {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_color(if active {
-                                pal.primary_fg
-                            } else {
-                                pal.text_muted
-                            })
-                            .on_hover(cx.listener(move |this, is_hovered, _, cx| {
-                                guard("head hover", || {
-                                    if *is_hovered {
-                                        this.hovered_control = Some(kh.clone());
-                                    } else if this.hovered_control.as_ref() == Some(&kl) {
-                                        this.hovered_control = None;
-                                    }
-                                    cx.notify();
-                                });
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    guard("head click", || {
-                                        this.arrow_head = head;
-                                        cx.notify();
-                                    });
-                                    cx.stop_propagation();
-                                }),
-                            )
-                            .child(head.label()),
-                    );
-                }
-            }
-            Tool::Rectangle | Tool::Ellipse => {
-                let key = SharedString::from("mk-fill-toggle");
-                let hovered = self.hovered_control.as_ref() == Some(&key);
-                let kh = key.clone();
-                let kl = key.clone();
-                ctx_group = ctx_group.child(
-                    div()
-                        .id(key)
-                        .px(px(7.0))
-                        .py(px(3.0))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .bg(if self.filled {
-                            pal.primary_bg
-                        } else if hovered {
-                            pal.control_hover
-                        } else {
-                            hsla(0.0, 0.0, 0.0, 0.0)
-                        })
-                        .text_size(px(11.0))
-                        .font_weight(if self.filled {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(if self.filled {
-                            pal.primary_fg
-                        } else {
-                            pal.text_muted
-                        })
-                        .on_hover(cx.listener(move |this, is_hovered, _, cx| {
-                            guard("fill hover", || {
-                                if *is_hovered {
-                                    this.hovered_control = Some(kh.clone());
-                                } else if this.hovered_control.as_ref() == Some(&kl) {
-                                    this.hovered_control = None;
-                                }
-                                cx.notify();
-                            });
-                        }))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                guard("fill click", || {
-                                    this.filled = !this.filled;
-                                    cx.notify();
-                                });
-                                cx.stop_propagation();
-                            }),
-                        )
-                        .child(if self.filled { "Filled" } else { "Outline" }),
-                );
-            }
             Tool::Step => {
                 for shape in [
                     StepShape::Disc,
@@ -1733,7 +1791,8 @@ impl MarkupView {
             .bg(pal.control);
         for f in OutputFrame::ALL {
             let active = self.frame == f;
-            let key = SharedString::from(format!("mk-frame-{}", f.label()));
+            let label = output_frame_label(f);
+            let key = SharedString::from(format!("mk-frame-{label}"));
             let hovered = self.hovered_control.as_ref() == Some(&key);
             let kh = key.clone();
             let kl = key.clone();
@@ -1779,7 +1838,7 @@ impl MarkupView {
                             cx.stop_propagation();
                         }),
                     )
-                    .child(f.label()),
+                    .child(label),
             );
         }
 
@@ -1834,7 +1893,7 @@ impl MarkupView {
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
                             guard("palette cycle", || {
-                                this.palette_idx = (this.palette_idx + 1) % PALETTES.len();
+                                this.palette_idx = (this.palette_idx + 1) % Palettes::ALL.len();
                                 cx.notify();
                             });
                             cx.stop_propagation();
@@ -1979,7 +2038,7 @@ impl Render for MarkupView {
         }
 
         // Selected annotation dashed outline in Select mode.
-        if self.tool == Tool::Select {
+        if self.select_mode {
             if let Some(idx) = self.selected_index {
                 if let Some(ann) = self.annotations.get(idx) {
                     let b = edit::bounds(ann);

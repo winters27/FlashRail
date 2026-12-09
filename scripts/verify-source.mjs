@@ -3690,16 +3690,39 @@ for (const file of walked(CORE_SRC)) {
 }
 
 const FONTS = /\.(woff2?|ttf|otf|eot)$/i;
+const ALLOWED_OFL_FONT =
+  /^crates\/flashrail-core\/src\/markup\/assets\/fonts\/(Geist-(Regular|Medium|SemiBold|Bold)|NotoSans-(Regular|SemiBold-subset))\.ttf$/;
+const OFL_FONT_LICENCE = "crates/flashrail-core/src/markup/assets/fonts/OFL.txt";
+
+function isAllowedTrackedFont(file, hasOfl) {
+  return hasOfl && ALLOWED_OFL_FONT.test(file);
+}
+
+if (
+  !isAllowedTrackedFont("crates/flashrail-core/src/markup/assets/fonts/Geist-Regular.ttf", true) ||
+  !isAllowedTrackedFont("crates/flashrail-core/src/markup/assets/fonts/NotoSans-SemiBold-subset.ttf", true) ||
+  isAllowedTrackedFont("crates/flashrail-core/src/markup/assets/fonts/Geist-Regular.ttf", false) ||
+  isAllowedTrackedFont("crates/flashrail-core/src/markup/assets/fonts/Other.ttf", true) ||
+  isAllowedTrackedFont("assets/fonts/extra.woff2", true)
+) {
+  fail("scripts/verify-source.mjs", null, "the tracked-font allowlist self-test failed");
+}
+
 const tracked = spawnSync("git", ["ls-files"], { encoding: "utf8" });
 
 if (tracked.status !== 0) {
   console.log("skip no git here, so the tracked-font check did not run");
 } else {
-  for (const file of tracked.stdout.split("\n").filter((f) => FONTS.test(f))) {
+  const hasOfl = existsSync(OFL_FONT_LICENCE);
+  for (const file of tracked.stdout
+    .split(/\r?\n/)
+    .map((f) => f.trim())
+    .filter((f) => FONTS.test(f))) {
+    if (isAllowedTrackedFont(file, hasOfl)) continue;
     fail(
       file,
       null,
-      "a font is tracked. Fonts are fetched by `npm run fonts`, never committed",
+      "a font is tracked. Fonts are fetched by `npm run fonts`, or allowed ONLY in the OFL markup set with OFL.txt beside them",
     );
   }
 }

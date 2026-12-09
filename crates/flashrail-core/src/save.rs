@@ -224,7 +224,7 @@ fn save_capture(
     Ok(path)
 }
 
-/// Writes `img` atomically to `path` (`.png` default, `.bmp` supported; JPEG/WebP/TIFF/ICO added in Card 2).
+/// Writes `img` atomically to `path` supporting PNG, JPEG, WebP, BMP, TIFF, and ICO.
 pub fn write_image(
     atomic_files: &AtomicFiles,
     path: PathBuf,
@@ -241,6 +241,22 @@ pub fn write_image(
                 .map_err(|e| format!("could not write `{}`: {e}", path.display()))?;
             return Ok(path);
         }
+        Some("jpg" | "jpeg") => {
+            write_jpeg(atomic_files, &path, img)?;
+            return Ok(path);
+        }
+        Some("webp") => {
+            write_via_image(atomic_files, &path, img, image::ImageFormat::WebP)?;
+            return Ok(path);
+        }
+        Some("tif" | "tiff") => {
+            write_via_image(atomic_files, &path, img, image::ImageFormat::Tiff)?;
+            return Ok(path);
+        }
+        Some("ico") => {
+            write_ico(atomic_files, &path, img)?;
+            return Ok(path);
+        }
         Some("png") => path,
         _ => {
             let mut named = path.into_os_string();
@@ -252,6 +268,59 @@ pub fn write_image(
         .write_atomic_by(&target, |file| write_png(img, file))
         .map_err(|e| format!("could not write `{}`: {e}", target.display()))?;
     Ok(target)
+}
+
+fn write_jpeg(atomic_files: &AtomicFiles, path: &Path, img: &RgbaImage) -> Result<(), String> {
+    let flat = frame::on_white(img);
+    let buf = image::RgbaImage::from_raw(flat.width, flat.height, flat.rgba)
+        .ok_or_else(|| "invalid image buffer for JPEG encode".to_string())?;
+    let rgb = image::DynamicImage::ImageRgba8(buf).to_rgb8();
+    atomic_files
+        .write_atomic_by(path, |file| {
+            let mut out = BufWriter::new(file);
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92)
+                .encode_image(&rgb)
+                .map_err(io::Error::other)?;
+            out.flush()
+        })
+        .map_err(|e| format!("could not write `{}`: {e}", path.display()))
+}
+
+fn write_via_image(
+    atomic_files: &AtomicFiles,
+    path: &Path,
+    img: &RgbaImage,
+    format: image::ImageFormat,
+) -> Result<(), String> {
+    let buf = image::RgbaImage::from_raw(img.width, img.height, img.rgba.clone())
+        .ok_or_else(|| "invalid image buffer for encode".to_string())?;
+    atomic_files
+        .write_atomic_by(path, |file| {
+            let mut out = BufWriter::new(file);
+            image::DynamicImage::ImageRgba8(buf.clone())
+                .write_to(&mut out, format)
+                .map_err(io::Error::other)?;
+            out.flush()
+        })
+        .map_err(|e| format!("could not write `{}`: {e}", path.display()))
+}
+
+fn write_ico(atomic_files: &AtomicFiles, path: &Path, img: &RgbaImage) -> Result<(), String> {
+    let (w, h) = (img.width.clamp(1, 256), img.height.clamp(1, 256));
+    let mut raw = image::RgbaImage::from_raw(img.width, img.height, img.rgba.clone())
+        .ok_or_else(|| "invalid image buffer for ICO encode".to_string())?;
+    if img.width > 256 || img.height > 256 {
+        raw = image::imageops::resize(&raw, w, h, image::imageops::FilterType::Lanczos3);
+    }
+    atomic_files
+        .write_atomic_by(path, |file| {
+            let mut out = BufWriter::new(file);
+            image::DynamicImage::ImageRgba8(raw.clone())
+                .write_to(&mut out, image::ImageFormat::Ico)
+                .map_err(io::Error::other)?;
+            out.flush()
+        })
+        .map_err(|e| format!("could not write `{}`: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -424,6 +493,29 @@ mod tests {
         let smaller = RgbaImage::from_pixel(2, 2, [1, 1, 1, 255]);
         let replaced = write_image(&atomic_files, dir.join("TWO.PNG"), &smaller).unwrap();
         assert_eq!(decode_png_dims(&replaced), (2, 2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn jpeg_webp_tiff_and_ico_encode_cleanly() {
+        let dir = scratch_dir("codecs");
+        let atomic_files = AtomicFiles::new();
+        let clear = RgbaImage::from_pixel(16, 12, [10, 20, 30, 0]);
+        for (ext, magic) in [
+            ("jpg", &[0xffu8, 0xd8][..]),
+            ("webp", b"RIFF"),
+            ("tiff", b"II*\0"),
+            ("ico", &[0x00, 0x00, 0x01, 0x00][..]),
+        ] {
+            let p = write_image(&atomic_files, dir.join(format!("shot.{ext}")), &clear).unwrap();
+            let bytes = std::fs::read(&p).unwrap();
+            assert!(!bytes.is_empty(), "{ext}");
+            if ext == "tiff" {
+                assert!(bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*"));
+            } else {
+                assert!(bytes.starts_with(magic), "{ext} magic mismatch: {:?}", &bytes[..4]);
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

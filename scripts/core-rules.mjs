@@ -303,6 +303,7 @@ export const WINRT_ENTRIES = [
   { file: "crates/flashrail-core/src/media.rs", fn: "play_pause" },
   { file: "crates/flashrail-core/src/media.rs", fn: "next" },
   { file: "crates/flashrail-core/src/ocr.rs", fn: "read_bgra" },
+  { file: "crates/flashrail-core/src/ocr.rs", fn: "read_words" },
   { file: "crates/flashrail-core/src/radios.rs", fn: "radios" },
   { file: "crates/flashrail-core/src/radios.rs", fn: "set_radio" },
 ];

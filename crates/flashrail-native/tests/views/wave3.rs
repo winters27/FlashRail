@@ -106,7 +106,7 @@ fn markup_studio_draws_undoes_redoes_and_switches_frames(cx: &mut TestAppContext
         .expect("builds markup view")
     });
 
-    let step = Annotation::step(
+    let step = Annotation::step_styled(
         Point2::new(80.0, 80.0),
         1,
         StepLook::recipe(StepShape::Ringed, Rgba::RED),

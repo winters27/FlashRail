@@ -21,7 +21,8 @@ use std::time::Duration;
 
 use flashrail_core::commands::system::{CaptureTarget, Purpose, Region};
 use flashrail_core::markup::{
-    Annotation, ArrowHead, OutputFrame, Point2, Rgba, StepLook, StepShape, Stroke, Tool,
+    Annotation, MarkLook, MarkStyle, OutputFrame, Point2, Rect, Rgba, StepLook, StepShape, Stroke,
+    Tool,
 };
 use flashrail_core::preferences::{AfterCapture, Appearance, Screenshot, Theme};
 use flashrail_core::presenter::Look;
@@ -494,7 +495,6 @@ fn sample_annotations() -> Vec<Annotation> {
             thickness: 4.0,
         },
         Point2::new(98.0, 148.0),
-        false,
     );
     rect.extend(Point2::new(470.0, 214.0));
 
@@ -504,32 +504,42 @@ fn sample_annotations() -> Vec<Annotation> {
             thickness: 4.0,
         },
         Point2::new(560.0, 128.0),
-        ArrowHead::Barbed,
     );
     arrow.extend(Point2::new(474.0, 178.0));
 
-    let mut hl = Annotation::highlight(Rgba::YELLOW, Point2::new(280.0, 250.0));
-    hl.extend(Point2::new(530.0, 276.0));
+    let hl = Annotation::text_mark(
+        vec![Rect {
+            x: 280.0,
+            y: 250.0,
+            w: 250.0,
+            h: 26.0,
+        }],
+        MarkLook {
+            style: MarkStyle::Marker,
+            color: Rgba::from_rgb_hex(0xFFE600),
+            seed: 1,
+        },
+    );
 
-    let mut pix = Annotation::pixelate(Point2::new(102.0, 358.0), 10);
+    let mut pix = Annotation::pixelate(Point2::new(102.0, 358.0));
     pix.extend(Point2::new(340.0, 412.0));
 
-    let step1 = Annotation::step(
+    let step1 = Annotation::step_styled(
         Point2::new(106.0, 126.0),
         1,
         StepLook::recipe(StepShape::Ringed, Rgba::RED),
     );
-    let step2 = Annotation::step(
+    let step2 = Annotation::step_styled(
         Point2::new(560.0, 118.0),
         2,
         StepLook::recipe(StepShape::Ringed, Rgba::from_rgb_hex(0x0A84FF)),
     );
-    let step3 = Annotation::step(
+    let step3 = Annotation::step_styled(
         Point2::new(360.0, 384.0),
         3,
-        StepLook::recipe(StepShape::Ringed, Rgba::GREEN),
+        StepLook::recipe(StepShape::Ringed, Rgba::from_rgb_hex(0x00B450)),
     );
-    let label = Annotation::text(
+    let label = Annotation::text_sized(
         Rgba::WHITE,
         Point2::new(420.0, 370.0),
         "REDACTED SECRET",

@@ -3,11 +3,12 @@
 //! Renders every [`AnnotationKind`] cleanly into a premultiplied RGBA
 //! `tiny_skia::Pixmap`, applies crop and [`OutputFrame`] (`Plain`, `Border`,
 //! `Shadow`), and encodes straight to PNG bytes for GPUI `Image::from_bytes`
-//! display, clipboard copy, save, upload, and pinning — with zero new crates.
+//! display, clipboard copy, save, upload, and pinning without extra crates.
 
 use flashrail_core::markup::{
-    freehand, magnify_radius, Annotation, AnnotationKind, ArrowHead, OutputFrame, Point2, Rect,
-    Rgba, StepLook, StepShape, STEP_BASE_RADIUS,
+    freehand, magnify_radius, output_frame_size, Annotation, AnnotationKind, ArrowHead,
+    OutputFrame, Point2, Rect, Rgba, StepLook, StepShape, FRAME_BORDER_PX,
+    FRAME_SHADOW_MARGIN_PX, STEP_BASE_RADIUS,
 };
 use tiny_skia::{
     BlendMode, Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint,
@@ -78,18 +79,15 @@ pub fn render_scene(
 ) -> Result<Pixmap, String> {
     let mut canvas = premul_pixmap_from_rgba(base)?;
 
-    // 1. Pixelate & Blur redaction marks operate directly on the base pixels first.
+    // 1. Pixelate redaction marks operate directly on the base pixels first.
     for ann in annotations {
-        match &ann.kind {
-            AnnotationKind::Pixelate {
-                start,
-                end,
-                block_size,
-            } => apply_pixelate(&mut canvas, Rect::from_corners(*start, *end), *block_size),
-            AnnotationKind::Blur { start, end, radius } => {
-                apply_box_blur(&mut canvas, Rect::from_corners(*start, *end), *radius);
-            }
-            _ => {}
+        if let AnnotationKind::Pixelate {
+            start,
+            end,
+            block_size,
+        } = &ann.kind
+        {
+            apply_pixelate(&mut canvas, Rect::from_corners(*start, *end), *block_size);
         }
     }
 
@@ -131,8 +129,10 @@ pub fn render_scene(
     // 4. All vector marks (highlights, markers, shapes, lines, arrows, pens, text, steps).
     for ann in annotations {
         match &ann.kind {
-            AnnotationKind::Highlight { color, start, end } => {
-                draw_filled_rect(&mut canvas, Rect::from_corners(*start, *end), *color, 4.0);
+            AnnotationKind::TextMark { rects, look } => {
+                for r in rects {
+                    draw_filled_rect(&mut canvas, *r, look.color, 4.0);
+                }
             }
             AnnotationKind::Marker { stroke, points } => {
                 draw_freehand(&mut canvas, points, stroke.color, stroke.thickness, true);
@@ -143,39 +143,24 @@ pub fn render_scene(
             AnnotationKind::Line { stroke, start, end } => {
                 draw_segment(&mut canvas, *start, *end, stroke.color, stroke.thickness);
             }
-            AnnotationKind::Arrow {
-                stroke,
-                start,
-                end,
-                head,
-            } => {
-                draw_arrow(&mut canvas, *start, *end, *head, stroke.color, stroke.thickness);
+            AnnotationKind::Arrow { stroke, start, end } => {
+                draw_arrow(&mut canvas, *start, *end, stroke.color, stroke.thickness);
             }
-            AnnotationKind::Rectangle {
-                stroke,
-                start,
-                end,
-                filled,
-            } => {
-                let r = Rect::from_corners(*start, *end);
-                if *filled {
-                    draw_filled_rect(&mut canvas, r, stroke.color, 3.0);
-                } else {
-                    draw_stroked_rect(&mut canvas, r, stroke.color, stroke.thickness);
-                }
+            AnnotationKind::Rectangle { stroke, start, end } => {
+                draw_stroked_rect(
+                    &mut canvas,
+                    Rect::from_corners(*start, *end),
+                    stroke.color,
+                    stroke.thickness,
+                );
             }
-            AnnotationKind::Ellipse {
-                stroke,
-                start,
-                end,
-                filled,
-            } => {
+            AnnotationKind::Ellipse { stroke, start, end } => {
                 draw_ellipse(
                     &mut canvas,
                     Rect::from_corners(*start, *end),
                     stroke.color,
                     stroke.thickness,
-                    *filled,
+                    false,
                 );
             }
             AnnotationKind::Text {
@@ -183,9 +168,8 @@ pub fn render_scene(
                 position,
                 text,
                 font_size,
-                backdrop,
             } => {
-                draw_text_mark(&mut canvas, *position, text, *color, *font_size, *backdrop);
+                draw_text_mark(&mut canvas, *position, text, *color, *font_size, false);
             }
             AnnotationKind::Step {
                 center,
@@ -195,7 +179,6 @@ pub fn render_scene(
                 draw_step_badge(&mut canvas, *center, *number, *look);
             }
             AnnotationKind::Pixelate { .. }
-            | AnnotationKind::Blur { .. }
             | AnnotationKind::Spotlight { .. }
             | AnnotationKind::Magnify { .. } => {}
         }
@@ -302,74 +285,6 @@ fn apply_pixelate(pixmap: &mut Pixmap, rect: Rect, block_size: u32) {
             bx = bx_end;
         }
         by = by_end;
-    }
-}
-
-fn apply_box_blur(pixmap: &mut Pixmap, rect: Rect, radius: u32) {
-    let (w, h) = (pixmap.width(), pixmap.height());
-    let Some((x0, y0, x1, y1)) = clamp_rect_u32(rect, w, h) else {
-        return;
-    };
-    let rw = (x1 - x0) as usize;
-    let rh = (y1 - y0) as usize;
-    let rad = (radius.clamp(2, 16)) as usize;
-    let mut src = vec![0u8; rw * rh * 4];
-    {
-        let data = pixmap.data();
-        for y in 0..rh {
-            let from = (((y0 as usize + y) * w as usize + x0 as usize) * 4) as usize;
-            let to = y * rw * 4;
-            src[to..to + rw * 4].copy_from_slice(&data[from..from + rw * 4]);
-        }
-    }
-    let mut tmp = vec![0u8; rw * rh * 4];
-    // 2-pass separable box blur approximates a clean Gaussian smoothly and quickly.
-    for _ in 0..2 {
-        // Horizontal pass.
-        for y in 0..rh {
-            let row = y * rw * 4;
-            for x in 0..rw {
-                let lo = x.saturating_sub(rad);
-                let hi = (x + rad).min(rw - 1);
-                let mut sum = [0u32; 4];
-                let count = (hi - lo + 1) as u32;
-                for sx in lo..=hi {
-                    let i = row + sx * 4;
-                    for c in 0..4 {
-                        sum[c] += u32::from(src[i + c]);
-                    }
-                }
-                let out = row + x * 4;
-                for c in 0..4 {
-                    tmp[out + c] = (sum[c] / count) as u8;
-                }
-            }
-        }
-        // Vertical pass.
-        for y in 0..rh {
-            let lo = y.saturating_sub(rad);
-            let hi = (y + rad).min(rh - 1);
-            let count = (hi - lo + 1) as u32;
-            for x in 0..rw {
-                let mut sum = [0u32; 4];
-                for sy in lo..=hi {
-                    let i = (sy * rw + x) * 4;
-                    for c in 0..4 {
-                        sum[c] += u32::from(tmp[i + c]);
-                    }
-                }
-                let out = (y * rw + x) * 4;
-                for c in 0..4 {
-                    src[out + c] = (sum[c] / count) as u8;
-                }
-            }
-        }
-    }
-    let data = pixmap.data_mut();
-    for y in 0..rh {
-        let to = (((y0 as usize + y) * w as usize + x0 as usize) * 4) as usize;
-        let from = y * rw * 4;
-        data[to..to + rw * 4].copy_from_slice(&src[from..from + rw * 4]);
     }
 }
 
@@ -500,7 +415,6 @@ fn draw_arrow(
     pixmap: &mut Pixmap,
     start: Point2,
     end: Point2,
-    head: ArrowHead,
     color: Rgba,
     width: f32,
 ) {
@@ -510,68 +424,17 @@ fn draw_arrow(
     if len < 2.0 {
         return;
     }
-    let ux = dx / len;
-    let uy = dy / len;
-    let px = -uy;
-    let py = ux;
-
-    let head_len = (width * 3.8).clamp(14.0, 38.0).min(len * 0.75);
-    let head_half_w = head_len * 0.46;
-
-    // Shorten shaft slightly for solid/barbed arrowheads so the tip stays needle-sharp.
-    let shaft_end = match head {
-        ArrowHead::Open => end,
-        ArrowHead::Solid | ArrowHead::Barbed => Point2::new(
-            end.x - ux * head_len * 0.58,
-            end.y - uy * head_len * 0.58,
-        ),
-    };
-    draw_segment(pixmap, start, shaft_end, color, width);
-
-    let left = Point2::new(
-        end.x - ux * head_len + px * head_half_w,
-        end.y - uy * head_len + py * head_half_w,
-    );
-    let right = Point2::new(
-        end.x - ux * head_len - px * head_half_w,
-        end.y - uy * head_len - py * head_half_w,
-    );
-
-    match head {
-        ArrowHead::Open => {
-            let mut pb = PathBuilder::new();
-            pb.move_to(left.x, left.y);
-            pb.line_to(end.x, end.y);
-            pb.line_to(right.x, right.y);
-            if let Some(path) = pb.finish() {
-                let paint = paint_of(color, BlendMode::SourceOver);
-                pixmap.stroke_path(&path, &paint, &stroke_of(width), Transform::identity(), None);
-            }
-        }
-        ArrowHead::Solid => {
-            let mut pb = PathBuilder::new();
-            pb.move_to(end.x, end.y);
-            pb.line_to(left.x, left.y);
-            pb.line_to(right.x, right.y);
-            pb.close();
-            if let Some(path) = pb.finish() {
-                let paint = paint_of(color, BlendMode::SourceOver);
-                pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
-            }
-        }
-        ArrowHead::Barbed => {
-            let notch = Point2::new(end.x - ux * head_len * 0.72, end.y - uy * head_len * 0.72);
-            let mut pb = PathBuilder::new();
-            pb.move_to(end.x, end.y);
-            pb.line_to(left.x, left.y);
-            pb.line_to(notch.x, notch.y);
-            pb.line_to(right.x, right.y);
-            pb.close();
-            if let Some(path) = pb.finish() {
-                let paint = paint_of(color, BlendMode::SourceOver);
-                pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
-            }
-        }
+    let [tip, left, notch, right] = ArrowHead::points(start, end, width);
+    draw_segment(pixmap, start, notch, color, width);
+    let mut pb = PathBuilder::new();
+    pb.move_to(tip.x, tip.y);
+    pb.line_to(left.x, left.y);
+    pb.line_to(notch.x, notch.y);
+    pb.line_to(right.x, right.y);
+    pb.close();
+    if let Some(path) = pb.finish() {
+        let paint = paint_of(color, BlendMode::SourceOver);
+        pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
     }
 }
 
@@ -1000,8 +863,8 @@ fn apply_output_frame(src: &Pixmap, frame: OutputFrame) -> Result<Pixmap, String
     match frame {
         OutputFrame::None => Ok(src.clone()),
         OutputFrame::Border => {
-            let b = OutputFrame::BORDER_PX;
-            let (nw, nh) = frame.framed_size(src.width(), src.height());
+            let b = FRAME_BORDER_PX;
+            let (nw, nh) = output_frame_size(frame, src.width(), src.height());
             let mut out = Pixmap::new(nw, nh)
                 .ok_or_else(|| "could not allocate bordered canvas".to_string())?;
             out.fill(Color::from_rgba8(32, 34, 42, 255));
@@ -1027,8 +890,8 @@ fn apply_output_frame(src: &Pixmap, frame: OutputFrame) -> Result<Pixmap, String
             Ok(out)
         }
         OutputFrame::Shadow => {
-            let m = OutputFrame::SHADOW_MARGIN_PX;
-            let (nw, nh) = frame.framed_size(src.width(), src.height());
+            let m = FRAME_SHADOW_MARGIN_PX;
+            let (nw, nh) = output_frame_size(frame, src.width(), src.height());
             let mut out = Pixmap::new(nw, nh)
                 .ok_or_else(|| "could not allocate shadow canvas".to_string())?;
             // Soft layered drop shadow behind the image on a transparent margin.
@@ -1090,14 +953,14 @@ pub fn synthetic_desktop_scene(width: u32, height: u32, light: bool) -> RgbaBuff
         h: (height as f32) * 0.74,
     };
     let card_bg = if light {
-        Rgba::opaque(252, 253, 255)
+        Rgba::new_opaque(252, 253, 255)
     } else {
-        Rgba::opaque(26, 29, 38)
+        Rgba::new_opaque(26, 29, 38)
     };
     let card_border = if light {
-        Rgba::opaque(205, 212, 224)
+        Rgba::new_opaque(205, 212, 224)
     } else {
-        Rgba::opaque(52, 56, 70)
+        Rgba::new_opaque(52, 56, 70)
     };
     draw_filled_rect(&mut pixmap, card, card_bg, 12.0);
     draw_stroked_rect(&mut pixmap, card, card_border, 1.5);
@@ -1112,9 +975,9 @@ pub fn synthetic_desktop_scene(width: u32, height: u32, light: bool) -> RgbaBuff
             h: 14.0,
         },
         if light {
-            Rgba::opaque(34, 42, 58)
+            Rgba::new_opaque(34, 42, 58)
         } else {
-            Rgba::opaque(216, 222, 234)
+            Rgba::new_opaque(216, 222, 234)
         },
         4.0,
     );
@@ -1152,9 +1015,9 @@ pub fn synthetic_desktop_scene(width: u32, height: u32, light: bool) -> RgbaBuff
                 h: 14.0,
             },
             if light {
-                Rgba::opaque(222, 227, 236)
+                Rgba::new_opaque(222, 227, 236)
             } else {
-                Rgba::opaque(44, 48, 62)
+                Rgba::new_opaque(44, 48, 62)
             },
             4.0,
         );
@@ -1183,9 +1046,9 @@ pub fn synthetic_desktop_scene(width: u32, height: u32, light: bool) -> RgbaBuff
                 h: 42.0,
             },
             if light {
-                Rgba::opaque(238, 242, 248)
+                Rgba::new_opaque(238, 242, 248)
             } else {
-                Rgba::opaque(34, 38, 50)
+                Rgba::new_opaque(34, 38, 50)
             },
             8.0,
         );
@@ -1206,33 +1069,36 @@ mod tests {
     #[test]
     fn renders_all_annotation_kinds_and_output_frames_cleanly() {
         let base = synthetic_desktop_scene(320, 200, false);
-        let mut arrow = Annotation::arrow(Stroke::default(), Point2::new(20.0, 20.0), ArrowHead::Barbed);
+        let mut arrow = Annotation::arrow(Stroke::default(), Point2::new(20.0, 20.0));
         arrow.extend(Point2::new(140.0, 90.0));
-        let mut rect = Annotation::rectangle(Stroke::default(), Point2::new(150.0, 20.0), false);
+        let mut rect = Annotation::rectangle(Stroke::default(), Point2::new(150.0, 20.0));
         rect.extend(Point2::new(260.0, 80.0));
-        let mut pix = Annotation::pixelate(Point2::new(30.0, 120.0), 8);
+        let mut pix = Annotation::pixelate(Point2::new(30.0, 120.0));
         pix.extend(Point2::new(100.0, 170.0));
-        let mut blur = Annotation::blur(Point2::new(110.0, 120.0), 4);
-        blur.extend(Point2::new(180.0, 170.0));
         let mut spot = Annotation::spotlight(Point2::new(140.0, 15.0));
         spot.extend(Point2::new(280.0, 110.0));
         let mut mag = Annotation::magnify(Stroke::default(), Point2::new(220.0, 145.0), 2);
         mag.extend(Point2::new(255.0, 145.0));
-        let step = Annotation::step(
+        let step = Annotation::step_styled(
             Point2::new(60.0, 60.0),
             1,
-            StepLook::recipe(StepShape::Ringed, Rgba::BLUE),
+            StepLook::recipe(StepShape::Ringed, Rgba::from_rgb_hex(0x0A84FF)),
         );
-        let text = Annotation::text(Rgba::WHITE, Point2::new(160.0, 95.0), "CHECK THIS", 16.0);
+        let text = Annotation::text_sized(
+            Rgba::WHITE,
+            Point2::new(160.0, 95.0),
+            "CHECK THIS",
+            16.0,
+        );
 
-        let marks = vec![arrow, rect, pix, blur, spot, mag, step, text];
+        let marks = vec![arrow, rect, pix, spot, mag, step, text];
         let png = render_scene_png(&base, &marks, None, OutputFrame::Shadow).expect("renders");
         assert!(png.starts_with(&[137, 80, 78, 71]), "valid PNG signature");
 
         let decoded = decode_png_rgba(&png).expect("decodes back");
         assert_eq!(
             (decoded.width, decoded.height),
-            OutputFrame::Shadow.framed_size(320, 200)
+            output_frame_size(OutputFrame::Shadow, 320, 200)
         );
         let _ = Tool::ALL;
     }

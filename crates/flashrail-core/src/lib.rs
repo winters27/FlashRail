@@ -93,6 +93,7 @@ pub mod profiles;
 pub mod profiles_store;
 pub mod qr;
 pub mod questions;
+pub mod read;
 pub mod quicklinks;
 pub mod radios;
 pub mod reach;

@@ -112,7 +112,7 @@ impl CapturePalette {
     }
 }
 
-/// Crisp 14x14 dp monochrome vector icon for each of the 15 Markup tools.
+/// Crisp 14x14 dp monochrome vector icon for each of the 13 Markup tools.
 pub fn tool_glyph(tool: Tool, colour: Hsla) -> impl IntoElement {
     canvas(
         |_, _, _| (),
@@ -121,16 +121,6 @@ pub fn tool_glyph(tool: Tool, colour: Hsla) -> impl IntoElement {
             let at = |x: f32, y: f32| point(bounds.origin.x + u * x, bounds.origin.y + u * y);
             let mut s = PathBuilder::stroke(u * 1.35);
             match tool {
-                Tool::Select => {
-                    s.move_to(at(3.0, 2.0));
-                    s.line_to(at(3.0, 11.2));
-                    s.line_to(at(5.8, 8.6));
-                    s.line_to(at(8.2, 12.2));
-                    s.line_to(at(9.6, 11.4));
-                    s.line_to(at(7.2, 7.8));
-                    s.line_to(at(10.8, 7.6));
-                    s.close();
-                }
                 Tool::Arrow => {
                     s.move_to(at(2.5, 11.5));
                     s.line_to(at(11.5, 2.5));
@@ -232,18 +222,6 @@ pub fn tool_glyph(tool: Tool, colour: Hsla) -> impl IntoElement {
                     s.line_to(at(11.6, 7.6));
                     s.line_to(at(11.6, 11.6));
                     s.line_to(at(7.6, 11.6));
-                    s.close();
-                }
-                Tool::Blur => {
-                    // Smooth curved teardrop (water droplet, not diamond).
-                    s.move_to(at(7.0, 2.0));
-                    s.line_to(at(10.3, 7.4));
-                    let segs = 10;
-                    for i in 0..=segs {
-                        let a = (i as f32 / segs as f32) * std::f32::consts::PI;
-                        let p = at(7.0 + a.cos() * 3.4, 8.2 + a.sin() * 3.4);
-                        s.line_to(p);
-                    }
                     s.close();
                 }
                 Tool::Spotlight => {
