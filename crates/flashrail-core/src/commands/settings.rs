@@ -91,6 +91,43 @@ pub async fn set_preferences(
         .map(drop)
 }
 
+/// The `screenshot` members that serialize to nothing while they hold their default.
+///
+/// Spelled out beside the merge because a missing key and a default value are the same
+/// thing to a person and different things to a JSON merge. A test keeps this list equal to
+/// every `skip_serializing_if` member of [`preferences::Screenshot`].
+const SKIPPED_WHEN_DEFAULT: [&str; 5] = ["stepStart", "capture", "folders", "record", "hotkeys"];
+
+/// The serialized default of each member in [`SKIPPED_WHEN_DEFAULT`].
+fn skipped_defaults() -> Vec<(&'static str, serde_json::Value)> {
+    let defaults = preferences::Screenshot::default();
+    [
+        ("stepStart", serde_json::to_value(defaults.step_start)),
+        ("capture", serde_json::to_value(&defaults.capture)),
+        ("folders", serde_json::to_value(&defaults.folders)),
+        ("record", serde_json::to_value(&defaults.record)),
+        ("hotkeys", serde_json::to_value(&defaults.hotkeys)),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| value.ok().map(|value| (key, value)))
+    .collect()
+}
+
+/// Writes the default of every skipped `screenshot` member that `root` leaves out, so the
+/// merge compares values on both sides instead of replacing a whole object whose key one
+/// side never wrote.
+fn insert_skipped_defaults(root: &mut serde_json::Value) {
+    let Some(shot) = root
+        .get_mut("screenshot")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    for (key, value) in skipped_defaults() {
+        shot.entry(key).or_insert(value);
+    }
+}
+
 /// Three-way JSON merge of `local` (edited from `base`) onto `authoritative`:
 /// every field unchanged between `base` and `local` keeps `authoritative`'s
 /// value, so concurrent outside writes (aliases, hidden commands, command
@@ -152,13 +189,16 @@ pub fn merge_preferences(
         local.clone()
     }
 
-    let (Ok(b), Ok(l), Ok(a)) = (
+    let (Ok(mut b), Ok(mut l), Ok(mut a)) = (
         serde_json::to_value(base),
         serde_json::to_value(local),
         serde_json::to_value(authoritative),
     ) else {
         return local.clone();
     };
+    insert_skipped_defaults(&mut b);
+    insert_skipped_defaults(&mut l);
+    insert_skipped_defaults(&mut a);
     serde_json::from_value(merge_value(&b, &l, &a)).unwrap_or_else(|_| local.clone())
 }
 
@@ -1953,5 +1993,86 @@ mod merge_tests {
             preferences::Theme::FrostLight,
             "concurrent theme change is preserved"
         );
+    }
+
+    #[test]
+    fn merge_keeps_an_outside_capture_change_and_an_editor_capture_change() {
+        let base = preferences::Preferences::default();
+
+        let mut local = base.clone();
+        local.screenshot.capture.marker_opacity = 120;
+
+        let mut authoritative = base.clone();
+        authoritative.screenshot.capture.confirm_on_close = true;
+
+        let merged = merge_preferences(&base, &local, &authoritative);
+        assert_eq!(
+            merged.screenshot.capture.marker_opacity, 120,
+            "the editor's change is kept"
+        );
+        assert!(
+            merged.screenshot.capture.confirm_on_close,
+            "the concurrent outside change is kept"
+        );
+    }
+
+    #[test]
+    fn merge_keeps_both_sides_of_every_skipped_member() {
+        let base = preferences::Preferences::default();
+
+        let mut local = base.clone();
+        local.screenshot.folders.save_directory = "C:\\Shots".to_string();
+        local.screenshot.hotkeys.scroll = "Ctrl+Shift+S".to_string();
+
+        let mut authoritative = base.clone();
+        authoritative.screenshot.folders.recordings_directory = "C:\\Clips".to_string();
+        authoritative.screenshot.hotkeys.record = "Ctrl+Shift+R".to_string();
+
+        let merged = merge_preferences(&base, &local, &authoritative);
+        assert_eq!(merged.screenshot.folders.save_directory, "C:\\Shots");
+        assert_eq!(merged.screenshot.folders.recordings_directory, "C:\\Clips");
+        assert_eq!(merged.screenshot.hotkeys.scroll, "Ctrl+Shift+S");
+        assert_eq!(merged.screenshot.hotkeys.record, "Ctrl+Shift+R");
+    }
+
+    #[test]
+    fn skipped_member_list_names_every_skip_serializing_if_member_of_screenshot() {
+        let source = include_str!("../preferences.rs");
+        let start = source
+            .find("pub struct Screenshot {")
+            .expect("Screenshot struct is in preferences.rs");
+        let body = &source[start..];
+        let end = body.find("\n}").expect("Screenshot struct closes");
+
+        let mut found = Vec::new();
+        let mut skipping = false;
+        for line in body[..end].lines() {
+            let line = line.trim();
+            if line.contains("skip_serializing_if") {
+                skipping = true;
+            } else if skipping && line.starts_with("pub ") {
+                let name = line["pub ".len()..].split(':').next().unwrap_or("").trim();
+                let mut camel = String::new();
+                for (index, part) in name.split('_').enumerate() {
+                    if index == 0 {
+                        camel.push_str(part);
+                    } else {
+                        let mut chars = part.chars();
+                        if let Some(first) = chars.next() {
+                            camel.push(first.to_ascii_uppercase());
+                            camel.push_str(chars.as_str());
+                        }
+                    }
+                }
+                found.push(camel);
+                skipping = false;
+            }
+        }
+
+        let mut listed: Vec<String> = SKIPPED_WHEN_DEFAULT.iter().map(|k| k.to_string()).collect();
+        found.sort();
+        listed.sort();
+        assert_eq!(found, listed);
+        assert_eq!(skipped_defaults().len(), SKIPPED_WHEN_DEFAULT.len());
     }
 }
