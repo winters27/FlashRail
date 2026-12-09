@@ -472,8 +472,7 @@ impl LauncherView {
     /// Enters the embedded Emoji Picker view, clearing the search field and
     /// fetching skin tone, recent emoji, and the full emoji corpus.
     pub fn open_emoji(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear_embedded_images(window, cx);
-        self.menu = None;
+        self.leave_current_mode(window, cx);
         self.panel = None;
         self.not_drawn = None;
         self.status.clear();

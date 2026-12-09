@@ -283,11 +283,16 @@ fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
                         if changes.preferences.is_some() {
                             view.read_keys(cx);
                             view.read_ai(cx);
+                            view.refresh_widgets(cx);
                             // Re-query the launcher so search-affecting preferences (sources,
                             // aliases, files, browsers, web search fallbacks) take effect right away,
                             // without overwriting root rows while an embedded sub-view is open.
-                            if matches!(view.mode(), ui::launcher::LauncherMode::Root) {
-                                view.search(cx);
+                            match view.mode() {
+                                ui::launcher::LauncherMode::Root => view.search(cx),
+                                ui::launcher::LauncherMode::Store(_) => {
+                                    view.store_preferences_changed(cx)
+                                }
+                                _ => {}
                             }
                         }
                         if changes.registry.is_some() {

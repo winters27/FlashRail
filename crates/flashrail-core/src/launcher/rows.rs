@@ -236,6 +236,18 @@ pub enum Enter {
     EmojiPicker,
     /// Opens the embedded Clipboard History view inside the launcher.
     Clipboard,
+    /// Opens the embedded App Volume view inside the launcher.
+    AppVolume,
+    /// Opens the embedded Processes view inside the launcher.
+    Processes,
+    /// Opens the embedded Window Controls ("Press On Screen") view inside the launcher.
+    WindowControls,
+    /// Opens the embedded Save Workspace naming mode inside the launcher.
+    SaveWorkspace,
+    /// Opens the embedded Widgets board inside the launcher.
+    Widgets,
+    /// Opens the embedded Extension Store inside the launcher.
+    Store { updates: bool },
     /// Opens the standalone AI Chat window.
     OpenAsk,
     /// Opens the standalone AI Chat window focused on saved conversations.
@@ -271,17 +283,9 @@ pub enum Capture {
 }
 
 /// The view the command `id` opens inside the launcher (v0.4.8's `openHere`), by the name the
-/// launcher says it by, when it opens one.
-pub fn view_of_id(id: &str) -> Option<&'static str> {
-    Some(match id {
-        "flashrail:appVolume" => "App Volume",
-        "flashrail:processes" => "Processes",
-        "flashrail:controls" => "Window Controls",
-        "flashrail:save-workspace" => "naming an arrangement",
-        "flashrail:widgets" => "Widgets",
-        "flashrail:store" | "flashrail:store-updates" => "the store",
-        _ => return None,
-    })
+/// launcher says it by, when it opens one that is not drawn natively yet.
+pub fn view_of_id(_id: &str) -> Option<&'static str> {
+    None
 }
 
 /// The builtins whose command opens Flashrail's settings window, by target, with the section each
@@ -348,6 +352,13 @@ pub fn enter(row: &Row) -> Enter {
     match row.id.as_str() {
         "flashrail:emoji" => return Enter::EmojiPicker,
         "flashrail:clipboard" => return Enter::Clipboard,
+        "flashrail:appVolume" => return Enter::AppVolume,
+        "flashrail:processes" => return Enter::Processes,
+        "flashrail:controls" => return Enter::WindowControls,
+        "flashrail:save-workspace" => return Enter::SaveWorkspace,
+        "flashrail:widgets" => return Enter::Widgets,
+        "flashrail:store" => return Enter::Store { updates: false },
+        "flashrail:store-updates" => return Enter::Store { updates: true },
         "flashrail:ask" => return Enter::OpenAsk,
         "flashrail:conversations" => return Enter::OpenConversations,
         "flashrail:capture-area" => return Enter::Capture(Capture::Area),
@@ -1080,7 +1091,32 @@ mod tests {
         );
         assert_eq!(
             enter(&of("flashrail:appVolume", "builtin")),
-            Enter::View("App Volume")
+            Enter::AppVolume
+        );
+        assert_eq!(
+            enter(&of("flashrail:processes", "builtin")),
+            Enter::Processes
+        );
+        assert_eq!(
+            enter(&of("flashrail:controls", "builtin")),
+            Enter::WindowControls
+        );
+        assert_eq!(
+            enter(&of("flashrail:save-workspace", "builtin")),
+            Enter::SaveWorkspace
+        );
+        assert_eq!(enter(&of("flashrail:widgets", "builtin")), Enter::Widgets);
+        assert_eq!(
+            enter(&of("flashrail:store", "builtin")),
+            Enter::Store { updates: false }
+        );
+        assert_eq!(
+            enter(&of("flashrail:store-updates", "builtin")),
+            Enter::Store { updates: true }
+        );
+        assert_eq!(
+            enter(&of("x", "script")),
+            Enter::View("a script's arguments and output")
         );
         assert_eq!(
             enter(&of("x", "conversation")),
@@ -1215,6 +1251,11 @@ mod tests {
             assert_eq!(crate::launcher::panel::view_of(action), None, "{action}");
         }
         assert_eq!(view_of_id("flashrail:ask"), None);
-        assert_eq!(view_of_id("flashrail:appVolume"), Some("App Volume"));
+        assert_eq!(view_of_id("flashrail:appVolume"), None);
+        assert_eq!(view_of_id("flashrail:processes"), None);
+        assert_eq!(view_of_id("flashrail:controls"), None);
+        assert_eq!(view_of_id("flashrail:save-workspace"), None);
+        assert_eq!(view_of_id("flashrail:widgets"), None);
+        assert_eq!(view_of_id("flashrail:store"), None);
     }
 }

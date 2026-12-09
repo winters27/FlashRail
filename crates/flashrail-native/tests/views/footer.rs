@@ -533,13 +533,19 @@ fn the_updates_row_applies_once_shows_its_batch_and_sends_a_parked_one_to_the_st
         })
     });
     launcher.pressed("enter");
+    launcher.cx.run_until_parked();
     assert_eq!(opens(&launcher), 1, "a parked batch was applied again");
     assert_eq!(
         launcher
             .view
             .read_with(launcher.cx, |view, _| view.not_drawn().map(str::to_string)),
-        Some("The store is not in FlashRail yet".to_string())
+        None
     );
+    assert!(launcher.view.read_with(launcher.cx, |view, _| matches!(
+        view.mode(),
+        flashrail_native::ui::launcher::LauncherMode::Store(s)
+            if s.scope == flashrail_native::ui::store::StoreScope::Updates
+    )));
     assert_eq!(status(&mut launcher), "");
 }
 

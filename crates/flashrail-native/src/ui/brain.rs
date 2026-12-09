@@ -260,6 +260,60 @@ pub trait Brain: Send + Sync + 'static {
         collection: i64,
         ids: Vec<i64>,
     ) -> Answer<Result<usize, String>>;
+
+    // ------------------------------------------------------------- Wave 2 views
+
+    /// Searches active audio sessions for the embedded App Volume view.
+    fn search_app_volume(&self, query: String) -> Answer<Result<Vec<Row>, String>>;
+    /// Searches running processes for the embedded Processes view.
+    fn search_processes(&self, query: String) -> Answer<Result<Vec<Row>, String>>;
+    /// Searches pressable UI Automation controls of the previously focused window.
+    fn search_controls(&self, query: String) -> Answer<Result<Vec<Row>, String>>;
+
+    /// Counts open windows eligible for [`Self::save_workspace`].
+    fn workspace_window_count(&self) -> Answer<usize>;
+    /// Saves the current desktop window arrangement under `name`.
+    fn save_workspace(&self, name: String) -> Answer<Result<usize, String>>;
+
+    /// Reads the current Widgets preferences (`pinned`, `place`, `fahrenheit`, `seconds`, `clocks`).
+    fn widgets_prefs(&self) -> Answer<flashrail_core::preferences::Widgets>;
+    /// Pins or unpins a widget atomically and returns the updated preferences.
+    fn set_widget_pinned(
+        &self,
+        id: String,
+        pinned: bool,
+    ) -> Answer<Result<flashrail_core::preferences::Widgets, String>>;
+    /// Reads live Windows timezone readings for configured world-clock cities.
+    fn world_clock_readings(
+        &self,
+    ) -> Answer<Result<Vec<(String, Option<flashrail_core::zones::Reading>)>, String>>;
+    /// Fetches current weather for the configured place (refused when hidden).
+    fn weather_now(&self) -> Answer<Result<flashrail_core::weather::Weather, String>>;
+
+    /// Browses the Raycast-compatible Extension Store catalog.
+    fn store_browse(
+        &self,
+        query: flashrail_core::store::Query,
+        refresh: bool,
+    ) -> Answer<Result<flashrail_core::store::Browse, String>>;
+    /// Loads screenshot gallery URLs for one store extension.
+    fn store_gallery(&self, name: String) -> Answer<Result<Vec<String>, String>>;
+    /// Stages and scans an extension for capability review before install.
+    fn store_prepare(
+        &self,
+        name: String,
+    ) -> Answer<Result<flashrail_core::store::install::Preparation, String>>;
+    /// Builds and installs a prepared extension.
+    fn store_install(
+        &self,
+        name: String,
+    ) -> Answer<Result<flashrail_core::store::install::Done, String>>;
+    /// Discards the currently staged store preparation and releases the staging lock.
+    fn store_discard(&self) -> Answer<Result<(), String>>;
+    /// Whether Node/esbuild runtime is ready to build store extensions.
+    fn store_ready(&self) -> Answer<Result<bool, String>>;
+    /// Whether the user's `store.windows_only` preference hides blocked extensions.
+    fn store_windows_only(&self) -> Answer<bool>;
 }
 
 /// The search outside the index under way: its files as soon as they are found, ahead of the
@@ -1283,6 +1337,213 @@ impl Brain for CoreBrain {
                 .unwrap_or_else(|| Err(STOPPING.to_string()))
         })
     }
+
+    fn search_app_volume(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            flashrail_core::commands::search::search_app_volume(core, query)
+                .await
+                .map(|results| results.iter().map(row).collect())
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn search_processes(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            flashrail_core::commands::search::search_processes(core, query)
+                .await
+                .map(|results| results.iter().map(row).collect())
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn search_controls(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            flashrail_core::commands::search::search_controls(core, query)
+                .await
+                .map(|results| results.iter().map(row).collect())
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn workspace_window_count(&self) -> Answer<usize> {
+        let core = self.0;
+        let work = core.run(async move {
+            core.threads
+                .handle()
+                .spawn_blocking(flashrail_core::commands::system::workspace_window_count)
+                .await
+                .unwrap_or(0)
+        });
+        Box::pin(async move { work.await.ok().flatten().unwrap_or(0) })
+    }
+
+    fn save_workspace(&self, name: String) -> Answer<Result<usize, String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            core.threads
+                .handle()
+                .spawn_blocking(move || {
+                    flashrail_core::commands::system::save_workspace(core, name)
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn widgets_prefs(&self) -> Answer<flashrail_core::preferences::Widgets> {
+        let core = self.0;
+        let work = core.run(async move { core.prefs.inner.lock().await.widgets.clone() });
+        Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
+    }
+
+    fn set_widget_pinned(
+        &self,
+        id: String,
+        pinned: bool,
+    ) -> Answer<Result<flashrail_core::preferences::Widgets, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::settings::set_widget_pinned(
+            core, id, pinned,
+        ));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn world_clock_readings(
+        &self,
+    ) -> Answer<Result<Vec<(String, Option<flashrail_core::zones::Reading>)>, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::system::world_clock_readings(core));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn weather_now(&self) -> Answer<Result<flashrail_core::weather::Weather, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::system::weather_now(core));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn store_browse(
+        &self,
+        query: flashrail_core::store::Query,
+        refresh: bool,
+    ) -> Answer<Result<flashrail_core::store::Browse, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::store::store_browse(
+            core, query, refresh,
+        ));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn store_gallery(&self, name: String) -> Answer<Result<Vec<String>, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::store::store_gallery(core, name));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn store_prepare(
+        &self,
+        name: String,
+    ) -> Answer<Result<flashrail_core::store::install::Preparation, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::store::store_prepare(core, name));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn store_install(
+        &self,
+        name: String,
+    ) -> Answer<Result<flashrail_core::store::install::Done, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::store::store_install(core, name));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn store_discard(&self) -> Answer<Result<(), String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::store::store_discard(core));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn store_ready(&self) -> Answer<Result<bool, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::store::store_ready(core));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn store_windows_only(&self) -> Answer<bool> {
+        let core = self.0;
+        let work = core.run(async move { core.prefs.inner.lock().await.store.windows_only });
+        Box::pin(async move { work.await.ok().flatten().unwrap_or(true) })
+    }
 }
 
 /// Whether a forwarded command line asks for the memory readout rather than a summon.
@@ -1348,6 +1609,17 @@ pub enum BrainCall {
     ClipboardClear(bool),
     ClipboardKeepCurrent,
     ClipboardMerge(Vec<i64>),
+    SearchAppVolume(String),
+    SearchProcesses(String),
+    SearchControls(String),
+    SaveWorkspace(String),
+    SetWidgetPinned(String, bool),
+    WorldClockReadings,
+    WeatherNow,
+    StoreBrowse(String, bool),
+    StorePrepare(String),
+    StoreInstall(String),
+    StoreDiscard,
 }
 
 /// The asks a [`FakeBrain`] holds until they are let go, as a share that does not answer holds
@@ -1412,6 +1684,18 @@ pub struct FakeBrain {
         Mutex<std::collections::HashMap<i64, flashrail_core::clipboard::commands::RawDetail>>,
     clipboard_skipped: Mutex<Option<flashrail_core::clipboard::monitor::Skipped>>,
     clipboard_collections: Mutex<Vec<flashrail_core::clipboard::store::Collection>>,
+    app_volume_rows: Mutex<Vec<Row>>,
+    process_rows: Mutex<Vec<Row>>,
+    control_rows: Mutex<Result<Vec<Row>, String>>,
+    workspace_windows: Mutex<usize>,
+    widgets_prefs: Mutex<flashrail_core::preferences::Widgets>,
+    world_clocks: Mutex<Vec<(String, Option<flashrail_core::zones::Reading>)>>,
+    weather: Mutex<Result<flashrail_core::weather::Weather, String>>,
+    store_browse: Mutex<Result<flashrail_core::store::Browse, String>>,
+    store_gallery: Mutex<Vec<String>>,
+    store_preparation: Mutex<Option<flashrail_core::store::install::Preparation>>,
+    store_ready: Mutex<bool>,
+    store_windows_only: Mutex<bool>,
     question: Mutex<Option<flashrail_core::questions::FrontQuestion>>,
     settings_brain: std::sync::Arc<crate::ui::settings::brain::FakeSettingsBrain>,
 }
@@ -1457,6 +1741,28 @@ impl Default for FakeBrain {
             clipboard_details: Mutex::new(std::collections::HashMap::new()),
             clipboard_skipped: Mutex::new(None),
             clipboard_collections: Mutex::new(Vec::new()),
+            app_volume_rows: Mutex::new(Vec::new()),
+            process_rows: Mutex::new(Vec::new()),
+            control_rows: Mutex::new(Ok(Vec::new())),
+            workspace_windows: Mutex::new(4),
+            widgets_prefs: Mutex::new(flashrail_core::preferences::Widgets::default()),
+            world_clocks: Mutex::new(Vec::new()),
+            weather: Mutex::new(Err(
+                "No place is set. Choose one in Settings under Widgets.".to_string(),
+            )),
+            store_browse: Mutex::new(Ok(flashrail_core::store::Browse {
+                rows: Vec::new(),
+                categories: Vec::new(),
+                matched: 0,
+                total: 0,
+                hidden: 0,
+                updates: 0,
+                fetched_at: 0,
+            })),
+            store_gallery: Mutex::new(Vec::new()),
+            store_preparation: Mutex::new(None),
+            store_ready: Mutex::new(true),
+            store_windows_only: Mutex::new(true),
             question: Mutex::new(None),
             settings_brain: std::sync::Arc::new(
                 crate::ui::settings::brain::FakeSettingsBrain::new(),
@@ -1519,6 +1825,65 @@ impl FakeBrain {
             .clipboard_collections
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = collections;
+    }
+
+    pub fn set_app_volume_rows(&self, rows: Vec<Row>) {
+        *self
+            .app_volume_rows
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = rows;
+    }
+
+    pub fn set_process_rows(&self, rows: Vec<Row>) {
+        *self.process_rows.lock().unwrap_or_else(|p| p.into_inner()) = rows;
+    }
+
+    pub fn set_control_rows(&self, rows: Result<Vec<Row>, String>) {
+        *self.control_rows.lock().unwrap_or_else(|p| p.into_inner()) = rows;
+    }
+
+    pub fn set_workspace_windows(&self, count: usize) {
+        *self
+            .workspace_windows
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = count;
+    }
+
+    pub fn set_widgets_prefs(&self, prefs: flashrail_core::preferences::Widgets) {
+        *self.widgets_prefs.lock().unwrap_or_else(|p| p.into_inner()) = prefs;
+    }
+
+    pub fn set_world_clocks(
+        &self,
+        clocks: Vec<(String, Option<flashrail_core::zones::Reading>)>,
+    ) {
+        *self.world_clocks.lock().unwrap_or_else(|p| p.into_inner()) = clocks;
+    }
+
+    pub fn set_weather(&self, weather: Result<flashrail_core::weather::Weather, String>) {
+        *self.weather.lock().unwrap_or_else(|p| p.into_inner()) = weather;
+    }
+
+    pub fn set_store_browse(&self, browse: Result<flashrail_core::store::Browse, String>) {
+        *self.store_browse.lock().unwrap_or_else(|p| p.into_inner()) = browse;
+    }
+
+    pub fn set_store_gallery(&self, gallery: Vec<String>) {
+        *self.store_gallery.lock().unwrap_or_else(|p| p.into_inner()) = gallery;
+    }
+
+    pub fn set_store_preparation(
+        &self,
+        prep: Option<flashrail_core::store::install::Preparation>,
+    ) {
+        *self
+            .store_preparation
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = prep;
+    }
+
+    pub fn set_store_ready(&self, ready: bool) {
+        *self.store_ready.lock().unwrap_or_else(|p| p.into_inner()) = ready;
     }
 
     /// Whether Ctrl and a digit pick a row, as the keys the next read answers from.
@@ -2508,6 +2873,228 @@ impl Brain for FakeBrain {
         ids: Vec<i64>,
     ) -> Answer<Result<usize, String>> {
         Box::pin(std::future::ready(Ok(ids.len())))
+    }
+
+    fn search_app_volume(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        self.record(BrainCall::SearchAppVolume(query.clone()));
+        let needle = query.trim().to_ascii_lowercase();
+        let rows: Vec<Row> = self
+            .app_volume_rows
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|r| needle.is_empty() || r.title.to_ascii_lowercase().contains(&needle))
+            .cloned()
+            .collect();
+        Box::pin(std::future::ready(Ok(rows)))
+    }
+
+    fn search_processes(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        self.record(BrainCall::SearchProcesses(query.clone()));
+        let needle = query.trim().to_ascii_lowercase();
+        let rows: Vec<Row> = self
+            .process_rows
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|r| needle.is_empty() || r.title.to_ascii_lowercase().contains(&needle))
+            .cloned()
+            .collect();
+        Box::pin(std::future::ready(Ok(rows)))
+    }
+
+    fn search_controls(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        self.record(BrainCall::SearchControls(query.clone()));
+        let needle = query.trim().to_ascii_lowercase();
+        let res = self
+            .control_rows
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .map(|list| {
+                list.into_iter()
+                    .filter(|r| needle.is_empty() || r.title.to_ascii_lowercase().contains(&needle))
+                    .collect()
+            });
+        Box::pin(std::future::ready(res))
+    }
+
+    fn workspace_window_count(&self) -> Answer<usize> {
+        let n = *self
+            .workspace_windows
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        Box::pin(std::future::ready(n))
+    }
+
+    fn save_workspace(&self, name: String) -> Answer<Result<usize, String>> {
+        self.record(BrainCall::SaveWorkspace(name.clone()));
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Box::pin(std::future::ready(Err("Give the workspace a name.".into())));
+        }
+        let n = *self
+            .workspace_windows
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if n == 0 {
+            Box::pin(std::future::ready(Err("Nothing is open to arrange.".into())))
+        } else {
+            Box::pin(std::future::ready(Ok(n)))
+        }
+    }
+
+    fn widgets_prefs(&self) -> Answer<flashrail_core::preferences::Widgets> {
+        let w = self
+            .widgets_prefs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(w))
+    }
+
+    fn set_widget_pinned(
+        &self,
+        id: String,
+        pinned: bool,
+    ) -> Answer<Result<flashrail_core::preferences::Widgets, String>> {
+        self.record(BrainCall::SetWidgetPinned(id.clone(), pinned));
+        let mut w = self
+            .widgets_prefs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        w.pinned.retain(|one| one != &id);
+        if pinned {
+            w.pinned.push(id);
+        }
+        Box::pin(std::future::ready(Ok(w.clone())))
+    }
+
+    fn world_clock_readings(
+        &self,
+    ) -> Answer<Result<Vec<(String, Option<flashrail_core::zones::Reading>)>, String>> {
+        self.record(BrainCall::WorldClockReadings);
+        let list = self
+            .world_clocks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(Ok(list)))
+    }
+
+    fn weather_now(&self) -> Answer<Result<flashrail_core::weather::Weather, String>> {
+        self.record(BrainCall::WeatherNow);
+        let res = self
+            .weather
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(res))
+    }
+
+    fn store_browse(
+        &self,
+        query: flashrail_core::store::Query,
+        refresh: bool,
+    ) -> Answer<Result<flashrail_core::store::Browse, String>> {
+        self.record(BrainCall::StoreBrowse(query.text.clone(), refresh));
+        let needle = query.text.trim().to_ascii_lowercase();
+        let res = self
+            .store_browse
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .map(|mut b| {
+                b.rows.retain(|r| {
+                    if !needle.is_empty()
+                        && !r.title.to_ascii_lowercase().contains(&needle)
+                        && !r.description.to_ascii_lowercase().contains(&needle)
+                        && !r.name.to_ascii_lowercase().contains(&needle)
+                    {
+                        return false;
+                    }
+                    if let Some(cat) = &query.category {
+                        if !r.categories.iter().any(|c| c.eq_ignore_ascii_case(cat)) {
+                            return false;
+                        }
+                    }
+                    if query.installed_only && r.installed.is_none() {
+                        return false;
+                    }
+                    if query.updates_only
+                        && !r.installed.as_ref().is_some_and(|i| i.outdated)
+                    {
+                        return false;
+                    }
+                    true
+                });
+                b.matched = b.rows.len();
+                b
+            });
+        Box::pin(std::future::ready(res))
+    }
+
+    fn store_gallery(&self, _name: String) -> Answer<Result<Vec<String>, String>> {
+        let g = self
+            .store_gallery
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(Ok(g)))
+    }
+
+    fn store_prepare(
+        &self,
+        name: String,
+    ) -> Answer<Result<flashrail_core::store::install::Preparation, String>> {
+        self.record(BrainCall::StorePrepare(name.clone()));
+        let prep = self
+            .store_preparation
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        match prep {
+            Some(p) => Box::pin(std::future::ready(Ok(p))),
+            None => Box::pin(std::future::ready(Err(format!("No fake preparation for {name}")))),
+        }
+    }
+
+    fn store_install(
+        &self,
+        name: String,
+    ) -> Answer<Result<flashrail_core::store::install::Done, String>> {
+        self.record(BrainCall::StoreInstall(name.clone()));
+        Box::pin(std::future::ready(Ok(
+            flashrail_core::store::install::Done {
+                installed: flashrail_core::extension_install::Installed {
+                    extension: name.clone(),
+                    title: name,
+                    commands: vec!["Run".into()],
+                    refused: Vec::new(),
+                },
+                revision: "abc1234".into(),
+                capabilities: Vec::new(),
+                granted_beyond_listed: Vec::new(),
+            },
+        )))
+    }
+
+    fn store_discard(&self) -> Answer<Result<(), String>> {
+        self.record(BrainCall::StoreDiscard);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn store_ready(&self) -> Answer<Result<bool, String>> {
+        let ready = *self.store_ready.lock().unwrap_or_else(|p| p.into_inner());
+        Box::pin(std::future::ready(Ok(ready)))
+    }
+
+    fn store_windows_only(&self) -> Answer<bool> {
+        let only = *self
+            .store_windows_only
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        Box::pin(std::future::ready(only))
     }
 }
 

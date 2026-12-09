@@ -160,6 +160,12 @@ pub fn enter_words(
         Enter::OpenSettings(_)
         | Enter::EmojiPicker
         | Enter::Clipboard
+        | Enter::AppVolume
+        | Enter::Processes
+        | Enter::WindowControls
+        | Enter::SaveWorkspace
+        | Enter::Widgets
+        | Enter::Store { .. }
         | Enter::OpenAsk
         | Enter::OpenConversations => "Open Command",
         Enter::ResumeConversation | Enter::View("the conversation") => "Open Conversation",

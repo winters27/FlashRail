@@ -79,17 +79,65 @@ fn open() {
     );
 
     let refused = run(row(
-        "flashrail:appVolume",
-        "builtin",
-        "App Volume",
+        "script:demo",
+        "script",
+        "Demo Script",
         "",
     ))
     .expect("a view not drawn is refused, not failed");
     assert_eq!(
         refused.message,
-        "App Volume is not in FlashRail yet"
+        "A script's arguments and output is not in FlashRail yet"
     );
     assert_eq!(refused.follow, Follow::NotDrawn);
+
+    let app_vol = run(row(
+        "flashrail:appVolume",
+        "builtin",
+        "App Volume",
+        "",
+    ))
+    .expect("App Volume opens natively");
+    assert_eq!(app_vol.follow, Follow::OpenAppVolume);
+
+    let procs = run(row("flashrail:processes", "builtin", "Processes", ""))
+        .expect("Processes opens natively");
+    assert_eq!(procs.follow, Follow::OpenProcesses);
+
+    let controls = run(row(
+        "flashrail:controls",
+        "builtin",
+        "Press On Screen",
+        "",
+    ))
+    .expect("Window Controls opens natively");
+    assert_eq!(controls.follow, Follow::OpenControls);
+
+    let ws = run(row(
+        "flashrail:save-workspace",
+        "builtin",
+        "Save Workspace",
+        "",
+    ))
+    .expect("Save Workspace opens natively");
+    assert_eq!(ws.follow, Follow::OpenSaveWorkspace);
+
+    let widgets = run(row("flashrail:widgets", "builtin", "Widgets", ""))
+        .expect("Widgets opens natively");
+    assert_eq!(widgets.follow, Follow::OpenWidgets);
+
+    let store = run(row("flashrail:store", "builtin", "Extension Store", ""))
+        .expect("Extension Store opens natively");
+    assert_eq!(store.follow, Follow::OpenStore { updates: false });
+
+    let store_upd = run(row(
+        "flashrail:store-updates",
+        "builtin",
+        "Update Extensions",
+        "",
+    ))
+    .expect("Extension Store updates opens natively");
+    assert_eq!(store_upd.follow, Follow::OpenStore { updates: true });
 
     let clipboard = run(row(
         "flashrail:clipboard",

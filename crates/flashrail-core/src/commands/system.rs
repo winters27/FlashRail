@@ -1386,6 +1386,36 @@ pub async fn world_clocks(core: &'static Core) -> Result<Vec<crate::zones::Shown
     Ok(crate::zones::shown(&wanted, &table, crate::zones::iana_of))
 }
 
+/// Live formatted Windows timezone readings for the configured world-clock cities.
+///
+/// Uses Windows' own timezone table (`zones::read`) so native GPUI renders live
+/// local times for every city without bundling an IANA database.
+pub async fn world_clock_readings(
+    core: &'static Core,
+) -> Result<Vec<(String, Option<crate::zones::Reading>)>, String> {
+    let wanted = core.prefs.inner.lock().await.widgets.clocks.clone();
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    tokio::task::spawn_blocking(move || {
+        let table = core
+            .fresh_zones
+            .get(|| std::sync::Arc::new(crate::zones::all()));
+        wanted
+            .into_iter()
+            .map(|city| {
+                let reading = crate::zones::find(&city, &table)
+                    .into_iter()
+                    .next()
+                    .and_then(|z| crate::zones::read(z, &city));
+                (city, reading)
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| format!("could not read world clock zones: {e}"))
+}
+
 /// The current conditions where the user said.
 ///
 /// Reads the place out of preferences rather than taking it as an argument, so
@@ -1408,6 +1438,17 @@ pub async fn weather_now(core: &'static Core) -> Result<crate::weather::Weather,
     }
 
     core.forecast.at(&place, fahrenheit).await
+}
+
+/// Counts how many open windows would be captured by [`save_workspace`] right now.
+pub fn workspace_window_count() -> usize {
+    let works: Vec<crate::windowing::Rect> = crate::windowing::monitors()
+        .into_iter()
+        .map(|monitor| monitor.work)
+        .collect();
+    crate::profiles::capture("", &crate::windowing::list(), &works)
+        .windows
+        .len()
 }
 
 /// Saves the current arrangement of windows under a name.

@@ -526,6 +526,10 @@ pub enum LauncherMode {
     Root,
     Emoji(crate::ui::emoji::EmojiState),
     Clipboard(crate::ui::clipboard::ClipboardState),
+    ListSubview(crate::ui::wave2_list::ListSubviewState),
+    NamingWorkspace(crate::ui::workspace::WorkspaceState),
+    Widgets(crate::ui::widgets::WidgetsBoardState),
+    Store(crate::ui::store::StoreState),
 }
 
 pub struct LauncherView {
@@ -765,10 +769,12 @@ pub struct LauncherView {
     countdown: Option<gpui_kit::Task<()>>,
     /// The card's buttons as the last frame drew them: each one's id, face, words, and ring.
     card_drawn: Vec<(&'static str, Hsla, Hsla, bool)>,
-    /// Current surface mode (Root list, embedded Emoji Picker, or embedded Clipboard History).
+    /// Current surface mode (Root list or an embedded native sub-view).
     pub(crate) mode: LauncherMode,
     /// Hover state for the embedded sub-view back button.
     subview_back_hover: bool,
+    /// Cached widgets preferences, world clock readings, weather snapshot, and visible-only tick.
+    pub(crate) widgets: crate::ui::widgets::WidgetsCache,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -987,10 +993,17 @@ impl LauncherView {
                             view.undo = None;
                         }
                         view.not_drawn = None;
-                        match &view.mode {
+                        match &mut view.mode {
                             LauncherMode::Root => view.search(cx),
                             LauncherMode::Emoji(_) => view.emoji_query_changed(cx),
                             LauncherMode::Clipboard(_) => view.clipboard_query_changed(cx),
+                            LauncherMode::ListSubview(_) => view.list_subview_query_changed(cx),
+                            LauncherMode::NamingWorkspace(s) => {
+                                s.error = None;
+                                cx.notify();
+                            }
+                            LauncherMode::Widgets(_) => {}
+                            LauncherMode::Store(_) => view.store_query_changed(cx),
                         }
                     }
                 })
@@ -1153,12 +1166,14 @@ impl LauncherView {
             card_drawn: Vec::new(),
             mode: LauncherMode::Root,
             subview_back_hover: false,
+            widgets: crate::ui::widgets::WidgetsCache::default(),
             _subscriptions: vec![changed, composed, filtered, activated],
         };
         view.read_keys(cx);
         view.read_building(cx);
         view.read_history(cx);
         view.read_ai(cx);
+        view.refresh_widgets(cx);
         view.search(cx);
         view
     }
@@ -1333,8 +1348,20 @@ impl LauncherView {
     ) {
         self.updating.standing(standing);
         self.sync_stacked();
-        if self.query(cx).is_empty() {
+        if matches!(self.mode, LauncherMode::Root) && self.query(cx).is_empty() {
             self.search(cx);
+        } else if self.up
+            && matches!(self.mode, LauncherMode::Store(_))
+            && matches!(
+                standing.doing,
+                flashrail_core::store::updates::Doing::Nothing
+            )
+        {
+            self.store_browse_now(false, cx);
+        } else if !self.up {
+            if let LauncherMode::Store(s) = &mut self.mode {
+                s.missed_refresh = true;
+            }
         }
         cx.notify();
     }
@@ -1347,6 +1374,9 @@ impl LauncherView {
     ) {
         self.updating.install(progress);
         self.sync_stacked();
+        if let LauncherMode::Store(state) = &mut self.mode {
+            state.apply_progress(progress);
+        }
         cx.notify();
     }
 
@@ -1728,20 +1758,26 @@ impl LauncherView {
     /// summon may make it again once the window is in front.
     pub fn summoned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.up {
+            // Reset before `summon_begins` so we never fire sub-view refreshes that get thrown away.
+            if self.keys.reset_on_summon {
+                self.reset_to_root(window, cx);
+            }
             self.summon_begins(cx);
             // Nothing composed before the dismissal answers for a key of this summon.
             self.read_composition(window, cx);
             self.composition_ended = None;
-            if self.keys.reset_on_summon {
-                self.reset_to_root(window, cx);
-            }
         }
         self.take_keyboard(window, cx);
     }
 
-    /// Current launcher mode (Root, Emoji Picker, or Clipboard History).
+    /// Current launcher mode (Root, Emoji Picker, Clipboard, or Wave 2 embedded views).
     pub fn mode(&self) -> &LauncherMode {
         &self.mode
+    }
+
+    /// Cached widgets preferences and live readings shared by the board and footer chin.
+    pub fn widgets(&self) -> &crate::ui::widgets::WidgetsCache {
+        &self.widgets
     }
 
     /// Drops any GPU preview images held by embedded sub-views.
@@ -1752,10 +1788,68 @@ impl LauncherView {
         }
     }
 
-    /// Exits an embedded sub-view (Emoji Picker or Clipboard History) back to
-    /// the root search list, restoring the placeholder and clearing the query.
-    pub(crate) fn exit_subview_to_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks the presenter shell to hide the launcher window and restore foreground focus.
+    pub(crate) fn hide_launcher(&self) {
+        self.send.send(Command::Hide);
+    }
+
+    /// Cleans up resources owned by the current mode before switching to another mode or Root:
+    /// drops embedded GPU textures, closes any open Flashrail menu, and releases any staged
+    /// Extension Store preparation that is not mid-install.
+    pub(crate) fn leave_current_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_embedded_images(window, cx);
+        self.menu = None;
+        if let LauncherMode::Store(s) = &mut self.mode {
+            s.prepare_gen += 1;
+            if s.deciding.is_some() && !s.installing {
+                s.deciding = None;
+                s.deciding_since = None;
+                let ans = self.brain.store_discard();
+                cx.spawn(async move |_, _| {
+                    polled("discard store staging on leave", async move {
+                        let _ = ans.await;
+                    })
+                    .await
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// Steps back one screen when the user clicks the top-left `<- Subview` pill: matches
+    /// Escape inside nested screens (Store Lightbox -> Capability Review -> Detail -> Browse -> Root).
+    pub(crate) fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let LauncherMode::Store(s) = &mut self.mode {
+            if s.enlarged.is_some() {
+                s.enlarged = None;
+                cx.notify();
+                return;
+            }
+            if s.deciding.is_some() {
+                self.store_cancel_review(cx);
+                return;
+            }
+            if s.opened.is_some() {
+                s.prepare_gen += 1;
+                s.opened = None;
+                s.gallery.clear();
+                s.actions_open = false;
+                cx.notify();
+                return;
+            }
+        }
+        if let LauncherMode::NamingWorkspace(s) = &self.mode {
+            if s.saving {
+                return;
+            }
+        }
+        self.exit_subview_to_root(window, cx);
+    }
+
+    /// Exits an embedded sub-view back to the root search list, restoring the placeholder
+    /// and clearing the query.
+    pub(crate) fn exit_subview_to_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_current_mode(window, cx);
         self.mode = LauncherMode::Root;
         self.subview_back_hover = false;
         self.status.clear();
@@ -1835,14 +1929,36 @@ impl LauncherView {
             self.read_keys(cx);
         }
         self.brain.summon_checks();
-        if let LauncherMode::Clipboard(state) = &self.mode {
-            if state.missed_refresh {
-                self.clipboard_refresh(cx);
-            } else if state.detail.is_none() {
-                if let Some(id) = state.selected_entry().map(|e| e.id) {
-                    self.clipboard_load_detail(id, cx);
+        self.arm_widgets_tick(cx);
+        if !self.widgets.prefs.pinned.is_empty() || matches!(self.mode, LauncherMode::Widgets(_)) {
+            self.refresh_widgets(cx);
+        }
+        match &self.mode {
+            LauncherMode::Clipboard(state) => {
+                if state.missed_refresh {
+                    self.clipboard_refresh(cx);
+                } else if state.detail.is_none() {
+                    if let Some(id) = state.selected_entry().map(|e| e.id) {
+                        self.clipboard_load_detail(id, cx);
+                    }
                 }
             }
+            LauncherMode::ListSubview(state) if state.kind.resumes_on_summon() => {
+                self.list_subview_refresh(true, cx);
+            }
+            LauncherMode::Store(_) => {
+                let missed = if let LauncherMode::Store(state) = &mut self.mode {
+                    std::mem::take(&mut state.missed_refresh)
+                } else {
+                    false
+                };
+                if missed {
+                    self.store_preferences_changed(cx);
+                } else {
+                    self.store_browse_now(false, cx);
+                }
+            }
+            _ => {}
         }
         cx.notify();
     }
@@ -1870,6 +1986,46 @@ impl LauncherView {
             }
             "flashrail:clipboard" => {
                 self.open_clipboard(window, cx);
+                return;
+            }
+            "flashrail:appVolume" => {
+                self.open_list_subview(
+                    crate::ui::wave2_list::ListSubviewKind::AppVolume,
+                    window,
+                    cx,
+                );
+                return;
+            }
+            "flashrail:processes" => {
+                self.open_list_subview(
+                    crate::ui::wave2_list::ListSubviewKind::Processes,
+                    window,
+                    cx,
+                );
+                return;
+            }
+            "flashrail:controls" => {
+                self.open_list_subview(
+                    crate::ui::wave2_list::ListSubviewKind::Controls,
+                    window,
+                    cx,
+                );
+                return;
+            }
+            "flashrail:save-workspace" => {
+                self.open_save_workspace(window, cx);
+                return;
+            }
+            "flashrail:widgets" => {
+                self.open_widgets(window, cx);
+                return;
+            }
+            "flashrail:store" => {
+                self.open_store(false, window, cx);
+                return;
+            }
+            "flashrail:store-updates" => {
+                self.open_store(true, window, cx);
                 return;
             }
             "flashrail:ask" => {
@@ -1988,32 +2144,79 @@ impl LauncherView {
         if let Some(drawn) = self.strip_last.take().flatten() {
             let_go(drawn, window, cx);
         }
-        // Emoji Picker is transient and returns to Root on hide; Clipboard History stays open
-        // across hide (unless `reset_on_summon` clears it next summon) while dropping GPU textures.
-        match &mut self.mode {
-            LauncherMode::Emoji(_) => {
-                self.mode = LauncherMode::Root;
-                self.field.update(cx, |field, cx| {
-                    field.set_value("", window, cx);
-                    field.set_placeholder(PLACEHOLDER, window, cx);
-                });
-                self.rows.clear();
-                self.selected = 0;
-                self.selection_moved = false;
-                self.scroll_top = 0.0;
-                self.search(cx);
-                self.settle(cx);
+        // Stop any visible-only widgets clock tick so a hidden launcher causes zero idle wakes.
+        self.stop_widgets_tick();
+        // Transient sub-views return to Root on hide; resuming views stay open across hide
+        // (unless `reset_on_summon` clears them next summon) while closing overlays/popovers.
+        let reset_transient = matches!(
+            &self.mode,
+            LauncherMode::Emoji(_) | LauncherMode::NamingWorkspace(_)
+        ) || matches!(
+            &self.mode,
+            LauncherMode::ListSubview(s) if !s.kind.resumes_on_summon()
+        );
+        if reset_transient {
+            self.mode = LauncherMode::Root;
+            self.field.update(cx, |field, cx| {
+                field.set_value("", window, cx);
+                field.set_placeholder(PLACEHOLDER, window, cx);
+            });
+            self.rows.clear();
+            self.selected = 0;
+            self.selection_moved = false;
+            self.scroll_top = 0.0;
+            self.search(cx);
+            self.settle(cx);
+        } else {
+            match &mut self.mode {
+                LauncherMode::Clipboard(state) => {
+                    state.actions_open = false;
+                    state.confirm_clear = false;
+                    state.pending_enter = None;
+                    state.detail_gen += 1;
+                    state.detail = None;
+                    state.stash_images();
+                    state.flush_stale_images(window, cx);
+                }
+                LauncherMode::ListSubview(state) => {
+                    state.pending_action = None;
+                    state.action_busy = false;
+                    state.queued_nudges = 0;
+                    state.action_gen += 1;
+                    state.actions_gen += 1;
+                    state.actions_open = false;
+                    state.actions_loading = false;
+                    state.hovered_row = None;
+                    state.hovered_btn = None;
+                    state.hovered_action = None;
+                }
+                LauncherMode::Store(state) => {
+                    state.actions_open = false;
+                    state.enlarged = None;
+                    state.hovered_row = None;
+                    state.hovered_action = None;
+                    state.hovered_key = None;
+                    state.prepare_gen += 1;
+                    if state.deciding.is_some() && !state.installing {
+                        state.deciding = None;
+                        state.deciding_since = None;
+                        let ans = self.brain.store_discard();
+                        cx.spawn(async move |_, _| {
+                            polled("discard store staging on hide", async move {
+                                let _ = ans.await;
+                            })
+                            .await
+                        })
+                        .detach();
+                    }
+                }
+                LauncherMode::Widgets(state) => {
+                    state.hovered_tile = None;
+                    state.hovered_pin = None;
+                    state.hovered_settings = false;
+                }
+                LauncherMode::Root | LauncherMode::Emoji(_) | LauncherMode::NamingWorkspace(_) => {}
             }
-            LauncherMode::Clipboard(state) => {
-                state.actions_open = false;
-                state.confirm_clear = false;
-                state.pending_enter = None;
-                state.detail_gen += 1;
-                state.detail = None;
-                state.stash_images();
-                state.flush_stale_images(window, cx);
-            }
-            LauncherMode::Root => {}
         }
         self.pointer_row = None;
         // Where GPUI last saw the pointer is where it pressed before the hide; nothing is under
@@ -3911,8 +4114,17 @@ impl LauncherView {
             match self.updating.pressed() {
                 Press::Nothing => return,
                 Press::Store => {
-                    // The store is a view the native launcher does not draw yet.
-                    self.refused(flashrail_core::launcher::enter::not_drawn("The store"), cx);
+                    cx.spawn(async move |view, cx| {
+                        polled("open store for updates", async move {
+                            let _ = view.update_in(cx, |view, window, cx| {
+                                if view.up && matches!(view.mode, LauncherMode::Root) {
+                                    view.open_store(true, window, cx);
+                                }
+                            });
+                        })
+                        .await
+                    })
+                    .detach();
                     return;
                 }
                 Press::Apply => {
@@ -3995,6 +4207,24 @@ impl LauncherView {
             Follow::AskFileSearchAgain => self.ask_file_search_gap(cx),
             Follow::OpenEmoji => self.open_emoji(window, cx),
             Follow::OpenClipboard => self.open_clipboard(window, cx),
+            Follow::OpenAppVolume => self.open_list_subview(
+                crate::ui::wave2_list::ListSubviewKind::AppVolume,
+                window,
+                cx,
+            ),
+            Follow::OpenProcesses => self.open_list_subview(
+                crate::ui::wave2_list::ListSubviewKind::Processes,
+                window,
+                cx,
+            ),
+            Follow::OpenControls => self.open_list_subview(
+                crate::ui::wave2_list::ListSubviewKind::Controls,
+                window,
+                cx,
+            ),
+            Follow::OpenSaveWorkspace => self.open_save_workspace(window, cx),
+            Follow::OpenWidgets => self.open_widgets(window, cx),
+            Follow::OpenStore { updates } => self.open_store(updates, window, cx),
             // Drawn in place of the list before this is reached.
             Follow::NotDrawn => {}
         }
@@ -4760,6 +4990,10 @@ impl LauncherView {
         match &self.mode {
             LauncherMode::Emoji(_) => return self.emoji_key(&input, window, cx),
             LauncherMode::Clipboard(_) => return self.clipboard_key(&input, window, cx),
+            LauncherMode::ListSubview(_) => return self.list_subview_key(&input, window, cx),
+            LauncherMode::NamingWorkspace(_) => return self.workspace_key(&input, window, cx),
+            LauncherMode::Widgets(_) => return self.widgets_key(&input, window, cx),
+            LauncherMode::Store(_) => return self.store_key(&input, window, cx),
             LauncherMode::Root => {}
         }
         // The keyboard on the bar's favorites: the arrows walk them, Enter opens, Escape goes
@@ -6980,21 +7214,37 @@ impl LauncherView {
             LauncherMode::Root => None,
             LauncherMode::Emoji(_) => Some("Emoji"),
             LauncherMode::Clipboard(_) => Some("Clipboard"),
+            LauncherMode::ListSubview(s) => Some(s.kind.crumb_label()),
+            LauncherMode::NamingWorkspace(_) => Some("Save Workspace"),
+            LauncherMode::Widgets(_) => Some("Widgets"),
+            LauncherMode::Store(_) => Some("Store"),
         };
         let subview_header_right: Option<AnyElement> = match &self.mode {
             LauncherMode::Root => None,
             LauncherMode::Emoji(_) => Some(self.draw_emoji_header_controls(cx)),
             LauncherMode::Clipboard(_) => Some(self.draw_clipboard_header_controls(cx)),
+            LauncherMode::ListSubview(_) => Some(self.render_list_subview_header_right(colours, cx)),
+            LauncherMode::NamingWorkspace(_) => None,
+            LauncherMode::Widgets(_) => None,
+            LauncherMode::Store(_) => Some(self.render_store_header_right(colours, cx)),
         };
         let subview_body: Option<AnyElement> = match &self.mode {
             LauncherMode::Root => None,
             LauncherMode::Emoji(_) => Some(self.draw_emoji_body(viewport, cx)),
             LauncherMode::Clipboard(_) => Some(self.draw_clipboard_body(viewport, window, cx)),
+            LauncherMode::ListSubview(_) => Some(self.render_list_subview(viewport, colours, cx)),
+            LauncherMode::NamingWorkspace(_) => Some(self.render_workspace(colours, cx)),
+            LauncherMode::Widgets(_) => Some(self.render_widgets_board(colours, cx)),
+            LauncherMode::Store(_) => Some(self.render_store(viewport, colours, cx)),
         };
         let subview_chin: Option<AnyElement> = match &self.mode {
             LauncherMode::Root => None,
             LauncherMode::Emoji(_) => Some(self.draw_emoji_chin(cx)),
             LauncherMode::Clipboard(_) => Some(self.draw_clipboard_chin(cx)),
+            LauncherMode::ListSubview(_)
+            | LauncherMode::NamingWorkspace(_)
+            | LauncherMode::Widgets(_)
+            | LauncherMode::Store(_) => None,
         };
         let in_subview = subview_label.is_some();
         let back_hover = self.subview_back_hover;
@@ -7101,14 +7351,11 @@ impl LauncherView {
                                         cx.notify();
                                     })
                                 }))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|view, _: &MouseDownEvent, window, cx| {
-                                        guard("click subview back", || {
-                                            view.exit_subview_to_root(window, cx);
-                                        })
-                                    }),
-                                )
+                                .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
+                                    guard("click subview back", || {
+                                        view.step_back(window, cx);
+                                    })
+                                }))
                                 .child(
                                     div()
                                         .text_size(px(12.0))
@@ -7124,19 +7371,43 @@ impl LauncherView {
                                 ),
                         )
                     })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            // Segoe UI Variable has a separate cut for text this size, and large
-                            // text wants a touch of negative tracking.
-                            .font_family(face.display.clone())
-                            .font_features(crate::ui::theme::tracked(&face, TRACK_TIGHT))
-                            .text_size(px(QUERY_SIZE))
-                            .text_color(colours.text)
-                            .child(style_probe("field", &self.styles))
-                            .child(Input::new(&self.field)),
-                    )
+                    .child({
+                        let static_header: Option<&'static str> = match &self.mode {
+                            LauncherMode::Widgets(_) => Some("Widgets overview"),
+                            LauncherMode::Store(s) if s.enlarged.is_some() => {
+                                Some("Screenshot preview")
+                            }
+                            LauncherMode::Store(s) if s.deciding.is_some() => {
+                                Some("Capability review")
+                            }
+                            _ => None,
+                        };
+                        if let Some(title) = static_header {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_family(face.display.clone())
+                                .font_features(crate::ui::theme::tracked(&face, TRACK_TIGHT))
+                                .text_size(px(QUERY_SIZE - 2.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(colours.meta)
+                                .child(title)
+                                .into_any_element()
+                        } else {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                // Segoe UI Variable has a separate cut for text this size, and large
+                                // text wants a touch of negative tracking.
+                                .font_family(face.display.clone())
+                                .font_features(crate::ui::theme::tracked(&face, TRACK_TIGHT))
+                                .text_size(px(QUERY_SIZE))
+                                .text_color(colours.text)
+                                .child(style_probe("field", &self.styles))
+                                .child(Input::new(&self.field))
+                                .into_any_element()
+                        }
+                    })
                     .when(!in_subview && !favorites.is_empty(), |this| {
                         this.child(div().flex_none().flex().items_center().children(favorites))
                     })
@@ -7625,10 +7896,35 @@ impl LauncherView {
                     .child(button)
                     .children(left),
             )
+            .children({
+                let strip = self.render_widgets_chin(colours);
+                strip.map(|strip| {
+                    div()
+                        .id("footer-widgets-click")
+                        .debug_selector(|| "footer-widgets".to_string())
+                        .flex_none()
+                        .min_w_0()
+                        .flex()
+                        .justify_center()
+                        .cursor_pointer()
+                        .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
+                            guard("open widgets from chin", || {
+                                view.open_widgets(window, cx);
+                            })
+                        }))
+                        .child(strip)
+                })
+            })
             .child(
                 div()
                     .debug_selector(|| "footer-keys".to_string())
-                    .flex_none()
+                    .map(|d| {
+                        if !self.widgets.prefs.pinned.is_empty() {
+                            d.flex_1()
+                        } else {
+                            d.flex_none()
+                        }
+                    })
                     .flex()
                     .items_center()
                     .justify_end()
@@ -7750,8 +8046,13 @@ impl LauncherView {
             )
         });
         // A row with no actions keeps the Actions control's room, drawn as nothing and taking
-        // no press, so Open stays where it is from one row to the next (omitted when menu is open).
-        let actions_room = (self.menu.is_none() && actions_segment.is_none() && open_row.is_some())
+        // no press, so Open stays where it is from one row to the next (omitted when menu is open
+        // or when pinned widgets occupy the center of the chin so Open anchors to the right edge).
+        let widgets_strip = self.render_widgets_chin(colours);
+        let actions_room = (self.menu.is_none()
+            && actions_segment.is_none()
+            && open_row.is_some()
+            && widgets_strip.is_none())
             .then(|| {
                 let caps = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
                 div()
@@ -7813,11 +8114,22 @@ impl LauncherView {
             // widget), so the middle stays the window's centre.
             .child(
                 div()
+                    .id("footer-widgets-click")
                     .debug_selector(|| "footer-widgets".to_string())
                     .flex_none()
                     .min_w_0()
                     .flex()
-                    .justify_center(),
+                    .justify_center()
+                    .when(widgets_strip.is_some(), |d| {
+                        d.cursor_pointer().on_click(cx.listener(
+                            |view, _: &ClickEvent, window, cx| {
+                                guard("open widgets from chin", || {
+                                    view.open_widgets(window, cx);
+                                })
+                            },
+                        ))
+                    })
+                    .children(widgets_strip),
             )
             .child(
                 div()

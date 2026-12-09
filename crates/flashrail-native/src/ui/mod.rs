@@ -21,6 +21,7 @@ pub mod motion;
 pub mod paint;
 pub mod placed;
 pub mod settings;
+pub mod store;
 pub mod subclass;
 pub mod theme;
 #[cfg(test)]
@@ -28,6 +29,10 @@ mod theme_parity;
 pub mod tray_menu;
 pub mod uia;
 pub mod wave1_shot;
+pub mod wave2_list;
+pub mod wave2_shot;
+pub mod widgets;
+pub mod workspace;
 
 use std::sync::Arc;
 

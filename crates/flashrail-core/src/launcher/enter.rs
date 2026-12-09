@@ -27,6 +27,18 @@ pub enum Follow {
     OpenEmoji,
     /// Open the embedded Clipboard History view inside the launcher.
     OpenClipboard,
+    /// Open the embedded App Volume view inside the launcher.
+    OpenAppVolume,
+    /// Open the embedded Processes view inside the launcher.
+    OpenProcesses,
+    /// Open the embedded Window Controls ("Press On Screen") view inside the launcher.
+    OpenControls,
+    /// Open the embedded Save Workspace naming prompt inside the launcher.
+    OpenSaveWorkspace,
+    /// Open the embedded Widgets board inside the launcher.
+    OpenWidgets,
+    /// Open the embedded Extension Store inside the launcher.
+    OpenStore { updates: bool },
     /// The row opens a view the launcher does not draw natively yet: nothing was done, and the
     /// message names the view, drawn in place of the list rather than on the status line.
     NotDrawn,
@@ -224,6 +236,30 @@ pub async fn open(core: &'static Core, row: Row, query: String) -> Result<Opened
             count(core, &row, &query, true).await;
             Ok(Opened::said(String::new(), Follow::OpenClipboard))
         }
+        Enter::AppVolume => {
+            count(core, &row, &query, true).await;
+            Ok(Opened::said(String::new(), Follow::OpenAppVolume))
+        }
+        Enter::Processes => {
+            count(core, &row, &query, true).await;
+            Ok(Opened::said(String::new(), Follow::OpenProcesses))
+        }
+        Enter::WindowControls => {
+            count(core, &row, &query, true).await;
+            Ok(Opened::said(String::new(), Follow::OpenControls))
+        }
+        Enter::SaveWorkspace => {
+            count(core, &row, &query, true).await;
+            Ok(Opened::said(String::new(), Follow::OpenSaveWorkspace))
+        }
+        Enter::Widgets => {
+            count(core, &row, &query, true).await;
+            Ok(Opened::said(String::new(), Follow::OpenWidgets))
+        }
+        Enter::Store { updates } => {
+            count(core, &row, &query, true).await;
+            Ok(Opened::said(String::new(), Follow::OpenStore { updates }))
+        }
         Enter::OpenAsk => {
             count(core, &row, &query, true).await;
             crate::commands::ai::ask_window(core)?;
@@ -316,10 +352,13 @@ mod tests {
         );
         assert_eq!(summoned(&Summon::Welcome), None);
         assert!(summoned(&Summon::ActOn(Vec::new())).is_some());
-        assert_eq!(
-            summoned(&Summon::Run("flashrail:appVolume".into())).as_deref(),
-            Some("App Volume is not in FlashRail yet")
-        );
+        assert_eq!(summoned(&Summon::Run("flashrail:appVolume".into())), None);
+        assert_eq!(summoned(&Summon::Run("flashrail:processes".into())), None);
+        assert_eq!(summoned(&Summon::Run("flashrail:controls".into())), None);
+        assert_eq!(summoned(&Summon::Run("flashrail:save-workspace".into())), None);
+        assert_eq!(summoned(&Summon::Run("flashrail:widgets".into())), None);
+        assert_eq!(summoned(&Summon::Run("flashrail:store".into())), None);
+        assert_eq!(summoned(&Summon::Run("flashrail:store-updates".into())), None);
         assert_eq!(summoned(&Summon::Run("flashrail:clipboard".into())), None);
         assert_eq!(summoned(&Summon::Run("flashrail:emoji".into())), None);
         assert_eq!(summoned(&Summon::Run("flashrail:ask".into())), None);

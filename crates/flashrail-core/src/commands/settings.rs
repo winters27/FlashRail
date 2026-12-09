@@ -177,6 +177,23 @@ pub async fn patch_preferences(
     .await
 }
 
+/// Pins or unpins a built-in widget (`"clock"`, `"worldclock"`, `"weather"`)
+/// atomically under the preferences lock and returns the updated [`preferences::Widgets`].
+pub async fn set_widget_pinned(
+    core: &'static crate::core::Core,
+    id: String,
+    pinned: bool,
+) -> Result<preferences::Widgets, String> {
+    let updated = change_preferences(core, move |prefs| {
+        prefs.widgets.pinned.retain(|one| one != &id);
+        if pinned {
+            prefs.widgets.pinned.push(id);
+        }
+    })
+    .await?;
+    Ok(updated.widgets)
+}
+
 /// Changes the preferences held now with `edit`, under their lock, then saves and applies the
 /// result exactly as [`set_preferences`] does, against what was held before the edit. Returns
 /// the preferences as changed.

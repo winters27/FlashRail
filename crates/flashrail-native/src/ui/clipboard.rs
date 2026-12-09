@@ -579,8 +579,7 @@ impl LauncherView {
     /// Enters the embedded Clipboard History view, clearing the search field
     /// and loading entries, count, collections, and any skipped-credential notice.
     pub fn open_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear_embedded_images(window, cx);
-        self.menu = None;
+        self.leave_current_mode(window, cx);
         self.panel = None;
         self.not_drawn = None;
         self.status.clear();

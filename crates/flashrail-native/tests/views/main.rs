@@ -33,6 +33,7 @@ mod settings_productivity_panels;
 mod settings_shell;
 mod tab;
 mod wave1;
+mod wave2;
 
 use std::sync::Arc;
 

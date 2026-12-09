@@ -7845,7 +7845,13 @@
         "tab::tab_on_an_empty_field_opens_quick_ai_or_its_settings",
         "wave1::ask_view_streams_ordered_parts_and_guards_approval_settle",
         "wave1::clipboard_history_filters_pins_merges_and_persists_across_hide",
-        "wave1::emoji_picker_navigates_switches_tone_and_picks_cleanly"
+        "wave1::emoji_picker_navigates_switches_tone_and_picks_cleanly",
+        "wave2::app_volume_opens_navigates_nudges_and_resumes_across_hide",
+        "wave2::controls_hides_launcher_on_press_and_resets_to_root_on_hide",
+        "wave2::processes_opens_ctrl_k_drawer_and_quits",
+        "wave2::save_workspace_validates_empty_name_clears_error_on_edit_and_commits",
+        "wave2::store_browses_prepares_guards_settle_and_discards_on_hide_or_escape",
+        "wave2::widgets_board_supports_keyboard_pinning_and_stays_quiet_when_hidden"
       ]
     },
     "flashrail-native/test/vsync_park": {
