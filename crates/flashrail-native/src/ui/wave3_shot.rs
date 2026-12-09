@@ -26,7 +26,7 @@ use flashrail_core::markup::{
 };
 use flashrail_core::preferences::{AfterCapture, Appearance, Screenshot, Theme};
 use flashrail_core::presenter::Look;
-use flashrail_core::recording::{EncoderKind, RecordConfig, RecordFormat, RecordPhase, RecordSnapshot};
+use flashrail_core::record::{EncoderKind, RecordConfig, RecordFormat, RecordPhase, RecordSnapshot};
 use gpui_kit::{App, AsyncApp};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
@@ -389,10 +389,10 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                                     height: 720,
                                 }),
                                 format: RecordFormat::Mp4,
-                                encoder: EncoderKind::Nvenc,
+                                encoder: EncoderKind::H264Nvenc,
                                 ..RecordConfig::default()
                             },
-                            encoder_badge: EncoderKind::Nvenc.badge(),
+                            encoder_badge: EncoderKind::H264Nvenc.badge(),
                             ffmpeg_found: true,
                             ..RecordSnapshot::default()
                         };
@@ -443,12 +443,12 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                             phase: RecordPhase::Recording,
                             config: RecordConfig {
                                 format: RecordFormat::Mp4,
-                                encoder: EncoderKind::Nvenc,
+                                encoder: EncoderKind::H264Nvenc,
                                 ..RecordConfig::default()
                             },
                             elapsed_ms: 42_500,
                             bytes_written: 14_820_000,
-                            encoder_badge: EncoderKind::Nvenc.badge(),
+                            encoder_badge: EncoderKind::H264Nvenc.badge(),
                             ffmpeg_found: true,
                             output_path: None,
                         };

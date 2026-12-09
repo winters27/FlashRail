@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use flashrail_core::commands::system;
 use flashrail_core::presenter::Look;
-use flashrail_core::recording::{RecordFormat, RecordPhase, RecordSnapshot};
+use flashrail_core::record::{RecordFormat, RecordPhase, RecordSnapshot};
 use gpui_kit::{
     div, hsla, prelude::*, px, rgb, size, AnyWindowHandle, App, Bounds, Context, Entity,
     FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton, SharedString, Task,

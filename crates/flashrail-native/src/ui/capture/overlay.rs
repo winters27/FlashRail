@@ -13,7 +13,7 @@ use std::sync::Arc;
 use flashrail_core::commands::system::{self, CaptureTarget, Purpose, Region};
 use flashrail_core::preferences::AfterCapture;
 use flashrail_core::presenter::Look;
-use flashrail_core::recording::RecordFormat;
+use flashrail_core::record::RecordFormat;
 use gpui_kit::{
     div, hsla, img, prelude::*, px, rgb, size, AnyWindowHandle, App, Bounds, BoxShadow, Context,
     DisplayId, Entity, FocusHandle, Focusable, FontWeight, Image, ImageFormat, KeyDownEvent,

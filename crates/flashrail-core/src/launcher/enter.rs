@@ -225,7 +225,7 @@ pub async fn open(core: &'static Core, row: Row, query: String) -> Result<Opened
                     crate::dismiss_main(core);
                     crate::commands::system::begin_recording(
                         core,
-                        crate::recording::RecordFormat::Mp4,
+                        crate::record::RecordFormat::Mp4,
                     )
                     .await?
                 }
@@ -233,7 +233,7 @@ pub async fn open(core: &'static Core, row: Row, query: String) -> Result<Opened
                     crate::dismiss_main(core);
                     crate::commands::system::begin_recording(
                         core,
-                        crate::recording::RecordFormat::Gif,
+                        crate::record::RecordFormat::Gif,
                     )
                     .await?
                 }

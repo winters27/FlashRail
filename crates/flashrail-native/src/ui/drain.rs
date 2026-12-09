@@ -645,7 +645,7 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
         }
         Command::Quit { restart } => {
             if let Some(core) = presenter.core {
-                core.recording.discard();
+                core.recording.shutdown();
             }
             close_record(presenter, cx);
             close_pin(presenter, cx);
@@ -1896,15 +1896,15 @@ fn open_or_refresh_record(presenter: &mut Presenter, cx: &mut AsyncApp) {
     let phase = core.recording.snapshot(core.paths.data_dir()).phase;
     if matches!(
         phase,
-        flashrail_core::recording::RecordPhase::Idle
-            | flashrail_core::recording::RecordPhase::Done { .. }
+        flashrail_core::record::RecordPhase::Idle
+            | flashrail_core::record::RecordPhase::Done { .. }
     ) {
         close_record(presenter, cx);
         return;
     }
     let is_countdown = matches!(
         phase,
-        flashrail_core::recording::RecordPhase::Countdown { .. }
+        flashrail_core::record::RecordPhase::Countdown { .. }
     );
 
     // Resize & sync in-place when transitioning Countdown -> REC HUD (avoids flicker / handle race).

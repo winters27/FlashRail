@@ -20,6 +20,22 @@ fn main() {
         let answer = flashrail_core::ai::mcp::link::bridge();
         self_exit(u32::try_from(answer).unwrap_or(code::REFUSED));
     }
+    if args.get(1).map(OsString::as_os_str) == Some(std::ffi::OsStr::new("--audio-pump")) {
+        self_exit(flashrail_core::record::pump::run_pump(&args[2..]));
+    }
+    if args.get(1).map(OsString::as_os_str) == Some(std::ffi::OsStr::new("--scroll-parts")) {
+        // SAFETY: promotes child DPI awareness to Per-Monitor v2 before initializing UIA.
+        unsafe {
+            let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+                windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            );
+        }
+        self_exit(flashrail_core::scroll::parts::run_scroll_parts_child());
+    }
+    if args.get(1).map(OsString::as_os_str) == Some(std::ffi::OsStr::new("--ocr-worker")) {
+        let status = flashrail_core::ocr::run_ocr_worker();
+        self_exit(u32::try_from(status).unwrap_or(code::REFUSED));
+    }
     if args.get(1).map(OsString::as_os_str) == Some(std::ffi::OsStr::new("--settings-shot")) {
         match flashrail_native::ui::settings::shot::run(&args[2..]) {
             Ok(()) => self_exit(code::QUIT),

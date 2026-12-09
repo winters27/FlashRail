@@ -203,7 +203,7 @@ pub struct Core {
     /// The picture the pin window is showing.
     pub pinning: crate::commands::system::Pinning,
     /// Screen video & GIF recording service.
-    pub recording: crate::recording::RecordingService,
+    pub recording: crate::record::RecordingService,
     /// The Parakeet model, loaded by the first dictation that uses it and let go when idle.
     pub parakeet: crate::dictation::parakeet::Parakeet,
     /// Every action Flashrail ships, and those extensions and MCP servers add.
@@ -430,7 +430,7 @@ impl Core {
             marking: crate::commands::system::Marking::default(),
             editable_markup: crate::commands::system::EditableMarking::default(),
             pinning: crate::commands::system::Pinning::default(),
-            recording: crate::recording::RecordingService::default(),
+            recording: crate::record::RecordingService::new(),
             parakeet: crate::dictation::parakeet::Parakeet::default(),
             actions: crate::actions::builtins(),
             hotkeys: crate::hotkey_host::Host::default(),
@@ -469,6 +469,7 @@ impl Core {
         // A refusal on the UI thread describes the run it happened in; a start begins anew.
         crate::status::resolved(self, ON_UI_THREAD);
         crate::startup::run(self);
+        crate::record::close::recover::run(self);
         crate::say!("the start duties ran");
         true
     }
@@ -501,7 +502,7 @@ impl Core {
     /// `stopping` is set before the stop begins, so a `start` racing it starts nothing.
     pub fn shutdown(&self) -> &StopReport {
         self.stopping.store(true, Ordering::SeqCst);
-        self.recording.discard();
+        self.recording.shutdown();
         self.stopped.get_or_init(|| {
             let deadline = Instant::now() + SHUTDOWN_BOUND;
             // Every question first: each asker hears Quit, and what each owes at a quit (a

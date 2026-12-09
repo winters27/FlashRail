@@ -630,7 +630,7 @@ impl Action for RunBuiltin {
             "record-area" => {
                 let msg = crate::commands::system::begin_recording(
                     core,
-                    crate::recording::RecordFormat::Mp4,
+                    crate::record::RecordFormat::Mp4,
                 )
                 .await?;
                 return Ok(Outcome::done(msg));
@@ -638,7 +638,7 @@ impl Action for RunBuiltin {
             "record-gif" => {
                 let msg = crate::commands::system::begin_recording(
                     core,
-                    crate::recording::RecordFormat::Gif,
+                    crate::record::RecordFormat::Gif,
                 )
                 .await?;
                 return Ok(Outcome::done(msg));

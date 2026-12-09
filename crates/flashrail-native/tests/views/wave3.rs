@@ -5,7 +5,7 @@ use flashrail_core::commands::system::Purpose;
 use flashrail_core::markup::{Annotation, OutputFrame, Point2, Rgba, StepLook, StepShape, Tool};
 use flashrail_core::preferences::{AfterCapture, Appearance, Screenshot, Theme};
 use flashrail_core::presenter::Look;
-use flashrail_core::recording::{EncoderKind, RecordConfig, RecordFormat, RecordPhase, RecordSnapshot};
+use flashrail_core::record::{EncoderKind, RecordConfig, RecordFormat, RecordPhase, RecordSnapshot};
 use flashrail_native::ui::capture::markup::MarkupView;
 use flashrail_native::ui::capture::overlay::{CaptureMode, CaptureOverlayView, LogicalRect};
 use flashrail_native::ui::capture::pin::PinView;
@@ -211,7 +211,7 @@ fn record_hud_renders_countdown_and_live_recording_states(cx: &mut TestAppContex
                     phase: RecordPhase::Countdown { remaining: 3 },
                     config: RecordConfig {
                         format: RecordFormat::Mp4,
-                        encoder: EncoderKind::Nvenc,
+                        encoder: EncoderKind::H264Nvenc,
                         ..RecordConfig::default()
                     },
                     encoder_badge: "NVENC",

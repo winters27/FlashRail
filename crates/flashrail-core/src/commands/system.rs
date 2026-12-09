@@ -467,10 +467,10 @@ fn send_scroll_down(screen_x: i32, screen_y: i32) {
 /// then opening the native `Window::Record` countdown and REC HUD window.
 pub async fn begin_recording(
     core: &'static Core,
-    format: crate::recording::RecordFormat,
+    format: crate::record::RecordFormat,
 ) -> Result<String, String> {
     let purpose = match format {
-        crate::recording::RecordFormat::Gif => Purpose::RecordGif,
+        crate::record::RecordFormat::Gif => Purpose::RecordGif,
         _ => Purpose::RecordVideo,
     };
     let region = choose_region(core, purpose).await?;
@@ -481,13 +481,13 @@ pub async fn begin_recording(
 pub async fn start_recording_region(
     core: &'static Core,
     region: Region,
-    format: crate::recording::RecordFormat,
+    format: crate::record::RecordFormat,
 ) -> Result<String, String> {
     crate::privacy::allow(&core.privacy)?;
-    let cfg = crate::recording::RecordConfig {
+    let cfg = crate::record::RecordConfig {
         region: Some(region),
         format,
-        ..crate::recording::RecordConfig::default()
+        ..crate::record::RecordConfig::default()
     };
     let (gen, secs) = core
         .recording
@@ -511,14 +511,18 @@ pub async fn start_recording_region(
         let _ = probe_handle.await;
         let started = tokio::task::spawn_blocking(move || core.recording.begin_capture(core, gen))
             .await
-            .unwrap_or_else(|e| Err(format!("recording failed: {e}")));
+            .unwrap_or_else(|e| {
+                let msg = format!("recording failed: {e}");
+                core.recording.mark_failed(&msg);
+                Err(msg)
+            });
         let show_hud = match started {
             Ok(()) => true,
             Err(err) => {
                 crate::say!("recording could not start: {err}");
                 matches!(
                     core.recording.snapshot(core.paths.data_dir()).phase,
-                    crate::recording::RecordPhase::Failed(_)
+                    crate::record::RecordPhase::Failed(_)
                 )
             }
         };

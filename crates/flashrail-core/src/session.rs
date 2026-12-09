@@ -151,10 +151,11 @@ mod windows_impl {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetCaretBlinkTime, RegisterWindowMessageW, SystemParametersInfoW, PBT_APMRESUMEAUTOMATIC,
         PBT_APMRESUMESUSPEND, SPI_GETCARETTIMEOUT, SPI_GETCLIENTAREAANIMATION,
-        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_POWERBROADCAST,
-        WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE, WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT,
-        WTS_SESSION_UNLOCK,
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_DPICHANGED,
+        WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE, WTS_CONSOLE_CONNECT,
+        WTS_REMOTE_CONNECT, WTS_SESSION_UNLOCK,
     };
+    const DBT_DEVICEARRIVAL: usize = 0x8000;
 
     use super::{SystemSettingChanged, SystemSettings};
 
@@ -324,6 +325,14 @@ mod windows_impl {
                 // A display or scale change can change the notification area's size; the tray's
                 // mark is asked for again at it. Nothing else moves here (see the module note).
                 core.platform.follow_taskbar();
+                return next();
+            }
+            WM_DEVICECHANGE => {
+                if wparam.0 == DBT_DEVICEARRIVAL {
+                    // SAFETY: as above, the address of a `&'static Core`.
+                    let core: &'static Core = unsafe { &*(data as *const Core) };
+                    core.recording.device_arrived(core);
+                }
                 return next();
             }
             WM_POWERBROADCAST => {
