@@ -284,8 +284,11 @@ fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
                             view.read_keys(cx);
                             view.read_ai(cx);
                             // Re-query the launcher so search-affecting preferences (sources,
-                            // aliases, files, browsers, web search fallbacks) take effect right away.
-                            view.search(cx);
+                            // aliases, files, browsers, web search fallbacks) take effect right away,
+                            // without overwriting root rows while an embedded sub-view is open.
+                            if matches!(view.mode(), ui::launcher::LauncherMode::Root) {
+                                view.search(cx);
+                            }
                         }
                         if changes.registry.is_some() {
                             view.index_changed(cx);
@@ -307,6 +310,12 @@ fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
                         }
                         if let Some(front) = changes.question {
                             view.question_changed(front, cx);
+                        }
+                        if changes.clipboard_changed.is_some() {
+                            view.clipboard_changed(cx);
+                        }
+                        if let Some(skipped) = changes.clipboard_skipped {
+                            view.clipboard_skipped(skipped, cx);
                         }
                     });
                 });

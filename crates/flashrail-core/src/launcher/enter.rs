@@ -23,6 +23,10 @@ pub enum Follow {
     RefreshSwitches,
     /// File search was asked to start: whether files can be searched is asked again.
     AskFileSearchAgain,
+    /// Open the embedded Emoji Picker view inside the launcher.
+    OpenEmoji,
+    /// Open the embedded Clipboard History view inside the launcher.
+    OpenClipboard,
     /// The row opens a view the launcher does not draw natively yet: nothing was done, and the
     /// message names the view, drawn in place of the list rather than on the status line.
     NotDrawn,
@@ -212,32 +216,61 @@ pub async fn open(core: &'static Core, row: Row, query: String) -> Result<Opened
             crate::commands::settings::open_settings(core, section).await?;
             Ok(Opened::said(String::new(), Follow::Nothing))
         }
-        // Conversations opens only once something has been asked.
-        Enter::View(view) => {
-            if row.id == "flashrail:conversations"
-                && crate::commands::ai::ai_conversations(core).is_empty()
-            {
-                // Chosen all the same, so it is counted as any chosen row is.
-                count(core, &row, &query, true).await;
+        Enter::EmojiPicker => {
+            count(core, &row, &query, true).await;
+            Ok(Opened::said(String::new(), Follow::OpenEmoji))
+        }
+        Enter::Clipboard => {
+            count(core, &row, &query, true).await;
+            Ok(Opened::said(String::new(), Follow::OpenClipboard))
+        }
+        Enter::OpenAsk => {
+            count(core, &row, &query, true).await;
+            crate::commands::ai::ask_window(core)?;
+            Ok(Opened::said(String::new(), Follow::Nothing))
+        }
+        Enter::OpenConversations => {
+            count(core, &row, &query, true).await;
+            if crate::commands::ai::ai_conversations(core).is_empty() {
                 return Ok(Opened::said(NOTHING_ASKED, Follow::Nothing));
             }
-            Ok(Opened::not_drawn(&capitalised(view)))
+            let route = crate::commands::ai::encode_ask_route(
+                &crate::commands::ai::AskOpen::Conversations,
+            );
+            crate::commands::ai::ask_window_route(core, &route)?;
+            Ok(Opened::said(String::new(), Follow::Nothing))
         }
-        Enter::Ask => ask(core).await,
+        Enter::ResumeConversation => {
+            count(core, &row, &query, true).await;
+            let route = crate::commands::ai::encode_ask_route(
+                &crate::commands::ai::AskOpen::Resume(row.target.clone()),
+            );
+            crate::commands::ai::ask_window_route(core, &route)?;
+            Ok(Opened::said(String::new(), Follow::Nothing))
+        }
+        Enter::View(view) => Ok(Opened::not_drawn(&capitalised(view))),
+        Enter::Ask => ask(core, &query).await,
         Enter::Launch => launch(core, row, query).await,
     }
 }
 
 /// What was typed, asked of the AI as Tab asks it (Quick AI's fallback command, D235): nobody
-/// set up to answer is said on the status line where the search still is, and an answer would
-/// open the AI chat, which the native launcher does not draw yet.
-async fn ask(core: &'static Core) -> Result<Opened, String> {
+/// set up to answer is said on the status line where the search still is, and an answer opens
+/// the native AI Chat window with the question queued.
+async fn ask(core: &'static Core, query: &str) -> Result<Opened, String> {
     let ready = crate::commands::ai::ai_ready(core).await?;
     let asker = crate::launcher::chip::Asker::from(&ready);
-    Ok(match crate::launcher::chip::not_ready(&asker) {
-        Some(said) => Opened::said(said, Follow::Nothing),
-        None => Opened::not_drawn("AI Chat"),
-    })
+    if let Some(said) = crate::launcher::chip::not_ready(&asker) {
+        return Ok(Opened::said(said, Follow::Nothing));
+    }
+    let intent = if query.trim().is_empty() {
+        crate::commands::ai::AskOpen::Default
+    } else {
+        crate::commands::ai::AskOpen::Ask(query.to_string())
+    };
+    let route = crate::commands::ai::encode_ask_route(&intent);
+    crate::commands::ai::ask_window_route(core, &route)?;
+    Ok(Opened::said(String::new(), Follow::ClearQuery))
 }
 
 /// Through the index, as every row with no rule of its own goes.
@@ -284,9 +317,12 @@ mod tests {
         assert_eq!(summoned(&Summon::Welcome), None);
         assert!(summoned(&Summon::ActOn(Vec::new())).is_some());
         assert_eq!(
-            summoned(&Summon::Run("flashrail:clipboard".into())).as_deref(),
-            Some("The clipboard history is not in FlashRail yet")
+            summoned(&Summon::Run("flashrail:appVolume".into())).as_deref(),
+            Some("App Volume is not in FlashRail yet")
         );
+        assert_eq!(summoned(&Summon::Run("flashrail:clipboard".into())), None);
+        assert_eq!(summoned(&Summon::Run("flashrail:emoji".into())), None);
+        assert_eq!(summoned(&Summon::Run("flashrail:ask".into())), None);
         assert_eq!(summoned(&Summon::Run("app:notepad".into())), None);
         assert_eq!(
             summoned(&Summon::Show {

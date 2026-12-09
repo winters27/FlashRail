@@ -222,8 +222,10 @@ mod tests {
             "the Tab key is offered on an empty field, so Tab there must do something"
         );
         assert!(
-            !available() && offered(&unset).is_none() && offered(&openai("gpt-5")).is_none(),
-            "offered() stays hidden while flashrail:ask is not drawn natively"
+            available()
+                && offered(&unset) == Some(control(&unset))
+                && offered(&openai("gpt-5")) == Some(control(&openai("gpt-5"))),
+            "offered() exposes Quick AI now that flashrail:ask is drawn natively"
         );
     }
 }

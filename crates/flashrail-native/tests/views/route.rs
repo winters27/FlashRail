@@ -18,7 +18,7 @@ fn summoned_for(launcher: &mut Launcher, request: Summon) {
     let view = launcher.view.clone();
     launcher
         .cx
-        .update(|_, cx| view.update(cx, |view, cx| view.summoned_for(&request, cx)));
+        .update(|window, cx| view.update(cx, |view, cx| view.summoned_for(&request, window, cx)));
     launcher.cx.run_until_parked();
 }
 
@@ -29,11 +29,8 @@ fn a_summon_names_what_is_not_drawn_and_launches_the_rest(cx: &mut TestAppContex
     let mut launcher = open_over(cx, std::sync::Arc::new(FakeBrain::new()));
     summoned_for(&mut launcher, Summon::Switcher);
     assert_eq!(named(&mut launcher), Some(not_drawn("The window switcher")));
-    summoned_for(&mut launcher, Summon::Run("flashrail:clipboard".into()));
-    assert_eq!(
-        named(&mut launcher),
-        Some(not_drawn("The clipboard history"))
-    );
+    summoned_for(&mut launcher, Summon::Run("flashrail:appVolume".into()));
+    assert_eq!(named(&mut launcher), Some(not_drawn("App Volume")));
     launcher.pressed("down");
     summoned_for(&mut launcher, Summon::Run("app:notepad".into()));
     assert_eq!(named(&mut launcher), None);

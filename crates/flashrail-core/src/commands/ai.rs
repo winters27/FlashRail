@@ -279,10 +279,99 @@ pub async fn open_ask(core: &'static Core) -> Result<(), String> {
     ask_window(core)
 }
 
-/// Opens the AI window, or brings it forward when it is already open.
-pub fn ask_window(core: &'static crate::core::Core) -> Result<(), String> {
+/// What the AI Chat window should do when opened or refocused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskOpen {
+    /// Open or focus the current conversation (or empty hero).
+    Default,
+    /// Open with the conversations sidebar visible and focused.
+    Conversations,
+    /// Resume the saved conversation with this id.
+    Resume(String),
+    /// Start a new conversation and immediately ask this question.
+    Ask(String),
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        let safe = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if safe {
+            out.push(*byte as char);
+        } else {
+            out.push('%');
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+/// Serializes an [`AskOpen`] intent into a `Window::Ask` route string.
+pub fn encode_ask_route(intent: &AskOpen) -> String {
+    match intent {
+        AskOpen::Default => "ask".to_string(),
+        AskOpen::Conversations => "ask?view=conversations".to_string(),
+        AskOpen::Resume(id) => format!("ask?resume={}", percent_encode(id)),
+        AskOpen::Ask(question) => {
+            let trimmed = question.trim();
+            if trimmed.is_empty() {
+                "ask".to_string()
+            } else {
+                format!("ask?q={}", percent_encode(trimmed))
+            }
+        }
+    }
+}
+
+/// Parses a `Window::Ask` route string into an [`AskOpen`] intent.
+pub fn parse_ask_route(route: &str) -> AskOpen {
+    let Some((_, query)) = route.split_once('?') else {
+        return AskOpen::Default;
+    };
+    for pair in query.split('&') {
+        if let Some(value) = pair.strip_prefix("q=") {
+            let decoded = percent_decode(value);
+            if !decoded.trim().is_empty() {
+                return AskOpen::Ask(decoded);
+            }
+        } else if let Some(value) = pair.strip_prefix("resume=") {
+            let decoded = percent_decode(value);
+            if !decoded.trim().is_empty() {
+                return AskOpen::Resume(decoded);
+            }
+        } else if pair == "view=conversations" {
+            return AskOpen::Conversations;
+        }
+    }
+    AskOpen::Default
+}
+
+/// Opens the AI window with an explicit route, or brings it forward when already open.
+pub fn ask_window_route(core: &'static crate::core::Core, route: &str) -> Result<(), String> {
     core.shell
-        .open(crate::presenter::Window::Ask, "ask")
+        .open(crate::presenter::Window::Ask, route)
         .map_err(|err| err.to_string())?;
 
     /*
@@ -302,6 +391,11 @@ pub fn ask_window(core: &'static crate::core::Core) -> Result<(), String> {
     crate::summon::forget_foreground();
 
     Ok(())
+}
+
+/// Opens the AI window, or brings it forward when it is already open.
+pub fn ask_window(core: &'static crate::core::Core) -> Result<(), String> {
+    ask_window_route(core, "ask")
 }
 
 /// Answers a card that asked before changing something.
@@ -659,6 +753,25 @@ mod tests {
         fn an_address_a_key_may_not_be_sent_to_says_so() {
             let missing = what_is_missing(&provider("a", "http://example.com/v1", "m"));
             assert!(missing.unwrap_or_default().contains("https"));
+        }
+    }
+
+    mod ask_route {
+        use super::*;
+
+        #[test]
+        fn round_trips_all_intents_including_unicode_and_symbols() {
+            let cases = [
+                AskOpen::Default,
+                AskOpen::Conversations,
+                AskOpen::Resume("conv-42/a&b=c".into()),
+                AskOpen::Ask("what is 2+2 & why? 🚀".into()),
+            ];
+            for case in cases {
+                let encoded = encode_ask_route(&case);
+                assert_eq!(parse_ask_route(&encoded), case);
+            }
+            assert_eq!(encode_ask_route(&AskOpen::Ask("   ".into())), "ask");
         }
     }
 }

@@ -79,20 +79,33 @@ fn open() {
     );
 
     let refused = run(row(
-        "flashrail:clipboard",
+        "flashrail:appVolume",
         "builtin",
-        "Clipboard History",
+        "App Volume",
         "",
     ))
     .expect("a view not drawn is refused, not failed");
     assert_eq!(
         refused.message,
-        "The clipboard history is not in FlashRail yet"
+        "App Volume is not in FlashRail yet"
     );
     assert_eq!(refused.follow, Follow::NotDrawn);
 
-    // Conversations, with nothing asked yet, says so and stays; once something was asked it is
-    // a view not drawn natively.
+    let clipboard = run(row(
+        "flashrail:clipboard",
+        "builtin",
+        "Clipboard History",
+        "",
+    ))
+    .expect("Clipboard History opens natively");
+    assert_eq!(clipboard.follow, Follow::OpenClipboard);
+
+    let emoji = run(row("flashrail:emoji", "builtin", "Emoji Picker", ""))
+        .expect("Emoji Picker opens natively");
+    assert_eq!(emoji.follow, Follow::OpenEmoji);
+
+    // Conversations, with nothing asked yet, says so and stays; once something was asked it
+    // opens the native AI Chat window focused on the conversations list.
     let conversations = || row("flashrail:conversations", "builtin", "Conversations", "");
     let nothing = run(conversations()).expect("Conversations with nothing asked failed");
     assert_eq!(
@@ -109,12 +122,10 @@ fn open() {
         1,
         "Enter on Conversations with nothing asked was not counted as a use"
     );
+    built.shell.draws(flashrail_core::presenter::Window::Ask);
     built.core.chat.begin("what is the time", 0);
     let asked = run(conversations()).expect("Conversations failed");
-    assert_eq!(
-        (asked.message.as_str(), asked.follow),
-        ("Conversations is not in FlashRail yet", Follow::NotDrawn)
-    );
+    assert_eq!((asked.message.as_str(), asked.follow), ("", Follow::Nothing));
 
     assert_eq!(
         run(row("app:nowhere", "app", "Nowhere", "")),

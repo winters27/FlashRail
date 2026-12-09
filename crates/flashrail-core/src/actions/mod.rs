@@ -4084,8 +4084,14 @@ impl Action for SearchWeb {
         if !searches_the_web(object) {
             let ready = crate::commands::ai::ai_ready(ctx.core).await?;
             let asker = crate::launcher::chip::Asker::from(&ready);
-            return Err(crate::launcher::chip::not_ready(&asker)
-                .unwrap_or_else(|| crate::launcher::enter::not_drawn("AI Chat")));
+            if let Some(said) = crate::launcher::chip::not_ready(&asker) {
+                return Err(said);
+            }
+            let route = crate::commands::ai::encode_ask_route(
+                &crate::commands::ai::AskOpen::Ask(object.target.clone()),
+            );
+            crate::commands::ai::ask_window_route(ctx.core, &route)?;
+            return Ok(Outcome::done(String::new()));
         }
         let (address, program) = web_search_of(ctx.core, object).await?;
         // Checked where it was built; checked again at the open, the string handed over.

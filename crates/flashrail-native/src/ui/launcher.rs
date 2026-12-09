@@ -521,10 +521,17 @@ pub fn current(cx: &gpui_kit::App) -> Option<Entity<LauncherView>> {
 /// The launcher's view.
 type FooterBounds = Vec<(&'static str, gpui_kit::Bounds<gpui_kit::Pixels>)>;
 
+/// Which surface the launcher window is currently displaying.
+pub enum LauncherMode {
+    Root,
+    Emoji(crate::ui::emoji::EmojiState),
+    Clipboard(crate::ui::clipboard::ClipboardState),
+}
+
 pub struct LauncherView {
-    field: Entity<InputState>,
-    colours: RowColours,
-    brain: Arc<dyn Brain>,
+    pub(crate) field: Entity<InputState>,
+    pub(crate) colours: RowColours,
+    pub(crate) brain: Arc<dyn Brain>,
     send: Sender,
     /// The rows on screen, and the query they answer.
     rows: Vec<Row>,
@@ -556,8 +563,8 @@ pub struct LauncherView {
     announce: Option<Box<dyn FnMut(&str)>>,
     announced: Option<String>,
     /// Summoned and not put away since.
-    up: bool,
-    keys: KeyPrefs,
+    pub(crate) up: bool,
+    pub(crate) keys: KeyPrefs,
     /// How a keystroke is read: through Windows' keyboard state in the app, from GPUI's own
     /// fields on its test platform.
     read_key: fn(&KeystrokeEvent) -> KeyInput,
@@ -590,15 +597,15 @@ pub struct LauncherView {
     /// The highest trim that reached the launcher while it was up, applied as it is put away.
     pending_trim: Option<flashrail_core::resources::Trim>,
     /// The status line's words: what the last thing done came to, or why it did not.
-    status: String,
+    pub(crate) status: String,
     /// Why the search for the query showing failed: drawn in place of the list, which holds
     /// no row then, until a search answers.
     search_failed: Option<String>,
     /// A view Enter reached that the launcher does not draw natively yet, named: drawn in place
     /// of the list until the next key, press, query, summon or hide, the rows kept under it.
-    not_drawn: Option<String>,
+    pub(crate) not_drawn: Option<String>,
     /// The Flashrail menu, while it is open: its selected entry.
-    menu: Option<usize>,
+    pub(crate) menu: Option<usize>,
     /// The first scan of what is installed is still running.
     building: bool,
     /// The menu entries' drawings.
@@ -607,7 +614,7 @@ pub struct LauncherView {
     actions: Vec<panel::Entry>,
     asked: String,
     /// The action panel, while it is open, and the field its filter is typed in.
-    panel: Option<Panel>,
+    pub(crate) panel: Option<Panel>,
     panel_field: Entity<InputState>,
     /// The last action's undo, and the field's text it was offered with.
     undo: Option<(u64, String)>,
@@ -758,6 +765,10 @@ pub struct LauncherView {
     countdown: Option<gpui_kit::Task<()>>,
     /// The card's buttons as the last frame drew them: each one's id, face, words, and ring.
     card_drawn: Vec<(&'static str, Hsla, Hsla, bool)>,
+    /// Current surface mode (Root list, embedded Emoji Picker, or embedded Clipboard History).
+    pub(crate) mode: LauncherMode,
+    /// Hover state for the embedded sub-view back button.
+    subview_back_hover: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -941,7 +952,7 @@ impl MessageLoop {
 
 /// The open action panel: its filter and its selected shown entry.
 #[derive(Clone, Debug, Default)]
-struct Panel {
+pub(crate) struct Panel {
     selected: usize,
     filter: String,
 }
@@ -976,7 +987,11 @@ impl LauncherView {
                             view.undo = None;
                         }
                         view.not_drawn = None;
-                        view.search(cx);
+                        match &view.mode {
+                            LauncherMode::Root => view.search(cx),
+                            LauncherMode::Emoji(_) => view.emoji_query_changed(cx),
+                            LauncherMode::Clipboard(_) => view.clipboard_query_changed(cx),
+                        }
                     }
                 })
             },
@@ -1136,6 +1151,8 @@ impl LauncherView {
             card_focus: cx.focus_handle(),
             countdown: None,
             card_drawn: Vec::new(),
+            mode: LauncherMode::Root,
+            subview_back_hover: false,
             _subscriptions: vec![changed, composed, filtered, activated],
         };
         view.read_keys(cx);
@@ -1190,10 +1207,12 @@ impl LauncherView {
     }
 
     /// The index changed: whether the first scan still runs is read again, and the field
-    /// searched again.
+    /// searched again (only while in Root mode so sub-views are never clobbered).
     pub fn index_changed(&mut self, cx: &mut Context<Self>) {
         self.read_building(cx);
-        self.search(cx);
+        if matches!(self.mode, LauncherMode::Root) {
+            self.search(cx);
+        }
     }
 
     /// Reads whether the first scan of what is installed is still running.
@@ -1720,9 +1739,46 @@ impl LauncherView {
         self.take_keyboard(window, cx);
     }
 
+    /// Current launcher mode (Root, Emoji Picker, or Clipboard History).
+    pub fn mode(&self) -> &LauncherMode {
+        &self.mode
+    }
+
+    /// Drops any GPU preview images held by embedded sub-views.
+    pub(crate) fn clear_embedded_images(&mut self, window: &mut Window, cx: &mut gpui_kit::App) {
+        if let LauncherMode::Clipboard(state) = &mut self.mode {
+            state.stash_images();
+            state.flush_stale_images(window, cx);
+        }
+    }
+
+    /// Exits an embedded sub-view (Emoji Picker or Clipboard History) back to
+    /// the root search list, restoring the placeholder and clearing the query.
+    pub(crate) fn exit_subview_to_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_embedded_images(window, cx);
+        self.mode = LauncherMode::Root;
+        self.subview_back_hover = false;
+        self.status.clear();
+        self.field.update(cx, |field, cx| {
+            field.set_value("", window, cx);
+            field.set_placeholder(PLACEHOLDER, window, cx);
+            field.focus(window, cx);
+        });
+        self.selected = 0;
+        self.selection_moved = false;
+        self.scroll_top = 0.0;
+        self.search(cx);
+        self.settle(cx);
+        cx.notify();
+    }
+
     /// Clears the query, open sub-views/menus, and selection back to the top of the root list
     /// when `hotkey.resetOnSummon` is enabled.
     fn reset_to_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.mode, LauncherMode::Root) {
+            self.exit_subview_to_root(window, cx);
+            return;
+        }
         let had_query = !self.query(cx).is_empty();
         self.menu = None;
         self.panel = None;
@@ -1779,15 +1835,25 @@ impl LauncherView {
             self.read_keys(cx);
         }
         self.brain.summon_checks();
+        if let LauncherMode::Clipboard(state) = &self.mode {
+            if state.missed_refresh {
+                self.clipboard_refresh(cx);
+            } else if state.detail.is_none() {
+                if let Some(id) = state.selected_entry().map(|e| e.id) {
+                    self.clipboard_load_detail(id, cx);
+                }
+            }
+        }
         cx.notify();
     }
 
     /// A summon that asked for more than the launcher: what it opens is named in place of the
-    /// list when the native launcher does not draw it yet, and a command run by its id that is
-    /// launched says on the status line what it did, or why it could not.
+    /// list when the native launcher does not draw it yet, embedded views switch mode directly,
+    /// standalone windows route via the brain, and a command run by its id is launched.
     pub fn summoned_for(
         &mut self,
         request: &flashrail_core::presenter::Summon,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(headline) = flashrail_core::launcher::enter::summoned(request) {
@@ -1797,6 +1863,27 @@ impl LauncherView {
         let flashrail_core::presenter::Summon::Run(id) = request else {
             return;
         };
+        match id.as_str() {
+            "flashrail:emoji" => {
+                self.open_emoji(window, cx);
+                return;
+            }
+            "flashrail:clipboard" => {
+                self.open_clipboard(window, cx);
+                return;
+            }
+            "flashrail:ask" => {
+                self.brain
+                    .open_ask(flashrail_core::commands::ai::AskOpen::Default);
+                return;
+            }
+            "flashrail:conversations" => {
+                self.brain
+                    .open_ask(flashrail_core::commands::ai::AskOpen::Conversations);
+                return;
+            }
+            _ => {}
+        }
         let answer = self.brain.launch(id.clone());
         cx.spawn(async move |view, cx| {
             polled("a command run by its id", async move {
@@ -1900,6 +1987,33 @@ impl LauncherView {
         self.strip_shown = None;
         if let Some(drawn) = self.strip_last.take().flatten() {
             let_go(drawn, window, cx);
+        }
+        // Emoji Picker is transient and returns to Root on hide; Clipboard History stays open
+        // across hide (unless `reset_on_summon` clears it next summon) while dropping GPU textures.
+        match &mut self.mode {
+            LauncherMode::Emoji(_) => {
+                self.mode = LauncherMode::Root;
+                self.field.update(cx, |field, cx| {
+                    field.set_value("", window, cx);
+                    field.set_placeholder(PLACEHOLDER, window, cx);
+                });
+                self.rows.clear();
+                self.selected = 0;
+                self.selection_moved = false;
+                self.scroll_top = 0.0;
+                self.search(cx);
+                self.settle(cx);
+            }
+            LauncherMode::Clipboard(state) => {
+                state.actions_open = false;
+                state.confirm_clear = false;
+                state.pending_enter = None;
+                state.detail_gen += 1;
+                state.detail = None;
+                state.stash_images();
+                state.flush_stale_images(window, cx);
+            }
+            LauncherMode::Root => {}
         }
         self.pointer_row = None;
         // Where GPUI last saw the pointer is where it pressed before the hide; nothing is under
@@ -2831,9 +2945,10 @@ impl LauncherView {
     }
 
     /// Whether the view has something to say under the bar: a view it does not draw, a status
-    /// line, a failed search, the update pill, an open menu or panel.
+    /// line, a failed search, the update pill, an open menu or panel, or an embedded sub-view.
     fn below(&self) -> bool {
-        self.card.is_some()
+        !matches!(self.mode, LauncherMode::Root)
+            || self.card.is_some()
             || self.not_drawn.is_some()
             || !self.status.is_empty()
             || self.search_failed.is_some()
@@ -2846,7 +2961,7 @@ impl LauncherView {
     /// changed; the one place a fold is asked for. Answers whether it just opened. A close
     /// leaves the results on screen for the fold to shrink over, and reads the favorites again,
     /// as a pin made in this summon is in the bar when it closes.
-    fn settle(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn settle(&mut self, cx: &mut Context<Self>) -> bool {
         if self.compact.is_none() {
             return false;
         }
@@ -3228,8 +3343,7 @@ impl LauncherView {
     /// an answer would open the AI chat, which the native launcher does not draw yet.
     fn tab_pressed(&mut self, cx: &mut Context<Self>) {
         match keys::tab_does(&self.query(cx)) {
-            // Nothing typed: Quick AI with an empty prompt, which the native launcher does not
-            // draw yet (named in place of the list), or the AI settings while nobody is set up.
+            // Nothing typed: opens AI Chat when ready, or AI settings while nobody is set up.
             keys::TabDoes::QuickAi => {
                 let answer = self.brain.ai_ready();
                 cx.spawn(async move |view, cx| {
@@ -3240,8 +3354,10 @@ impl LauncherView {
                                 view.status = footer::sentence(&why);
                                 cx.notify();
                             }
-                            Ok(asker) if asker.ready => view
-                                .refused(flashrail_core::launcher::enter::not_drawn("AI Chat"), cx),
+                            Ok(asker) if asker.ready => {
+                                view.brain
+                                    .open_ask(flashrail_core::commands::ai::AskOpen::Default);
+                            }
                             Ok(_) => view.chip_pressed(cx),
                         });
                     })
@@ -3274,12 +3390,12 @@ impl LauncherView {
                     .await
                 }));
             }
-            keys::TabDoes::Ask(_) => {
+            keys::TabDoes::Ask(typed) => {
                 let answer = self.brain.ai_ready();
                 cx.spawn(async move |view, cx| {
                     polled("who would answer", async move {
                         let asker = answer.await;
-                        let _ = view.update(cx, |view, cx| match asker {
+                        let _ = view.update_in(cx, |view, window, cx| match asker {
                             Err(why) => {
                                 view.status = footer::sentence(&why);
                                 cx.notify();
@@ -3289,10 +3405,13 @@ impl LauncherView {
                                     view.status = said;
                                     cx.notify();
                                 }
-                                None => view.refused(
-                                    flashrail_core::launcher::enter::not_drawn("AI Chat"),
-                                    cx,
-                                ),
+                                None => {
+                                    view.field
+                                        .update(cx, |f, cx| f.set_value("", window, cx));
+                                    view.brain.open_ask(
+                                        flashrail_core::commands::ai::AskOpen::Ask(typed),
+                                    );
+                                }
                             },
                         });
                     })
@@ -3505,6 +3624,7 @@ impl LauncherView {
                             .last_file_index_refresh
                             .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(250));
                     if view.up
+                        && matches!(view.mode, LauncherMode::Root)
                         && has_query
                         && no_held_enter
                         && (gap_changed || ready_for_live_refresh)
@@ -3873,6 +3993,8 @@ impl LauncherView {
             }
             Follow::RefreshSwitches => self.refresh_switches(cx),
             Follow::AskFileSearchAgain => self.ask_file_search_gap(cx),
+            Follow::OpenEmoji => self.open_emoji(window, cx),
+            Follow::OpenClipboard => self.open_clipboard(window, cx),
             // Drawn in place of the list before this is reached.
             Follow::NotDrawn => {}
         }
@@ -4633,6 +4755,12 @@ impl LauncherView {
                 }
                 MenuKey::Pass => {}
             }
+        }
+        // Embedded sub-views handle their own navigation, chords, and Escape before root routing.
+        match &self.mode {
+            LauncherMode::Emoji(_) => return self.emoji_key(&input, window, cx),
+            LauncherMode::Clipboard(_) => return self.clipboard_key(&input, window, cx),
+            LauncherMode::Root => {}
         }
         // The keyboard on the bar's favorites: the arrows walk them, Enter opens, Escape goes
         // back to the field.
@@ -6847,6 +6975,30 @@ impl LauncherView {
         // grew once late in the cycle gate (+672 B by summon 24).
         let lead_mark = colours.spectral.map(|s| s.legend);
         let face = self.face.clone();
+        // Sub-view mode overrides the search bar lead, right controls, body, and footer chin.
+        let subview_label: Option<&'static str> = match &self.mode {
+            LauncherMode::Root => None,
+            LauncherMode::Emoji(_) => Some("Emoji"),
+            LauncherMode::Clipboard(_) => Some("Clipboard"),
+        };
+        let subview_header_right: Option<AnyElement> = match &self.mode {
+            LauncherMode::Root => None,
+            LauncherMode::Emoji(_) => Some(self.draw_emoji_header_controls(cx)),
+            LauncherMode::Clipboard(_) => Some(self.draw_clipboard_header_controls(cx)),
+        };
+        let subview_body: Option<AnyElement> = match &self.mode {
+            LauncherMode::Root => None,
+            LauncherMode::Emoji(_) => Some(self.draw_emoji_body(viewport, cx)),
+            LauncherMode::Clipboard(_) => Some(self.draw_clipboard_body(viewport, window, cx)),
+        };
+        let subview_chin: Option<AnyElement> = match &self.mode {
+            LauncherMode::Root => None,
+            LauncherMode::Emoji(_) => Some(self.draw_emoji_chin(cx)),
+            LauncherMode::Clipboard(_) => Some(self.draw_clipboard_chin(cx)),
+        };
+        let in_subview = subview_label.is_some();
+        let back_hover = self.subview_back_hover;
+
         let root = div()
             .w_full()
             .h(px(frame_height))
@@ -6893,30 +7045,85 @@ impl LauncherView {
                     .h(px(SEARCH_HEIGHT))
                     .flex_none()
                     .pl(px(SEARCH_INSET))
-                    .pr(px(SEARCH_INSET - 4.0))
+                    .pr(px(if in_subview {
+                        SEARCH_INSET
+                    } else {
+                        SEARCH_INSET - 4.0
+                    }))
                     .flex()
                     .items_center()
                     .gap(px(SEARCH_GAP))
-                    .child(
-                        div()
-                            .size(px(LEAD_BOX))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            // Spectral leads the field with Flashrail's mark in place of the
-                            // magnifier, its weight on the query's cap middle (D281).
-                            .map(|this| match lead_mark {
-                                Some(ink) => this.child(
+                    .when(!in_subview, |row| {
+                        row.child(
+                            div()
+                                .size(px(LEAD_BOX))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                // Spectral leads the field with Flashrail's mark in place of the
+                                // magnifier, its weight on the query's cap middle (D281).
+                                .map(|this| match lead_mark {
+                                    Some(ink) => this.child(
+                                        div()
+                                            .debug_selector(|| "lead-mark".to_string())
+                                            .size(px(LEAD_GLYPH))
+                                            .relative()
+                                            .top(px(MENU_MARK_DROP))
+                                            .child(mark_vector(ink, LEAD_GLYPH)),
+                                    ),
+                                    None => this.child(magnifier(colours.lead)),
+                                }),
+                        )
+                    })
+                    .when_some(subview_label, |row, label| {
+                        let pill_bg = colours
+                            .spectral
+                            .map(|s| s.elevated)
+                            .unwrap_or(colours.chip);
+                        row.child(
+                            div()
+                                .id("subview-back")
+                                .debug_selector(|| "subview-back".to_string())
+                                .h(px(26.0))
+                                .px(px(8.0))
+                                .rounded(px(7.0))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .cursor_pointer()
+                                .bg(if back_hover { colours.hover } else { pill_bg })
+                                .border_1()
+                                .border_color(colours.hairline_strong)
+                                .on_hover(cx.listener(|view, over: &bool, _, cx| {
+                                    guard("hover subview back", || {
+                                        view.subview_back_hover = *over;
+                                        cx.notify();
+                                    })
+                                }))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|view, _: &MouseDownEvent, window, cx| {
+                                        guard("click subview back", || {
+                                            view.exit_subview_to_root(window, cx);
+                                        })
+                                    }),
+                                )
+                                .child(
                                     div()
-                                        .debug_selector(|| "lead-mark".to_string())
-                                        .size(px(LEAD_GLYPH))
-                                        .relative()
-                                        .top(px(MENU_MARK_DROP))
-                                        .child(mark_vector(ink, LEAD_GLYPH)),
+                                        .text_size(px(12.0))
+                                        .text_color(colours.meta)
+                                        .child("←"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(colours.text)
+                                        .child(label),
                                 ),
-                                None => this.child(magnifier(colours.lead)),
-                            }),
-                    )
+                        )
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -6930,17 +7137,19 @@ impl LauncherView {
                             .child(style_probe("field", &self.styles))
                             .child(Input::new(&self.field)),
                     )
-                    .when(!favorites.is_empty(), |this| {
+                    .when(!in_subview && !favorites.is_empty(), |this| {
                         this.child(div().flex_none().flex().items_center().children(favorites))
                     })
-                    .children(asker),
+                    .when(!in_subview, |this| this.children(asker))
+                    .children(subview_header_right),
             )
             // The bar alone ends at the window's inner edge, drawn below; the list and the
             // footer come with the results.
             .when(!bar, |this| {
                 this.child(div().h(px(1.)).w_full().flex_none().bg(colours.hairline))
             })
-            .when(!bar, |this| {
+            .when(!bar && in_subview, |this| this.children(subview_body))
+            .when(!bar && !in_subview, |this| {
                 this.child(
                     div()
                         .id("results")
@@ -7035,7 +7244,8 @@ impl LauncherView {
                         .when(listed, |this| this.children(lines)),
                 )
             })
-            .when(!bar, |this| this.child(chin))
+            .when(!bar && in_subview, |this| this.children(subview_chin))
+            .when(!bar && !in_subview, |this| this.child(chin))
             // The window's inner edge (`--bevel-window`), a hairline all the way round, drawn as a
             // one-pixel border so it snaps at every scale, and taking no room.
             .when(colours.spectral.is_none(), |this| {

@@ -1230,6 +1230,7 @@ mod tests {
                 "app:spotify",
                 web[0].id.as_str(),
                 web[1].id.as_str(),
+                web[2].id.as_str(),
                 file.id.as_str(),
                 tab.id.as_str(),
                 page.id.as_str(),
@@ -1391,7 +1392,12 @@ mod tests {
         let offered = offers("paint.net", None, &defaults(), None);
         assert_eq!(
             ids(&offered),
-            ["url:typed", "fallback:google", "fallback:duckduckgo"]
+            [
+                "url:typed",
+                "fallback:google",
+                "fallback:duckduckgo",
+                "fallback:quickAi",
+            ]
         );
         let rows = with_typed_address(vec![command("app:web", "Web Browser")], "web.dev", None);
         assert_eq!(ids(&rows), ["url:typed", "app:web"]);
@@ -1422,6 +1428,7 @@ mod tests {
                 "url:typed",
                 "fallback:google",
                 "fallback:duckduckgo",
+                "fallback:quickAi",
             ]
         );
         let (_, moved) = typed_address_below_names(
@@ -1646,6 +1653,7 @@ mod tests {
                     "Command",
                     "qqzzv"
                 ),
+                ("fallback:quickAi", "Quick AI", "AI Chat", "Command", "qqzzv"),
             ]
         );
         for row in &rows {
@@ -1670,10 +1678,10 @@ mod tests {
             fallbacks("qqzzv", &defaults(), None)[0].icon,
             Icon::Tile("websearch".into())
         );
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
         assert!(
-            rows.iter().all(|row| row.id != "fallback:quickAi"),
-            "unported Quick AI fallback must stay hidden"
+            rows.iter().any(|row| row.id == "fallback:quickAi"),
+            "native Quick AI fallback is offered once flashrail:ask is drawn natively"
         );
         assert!(fallbacks("  ", &defaults(), None).is_empty());
         assert!(offers("qqzzv", None, &[], None).is_empty());
@@ -1690,7 +1698,7 @@ mod tests {
             alone[0],
             Line::Heading("Use \u{201c}qqzzv\u{201d} with\u{2026}".into())
         );
-        assert_eq!(alone.len(), 3);
+        assert_eq!(alone.len(), 4);
         // At the foot: a command, then the section under its own heading.
         let mut both = vec![command("app:q", "Qq app")];
         both.extend(offers("qqzzv", None, &defaults(), None));
@@ -1701,7 +1709,7 @@ mod tests {
             lines[2],
             Line::Heading("Use \u{201c}qqzzv\u{201d} with\u{2026}".into())
         );
-        assert_eq!(lines.last(), Some(&Line::Row(2)));
+        assert_eq!(lines.last(), Some(&Line::Row(3)));
     }
 
     #[test]

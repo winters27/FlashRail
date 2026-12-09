@@ -1,0 +1,3256 @@
+//! Standalone native GPUI AI Chat & Conversations window (`Window::Ask`).
+//!
+//! Shares Spectral Monochrome and Frost Light tokens ([`SettingsTokens`]) with
+//! Settings: custom 36 px titlebar with clickable Provider/Model pill and live
+//! cost/speed tally, collapsible 232 px conversation sidebar (rounded lifted
+//! active pills with NO left-edge stripe/bar and two-click delete), centered
+//! 720 px reading column with streaming Thinking disclosures, Tool-Use step
+//! timelines, streaming-safe Markdown + code-block Copy buttons, a 700 ms
+//! settle-guarded docked Approval Card, and a multiline Composer dock.
+
+pub mod brain;
+pub mod events;
+pub mod markdown;
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use flashrail_core::ai::approval::Asking;
+use flashrail_core::ai::chat::{Spent, Summary, Turn};
+use flashrail_core::ai::openai::{Attached, Part};
+use flashrail_core::commands::ai::{AskOpen, Ready};
+use flashrail_core::commands::settings::fit;
+use flashrail_core::preferences::Theme;
+use flashrail_core::presenter::Look;
+use gpui_kit::base::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::{
+    canvas, div, hsla, point, prelude::*, px, size, AnyElement, AnyWindowHandle, App, Bounds,
+    BoxShadow, ClickEvent, Context, Entity, EntityInputHandler, Focusable, FontWeight, Hsla,
+    KeystrokeEvent, MouseButton, MouseDownEvent, PathBuilder, ScrollHandle, SharedString,
+    Subscription, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowControlArea, WindowKind, WindowOptions,
+};
+
+use crate::ui::ask::brain::AskBrain;
+use crate::ui::ask::events::{AskChanges, AskEvents, AskStreamEvent};
+use crate::ui::ask::markdown::{parse_blocks, render_inline, MdBlock};
+use crate::ui::guard::{guard, polled};
+use crate::ui::settings::controls::{sidebar_glyph, top_bevel_shadow};
+use crate::ui::settings::tokens::{
+    SettingsTokens, CAPTION_BUTTON_WIDTH, CONTROL_RADIUS, SECTION_RADIUS, TITLEBAR_HEIGHT,
+};
+use crate::ui::theme::{self, Loaded, Typeface};
+
+pub const ASK_WINDOW_TITLE: &str = "FlashRail AI Chat";
+pub const ASK_SIZE: (f64, f64) = (920.0, 680.0);
+pub const ASK_LEAST: (f64, f64) = (560.0, 440.0);
+const WORK_ROOM: f64 = 0.92;
+const SIDEBAR_WIDTH: f32 = 232.0;
+const READING_MAX_WIDTH: f32 = 720.0;
+const APPROVAL_SETTLE: Duration = Duration::from_millis(700);
+const COPIED_FEEDBACK: Duration = Duration::from_millis(1400);
+const NEAR_BOTTOM_SLOP_PX: f32 = 48.0;
+
+/// `(title, subtitle, composer_prefill)` for each ready-state starter card.
+const STARTERS: [(&str, &str, &str); 4] = [
+    (
+        "Explain a command",
+        "Break down what a shell or PowerShell command does flag by flag before running it.",
+        "Explain what this command does flag by flag:\n",
+    ),
+    (
+        "Draft a concise reply",
+        "Turn rough bullet points into a clear, polite email or message.",
+        "Turn these bullet points into a clear, concise reply:\n- ",
+    ),
+    (
+        "Debug an error trace",
+        "Paste a stack trace or compiler error and pinpoint the root cause.",
+        "Pinpoint the root cause and fix for this error:\n",
+    ),
+    (
+        "Summarize my notes",
+        "Condense long notes into key decisions, open questions, and next steps.",
+        "Summarize these notes into key decisions, open questions, and next steps:\n",
+    ),
+];
+
+#[derive(Clone, Copy)]
+enum CaptionKind {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+/// Crisp 10 x 10 dp vector paths for the window caption buttons (matches Windows 11 geometry).
+fn caption_glyph(kind: CaptionKind, colour: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let unit = bounds.size.width / 10.0;
+            let at = |x: f32, y: f32| point(bounds.origin.x + unit * x, bounds.origin.y + unit * y);
+            let mut stroke = PathBuilder::stroke(unit * 1.1);
+            match kind {
+                CaptionKind::Minimize => {
+                    stroke.move_to(at(0.5, 5.0));
+                    stroke.line_to(at(9.5, 5.0));
+                }
+                CaptionKind::Maximize => {
+                    stroke.move_to(at(1.0, 1.0));
+                    stroke.line_to(at(9.0, 1.0));
+                    stroke.line_to(at(9.0, 9.0));
+                    stroke.line_to(at(1.0, 9.0));
+                    stroke.close();
+                }
+                CaptionKind::Restore => {
+                    // Front square
+                    stroke.move_to(at(1.0, 3.0));
+                    stroke.line_to(at(7.0, 3.0));
+                    stroke.line_to(at(7.0, 9.0));
+                    stroke.line_to(at(1.0, 9.0));
+                    stroke.close();
+                    // Back peek
+                    stroke.move_to(at(3.0, 3.0));
+                    stroke.line_to(at(3.0, 1.0));
+                    stroke.line_to(at(9.0, 1.0));
+                    stroke.line_to(at(9.0, 7.0));
+                    stroke.line_to(at(7.0, 7.0));
+                }
+                CaptionKind::Close => {
+                    stroke.move_to(at(1.2, 1.2));
+                    stroke.line_to(at(8.8, 8.8));
+                    stroke.move_to(at(8.8, 1.2));
+                    stroke.line_to(at(1.2, 8.8));
+                }
+            }
+            if let Ok(path) = stroke.build() {
+                window.paint_path(path, colour);
+            }
+        },
+    )
+    .size(px(10.0))
+    .flex_none()
+}
+
+/// Crisp 10 x 10 dp vector chevron for Thinking disclosure headers.
+fn chevron_glyph(expanded: bool, colour: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let unit = bounds.size.width / 10.0;
+            let at = |x: f32, y: f32| point(bounds.origin.x + unit * x, bounds.origin.y + unit * y);
+            let mut stroke = PathBuilder::stroke(unit * 1.35);
+            if expanded {
+                stroke.move_to(at(2.0, 3.5));
+                stroke.line_to(at(5.0, 6.8));
+                stroke.line_to(at(8.0, 3.5));
+            } else {
+                stroke.move_to(at(3.5, 2.0));
+                stroke.line_to(at(6.8, 5.0));
+                stroke.line_to(at(3.5, 8.0));
+            }
+            if let Ok(path) = stroke.build() {
+                window.paint_path(path, colour);
+            }
+        },
+    )
+    .size(px(10.0))
+    .flex_none()
+}
+
+/// Opened AI Chat window handle, view entity, HWND, backdrop state, and
+/// window-scoped bus subscriptions. Dropping unsubscribes immediately.
+pub struct OpenedAsk {
+    pub window: AnyWindowHandle,
+    pub view: Entity<AskView>,
+    pub hwnd: isize,
+    pub backdrop_shown: bool,
+    pub events: Option<Arc<AskEvents>>,
+}
+
+impl Drop for OpenedAsk {
+    fn drop(&mut self) {
+        if let Some(events) = self.events.take() {
+            events.unsubscribe();
+        }
+    }
+}
+
+/// Computes portrait-safe [`WindowOptions`] for the AI Chat window.
+pub fn ask_options(
+    work_logical: (f64, f64),
+    display_id: Option<gpui_kit::DisplayId>,
+    cx: &App,
+) -> WindowOptions {
+    let (width, height) = fit(ASK_SIZE, work_logical, ASK_LEAST);
+    let cap_w = (work_logical.0 * WORK_ROOM).max(1.0);
+    let cap_h = (work_logical.1 * WORK_ROOM).max(1.0);
+    let min_w = ASK_LEAST.0.min(cap_w);
+    let min_h = ASK_LEAST.1.min(cap_h);
+
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            display_id,
+            size(px(width as f32), px(height as f32)),
+            cx,
+        ))),
+        display_id,
+        titlebar: Some(TitlebarOptions {
+            title: Some(ASK_WINDOW_TITLE.into()),
+            appears_transparent: true,
+            traffic_light_position: None,
+        }),
+        kind: WindowKind::Normal,
+        focus: true,
+        show: false,
+        is_movable: true,
+        is_resizable: true,
+        is_minimizable: true,
+        window_min_size: Some(size(px(min_w as f32), px(min_h as f32))),
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    }
+}
+
+/// Opens the standalone AI Chat window on the UI thread.
+#[allow(clippy::too_many_arguments)]
+pub fn open_ask_window(
+    brain: Arc<dyn AskBrain>,
+    look: Look,
+    loaded: Loaded,
+    work_logical: (f64, f64),
+    display_id: Option<gpui_kit::DisplayId>,
+    intent: AskOpen,
+    events: Option<Arc<AskEvents>>,
+    on_closed: Option<Arc<dyn Fn(isize) + Send + Sync>>,
+    cx: &mut App,
+) -> Result<OpenedAsk, String> {
+    let mut hwnd = 0isize;
+    let face = theme::typeface(look.font, loaded);
+    let view_brain = brain.clone();
+
+    let (window, view) = gpui_kit::open_window(
+        ask_options(work_logical, display_id, cx),
+        cx,
+        |window, cx| {
+            hwnd = crate::ui::hwnd_of(window).unwrap_or(0);
+            cx.new(|cx| {
+                let mut view = AskView::new(view_brain, look, face, true, window, cx);
+                view.set_loaded(loaded);
+                if let Some(ev) = events {
+                    view.set_events(ev);
+                }
+                view.apply_intent(intent, window, cx);
+                view
+            })
+        },
+    )
+    .map_err(|e| e.to_string())?;
+
+    if hwnd == 0 {
+        return Err("GPUI's AI Chat window has no Win32 handle".to_string());
+    }
+
+    let mine = hwnd;
+    if let Some(cb) = on_closed {
+        view.update(cx, |view, _| {
+            view.set_on_closed(Arc::new(move || cb(mine)));
+        });
+    }
+
+    intercept_ask_keys(
+        &view,
+        move |window| crate::ui::hwnd_of(window) == Some(mine),
+        cx,
+    );
+
+    let backdrop_shown =
+        flashrail_core::summon::apply_backdrop(hwnd, look.backdrop, look.tint_alpha, look.theme);
+    if !backdrop_shown {
+        view.update(cx, |view, cx| view.set_frosted(false, cx));
+    }
+
+    let weak_close = view.downgrade();
+    let _ = window.update(cx, |_, window, cx| {
+        window.on_window_should_close(cx, move |window, cx| {
+            guard("ask close", || {
+                if let Some(view) = weak_close.upgrade() {
+                    view.update(cx, |view, cx| view.will_close(window, cx));
+                }
+                true
+            })
+        })
+    });
+
+    let weak_appearance = view.downgrade();
+    let appearance_sub = window
+        .update(cx, |_, window, _| {
+            window.observe_window_appearance(move |_, cx| {
+                guard("ask window appearance", || {
+                    let Some(view) = weak_appearance.upgrade() else {
+                        return;
+                    };
+                    let theme_choice = view.read(cx).theme();
+                    cx.spawn(async move |_: &mut gpui_kit::AsyncApp| {
+                        polled("ask dark sheet", async move {
+                            flashrail_core::summon::dark_sheet(mine, theme_choice);
+                        })
+                        .await
+                    })
+                    .detach();
+                })
+            })
+        })
+        .ok();
+    if let Some(sub) = appearance_sub {
+        view.update(cx, |view, _| view.hold(sub));
+    }
+
+    Ok(OpenedAsk {
+        window,
+        view,
+        hwnd,
+        backdrop_shown,
+        events: None,
+    })
+}
+
+/// Attaches a window-scoped keystroke interceptor for [`AskView`].
+pub fn intercept_ask_keys(
+    view: &Entity<AskView>,
+    ours: impl Fn(&Window) -> bool + 'static,
+    cx: &mut App,
+) {
+    let weak = view.downgrade();
+    let sub = cx.intercept_keystrokes(move |event, window, cx| {
+        guard("ask keys", || {
+            if !ours(window) {
+                return;
+            }
+            let Some(view) = weak.upgrade() else {
+                return;
+            };
+            let handled = view.update(cx, |view, cx| view.handle_keystroke(event, window, cx));
+            if handled {
+                cx.stop_propagation();
+            }
+        })
+    });
+    view.update(cx, |view, _| view.hold(sub));
+}
+
+enum QueuedAction {
+    Ask(String, Vec<Attached>),
+    New,
+    Resume(String),
+    Forget(String),
+}
+
+/// Standalone native GPUI AI Chat & Conversations view.
+pub struct AskView {
+    brain: Arc<dyn AskBrain>,
+    look: Look,
+    face: Typeface,
+    loaded: Loaded,
+    frosted: bool,
+    tokens: SettingsTokens,
+
+    pub ready: Ready,
+    ready_loaded: bool,
+    load_gen: u64,
+    events: Option<Arc<AskEvents>>,
+    in_flight_turn: bool,
+    queued_action: Option<(QueuedAction, u64)>,
+    pub turns: Vec<Turn>,
+    pub spent: Spent,
+    pub conversations: Vec<Summary>,
+    pub streaming: bool,
+    pub streaming_parts: Vec<Part>,
+    thinking_started_at: Option<Instant>,
+    pub error: Option<String>,
+    pub last_prompt: Option<(String, Vec<Attached>)>,
+
+    /// Pending approval card + settle timestamp (700 ms guard against stray Enter).
+    pub asking: Option<Asking>,
+    approval_shown_at: Option<Instant>,
+    saw_live_asking: bool,
+
+    pub sidebar_open: bool,
+    sidebar_filter: Entity<InputState>,
+    sidebar_query: String,
+    sidebar_selected: Option<usize>,
+    armed_delete: Option<String>,
+
+    composer: Entity<TextareaState>,
+    pub attachments: Vec<Attached>,
+
+    transcript_scroll: ScrollHandle,
+    sidebar_scroll: ScrollHandle,
+
+    /// Expanded thinking disclosure keys (`(turn_index_or_max_for_live, part_index)`).
+    expanded_thinking: HashSet<(usize, usize)>,
+    /// Recently copied key (`"code:..."` or `"turn:..."`) + expiry.
+    copied_key: Option<(String, Instant)>,
+
+    hovered: Option<SharedString>,
+    hovered_turn: Option<usize>,
+
+    closed: bool,
+    on_closed: Option<Arc<dyn Fn() + Send + Sync>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl AskView {
+    pub fn new(
+        brain: Arc<dyn AskBrain>,
+        look: Look,
+        face: Typeface,
+        frosted: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let tokens = SettingsTokens::of(&look, frosted);
+        let composer = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 6)
+                .soft_wrap(true)
+                .placeholder("Ask anything...")
+        });
+        let sidebar_filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Filter chats...")
+        });
+        let filter_sub = cx.subscribe_in(
+            &sidebar_filter,
+            window,
+            |view: &mut AskView, field, event: &InputEvent, _, cx| {
+                guard("ask sidebar filter", || {
+                    if matches!(event, InputEvent::Change) {
+                        view.sidebar_query = field.read(cx).value().to_string();
+                        view.sidebar_selected = None;
+                        cx.notify();
+                    }
+                })
+            },
+        );
+        let composer_sub = cx.subscribe_in(
+            &composer,
+            window,
+            |_view: &mut AskView, _, event: &InputEvent, _, cx| {
+                guard("ask composer change", || {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                })
+            },
+        );
+
+        let mut view = Self {
+            brain,
+            look,
+            face,
+            loaded: Loaded::default(),
+            frosted,
+            tokens,
+            ready: Ready {
+                ready: false,
+                id: String::new(),
+                name: String::new(),
+                model: String::new(),
+                kind: String::new(),
+                price: None,
+                why_not: String::new(),
+            },
+            ready_loaded: false,
+            load_gen: 0,
+            events: None,
+            in_flight_turn: false,
+            queued_action: None,
+            turns: Vec::new(),
+            spent: Spent::default(),
+            conversations: Vec::new(),
+            streaming: false,
+            streaming_parts: Vec::new(),
+            thinking_started_at: None,
+            error: None,
+            last_prompt: None,
+            asking: None,
+            approval_shown_at: None,
+            saw_live_asking: false,
+            sidebar_open: true,
+            sidebar_filter,
+            sidebar_query: String::new(),
+            sidebar_selected: None,
+            armed_delete: None,
+            composer,
+            attachments: Vec::new(),
+            transcript_scroll: ScrollHandle::new(),
+            sidebar_scroll: ScrollHandle::new(),
+            expanded_thinking: HashSet::new(),
+            copied_key: None,
+            hovered: None,
+            hovered_turn: None,
+            closed: false,
+            on_closed: None,
+            _subscriptions: vec![filter_sub, composer_sub],
+        };
+        view.load_initial(cx);
+        view
+    }
+
+    pub fn set_loaded(&mut self, loaded: Loaded) {
+        self.loaded = loaded;
+    }
+
+    pub fn set_events(&mut self, events: Arc<AskEvents>) {
+        self.events = Some(events);
+    }
+
+    fn clear_stale_stream(&self) {
+        if let Some(ev) = &self.events {
+            ev.clear_stream();
+        }
+    }
+
+    pub fn set_on_closed(&mut self, cb: Arc<dyn Fn() + Send + Sync>) {
+        self.on_closed = Some(cb);
+    }
+
+    pub fn hold(&mut self, sub: Subscription) {
+        self._subscriptions.push(sub);
+    }
+
+    pub fn theme(&self) -> Theme {
+        self.look.theme
+    }
+
+    pub fn set_frosted(&mut self, frosted: bool, cx: &mut Context<Self>) {
+        if self.frosted != frosted {
+            self.frosted = frosted;
+            self.tokens = SettingsTokens::of(&self.look, self.frosted);
+            cx.notify();
+        }
+    }
+
+    pub fn set_look(&mut self, look: Look, face: Typeface, cx: &mut Context<Self>) {
+        self.look = look;
+        self.face = face;
+        self.tokens = SettingsTokens::of(&self.look, self.frosted);
+        cx.notify();
+    }
+
+    /// Idempotent close teardown: refuses any pending approval card and notifies the shell.
+    pub fn will_close(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        self.brain.ai_refuse_pending();
+        if let Some(cb) = self.on_closed.take() {
+            cb();
+        }
+    }
+
+    /// Applies an [`AskOpen`] routing intent when opening or refocusing the window.
+    pub fn apply_intent(&mut self, intent: AskOpen, window: &mut Window, cx: &mut Context<Self>) {
+        match intent {
+            AskOpen::Default => {
+                self.composer.update(cx, |input, cx| input.focus(window, cx));
+            }
+            AskOpen::Conversations => {
+                self.sidebar_open = true;
+                self.sidebar_filter
+                    .update(cx, |input, cx| input.focus(window, cx));
+            }
+            AskOpen::Resume(id) => {
+                self.resume_conversation(id, cx);
+                self.composer.update(cx, |input, cx| input.focus(window, cx));
+            }
+            AskOpen::Ask(question) => {
+                if !question.trim().is_empty() {
+                    self.start_new_and_ask(question, Vec::new(), cx);
+                }
+                self.composer.update(cx, |input, cx| input.focus(window, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    fn load_initial(&mut self, cx: &mut Context<Self>) {
+        let gen = self.load_gen;
+        let ready_ans = self.brain.ai_ready();
+        let turns_ans = self.brain.ai_transcript();
+        let spent_ans = self.brain.ai_spent();
+        let convs_ans = self.brain.ai_conversations();
+        let out_ans = self.brain.ai_outstanding();
+        cx.spawn(async move |view, cx| {
+            polled("ask load initial", async move {
+                let ready = ready_ans.await;
+                let turns = turns_ans.await;
+                let spent = spent_ans.await;
+                let convs = convs_ans.await;
+                let outstanding = out_ans.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.ready_loaded = true;
+                    if let Ok(r) = ready {
+                        view.ready = r;
+                    }
+                    if view.load_gen == gen {
+                        if !view.streaming && view.turns.is_empty() {
+                            view.turns = turns;
+                            view.spent = spent;
+                        }
+                        if !view.saw_live_asking && view.asking.is_none() {
+                            if let Some(card) = outstanding {
+                                view.set_asking(Some(card), cx);
+                            }
+                        }
+                    }
+                    if view.load_gen == gen || view.conversations.is_empty() {
+                        let mut convs = convs;
+                        if view.load_gen != gen {
+                            for c in &mut convs {
+                                c.open = false;
+                            }
+                        }
+                        view.conversations = convs;
+                    }
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    fn refresh_conversations(&mut self, cx: &mut Context<Self>) {
+        let convs_ans = self.brain.ai_conversations();
+        cx.spawn(async move |view, cx| {
+            polled("ask refresh conversations", async move {
+                let convs = convs_ans.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.conversations = convs;
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    fn is_near_bottom(&self) -> bool {
+        let max_y = f32::from(self.transcript_scroll.max_offset().y);
+        if max_y <= 0.0 {
+            return true;
+        }
+        let offset_y = f32::from(self.transcript_scroll.offset().y);
+        (max_y + offset_y) <= NEAR_BOTTOM_SLOP_PX
+    }
+
+    fn clear_pending_approval(&mut self) {
+        if self.asking.take().is_some() {
+            self.approval_shown_at = None;
+            self.brain.ai_refuse_pending();
+        }
+    }
+
+    fn filtered_conversations(&self) -> Vec<&Summary> {
+        let needle = self.sidebar_query.trim().to_ascii_lowercase();
+        self.conversations
+            .iter()
+            .filter(|c| needle.is_empty() || c.title.to_ascii_lowercase().contains(&needle))
+            .collect()
+    }
+
+    fn ime_composing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self
+            .composer
+            .update(cx, |input, cx| input.marked_text_range(window, cx))
+            .is_some()
+        {
+            return true;
+        }
+        self.sidebar_filter
+            .update(cx, |input, cx| input.marked_text_range(window, cx))
+            .is_some()
+    }
+
+    /// Applies lossless ordered streaming events and coalesced preference updates.
+    pub fn apply_changes(&mut self, changes: AskChanges, cx: &mut Context<Self>) {
+        if changes.preferences.is_some() {
+            let ready_ans = self.brain.ai_ready();
+            cx.spawn(async move |view, cx| {
+                polled("ask refresh ready", async move {
+                    if let Ok(r) = ready_ans.await {
+                        let _ = view.update(cx, |view, cx| {
+                            view.ready_loaded = true;
+                            view.ready = r;
+                            cx.notify();
+                        });
+                    }
+                })
+                .await
+            })
+            .detach();
+        }
+
+        let near_bottom = self.is_near_bottom();
+        let mut applied_stream = false;
+        let mut turn_ended = false;
+        for event in changes.stream {
+            match event {
+                AskStreamEvent::Thinking(piece) => {
+                    if !self.streaming {
+                        continue;
+                    }
+                    applied_stream = true;
+                    match self.streaming_parts.last_mut() {
+                        Some(Part::Thinking { text, .. }) => text.push_str(&piece),
+                        _ => {
+                            self.thinking_started_at = Some(Instant::now());
+                            let part_idx = self.streaming_parts.len();
+                            self.streaming_parts.push(Part::Thinking {
+                                text: piece,
+                                ms: None,
+                            });
+                            // Auto-expand live thinking while it is actively arriving.
+                            self.expanded_thinking.insert((usize::MAX, part_idx));
+                        }
+                    }
+                }
+                AskStreamEvent::Using(step) => {
+                    if !self.streaming {
+                        continue;
+                    }
+                    applied_stream = true;
+                    self.close_live_thinking();
+                    self.streaming_parts.push(Part::Step {
+                        id: step.id,
+                        tool: step.tool,
+                        subject: step.subject,
+                        ok: None,
+                    });
+                }
+                AskStreamEvent::Used(used) => {
+                    if !self.streaming {
+                        continue;
+                    }
+                    applied_stream = true;
+                    for part in self.streaming_parts.iter_mut().rev() {
+                        if let Part::Step { id, ok, .. } = part {
+                            if *id == used.id {
+                                *ok = Some(used.ok);
+                                break;
+                            }
+                        }
+                    }
+                }
+                AskStreamEvent::Said(piece) => {
+                    if !self.streaming {
+                        continue;
+                    }
+                    applied_stream = true;
+                    self.close_live_thinking();
+                    match self.streaming_parts.last_mut() {
+                        Some(Part::Text { text }) => text.push_str(&piece),
+                        _ if piece.trim().is_empty() => {}
+                        _ => self.streaming_parts.push(Part::Text { text: piece }),
+                    }
+                }
+                AskStreamEvent::Done(finished) => {
+                    if !self.streaming {
+                        continue;
+                    }
+                    applied_stream = true;
+                    self.close_live_thinking();
+                    let parts = std::mem::take(&mut self.streaming_parts);
+                    let whole: String = parts
+                        .iter()
+                        .filter_map(|p| match p {
+                            Part::Text { text } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    if !whole.is_empty() || !parts.is_empty() {
+                        self.turns.push(Turn {
+                            role: "assistant".into(),
+                            text: whole,
+                            attachments: Vec::new(),
+                            parts,
+                        });
+                    }
+                    self.streaming = false;
+                    self.spent = finished.spent;
+                    self.expanded_thinking.retain(|(t, _)| *t != usize::MAX);
+                    turn_ended = true;
+                }
+                AskStreamEvent::Failed(why) => {
+                    if !self.streaming {
+                        continue;
+                    }
+                    applied_stream = true;
+                    self.close_live_thinking();
+                    // Preserve any partial streamed answer so the user never loses what arrived.
+                    let parts = std::mem::take(&mut self.streaming_parts);
+                    let whole: String = parts
+                        .iter()
+                        .filter_map(|p| match p {
+                            Part::Text { text } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    if !whole.is_empty() || !parts.is_empty() {
+                        self.turns.push(Turn {
+                            role: "assistant".into(),
+                            text: whole,
+                            attachments: Vec::new(),
+                            parts,
+                        });
+                    }
+                    self.streaming = false;
+                    self.expanded_thinking.retain(|(t, _)| *t != usize::MAX);
+                    self.error = Some(why);
+                    turn_ended = true;
+                }
+                AskStreamEvent::Asking(card) => {
+                    if card.is_some() && !self.streaming && self.in_flight_turn {
+                        // A stopped prior turn requested approval while unwinding; refuse it.
+                        self.brain.ai_refuse_pending();
+                        continue;
+                    }
+                    applied_stream = true;
+                    self.saw_live_asking = true;
+                    self.set_asking(card, cx);
+                }
+            }
+        }
+
+        if turn_ended {
+            self.refresh_conversations(cx);
+        }
+        if applied_stream && near_bottom {
+            self.transcript_scroll.scroll_to_bottom();
+        }
+        cx.notify();
+    }
+
+    fn close_live_thinking(&mut self) {
+        if let Some(started) = self.thinking_started_at.take() {
+            let elapsed = started.elapsed().as_millis() as u64;
+            if let Some(Part::Thinking { ms, .. }) = self.streaming_parts.last_mut() {
+                *ms = Some(elapsed);
+            }
+            // Auto-collapse live thinking once answer text or a tool step begins.
+            self.expanded_thinking.retain(|(t, _)| *t != usize::MAX);
+        }
+    }
+
+    fn set_asking(&mut self, card: Option<Asking>, cx: &mut Context<Self>) {
+        self.asking = card;
+        if self.asking.is_some() {
+            self.approval_shown_at = Some(Instant::now());
+            // Schedule repaint right after 350 ms settle window so Allow unlocks visually.
+            cx.spawn(async move |view, cx| {
+                polled("ask approval settle repaint", async move {
+                    cx.background_executor()
+                        .timer(APPROVAL_SETTLE + Duration::from_millis(15))
+                        .await;
+                    let _ = view.update(cx, |_, cx| cx.notify());
+                })
+                .await
+            })
+            .detach();
+        } else {
+            self.approval_shown_at = None;
+        }
+    }
+
+    pub fn approval_settled(&self) -> bool {
+        self.approval_shown_at
+            .is_some_and(|at| at.elapsed() >= APPROVAL_SETTLE)
+    }
+
+    /// Forces the approval card into settled state immediately (for deterministic tests/shots).
+    pub fn mark_approval_settled_for_test(&mut self) {
+        if self.asking.is_some() {
+            self.approval_shown_at = Some(Instant::now() - APPROVAL_SETTLE - Duration::from_millis(50));
+        }
+    }
+
+    fn decide_approval(&mut self, allowed: bool, cx: &mut Context<Self>) {
+        if allowed && !self.approval_settled() {
+            return;
+        }
+        let Some(card) = self.asking.take() else {
+            return;
+        };
+        self.approval_shown_at = None;
+        self.brain.ai_decide(card.id, allowed);
+        cx.notify();
+    }
+
+    fn finish_in_flight_turn(
+        &mut self,
+        gen: u64,
+        outcome: Result<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.in_flight_turn = false;
+        if let Some((action, qgen)) = self.queued_action.take() {
+            if qgen == self.load_gen {
+                // Prior turn has fully exited core and pushed any trailing events; flush them
+                // before executing the queued mutation so core.chat is never mutated concurrently.
+                self.clear_stale_stream();
+                match action {
+                    QueuedAction::Ask(q, att) => self.launch_new_ask(q, att, qgen, cx),
+                    QueuedAction::New => self.launch_new_chat(cx),
+                    QueuedAction::Resume(id) => self.launch_resume_conversation(id, qgen, cx),
+                    QueuedAction::Forget(id) => self.launch_forget_conversation(id, cx),
+                }
+                cx.notify();
+                return;
+            }
+        }
+        if self.load_gen != gen {
+            return;
+        }
+        // Drain any buffered streaming events (trailing Said/Done/Failed) synchronously BEFORE
+        // inspecting `outcome` so a mid-stream failure never discards a partial answer.
+        if let Some(ev) = self.events.clone() {
+            let pending = ev.take();
+            if !pending.is_empty() {
+                self.apply_changes(pending, cx);
+            }
+        }
+        if let Err(why) = outcome {
+            if self.streaming {
+                self.close_live_thinking();
+                let parts = std::mem::take(&mut self.streaming_parts);
+                let whole: String = parts
+                    .iter()
+                    .filter_map(|p| match p {
+                        Part::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                if !whole.is_empty() || !parts.is_empty() {
+                    self.turns.push(Turn {
+                        role: "assistant".into(),
+                        text: whole,
+                        attachments: Vec::new(),
+                        parts,
+                    });
+                }
+                self.expanded_thinking.retain(|(t, _)| *t != usize::MAX);
+                self.streaming = false;
+            }
+            if self.error.is_none() {
+                self.error = Some(why);
+            }
+        }
+        cx.notify();
+    }
+
+    fn launch_new_chat(&mut self, cx: &mut Context<Self>) {
+        for c in &mut self.conversations {
+            c.open = false;
+        }
+        let ans = self.brain.ai_new();
+        cx.spawn(async move |view, cx| {
+            polled("ask new chat", async move {
+                ans.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.refresh_conversations(cx);
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    fn launch_resume_conversation(&mut self, id: String, gen: u64, cx: &mut Context<Self>) {
+        let ans = self.brain.ai_resume(id);
+        cx.spawn(async move |view, cx| {
+            polled("ask resume conversation", async move {
+                let res = ans.await;
+                let _ = view.update(cx, |view, cx| {
+                    if view.load_gen != gen {
+                        return;
+                    }
+                    match res {
+                        Ok((turns, spent)) => {
+                            view.turns = turns;
+                            view.spent = spent;
+                            view.refresh_conversations(cx);
+                        }
+                        Err(why) => view.error = Some(why),
+                    }
+                    view.transcript_scroll.scroll_to_bottom();
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    fn launch_forget_conversation(&mut self, id: String, cx: &mut Context<Self>) {
+        let ans = self.brain.ai_forget(id);
+        cx.spawn(async move |view, cx| {
+            polled("ask forget conversation", async move {
+                let remaining = ans.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.conversations = remaining;
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    fn launch_new_ask(
+        &mut self,
+        question: String,
+        attachments: Vec<Attached>,
+        gen: u64,
+        cx: &mut Context<Self>,
+    ) {
+        for c in &mut self.conversations {
+            c.open = false;
+        }
+        self.streaming = true;
+        self.in_flight_turn = true;
+        let ans = self.brain.ai_ask(question, attachments);
+        cx.spawn(async move |view, cx| {
+            polled("ask new prompt", async move {
+                let outcome = ans.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.finish_in_flight_turn(gen, outcome, cx);
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    fn launch_follow_up(
+        &mut self,
+        question: String,
+        attachments: Vec<Attached>,
+        gen: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.streaming = true;
+        self.in_flight_turn = true;
+        let ans = self.brain.ai_follow_up(question, attachments);
+        cx.spawn(async move |view, cx| {
+            polled("ask follow up", async move {
+                let outcome = ans.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.finish_in_flight_turn(gen, outcome, cx);
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    fn start_new_and_ask(&mut self, question: String, attachments: Vec<Attached>, cx: &mut Context<Self>) {
+        self.load_gen = self.load_gen.wrapping_add(1);
+        let gen = self.load_gen;
+        self.clear_pending_approval();
+        self.error = None;
+        self.turns.clear();
+        self.streaming_parts.clear();
+        self.spent = Spent::default();
+        self.turns.push(Turn {
+            role: "user".into(),
+            text: question.clone(),
+            attachments: attachments.clone(),
+            parts: Vec::new(),
+        });
+        self.last_prompt = Some((question.clone(), attachments.clone()));
+
+        if self.in_flight_turn {
+            // Stop the active turn and wait for its future to unwind before starting the next
+            // ask so two turns never publish concurrently onto the shared core bus.
+            self.brain.ai_stop();
+            self.streaming = false;
+            self.clear_stale_stream();
+            self.queued_action = Some((QueuedAction::Ask(question, attachments), gen));
+        } else {
+            if self.streaming {
+                self.brain.ai_stop();
+            }
+            self.clear_stale_stream();
+            self.launch_new_ask(question, attachments, gen, cx);
+        }
+    }
+
+    fn send_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.streaming || self.in_flight_turn || !self.ready.ready {
+            return;
+        }
+        let text = self.composer.read(cx).value().to_string();
+        let trimmed = text.trim().to_string();
+        if trimmed.is_empty() && self.attachments.is_empty() {
+            return;
+        }
+        let attachments = std::mem::take(&mut self.attachments);
+        self.composer
+            .update(cx, |input, cx| input.set_value("", window, cx));
+
+        if self.turns.is_empty() {
+            self.start_new_and_ask(trimmed, attachments, cx);
+        } else {
+            self.load_gen = self.load_gen.wrapping_add(1);
+            let gen = self.load_gen;
+            self.error = None;
+            self.streaming_parts.clear();
+            self.turns.push(Turn {
+                role: "user".into(),
+                text: trimmed.clone(),
+                attachments: attachments.clone(),
+                parts: Vec::new(),
+            });
+            self.last_prompt = Some((trimmed.clone(), attachments.clone()));
+            self.clear_stale_stream();
+            self.launch_follow_up(trimmed, attachments, gen, cx);
+        }
+        self.transcript_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    fn start_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_gen = self.load_gen.wrapping_add(1);
+        let gen = self.load_gen;
+        self.clear_pending_approval();
+        if self.streaming || self.in_flight_turn {
+            self.brain.ai_stop();
+        }
+        self.streaming = false;
+        self.streaming_parts.clear();
+        self.clear_stale_stream();
+        self.turns.clear();
+        self.spent = Spent::default();
+        self.error = None;
+        self.last_prompt = None;
+        self.armed_delete = None;
+        if self.in_flight_turn {
+            self.queued_action = Some((QueuedAction::New, gen));
+        } else {
+            self.queued_action = None;
+            self.launch_new_chat(cx);
+        }
+        self.composer.update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    fn resume_conversation(&mut self, id: String, cx: &mut Context<Self>) {
+        self.load_gen = self.load_gen.wrapping_add(1);
+        let gen = self.load_gen;
+        self.clear_pending_approval();
+        if self.streaming || self.in_flight_turn {
+            self.brain.ai_stop();
+        }
+        self.streaming = false;
+        self.streaming_parts.clear();
+        self.clear_stale_stream();
+        self.error = None;
+        self.last_prompt = None;
+        self.armed_delete = None;
+        if self.in_flight_turn {
+            self.queued_action = Some((QueuedAction::Resume(id), gen));
+        } else {
+            self.queued_action = None;
+            self.launch_resume_conversation(id, gen, cx);
+        }
+        cx.notify();
+    }
+
+    fn forget_conversation(&mut self, id: String, cx: &mut Context<Self>) {
+        let was_open = self
+            .conversations
+            .iter()
+            .any(|c| c.id == id && c.open);
+        self.armed_delete = None;
+        if was_open {
+            self.load_gen = self.load_gen.wrapping_add(1);
+            let gen = self.load_gen;
+            self.clear_pending_approval();
+            if self.streaming || self.in_flight_turn {
+                self.brain.ai_stop();
+            }
+            self.streaming = false;
+            self.streaming_parts.clear();
+            self.clear_stale_stream();
+            self.turns.clear();
+            self.spent = Spent::default();
+            self.last_prompt = None;
+            self.error = None;
+            if self.in_flight_turn {
+                self.queued_action = Some((QueuedAction::Forget(id), gen));
+                cx.notify();
+                return;
+            }
+            self.queued_action = None;
+        }
+        self.launch_forget_conversation(id, cx);
+        cx.notify();
+    }
+
+    fn regenerate_from(&mut self, turn_idx: usize, cx: &mut Context<Self>) {
+        if self.streaming || self.in_flight_turn || !self.ready.ready {
+            return;
+        }
+        // Safely slice preceding turns to find the user prompt for this reply.
+        let Some(prefix) = self.turns.get(..turn_idx) else {
+            return;
+        };
+        let prompt = prefix
+            .iter()
+            .rev()
+            .find(|t| t.role == "user")
+            .map(|t| (t.text.clone(), t.attachments.clone()));
+        if let Some((q, att)) = prompt {
+            self.load_gen = self.load_gen.wrapping_add(1);
+            let gen = self.load_gen;
+            self.error = None;
+            self.streaming_parts.clear();
+            self.turns.push(Turn {
+                role: "user".into(),
+                text: q.clone(),
+                attachments: att.clone(),
+                parts: Vec::new(),
+            });
+            self.last_prompt = Some((q.clone(), att.clone()));
+            self.clear_stale_stream();
+            self.launch_follow_up(q, att, gen, cx);
+            self.transcript_scroll.scroll_to_bottom();
+            cx.notify();
+        }
+    }
+
+    fn copy_with_feedback(&mut self, key: String, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+        let expiry = Instant::now() + COPIED_FEEDBACK;
+        self.copied_key = Some((key.clone(), expiry));
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            polled("ask copy feedback clear", async move {
+                cx.background_executor().timer(COPIED_FEEDBACK).await;
+                let _ = view.update(cx, |view, cx| {
+                    if view.copied_key.as_ref().is_some_and(|(k, _)| k == &key) {
+                        view.copied_key = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    fn is_copied(&self, key: &str) -> bool {
+        self.copied_key
+            .as_ref()
+            .is_some_and(|(k, until)| k == key && Instant::now() < *until)
+    }
+
+    fn is_hovered(&self, key: &str) -> bool {
+        self.hovered.as_deref() == Some(key)
+    }
+
+    fn set_hovered(&mut self, key: SharedString, over: bool, cx: &mut Context<Self>) {
+        let next = if over {
+            Some(key)
+        } else if self.hovered.as_ref() == Some(&key) {
+            None
+        } else {
+            return;
+        };
+        if self.hovered != next {
+            self.hovered = next;
+            cx.notify();
+        }
+    }
+
+    pub fn handle_keystroke(
+        &mut self,
+        event: &KeystrokeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = event.keystroke.key.as_str();
+        let mods = &event.keystroke.modifiers;
+
+        // Global Ask window chords.
+        if mods.control && !mods.alt && !mods.platform {
+            match key {
+                "n" | "N" => {
+                    self.start_new_chat(window, cx);
+                    return true;
+                }
+                "b" | "B" => {
+                    self.sidebar_open = !self.sidebar_open;
+                    cx.notify();
+                    return true;
+                }
+                "w" | "W" => {
+                    self.will_close(window, cx);
+                    window.remove_window();
+                    return true;
+                }
+                "," => {
+                    self.brain.open_settings(Some("ai".to_string()));
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
+        let composing = self.ime_composing(window, cx);
+
+        // Approval card takes Enter (once settled, non-repeat, non-IME) and Escape first.
+        if self.asking.is_some() {
+            if key == "escape" && !composing {
+                self.decide_approval(false, cx);
+                return true;
+            }
+            if key == "enter" && !mods.shift && !mods.control && !mods.alt && !mods.platform {
+                if composing {
+                    return false;
+                }
+                if !event.is_held && self.approval_settled() {
+                    self.decide_approval(true, cx);
+                }
+                return true;
+            }
+        }
+
+        // Sidebar filter keyboard navigation (Up/Down/Enter/Escape).
+        if self.sidebar_open
+            && !composing
+            && self.sidebar_filter.read(cx).focus_handle(cx).is_focused(window)
+        {
+            match key {
+                "down" | "arrowdown" => {
+                    let count = self.filtered_conversations().len();
+                    if count > 0 {
+                        let next = match self.sidebar_selected {
+                            Some(i) => (i + 1).min(count - 1),
+                            None => 0,
+                        };
+                        self.sidebar_selected = Some(next);
+                        cx.notify();
+                    }
+                    return true;
+                }
+                "up" | "arrowup" => {
+                    let count = self.filtered_conversations().len();
+                    if count > 0 {
+                        let next = match self.sidebar_selected {
+                            Some(i) => i.saturating_sub(1),
+                            None => count - 1,
+                        };
+                        self.sidebar_selected = Some(next);
+                        cx.notify();
+                    }
+                    return true;
+                }
+                "enter" if !mods.shift && !mods.control && !mods.alt => {
+                    let target_id = {
+                        let filtered = self.filtered_conversations();
+                        let idx = self.sidebar_selected.unwrap_or(0);
+                        filtered.get(idx).map(|c| c.id.clone())
+                    };
+                    if let Some(id) = target_id {
+                        self.sidebar_selected = None;
+                        self.resume_conversation(id, cx);
+                        self.composer.update(cx, |input, cx| input.focus(window, cx));
+                        cx.notify();
+                        return true;
+                    }
+                }
+                "escape" => {
+                    if !self.sidebar_query.is_empty() {
+                        self.sidebar_query.clear();
+                        self.sidebar_selected = None;
+                        self.sidebar_filter
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                        cx.notify();
+                    } else {
+                        self.sidebar_selected = None;
+                        self.composer.update(cx, |input, cx| input.focus(window, cx));
+                        cx.notify();
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
+        // Escape stops streaming or cancels armed delete.
+        if key == "escape" && !composing {
+            if self.streaming {
+                self.brain.ai_stop();
+                return true;
+            }
+            if self.armed_delete.is_some() {
+                self.armed_delete = None;
+                cx.notify();
+                return true;
+            }
+        }
+
+        // Enter (without Shift) or Ctrl+Enter sends composer message when composer is focused.
+        if key == "enter" && !mods.shift && !mods.alt && !composing {
+            let composer_focused = self.composer.read(cx).focus_handle(cx).is_focused(window);
+            if composer_focused {
+                self.send_composer(window, cx);
+                return true;
+            }
+        }
+
+        false
+    }
+
+    fn format_tally(&self) -> Option<String> {
+        let s = self.spent;
+        if s.answers == 0 && s.input == 0 && s.output == 0 {
+            return None;
+        }
+        let mut parts = Vec::new();
+        if let Some(cost) = s.cost {
+            if cost < 0.01 {
+                parts.push(format!("${cost:.4}"));
+            } else {
+                parts.push(format!("${cost:.2}"));
+            }
+        }
+        let total_tok = s.input + s.output;
+        if total_tok >= 1000 {
+            parts.push(format!("{:.1}k tok", total_tok as f64 / 1000.0));
+        } else if total_tok > 0 {
+            parts.push(format!("{total_tok} tok"));
+        }
+        if let Some(rate) = s.rate {
+            if rate >= 1.0 {
+                parts.push(format!("{:.0} tok/s", rate));
+            }
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+
+    fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let maximized = window.is_maximized();
+        let provider_label = if self.ready.ready {
+            if self.ready.model.is_empty() {
+                self.ready.name.clone()
+            } else {
+                format!("{} · {}", self.ready.name, self.ready.model)
+            }
+        } else if !self.ready_loaded {
+            "Loading...".to_string()
+        } else {
+            "Set up AI".to_string()
+        };
+        let tally = self.format_tally();
+
+        let cap_btn = |id: &'static str,
+                       area: WindowControlArea,
+                       kind: CaptionKind,
+                       hover_bg: Hsla,
+                       hover_fg: Hsla,
+                       on_press: Box<dyn Fn(&mut AskView, &mut Window, &mut Context<AskView>)>| {
+            let hovered = self.is_hovered(id);
+            let key = SharedString::from(id);
+            let fg = if hovered { hover_fg } else { t.text_secondary };
+            div()
+                .id(id)
+                .w(px(CAPTION_BUTTON_WIDTH))
+                .h_full()
+                .window_control_area(area)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .bg(if hovered {
+                    hover_bg
+                } else {
+                    gpui_kit::transparent_black()
+                })
+                .on_hover(cx.listener(move |view, over: &bool, _, cx| {
+                    guard("ask caption hover", || {
+                        view.set_hovered(key.clone(), *over, cx);
+                    })
+                }))
+                .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                    guard("ask caption click", || on_press(view, window, cx))
+                }))
+                .child(caption_glyph(kind, fg))
+        };
+
+        let sidebar_hov = self.is_hovered("ask-sidebar-btn");
+        let provider_hov = self.is_hovered("ask-provider-pill");
+
+        div()
+            .w_full()
+            .h(px(TITLEBAR_HEIGHT))
+            .flex_none()
+            .bg(t.sidebar_bg)
+            .border_b_1()
+            .border_color(t.sidebar_border)
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .pl(px(10.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id("ask-sidebar-btn")
+                            .debug_selector(|| "ask-sidebar-btn".to_string())
+                            .size(px(24.0))
+                            .rounded(px(CONTROL_RADIUS))
+                            .bg(if sidebar_hov {
+                                t.control_hover
+                            } else {
+                                gpui_kit::transparent_black()
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_hover(cx.listener(|view, over: &bool, _, cx| {
+                                guard("ask sidebar btn hover", || {
+                                    view.set_hovered(SharedString::from("ask-sidebar-btn"), *over, cx)
+                                })
+                            }))
+                            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                                guard("ask toggle sidebar", || {
+                                    view.sidebar_open = !view.sidebar_open;
+                                    cx.notify();
+                                })
+                            }))
+                            .child(sidebar_glyph(t.text_secondary)),
+                    )
+                    .child(
+                        div()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
+                            .window_control_area(WindowControlArea::Drag)
+                            .child(
+                                div()
+                                    .size(px(13.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(crate::ui::launcher::mark_vector(t.text_muted, 13.0)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.text_primary)
+                                    .child("AI Chat"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("ask-provider-pill")
+                            .debug_selector(|| "ask-provider-pill".to_string())
+                            .h(px(22.0))
+                            .px(px(8.0))
+                            .rounded(px(6.0))
+                            .bg(if provider_hov {
+                                t.control_hover
+                            } else {
+                                t.control_bg
+                            })
+                            .border_1()
+                            .border_color(t.control_border)
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .cursor_pointer()
+                            .on_hover(cx.listener(|view, over: &bool, _, cx| {
+                                guard("ask provider pill hover", || {
+                                    view.set_hovered(
+                                        SharedString::from("ask-provider-pill"),
+                                        *over,
+                                        cx,
+                                    )
+                                })
+                            }))
+                            .on_click(cx.listener(|view, _: &ClickEvent, _, _| {
+                                guard("ask provider settings", || {
+                                    view.brain.open_settings(Some("ai".to_string()));
+                                })
+                            }))
+                            .child(
+                                div()
+                                    .size(px(6.0))
+                                    .rounded(px(3.0))
+                                    .bg(if self.ready.ready {
+                                        t.success_accent
+                                    } else {
+                                        t.warning_accent
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.text_secondary)
+                                    .child(provider_label),
+                            ),
+                    )
+                    .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag)),
+            )
+            .child(
+                div()
+                    .h_full()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .when_some(tally, |row, text| {
+                        row.child(
+                            div()
+                                .mr(px(10.0))
+                                .px(px(7.0))
+                                .py(px(2.0))
+                                .rounded(px(5.0))
+                                .bg(t.section_bg)
+                                .border_1()
+                                .border_color(t.section_border)
+                                .text_size(px(10.5))
+                                .text_color(t.text_muted)
+                                .child(text),
+                        )
+                    })
+                    .child(cap_btn(
+                        "ask-cap-min",
+                        WindowControlArea::Min,
+                        CaptionKind::Minimize,
+                        t.control_hover,
+                        t.text_primary,
+                        Box::new(|_, window, _| window.minimize_window()),
+                    ))
+                    .child(cap_btn(
+                        "ask-cap-max",
+                        WindowControlArea::Max,
+                        if maximized {
+                            CaptionKind::Restore
+                        } else {
+                            CaptionKind::Maximize
+                        },
+                        t.control_hover,
+                        t.text_primary,
+                        Box::new(|_, window, _| window.zoom_window()),
+                    ))
+                    .child(cap_btn(
+                        "ask-cap-close",
+                        WindowControlArea::Close,
+                        CaptionKind::Close,
+                        t.close_hover,
+                        gpui_kit::rgb(0xFFFFFF).into(),
+                        Box::new(|view, window, cx| {
+                            view.will_close(window, cx);
+                            window.remove_window();
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let new_hov = self.is_hovered("ask-new-chat");
+        let filtered = self.filtered_conversations();
+        let has_query = !self.sidebar_query.trim().is_empty();
+
+        let mut list_items: Vec<AnyElement> = Vec::new();
+        let mut last_group: Option<&'static str> = None;
+
+        for (filtered_idx, conv) in filtered.into_iter().enumerate() {
+            let group = if conv.age < 86_400 {
+                "Today"
+            } else if conv.age < 172_800 {
+                "Yesterday"
+            } else {
+                "Earlier"
+            };
+            if last_group != Some(group) {
+                list_items.push(
+                    div()
+                        .pt(px(if last_group.is_none() { 4.0 } else { 12.0 }))
+                        .pb(px(4.0))
+                        .px(px(10.0))
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.text_muted)
+                        .child(group)
+                        .into_any_element(),
+                );
+                last_group = Some(group);
+            }
+
+            let id = conv.id.clone();
+            let id_del = conv.id.clone();
+            let row_key = SharedString::from(format!("ask-conv-{}", conv.id));
+            let hovered = self.is_hovered(&row_key);
+            let kbd_selected = self.sidebar_selected == Some(filtered_idx);
+            let armed = self.armed_delete.as_deref() == Some(conv.id.as_str());
+            let active = conv.open;
+
+            // Clean rounded lifted pill (NO vertical left-edge stripe/bar).
+            let bg = if active {
+                t.nav_active
+            } else if hovered || kbd_selected {
+                t.nav_hover
+            } else {
+                gpui_kit::transparent_black()
+            };
+            let border = if active || kbd_selected {
+                t.section_border
+            } else {
+                gpui_kit::transparent_black()
+            };
+
+            list_items.push(
+                div()
+                    .id(row_key.clone())
+                    .h(px(32.0))
+                    .w_full()
+                    .px(px(10.0))
+                    .rounded(px(7.0))
+                    .bg(bg)
+                    .border_1()
+                    .border_color(border)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .cursor_pointer()
+                    .on_hover(cx.listener(move |view, over: &bool, _, cx| {
+                        guard("ask conv hover", || {
+                            view.set_hovered(row_key.clone(), *over, cx);
+                        })
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |view, _: &MouseDownEvent, _, cx| {
+                            guard("ask resume conv", || {
+                                view.sidebar_selected = None;
+                                view.resume_conversation(id.clone(), cx);
+                            })
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.0))
+                            .font_weight(if active {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if active {
+                                t.text_primary
+                            } else {
+                                t.text_secondary
+                            })
+                            .truncate()
+                            .child(conv.title.clone()),
+                    )
+                    .when(hovered || armed, |row| {
+                        row.child(
+                            div()
+                                .id(SharedString::from(format!("ask-del-{}", id_del)))
+                                .h(px(20.0))
+                                .px(px(if armed { 6.0 } else { 4.0 }))
+                                .rounded(px(4.0))
+                                .bg(if armed {
+                                    t.danger_fill
+                                } else {
+                                    t.control_bg
+                                })
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .text_size(px(10.5))
+                                .text_color(if armed {
+                                    t.danger_text
+                                } else {
+                                    t.text_muted
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |view, _: &MouseDownEvent, _, cx| {
+                                        guard("ask delete conv", || {
+                                            cx.stop_propagation();
+                                            if view.armed_delete.as_deref() == Some(id_del.as_str())
+                                            {
+                                                view.forget_conversation(id_del.clone(), cx);
+                                            } else {
+                                                view.armed_delete = Some(id_del.clone());
+                                                cx.notify();
+                                            }
+                                        })
+                                    }),
+                                )
+                                .child(if armed { "Delete?" } else { "×" }),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+
+        // Frost Light figure-ground lift: raised card fill for "+ New chat", recessed well for Filter.
+        let new_chat_bg = if new_hov {
+            t.control_hover
+        } else if t.light {
+            t.section_bg
+        } else {
+            t.control_bg
+        };
+        let filter_bg = if t.light { t.control_bg } else { t.section_bg };
+
+        div()
+            .id("ask-sidebar")
+            .debug_selector(|| "ask-sidebar".to_string())
+            .w(px(SIDEBAR_WIDTH))
+            .h_full()
+            .flex_none()
+            .bg(t.sidebar_bg)
+            .border_r_1()
+            .border_color(t.sidebar_border)
+            .p(px(10.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .id("ask-new-chat")
+                    .debug_selector(|| "ask-new-chat".to_string())
+                    .h(px(30.0))
+                    .w_full()
+                    .px(px(10.0))
+                    .rounded(px(CONTROL_RADIUS))
+                    .bg(new_chat_bg)
+                    .border_1()
+                    .border_color(t.control_border)
+                    .shadow(vec![top_bevel_shadow(t.top_bevel)])
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .on_hover(cx.listener(|view, over: &bool, _, cx| {
+                        guard("ask new chat hover", || {
+                            view.set_hovered(SharedString::from("ask-new-chat"), *over, cx);
+                        })
+                    }))
+                    .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
+                        guard("ask new chat click", || {
+                            view.start_new_chat(window, cx);
+                        })
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text_primary)
+                            .child("+ New chat"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(t.text_muted)
+                            .child("Ctrl+N"),
+                    ),
+            )
+            .child(
+                div()
+                    .h(px(28.0))
+                    .w_full()
+                    .px(px(8.0))
+                    .rounded(px(CONTROL_RADIUS))
+                    .bg(filter_bg)
+                    .border_1()
+                    .border_color(t.section_border)
+                    .flex()
+                    .items_center()
+                    .text_size(px(12.0))
+                    .text_color(t.text_primary)
+                    .child(Input::new(&self.sidebar_filter)),
+            )
+            .child(
+                div()
+                    .id("ask-sidebar-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.sidebar_scroll)
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .when(list_items.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .py(px(20.0))
+                                .px(px(10.0))
+                                .text_size(px(11.5))
+                                .text_color(t.text_muted)
+                                .child(if has_query {
+                                    "No matching conversations"
+                                } else {
+                                    "No conversations yet"
+                                }),
+                        )
+                    })
+                    .children(list_items),
+            )
+            .into_any_element()
+    }
+
+    fn render_parts(
+        &self,
+        turn_key: usize,
+        parts: &[Part],
+        is_live: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let t = self.tokens;
+        let mono_font = crate::ui::launcher::mono_font().family;
+        let mut out = Vec::new();
+
+        for (part_idx, part) in parts.iter().enumerate() {
+            match part {
+                Part::Thinking { text, ms } => {
+                    let expanded = self.expanded_thinking.contains(&(turn_key, part_idx));
+                    let label = match ms {
+                        Some(d) => format!("Thought for {:.1}s", *d as f64 / 1000.0),
+                        None if is_live => "Thinking...".to_string(),
+                        None => "Reasoning".to_string(),
+                    };
+                    let btn_key = SharedString::from(format!("think-{turn_key}-{part_idx}"));
+                    let hovered = self.is_hovered(&btn_key);
+                    out.push(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .id(btn_key.clone())
+                                    .h(px(24.0))
+                                    .px(px(8.0))
+                                    .rounded(px(6.0))
+                                    .bg(if hovered {
+                                        t.control_hover
+                                    } else {
+                                        t.section_bg
+                                    })
+                                    .border_1()
+                                    .border_color(t.section_border)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .cursor_pointer()
+                                    .on_hover(cx.listener(move |view, over: &bool, _, cx| {
+                                        guard("ask think hover", || {
+                                            view.set_hovered(btn_key.clone(), *over, cx);
+                                        })
+                                    }))
+                                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                                        guard("ask toggle thinking", || {
+                                            let k = (turn_key, part_idx);
+                                            if !view.expanded_thinking.remove(&k) {
+                                                view.expanded_thinking.insert(k);
+                                            }
+                                            cx.notify();
+                                        })
+                                    }))
+                                    .child(chevron_glyph(expanded, t.text_muted))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(t.text_secondary)
+                                            .child(label),
+                                    ),
+                            )
+                            .when(expanded, |this| {
+                                this.child(
+                                    div()
+                                        .w_full()
+                                        .pl(px(12.0))
+                                        .py(px(6.0))
+                                        .border_l_2()
+                                        .border_color(t.section_border)
+                                        .text_size(px(12.0))
+                                        .line_height(px(18.0))
+                                        .text_color(t.text_muted)
+                                        .child(text.clone()),
+                                )
+                            })
+                            .into_any_element(),
+                    );
+                }
+                Part::Step {
+                    tool, subject, ok, ..
+                } => {
+                    let (dot_color, status_text) = match ok {
+                        None => (t.info_dot, "Running"),
+                        Some(true) => (t.success_accent, "Done"),
+                        Some(false) => (t.warning_accent, "Failed"),
+                    };
+                    out.push(
+                        div()
+                            .w_full()
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(7.0))
+                            .bg(t.section_bg)
+                            .border_1()
+                            .border_color(t.section_border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(7.0))
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .size(px(7.0))
+                                            .rounded(px(3.5))
+                                            .flex_none()
+                                            .bg(dot_color),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(mono_font.clone())
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(t.text_primary)
+                                            .flex_none()
+                                            .child(tool.clone()),
+                                    )
+                                    .when(!subject.is_empty(), |row| {
+                                        row.child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(t.text_muted)
+                                                .truncate()
+                                                .child(subject.clone()),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(t.text_muted)
+                                    .flex_none()
+                                    .child(status_text),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                Part::Text { text } => {
+                    for (blk_idx, block) in parse_blocks(text).into_iter().enumerate() {
+                        out.push(self.render_md_block(
+                            turn_key,
+                            part_idx,
+                            blk_idx,
+                            block,
+                            &mono_font,
+                            cx,
+                        ));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn render_md_block(
+        &self,
+        turn_key: usize,
+        part_idx: usize,
+        blk_idx: usize,
+        block: MdBlock,
+        mono_font: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.tokens;
+        match block {
+            MdBlock::Heading { level, text } => {
+                let sz = match level {
+                    1 => 17.0,
+                    2 => 15.0,
+                    _ => 13.5,
+                };
+                div()
+                    .w_full()
+                    .pt(px(4.0))
+                    .text_size(px(sz))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text_primary)
+                    .child(text)
+                    .into_any_element()
+            }
+            MdBlock::Paragraph(text) => render_inline(&text, &t, mono_font),
+            MdBlock::BulletList(items) => div()
+                .w_full()
+                .pl(px(6.0))
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .children(items.into_iter().map(|item| {
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_start()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .line_height(px(21.0))
+                                .text_color(t.text_muted)
+                                .child("•"),
+                        )
+                        .child(div().flex_1().min_w_0().child(render_inline(&item, &t, mono_font)))
+                }))
+                .into_any_element(),
+            MdBlock::OrderedList(items) => div()
+                .w_full()
+                .pl(px(4.0))
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .children(items.into_iter().map(|(num, item)| {
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_start()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .line_height(px(21.0))
+                                .text_color(t.text_muted)
+                                .child(format!("{num}.")),
+                        )
+                        .child(div().flex_1().min_w_0().child(render_inline(&item, &t, mono_font)))
+                }))
+                .into_any_element(),
+            MdBlock::Quote(text) => div()
+                .w_full()
+                .pl(px(12.0))
+                .py(px(6.0))
+                .border_l_2()
+                .border_color(t.accent)
+                .bg(t.section_bg)
+                .rounded_r(px(6.0))
+                .text_size(px(13.0))
+                .line_height(px(20.0))
+                .text_color(t.text_secondary)
+                .child(text)
+                .into_any_element(),
+            MdBlock::Rule => div()
+                .w_full()
+                .my(px(4.0))
+                .h(px(1.0))
+                .bg(t.row_hairline)
+                .into_any_element(),
+            MdBlock::CodeBlock { lang, code } => {
+                let copy_id = format!("code:{turn_key}:{part_idx}:{blk_idx}");
+                let scroll_id = SharedString::from(format!("code-scroll-{turn_key}-{part_idx}-{blk_idx}"));
+                let copied = self.is_copied(&copy_id);
+                let btn_key = SharedString::from(copy_id.clone());
+                let hovered = self.is_hovered(&btn_key);
+                let code_to_copy = code.clone();
+                let lang_label = if lang.is_empty() {
+                    "code".to_string()
+                } else {
+                    lang
+                };
+
+                div()
+                    .w_full()
+                    .rounded(px(SECTION_RADIUS))
+                    .bg(t.section_bg)
+                    .border_1()
+                    .border_color(t.section_border)
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .h(px(30.0))
+                            .w_full()
+                            .px(px(12.0))
+                            .bg(t.control_bg)
+                            .border_b_1()
+                            .border_color(t.section_border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .font_family(mono_font.clone())
+                                    .text_size(px(11.0))
+                                    .text_color(t.text_muted)
+                                    .child(lang_label),
+                            )
+                            .child(
+                                div()
+                                    .id(btn_key.clone())
+                                    .h(px(20.0))
+                                    .px(px(7.0))
+                                    .rounded(px(4.0))
+                                    .bg(if hovered {
+                                        t.control_hover
+                                    } else {
+                                        gpui_kit::transparent_black()
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if copied {
+                                        t.success_text
+                                    } else {
+                                        t.text_secondary
+                                    })
+                                    .on_hover(cx.listener(move |view, over: &bool, _, cx| {
+                                        guard("ask code copy hover", || {
+                                            view.set_hovered(btn_key.clone(), *over, cx);
+                                        })
+                                    }))
+                                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                                        guard("ask copy code block", || {
+                                            view.copy_with_feedback(
+                                                copy_id.clone(),
+                                                code_to_copy.clone(),
+                                                cx,
+                                            );
+                                        })
+                                    }))
+                                    .child(if copied { "Copied" } else { "Copy" }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(scroll_id)
+                            .w_full()
+                            .overflow_x_scroll()
+                            .p(px(12.0))
+                            .font_family(mono_font.clone())
+                            .text_size(px(12.0))
+                            .line_height(px(18.5))
+                            .text_color(t.text_primary)
+                            .child(code),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn render_approval_card(&self, card: &Asking, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let settled = self.approval_settled();
+        let allow_hov = self.is_hovered("ask-approve-allow");
+        let deny_hov = self.is_hovered("ask-approve-deny");
+
+        div()
+            .id("ask-approval-card")
+            .debug_selector(|| "ask-approval-card".to_string())
+            .w_full()
+            .p(px(16.0))
+            .rounded(px(10.0))
+            .bg(t.section_bg)
+            .border_1()
+            .border_color(t.warning_accent)
+            .shadow(vec![top_bevel_shadow(t.top_bevel)])
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text_primary)
+                            .child(card.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .px(px(7.0))
+                            .py(px(2.0))
+                            .rounded(px(5.0))
+                            .bg(t.warning_fill)
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.warning_text)
+                            .child("Approval required"),
+                    ),
+            )
+            .when(!card.subject.is_empty(), |this| {
+                this.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(6.0))
+                        .bg(t.control_bg)
+                        .border_1()
+                        .border_color(t.section_border)
+                        .font_family(crate::ui::launcher::mono_font().family)
+                        .text_size(px(12.0))
+                        .text_color(t.text_primary)
+                        .child(card.subject.clone()),
+                )
+            })
+            .when(!card.touches.is_empty(), |this| {
+                this.child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(t.text_secondary)
+                        .child(card.touches.clone()),
+                )
+            })
+            .when_some(card.instead.clone(), |this, why| {
+                this.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(t.warning_fill)
+                        .text_size(px(11.5))
+                        .text_color(t.warning_text)
+                        .child(why),
+                )
+            })
+            .when_some(card.lasting.clone(), |this, note| {
+                this.child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(t.text_muted)
+                        .child(note),
+                )
+            })
+            .child(
+                div()
+                    .pt(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id("ask-approve-deny")
+                            .h(px(30.0))
+                            .px(px(12.0))
+                            .rounded(px(CONTROL_RADIUS))
+                            .bg(if deny_hov {
+                                t.control_hover
+                            } else {
+                                t.control_bg
+                            })
+                            .border_1()
+                            .border_color(t.control_border)
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .cursor_pointer()
+                            .on_hover(cx.listener(|view, over: &bool, _, cx| {
+                                guard("ask deny hover", || {
+                                    view.set_hovered(
+                                        SharedString::from("ask-approve-deny"),
+                                        *over,
+                                        cx,
+                                    );
+                                })
+                            }))
+                            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                                guard("ask deny click", || view.decide_approval(false, cx))
+                            }))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.text_primary)
+                                    .child("Not now"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(t.text_muted)
+                                    .child("Esc"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("ask-approve-allow")
+                            .h(px(30.0))
+                            .px(px(14.0))
+                            .rounded(px(CONTROL_RADIUS))
+                            .bg(if !settled {
+                                t.control_bg
+                            } else if allow_hov {
+                                t.accent
+                            } else {
+                                t.accent
+                            })
+                            .opacity(if settled { 1.0 } else { 0.55 })
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .when(settled, |el| el.cursor_pointer())
+                            .on_hover(cx.listener(|view, over: &bool, _, cx| {
+                                guard("ask allow hover", || {
+                                    view.set_hovered(
+                                        SharedString::from("ask-approve-allow"),
+                                        *over,
+                                        cx,
+                                    );
+                                })
+                            }))
+                            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                                guard("ask allow click", || view.decide_approval(true, cx))
+                            }))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if settled {
+                                        t.accent_text
+                                    } else {
+                                        t.text_muted
+                                    })
+                                    .child("Allow"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(if settled {
+                                        t.accent_text
+                                    } else {
+                                        t.text_muted
+                                    })
+                                    .child("Enter"),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_hero(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.tokens;
+
+        // Avoid flashing "Set up AI Chat" before initial readiness resolves.
+        if !self.ready_loaded && !self.ready.ready {
+            return div()
+                .w_full()
+                .max_w(px(READING_MAX_WIDTH))
+                .mx_auto()
+                .py(px(48.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(10.0))
+                .child(crate::ui::launcher::mark_vector(t.text_muted, 28.0))
+                .into_any_element();
+        }
+
+        if !self.ready.ready {
+            let setup_hov = self.is_hovered("ask-open-settings");
+            let why = if self.ready.why_not.is_empty() {
+                "Connect OpenAI, Anthropic, Claude Code, or a local Ollama model in Settings."
+                    .to_string()
+            } else {
+                self.ready.why_not.clone()
+            };
+            return div()
+                .w_full()
+                .max_w(px(READING_MAX_WIDTH))
+                .mx_auto()
+                .py(px(48.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(12.0))
+                .child(crate::ui::launcher::mark_vector(t.text_secondary, 28.0))
+                .child(
+                    div()
+                        .text_size(px(18.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child("Set up AI Chat"),
+                )
+                .child(
+                    div()
+                        .max_w(px(420.0))
+                        .text_center()
+                        .text_size(px(13.0))
+                        .line_height(px(20.0))
+                        .text_color(t.text_secondary)
+                        .child(why),
+                )
+                .child(
+                    div()
+                        .id("ask-open-settings")
+                        .mt(px(6.0))
+                        .h(px(34.0))
+                        .px(px(16.0))
+                        .rounded(px(CONTROL_RADIUS))
+                        .bg(t.accent)
+                        .opacity(if setup_hov { 0.92 } else { 1.0 })
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.accent_text)
+                        .on_hover(cx.listener(|view, over: &bool, _, cx| {
+                            guard("ask setup btn hover", || {
+                                view.set_hovered(
+                                    SharedString::from("ask-open-settings"),
+                                    *over,
+                                    cx,
+                                );
+                            })
+                        }))
+                        .on_click(cx.listener(|view, _: &ClickEvent, _, _| {
+                            guard("ask setup btn click", || {
+                                view.brain.open_settings(Some("ai".to_string()));
+                            })
+                        }))
+                        .child("Open AI Settings"),
+                )
+                .into_any_element();
+        }
+
+        // Ready empty hero with 4 clickable starter cards that pre-fill the composer.
+        let cards: Vec<AnyElement> = STARTERS
+            .iter()
+            .enumerate()
+            .map(|(idx, (title, subtitle, prefill))| {
+                let key = SharedString::from(format!("ask-starter-{idx}"));
+                let hovered = self.is_hovered(&key);
+                let prefill_text = (*prefill).to_string();
+                div()
+                    .id(key.clone())
+                    .flex_1()
+                    .min_w(px(240.0))
+                    .p(px(14.0))
+                    .rounded(px(SECTION_RADIUS))
+                    .bg(if hovered {
+                        t.control_hover
+                    } else {
+                        t.section_bg
+                    })
+                    .border_1()
+                    .border_color(if hovered {
+                        t.control_border_lit
+                    } else {
+                        t.section_border
+                    })
+                    .shadow(vec![top_bevel_shadow(t.top_bevel)])
+                    .cursor_pointer()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .on_hover(cx.listener(move |view, over: &bool, _, cx| {
+                        guard("ask starter hover", || {
+                            view.set_hovered(key.clone(), *over, cx);
+                        })
+                    }))
+                    .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                        guard("ask starter click", || {
+                            let text = prefill_text.clone();
+                            view.composer.update(cx, |input, cx| {
+                                input.set_value(text, window, cx);
+                                input.focus(window, cx);
+                            });
+                            cx.notify();
+                        })
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text_primary)
+                            .child(*title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .line_height(px(17.0))
+                            .text_color(t.text_muted)
+                            .child(*subtitle),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+
+        let mut iter = cards.into_iter();
+        let top_row: Vec<AnyElement> = iter.by_ref().take(2).collect();
+        let bot_row: Vec<AnyElement> = iter.collect();
+        let answering_with = if self.ready.model.is_empty() {
+            format!("Answering with {}", self.ready.name)
+        } else {
+            format!("Answering with {} ({})", self.ready.name, self.ready.model)
+        };
+
+        div()
+            .w_full()
+            .max_w(px(READING_MAX_WIDTH))
+            .mx_auto()
+            .py(px(28.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(22.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(crate::ui::launcher::mark_vector(t.text_primary, 28.0))
+                    .child(
+                        div()
+                            .text_size(px(20.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text_primary)
+                            .child("Ask anything"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(t.text_muted)
+                            .child(answering_with),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(div().w_full().flex().gap(px(10.0)).children(top_row))
+                    .child(div().w_full().flex().gap(px(10.0)).children(bot_row)),
+            )
+            .into_any_element()
+    }
+
+    fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let focused = self.asking.is_none()
+            && self.composer.read(cx).focus_handle(cx).is_focused(window);
+        let has_text = !self.composer.read(cx).value().trim().is_empty();
+        let can_send = !self.in_flight_turn
+            && self.ready.ready
+            && (has_text || !self.attachments.is_empty());
+        let send_hov = self.is_hovered("ask-send-btn");
+
+        let focus_border = if t.light {
+            hsla(0.0, 0.0, 0.0, 0.28)
+        } else {
+            hsla(0.0, 0.0, 1.0, 0.28)
+        };
+        let composer_shadows = if focused {
+            vec![
+                top_bevel_shadow(t.top_bevel),
+                BoxShadow {
+                    color: hsla(0.0, 0.0, 0.0, if t.light { 0.06 } else { 0.22 }),
+                    offset: point(px(0.0), px(2.0)),
+                    blur_radius: px(10.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                },
+            ]
+        } else {
+            vec![top_bevel_shadow(t.top_bevel)]
+        };
+
+        let attachment_chips: Vec<AnyElement> = self
+            .attachments
+            .iter()
+            .enumerate()
+            .map(|(i, att)| {
+                div()
+                    .id(("ask-att", i))
+                    .h(px(22.0))
+                    .px(px(8.0))
+                    .rounded(px(5.0))
+                    .bg(t.control_bg)
+                    .border_1()
+                    .border_color(t.control_border)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_size(px(11.0))
+                    .text_color(t.text_secondary)
+                    .child(att.name.clone())
+                    .child(
+                        div()
+                            .cursor_pointer()
+                            .text_color(t.text_muted)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |view, _: &MouseDownEvent, _, cx| {
+                                    guard("ask remove attachment", || {
+                                        if i < view.attachments.len() {
+                                            view.attachments.remove(i);
+                                            cx.notify();
+                                        }
+                                    })
+                                }),
+                            )
+                            .child("×"),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+
+        div()
+            .w_full()
+            .flex_none()
+            .px(px(20.0))
+            .pt(px(8.0))
+            .pb(px(14.0))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(READING_MAX_WIDTH))
+                    .mx_auto()
+                    .p(px(10.0))
+                    .rounded(px(12.0))
+                    .bg(t.section_bg)
+                    .border_1()
+                    .border_color(if focused {
+                        focus_border
+                    } else {
+                        t.section_border
+                    })
+                    .shadow(composer_shadows)
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .when(!attachment_chips.is_empty(), |box_el| {
+                        box_el.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(6.0))
+                                .children(attachment_chips),
+                        )
+                    })
+                    .child(
+                        div()
+                            .w_full()
+                            .px(px(4.0))
+                            .text_size(px(13.5))
+                            .text_color(t.text_primary)
+                            .child(Textarea::new(&self.composer)),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(t.text_muted)
+                                    .child("Enter to send · Shift+Enter for new line"),
+                            )
+                            .child(if self.streaming {
+                                div()
+                                    .id("ask-stop-btn")
+                                    .debug_selector(|| "ask-stop-btn".to_string())
+                                    .h(px(28.0))
+                                    .px(px(12.0))
+                                    .rounded(px(CONTROL_RADIUS))
+                                    .bg(t.danger_fill)
+                                    .border_1()
+                                    .border_color(t.danger_border)
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.danger_text)
+                                    .on_click(cx.listener(|view, _: &ClickEvent, _, _| {
+                                        guard("ask stop click", || view.brain.ai_stop())
+                                    }))
+                                    .child("Stop")
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .id("ask-send-btn")
+                                    .debug_selector(|| "ask-send-btn".to_string())
+                                    .h(px(28.0))
+                                    .px(px(14.0))
+                                    .rounded(px(CONTROL_RADIUS))
+                                    .bg(if can_send { t.accent } else { t.control_bg })
+                                    .border_1()
+                                    .border_color(if can_send {
+                                        gpui_kit::transparent_black()
+                                    } else {
+                                        t.control_border
+                                    })
+                                    .opacity(if can_send && send_hov { 0.9 } else { 1.0 })
+                                    .flex()
+                                    .items_center()
+                                    .when(can_send, |el| el.cursor_pointer())
+                                    .on_hover(cx.listener(|view, over: &bool, _, cx| {
+                                        guard("ask send hover", || {
+                                            view.set_hovered(
+                                                SharedString::from("ask-send-btn"),
+                                                *over,
+                                                cx,
+                                            );
+                                        })
+                                    }))
+                                    .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
+                                        guard("ask send click", || view.send_composer(window, cx))
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if can_send {
+                                                t.accent_text
+                                            } else {
+                                                t.text_secondary.opacity(0.78)
+                                            })
+                                            .child("Send"),
+                                    )
+                                    .into_any_element()
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for AskView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        guard("ask render", || {
+            let t = self.tokens;
+            let show_hero = self.turns.is_empty() && !self.streaming;
+            let titlebar = self.render_titlebar(window, cx);
+            let sidebar = self.sidebar_open.then(|| self.render_sidebar(cx));
+            let composer = self.render_composer(window, cx);
+
+            let mut transcript_items: Vec<AnyElement> = Vec::new();
+            if show_hero {
+                transcript_items.push(self.render_hero(cx));
+            } else {
+                for (turn_idx, turn) in self.turns.iter().enumerate() {
+                    if turn.role == "user" {
+                        transcript_items.push(
+                            div()
+                                .w_full()
+                                .flex()
+                                .justify_end()
+                                .child(
+                                    div()
+                                        .max_w(px(540.0))
+                                        .px(px(14.0))
+                                        .py(px(10.0))
+                                        .rounded(px(14.0))
+                                        .bg(t.section_bg)
+                                        .border_1()
+                                        .border_color(t.section_border)
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(6.0))
+                                        .when(!turn.attachments.is_empty(), |box_el| {
+                                            box_el.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_wrap()
+                                                    .gap(px(5.0))
+                                                    .children(turn.attachments.iter().map(|a| {
+                                                        div()
+                                                            .px(px(6.0))
+                                                            .py(px(2.0))
+                                                            .rounded(px(4.0))
+                                                            .bg(t.control_bg)
+                                                            .text_size(px(10.5))
+                                                            .text_color(t.text_muted)
+                                                            .child(a.name.clone())
+                                                    })),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .text_size(px(13.5))
+                                                .line_height(px(20.0))
+                                                .text_color(t.text_primary)
+                                                .child(turn.text.clone()),
+                                        ),
+                                )
+                                .into_any_element(),
+                        );
+                    } else {
+                        let fallback_parts;
+                        let parts_slice: &[Part] = if turn.parts.is_empty() {
+                            fallback_parts = vec![Part::Text {
+                                text: turn.text.clone(),
+                            }];
+                            &fallback_parts
+                        } else {
+                            &turn.parts
+                        };
+                        let rendered_parts =
+                            self.render_parts(turn_idx, parts_slice, false, cx);
+                        let hovered = self.hovered_turn == Some(turn_idx);
+                        let copy_key = format!("turn:{turn_idx}");
+                        let copied = self.is_copied(&copy_key);
+                        let turn_text = turn.text.clone();
+
+                        transcript_items.push(
+                            div()
+                                .id(("ask-turn", turn_idx))
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .gap(px(10.0))
+                                .on_hover(cx.listener(move |view, over: &bool, _, cx| {
+                                    guard("ask turn hover", || {
+                                        if *over {
+                                            view.hovered_turn = Some(turn_idx);
+                                        } else if view.hovered_turn == Some(turn_idx) {
+                                            view.hovered_turn = None;
+                                        }
+                                        cx.notify();
+                                    })
+                                }))
+                                .children(rendered_parts)
+                                .child(
+                                    div()
+                                        .h(px(24.0))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .when(hovered || copied, |bar| {
+                                            bar.child(
+                                                div()
+                                                    .id(("ask-turn-copy", turn_idx))
+                                                    .h(px(22.0))
+                                                    .px(px(8.0))
+                                                    .rounded(px(5.0))
+                                                    .bg(t.control_bg)
+                                                    .border_1()
+                                                    .border_color(t.section_border)
+                                                    .flex()
+                                                    .items_center()
+                                                    .cursor_pointer()
+                                                    .text_size(px(11.0))
+                                                    .text_color(if copied {
+                                                        t.success_text
+                                                    } else {
+                                                        t.text_secondary
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        move |view, _: &ClickEvent, _, cx| {
+                                                            guard("ask copy turn", || {
+                                                                view.copy_with_feedback(
+                                                                    copy_key.clone(),
+                                                                    turn_text.clone(),
+                                                                    cx,
+                                                                );
+                                                            })
+                                                        },
+                                                    ))
+                                                    .child(if copied { "Copied" } else { "Copy" }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(("ask-turn-again", turn_idx))
+                                                    .h(px(22.0))
+                                                    .px(px(8.0))
+                                                    .rounded(px(5.0))
+                                                    .bg(t.control_bg)
+                                                    .border_1()
+                                                    .border_color(t.section_border)
+                                                    .flex()
+                                                    .items_center()
+                                                    .cursor_pointer()
+                                                    .text_size(px(11.0))
+                                                    .text_color(t.text_secondary)
+                                                    .on_click(cx.listener(
+                                                        move |view, _: &ClickEvent, _, cx| {
+                                                            guard("ask regenerate turn", || {
+                                                                view.regenerate_from(turn_idx, cx);
+                                                            })
+                                                        },
+                                                    ))
+                                                    .child("Again"),
+                                            )
+                                        }),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                }
+
+                // Live streaming turn.
+                if self.streaming {
+                    let live_parts =
+                        self.render_parts(usize::MAX, &self.streaming_parts, true, cx);
+                    let status_word = match self.streaming_parts.last() {
+                        Some(Part::Thinking { .. }) => "Thinking...",
+                        Some(Part::Step { ok: None, .. }) => "Running tool...",
+                        _ => "Writing...",
+                    };
+                    transcript_items.push(
+                        div()
+                            .id("ask-streaming-turn")
+                            .debug_selector(|| "ask-streaming-turn".to_string())
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            .children(live_parts)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .size(px(6.0))
+                                            .rounded(px(3.0))
+                                            .bg(t.info_dot),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(t.text_muted)
+                                            .child(status_word),
+                                    ),
+                            )
+                            .into_any_element(),
+                    );
+                }
+            }
+
+            // Docked bottom tray (above Composer, never clipped by transcript scroll):
+            // Approval Card and inline error banner live here.
+            let mut docked_items: Vec<AnyElement> = Vec::new();
+            if let Some(card) = self.asking.as_ref() {
+                docked_items.push(self.render_approval_card(card, cx));
+            }
+            if let Some(err) = self.error.clone() {
+                docked_items.push(
+                    div()
+                        .id("ask-error-banner")
+                        .w_full()
+                        .p(px(12.0))
+                        .rounded(px(SECTION_RADIUS))
+                        .bg(t.danger_fill)
+                        .border_1()
+                        .border_color(t.danger_border)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(12.5))
+                                .text_color(t.danger_text)
+                                .child(err),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .when(
+                                    self.last_prompt.is_some()
+                                        && !self.streaming
+                                        && !self.in_flight_turn
+                                        && self.ready.ready,
+                                    |row| {
+                                    row.child(
+                                        div()
+                                            .id("ask-retry-btn")
+                                            .h(px(24.0))
+                                            .px(px(10.0))
+                                            .rounded(px(5.0))
+                                            .bg(t.control_bg)
+                                            .border_1()
+                                            .border_color(t.control_border)
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(t.text_primary)
+                                            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                                                guard("ask retry click", || {
+                                                    if view.streaming || view.in_flight_turn || !view.ready.ready {
+                                                        return;
+                                                    }
+                                                    if let Some((q, att)) = view.last_prompt.clone() {
+                                                        view.load_gen = view.load_gen.wrapping_add(1);
+                                                        let gen = view.load_gen;
+                                                        view.error = None;
+                                                        view.streaming_parts.clear();
+                                                        view.clear_stale_stream();
+                                                        if view.turns.is_empty() {
+                                                            view.turns.push(Turn {
+                                                                role: "user".into(),
+                                                                text: q.clone(),
+                                                                attachments: att.clone(),
+                                                                parts: Vec::new(),
+                                                            });
+                                                            view.launch_new_ask(q, att, gen, cx);
+                                                        } else {
+                                                            view.turns.push(Turn {
+                                                                role: "user".into(),
+                                                                text: q.clone(),
+                                                                attachments: att.clone(),
+                                                                parts: Vec::new(),
+                                                            });
+                                                            view.launch_follow_up(q, att, gen, cx);
+                                                        }
+                                                        view.transcript_scroll.scroll_to_bottom();
+                                                        cx.notify();
+                                                    }
+                                                })
+                                            }))
+                                            .child("Retry"),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .id("ask-dismiss-err")
+                                        .h(px(24.0))
+                                        .px(px(8.0))
+                                        .rounded(px(5.0))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .text_size(px(11.5))
+                                        .text_color(t.text_muted)
+                                        .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                                            guard("ask dismiss error", || {
+                                                view.error = None;
+                                                cx.notify();
+                                            })
+                                        }))
+                                        .child("Dismiss"),
+                                ),
+                        )
+                        .into_any_element(),
+                );
+            }
+
+            div()
+                .size_full()
+                .bg(t.window_bg)
+                .font_family(self.face.family.clone())
+                .font_features(self.face.features.clone())
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .child(titlebar)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .children(sidebar)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .bg(t.canvas_bg)
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .id("ask-transcript")
+                                        .debug_selector(|| "ask-transcript".to_string())
+                                        .flex_1()
+                                        .min_h_0()
+                                        .w_full()
+                                        .overflow_y_scroll()
+                                        .track_scroll(&self.transcript_scroll)
+                                        .px(px(24.0))
+                                        .py(px(18.0))
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .max_w(px(READING_MAX_WIDTH))
+                                                .mx_auto()
+                                                .when(show_hero, |el| {
+                                                    el.min_h_full().justify_center()
+                                                })
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(18.0))
+                                                .children(transcript_items),
+                                        ),
+                                )
+                                .when(!docked_items.is_empty(), |col| {
+                                    col.child(
+                                        div()
+                                            .id("ask-docked-tray")
+                                            .flex_none()
+                                            .w_full()
+                                            .px(px(20.0))
+                                            .pt(px(8.0))
+                                            .pb(px(2.0))
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .max_w(px(READING_MAX_WIDTH))
+                                                    .mx_auto()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(10.0))
+                                                    .children(docked_items),
+                                            ),
+                                    )
+                                })
+                                .child(composer),
+                        ),
+                )
+        })
+    }
+}

@@ -182,6 +182,84 @@ pub trait Brain: Send + Sync + 'static {
     fn answer_question(&self, id: u64, answer: flashrail_core::questions::Answer);
     /// The Settings window's dedicated backend contract.
     fn settings_brain(&self) -> std::sync::Arc<dyn crate::ui::settings::brain::SettingsBrain>;
+
+    /// Opens the standalone AI Chat window with `intent`.
+    fn open_ask(&self, intent: flashrail_core::commands::ai::AskOpen);
+
+    // ------------------------------------------------------------- emoji picker
+
+    /// The preferred emoji skin tone.
+    fn emoji_tone(&self) -> Answer<flashrail_core::emoji::Tone>;
+    /// Searches the emoji corpus for `query` (or returns all emoji in Unicode order when empty).
+    fn emoji_search(
+        &self,
+        query: String,
+    ) -> Answer<Result<Vec<flashrail_core::registry::SearchResult>, String>>;
+    /// Most recently used emoji in `tone`, newest first.
+    fn emoji_recent(
+        &self,
+        tone: flashrail_core::emoji::Tone,
+        limit: usize,
+    ) -> Answer<Vec<flashrail_core::registry::CommandRecord>>;
+    /// Picks an emoji (recording frecency without root query history) and pastes or copies it.
+    fn emoji_pick(
+        &self,
+        id: String,
+        glyph: String,
+        query: String,
+        action: Option<flashrail_core::emoji::Primary>,
+    ) -> Answer<Result<String, String>>;
+    /// Persists the preferred skin tone.
+    fn emoji_set_tone(&self, tone: flashrail_core::emoji::Tone) -> Answer<Result<(), String>>;
+
+    // ------------------------------------------------------------- clipboard history
+
+    /// Searches clipboard history entries, optionally filtered by kind (`"text"`, `"link"`, etc.).
+    fn clipboard_search(
+        &self,
+        query: String,
+        kind: Option<String>,
+    ) -> Answer<Result<Vec<flashrail_core::clipboard::store::Entry>, String>>;
+    /// Reads one entry in full, including raw PNG bytes for screenshots and app icons.
+    fn clipboard_entry(
+        &self,
+        id: i64,
+    ) -> Answer<Result<Option<flashrail_core::clipboard::commands::RawDetail>, String>>;
+    /// Puts an entry back on the clipboard and optionally pastes it.
+    fn clipboard_paste(
+        &self,
+        id: i64,
+        paste: bool,
+        plain_text: bool,
+    ) -> Answer<Result<(), String>>;
+    /// Pins or unpins an entry.
+    fn clipboard_pin(&self, id: i64, pinned: bool) -> Answer<Result<(), String>>;
+    /// Deletes an entry.
+    fn clipboard_delete(&self, id: i64) -> Answer<Result<(), String>>;
+    /// Clears unpinned (or all) clipboard history entries.
+    fn clipboard_clear(&self, everything: bool) -> Answer<Result<usize, String>>;
+    /// Total number of stored clipboard entries.
+    fn clipboard_count(&self) -> Answer<Result<i64, String>>;
+    /// What was last declined for looking like a credential, if anything.
+    fn clipboard_last_skipped(&self) -> Answer<Option<flashrail_core::clipboard::monitor::Skipped>>;
+    /// Dismisses the skipped-credential notice in core so future refreshes do not resurrect it.
+    fn clipboard_dismiss_skipped(&self);
+    /// Forces recording of what is currently on the clipboard.
+    fn clipboard_keep_current(&self) -> Answer<Result<(), String>>;
+    /// Merges multiple entries into one string.
+    fn clipboard_merge(&self, ids: Vec<i64>, separator: String) -> Answer<Result<String, String>>;
+    /// Lists clipboard collections.
+    fn clipboard_collections(
+        &self,
+    ) -> Answer<Result<Vec<flashrail_core::clipboard::store::Collection>, String>>;
+    /// Creates a clipboard collection.
+    fn clipboard_create_collection(&self, name: String) -> Answer<Result<i64, String>>;
+    /// Adds entries to a clipboard collection.
+    fn clipboard_add_to_collection(
+        &self,
+        collection: i64,
+        ids: Vec<i64>,
+    ) -> Answer<Result<usize, String>>;
 }
 
 /// The search outside the index under way: its files as soon as they are found, ahead of the
@@ -862,6 +940,349 @@ impl Brain for CoreBrain {
     fn settings_brain(&self) -> std::sync::Arc<dyn crate::ui::settings::brain::SettingsBrain> {
         std::sync::Arc::new(crate::ui::settings::brain::CoreSettingsBrain(self.0))
     }
+
+    fn open_ask(&self, intent: flashrail_core::commands::ai::AskOpen) {
+        let core = self.0;
+        let route = flashrail_core::commands::ai::encode_ask_route(&intent);
+        drop(core.run(async move {
+            if let Err(why) = flashrail_core::commands::ai::ask_window_route(core, &route) {
+                flashrail_core::say!("AI Chat did not open: {why}");
+            }
+        }));
+    }
+
+    fn emoji_tone(&self) -> Answer<flashrail_core::emoji::Tone> {
+        let core = self.0;
+        let work = core.run(async move { core.prefs.inner.lock().await.emoji.tone });
+        Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
+    }
+
+    fn emoji_search(
+        &self,
+        query: String,
+    ) -> Answer<Result<Vec<flashrail_core::registry::SearchResult>, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::search::search_emoji(
+            core, query, None,
+        ));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn emoji_recent(
+        &self,
+        tone: flashrail_core::emoji::Tone,
+        limit: usize,
+    ) -> Answer<Vec<flashrail_core::registry::CommandRecord>> {
+        let core = self.0;
+        let work = core.run(async move {
+            core.threads
+                .handle()
+                .spawn_blocking(move || flashrail_core::emoji::emoji_recent(core, tone, limit))
+                .await
+                .unwrap_or_default()
+        });
+        Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
+    }
+
+    fn emoji_pick(
+        &self,
+        id: String,
+        glyph: String,
+        query: String,
+        action: Option<flashrail_core::emoji::Primary>,
+    ) -> Answer<Result<String, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::emoji::emoji_pick(
+            core, id, glyph, query, action,
+        ));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn emoji_set_tone(&self, tone: flashrail_core::emoji::Tone) -> Answer<Result<(), String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::emoji::emoji_set_tone(core, tone));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn clipboard_search(
+        &self,
+        query: String,
+        kind: Option<String>,
+    ) -> Answer<Result<Vec<flashrail_core::clipboard::store::Entry>, String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            core.threads
+                .handle()
+                .spawn_blocking(move || {
+                    flashrail_core::clipboard::commands::clipboard_search(core, query, kind)
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn clipboard_entry(
+        &self,
+        id: i64,
+    ) -> Answer<Result<Option<flashrail_core::clipboard::commands::RawDetail>, String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            core.threads
+                .handle()
+                .spawn_blocking(move || {
+                    flashrail_core::clipboard::commands::clipboard_entry_raw(core, id)
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn clipboard_paste(
+        &self,
+        id: i64,
+        paste: bool,
+        plain_text: bool,
+    ) -> Answer<Result<(), String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::clipboard::commands::clipboard_paste(
+            core,
+            id,
+            paste,
+            Some(plain_text),
+        ));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn clipboard_pin(&self, id: i64, pinned: bool) -> Answer<Result<(), String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            core.threads
+                .handle()
+                .spawn_blocking(move || {
+                    flashrail_core::clipboard::commands::clipboard_pin(core, id, pinned)
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn clipboard_delete(&self, id: i64) -> Answer<Result<(), String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            core.threads
+                .handle()
+                .spawn_blocking(move || {
+                    flashrail_core::clipboard::commands::clipboard_delete(core, id)
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn clipboard_clear(&self, everything: bool) -> Answer<Result<usize, String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            core.threads
+                .handle()
+                .spawn_blocking(move || {
+                    flashrail_core::clipboard::commands::clipboard_clear(core, everything)
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn clipboard_count(&self) -> Answer<Result<i64, String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            core.threads
+                .handle()
+                .spawn_blocking(move || flashrail_core::clipboard::commands::clipboard_count(core))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn clipboard_last_skipped(&self) -> Answer<Option<flashrail_core::clipboard::monitor::Skipped>> {
+        let core = self.0;
+        let work = core.run(async move {
+            core.threads
+                .handle()
+                .spawn_blocking(move || {
+                    flashrail_core::clipboard::commands::clipboard_last_skipped(core)
+                })
+                .await
+                .ok()
+                .flatten()
+        });
+        Box::pin(async move { work.await.ok().flatten().flatten() })
+    }
+
+    fn clipboard_dismiss_skipped(&self) {
+        let core = self.0;
+        drop(core.run(async move {
+            flashrail_core::clipboard::commands::clipboard_dismiss_skipped(core);
+        }));
+    }
+
+    fn clipboard_keep_current(&self) -> Answer<Result<(), String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            core.threads
+                .handle()
+                .spawn_blocking(move || {
+                    flashrail_core::clipboard::commands::clipboard_keep_current(core)
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn clipboard_merge(&self, ids: Vec<i64>, separator: String) -> Answer<Result<String, String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            core.threads
+                .handle()
+                .spawn_blocking(move || {
+                    flashrail_core::clipboard::commands::clipboard_merge(core, ids, separator)
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn clipboard_collections(
+        &self,
+    ) -> Answer<Result<Vec<flashrail_core::clipboard::store::Collection>, String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            core.threads
+                .handle()
+                .spawn_blocking(move || {
+                    flashrail_core::clipboard::commands::clipboard_collections(core)
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn clipboard_create_collection(&self, name: String) -> Answer<Result<i64, String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            core.threads
+                .handle()
+                .spawn_blocking(move || {
+                    flashrail_core::clipboard::commands::clipboard_create_collection(core, name)
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn clipboard_add_to_collection(
+        &self,
+        collection: i64,
+        ids: Vec<i64>,
+    ) -> Answer<Result<usize, String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            core.threads
+                .handle()
+                .spawn_blocking(move || {
+                    flashrail_core::clipboard::commands::clipboard_add_to_collection(
+                        core, collection, ids,
+                    )
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
 }
 
 /// Whether a forwarded command line asks for the memory readout rather than a summon.
@@ -917,6 +1338,16 @@ pub enum BrainCall {
     Favorites,
     Forwarded(bool, Vec<String>),
     AnswerQuestion(u64, flashrail_core::questions::Answer),
+    OpenAsk(flashrail_core::commands::ai::AskOpen),
+    EmojiPick(String, String, Option<flashrail_core::emoji::Primary>),
+    EmojiSetTone(flashrail_core::emoji::Tone),
+    ClipboardSearch(String, Option<String>),
+    ClipboardPaste(i64, bool, bool),
+    ClipboardPin(i64, bool),
+    ClipboardDelete(i64),
+    ClipboardClear(bool),
+    ClipboardKeepCurrent,
+    ClipboardMerge(Vec<i64>),
 }
 
 /// The asks a [`FakeBrain`] holds until they are let go, as a share that does not answer holds
@@ -974,6 +1405,13 @@ pub struct FakeBrain {
     numeric: Mutex<bool>,
     reset_on_summon: Mutex<bool>,
     emoji: Mutex<flashrail_core::emoji::Primary>,
+    emoji_tone: Mutex<flashrail_core::emoji::Tone>,
+    emoji_recent_ids: Mutex<Vec<String>>,
+    clipboard_entries: Mutex<Vec<flashrail_core::clipboard::store::Entry>>,
+    clipboard_details:
+        Mutex<std::collections::HashMap<i64, flashrail_core::clipboard::commands::RawDetail>>,
+    clipboard_skipped: Mutex<Option<flashrail_core::clipboard::monitor::Skipped>>,
+    clipboard_collections: Mutex<Vec<flashrail_core::clipboard::store::Collection>>,
     question: Mutex<Option<flashrail_core::questions::FrontQuestion>>,
     settings_brain: std::sync::Arc<crate::ui::settings::brain::FakeSettingsBrain>,
 }
@@ -1013,6 +1451,12 @@ impl Default for FakeBrain {
             numeric: Mutex::new(false),
             reset_on_summon: Mutex::new(false),
             emoji: Mutex::new(flashrail_core::emoji::Primary::default()),
+            emoji_tone: Mutex::new(flashrail_core::emoji::Tone::default()),
+            emoji_recent_ids: Mutex::new(Vec::new()),
+            clipboard_entries: Mutex::new(Vec::new()),
+            clipboard_details: Mutex::new(std::collections::HashMap::new()),
+            clipboard_skipped: Mutex::new(None),
+            clipboard_collections: Mutex::new(Vec::new()),
             question: Mutex::new(None),
             settings_brain: std::sync::Arc::new(
                 crate::ui::settings::brain::FakeSettingsBrain::new(),
@@ -1025,6 +1469,56 @@ impl FakeBrain {
     /// The question in front from now on, as `question` answers it; an answer takes it away.
     pub fn set_question(&self, front: Option<flashrail_core::questions::FrontQuestion>) {
         *self.question.lock().unwrap_or_else(|p| p.into_inner()) = front;
+    }
+
+    /// Sets the emoji ids returned as recently used by [`FakeBrain::emoji_recent`].
+    pub fn set_emoji_recent(&self, ids: Vec<String>) {
+        *self
+            .emoji_recent_ids
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = ids;
+    }
+
+    /// Sets the clipboard history rows served by [`FakeBrain::clipboard_search`].
+    pub fn set_clipboard_entries(&self, entries: Vec<flashrail_core::clipboard::store::Entry>) {
+        *self
+            .clipboard_entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = entries;
+    }
+
+    /// Sets a full [`RawDetail`] served by [`FakeBrain::clipboard_entry`].
+    pub fn set_clipboard_detail(
+        &self,
+        id: i64,
+        detail: flashrail_core::clipboard::commands::RawDetail,
+    ) {
+        self.clipboard_details
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(id, detail);
+    }
+
+    /// Sets the last skipped credential notice served by [`FakeBrain::clipboard_last_skipped`].
+    pub fn set_clipboard_skipped(
+        &self,
+        skipped: Option<flashrail_core::clipboard::monitor::Skipped>,
+    ) {
+        *self
+            .clipboard_skipped
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = skipped;
+    }
+
+    /// Sets the collections served by [`FakeBrain::clipboard_collections`].
+    pub fn set_clipboard_collections(
+        &self,
+        collections: Vec<flashrail_core::clipboard::store::Collection>,
+    ) {
+        *self
+            .clipboard_collections
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = collections;
     }
 
     /// Whether Ctrl and a digit pick a row, as the keys the next read answers from.
@@ -1733,6 +2227,287 @@ impl Brain for FakeBrain {
 
     fn settings_brain(&self) -> std::sync::Arc<dyn crate::ui::settings::brain::SettingsBrain> {
         self.settings_brain.clone()
+    }
+
+    fn open_ask(&self, intent: flashrail_core::commands::ai::AskOpen) {
+        self.record(BrainCall::OpenAsk(intent));
+    }
+
+    fn emoji_tone(&self) -> Answer<flashrail_core::emoji::Tone> {
+        let tone = *self.emoji_tone.lock().unwrap_or_else(|p| p.into_inner());
+        Box::pin(std::future::ready(tone))
+    }
+
+    fn emoji_search(
+        &self,
+        query: String,
+    ) -> Answer<Result<Vec<flashrail_core::registry::SearchResult>, String>> {
+        let tone = *self.emoji_tone.lock().unwrap_or_else(|p| p.into_inner());
+        let records = flashrail_core::emoji::records(tone);
+        let q = query.trim().to_ascii_lowercase();
+        let results: Vec<flashrail_core::registry::SearchResult> = if q.is_empty() {
+            records
+                .into_iter()
+                .map(flashrail_core::registry::SearchResult::from_record)
+                .collect()
+        } else {
+            records
+                .into_iter()
+                .filter(|r| {
+                    r.title.to_ascii_lowercase().contains(&q)
+                        || r.extension_title.to_ascii_lowercase().contains(&q)
+                        || r.keywords.iter().any(|k| k.to_ascii_lowercase().contains(&q))
+                })
+                .take(flashrail_core::registry::SEARCH_LIMIT)
+                .map(flashrail_core::registry::SearchResult::from_record)
+                .collect()
+        };
+        Box::pin(std::future::ready(Ok(results)))
+    }
+
+    fn emoji_recent(
+        &self,
+        tone: flashrail_core::emoji::Tone,
+        limit: usize,
+    ) -> Answer<Vec<flashrail_core::registry::CommandRecord>> {
+        let ids = self
+            .emoji_recent_ids
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let records = flashrail_core::emoji::records(tone);
+        let mut out = Vec::new();
+        for id in ids.into_iter().take(limit) {
+            if let Some(rec) = records.iter().find(|r| r.id == id) {
+                out.push(rec.clone());
+            }
+        }
+        Box::pin(std::future::ready(out))
+    }
+
+    fn emoji_pick(
+        &self,
+        id: String,
+        glyph: String,
+        _query: String,
+        action: Option<flashrail_core::emoji::Primary>,
+    ) -> Answer<Result<String, String>> {
+        self.record(BrainCall::EmojiPick(id.clone(), glyph.clone(), action));
+        {
+            let mut recent = self
+                .emoji_recent_ids
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            recent.retain(|existing| existing != &id);
+            recent.insert(0, id);
+        }
+        let resolved = action.unwrap_or_else(|| *self.emoji.lock().unwrap_or_else(|p| p.into_inner()));
+        let msg = match resolved {
+            flashrail_core::emoji::Primary::Copy => format!("Copied {glyph}"),
+            flashrail_core::emoji::Primary::Paste => format!("Pasted {glyph}"),
+        };
+        Box::pin(std::future::ready(Ok(msg)))
+    }
+
+    fn emoji_set_tone(&self, tone: flashrail_core::emoji::Tone) -> Answer<Result<(), String>> {
+        self.record(BrainCall::EmojiSetTone(tone));
+        *self.emoji_tone.lock().unwrap_or_else(|p| p.into_inner()) = tone;
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn clipboard_search(
+        &self,
+        query: String,
+        kind: Option<String>,
+    ) -> Answer<Result<Vec<flashrail_core::clipboard::store::Entry>, String>> {
+        self.record(BrainCall::ClipboardSearch(query.clone(), kind.clone()));
+        let filter = kind
+            .as_deref()
+            .filter(|k| *k != "all")
+            .map(flashrail_core::clipboard::kind::Kind::from_str);
+        let needle = query.trim().to_ascii_lowercase();
+        let entries = self
+            .clipboard_entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|e| filter.is_none_or(|k| e.kind == k))
+            .filter(|e| {
+                needle.is_empty()
+                    || e.text.to_ascii_lowercase().contains(&needle)
+                    || e.title
+                        .as_deref()
+                        .is_some_and(|t| t.to_ascii_lowercase().contains(&needle))
+                    || e.app
+                        .as_deref()
+                        .is_some_and(|a| a.to_ascii_lowercase().contains(&needle))
+            })
+            .cloned()
+            .collect();
+        Box::pin(std::future::ready(Ok(entries)))
+    }
+
+    fn clipboard_entry(
+        &self,
+        id: i64,
+    ) -> Answer<Result<Option<flashrail_core::clipboard::commands::RawDetail>, String>> {
+        if let Some(detail) = self
+            .clipboard_details
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&id)
+            .cloned()
+        {
+            return Box::pin(std::future::ready(Ok(Some(detail))));
+        }
+        let found = self
+            .clipboard_entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .find(|e| e.id == id)
+            .cloned()
+            .map(|entry| flashrail_core::clipboard::commands::RawDetail {
+                entry,
+                image_png: None,
+                app_icon_png: None,
+            });
+        Box::pin(std::future::ready(Ok(found)))
+    }
+
+    fn clipboard_paste(
+        &self,
+        id: i64,
+        paste: bool,
+        plain_text: bool,
+    ) -> Answer<Result<(), String>> {
+        self.record(BrainCall::ClipboardPaste(id, paste, plain_text));
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn clipboard_pin(&self, id: i64, pinned: bool) -> Answer<Result<(), String>> {
+        self.record(BrainCall::ClipboardPin(id, pinned));
+        let mut entries = self
+            .clipboard_entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(entry) = entries.iter_mut().find(|e| e.id == id) {
+            entry.pinned = pinned;
+        }
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn clipboard_delete(&self, id: i64) -> Answer<Result<(), String>> {
+        self.record(BrainCall::ClipboardDelete(id));
+        self.clipboard_entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|e| e.id != id);
+        self.clipboard_details
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&id);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn clipboard_clear(&self, everything: bool) -> Answer<Result<usize, String>> {
+        self.record(BrainCall::ClipboardClear(everything));
+        let mut entries = self
+            .clipboard_entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let before = entries.len();
+        if everything {
+            entries.clear();
+        } else {
+            entries.retain(|e| e.pinned);
+        }
+        Box::pin(std::future::ready(Ok(before - entries.len())))
+    }
+
+    fn clipboard_count(&self) -> Answer<Result<i64, String>> {
+        let count = self
+            .clipboard_entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .len() as i64;
+        Box::pin(std::future::ready(Ok(count)))
+    }
+
+    fn clipboard_last_skipped(&self) -> Answer<Option<flashrail_core::clipboard::monitor::Skipped>> {
+        let skipped = self
+            .clipboard_skipped
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(skipped))
+    }
+
+    fn clipboard_dismiss_skipped(&self) {
+        *self
+            .clipboard_skipped
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    fn clipboard_keep_current(&self) -> Answer<Result<(), String>> {
+        self.record(BrainCall::ClipboardKeepCurrent);
+        *self
+            .clipboard_skipped
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn clipboard_merge(&self, ids: Vec<i64>, separator: String) -> Answer<Result<String, String>> {
+        self.record(BrainCall::ClipboardMerge(ids.clone()));
+        let entries = self
+            .clipboard_entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let parts: Vec<String> = ids
+            .iter()
+            .filter_map(|id| entries.iter().find(|e| e.id == *id).map(|e| e.text.clone()))
+            .collect();
+        if parts.is_empty() {
+            Box::pin(std::future::ready(Err("nothing left to merge".to_string())))
+        } else {
+            Box::pin(std::future::ready(Ok(parts.join(&separator))))
+        }
+    }
+
+    fn clipboard_collections(
+        &self,
+    ) -> Answer<Result<Vec<flashrail_core::clipboard::store::Collection>, String>> {
+        let list = self
+            .clipboard_collections
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(Ok(list)))
+    }
+
+    fn clipboard_create_collection(&self, name: String) -> Answer<Result<i64, String>> {
+        let mut cols = self
+            .clipboard_collections
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let id = cols.len() as i64 + 1;
+        cols.push(flashrail_core::clipboard::store::Collection {
+            id,
+            name,
+            created: 0,
+            count: 0,
+        });
+        Box::pin(std::future::ready(Ok(id)))
+    }
+
+    fn clipboard_add_to_collection(
+        &self,
+        _collection: i64,
+        ids: Vec<i64>,
+    ) -> Answer<Result<usize, String>> {
+        Box::pin(std::future::ready(Ok(ids.len())))
     }
 }
 

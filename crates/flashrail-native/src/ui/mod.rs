@@ -1,10 +1,13 @@
 //! Everything Flashrail draws, and the UI thread's side of every request the brain makes.
 
+pub mod ask;
 pub mod brain;
+pub mod clipboard;
 pub mod confetti;
 pub mod dialog;
 pub mod drain;
 pub mod driver;
+pub mod emoji;
 pub mod engines;
 pub mod events;
 pub mod fold;
@@ -24,6 +27,7 @@ pub mod theme;
 mod theme_parity;
 pub mod tray_menu;
 pub mod uia;
+pub mod wave1_shot;
 
 use std::sync::Arc;
 

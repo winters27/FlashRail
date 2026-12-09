@@ -29,6 +29,15 @@ fn main() {
             }
         }
     }
+    if args.get(1).map(OsString::as_os_str) == Some(std::ffi::OsStr::new("--wave1-shot")) {
+        match flashrail_native::ui::wave1_shot::run(&args[2..]) {
+            Ok(()) => self_exit(code::QUIT),
+            Err(e) => {
+                eprintln!("Flashrail: wave1-shot failed: {e}");
+                self_exit(code::REFUSED);
+            }
+        }
+    }
     if args.get(1).map(OsString::as_os_str) == Some(std::ffi::OsStr::new(flags::APP)) {
         match flashrail_native::run(&args) {
             Ok(()) => self_exit(code::QUIT),

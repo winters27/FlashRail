@@ -438,6 +438,11 @@ impl Clipboard {
         self.skipped.lock().ok().and_then(|s| s.clone())
     }
 
+    /// Clears the last declined notice once the user dismisses it.
+    pub fn clear_skipped(&self) {
+        self.note_skipped(None);
+    }
+
     fn note_skipped(&self, skipped: Option<Skipped>) {
         if let Ok(mut slot) = self.skipped.lock() {
             *slot = skipped;

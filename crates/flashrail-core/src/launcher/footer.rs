@@ -157,8 +157,12 @@ pub fn enter_words(
         // One of Flashrail's own settings opens at its panel; the command that opens the whole
         // window is a command.
         Enter::OpenSettings(_) if row.mode == "flashrail-setting" => "Open Setting",
-        Enter::OpenSettings(_) => "Open Command",
-        Enter::View("the conversation") => "Open Conversation",
+        Enter::OpenSettings(_)
+        | Enter::EmojiPicker
+        | Enter::Clipboard
+        | Enter::OpenAsk
+        | Enter::OpenConversations => "Open Command",
+        Enter::ResumeConversation | Enter::View("the conversation") => "Open Conversation",
         Enter::View(_) => "Open Command",
         Enter::Capture(_) => "Run Command",
         Enter::Action { action, .. } => match action {

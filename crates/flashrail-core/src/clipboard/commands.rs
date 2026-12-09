@@ -33,6 +33,17 @@ pub struct Detail {
     pub app_icon: Option<String>,
 }
 
+/// One entry plus raw PNG bytes for the native GPUI preview pane, skipping the
+/// base64 round-trip for screenshots and source application icons.
+#[derive(Debug, Clone)]
+pub struct RawDetail {
+    pub entry: Entry,
+    /// Raw PNG bytes for an image entry.
+    pub image_png: Option<Vec<u8>>,
+    /// Raw PNG bytes for the source application's icon.
+    pub app_icon_png: Option<Vec<u8>>,
+}
+
 pub fn clipboard_search(
     core: &'static Core,
     query: String,
@@ -116,6 +127,38 @@ pub fn clipboard_entry(core: &'static Core, id: i64) -> Result<Option<Detail>, S
     }))
 }
 
+/// One entry in full, with raw PNG bytes for its image and source app icon.
+///
+/// Marks the entry as currently viewed so retention caps do not evict it out
+/// from under the user while the preview pane is open.
+pub fn clipboard_entry_raw(core: &'static Core, id: i64) -> Result<Option<RawDetail>, String> {
+    let clipboard = history(core)?;
+    clipboard.now_viewing(id);
+
+    let store = clipboard.store();
+    let Some(entry) = store.get(id).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+
+    let image_png = if entry.kind == Kind::Image {
+        store.blob(id).map_err(|e| e.to_string())?
+    } else {
+        None
+    };
+
+    let app_icon_png = entry
+        .app_path
+        .as_deref()
+        .and_then(|path| core.icons.data_uri(path))
+        .and_then(|uri| crate::launcher::marks::png_of(&uri));
+
+    Ok(Some(RawDetail {
+        entry,
+        image_png,
+        app_icon_png,
+    }))
+}
+
 /// Puts an entry back on the clipboard and pastes it into whatever has focus.
 ///
 /// The launcher is dismissed first: it is frontmost right now, and a paste
@@ -194,6 +237,13 @@ pub fn clipboard_count(core: &'static Core) -> Result<i64, String> {
 /// What was last declined for looking like a credential, if anything.
 pub fn clipboard_last_skipped(core: &'static Core) -> Option<crate::clipboard::monitor::Skipped> {
     history(core).ok()?.last_skipped()
+}
+
+/// Clears the last declined credential notice once dismissed in the UI.
+pub fn clipboard_dismiss_skipped(core: &'static Core) {
+    if let Ok(clipboard) = history(core) {
+        clipboard.clear_skipped();
+    }
 }
 
 /// Records what is on the clipboard now, credential-looking or not.

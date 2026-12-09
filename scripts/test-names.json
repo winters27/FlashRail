@@ -3628,6 +3628,7 @@
         "colour::tests::hsl_round_trips_through_rgb",
         "colour::tests::the_form_that_was_typed_is_not_offered_back",
         "colour::tests::the_written_forms_read_and_write_the_same_colour",
+        "commands::ai::tests::ask_route::round_trips_all_intents_including_unicode_and_symbols",
         "commands::ai::tests::before_it_is_worth_asking::a_local_one_needs_no_key",
         "commands::ai::tests::before_it_is_worth_asking::a_remote_one_with_a_key_is_worth_asking",
         "commands::ai::tests::before_it_is_worth_asking::a_remote_one_with_no_key_says_what_it_is_waiting_for",
@@ -7466,6 +7467,8 @@
         "shell::tests::settings_window_is_native_and_routes_sections_cleanly",
         "shell::tests::the_shell_keeps_the_last_commands_the_drain_applied",
         "tests::the_quit_bound_covers_the_quit_bodys_own_deadlines",
+        "ui::ask::events::tests::preserves_exact_interleaving_order_without_dropping_tokens",
+        "ui::ask::markdown::tests::parses_headings_lists_rules_and_unclosed_streaming_code_fences",
         "ui::brain::tests::a_forwarded_memory_flag_asks_for_the_readout",
         "ui::brain::tests::a_test_instance_asks_only_what_its_case_serves",
         "ui::confetti::tests::confetti_particles_launch_on_screen_fall_with_gravity_and_finish_within_cap",
@@ -7839,7 +7842,10 @@
         "tab::a_tab_for_other_text_gives_up_the_wait_for_the_first",
         "tab::tab_asks_the_model_or_says_why_it_cannot",
         "tab::tab_finishes_a_path_typed",
-        "tab::tab_on_an_empty_field_opens_quick_ai_or_its_settings"
+        "tab::tab_on_an_empty_field_opens_quick_ai_or_its_settings",
+        "wave1::ask_view_streams_ordered_parts_and_guards_approval_settle",
+        "wave1::clipboard_history_filters_pins_merges_and_persists_across_hide",
+        "wave1::emoji_picker_navigates_switches_tone_and_picks_cleanly"
       ]
     },
     "flashrail-native/test/vsync_park": {

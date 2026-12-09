@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use flashrail_core::ai::approval::{AiAsking, Asking};
 use flashrail_core::bus::{Bus, Event, Subscription};
+use flashrail_core::clipboard::monitor::{ClipboardChanged, ClipboardSkipped, Skipped};
 use flashrail_core::commands::extension_updates::ExtensionUpdatesChanged;
 use flashrail_core::commands::settings::PreferencesChanged;
 use flashrail_core::commands::store::StoreInstall;
@@ -57,6 +58,10 @@ pub struct Changes {
     pub system_settings: Option<<SystemSettingChanged as Event>::Payload>,
     /// The question in front: `Some(None)` means nothing is waiting any more.
     pub question: Option<Option<FrontQuestion>>,
+    /// Something new was recorded in the clipboard history.
+    pub clipboard_changed: Option<()>,
+    /// A copy was declined for looking like a credential.
+    pub clipboard_skipped: Option<Skipped>,
 }
 
 impl Changes {
@@ -71,6 +76,8 @@ impl Changes {
             && self.ai_asking.is_none()
             && self.system_settings.is_none()
             && self.question.is_none()
+            && self.clipboard_changed.is_none()
+            && self.clipboard_skipped.is_none()
     }
 }
 
@@ -85,13 +92,15 @@ pub struct Events {
     ai_asking: Slot<AiAsking>,
     system_settings: Slot<SystemSettingChanged>,
     question: Slot<QuestionChanged>,
+    clipboard_changed: Slot<ClipboardChanged>,
+    clipboard_skipped: Slot<ClipboardSkipped>,
     wake: async_channel::Sender<()>,
     woken: async_channel::Receiver<()>,
     subscriptions: Mutex<Vec<Subscription>>,
 }
 
 /// The names of the events [`Events::subscribe`] listens to, as the brain publishes them.
-pub const SUBSCRIBED: [&str; 9] = [
+pub const SUBSCRIBED: [&str; 11] = [
     PreferencesChanged::NAME,
     RegistryUpdated::NAME,
     FileIndexChanged::NAME,
@@ -101,6 +110,8 @@ pub const SUBSCRIBED: [&str; 9] = [
     AiAsking::NAME,
     SystemSettingChanged::NAME,
     QuestionChanged::NAME,
+    ClipboardChanged::NAME,
+    ClipboardSkipped::NAME,
 ];
 
 impl Events {
@@ -117,6 +128,8 @@ impl Events {
             ai_asking: Slot::default(),
             system_settings: Slot::default(),
             question: Slot::default(),
+            clipboard_changed: Slot::default(),
+            clipboard_skipped: Slot::default(),
             wake,
             woken,
             subscriptions: Mutex::new(Vec::new()),
@@ -131,6 +144,8 @@ impl Events {
             follow::<AiAsking>(bus, &events, |e| &e.ai_asking),
             follow::<SystemSettingChanged>(bus, &events, |e| &e.system_settings),
             follow::<QuestionChanged>(bus, &events, |e| &e.question),
+            follow::<ClipboardChanged>(bus, &events, |e| &e.clipboard_changed),
+            follow::<ClipboardSkipped>(bus, &events, |e| &e.clipboard_skipped),
         ];
         *events
             .subscriptions
@@ -161,6 +176,8 @@ impl Events {
             ai_asking: self.ai_asking.take(),
             system_settings: self.system_settings.take(),
             question: self.question.take(),
+            clipboard_changed: self.clipboard_changed.take(),
+            clipboard_skipped: self.clipboard_skipped.take(),
         }
     }
 
@@ -229,7 +246,7 @@ mod tests {
         let changes = events.take();
         assert_eq!(changes.system_settings, Some(settings));
         assert!(changes.registry.is_none() && changes.update.is_none());
-        assert_eq!(SUBSCRIBED.len(), 9);
+        assert_eq!(SUBSCRIBED.len(), 11);
         assert_eq!(bus.subscribers::<SystemSettingChanged>(), 1);
         events.unsubscribe();
         assert_eq!(bus.subscribers::<SystemSettingChanged>(), 0);

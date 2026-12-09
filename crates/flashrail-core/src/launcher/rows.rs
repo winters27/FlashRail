@@ -232,6 +232,16 @@ pub enum Enter {
     Snippet,
     /// Opens the native Settings window, optionally scrolled/routed to a section.
     OpenSettings(Option<String>),
+    /// Opens the embedded Emoji Picker view inside the launcher.
+    EmojiPicker,
+    /// Opens the embedded Clipboard History view inside the launcher.
+    Clipboard,
+    /// Opens the standalone AI Chat window.
+    OpenAsk,
+    /// Opens the standalone AI Chat window focused on saved conversations.
+    OpenConversations,
+    /// Resumes a saved AI conversation in the standalone AI Chat window.
+    ResumeConversation,
     /// A view of its own the launcher does not draw natively yet, named.
     View(&'static str),
     /// What was typed, asked of the AI as Tab asks it: Quick AI's fallback command (D235).
@@ -269,11 +279,7 @@ pub fn view_of_id(id: &str) -> Option<&'static str> {
         "flashrail:controls" => "Window Controls",
         "flashrail:save-workspace" => "naming an arrangement",
         "flashrail:widgets" => "Widgets",
-        "flashrail:emoji" => "the emoji picker",
-        "flashrail:conversations" => "Conversations",
-        "flashrail:clipboard" => "the clipboard history",
         "flashrail:store" | "flashrail:store-updates" => "the store",
-        "flashrail:ask" => "AI Chat",
         _ => return None,
     })
 }
@@ -340,6 +346,10 @@ pub fn enter(row: &Row) -> Enter {
         return Enter::Ask;
     }
     match row.id.as_str() {
+        "flashrail:emoji" => return Enter::EmojiPicker,
+        "flashrail:clipboard" => return Enter::Clipboard,
+        "flashrail:ask" => return Enter::OpenAsk,
+        "flashrail:conversations" => return Enter::OpenConversations,
         "flashrail:capture-area" => return Enter::Capture(Capture::Area),
         "flashrail:capture-screen" => return Enter::Capture(Capture::Screen),
         "flashrail:mark-up" => return Enter::Capture(Capture::MarkUp),
@@ -347,7 +357,7 @@ pub fn enter(row: &Row) -> Enter {
         _ => {}
     }
     match row.mode.as_str() {
-        "conversation" => Enter::View("the conversation"),
+        "conversation" => Enter::ResumeConversation,
         "script" | "script-arg" => Enter::View("a script's arguments and output"),
         "snippet" => Enter::Snippet,
         "quicklink-arg" => Enter::View("a quicklink's argument"),
@@ -1057,11 +1067,24 @@ mod tests {
         );
         assert_eq!(
             enter(&of("flashrail:clipboard", "builtin")),
-            Enter::View("the clipboard history")
+            Enter::Clipboard
+        );
+        assert_eq!(
+            enter(&of("flashrail:emoji", "builtin")),
+            Enter::EmojiPicker
+        );
+        assert_eq!(enter(&of("flashrail:ask", "builtin")), Enter::OpenAsk);
+        assert_eq!(
+            enter(&of("flashrail:conversations", "builtin")),
+            Enter::OpenConversations
+        );
+        assert_eq!(
+            enter(&of("flashrail:appVolume", "builtin")),
+            Enter::View("App Volume")
         );
         assert_eq!(
             enter(&of("x", "conversation")),
-            Enter::View("the conversation")
+            Enter::ResumeConversation
         );
         assert_eq!(enter(&of("x", "snippet")), Enter::Snippet);
         assert_eq!(enter(&of("x", "file")), Enter::OpenFile);
@@ -1191,6 +1214,7 @@ mod tests {
         ] {
             assert_eq!(crate::launcher::panel::view_of(action), None, "{action}");
         }
-        assert_eq!(view_of_id("flashrail:ask"), Some("AI Chat"));
+        assert_eq!(view_of_id("flashrail:ask"), None);
+        assert_eq!(view_of_id("flashrail:appVolume"), Some("App Volume"));
     }
 }

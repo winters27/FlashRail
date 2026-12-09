@@ -97,6 +97,19 @@ pub struct Settings {
 /// meaning something else.
 pub const PREFIX: &str = "emoji:";
 
+/// The emoji categories in Unicode display order, matching [`group_name`].
+pub const CATEGORIES: [&str; 9] = [
+    "Smileys and Emotion",
+    "People and Body",
+    "Animals and Nature",
+    "Food and Drink",
+    "Travel and Places",
+    "Activities",
+    "Objects",
+    "Symbols",
+    "Flags",
+];
+
 /// What a group is called on the row.
 ///
 /// Written out rather than derived from the variant name, because the variant
@@ -206,6 +219,104 @@ pub fn records(tone: Tone) -> Vec<CommandRecord> {
             }
         })
         .collect()
+}
+
+/// The most recently used emoji in `tone`, newest first, up to `limit`.
+pub fn emoji_recent(core: &'static crate::core::Core, tone: Tone, limit: usize) -> Vec<CommandRecord> {
+    let ids: Vec<String> = {
+        let ranking = core.registry.ranking();
+        ranking.frecency.recent_with_prefix(PREFIX, limit)
+    };
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let records = core.emoji.records(tone);
+    let mut by_id = std::collections::HashMap::with_capacity(records.len());
+    for record in records.iter() {
+        by_id.insert(record.id.as_str(), record);
+    }
+    ids.into_iter()
+        .filter_map(|id| by_id.get(id.as_str()).map(|record| (*record).clone()))
+        .collect()
+}
+
+/// O(1) shortcode lookup for an emoji id (`"emoji:🔥"` -> `":fire:"`), avoiding
+/// rebuilding the full emoji corpus on every keystroke.
+pub fn emoji_shortcode(id: &str) -> String {
+    let Some(base) = id.strip_prefix(PREFIX) else {
+        return String::new();
+    };
+    emojis::get(base)
+        .and_then(|e| e.shortcode())
+        .map(|sc| format!(":{sc}:"))
+        .unwrap_or_default()
+}
+
+/// Picks an emoji from the native picker: records frecency without polluting
+/// root Up-arrow query history (`history: Some(false)`), then pastes or copies
+/// according to `action` (or `prefs.emoji.primary` when `None`).
+pub async fn emoji_pick(
+    core: &'static crate::core::Core,
+    id: String,
+    glyph: String,
+    query: String,
+    action: Option<Primary>,
+) -> Result<String, String> {
+    let typed = (!query.trim().is_empty()).then_some(query);
+    if let Err(why) =
+        crate::commands::launch::record_use(core, id.clone(), typed, Some(false)).await
+    {
+        crate::say!("{id} was not counted: {why}");
+    }
+
+    let primary = match action {
+        Some(explicit) => explicit,
+        None => core.prefs.inner.lock().await.emoji.primary,
+    };
+
+    let object = crate::commands::launch::ObjectRef {
+        id,
+        mode: "emoji".to_string(),
+        target: glyph.clone(),
+        title: glyph,
+        address: None,
+        program: None,
+    };
+
+    match primary {
+        Primary::Paste => {
+            crate::commands::system::dismiss(core);
+            crate::commands::launch::run_action(
+                core,
+                "flashrail.emoji.paste".to_string(),
+                object,
+                None,
+            )
+            .await
+            .map(|outcome| outcome.message)
+        }
+        Primary::Copy => {
+            let said = crate::commands::launch::run_action(
+                core,
+                "flashrail.clipboard.copy".to_string(),
+                object,
+                None,
+            )
+            .await
+            .map(|outcome| outcome.message)?;
+            crate::commands::system::dismiss(core);
+            Ok(said)
+        }
+    }
+}
+
+/// Persists the preferred emoji skin tone in preferences.
+pub async fn emoji_set_tone(core: &'static crate::core::Core, tone: Tone) -> Result<(), String> {
+    crate::commands::settings::change_preferences(core, move |prefs| {
+        prefs.emoji.tone = tone;
+    })
+    .await
+    .map(drop)
 }
 
 #[cfg(test)]

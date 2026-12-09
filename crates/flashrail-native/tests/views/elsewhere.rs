@@ -602,6 +602,7 @@ fn web_search_appears_after_main_results_and_above_files(cx: &mut TestAppContext
             "app:Spotify",
             web[0].id.as_str(),
             web[1].id.as_str(),
+            web[2].id.as_str(),
             "file:spotify-notes.txt",
             "file:spotify-backup.json",
         ],

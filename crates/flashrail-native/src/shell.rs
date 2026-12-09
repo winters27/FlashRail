@@ -68,6 +68,12 @@ pub enum Command {
     /// The native Settings window was closed (X, Ctrl+W, Alt+F4, or WM_CLOSE):
     /// release the strong view entity and bus subscriptions if `hwnd` still matches.
     SettingsClosed { hwnd: isize },
+    /// Open or focus the native AI Chat window with an explicit intent.
+    OpenAsk(flashrail_core::commands::ai::AskOpen),
+    /// Close the native AI Chat window cleanly if open and answer once closed.
+    CloseAsk(Done),
+    /// The native AI Chat window was closed: release its entity and subscriptions if `hwnd` matches.
+    AskClosed { hwnd: isize },
     /// Open or restart the transparent click-through Confetti overlay over the launcher's screen.
     OpenConfetti,
     /// Close the Confetti overlay cleanly if open and answer once closed.
@@ -102,6 +108,9 @@ impl Command {
             Command::OpenSettings(_) => "open settings",
             Command::CloseSettings(_) => "close settings",
             Command::SettingsClosed { .. } => "settings closed",
+            Command::OpenAsk(_) => "open ask",
+            Command::CloseAsk(_) => "close ask",
+            Command::AskClosed { .. } => "ask closed",
             Command::OpenConfetti => "open confetti",
             Command::CloseConfetti(_) => "close confetti",
             Command::ConfettiClosed { .. } => "confetti closed",
@@ -131,6 +140,9 @@ impl std::fmt::Debug for Command {
             Command::OpenSettings(section) => write!(f, "OpenSettings({section:?})"),
             Command::CloseSettings(_) => f.write_str("CloseSettings"),
             Command::SettingsClosed { hwnd } => write!(f, "SettingsClosed {{ hwnd: {hwnd:#x} }}"),
+            Command::OpenAsk(intent) => write!(f, "OpenAsk({intent:?})"),
+            Command::CloseAsk(_) => f.write_str("CloseAsk"),
+            Command::AskClosed { hwnd } => write!(f, "AskClosed {{ hwnd: {hwnd:#x} }}"),
             Command::OpenConfetti => f.write_str("OpenConfetti"),
             Command::CloseConfetti(_) => f.write_str("CloseConfetti"),
             Command::ConfettiClosed { hwnd } => write!(f, "ConfettiClosed {{ hwnd: {hwnd:#x} }}"),
@@ -221,6 +233,8 @@ pub struct NativeShell {
     launcher: AtomicIsize,
     /// The Settings window's HWND, 0 while closed.
     settings: AtomicIsize,
+    /// The AI Chat window's HWND, 0 while closed.
+    ask: AtomicIsize,
     /// The Confetti overlay window's HWND, 0 while closed.
     confetti: AtomicIsize,
     /// The last commands the drain applied, newest last, so a real-window case that waits in
@@ -235,6 +249,7 @@ impl NativeShell {
             send,
             launcher: AtomicIsize::new(0),
             settings: AtomicIsize::new(0),
+            ask: AtomicIsize::new(0),
             confetti: AtomicIsize::new(0),
             applied: std::sync::Mutex::new(std::collections::VecDeque::with_capacity(APPLIED_KEPT)),
         }
@@ -292,6 +307,23 @@ impl NativeShell {
 
     fn settings(&self) -> Option<isize> {
         let hwnd = self.settings.load(Ordering::SeqCst);
+        (hwnd != 0).then_some(hwnd)
+    }
+
+    /// Records the native AI Chat window handle, or 0 once closed.
+    pub fn set_ask(&self, hwnd: isize) {
+        self.ask.store(hwnd, Ordering::SeqCst);
+    }
+
+    /// Clears the stored AI Chat window handle only if it still matches `hwnd`.
+    pub fn clear_ask(&self, hwnd: isize) {
+        let _ = self
+            .ask
+            .compare_exchange(hwnd, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    fn ask(&self) -> Option<isize> {
+        let hwnd = self.ask.load(Ordering::SeqCst);
         (hwnd != 0).then_some(hwnd)
     }
 
@@ -353,13 +385,16 @@ impl Shell for NativeShell {
         match window {
             Window::Launcher => self.launcher().is_some_and(is_visible),
             Window::Settings => self.settings().is_some_and(is_visible),
+            Window::Ask => self.ask().is_some_and(is_visible),
             Window::Confetti => self.confetti().is_some_and(is_visible),
             _ => false,
         }
     }
 
     fn anything_visible(&self) -> bool {
-        self.visible(Window::Launcher) || self.visible(Window::Settings)
+        self.visible(Window::Launcher)
+            || self.visible(Window::Settings)
+            || self.visible(Window::Ask)
     }
 
     fn launcher_hwnd(&self) -> Option<isize> {
@@ -370,6 +405,7 @@ impl Shell for NativeShell {
         self.launcher()
             .into_iter()
             .chain(self.settings())
+            .chain(self.ask())
             .chain(self.confetti())
             .collect()
     }
@@ -395,7 +431,7 @@ impl Shell for NativeShell {
     }
 
     fn can_open(&self, window: Window) -> bool {
-        matches!(window, Window::Settings | Window::Confetti)
+        matches!(window, Window::Settings | Window::Ask | Window::Confetti)
     }
 
     fn open(&self, window: Window, route: &str) -> Result<(), NotNative> {
@@ -403,6 +439,11 @@ impl Shell for NativeShell {
             Window::Settings => {
                 self.send
                     .send(Command::OpenSettings(parse_settings_route(route)));
+                Ok(())
+            }
+            Window::Ask => {
+                let intent = flashrail_core::commands::ai::parse_ask_route(route);
+                self.send.send(Command::OpenAsk(intent));
                 Ok(())
             }
             Window::Confetti => {
@@ -418,6 +459,13 @@ impl Shell for NativeShell {
             Window::Settings => {
                 let (done, closed) = async_channel::bounded(1);
                 self.send.send(Command::CloseSettings(done));
+                Box::pin(async move {
+                    let _ = closed.recv().await;
+                })
+            }
+            Window::Ask => {
+                let (done, closed) = async_channel::bounded(1);
+                self.send.send(Command::CloseAsk(done));
                 Box::pin(async move {
                     let _ = closed.recv().await;
                 })
@@ -568,19 +616,23 @@ mod tests {
         let (send, receive) = queue();
         let shell = NativeShell::new(send);
         assert!(shell.can_open(Window::Settings));
-        assert!(!shell.can_open(Window::Ask));
+        assert!(shell.can_open(Window::Ask));
         assert!(shell.open(Window::Settings, "settings").is_ok());
         assert!(shell
             .open(Window::Settings, "settings?section=appearance")
             .is_ok());
-        assert!(shell.open(Window::Ask, "ask").is_err());
+        assert!(shell.open(Window::Ask, "ask").is_ok());
 
         let read: Vec<String> = std::iter::from_fn(|| receive.try_recv().ok())
             .map(|c| format!("{c:?}"))
             .collect();
         assert_eq!(
             read,
-            ["OpenSettings(None)", "OpenSettings(Some(\"appearance\"))"]
+            [
+                "OpenSettings(None)",
+                "OpenSettings(Some(\"appearance\"))",
+                "OpenAsk(Default)"
+            ]
         );
 
         shell.set_launcher(0x10);

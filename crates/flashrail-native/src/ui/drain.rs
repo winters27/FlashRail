@@ -37,6 +37,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::shell::{is_visible, Command, NativeShell, Receiver, Sender};
+use crate::ui::ask::{
+    brain::CoreAskBrain, events::AskEvents, open_ask_window, OpenedAsk, ASK_LEAST, ASK_SIZE,
+};
 use crate::ui::brain::Brain;
 use crate::ui::confetti::{open_confetti_window, OpenedConfetti};
 use crate::ui::driver::{Driver, Input, Ops};
@@ -92,6 +95,8 @@ pub struct Presenter {
     pressed_at: Option<Instant>,
     /// On-demand native Settings window (created when requested, destroyed on close).
     settings: Option<OpenedSettings>,
+    /// On-demand native AI Chat window (created when requested, destroyed on close).
+    ask: Option<OpenedAsk>,
     /// Transient transparent click-through Confetti overlay window.
     confetti: Option<OpenedConfetti>,
 }
@@ -126,6 +131,7 @@ impl Presenter {
             folding: fold::at_rest(),
             pressed_at: None,
             settings: None,
+            ask: None,
             confetti: None,
         }
     }
@@ -199,6 +205,7 @@ pub fn spawn(
             let mut pause = Duration::from_millis(1);
             loop {
                 reap_dead_settings(&mut presenter);
+                reap_dead_ask(&mut presenter);
                 reap_dead_confetti(&mut presenter);
                 let command = match head.pop_front() {
                     Some(command) => command,
@@ -208,6 +215,7 @@ pub fn spawn(
                     },
                 };
                 reap_dead_settings(&mut presenter);
+                reap_dead_ask(&mut presenter);
                 reap_dead_confetti(&mut presenter);
                 match readiness(&presenter, &command, cx) {
                     Ready::Now => {}
@@ -291,6 +299,9 @@ fn readiness(presenter: &Presenter, command: &Command, cx: &mut AsyncApp) -> Rea
             | Command::OpenSettings(_)
             | Command::CloseSettings(_)
             | Command::SettingsClosed { .. }
+            | Command::OpenAsk(_)
+            | Command::CloseAsk(_)
+            | Command::AskClosed { .. }
             | Command::OpenConfetti
             | Command::CloseConfetti(_)
             | Command::ConfettiClosed { .. }
@@ -333,7 +344,9 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
             // Shown, then told what more was asked: a view it does not draw yet is named in
             // place of the list, a command run by its id is launched.
             if !matches!(request, Summon::Toggle { .. } | Summon::Show { .. }) {
-                with_view(presenter, cx, |view, _, cx| view.summoned_for(&request, cx));
+                with_view(presenter, cx, |view, window, cx| {
+                    view.summoned_for(&request, window, cx)
+                });
             }
         }
         Command::Dismiss(how, done) => {
@@ -437,6 +450,27 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
                 presenter.shell.clear_settings(closed_hwnd);
             }
         }
+        Command::OpenAsk(intent) => {
+            open_or_focus_ask(presenter, intent, cx);
+            if presenter.ask.is_some() && presenter.hwnd != 0 && is_visible(presenter.hwnd) {
+                flashrail_core::summon::forget_foreground();
+                feed(driver, presenter, Input::Hide, cx);
+            }
+        }
+        Command::CloseAsk(done) => {
+            close_ask(presenter, cx);
+            let _ = done.try_send(());
+        }
+        Command::AskClosed { hwnd: closed_hwnd } => {
+            if presenter
+                .ask
+                .as_ref()
+                .is_some_and(|a| a.hwnd == closed_hwnd)
+            {
+                presenter.ask = None;
+                presenter.shell.clear_ask(closed_hwnd);
+            }
+        }
         Command::OpenConfetti => {
             open_or_restart_confetti(presenter, cx);
         }
@@ -455,6 +489,7 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
         }
         Command::Quit { restart } => {
             close_confetti(presenter, cx);
+            close_ask(presenter, cx);
             close_settings(presenter, cx);
             presenter
                 .restart
@@ -607,6 +642,32 @@ fn restyle(presenter: &mut Presenter, before: &Look, cx: &mut AsyncApp) {
             let _ = settings.window.update(cx, |_, _, cx| {
                 s_view.update(cx, |view, cx| {
                     view.set_frosted(s_shown, cx);
+                    view.set_look(look, theme::typeface(look.font, loaded), cx);
+                });
+            });
+        }
+    }
+    if let Some(ask) = presenter.ask.as_mut() {
+        // SAFETY: read-only handle probe on our own AI Chat window handle.
+        let alive = ask.hwnd != 0 && unsafe { IsWindow(Some(hwnd(ask.hwnd))) }.as_bool();
+        if !alive {
+            let dead_hwnd = ask.hwnd;
+            presenter.ask = None;
+            presenter.shell.clear_ask(dead_hwnd);
+        } else {
+            if let Some(shown) = backdrop_restyled(
+                ask.hwnd,
+                before,
+                &look,
+                &mut flashrail_core::summon::apply_backdrop,
+            ) {
+                ask.backdrop_shown = shown;
+            }
+            let a_shown = ask.backdrop_shown;
+            let a_view = ask.view.clone();
+            let _ = ask.window.update(cx, |_, _, cx| {
+                a_view.update(cx, |view, cx| {
+                    view.set_frosted(a_shown, cx);
                     view.set_look(look, theme::typeface(look.font, loaded), cx);
                 });
             });
@@ -769,6 +830,172 @@ fn reap_dead_settings(presenter: &mut Presenter) {
         let dead = existing.hwnd;
         presenter.settings = None;
         presenter.shell.clear_settings(dead);
+    }
+}
+
+/// Opens the native AI Chat window on demand, or focuses the existing instance
+/// and applies `intent` (`AskOpen::Ask`, `Resume`, `Conversations`, or `Default`).
+fn open_or_focus_ask(
+    presenter: &mut Presenter,
+    intent: flashrail_core::commands::ai::AskOpen,
+    cx: &mut AsyncApp,
+) {
+    if let Some(existing) = presenter.ask.as_ref() {
+        // SAFETY: read-only handle probe; returns false if the user closed AI Chat.
+        let alive = existing.hwnd != 0 && unsafe { IsWindow(Some(hwnd(existing.hwnd))) }.as_bool();
+        if alive {
+            let a_view = existing.view.clone();
+            let a_hwnd = existing.hwnd;
+            let updated = existing
+                .window
+                .update(cx, |_, window, cx| {
+                    a_view.update(cx, |view, cx| view.apply_intent(intent.clone(), window, cx));
+                })
+                .is_ok();
+            if updated {
+                // SAFETY: restores a minimized window owned by this process.
+                if unsafe { IsIconic(hwnd(a_hwnd)) }.as_bool() {
+                    let _ = unsafe { ShowWindow(hwnd(a_hwnd), SW_RESTORE) };
+                } else {
+                    let _ = unsafe { ShowWindow(hwnd(a_hwnd), SW_SHOW) };
+                }
+                let _ = flashrail_core::summon::force_foreground(hwnd(a_hwnd));
+                return;
+            }
+        }
+        presenter.ask = None;
+        presenter.shell.set_ask(0);
+    }
+
+    let Some(core) = presenter.core else {
+        flashrail_core::say!("AI Chat window requested with no core attached");
+        return;
+    };
+
+    let area = flashrail_core::placement::area_for(flashrail_core::preferences::SummonOn::Cursor)
+        .or_else(|| {
+            (presenter.hwnd != 0)
+                .then(|| flashrail_core::placement::own_area(presenter.hwnd))
+                .flatten()
+        });
+    let scale = area.map(monitor_dpi_scale).unwrap_or(1.0);
+    let work_logical = area
+        .map(|a| (f64::from(a.width()) / scale, f64::from(a.height()) / scale))
+        .unwrap_or((1920.0, 1080.0));
+
+    // Subscribe to lossless AI streaming & approval events BEFORE creating the window.
+    let events = AskEvents::subscribe(&core.bus);
+
+    let shell_on_close = presenter.shell.clone();
+    let send_on_close = presenter.send.clone();
+    let look = presenter.look;
+    let loaded = presenter.loaded;
+    let brain: Arc<dyn crate::ui::ask::brain::AskBrain> = Arc::new(CoreAskBrain(core));
+    let ev_for_open = events.clone();
+    let opened = cx.update(|cx| {
+        let display_id = area.and_then(|a| display_id_for_area(a, cx));
+        open_ask_window(
+            brain,
+            look,
+            loaded,
+            work_logical,
+            display_id,
+            intent,
+            Some(ev_for_open),
+            Some(Arc::new(move |closed_hwnd| {
+                shell_on_close.clear_ask(closed_hwnd);
+                send_on_close.send(Command::AskClosed { hwnd: closed_hwnd });
+            })),
+            cx,
+        )
+    });
+
+    match opened {
+        Ok(mut opened) => {
+            let a_hwnd = opened.hwnd;
+            let weak_view = opened.view.downgrade();
+            opened.events = Some(events.clone());
+            let shell_drop = presenter.shell.clone();
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                crate::ui::guard::polled("ask bus bridge", async move {
+                    while events.changed().await {
+                        let changes = events.take();
+                        if changes.is_empty() {
+                            continue;
+                        }
+                        if weak_view
+                            .update(cx, |view, cx| view.apply_changes(changes, cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    events.unsubscribe();
+                    if weak_view.upgrade().is_none() {
+                        shell_drop.clear_ask(a_hwnd);
+                    }
+                })
+                .await
+            })
+            .detach();
+
+            if let Some(a) = area {
+                let (log_w, log_h) =
+                    flashrail_core::commands::settings::fit(ASK_SIZE, work_logical, ASK_LEAST);
+                let w_phys = (log_w * scale).round() as i32;
+                let h_phys = (log_h * scale).round() as i32;
+                let (x, y) = flashrail_core::placement::centred_in(a, w_phys, h_phys);
+                // SAFETY: places our own hidden AI Chat window outside any GPUI update.
+                let _ = unsafe {
+                    SetWindowPos(
+                        hwnd(a_hwnd),
+                        None,
+                        x,
+                        y,
+                        w_phys,
+                        h_phys,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    )
+                };
+            }
+
+            presenter.shell.set_ask(a_hwnd);
+            presenter.ask = Some(opened);
+            // SAFETY: shows our newly opened AI Chat window outside any GPUI update.
+            let _ = unsafe { ShowWindow(hwnd(a_hwnd), SW_SHOW) };
+            let _ = flashrail_core::summon::force_foreground(hwnd(a_hwnd));
+        }
+        Err(why) => {
+            events.unsubscribe();
+            flashrail_core::say!("could not open the AI Chat window: {why}");
+        }
+    }
+}
+
+fn close_ask(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(opened) = presenter.ask.take() else {
+        return;
+    };
+    let a_hwnd = opened.hwnd;
+    let a_view = opened.view.clone();
+    let _ = opened.window.update(cx, |_, window, cx| {
+        a_view.update(cx, |view, cx| view.will_close(window, cx));
+        window.remove_window();
+    });
+    drop(opened);
+    presenter.shell.clear_ask(a_hwnd);
+}
+
+fn reap_dead_ask(presenter: &mut Presenter) {
+    let Some(existing) = presenter.ask.as_ref() else {
+        return;
+    };
+    // SAFETY: read-only handle probe on our own AI Chat window handle.
+    let alive = existing.hwnd != 0 && unsafe { IsWindow(Some(hwnd(existing.hwnd))) }.as_bool();
+    if !alive {
+        let dead = existing.hwnd;
+        presenter.ask = None;
+        presenter.shell.clear_ask(dead);
     }
 }
 

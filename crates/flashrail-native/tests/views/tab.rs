@@ -166,7 +166,13 @@ fn tab_asks_the_model_or_says_why_it_cannot(cx: &mut TestAppContext) {
         ..Asker::default()
     }));
     launcher.pressed("tab");
-    assert_eq!(named(&mut launcher), Some(not_drawn("AI Chat")));
+    assert_eq!(named(&mut launcher), None);
+    assert!(
+        launcher.calls().contains(&BrainCall::OpenAsk(
+            flashrail_core::commands::ai::AskOpen::Ask("what is rust".into())
+        )),
+        "Tab with a ready AI provider should open native AI Chat with the typed question"
+    );
     brain.set_ai(Err("the brain stopped".into()));
     launcher.pressed("tab");
     assert_eq!(status(&mut launcher), "The brain stopped");
@@ -205,7 +211,13 @@ fn tab_on_an_empty_field_opens_quick_ai_or_its_settings(cx: &mut TestAppContext)
         ..Asker::default()
     }));
     launcher.pressed("tab");
-    assert_eq!(named(&mut launcher), Some(not_drawn("AI Chat")));
+    assert_eq!(named(&mut launcher), None);
+    assert!(
+        launcher.calls().contains(&BrainCall::OpenAsk(
+            flashrail_core::commands::ai::AskOpen::Default
+        )),
+        "Tab on an empty field with a ready AI provider should open native AI Chat"
+    );
     assert_eq!(launcher.query(), "");
 }
 

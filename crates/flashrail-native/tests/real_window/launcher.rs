@@ -7221,8 +7221,8 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
             client_size(launcher(test)).1 == bar
         })
         .await;
-        on_view(cx, |view, _, cx| {
-            view.summoned_for(&flashrail_core::presenter::Summon::Switcher, cx)
+        on_view(cx, |view, window, cx| {
+            view.summoned_for(&flashrail_core::presenter::Summon::Switcher, window, cx)
         });
         until(cx, "the view's name opens the results", |_| {
             client_size(launcher(test)).1 == open
