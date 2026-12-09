@@ -1548,9 +1548,58 @@ pub fn open_capture_window(
     })
 }
 
-/// GPUI's Windows layer scales a wheel notch by the system's lines-per-notch setting, whose
-/// default is 3; the editor counts notches.
-const WHEEL_LINES: f32 = 3.0;
+/// What GPUI's Windows layer multiplied a wheel notch by: the system's lines per notch, or,
+/// while Shift is held, its characters per notch (GPUI then reports the notch as sideways
+/// movement). The editor counts notches, as winit reports them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WheelSteps {
+    pub lines: f32,
+    pub chars: f32,
+}
+
+impl WheelSteps {
+    /// Windows' own defaults.
+    pub const DEFAULT: Self = Self {
+        lines: 3.0,
+        chars: 3.0,
+    };
+
+    /// The settings as Windows holds them now, read the way GPUI reads them.
+    pub fn now() -> Self {
+        #[cfg(windows)]
+        {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                SystemParametersInfoW, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES,
+                SYSTEM_PARAMETERS_INFO_ACTION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+            };
+            let read = |action: SYSTEM_PARAMETERS_INFO_ACTION, fallback: f32| {
+                let mut value = 0u32;
+                // SAFETY: `value` outlives the call and is the UINT this action fills.
+                let got = unsafe {
+                    SystemParametersInfoW(
+                        action,
+                        0,
+                        Some((&mut value as *mut u32).cast()),
+                        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+                    )
+                };
+                if got.is_ok() {
+                    value as f32
+                } else {
+                    fallback
+                }
+            };
+            Self {
+                lines: read(SPI_GETWHEELSCROLLLINES, Self::DEFAULT.lines),
+                chars: read(SPI_GETWHEELSCROLLCHARS, Self::DEFAULT.chars),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Self::DEFAULT
+        }
+    }
+}
 
 /// What the pointer, keyboard and wheel gave the view, as GPUI describes it.
 pub enum Input<'a> {
@@ -1565,7 +1614,7 @@ pub enum Input<'a> {
         pressed: bool,
         at: Point<Pixels>,
     },
-    Wheel(&'a ScrollDelta),
+    Wheel(&'a ScrollDelta, WheelSteps),
     Left,
 }
 
@@ -1629,9 +1678,12 @@ impl Translator {
                 events.push(EdEvent::Mouse { button, pressed });
                 events
             }
-            Input::Wheel(delta) => match delta {
-                ScrollDelta::Lines(p) if p.y != 0.0 => {
-                    vec![EdEvent::Wheel(EdDelta::Lines(p.y / WHEEL_LINES))]
+            Input::Wheel(delta, steps) => match delta {
+                ScrollDelta::Lines(p) if p.y != 0.0 && steps.lines > 0.0 => {
+                    vec![EdEvent::Wheel(EdDelta::Lines(p.y / steps.lines))]
+                }
+                ScrollDelta::Lines(p) if self.held.shift && p.x != 0.0 && steps.chars > 0.0 => {
+                    vec![EdEvent::Wheel(EdDelta::Lines(p.x / steps.chars))]
                 }
                 ScrollDelta::Pixels(p) if f32::from(p.y) != 0.0 => {
                     vec![EdEvent::Wheel(EdDelta::Pixels(f32::from(p.y) * self.scale))]
@@ -2107,7 +2159,7 @@ impl Render for OverlayView {
                 }))
                 .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                     guard("a wheel step in the capture overlay", || {
-                        this.input(Input::Wheel(&event.delta), cx)
+                        this.input(Input::Wheel(&event.delta, WheelSteps::now()), cx)
                     })
                 }));
             for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
@@ -2487,16 +2539,60 @@ mod tests {
     #[test]
     fn the_wheel_counts_notches_and_pixels_in_device_pixels() {
         let mut translator = Translator::new(2.0);
+        let steps = WheelSteps::DEFAULT;
         assert_eq!(
-            translator.translate(Input::Wheel(&ScrollDelta::Lines(point(0.0, 3.0)))),
+            translator.translate(Input::Wheel(&ScrollDelta::Lines(point(0.0, 3.0)), steps)),
             [EdEvent::Wheel(EdDelta::Lines(1.0))]
         );
         assert_eq!(
-            translator.translate(Input::Wheel(&ScrollDelta::Pixels(point(px(0.0), px(10.0))))),
+            translator.translate(Input::Wheel(
+                &ScrollDelta::Pixels(point(px(0.0), px(10.0))),
+                steps
+            )),
             [EdEvent::Wheel(EdDelta::Pixels(20.0))]
         );
         assert!(translator
-            .translate(Input::Wheel(&ScrollDelta::Lines(point(3.0, 0.0))))
+            .translate(Input::Wheel(&ScrollDelta::Lines(point(3.0, 0.0)), steps))
             .is_empty());
+    }
+
+    #[test]
+    fn a_notch_is_one_notch_whatever_the_lines_per_notch_setting() {
+        let mut translator = Translator::new(1.0);
+        for lines in [1.0, 3.0, 5.0, 12.0] {
+            let steps = WheelSteps { lines, chars: 3.0 };
+            assert_eq!(
+                translator.translate(Input::Wheel(
+                    &ScrollDelta::Lines(point(0.0, -lines)),
+                    steps
+                )),
+                [EdEvent::Wheel(EdDelta::Lines(-1.0))],
+                "{lines} lines per notch"
+            );
+        }
+        let off = WheelSteps {
+            lines: 0.0,
+            chars: 0.0,
+        };
+        assert!(translator
+            .translate(Input::Wheel(&ScrollDelta::Lines(point(0.0, 0.0)), off))
+            .is_empty());
+    }
+
+    #[test]
+    fn a_notch_with_shift_held_still_scrolls_the_page_as_winit_reports_it() {
+        let mut translator = Translator::new(1.0);
+        translator.translate(Input::Modifiers(Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        }));
+        let steps = WheelSteps {
+            lines: 3.0,
+            chars: 4.0,
+        };
+        assert_eq!(
+            translator.translate(Input::Wheel(&ScrollDelta::Lines(point(8.0, 0.0)), steps)),
+            [EdEvent::Wheel(EdDelta::Lines(2.0))]
+        );
     }
 }
