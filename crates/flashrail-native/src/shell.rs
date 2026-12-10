@@ -23,6 +23,13 @@ use flashrail_core::presenter::{
 /// Dropped unanswered, it answers too: Flashrail is quitting.
 pub type Done = async_channel::Sender<()>;
 
+/// Which media conversion dialog to open (stubbed for the Convert card).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConvertKind {
+    Image,
+    Video,
+}
+
 /// One request for the UI thread.
 pub enum Command {
     /// Bring the launcher up, as `Shell::summon` asked.
@@ -106,6 +113,11 @@ pub enum Command {
     OpenRecord,
     /// Close the Recording Countdown / Indicator cleanly if open and answer once closed.
     CloseRecord(Done),
+    /// Interactive quit asked from the tray menu: stops/finalizes an active recording first and
+    /// does not raise `Sender::quit_asked` until forced `Command::Quit` is actually queued.
+    InteractiveQuit,
+    /// Open the image or video conversion dialog.
+    OpenConvert(ConvertKind),
 }
 
 impl Command {
@@ -153,6 +165,9 @@ impl Command {
             Command::PinClosed { .. } => "pin closed",
             Command::OpenRecord => "open record",
             Command::CloseRecord(_) => "close record",
+            Command::InteractiveQuit => "interactive quit",
+            Command::OpenConvert(ConvertKind::Image) => "open convert image",
+            Command::OpenConvert(ConvertKind::Video) => "open convert video",
         }
     }
 }
@@ -198,6 +213,8 @@ impl std::fmt::Debug for Command {
             Command::PinClosed { hwnd } => write!(f, "PinClosed {{ hwnd: {hwnd:#x} }}"),
             Command::OpenRecord => f.write_str("OpenRecord"),
             Command::CloseRecord(_) => f.write_str("CloseRecord"),
+            Command::InteractiveQuit => f.write_str("InteractiveQuit"),
+            Command::OpenConvert(kind) => write!(f, "OpenConvert({kind:?})"),
         }
     }
 }
@@ -1105,6 +1122,32 @@ mod tests {
         assert_eq!(
             shell.own_windows(),
             vec![0x10, 0x15, 0x20, 0x30, 0x40, 0x50, 0x80]
+        );
+    }
+
+    #[test]
+    fn interactive_quit_and_open_convert_do_not_raise_quit_asked() {
+        let (send, receive) = queue();
+        send.send(Command::OpenConvert(ConvertKind::Image));
+        send.send(Command::OpenConvert(ConvertKind::Video));
+        send.send(Command::InteractiveQuit);
+        assert!(
+            !send.quit_asked(),
+            "interactive quit must not raise Sender::quit_asked before forced Command::Quit"
+        );
+        send.send(Command::Quit { restart: false });
+        assert!(send.quit_asked());
+        let names: Vec<&str> = std::iter::from_fn(|| receive.try_recv().ok())
+            .map(|c| c.name())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "open convert image",
+                "open convert video",
+                "interactive quit",
+                "quit",
+            ]
         );
     }
 }

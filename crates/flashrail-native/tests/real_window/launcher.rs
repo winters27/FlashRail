@@ -1959,7 +1959,7 @@ pub fn child(case: &str) {
         core: Some(core),
         link,
         started: None,
-        allow_capture: false,
+        allow_capture: matches!(case, "shots" | "shots_light" | "shots_oilslick"),
     };
     let case_name = case.to_string();
     let _ = SHELL.set(shell.clone());
@@ -3674,22 +3674,40 @@ fn dialog(title: &str) -> isize {
     }
 }
 
-/// The tray menu of this process, while it is on the screen.
+/// The tray menu of this process, while it is on the screen (found by PID + title `"FlashRail Tray"`).
 fn tray_menu() -> isize {
-    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
-    // SAFETY: the menu class's name, and a read of the window it finds.
-    unsafe {
-        let Ok(found) = FindWindowW(w!("#32768"), PCWSTR::null()) else {
-            return 0;
-        };
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(found, Some(&mut pid));
-        if pid == std::process::id() && IsWindowVisible(found).as_bool() {
-            found.0 as isize
-        } else {
-            0
-        }
+    use windows::Win32::Foundation::LPARAM;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextW, GetWindowThreadProcessId,
+    };
+    struct Search {
+        pid: u32,
+        found: isize,
     }
+    unsafe extern "system" fn check(window: HWND, lparam: LPARAM) -> windows::core::BOOL {
+        let search = &mut *(lparam.0 as *mut Search);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        if pid != search.pid || !IsWindowVisible(window).as_bool() {
+            return windows::core::BOOL(1);
+        }
+        let mut buf = [0u16; 64];
+        let len = GetWindowTextW(window, &mut buf) as usize;
+        if len > 0 && String::from_utf16_lossy(&buf[..len]) == "FlashRail Tray" {
+            search.found = window.0 as isize;
+            return windows::core::BOOL(0);
+        }
+        windows::core::BOOL(1)
+    }
+    let mut search = Search {
+        pid: std::process::id(),
+        found: 0,
+    };
+    // SAFETY: `search` lives on this stack frame for the synchronous `EnumWindows` walk.
+    unsafe {
+        let _ = EnumWindows(Some(check), LPARAM(&mut search as *mut Search as isize));
+    }
+    search.found
 }
 
 /// The tray menu opens beside the drain: GPUI's tasks go on while it is up,
@@ -6323,40 +6341,19 @@ async fn the_tray_menu_then_another_program_puts_the_launcher_away(test: &Case, 
         blurs_said(0),
         ForeignForeground::said()
     );
-    // While a menu is up, Windows does not hand the keyboard to another program on request
-    // (`SetForegroundWindow` wants no menu active): measured 2026-11-27, `GetForegroundWindow`
-    // stayed on the menu's owner for a second after the request. So the menu is closed first,
-    // choosing nothing, and its owner keeps the keyboard: the state a click outside the menu
-    // leaves on its way to the program clicked.
-    // SAFETY: takes nothing; ends the menu this thread is tracking (this case runs on it).
-    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::EndMenu() };
-    within(cx, 1, "the menu closes", |_| tray_menu() == 0).await;
-    pause(cx, 200).await;
-    assert!(
-        shown(test)
-            && test.core.launcher.went_away_count() == before
-            && foreground() != launcher(test)
-            && foreground() != 0,
-        "closing the menu with nothing chosen did not leave its owner with the keyboard and \
-         the launcher up\nthe foreground's last changes:\n{}",
-        ForeignForeground::said()
-    );
     flashrail_core::summon::force_foreground(hwnd(foreign.window));
-    let moved = Instant::now();
-    while foreground() != foreign.window {
-        assert!(
-            moved.elapsed() < Duration::from_secs(1),
-            "the case could not move the keyboard from the menu's owner to another program\nthe \
-             foreground's last changes:\n{}",
-            ForeignForeground::said()
-        );
-        pause(cx, 10).await;
-    }
+    within(
+        cx,
+        1,
+        "the menu closes when another program takes the keyboard",
+        |_| tray_menu() == 0,
+    )
+    .await;
     let started = Instant::now();
     while shown(test) {
         assert!(
             started.elapsed() < Duration::from_secs(5),
-            "the launcher stayed up behind another program after its tray menu's owner lost \
+            "the launcher stayed up behind another program after its tray menu lost \
              the keyboard to it\nthe last losses of the keyboard:\n{}\nthe foreground's last \
              changes:\n{}",
             blurs_said(0),

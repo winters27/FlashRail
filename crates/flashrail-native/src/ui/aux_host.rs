@@ -13,6 +13,8 @@ use std::time::Instant;
 
 use flashrail_core::display_map::to_device;
 use flashrail_core::markup::Annotation;
+use flashrail_core::recent::RecentEntry;
+use flashrail_core::record::{RecordFormat, Sound};
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -23,34 +25,36 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, ClientToScreen, CombineRgn, CreateCompatibleDC, CreateDIBSection,
-    CreateRectRgn, DeleteDC, DeleteObject, EndPaint, GetDC, GetMonitorInfoW, MonitorFromRect,
-    ReleaseDC, SelectObject, SetWindowRgn, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER,
-    BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, MONITORINFO,
-    MONITOR_DEFAULTTONULL, PAINTSTRUCT, RGN_OR, SRCCOPY,
+    CreateRectRgn, DeleteDC, DeleteObject, EndPaint, GetDC, GetMonitorInfoW, MonitorFromPoint,
+    MonitorFromRect, ReleaseDC, SelectObject, SetWindowRgn, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, PAINTSTRUCT, RGN_OR, SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL,
-    VK_ESCAPE, VK_MENU, VK_RETURN, VK_SHIFT,
+    GetKeyState, ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_DOWN,
+    VK_ESCAPE, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::Input::{
     GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
     RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEMOUSE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetWindowLongPtrW,
-    GetWindowRect, IsWindow, IsZoomed, KillTimer, LoadCursorW, PostMessageW, RegisterClassW,
-    SetCursor, SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, UpdateLayeredWindow, EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA,
-    GWL_EXSTYLE, HTCAPTION, HTCLIENT, HWND_TOPMOST, IDC_HAND, IDC_SIZEALL, LWA_ALPHA,
-    NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
-    SW_SHOWNOACTIVATE, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_DPICHANGED, WM_INPUT, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT,
-    WM_RBUTTONDOWN, WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSW, WNDPROC, WS_BORDER, WS_CAPTION,
-    WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_POPUP, WS_SYSMENU,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
+    GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsWindow, IsZoomed, KillTimer,
+    LoadCursorW, PostMessageW, RegisterClassW, SetCursor, SetLayeredWindowAttributes, SetTimer,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, UpdateLayeredWindow,
+    EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA, GWL_EXSTYLE, HTCAPTION, HTCLIENT, HWND_TOPMOST,
+    IDC_ARROW, IDC_HAND, IDC_SIZEALL, LWA_ALPHA, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_SHOW, SW_SHOWNOACTIVATE, ULW_ALPHA,
+    WA_INACTIVE, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT,
+    WM_ACTIVATE, WM_APP, WM_CANCELMODE, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_INPUT, WM_KEYDOWN,
+    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CLIPSIBLINGS,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_POPUP, WS_SYSMENU,
 };
 
 use crate::shell::{Command, NativeShell, Sender};
@@ -62,6 +66,9 @@ use crate::ui::capture::{
     backdrop, chrome, click_rings, countdown, pixels, rec_indicator, scroll_hud, toast,
 };
 use crate::ui::guard::guard;
+use crate::ui::tray_menu::{
+    MenuOutcome, MenuState, TrayCursor, TrayInput, TrayKey, TrayMenuModel,
+};
 
 /// The shortest and longest a clock timer is set for, in milliseconds.
 const LEAST_MS: u32 = 1;
@@ -72,6 +79,7 @@ const TOAST_TIMER: usize = 1;
 const SCROLL_HUD_TIMER: usize = 2;
 const CLICK_RINGS_TIMER: usize = 3;
 const INDICATOR_TIMER: usize = 4;
+const GLASS_TIMER: usize = 5;
 
 /// Mouse buttons that trigger a recording click ring (left, right, middle down).
 const CLICK_BUTTONS_DOWN: u16 = 0x0001 | 0x0004 | 0x0010;
@@ -2586,6 +2594,763 @@ unsafe extern "system" fn indicator_proc(
     })
 }
 
+/// Cursor shapes supported by reusable Win32 glass windows ([`GlassHost`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GlassCursor {
+    Default,
+    Pointer,
+}
+
+/// Configuration for opening a reusable D27 Win32 glass window (tray menu and Convert dialogs).
+pub(crate) struct GlassSpec {
+    pub(crate) class_name: PCWSTR,
+    pub(crate) title: PCWSTR,
+    pub(crate) topmost: bool,
+    pub(crate) skip_taskbar: bool,
+    pub(crate) origin: (i32, i32),
+    pub(crate) size: (u32, u32),
+    pub(crate) allow_capture: bool,
+    pub(crate) exclude_from_capture: bool,
+    pub(crate) focus_on_open: bool,
+}
+
+/// Events routed from [`GlassHost`]'s guarded WndProc into a [`GlassDelegate`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum GlassEvent {
+    Activate(bool),
+    Timer(usize),
+    KeyDown {
+        vk: u16,
+        shift: bool,
+        ctrl: bool,
+        alt: bool,
+    },
+    KeyUp {
+        vk: u16,
+        shift: bool,
+        ctrl: bool,
+        alt: bool,
+    },
+    Char(char),
+    PointerMoved(i32, i32),
+    PointerLeft,
+    LeftDown(i32, i32),
+    LeftUp(i32, i32),
+    RightDown(i32, i32),
+    RightUp(i32, i32),
+    Wheel(i16),
+    CancelMode,
+    CloseRequested,
+    DpiChanged(f32),
+    Tick,
+}
+
+/// Side effects requested by a [`GlassDelegate`] in response to a [`GlassEvent`].
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct GlassStep {
+    pub(crate) repaint: bool,
+    pub(crate) cursor: Option<GlassCursor>,
+    /// Resize to `(device_w, device_h)` and adjust window top by `dy` (negative grows upward).
+    pub(crate) resize: Option<(u32, u32, i32)>,
+    pub(crate) begin_drag: bool,
+    pub(crate) minimize: bool,
+    pub(crate) close: bool,
+    pub(crate) nudge: bool,
+    pub(crate) next_timer: Option<Instant>,
+}
+
+/// Delegate interface for Win32 glass windows hosted by [`GlassHost`] (tray menu and Convert dialogs).
+pub(crate) trait GlassDelegate: 'static {
+    fn on_created(&mut self, _hwnd: isize) {}
+    fn on_event(&mut self, event: GlassEvent) -> GlassStep;
+    fn render(&mut self, buf: &mut [u32], width: u32, height: u32);
+    fn next_timer(&self, _now: Instant) -> Option<Instant> {
+        None
+    }
+}
+
+/// Reusable D27 Win32 acrylic glass host: frameless-shadow styles, DWM blur-behind +
+/// `DWMSBT_TRANSIENTWINDOW` + rounded corners + look border, premultiplied 32bpp DIB,
+/// guarded WndProc, re-entrancy `Running` flag + deferred queue, and `WM_NCDESTROY` cleanup.
+pub(crate) struct GlassHost<D: GlassDelegate> {
+    raw: isize,
+    size: Cell<(u32, u32)>,
+    surface: RefCell<Option<Surface>>,
+    pixels: RefCell<Vec<u32>>,
+    delegate: RefCell<D>,
+    cursor: Cell<GlassCursor>,
+    tracking_leave: Cell<bool>,
+    timer_armed: Cell<bool>,
+    topmost: bool,
+    shell: Arc<NativeShell>,
+    send: Sender,
+    running: Cell<bool>,
+    deferred: RefCell<VecDeque<GlassEvent>>,
+    gone: AtomicBool,
+}
+
+impl<D: GlassDelegate> GlassHost<D> {
+    pub(crate) fn open(
+        spec: GlassSpec,
+        mut delegate: D,
+        shell: Arc<NativeShell>,
+        send: Sender,
+    ) -> Result<Rc<Self>, String> {
+        let style = AuxStyle::Glass {
+            topmost: spec.topmost,
+            skip_taskbar: spec.skip_taskbar,
+        };
+        let raw = create_aux_window(
+            spec.class_name,
+            spec.title,
+            style,
+            spec.origin,
+            spec.size,
+            Some(glass_proc::<D>),
+        )?;
+        if spec.exclude_from_capture {
+            let _ = exclude_window_from_capture(raw, spec.allow_capture);
+        }
+        let surface = match Surface::new(spec.size) {
+            Some(surface) => surface,
+            None => {
+                // SAFETY: destroys the newly created window before returning error.
+                unsafe {
+                    let _ = DestroyWindow(hwnd(raw));
+                }
+                return Err("glass DIB creation failed".to_string());
+            }
+        };
+        delegate.on_created(raw);
+        let mut buf = vec![0u32; (spec.size.0 as usize).saturating_mul(spec.size.1 as usize)];
+        delegate.render(&mut buf, spec.size.0, spec.size.1);
+        surface.write(&buf);
+        let initial_timer = delegate.next_timer(Instant::now());
+
+        let host = Rc::new(GlassHost {
+            raw,
+            size: Cell::new(spec.size),
+            surface: RefCell::new(Some(surface)),
+            pixels: RefCell::new(buf),
+            delegate: RefCell::new(delegate),
+            cursor: Cell::new(GlassCursor::Default),
+            tracking_leave: Cell::new(false),
+            timer_armed: Cell::new(false),
+            topmost: spec.topmost,
+            shell,
+            send,
+            running: Cell::new(false),
+            deferred: RefCell::new(VecDeque::new()),
+            gone: AtomicBool::new(false),
+        });
+        // SAFETY: associates a counted reference with our window; `WM_NCDESTROY` reclaims it.
+        unsafe {
+            SetWindowLongPtrW(
+                hwnd(raw),
+                GWLP_USERDATA,
+                Rc::into_raw(host.clone()) as isize,
+            );
+        }
+        cloak(raw, true);
+        // SAFETY: reveals our cloaked glass window, paints the first frame, then uncloaks.
+        unsafe {
+            let _ = ShowWindow(
+                hwnd(raw),
+                if spec.focus_on_open {
+                    SW_SHOW
+                } else {
+                    SW_SHOWNOACTIVATE
+                },
+            );
+        }
+        if let Some(surf) = host.surface.borrow().as_ref() {
+            surf.blit_now(hwnd(raw));
+        }
+        cloak(raw, false);
+        if spec.focus_on_open {
+            let _ = flashrail_core::summon::force_foreground(hwnd(raw));
+        }
+        if let Some(at) = initial_timer {
+            host.arm_timer(at);
+        }
+        Ok(host)
+    }
+
+    pub(crate) fn hwnd(&self) -> isize {
+        self.raw
+    }
+
+    pub(crate) fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn with_delegate<R>(&self, f: impl FnOnce(&mut D) -> R) -> Option<R> {
+        self.delegate.try_borrow_mut().ok().map(|mut d| f(&mut d))
+    }
+
+    pub(crate) fn close(&self) {
+        self.disarm_timer();
+        // SAFETY: destroys our own window if still alive.
+        unsafe {
+            if IsWindow(Some(hwnd(self.raw))).as_bool() {
+                let _ = DestroyWindow(hwnd(self.raw));
+            }
+        }
+    }
+
+    pub(crate) fn redraw(&self) {
+        if self.is_gone() {
+            return;
+        }
+        let (w, h) = self.size.get();
+        if w == 0 || h == 0 {
+            return;
+        }
+        let need_new = self
+            .surface
+            .borrow()
+            .as_ref()
+            .is_none_or(|s| s.size != (w, h));
+        if need_new {
+            *self.surface.borrow_mut() = Surface::new((w, h));
+        }
+        let len = (w as usize).saturating_mul(h as usize);
+        let mut buf = self.pixels.borrow_mut();
+        if buf.len() != len {
+            buf.resize(len, 0);
+        }
+        if let Ok(mut d) = self.delegate.try_borrow_mut() {
+            d.render(&mut buf, w, h);
+        }
+        if let Some(surf) = self.surface.borrow().as_ref() {
+            surf.write(&buf);
+            surf.blit_now(hwnd(self.raw));
+        }
+    }
+
+    pub(crate) fn push(&self, event: GlassEvent) {
+        self.deferred.borrow_mut().push_back(event);
+        if self.running.replace(true) {
+            return;
+        }
+        let _running = Running(&self.running);
+        while let Some(ev) = self.deferred.borrow_mut().pop_front() {
+            if self.is_gone() {
+                break;
+            }
+            let step = match self.delegate.try_borrow_mut() {
+                Ok(mut d) => d.on_event(ev),
+                Err(_) => continue,
+            };
+            if let Some(cur) = step.cursor {
+                if self.cursor.replace(cur) != cur {
+                    set_glass_cursor(cur);
+                }
+            }
+            if let Some((nw, nh, dy)) = step.resize {
+                self.apply_resize(nw, nh, dy);
+            }
+            if step.repaint && !step.close {
+                self.redraw();
+            }
+            if step.begin_drag {
+                begin_caption_drag(self.raw);
+            }
+            if step.minimize {
+                // SAFETY: minimizes our own window on request.
+                unsafe {
+                    let _ = ShowWindow(hwnd(self.raw), SW_MINIMIZE);
+                }
+            }
+            if let Some(at) = step.next_timer {
+                self.arm_timer(at);
+            } else if matches!(ev, GlassEvent::Timer(GLASS_TIMER)) {
+                let next = self
+                    .delegate
+                    .try_borrow()
+                    .ok()
+                    .and_then(|d| d.next_timer(Instant::now()));
+                match next {
+                    Some(at) => self.arm_timer(at),
+                    None => self.disarm_timer(),
+                }
+            }
+            if step.nudge {
+                self.send.send(Command::Job(Box::new(|| {})));
+            }
+            if step.close {
+                self.close();
+                break;
+            }
+        }
+    }
+
+    fn apply_resize(&self, width: u32, height: u32, dy: i32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        self.size.set((width, height));
+        let mut rect = RECT::default();
+        // SAFETY: queries and repositions our own live window.
+        unsafe {
+            if GetWindowRect(hwnd(self.raw), &mut rect).is_ok() {
+                let _ = SetWindowPos(
+                    hwnd(self.raw),
+                    if self.topmost {
+                        Some(HWND_TOPMOST)
+                    } else {
+                        None
+                    },
+                    rect.left,
+                    rect.top + dy,
+                    width as i32,
+                    height as i32,
+                    SWP_NOACTIVATE
+                        | SWP_FRAMECHANGED
+                        | if self.topmost {
+                            Default::default()
+                        } else {
+                            SWP_NOZORDER
+                        },
+                );
+            }
+        }
+    }
+
+    fn arm_timer(&self, at: Instant) {
+        let wait = timer_ms(Instant::now(), at);
+        self.timer_armed.set(true);
+        // SAFETY: arms a timer on our own window.
+        unsafe {
+            let _ = SetTimer(Some(hwnd(self.raw)), GLASS_TIMER, wait, None);
+        }
+    }
+
+    fn disarm_timer(&self) {
+        if self.timer_armed.replace(false) {
+            // SAFETY: kills a timer owned by our window.
+            unsafe {
+                let _ = KillTimer(Some(hwnd(self.raw)), GLASS_TIMER);
+            }
+        }
+    }
+}
+
+fn set_glass_cursor(cursor: GlassCursor) {
+    let id = match cursor {
+        GlassCursor::Default => IDC_ARROW,
+        GlassCursor::Pointer => IDC_HAND,
+    };
+    // SAFETY: standard system cursor resource.
+    unsafe {
+        if let Ok(handle) = LoadCursorW(None, id) {
+            SetCursor(Some(handle));
+        }
+    }
+}
+
+fn key_modifiers() -> (bool, bool, bool) {
+    // SAFETY: read-only key state queries on the UI thread.
+    unsafe {
+        (
+            GetKeyState(i32::from(VK_SHIFT.0)) < 0,
+            GetKeyState(i32::from(VK_CONTROL.0)) < 0,
+            GetKeyState(i32::from(VK_MENU.0)) < 0,
+        )
+    }
+}
+
+unsafe extern "system" fn glass_proc<D: GlassDelegate>(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    guard("glass window", || {
+        if message == WM_NCCALCSIZE {
+            if let Some(res) = unsafe { apply_nccalcsize(window, wparam, lparam, true) } {
+                return res;
+            }
+        }
+        // SAFETY: user data is either 0 or the `Rc<GlassHost<D>>` pointer stored by `open`.
+        let ptr = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *const GlassHost<D>;
+        if message == WM_NCDESTROY {
+            if !ptr.is_null() {
+                unsafe {
+                    SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+                    let host = Rc::from_raw(ptr);
+                    host.disarm_timer();
+                    host.gone.store(true, Ordering::SeqCst);
+                    host.shell.unregister_window(window.0 as isize);
+                }
+            }
+            return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+        }
+        if ptr.is_null() {
+            return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+        }
+        // SAFETY: bump reference count for the duration of this message so a destroy inside `push`
+        // cannot free `host` while we still hold a reference.
+        let host = unsafe {
+            Rc::increment_strong_count(ptr);
+            Rc::from_raw(ptr)
+        };
+        match message {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                unsafe {
+                    let hdc = BeginPaint(window, &mut ps);
+                    if let Some(surf) = host.surface.borrow().as_ref() {
+                        surf.blit(hdc);
+                    }
+                    let _ = EndPaint(window, &ps);
+                }
+                LRESULT(0)
+            }
+            WM_ACTIVATE => {
+                let active = (wparam.0 & 0xFFFF) as u32 != WA_INACTIVE;
+                host.push(GlassEvent::Activate(active));
+                LRESULT(0)
+            }
+            WM_TIMER => {
+                host.push(GlassEvent::Timer(wparam.0));
+                LRESULT(0)
+            }
+            WM_SETCURSOR => {
+                if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
+                    set_glass_cursor(host.cursor.get());
+                    return LRESULT(1);
+                }
+                unsafe { DefWindowProcW(window, message, wparam, lparam) }
+            }
+            WM_MOUSEMOVE => {
+                if !host.tracking_leave.replace(true) {
+                    let mut track = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: window,
+                        dwHoverTime: 0,
+                    };
+                    unsafe {
+                        let _ = TrackMouseEvent(&mut track);
+                    }
+                }
+                let (x, y) = point_from_lparam(lparam);
+                host.push(GlassEvent::PointerMoved(x, y));
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE => {
+                host.tracking_leave.set(false);
+                host.push(GlassEvent::PointerLeft);
+                LRESULT(0)
+            }
+            WM_LBUTTONDOWN => {
+                let (x, y) = point_from_lparam(lparam);
+                host.push(GlassEvent::LeftDown(x, y));
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = point_from_lparam(lparam);
+                host.push(GlassEvent::LeftUp(x, y));
+                LRESULT(0)
+            }
+            WM_RBUTTONDOWN => {
+                let (x, y) = point_from_lparam(lparam);
+                host.push(GlassEvent::RightDown(x, y));
+                LRESULT(0)
+            }
+            WM_RBUTTONUP => {
+                let (x, y) = point_from_lparam(lparam);
+                host.push(GlassEvent::RightUp(x, y));
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wparam.0 >> 16) as u16) as i16;
+                host.push(GlassEvent::Wheel(delta));
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                let (shift, ctrl, alt) = key_modifiers();
+                host.push(GlassEvent::KeyDown {
+                    vk: (wparam.0 & 0xFFFF) as u16,
+                    shift,
+                    ctrl,
+                    alt,
+                });
+                LRESULT(0)
+            }
+            WM_KEYUP => {
+                let (shift, ctrl, alt) = key_modifiers();
+                host.push(GlassEvent::KeyUp {
+                    vk: (wparam.0 & 0xFFFF) as u16,
+                    shift,
+                    ctrl,
+                    alt,
+                });
+                LRESULT(0)
+            }
+            WM_CHAR => {
+                if let Some(ch) = char::from_u32(wparam.0 as u32) {
+                    host.push(GlassEvent::Char(ch));
+                }
+                LRESULT(0)
+            }
+            WM_CANCELMODE => {
+                host.push(GlassEvent::CancelMode);
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                host.push(GlassEvent::CloseRequested);
+                LRESULT(0)
+            }
+            WM_DPICHANGED => {
+                let dpi = (wparam.0 & 0xFFFF) as u32;
+                let scale = (dpi as f32 / 96.0).max(1.0);
+                host.push(GlassEvent::DpiChanged(scale));
+                LRESULT(0)
+            }
+            _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+        }
+    })
+}
+
+/// Queries `(work_area, monitor_area)` for the monitor nearest `p` in physical screen pixels.
+pub(crate) fn screen_areas_at(p: (i32, i32)) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
+    // SAFETY: plain read-only monitor info query.
+    unsafe {
+        let mon = MonitorFromPoint(POINT { x: p.0, y: p.1 }, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            let (w, m) = (mi.rcWork, mi.rcMonitor);
+            return (
+                (w.left, w.top, w.right, w.bottom),
+                (m.left, m.top, m.right, m.bottom),
+            );
+        }
+    }
+    ((0, 0, 1920, 1080), (0, 0, 1920, 1080))
+}
+
+fn current_foreground() -> isize {
+    // SAFETY: plain read of the current foreground window handle.
+    unsafe { GetForegroundWindow().0 as isize }
+}
+
+fn map_tray_vk(vk: u16) -> TrayKey {
+    if vk == VK_ESCAPE.0 {
+        TrayKey::Escape
+    } else if vk == VK_TAB.0 {
+        TrayKey::Tab
+    } else if vk == VK_DOWN.0 {
+        TrayKey::ArrowDown
+    } else if vk == VK_UP.0 {
+        TrayKey::ArrowUp
+    } else if vk == VK_RIGHT.0 {
+        TrayKey::ArrowRight
+    } else if vk == VK_LEFT.0 {
+        TrayKey::ArrowLeft
+    } else if vk == VK_RETURN.0 {
+        TrayKey::Enter
+    } else if vk == VK_SPACE.0 {
+        TrayKey::Space
+    } else {
+        TrayKey::Other
+    }
+}
+
+struct TrayDelegate {
+    model: TrayMenuModel,
+}
+
+impl TrayDelegate {
+    fn convert_step(&self, step: crate::ui::tray_menu::TrayStep) -> GlassStep {
+        let has_pref_change = self.model.sound_touched() || step.outcome.is_some();
+        GlassStep {
+            repaint: step.repaint,
+            cursor: step.cursor.map(|c| match c {
+                TrayCursor::Default => GlassCursor::Default,
+                TrayCursor::Pointer => GlassCursor::Pointer,
+            }),
+            resize: step.resize,
+            begin_drag: false,
+            minimize: false,
+            close: step.outcome.is_some(),
+            nudge: step.outcome.is_some() || has_pref_change,
+            next_timer: self.model.next_grace_deadline(Instant::now()),
+        }
+    }
+}
+
+impl GlassDelegate for TrayDelegate {
+    fn on_created(&mut self, hwnd: isize) {
+        self.model.set_self_hwnd(hwnd);
+    }
+
+    fn on_event(&mut self, event: GlassEvent) -> GlassStep {
+        match event {
+            GlassEvent::Activate(active) => {
+                let step = self.model.handle_input(TrayInput::Focused(active));
+                self.convert_step(step)
+            }
+            GlassEvent::Timer(GLASS_TIMER) | GlassEvent::Tick => {
+                let out = self.model.tick(Instant::now(), current_foreground());
+                GlassStep {
+                    close: out.is_some(),
+                    nudge: out.is_some(),
+                    next_timer: self.model.next_grace_deadline(Instant::now()),
+                    ..GlassStep::default()
+                }
+            }
+            GlassEvent::KeyDown { vk, shift, .. } => {
+                self.model
+                    .handle_input(TrayInput::ModifiersChanged { shift });
+                let step = self
+                    .model
+                    .handle_input(TrayInput::KeyPressed(map_tray_vk(vk)));
+                let mut g = self.convert_step(step);
+                if self.model.outcome.is_none() && step.repaint {
+                    g.nudge = true;
+                }
+                g
+            }
+            GlassEvent::KeyUp { shift, .. } => {
+                self.model
+                    .handle_input(TrayInput::ModifiersChanged { shift });
+                GlassStep::default()
+            }
+            GlassEvent::PointerMoved(x, y) => {
+                let step = self.model.handle_input(TrayInput::CursorMoved(x, y));
+                self.convert_step(step)
+            }
+            GlassEvent::PointerLeft => {
+                let step = self.model.handle_input(TrayInput::CursorLeft);
+                self.convert_step(step)
+            }
+            GlassEvent::LeftUp(_, _) => {
+                let (shift, _, _) = key_modifiers();
+                self.model
+                    .handle_input(TrayInput::ModifiersChanged { shift });
+                let step = self.model.handle_input(TrayInput::LeftReleased);
+                let mut g = self.convert_step(step);
+                if self.model.outcome.is_none() && step.repaint {
+                    g.nudge = true;
+                }
+                g
+            }
+            GlassEvent::CancelMode | GlassEvent::CloseRequested => {
+                let step = self.model.handle_input(TrayInput::CloseRequested);
+                self.convert_step(step)
+            }
+            GlassEvent::DpiChanged(scale) => {
+                let step = self.model.handle_input(TrayInput::DpiChanged(scale));
+                self.convert_step(step)
+            }
+            GlassEvent::LeftDown(_, _)
+            | GlassEvent::RightDown(_, _)
+            | GlassEvent::RightUp(_, _)
+            | GlassEvent::Wheel(_)
+            | GlassEvent::Char(_)
+            | GlassEvent::Timer(_) => GlassStep::default(),
+        }
+    }
+
+    fn render(&mut self, buf: &mut [u32], width: u32, height: u32) {
+        self.model.render_into(buf, width, height);
+    }
+
+    fn next_timer(&self, now: Instant) -> Option<Instant> {
+        self.model.next_grace_deadline(now)
+    }
+}
+
+/// Custom D27 Win32 glass host for FlashRail's tray menu (`"FlashRail Tray"`).
+pub(crate) struct TrayHost {
+    glass: Rc<GlassHost<TrayDelegate>>,
+}
+
+impl TrayHost {
+    pub(crate) fn open(
+        click: (i32, i32),
+        state: MenuState,
+        recent: Option<Arc<Vec<RecentEntry>>>,
+        allow_capture: bool,
+        shell: Arc<NativeShell>,
+        send: Sender,
+    ) -> Result<Rc<TrayHost>, String> {
+        let (work, monitor) = screen_areas_at(click);
+        let scale = chrome::scale_at(click);
+        let glass_on = backdrop::look::glass::translucency_available();
+        let fg_at_open = current_foreground();
+        let (model, origin, size) = TrayMenuModel::new(
+            click,
+            work,
+            monitor,
+            scale,
+            state,
+            recent,
+            glass_on,
+            fg_at_open,
+        );
+        let glass = GlassHost::open(
+            GlassSpec {
+                class_name: w!("FlashrailTrayGlassWindow"),
+                title: w!("FlashRail Tray"),
+                topmost: true,
+                skip_taskbar: true,
+                origin,
+                size,
+                allow_capture,
+                exclude_from_capture: true,
+                focus_on_open: true,
+            },
+            TrayDelegate { model },
+            shell.clone(),
+            send,
+        )?;
+        shell.set_tray(glass.hwnd());
+        Ok(Rc::new(TrayHost { glass }))
+    }
+
+    pub(crate) fn hwnd(&self) -> isize {
+        self.glass.hwnd()
+    }
+
+    pub(crate) fn is_gone(&self) -> bool {
+        self.glass.is_gone()
+    }
+
+    pub(crate) fn close(&self) {
+        self.glass.close();
+    }
+
+    pub(crate) fn tick(&self) {
+        if !self.is_gone() {
+            self.glass.push(GlassEvent::Tick);
+        }
+    }
+
+    pub(crate) fn take_outcome(&self) -> Option<MenuOutcome> {
+        self.glass
+            .with_delegate(|d| d.model.take_outcome())
+            .flatten()
+    }
+
+    pub(crate) fn take_pref_changes(&self) -> (Option<Sound>, Option<RecordFormat>) {
+        self.glass
+            .with_delegate(|d| d.model.take_pref_changes())
+            .unwrap_or((None, None))
+    }
+
+    pub(crate) fn sound_touched(&self) -> bool {
+        self.glass
+            .with_delegate(|d| d.model.sound_touched())
+            .unwrap_or(false)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2706,5 +3471,57 @@ mod tests {
         assert_eq!(RING_STYLE.0 & WS_EX_NOACTIVATE.0, WS_EX_NOACTIVATE.0);
         assert_eq!(RING_STYLE.0 & WS_EX_TOOLWINDOW.0, WS_EX_TOOLWINDOW.0);
         assert_eq!(RING_STYLE.0 & WS_EX_TOPMOST.0, WS_EX_TOPMOST.0);
+    }
+
+    #[test]
+    fn tray_vk_mapping_covers_navigation_and_activation_keys() {
+        assert_eq!(map_tray_vk(VK_ESCAPE.0), TrayKey::Escape);
+        assert_eq!(map_tray_vk(VK_TAB.0), TrayKey::Tab);
+        assert_eq!(map_tray_vk(VK_DOWN.0), TrayKey::ArrowDown);
+        assert_eq!(map_tray_vk(VK_UP.0), TrayKey::ArrowUp);
+        assert_eq!(map_tray_vk(VK_LEFT.0), TrayKey::ArrowLeft);
+        assert_eq!(map_tray_vk(VK_RIGHT.0), TrayKey::ArrowRight);
+        assert_eq!(map_tray_vk(VK_RETURN.0), TrayKey::Enter);
+        assert_eq!(map_tray_vk(VK_SPACE.0), TrayKey::Space);
+        assert_eq!(map_tray_vk(0x41), TrayKey::Other);
+    }
+
+    #[test]
+    fn glass_events_carry_all_fields_needed_by_tray_and_convert_dialogs() {
+        let events = [
+            GlassEvent::KeyDown {
+                vk: 0x1B,
+                shift: true,
+                ctrl: true,
+                alt: false,
+            },
+            GlassEvent::KeyUp {
+                vk: 0x1B,
+                shift: false,
+                ctrl: false,
+                alt: true,
+            },
+            GlassEvent::Char('a'),
+            GlassEvent::LeftDown(10, 20),
+            GlassEvent::LeftUp(11, 21),
+            GlassEvent::RightDown(12, 22),
+            GlassEvent::RightUp(13, 23),
+            GlassEvent::Wheel(120),
+        ];
+        let mut saw = 0usize;
+        for ev in events {
+            match ev {
+                GlassEvent::KeyDown { vk, shift, ctrl, alt } if vk == 0x1B && shift && ctrl && !alt => saw += 1,
+                GlassEvent::KeyUp { vk, shift, ctrl, alt } if vk == 0x1B && !shift && !ctrl && alt => saw += 1,
+                GlassEvent::Char('a') => saw += 1,
+                GlassEvent::LeftDown(10, 20) => saw += 1,
+                GlassEvent::LeftUp(11, 21) => saw += 1,
+                GlassEvent::RightDown(12, 22) => saw += 1,
+                GlassEvent::RightUp(13, 23) => saw += 1,
+                GlassEvent::Wheel(120) => saw += 1,
+                _ => panic!("unexpected glass event: {ev:?}"),
+            }
+        }
+        assert_eq!(saw, 8);
     }
 }

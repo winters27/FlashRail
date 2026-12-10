@@ -28,11 +28,13 @@ use flashrail_core::launcher::place;
 use flashrail_core::preferences::{AfterCapture3, RecordFormat, Screenshot};
 use flashrail_core::presenter::{Dismiss, LauncherSize, Look, Summon};
 use flashrail_core::read::{ReadAnswer, ReadKind};
+use flashrail_core::recent::RecentReply;
 use flashrail_core::record::{
-    indicator_placement, DesktopBounds, RecordPhase, RecordSnapshot,
+    indicator_placement, DesktopBounds, RecordPhase, RecordSnapshot, Sound,
 };
 use flashrail_core::scroll::{ScrollEnd, ScrollEvent, ScrollGate};
 use flashrail_core::threads::Writes;
+use flashrail_core::update::Progress as UpdateProgress;
 use flashrail_core::workers::{AnswerGuard, WorkerKind};
 use gpui_kit::{
     point, px, size, AnyWindowHandle, App, AppContext, AsyncApp, Bounds, Entity, Subscription, Task,
@@ -58,13 +60,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use crate::shell::{is_visible, Command, NativeShell, Receiver, Sender};
+use crate::shell::{is_visible, Command, ConvertKind, NativeShell, Receiver, Sender};
 use crate::ui::ask::{
     brain::CoreAskBrain, events::AskEvents, open_ask_window, OpenedAsk, ASK_LEAST, ASK_SIZE,
 };
 use crate::ui::aux_host::{
     cloak, hwnd, ClickRingsHost, CountdownHost, ForegroundHook, IndicatorHost, OpenedPin,
-    ScrollHudHost, ToastHost,
+    ScrollHudHost, ToastHost, TrayHost,
 };
 use crate::ui::brain::Brain;
 use crate::ui::capture::chrome;
@@ -125,6 +127,16 @@ pub struct Presenter {
     /// The faces Flashrail carries that loaded.
     pub loaded: theme::Loaded,
     pub tray: Option<tray_menu::Owner>,
+    /// Custom D27 Win32 acrylic glass tray menu window (native `tray` stays as fallback).
+    tray_glass: Option<Rc<TrayHost>>,
+    /// Timestamp when the glass tray menu last closed from a click/dismiss, for reopen guard.
+    tray_menu_closed: Option<Instant>,
+    /// Screen point of the last tray menu click, for placing Recent copy toasts beside the icon.
+    tray_click_at: Option<(i32, i32)>,
+    /// Capture mode requested from the tray menu without an awaiting `core.choosing` caller.
+    pending_tray_capture: Option<TrayCaptureMode>,
+    /// True once interactive quit asked a live recording to finish before exiting.
+    interactive_quitting: bool,
     /// Said to the supervisor as the quit begins, with whether it is a restart.
     pub quitting: Option<Quitting>,
     /// Set by a recreate: whether the new window was made, read after the step that asked.
@@ -202,6 +214,18 @@ pub struct Presenter {
     esc_held: bool,
 }
 
+/// Capture overlay mode initiated directly from the tray menu (runs native overlay flows).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrayCaptureMode {
+    Text,
+    Qr,
+    Scroll,
+    Record,
+}
+
+/// Minimum delay after closing the tray menu before a tray icon click reopens it.
+const MENU_REOPEN_GUARD: Duration = Duration::from_millis(250);
+
 /// The detached editor window, and the settings it runs on.
 struct OpenedDetached {
     host: Rc<detached_host::Host>,
@@ -232,6 +256,11 @@ impl Presenter {
             backdrop_shown: false,
             loaded,
             tray: None,
+            tray_glass: None,
+            tray_menu_closed: None,
+            tray_click_at: None,
+            pending_tray_capture: None,
+            interactive_quitting: false,
             quitting: None,
             recreated: None,
             failure: None,
@@ -456,6 +485,8 @@ fn readiness(presenter: &Presenter, command: &Command, cx: &mut AsyncApp) -> Rea
             | Command::PinClosed { .. }
             | Command::OpenRecord
             | Command::CloseRecord(_)
+            | Command::InteractiveQuit
+            | Command::OpenConvert(_)
     ) {
         return Ready::Now;
     }
@@ -478,9 +509,7 @@ fn readiness(presenter: &Presenter, command: &Command, cx: &mut AsyncApp) -> Rea
 fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &mut AsyncApp) {
     match command {
         Command::Summon(request) => {
-            if let Some(tray) = &presenter.tray {
-                tray.close();
-            }
+            close_tray_menu(presenter, false);
             let input = match request {
                 Summon::Toggle { .. } => Input::Toggle,
                 _ => Input::Show,
@@ -548,10 +577,9 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
                 refocus(presenter, cx);
             }
         }
-        Command::TrayMenu(at) => match &presenter.tray {
-            Some(tray) => tray.show(at),
-            None => flashrail_core::say!("the tray menu has no window to open from"),
-        },
+        Command::TrayMenu(at) => {
+            open_or_toggle_tray_menu(presenter, at);
+        }
         Command::Job(job) => job(),
         Command::Trim(level) => {
             with_view(presenter, cx, |view, window, cx| {
@@ -709,7 +737,15 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
             close_recording_ui(presenter);
             let _ = done.try_send(());
         }
+        Command::InteractiveQuit => {
+            handle_interactive_quit(presenter, cx);
+        }
+        Command::OpenConvert(kind) => {
+            flashrail_core::say!("convert dialog ({kind:?}) is wired for card 7e");
+        }
         Command::Quit { restart } => {
+            presenter.interactive_quitting = false;
+            close_tray_menu(presenter, false);
             if let Some(core) = presenter.core {
                 core.recording.shutdown();
             }
@@ -1899,9 +1935,7 @@ fn open_or_refresh_capture(presenter: &mut Presenter, cx: &mut AsyncApp) {
         return;
     };
     // The tray menu or any popup of Flashrail's is gone before the screen is looked at.
-    if let Some(tray) = &presenter.tray {
-        tray.close();
-    }
+    close_tray_menu(presenter, false);
     let area = (left, top, width, height);
     let screens = screens_of(left, top, width, height);
     let purpose = if picking {
@@ -1913,6 +1947,11 @@ fn open_or_refresh_capture(presenter: &mut Presenter, cx: &mut AsyncApp) {
         None
     } else {
         chooser_session(purpose)
+    };
+    let tray_mode = if picking || session.is_some() {
+        None
+    } else {
+        presenter.pending_tray_capture.take()
     };
     let mut settings = shot_of(core);
     if let Some(session) = session {
@@ -1958,6 +1997,9 @@ fn open_or_refresh_capture(presenter: &mut Presenter, cx: &mut AsyncApp) {
                     _ if picking => {
                         Overlay::new_for_color_pick(facts, jobs, desktop, shot, settings)
                     }
+                    _ if tray_mode == Some(TrayCaptureMode::Record) => {
+                        Overlay::new_for_region_record(facts, jobs, desktop, shot, None, settings)
+                    }
                     _ => Overlay::new(facts, jobs, desktop, shot, None, settings),
                 };
                 overlay.set_display_map(map);
@@ -1965,7 +2007,12 @@ fn open_or_refresh_capture(presenter: &mut Presenter, cx: &mut AsyncApp) {
                 match session {
                     Some(ChooserSession::Reading(kind)) => overlay.open_reading(kind),
                     Some(ChooserSession::Scroll) => overlay.open_scroll(),
-                    _ => {}
+                    _ => match tray_mode {
+                        Some(TrayCaptureMode::Text) => overlay.open_reading(ReadKind::Text),
+                        Some(TrayCaptureMode::Qr) => overlay.open_reading(ReadKind::Qr),
+                        Some(TrayCaptureMode::Scroll) => overlay.open_scroll(),
+                        _ => {}
+                    },
                 }
                 overlay
             },
@@ -2119,6 +2166,8 @@ struct HostJobs {
     recent_session: u64,
     /// Whether `core.recent` lazy load and core capture notice wake have been primed.
     recent_primed: bool,
+    /// Pending full-resolution Recent loads requested from the tray menu's Recent pane.
+    recent_loads: Vec<mpsc::Receiver<RecentReply>>,
     /// The one upload that may run at a time.
     upload: UploadGate,
     /// Notices queued from background tasks to be shown as passive toasts on the UI thread.
@@ -2479,7 +2528,8 @@ fn sync_foreground_and_esc(presenter: &mut Presenter, cx: &mut AsyncApp) {
             .update(cx, |_, _, cx| view.read(cx).overlay().holds_focus())
             .unwrap_or(false)
     });
-    let want_fg = presenter.color_pick.is_some() || overlay_holds;
+    let want_fg =
+        presenter.tray_glass.is_some() || presenter.color_pick.is_some() || overlay_holds;
     if want_fg != presenter.foreground_hook.is_some() {
         presenter.foreground_hook = if want_fg {
             ForegroundHook::hold(&presenter.send)
@@ -2530,6 +2580,7 @@ fn drain_notices(presenter: &mut Presenter) {
 /// The capture host's pass, after every command: what the windows asked, what they answered,
 /// and what the jobs finished.
 fn serve(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    serve_tray(presenter, cx);
     if presenter.toast.as_ref().is_some_and(|t| !t.tick()) {
         presenter.toast = None;
     }
@@ -2568,6 +2619,7 @@ impl HostJobs {
             || !self.saves.is_empty()
             || !self.copies.is_empty()
             || !self.burns.is_empty()
+            || !self.recent_loads.is_empty()
     }
 }
 
@@ -3634,6 +3686,7 @@ fn record(
 fn poll_jobs(presenter: &mut Presenter, cx: &mut AsyncApp) {
     prime_recent_and_notices(presenter);
     poll_core_notices(presenter);
+    poll_recent_loads(presenter, cx);
     poll_read(presenter, cx);
     poll_scroll(presenter, cx);
     poll_copies(presenter, cx);
@@ -4584,7 +4637,11 @@ fn serve_recording(presenter: &mut Presenter, cx: &mut AsyncApp) {
         || presenter
             .countdown
             .is_some_and(|c| c.kind == CountdownKind::Recording)
-        || presenter.recording_poll_armed;
+        || presenter.recording_poll_armed
+        || presenter.interactive_quitting
+        || presenter
+            .core
+            .is_some_and(|c| c.recording.is_quitting());
     if !active {
         return;
     }
@@ -4750,11 +4807,659 @@ fn sync_recording_ui(presenter: &mut Presenter, cx: &mut AsyncApp) {
                 presenter.last_record_failed = Some(err.clone());
                 notify(presenter, "FlashRail: recording failed", err, true);
             }
+            if presenter.interactive_quitting || core.recording.is_quitting() {
+                presenter.interactive_quitting = false;
+                presenter.send.send(Command::Quit { restart: false });
+            }
         }
         RecordPhase::Idle | RecordPhase::Done { .. } => {
             close_recording_ui(presenter);
+            if presenter.interactive_quitting || core.recording.is_quitting() {
+                presenter.interactive_quitting = false;
+                presenter.send.send(Command::Quit { restart: false });
+            }
         }
     }
+}
+
+/// Closes any open glass tray menu and native fallback menu.
+fn close_tray_menu(presenter: &mut Presenter, remember_close: bool) {
+    if let Some(glass) = presenter.tray_glass.take() {
+        let h = glass.hwnd();
+        glass.close();
+        presenter.shell.clear_tray(h);
+        if remember_close {
+            presenter.tray_menu_closed = Some(Instant::now());
+        } else {
+            presenter.tray_menu_closed = None;
+        }
+    } else if !remember_close {
+        presenter.tray_menu_closed = None;
+    }
+    if let Some(tray) = &presenter.tray {
+        tray.close();
+    }
+}
+
+/// Formats an optional stored accelerator string for [`tray_menu::MenuState`].
+fn non_empty_key(s: &str) -> Option<String> {
+    let t = s.trim();
+    (!t.is_empty()).then(|| t.to_owned())
+}
+
+fn sound_pref_name(sound: Sound) -> &'static str {
+    match sound {
+        Sound::None => "None",
+        Sound::Mic => "Mic",
+        Sound::System => "System",
+        Sound::Both => "Both",
+    }
+}
+
+fn update_row_from(progress: &UpdateProgress) -> (Option<String>, bool) {
+    match progress {
+        UpdateProgress::Available { version, .. } | UpdateProgress::Ready { version } => {
+            (Some(format!("Update to {version}")), true)
+        }
+        UpdateProgress::Downloading { version, .. } => {
+            (Some(format!("Updating to {version}...")), false)
+        }
+        UpdateProgress::Unknown | UpdateProgress::UpToDate | UpdateProgress::Failed { .. } => {
+            (None, false)
+        }
+    }
+}
+
+/// Builds the tray menu's [`tray_menu::MenuState`] and optional Recent snapshot without ever
+/// mutating quit state (reads `core.recording.is_quitting()`, never calls `request_interactive_quit`).
+fn build_tray_menu_state(
+    presenter: &Presenter,
+) -> (
+    tray_menu::MenuState,
+    Option<Arc<Vec<flashrail_core::recent::RecentEntry>>>,
+) {
+    let (update, update_dot) = update_row_from(&presenter.brain.update_progress());
+    let capture_counting = presenter
+        .countdown
+        .is_some_and(|c| c.kind == CountdownKind::Capture);
+
+    let Some(core) = presenter.core else {
+        let state = tray_menu::MenuState {
+            capture_key: None,
+            full_key: None,
+            record_key: None,
+            record: tray_menu::RecordRow::Idle,
+            capture_counting,
+            saving: false,
+            sound: Sound::None,
+            last_region: false,
+            format: RecordFormat::Mp4,
+            update,
+            update_dot,
+            finishing: None,
+            attention: Vec::new(),
+            held_line: None,
+            asking: None,
+        };
+        return (state, None);
+    };
+
+    let _ = core.recent.ensure_loaded(core);
+    let prefs = core.prefs.inner.try_lock().ok().map(|p| p.clone());
+    let (capture_key, full_key, shot) = match prefs {
+        Some(p) => (
+            non_empty_key(&p.hotkey.capture),
+            non_empty_key(&p.hotkey.capture_screen),
+            p.screenshot,
+        ),
+        None => (None, None, Screenshot::default()),
+    };
+    let record_key = non_empty_key(&shot.hotkeys.record);
+    let snap = core.recording.snapshot(core.paths.data_dir());
+    let record = match snap.phase {
+        RecordPhase::Idle | RecordPhase::Done { .. } | RecordPhase::Failed(_) => {
+            tray_menu::RecordRow::Idle
+        }
+        RecordPhase::Countdown { .. } => tray_menu::RecordRow::Counting,
+        RecordPhase::Starting => tray_menu::RecordRow::Starting,
+        RecordPhase::Recording | RecordPhase::Paused => tray_menu::RecordRow::Recording,
+        RecordPhase::Finalizing if snap.config.format == RecordFormat::Gif => {
+            tray_menu::RecordRow::MakingGif
+        }
+        RecordPhase::Finalizing => tray_menu::RecordRow::Stopping,
+    };
+    let quitting = core.recording.is_quitting() || presenter.interactive_quitting;
+    let finishing = quitting.then(|| tray_menu::Finishing {
+        label: if matches!(snap.phase, RecordPhase::Finalizing)
+            && snap.config.format == RecordFormat::Gif
+        {
+            "Finishing the GIF..."
+        } else {
+            tray_menu::FINISHING
+        },
+        quit_now: true,
+    });
+    let state = tray_menu::MenuState {
+        capture_key,
+        full_key,
+        record_key,
+        record,
+        capture_counting,
+        saving: false,
+        sound: Sound::parse(&shot.record.sound),
+        last_region: system::last_region(core).is_some(),
+        format: shot.record.resolved_format(),
+        update,
+        update_dot,
+        finishing,
+        attention: Vec::new(),
+        held_line: None,
+        asking: None,
+    };
+    let recent = (shot.capture.keep_recent && finishing.is_none()).then(|| core.recent.snapshot());
+    (state, recent)
+}
+
+/// Opens the custom D27 glass tray menu at `at`, toggles it closed if already open, or falls
+/// back to the native Win32 `Owner` popup if creating the glass window fails.
+fn open_or_toggle_tray_menu(presenter: &mut Presenter, at: (i32, i32)) {
+    if presenter.tray_glass.is_some() {
+        close_tray_menu(presenter, true);
+        return;
+    }
+    if presenter
+        .tray_menu_closed
+        .is_some_and(|t| t.elapsed() < MENU_REOPEN_GUARD)
+    {
+        return;
+    }
+    presenter.tray_click_at = Some(at);
+    let (state, recent) = build_tray_menu_state(presenter);
+    match TrayHost::open(
+        at,
+        state,
+        recent,
+        presenter.allow_capture,
+        presenter.shell.clone(),
+        presenter.send.clone(),
+    ) {
+        Ok(host) => {
+            presenter.tray_glass = Some(host);
+        }
+        Err(why) => {
+            flashrail_core::say!("tray menu glass open failed ({why}); falling back to native menu");
+            match &presenter.tray {
+                Some(tray) => tray.show(at),
+                None => flashrail_core::say!("the tray menu has no window to open from"),
+            }
+        }
+    }
+}
+
+/// Persists Sound and/or Format chip changes to preferences via `patch_preferences` while
+/// keeping the tray menu open.
+fn save_tray_record_prefs(
+    core: &'static flashrail_core::core::Core,
+    sound: Option<Sound>,
+    sound_touched: bool,
+    format: Option<RecordFormat>,
+) {
+    if sound.is_none() && !sound_touched && format.is_none() {
+        return;
+    }
+    core.run(async move {
+        let base = core.prefs.inner.lock().await.clone();
+        let mut next = base.clone();
+        if let Some(s) = sound {
+            next.screenshot.record.sound = sound_pref_name(s).to_owned();
+        }
+        if sound_touched {
+            next.screenshot.record.hotkey_follows_sound = true;
+        }
+        if let Some(f) = format {
+            match f {
+                RecordFormat::Mp4 => {
+                    next.screenshot.record.format = "MP4".to_owned();
+                    next.screenshot.record.container = "MP4".to_owned();
+                }
+                RecordFormat::Mkv => {
+                    next.screenshot.record.format = "MKV".to_owned();
+                    next.screenshot.record.container = "MKV".to_owned();
+                }
+                RecordFormat::Gif => {
+                    next.screenshot.record.format = "GIF".to_owned();
+                }
+            }
+        }
+        if let Err(why) = flashrail_core::commands::settings::patch_preferences(core, base, next).await {
+            flashrail_core::say!("tray menu prefs save failed: {why}");
+        }
+    });
+}
+
+/// Ticks the open glass tray menu on every serve pass, persists live chip changes, and
+/// dispatches its [`tray_menu::MenuOutcome`] once closed or activated.
+fn serve_tray(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(host) = presenter.tray_glass.clone() else {
+        return;
+    };
+    host.tick();
+    if let Some(core) = presenter.core {
+        let (sound_chg, format_chg) = host.take_pref_changes();
+        if sound_chg.is_some() || format_chg.is_some() {
+            save_tray_record_prefs(core, sound_chg, sound_chg.is_some(), format_chg);
+        }
+    }
+    let outcome = host.take_outcome();
+    if outcome.is_none() && !host.is_gone() {
+        return;
+    }
+    let closed_hwnd = host.hwnd();
+    if let Some(core) = presenter.core {
+        let (sound_chg, format_chg) = host.take_pref_changes();
+        if sound_chg.is_some() || format_chg.is_some() {
+            save_tray_record_prefs(core, sound_chg, host.sound_touched(), format_chg);
+        }
+    }
+    close_tray_menu(presenter, true);
+    if let Some(out) = outcome {
+        finish_tray_menu(presenter, out, closed_hwnd, cx);
+    }
+}
+
+/// Runs the action chosen from the glass tray menu after the menu has closed.
+fn finish_tray_menu(
+    presenter: &mut Presenter,
+    outcome: tray_menu::MenuOutcome,
+    closed_hwnd: isize,
+    cx: &mut AsyncApp,
+) {
+    use tray_menu::{MenuOutcome, TrayEvent};
+
+    match outcome {
+        MenuOutcome::Closed => {}
+        MenuOutcome::Recent { index, edit } => {
+            let Some(core) = presenter.core else {
+                return;
+            };
+            let entry = core.recent.snapshot().get(index).cloned();
+            let Some(entry) = entry else {
+                notify(
+                    presenter,
+                    "FlashRail: that capture is gone",
+                    "It was replaced by newer ones.",
+                    false,
+                );
+                return;
+            };
+            let (tx, rx) = mpsc::channel();
+            if let Err(why) = core.recent.load_full_png(core, entry.id, edit, tx) {
+                notify(presenter, "FlashRail", &why, true);
+                return;
+            }
+            let rx = awaited(rx, &presenter.send, cx);
+            presenter.jobs.recent_loads.push(rx);
+        }
+        MenuOutcome::Run(ev) => match ev {
+            TrayEvent::OpenFlashRail => {
+                presenter.send.send(Command::Summon(Summon::Show {
+                    pressed_at: Instant::now(),
+                }));
+            }
+            TrayEvent::Capture => {
+                spawn_tray_capture(presenter, closed_hwnd, None);
+            }
+            TrayEvent::CaptureText => {
+                spawn_tray_capture(presenter, closed_hwnd, Some(TrayCaptureMode::Text));
+            }
+            TrayEvent::CaptureQr => {
+                spawn_tray_capture(presenter, closed_hwnd, Some(TrayCaptureMode::Qr));
+            }
+            TrayEvent::CaptureScroll => {
+                spawn_tray_capture(presenter, closed_hwnd, Some(TrayCaptureMode::Scroll));
+            }
+            TrayEvent::StartRecording(_sound) => {
+                spawn_tray_capture(presenter, closed_hwnd, Some(TrayCaptureMode::Record));
+            }
+            TrayEvent::CaptureFullScreen => {
+                let Some(core) = presenter.core else {
+                    return;
+                };
+                let notices = presenter.jobs.notices.clone();
+                let send = presenter.send.clone();
+                core.run(async move {
+                    flashrail_core::capture::off_screen(closed_hwnd);
+                    if let Err(why) = system::capture_screen(core).await {
+                        queue_notice(
+                            &notices,
+                            &send,
+                            toast::Notice::notify("FlashRail: capture failed", &why, true),
+                        );
+                    }
+                });
+            }
+            TrayEvent::CaptureDelayed(secs) => {
+                let Some(core) = presenter.core else {
+                    return;
+                };
+                if let Err(why) = system::capture_after(core, secs) {
+                    notify(presenter, "FlashRail", &why, true);
+                }
+            }
+            TrayEvent::CancelPending => {
+                cancel_countdown(presenter);
+            }
+            TrayEvent::CaptureLastRegion => {
+                let Some(core) = presenter.core else {
+                    return;
+                };
+                let notices = presenter.jobs.notices.clone();
+                let send = presenter.send.clone();
+                core.run(async move {
+                    flashrail_core::capture::off_screen(closed_hwnd);
+                    if let Err(why) = system::run_last_region(core).await {
+                        queue_notice(
+                            &notices,
+                            &send,
+                            toast::Notice::notify("FlashRail: capture failed", &why, true),
+                        );
+                    }
+                });
+            }
+            TrayEvent::StopRecording => {
+                let Some(core) = presenter.core else {
+                    return;
+                };
+                let notices = presenter.jobs.notices.clone();
+                let send = presenter.send.clone();
+                core.run(async move {
+                    if let Err(why) = system::stop_recording(core).await {
+                        queue_notice(
+                            &notices,
+                            &send,
+                            toast::Notice::notify("FlashRail: recording failed", &why, true),
+                        );
+                    }
+                });
+            }
+            TrayEvent::CancelGif => {
+                if let Some(core) = presenter.core {
+                    system::discard_recording(core);
+                }
+            }
+            TrayEvent::AnnotateLastRecording => {
+                let Some(core) = presenter.core else {
+                    return;
+                };
+                let notices = presenter.jobs.notices.clone();
+                let send = presenter.send.clone();
+                core.run(async move {
+                    if let Err(why) = system::open_annotate_last_recording(core).await {
+                        queue_notice(
+                            &notices,
+                            &send,
+                            toast::Notice::notify("FlashRail", &why, true),
+                        );
+                    }
+                });
+            }
+            TrayEvent::OpenSaveFolder => {
+                let Some(core) = presenter.core else {
+                    return;
+                };
+                let shot = shot_of(core);
+                let target = shot
+                    .folders
+                    .save_target(system::screenshots_dir(core.paths.data_dir()));
+                let dir = flashrail_core::save::at_write(&target);
+                let _ = std::fs::create_dir_all(&dir);
+                if let Err(why) = flashrail_core::opener::open(&dir.to_string_lossy(), None) {
+                    notify(
+                        presenter,
+                        "FlashRail",
+                        &format!("Could not open screenshots folder: {why}"),
+                        true,
+                    );
+                }
+            }
+            TrayEvent::OpenRecordingsFolder => {
+                let Some(core) = presenter.core else {
+                    return;
+                };
+                let dir = core.recording.resolve_recordings_dir(core);
+                let _ = std::fs::create_dir_all(&dir);
+                if let Err(why) = flashrail_core::opener::open(&dir.to_string_lossy(), None) {
+                    notify(
+                        presenter,
+                        "FlashRail",
+                        &format!("Could not open recordings folder: {why}"),
+                        true,
+                    );
+                }
+            }
+            TrayEvent::ConvertImage => {
+                presenter
+                    .send
+                    .send(Command::OpenConvert(ConvertKind::Image));
+            }
+            TrayEvent::ConvertVideo => {
+                presenter
+                    .send
+                    .send(Command::OpenConvert(ConvertKind::Video));
+            }
+            TrayEvent::Settings => {
+                presenter.send.send(Command::OpenSettings(None));
+            }
+            TrayEvent::HeldKept => {
+                presenter
+                    .send
+                    .send(Command::OpenSettings(Some("screenshot".to_owned())));
+            }
+            TrayEvent::CheckForUpdates | TrayEvent::About => {
+                if let Some(core) = presenter.core {
+                    if matches!(
+                        presenter.brain.update_progress(),
+                        UpdateProgress::Unknown
+                            | UpdateProgress::UpToDate
+                            | UpdateProgress::Failed { .. }
+                    ) {
+                        core.run(async move {
+                            flashrail_core::update::check(core, true).await;
+                        });
+                    }
+                }
+                presenter
+                    .send
+                    .send(Command::OpenSettings(Some("about".to_owned())));
+            }
+            TrayEvent::Exit => {
+                presenter.send.send(Command::InteractiveQuit);
+            }
+            TrayEvent::Attention(..)
+            | TrayEvent::AttentionNotice(_)
+            | TrayEvent::RecentCopy(_)
+            | TrayEvent::RecentEdit(_)
+            | TrayEvent::SetFormat(_)
+            | TrayEvent::None => {}
+        },
+    }
+}
+
+fn spawn_tray_capture(
+    presenter: &mut Presenter,
+    closed_hwnd: isize,
+    mode: Option<TrayCaptureMode>,
+) {
+    let Some(core) = presenter.core else {
+        return;
+    };
+    presenter.pending_tray_capture = mode;
+    let notices = presenter.jobs.notices.clone();
+    let send = presenter.send.clone();
+    core.run(async move {
+        flashrail_core::capture::off_screen(closed_hwnd);
+        if let Err(why) = system::put_overlay_up(core).await {
+            queue_notice(
+                &notices,
+                &send,
+                toast::Notice::notify("FlashRail: capture failed", &why, true),
+            );
+        }
+    });
+}
+
+/// Interactive two-phase tray quit (R2-M4): asks `core.recording.request_interactive_quit()`.
+/// Immediately queues forced `Command::Quit` when idle or on a second click ("Quit now"); when
+/// a recording is active, triggers stop/finalize and waits for `Idle`/`Done`/`Failed` to quit.
+fn handle_interactive_quit(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    cancel_countdown(presenter);
+    let Some(core) = presenter.core else {
+        presenter.send.send(Command::Quit { restart: false });
+        return;
+    };
+    if core.recording.request_interactive_quit() {
+        presenter.interactive_quitting = false;
+        presenter.send.send(Command::Quit { restart: false });
+        return;
+    }
+    presenter.interactive_quitting = true;
+    let snap = core.recording.snapshot(core.paths.data_dir());
+    if matches!(
+        snap.phase,
+        RecordPhase::Starting | RecordPhase::Recording | RecordPhase::Paused
+    ) {
+        let send = presenter.send.clone();
+        core.run(async move {
+            let _ = system::stop_recording(core).await;
+            nudge(&send);
+        });
+    }
+    arm_recording_poll(presenter, cx);
+}
+
+fn poll_recent_loads(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(core) = presenter.core else {
+        presenter.jobs.recent_loads.clear();
+        return;
+    };
+    let mut loaded = Vec::new();
+    presenter.jobs.recent_loads.retain(|rx| match rx.try_recv() {
+        Ok(reply) => {
+            loaded.push(reply);
+            false
+        }
+        Err(mpsc::TryRecvError::Empty) => true,
+        Err(mpsc::TryRecvError::Disconnected) => false,
+    });
+    for reply in loaded {
+        match reply {
+            RecentReply::Loaded { img, edit: false } => {
+                let notice = HostToasts::for_core(core).copied_notice(&img);
+                let spot = presenter.tray_click_at.map(|(x, y)| {
+                    let s = toast::scale_for((x, y));
+                    let (w, h) = toast::size_for(&notice, s);
+                    (x - w as i32, y - h as i32 - to_device(16.0, s))
+                });
+                copy(
+                    presenter,
+                    core,
+                    img,
+                    CopyThen::Toast {
+                        spot,
+                        notice,
+                        close: false,
+                    },
+                    cx,
+                );
+            }
+            RecentReply::Loaded { img, edit: true } => {
+                open_recent_in_editor(presenter, core, img, cx);
+            }
+            RecentReply::Gone => {
+                notify(
+                    presenter,
+                    "FlashRail: that capture is gone",
+                    "It was replaced by newer ones.",
+                    false,
+                );
+            }
+            RecentReply::Changed(_) => {}
+        }
+    }
+}
+
+fn open_recent_in_editor(
+    presenter: &mut Presenter,
+    core: &'static flashrail_core::core::Core,
+    img: image::RgbaImage,
+    cx: &mut AsyncApp,
+) {
+    if presenter.capture.is_some() || presenter.detached.is_some() {
+        notify(presenter, "FlashRail: busy", system::BUSY, false);
+        return;
+    }
+    let Some(held) = core.editor_open.try_acquire() else {
+        notify(presenter, "FlashRail: busy", system::BUSY, false);
+        return;
+    };
+    let at = presenter.tray_click_at.unwrap_or_else(pointer_now);
+    let monitors = all_monitor_rects();
+    let Some(m) = monitors
+        .iter()
+        .copied()
+        .find(|m| {
+            (m.x..m.x + m.width as i32).contains(&at.0)
+                && (m.y..m.y + m.height as i32).contains(&at.1)
+        })
+        .or_else(|| monitors.first().copied())
+    else {
+        drop(held);
+        return;
+    };
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    let centered = (
+        m.x + (m.width as i32 - w) / 2,
+        m.y + (m.height as i32 - h) / 2,
+        w,
+        h,
+    );
+    let center = (centered.0 + w / 2, centered.1 + h / 2);
+    let s = toast::scale_for(center);
+    if let Some(chosen) = chosen_for(img.clone(), centered, &monitors, s) {
+        presenter.jobs.recent_session = core.recent.new_session();
+        park(
+            presenter,
+            PendingChosen {
+                opening: Opening::Region(Box::new(chosen)),
+                copy_first: false,
+                held: Some(held),
+            },
+        );
+        open_pending_detached(presenter, cx);
+        return;
+    }
+    let work = chrome::work_area_at(center)
+        .unwrap_or((m.x, m.y, m.x + m.width as i32, m.y + m.height as i32));
+    if let Some(tall) = tall_for(img, centered.0, work, s) {
+        presenter.jobs.recent_session = core.recent.new_session();
+        park(
+            presenter,
+            PendingChosen {
+                opening: Opening::Tall(Box::new(tall)),
+                copy_first: false,
+                held: Some(held),
+            },
+        );
+        open_pending_detached(presenter, cx);
+        return;
+    }
+    drop(held);
+    notify(
+        presenter,
+        "FlashRail: editor failed",
+        "That capture could not fit on screen.",
+        true,
+    );
 }
 
 /// Closes an open Settings window cleanly, flushing pending edits and dropping
