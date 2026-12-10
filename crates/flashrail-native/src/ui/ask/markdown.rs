@@ -7,14 +7,22 @@
 //! unclosed fences while a response is still streaming) with a language badge
 //! and interactive Copy button.
 
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui_kit::{
-    div, prelude::*, px, AnyElement, FontStyle, FontWeight, HighlightStyle, SharedString,
-    StyledText, UnderlineStyle,
+    div, hsla, prelude::*, px, rgb, AnyElement, App, Bounds, Context, CursorStyle, DispatchPhase,
+    Element, ElementId, FontStyle, FontWeight, GlobalElementId, HighlightStyle, Hitbox,
+    HitboxBehavior, Hsla, InspectorElementId, InteractiveText, IntoElement, LayoutId, MouseButton,
+    MouseDownEvent, MouseUpEvent, Pixels, Render, SharedString, StyledText, TextLayout,
+    UnderlineStyle, Window,
 };
 
+use crate::ui::guard::guard;
 use crate::ui::settings::tokens::SettingsTokens;
+
+pub type LinkOpener = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 /// One parsed Markdown block.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -267,6 +275,8 @@ pub enum InlineSpan {
     Italic(String),
     Code(String),
     Link { label: String, url: String },
+    BoldLink { label: String, url: String },
+    ItalicLink { label: String, url: String },
 }
 
 pub fn parse_inline(text: &str) -> Vec<InlineSpan> {
@@ -282,7 +292,6 @@ pub fn parse_inline(text: &str) -> Vec<InlineSpan> {
     };
 
     while i < chars.len() {
-        // Inline code: `...`
         if chars[i] == '`' {
             if let Some(end) = chars[i + 1..].iter().position(|c| *c == '`') {
                 flush(&mut buf, &mut out);
@@ -292,19 +301,27 @@ pub fn parse_inline(text: &str) -> Vec<InlineSpan> {
                 continue;
             }
         }
-        // Bold: **...**
         if i + 1 < chars.len() && chars[i] == '*' && chars[i + 1] == '*' {
             if let Some(end) = find_double_star(&chars[i + 2..]) {
                 if end > 0 {
                     flush(&mut buf, &mut out);
-                    let bold: String = chars[i + 2..i + 2 + end].iter().collect();
+                    let inner = &chars[i + 2..i + 2 + end];
+                    if inner.first() == Some(&'[') {
+                        if let Some((label, url, next)) = parse_link(inner, 0) {
+                            if next == inner.len() {
+                                out.push(InlineSpan::BoldLink { label, url });
+                                i = i + 4 + end;
+                                continue;
+                            }
+                        }
+                    }
+                    let bold: String = inner.iter().collect();
                     out.push(InlineSpan::Bold(bold));
                     i = i + 4 + end;
                     continue;
                 }
             }
         }
-        // Italic: *...* (non-empty and not immediately followed by whitespace)
         if chars[i] == '*'
             && i + 1 < chars.len()
             && !chars[i + 1].is_whitespace()
@@ -313,14 +330,33 @@ pub fn parse_inline(text: &str) -> Vec<InlineSpan> {
             if let Some(end) = find_single_star(&chars[i + 1..]) {
                 if end > 0 && !chars[i + end].is_whitespace() {
                     flush(&mut buf, &mut out);
-                    let italic: String = chars[i + 1..i + 1 + end].iter().collect();
+                    let inner = &chars[i + 1..i + 1 + end];
+                    if inner.first() == Some(&'[') {
+                        if let Some((label, url, next)) = parse_link(inner, 0) {
+                            if next == inner.len() {
+                                out.push(InlineSpan::ItalicLink { label, url });
+                                i = i + 2 + end;
+                                continue;
+                            }
+                        }
+                    }
+                    let italic: String = inner.iter().collect();
                     out.push(InlineSpan::Italic(italic));
                     i = i + 2 + end;
                     continue;
                 }
             }
         }
-        // Markdown link: [label](url)
+        if chars[i] == '!' && chars.get(i + 1) == Some(&'[') {
+            if let Some((alt, _url, next_i)) = parse_link(&chars, i + 1) {
+                flush(&mut buf, &mut out);
+                if !alt.is_empty() {
+                    out.push(InlineSpan::Italic(alt));
+                }
+                i = next_i;
+                continue;
+            }
+        }
         if chars[i] == '[' {
             if let Some((label, url, next_i)) = parse_link(&chars, i) {
                 flush(&mut buf, &mut out);
@@ -364,11 +400,39 @@ fn parse_link(chars: &[char], start: usize) -> Option<(String, String, usize)> {
     if chars.get(after_bracket) != Some(&'(') {
         return None;
     }
-    let close_paren = chars[after_bracket + 1..].iter().position(|c| *c == ')')?;
+    let mut depth = 0usize;
+    let mut close_paren = None;
+    for (offset, &ch) in chars[after_bracket + 1..].iter().enumerate() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                if depth == 0 {
+                    close_paren = Some(offset);
+                    break;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    let close_paren = close_paren?;
     let label: String = chars[start + 1..start + 1 + close_bracket].iter().collect();
-    let url: String = chars[after_bracket + 1..after_bracket + 1 + close_paren]
+    let raw_target: String = chars[after_bracket + 1..after_bracket + 1 + close_paren]
         .iter()
         .collect();
+    let trimmed = raw_target.trim();
+    let url = if let Some(inner) = trimmed
+        .strip_prefix('<')
+        .and_then(|s| s.split_once('>').map(|(u, _)| u))
+    {
+        inner.trim().to_string()
+    } else {
+        trimmed
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_string()
+    };
     if label.is_empty() || url.is_empty() {
         return None;
     }
@@ -382,7 +446,37 @@ pub fn render_inline(
     tokens: &SettingsTokens,
     mono_font: &SharedString,
 ) -> AnyElement {
-    render_inline_styled(text, tokens, mono_font, tokens.text_primary, 13.5, 21.5)
+    render_inline_styled(
+        None,
+        text,
+        tokens,
+        mono_font,
+        tokens.text_primary,
+        13.5,
+        21.5,
+        None,
+        None,
+    )
+}
+
+pub fn render_inline_interactive(
+    id: impl Into<ElementId>,
+    text: &str,
+    tokens: &SettingsTokens,
+    mono_font: &SharedString,
+    on_link: Option<LinkOpener>,
+) -> AnyElement {
+    render_inline_styled(
+        Some(id.into()),
+        text,
+        tokens,
+        mono_font,
+        tokens.text_primary,
+        13.5,
+        21.5,
+        None,
+        on_link,
+    )
 }
 
 pub fn render_inline_muted(
@@ -390,24 +484,277 @@ pub fn render_inline_muted(
     tokens: &SettingsTokens,
     mono_font: &SharedString,
 ) -> AnyElement {
-    render_inline_styled(text, tokens, mono_font, tokens.text_secondary, 13.0, 20.0)
+    render_inline_styled(
+        None,
+        text,
+        tokens,
+        mono_font,
+        tokens.text_secondary,
+        13.0,
+        20.0,
+        None,
+        None,
+    )
+}
+
+pub fn render_heading_interactive(
+    id: impl Into<ElementId>,
+    text: &str,
+    font_size: f32,
+    tokens: &SettingsTokens,
+    mono_font: &SharedString,
+    on_link: Option<LinkOpener>,
+) -> AnyElement {
+    render_inline_styled(
+        Some(id.into()),
+        text,
+        tokens,
+        mono_font,
+        tokens.text_primary,
+        font_size,
+        (font_size * 1.35).round(),
+        Some(FontWeight::SEMIBOLD),
+        on_link,
+    )
+}
+
+pub fn render_inline_muted_interactive(
+    id: impl Into<ElementId>,
+    text: &str,
+    tokens: &SettingsTokens,
+    mono_font: &SharedString,
+    on_link: Option<LinkOpener>,
+) -> AnyElement {
+    render_inline_styled(
+        Some(id.into()),
+        text,
+        tokens,
+        mono_font,
+        tokens.text_secondary,
+        13.0,
+        20.0,
+        None,
+        on_link,
+    )
+}
+
+pub fn extract_safe_links(text: &str) -> Vec<(Range<usize>, String)> {
+    let mut plain = String::with_capacity(text.len());
+    let mut links = Vec::new();
+    for span in parse_inline(text) {
+        match span {
+            InlineSpan::Plain(s) | InlineSpan::Bold(s) | InlineSpan::Italic(s) => {
+                plain.push_str(&s);
+            }
+            InlineSpan::Code(s) => {
+                plain.push('\u{202f}');
+                plain.push_str(&s);
+                plain.push('\u{202f}');
+            }
+            InlineSpan::Link { label, url }
+            | InlineSpan::BoldLink { label, url }
+            | InlineSpan::ItalicLink { label, url } => {
+                let start = plain.len();
+                plain.push_str(&label);
+                let end = plain.len();
+                if let Ok(safe) = flashrail_core::reach::url(&url) {
+                    links.push((start..end, safe));
+                }
+            }
+        }
+    }
+    links
+}
+
+struct LinkTooltipView {
+    url: SharedString,
+    light: bool,
+}
+
+impl Render for LinkTooltipView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        guard("render markdown link tooltip", || {
+            let (bg, border, fg): (Hsla, Hsla, Hsla) = if self.light {
+                (
+                    rgb(0xfafafa).into(),
+                    hsla(0.0, 0.0, 0.0, 0.14),
+                    rgb(0x18181b).into(),
+                )
+            } else {
+                (
+                    rgb(0x232329).into(),
+                    hsla(0.0, 0.0, 1.0, 0.14),
+                    rgb(0xe4e4e7).into(),
+                )
+            };
+            div()
+                .max_w(px(360.0))
+                .px(px(8.0))
+                .py(px(4.0))
+                .rounded(px(6.0))
+                .bg(bg)
+                .border_1()
+                .border_color(border)
+                .text_size(px(11.0))
+                .text_color(fg)
+                .truncate()
+                .child(self.url.clone())
+        })
+    }
+}
+
+struct LinkClickSurface {
+    id: ElementId,
+    child: AnyElement,
+    text_layout: TextLayout,
+    link_ranges: Vec<Range<usize>>,
+    link_urls: Vec<String>,
+    opener: LinkOpener,
+}
+
+impl IntoElement for LinkClickSurface {
+    type Element = Self;
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for LinkClickSurface {
+    type RequestLayoutState = ();
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _state: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.child.prepaint(window, cx);
+        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _state: &mut Self::RequestLayoutState,
+        hitbox: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(global_id) = id else {
+            self.child.paint(window, cx);
+            return;
+        };
+        let mouse_pos = window.mouse_position();
+        if hitbox.is_hovered(window) {
+            if let Ok(ix) = self.text_layout.index_for_position(mouse_pos) {
+                if self.link_ranges.iter().any(|r| r.contains(&ix)) {
+                    window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+                }
+            }
+        }
+        window.with_element_state::<Rc<Cell<Option<usize>>>, _>(global_id, |slot, window| {
+            let down_slot = slot.unwrap_or_default();
+            let layout_down = self.text_layout.clone();
+            let hitbox_down = hitbox.clone();
+            let ranges_down = self.link_ranges.clone();
+            let slot_down = down_slot.clone();
+            window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, _| {
+                if phase == DispatchPhase::Bubble
+                    && ev.button == MouseButton::Left
+                    && hitbox_down.is_hovered(window)
+                {
+                    if let Ok(ix) = layout_down.index_for_position(ev.position) {
+                        if ranges_down.iter().any(|r| r.contains(&ix)) {
+                            slot_down.set(Some(ix));
+                        } else {
+                            slot_down.set(None);
+                        }
+                    }
+                }
+            });
+
+            let layout_up = self.text_layout.clone();
+            let hitbox_up = hitbox.clone();
+            let ranges_up = self.link_ranges.clone();
+            let urls_up = self.link_urls.clone();
+            let opener = self.opener.clone();
+            let slot_up = down_slot.clone();
+            window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left {
+                    if let Some(down_ix) = slot_up.take() {
+                        if hitbox_up.is_hovered(window) {
+                            if let Ok(up_ix) = layout_up.index_for_position(ev.position) {
+                                for (idx, range) in ranges_up.iter().enumerate() {
+                                    if range.contains(&down_ix) && range.contains(&up_ix) {
+                                        if let Some(url) = urls_up.get(idx).cloned() {
+                                            guard("click markdown link", || {
+                                                opener(url, window, cx);
+                                            });
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+
+            self.child.paint(window, cx);
+            ((), down_slot)
+        });
+    }
 }
 
 fn render_inline_styled(
+    id: Option<ElementId>,
     text: &str,
     tokens: &SettingsTokens,
     _mono_font: &SharedString,
     base_color: gpui_kit::Hsla,
     font_size: f32,
     line_h: f32,
+    base_weight: Option<FontWeight>,
+    on_link: Option<LinkOpener>,
 ) -> AnyElement {
     let spans = parse_inline(text);
     let mut plain = String::with_capacity(text.len());
     let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+    let mut link_ranges: Vec<Range<usize>> = Vec::new();
+    let mut link_urls: Vec<String> = Vec::new();
     let code_bg = if tokens.light {
         gpui_kit::hsla(0.0, 0.0, 0.0, 0.06)
     } else {
         gpui_kit::hsla(0.0, 0.0, 1.0, 0.08)
+    };
+    let link_color: Hsla = if tokens.light {
+        rgb(0x1e40af).into()
+    } else {
+        rgb(0x60a5fa).into()
     };
 
     for span in spans {
@@ -454,22 +801,45 @@ fn render_inline_styled(
                     },
                 ));
             }
-            InlineSpan::Link { label, .. } => {
+            span @ (InlineSpan::Link { .. }
+            | InlineSpan::BoldLink { .. }
+            | InlineSpan::ItalicLink { .. }) => {
+                let (label, url, bold, italic) = match span {
+                    InlineSpan::Link { label, url } => (label, url, false, false),
+                    InlineSpan::BoldLink { label, url } => (label, url, true, false),
+                    InlineSpan::ItalicLink { label, url } => (label, url, false, true),
+                    _ => unreachable!(),
+                };
                 let start = plain.len();
                 plain.push_str(&label);
                 let end = plain.len();
-                highlights.push((
-                    start..end,
-                    HighlightStyle {
-                        color: Some(tokens.accent),
-                        underline: Some(UnderlineStyle {
-                            thickness: px(1.0),
-                            color: Some(tokens.accent),
-                            wavy: false,
-                        }),
-                        ..Default::default()
-                    },
-                ));
+                if let Ok(safe) = flashrail_core::reach::url(&url) {
+                    link_ranges.push(start..end);
+                    link_urls.push(safe);
+                    highlights.push((
+                        start..end,
+                        HighlightStyle {
+                            color: Some(link_color),
+                            font_weight: bold.then_some(FontWeight::SEMIBOLD),
+                            font_style: italic.then_some(FontStyle::Italic),
+                            underline: Some(UnderlineStyle {
+                                thickness: px(1.0),
+                                color: Some(link_color.opacity(0.45)),
+                                wavy: false,
+                            }),
+                            ..Default::default()
+                        },
+                    ));
+                } else if bold || italic {
+                    highlights.push((
+                        start..end,
+                        HighlightStyle {
+                            font_weight: bold.then_some(FontWeight::SEMIBOLD),
+                            font_style: italic.then_some(FontStyle::Italic),
+                            ..Default::default()
+                        },
+                    ));
+                }
             }
         }
     }
@@ -480,20 +850,64 @@ fn render_inline_styled(
         StyledText::new(SharedString::from(plain)).with_highlights(highlights)
     };
 
-    div()
+    let mut container = div()
         .w_full()
         .flex_none()
         .text_size(px(font_size))
         .line_height(px(line_h))
-        .text_color(base_color)
-        .child(styled)
-        .into_any_element()
+        .text_color(base_color);
+    if let Some(weight) = base_weight {
+        container = container.font_weight(weight);
+    }
+
+    if let (Some(el_id), Some(opener)) = (id, on_link) {
+        if !link_ranges.is_empty() {
+            let text_layout = styled.layout().clone();
+            let tip_ranges = link_ranges.clone();
+            let tip_urls = link_urls.clone();
+            let light = tokens.light;
+            let tip_id = SharedString::from(format!("{el_id}-it"));
+            let interactive = InteractiveText::new(tip_id, styled).tooltip(move |ix, _window, cx| {
+                tip_ranges
+                    .iter()
+                    .enumerate()
+                    .find(|(_, r)| r.contains(&ix))
+                    .and_then(|(idx, _)| tip_urls.get(idx))
+                    .map(|url| {
+                        let u = SharedString::from(url.clone());
+                        cx.new(move |_| LinkTooltipView { url: u, light }).into()
+                    })
+            });
+            let surface = LinkClickSurface {
+                id: el_id,
+                child: interactive.into_any_element(),
+                text_layout,
+                link_ranges,
+                link_urls,
+                opener,
+            };
+            return container.child(surface).into_any_element();
+        }
+    }
+
+    container = container.child(styled);
+    container.into_any_element()
 }
 
 pub fn render_table(
     headers: &[String],
     rows: &[Vec<String>],
     tokens: &SettingsTokens,
+) -> AnyElement {
+    render_table_interactive("md-tbl", headers, rows, tokens, None)
+}
+
+pub fn render_table_interactive(
+    id_prefix: &str,
+    headers: &[String],
+    rows: &[Vec<String>],
+    tokens: &SettingsTokens,
+    on_link: Option<LinkOpener>,
 ) -> AnyElement {
     let mono = SharedString::from("Consolas");
     let col_count = headers
@@ -503,6 +917,7 @@ pub fn render_table(
     let mut header_row = div()
         .w_full()
         .flex_none()
+        .rounded_t(px(6.0))
         .bg(tokens.control_bg)
         .border_b_1()
         .border_color(tokens.row_hairline)
@@ -510,17 +925,24 @@ pub fn render_table(
         .items_center();
     for c in 0..col_count {
         let cell = headers.get(c).cloned().unwrap_or_default();
+        let hdr_id = SharedString::from(format!("{id_prefix}-h{c}"));
         header_row = header_row.child(
             div()
                 .flex_1()
                 .min_w_0()
                 .px(px(10.0))
                 .py(px(7.0))
-                .text_size(px(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(tokens.text_primary)
-                .truncate()
-                .child(cell),
+                .child(render_inline_styled(
+                    Some(hdr_id.into()),
+                    &cell,
+                    tokens,
+                    &mono,
+                    tokens.text_primary,
+                    12.0,
+                    17.0,
+                    Some(FontWeight::SEMIBOLD),
+                    on_link.clone(),
+                )),
         );
     }
     let mut table = div()
@@ -543,6 +965,7 @@ pub fn render_table(
             .items_center();
         for c in 0..col_count {
             let cell = row.get(c).cloned().unwrap_or_default();
+            let cell_id = SharedString::from(format!("{id_prefix}-r{r_idx}-c{c}"));
             line = line.child(
                 div()
                     .flex_1()
@@ -550,12 +973,15 @@ pub fn render_table(
                     .px(px(10.0))
                     .py(px(7.0))
                     .child(render_inline_styled(
+                        Some(cell_id.into()),
                         &cell,
                         tokens,
                         &mono,
                         tokens.text_secondary,
                         12.0,
                         17.0,
+                        None,
+                        on_link.clone(),
                     )),
             );
         }
@@ -619,5 +1045,16 @@ mod tests {
                 InlineSpan::Plain(".".into()),
             ]
         );
+    }
+
+    #[test]
+    fn inline_link_extraction_filters_unsafe_schemes_and_keeps_byte_ranges() {
+        let links = extract_safe_links(
+            "See [docs](https://example.com/guide \"Guide\"), [cmd](C:\\Windows\\System32\\cmd.exe), [unc](\\\\evil\\share\\a.exe), [bin](powershell.exe), [rel](./README.md), [frag](#top), [bad](javascript:alert(1)), **[bold](https://flashrail.app/b)**, ![img](https://flashrail.app/i.png), and `x` [mail](mailto:hi@example.com).",
+        );
+        assert_eq!(links.len(), 3);
+        assert_eq!(links[0], (4..8, "https://example.com/guide".to_string()));
+        assert_eq!(links[1].1, "https://flashrail.app/b");
+        assert_eq!(links[2].1, "mailto:hi@example.com");
     }
 }

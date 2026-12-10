@@ -38,6 +38,7 @@ pub trait AskBrain: Send + Sync + 'static {
     fn ai_refuse_pending(&self);
     fn ai_attach(&self, path: String) -> Answer<Result<Attached, String>>;
     fn open_settings(&self, section: Option<String>);
+    fn open_url(&self, url: String) -> Answer<Result<(), String>>;
 }
 
 /// Real implementation backed by `&'static Core`.
@@ -187,6 +188,19 @@ impl AskBrain for CoreAskBrain {
             }
         }));
     }
+
+    fn open_url(&self, url: String) -> Answer<Result<(), String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::extensions::open_safe_url(
+            core, url,
+        ));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
 }
 
 /// Recorded call observed by [`FakeAskBrain`] in unit/view tests.
@@ -201,6 +215,7 @@ pub enum AskCall {
     Decide(String, bool),
     RefusePending,
     OpenSettings(Option<String>),
+    OpenUrl(String),
 }
 
 /// In-memory test & screenshot double for [`AskBrain`].
@@ -210,6 +225,7 @@ pub struct FakeAskBrain {
     pub spent: Mutex<Spent>,
     pub conversations: Mutex<Vec<Summary>>,
     pub outstanding: Mutex<Option<Asking>>,
+    pub open_url_result: Mutex<Result<(), String>>,
     pub calls: Mutex<Vec<AskCall>>,
 }
 
@@ -229,6 +245,7 @@ impl Default for FakeAskBrain {
             spent: Mutex::new(Spent::default()),
             conversations: Mutex::new(Vec::new()),
             outstanding: Mutex::new(None),
+            open_url_result: Mutex::new(Ok(())),
             calls: Mutex::new(Vec::new()),
         }
     }
@@ -356,5 +373,15 @@ impl AskBrain for FakeAskBrain {
 
     fn open_settings(&self, section: Option<String>) {
         self.record(AskCall::OpenSettings(section));
+    }
+
+    fn open_url(&self, url: String) -> Answer<Result<(), String>> {
+        self.record(AskCall::OpenUrl(url));
+        let res = self
+            .open_url_result
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(res))
     }
 }

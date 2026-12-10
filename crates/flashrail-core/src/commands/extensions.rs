@@ -524,3 +524,410 @@ pub fn remember_extension_field(
         crate::say!("could not remember {key}: {err}");
     }
 }
+
+const MAX_REMOTE_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_REMOTE_IMAGE_DIM: u32 = 4096;
+const MAX_REMOTE_IMAGE_PIXELS: u64 = 4_194_304;
+const MAX_REMOTE_REDIRECTS: usize = 3;
+const REMOTE_IMAGE_TOTAL_TIMEOUT_SECS: u64 = 10;
+
+pub fn is_public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let [a, b, c, _] = v4.octets();
+            !v4.is_private()
+                && !v4.is_loopback()
+                && !v4.is_link_local()
+                && !v4.is_broadcast()
+                && !v4.is_documentation()
+                && !v4.is_unspecified()
+                && !v4.is_multicast()
+                && !(a == 100 && (64..=127).contains(&b))
+                && !(a == 198 && (b == 18 || b == 19))
+                && !(a == 192 && b == 0 && c == 0)
+                && !(a == 192 && b == 88 && c == 99)
+                && a != 0
+                && a < 240
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public_ip(std::net::IpAddr::V4(v4));
+            }
+            let [s0, s1, ..] = v6.segments();
+            (s0 & 0xe000) == 0x2000
+                && !(s0 == 0x2001 && (s1 == 0x0db8 || (s1 & 0xfe00) == 0x0000))
+                && s0 != 0x2002
+        }
+    }
+}
+
+pub fn validate_remote_image_url(raw: &str) -> Result<url::Url, String> {
+    let trimmed = raw.trim();
+    let parsed = url::Url::parse(trimmed).map_err(|_| "refused: invalid image URL".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("refused: image URL must use http or https".to_string());
+    }
+    if !matches!(parsed.port(), None | Some(80 | 443)) {
+        return Err("refused: non-standard image port".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("refused: image URL cannot carry credentials".to_string());
+    }
+    let Some(host) = parsed.host() else {
+        return Err("refused: image URL has no host".to_string());
+    };
+    match host {
+        url::Host::Ipv4(v4) => {
+            if !is_public_ip(std::net::IpAddr::V4(v4)) {
+                return Err("refused: private or loopback image host".to_string());
+            }
+        }
+        url::Host::Ipv6(v6) => {
+            if !is_public_ip(std::net::IpAddr::V6(v6)) {
+                return Err("refused: private or loopback image host".to_string());
+            }
+        }
+        url::Host::Domain(domain) => {
+            let lower = domain.trim_end_matches('.').to_ascii_lowercase();
+            if lower.is_empty()
+                || lower == "localhost"
+                || lower.ends_with(".localhost")
+                || lower.ends_with(".local")
+                || lower.ends_with(".internal")
+            {
+                return Err("refused: local image host".to_string());
+            }
+        }
+    }
+    Ok(parsed)
+}
+
+pub fn detect_image_ext(bytes: &[u8], content_type: Option<&str>) -> Option<&'static str> {
+    if let Some(ct) = content_type {
+        let mime = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        if mime.starts_with("text/")
+            || (mime.starts_with("application/") && mime != "application/octet-stream")
+            || mime == "image/svg+xml"
+        {
+            return None;
+        }
+    }
+    if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
+        return Some("png");
+    }
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return Some("jpg");
+    }
+    if bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a") {
+        return Some("gif");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("webp");
+    }
+    if bytes.len() >= 2 && &bytes[..2] == b"BM" {
+        return Some("bmp");
+    }
+    if bytes.len() >= 4 && &bytes[..4] == b"\x00\x00\x01\x00" {
+        return Some("ico");
+    }
+    None
+}
+
+pub fn validate_and_normalize_remote_raster(
+    bytes: Vec<u8>,
+    ext: &'static str,
+) -> Option<(Vec<u8>, &'static str)> {
+    let fmt = match ext {
+        "png" => image::ImageFormat::Png,
+        "jpg" => image::ImageFormat::Jpeg,
+        "gif" => image::ImageFormat::Gif,
+        "webp" => image::ImageFormat::WebP,
+        "bmp" => image::ImageFormat::Bmp,
+        "ico" => image::ImageFormat::Ico,
+        _ => return None,
+    };
+    let (w, h) = image::ImageReader::with_format(std::io::Cursor::new(&bytes), fmt)
+        .into_dimensions()
+        .ok()?;
+    if w == 0
+        || h == 0
+        || w > MAX_REMOTE_IMAGE_DIM
+        || h > MAX_REMOTE_IMAGE_DIM
+        || u64::from(w) * u64::from(h) > MAX_REMOTE_IMAGE_PIXELS
+    {
+        return None;
+    }
+    if matches!(ext, "gif" | "webp") {
+        let decoded = image::load_from_memory_with_format(&bytes, fmt).ok()?;
+        let mut png = std::io::Cursor::new(Vec::new());
+        decoded.write_to(&mut png, image::ImageFormat::Png).ok()?;
+        let out = png.into_inner();
+        if out.is_empty() || out.len() > MAX_REMOTE_IMAGE_BYTES {
+            return None;
+        }
+        return Some((out, "png"));
+    }
+    Some((bytes, ext))
+}
+
+struct PublicDnsResolver;
+
+impl reqwest::dns::Resolve for PublicDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs: Vec<std::net::SocketAddr> = tokio::time::timeout(
+                std::time::Duration::from_secs(4),
+                tokio::net::lookup_host((host.as_str(), 0)),
+            )
+            .await
+            .map_err(|_| -> Box<dyn std::error::Error + Send + Sync> {
+                "image host lookup timed out".into()
+            })?
+            .map_err(|err| -> Box<dyn std::error::Error + Send + Sync> { Box::new(err) })?
+            .collect();
+            if addrs.is_empty() || addrs.iter().any(|addr| !is_public_ip(addr.ip())) {
+                return Err("refused: non-public image host address".into());
+            }
+            let iter: reqwest::dns::Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
+fn remote_image_client(core: &'static Core) -> Result<&'static reqwest::Client, String> {
+    core.remote_image_client
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent("FlashRail/0.4")
+                .no_proxy()
+                .dns_resolver(std::sync::Arc::new(PublicDnsResolver))
+                .timeout(std::time::Duration::from_secs(8))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|err| format!("could not prepare image client: {err}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+fn error_is_ssrf_refusal(err: &dyn std::error::Error) -> bool {
+    let mut cur: Option<&dyn std::error::Error> = Some(err);
+    while let Some(e) = cur {
+        if e.to_string().contains("refused:") {
+            return true;
+        }
+        cur = e.source();
+    }
+    false
+}
+
+pub async fn extension_remote_image(
+    core: &'static Core,
+    url: String,
+) -> Result<Option<(Vec<u8>, String)>, String> {
+    let Ok(mut current) = validate_remote_image_url(&url) else {
+        return Ok(None);
+    };
+    let _permit = core
+        .remote_image_semaphore
+        .acquire()
+        .await
+        .map_err(|_| "image fetcher unavailable".to_string())?;
+    let client = remote_image_client(core)?;
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(REMOTE_IMAGE_TOTAL_TIMEOUT_SECS),
+        async move {
+            for hop in 0..=MAX_REMOTE_REDIRECTS {
+                let mut resp = match client
+                    .get(current.clone())
+                    .header(
+                        reqwest::header::ACCEPT,
+                        "image/png,image/jpeg,image/webp,image/gif,image/x-icon,image/bmp;q=0.9,*/*;q=0.5",
+                    )
+                    .send()
+                    .await
+                {
+                    Ok(r) => r,
+                    Err(err) if error_is_ssrf_refusal(&err) => return Ok(None),
+                    Err(err) => return Err(format!("could not fetch image: {err}")),
+                };
+                if resp.status().is_redirection() {
+                    if hop == MAX_REMOTE_REDIRECTS {
+                        return Ok(None);
+                    }
+                    let Some(loc) = resp
+                        .headers()
+                        .get(reqwest::header::LOCATION)
+                        .and_then(|v| v.to_str().ok())
+                    else {
+                        return Ok(None);
+                    };
+                    let Ok(joined) = current.join(loc) else {
+                        return Ok(None);
+                    };
+                    let Ok(validated) = validate_remote_image_url(joined.as_str()) else {
+                        return Ok(None);
+                    };
+                    current = validated;
+                    continue;
+                }
+                let status = resp.status();
+                if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+                    return Err(format!("transient image server status: {}", status.as_u16()));
+                }
+                if !status.is_success() {
+                    return Ok(None);
+                }
+                if resp
+                    .content_length()
+                    .is_some_and(|len| len > MAX_REMOTE_IMAGE_BYTES as u64)
+                {
+                    return Ok(None);
+                }
+                let content_type = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                let mut buf = Vec::new();
+                while let Some(chunk) = resp
+                    .chunk()
+                    .await
+                    .map_err(|err| format!("could not read image bytes: {err}"))?
+                {
+                    if buf.len().saturating_add(chunk.len()) > MAX_REMOTE_IMAGE_BYTES {
+                        return Ok(None);
+                    }
+                    buf.extend_from_slice(&chunk);
+                }
+                let Some(ext) = detect_image_ext(&buf, content_type.as_deref()) else {
+                    return Ok(None);
+                };
+                let normalized = tokio::task::spawn_blocking(move || {
+                    validate_and_normalize_remote_raster(buf, ext)
+                })
+                .await
+                .map_err(|err| format!("image decode task failed: {err}"))?;
+                return Ok(normalized.map(|(b, e)| (b, e.to_string())));
+            }
+            Ok(None)
+        },
+    )
+    .await
+    .map_err(|_| "image fetch timed out".to_string())?
+}
+
+pub async fn open_safe_url(core: &'static Core, url: String) -> Result<(), String> {
+    let safe = crate::reach::url(&url)?;
+    crate::summon::forget_foreground();
+    tokio::task::spawn_blocking(move || {
+        core.platform
+            .open(&safe, None)
+            .map_err(|err| format!("Could not open {safe}: {err}"))
+    })
+    .await
+    .map_err(|err| format!("Could not open link: {err}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_image_url_validation_rejects_private_local_and_non_http_schemes() {
+        for bad in [
+            "file:///C:/Windows/win.ini",
+            "javascript:alert(1)",
+            "data:image/png;base64,AAAA",
+            "http://127.0.0.1/icon.png",
+            "http://localhost:8080/icon.png",
+            "https://sub.localhost/icon.png",
+            "http://printer.local/icon.png",
+            "http://10.0.0.1/icon.png",
+            "http://192.168.1.2/icon.png",
+            "http://169.254.169.254/latest/meta-data",
+            "http://100.64.0.1/icon.png",
+            "http://198.18.0.1/icon.png",
+            "http://192.0.0.1/icon.png",
+            "http://192.88.99.1/icon.png",
+            "http://[::1]/icon.png",
+            "http://[::127.0.0.1]/icon.png",
+            "http://[::ffff:127.0.0.1]/icon.png",
+            "http://[::ffff:0:127.0.0.1]/icon.png",
+            "http://[64:ff9b::169.254.169.254]/icon.png",
+            "http://[fec0::1]/icon.png",
+            "http://[2002:7f00:1::1]/icon.png",
+            "http://[2001::1]/icon.png",
+            "http://[2001:db8::1]/icon.png",
+            "https://example.com:8443/icon.png",
+            "http://example.com:6379/icon.png",
+            "https://user:pass@example.com/icon.png",
+        ] {
+            assert!(
+                validate_remote_image_url(bad).is_err(),
+                "expected refusal for {bad}"
+            );
+        }
+        assert!(validate_remote_image_url("https://avatars.githubusercontent.com/u/1?v=4").is_ok());
+        assert!(validate_remote_image_url("https://[2606:4700:4700::1111]/icon.png").is_ok());
+    }
+
+    #[test]
+    fn image_magic_detection_identifies_formats_and_rejects_html() {
+        assert_eq!(detect_image_ext(b"\x89PNG\r\n\x1a\nrest", None), Some("png"));
+        assert_eq!(detect_image_ext(b"\xFF\xD8\xFF\xE0rest", None), Some("jpg"));
+        assert_eq!(detect_image_ext(b"RIFF1234WEBPrest", None), Some("webp"));
+        assert_eq!(detect_image_ext(b"GIF89arest", None), Some("gif"));
+        assert_eq!(
+            detect_image_ext(b"<svg xmlns='http://www.w3.org/2000/svg'></svg>", None),
+            None
+        );
+        assert_eq!(
+            detect_image_ext(b"<html><body>not an image</body></html>", Some("image/png")),
+            None
+        );
+        assert_eq!(
+            detect_image_ext(b"\x89PNG\r\n\x1a\nrest", Some("text/html")),
+            None
+        );
+    }
+
+    #[test]
+    fn raster_validation_accepts_png_rejects_corrupt_and_flattens_gif() {
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([20, 120, 220, 255]));
+        let mut png_bytes = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png_bytes, image::ImageFormat::Png).unwrap();
+        let (out, ext) = validate_and_normalize_remote_raster(png_bytes.into_inner(), "png")
+            .expect("valid png");
+        assert_eq!(ext, "png");
+        assert!(!out.is_empty());
+
+        let mut gif_bytes = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut gif_bytes, image::ImageFormat::Gif).unwrap();
+        let (flat, flat_ext) = validate_and_normalize_remote_raster(gif_bytes.into_inner(), "gif")
+            .expect("flattened gif");
+        assert_eq!(flat_ext, "png");
+        assert!(flat.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        assert!(validate_and_normalize_remote_raster(b"\x89PNG\r\n\x1a\nbad".to_vec(), "png").is_none());
+    }
+
+    #[test]
+    fn open_safe_url_policy_refuses_local_paths_unc_and_fragments() {
+        for bad in [
+            "C:\\Windows\\System32\\cmd.exe",
+            "\\\\attacker.example\\share\\payload.exe",
+            "powershell.exe",
+            "./README.md",
+            "#overview",
+            "javascript:alert(1)",
+            "file:///C:/Windows/win.ini",
+        ] {
+            assert!(crate::reach::url(bad).is_err(), "expected refusal for {bad}");
+        }
+        assert!(crate::reach::url("https://flashrail.app/docs").is_ok());
+        assert!(crate::reach::url("mailto:ops@flashrail.app").is_ok());
+    }
+}

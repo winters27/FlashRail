@@ -42,6 +42,7 @@ pub mod wave4a_shot;
 pub mod wave4b_shot;
 pub mod wave4c;
 pub mod wave4c_shot;
+pub mod wave4d_shot;
 pub mod welcome;
 pub mod widgets;
 pub mod workspace;

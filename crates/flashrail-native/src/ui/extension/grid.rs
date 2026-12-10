@@ -11,7 +11,10 @@ use gpui_kit::{
     ObjectFit, ScrollEvent,
 };
 
-use crate::ui::extension::icon::{ext_color_hsla, render_ext_icon, render_monogram_tile};
+use crate::ui::extension::icon::{
+    ext_color_hsla, render_ext_icon_resolved, render_monogram_tile, render_pending_tile,
+    ResolvedIconAsset,
+};
 use crate::ui::extension::list::{
     clamp_scroll, render_section_header, render_virtual_scrollbar, LIST_SECTION_HEIGHT,
 };
@@ -21,8 +24,9 @@ use crate::ui::launcher::{LauncherMode, LauncherView, RowColours};
 const GRID_PAD_X: f32 = 12.0;
 const GRID_PAD_Y: f32 = 8.0;
 const GRID_GAP: f32 = 10.0;
-const GRID_LABEL_HEIGHT: f32 = 34.0;
+const GRID_LABEL_HEIGHT: f32 = 32.0;
 const GRID_CARD_PAD: f32 = 8.0;
+const GRID_CARD_GAP: f32 = 6.0;
 
 #[derive(Debug, Clone)]
 pub(crate) enum GridBand {
@@ -104,7 +108,7 @@ fn tile_card_height(across: f32, cols: usize, aspect: f32) -> (f32, f32) {
     let tile_w = (inner_w / cols.max(1) as f32).floor();
     let media_w = (tile_w - 2.0 * GRID_CARD_PAD).max(40.0);
     let media_h = (media_w / aspect.max(0.35)).clamp(48.0, 180.0).round();
-    (media_h, media_h + GRID_CARD_PAD * 2.0 + GRID_LABEL_HEIGHT)
+    (media_h, media_h + GRID_CARD_PAD * 2.0 + GRID_CARD_GAP + GRID_LABEL_HEIGHT)
 }
 
 fn band_spans(bands: &[GridBand], row_height: f32) -> (Vec<(f32, f32)>, f32) {
@@ -376,6 +380,7 @@ impl LauncherView {
         };
 
         let is_swatch = matches!(content, GridContent::Swatch(_));
+        let is_image = matches!(content, GridContent::Image { .. });
         let media_el = match content {
             GridContent::Swatch(color) => {
                 let swatch_bg = ext_color_hsla(&color, colours);
@@ -401,39 +406,67 @@ impl LauncherView {
                 .text_color(colours.tile_text)
                 .child(letters)
                 .into_any_element(),
-            GridContent::Image(src) => {
+            GridContent::Image { source, fallback } => {
                 let fake_icon = flashrail_core::exthost::view::ExtIcon {
-                    kind: ExtIconKind::Image(src),
+                    kind: ExtIconKind::Image(source),
                     tint: None,
                     mask: flashrail_core::exthost::view::IconMask::RoundedRectangle,
+                    fallback,
                 };
-                if let Some(pic) = self.resolve_ext_icon_asset(&fake_icon, cx) {
-                    div()
+                match self.resolve_ext_icon_asset_state(&fake_icon, cx) {
+                    ResolvedIconAsset::Loaded(pic) => div()
                         .size_full()
                         .rounded(px(6.0))
                         .overflow_hidden()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(img(pic).size_full().object_fit(if fit_cover {
-                            ObjectFit::Cover
+                        .child(
+                            img(pic)
+                                .size_full()
+                                .rounded(px(5.0))
+                                .object_fit(if fit_cover {
+                                    ObjectFit::Cover
+                                } else {
+                                    ObjectFit::Contain
+                                }),
+                        )
+                        .into_any_element(),
+                    ResolvedIconAsset::Pending => render_pending_tile(
+                        (media_h * 0.65).clamp(32.0, 72.0),
+                        px(8.0),
+                        colours,
+                    ),
+                    ResolvedIconAsset::None => {
+                        let sz = (media_h * 0.55).clamp(28.0, 48.0);
+                        if let Some(fb) = fake_icon.fallback.as_deref() {
+                            if !matches!(fb.kind, ExtIconKind::Image(_) | ExtIconKind::Asset(_)) {
+                                render_ext_icon_resolved(
+                                    fb,
+                                    sz,
+                                    &title,
+                                    ResolvedIconAsset::None,
+                                    &mut self.icons,
+                                    colours,
+                                )
+                            } else {
+                                render_monogram_tile(&title, sz, px(8.0), colours)
+                            }
                         } else {
-                            ObjectFit::Contain
-                        }))
-                        .into_any_element()
-                } else {
-                    render_monogram_tile(&title, (media_h * 0.55).clamp(28.0, 48.0), px(8.0), colours)
+                            render_monogram_tile(&title, sz, px(8.0), colours)
+                        }
+                    }
                 }
             }
             GridContent::Icon(icon) => {
-                let asset = self.resolve_ext_icon_asset(&icon, cx);
+                let asset = self.resolve_ext_icon_asset_state(&icon, cx);
                 let sz = (media_h - inset_px * 2.0).clamp(26.0, 64.0);
                 div()
                     .size_full()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(render_ext_icon(
+                    .child(render_ext_icon_resolved(
                         &icon,
                         sz,
                         &title,
@@ -495,7 +528,7 @@ impl LauncherView {
             .cursor_pointer()
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(px(GRID_CARD_GAP))
             .on_hover(cx.listener(move |view, over: &bool, _, cx| {
                 guard("hover extension grid item", || {
                     if let LauncherMode::Extension(ext) = &mut view.mode {
@@ -523,7 +556,7 @@ impl LauncherView {
                     .h(px(media_h))
                     .p(px(if is_swatch { 0.0 } else { inset_px }))
                     .rounded(px(6.0))
-                    .when(!is_swatch, |d| {
+                    .when(!is_swatch && !is_image, |d| {
                         d.bg(if colours.light {
                             hsla(0.0, 0.0, 0.0, 0.025)
                         } else {
@@ -548,6 +581,7 @@ impl LauncherView {
                             .w_full()
                             .text_center()
                             .text_size(px(12.0))
+                            .line_height(px(16.0))
                             .font_weight(if is_selected {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -563,6 +597,7 @@ impl LauncherView {
                                 .w_full()
                                 .text_center()
                                 .text_size(px(10.5))
+                                .line_height(px(14.0))
                                 .text_color(colours.meta)
                                 .truncate()
                                 .child(subtitle),

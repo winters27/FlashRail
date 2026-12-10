@@ -242,6 +242,9 @@ pub struct Core {
     pub glyph_cache: std::sync::Mutex<crate::markup::text::GlyphCache>,
     /// Per-core counter for unique atomic staging temp files.
     pub atomic_files: crate::atomic_file::AtomicFiles,
+    /// Shared SSRF-safe HTTP client and concurrency cap for remote extension images.
+    pub remote_image_client: OnceLock<Result<reqwest::Client, String>>,
+    pub remote_image_semaphore: tokio::sync::Semaphore,
     /// The preferences as `build` read them, for a start that finds them busy; taken by the start.
     started_with: std::sync::Mutex<Option<crate::preferences::Preferences>>,
     /// Set once by the app at start; absent where no supervisor runs.
@@ -467,6 +470,8 @@ impl Core {
             editor_open: crate::workers::CapturingFlag::new(),
             glyph_cache: std::sync::Mutex::new(crate::markup::text::GlyphCache::new()),
             atomic_files: crate::atomic_file::AtomicFiles::new(),
+            remote_image_client: OnceLock::new(),
+            remote_image_semaphore: tokio::sync::Semaphore::new(8),
             started_with: std::sync::Mutex::new(Some(read)),
             session_job: OnceLock::new(),
             started: AtomicBool::new(false),

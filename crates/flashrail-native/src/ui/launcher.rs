@@ -766,7 +766,7 @@ pub struct LauncherView {
     track_held: Option<(u64, f32)>,
     track_presses: u64,
     /// The window is not in front: the updates bar's sweep is drawn still.
-    sweep_still: bool,
+    pub(crate) sweep_still: bool,
     /// The question card on screen: the front question it draws, and its focus and settle.
     card: Option<(FrontQuestion, question::Card)>,
     /// The newest generation of the brain's questions drawn: an older change is not drawn.
@@ -1064,11 +1064,16 @@ impl LauncherView {
         // digits go when the keyboard does and come back only for a Ctrl still down (CB2 m3).
         let activated = cx.observe_window_activation(window, |view, window, cx| {
             guard("the window's activation", || {
-                if window.is_window_active() {
+                let active = window.is_window_active();
+                if active {
                     view.came_back(cx);
                     view.ctrl_changed((view.ctrl_reader)(), cx);
                 } else {
                     view.ctrl_changed(false, cx);
+                }
+                if view.up && view.sweep_still != !active {
+                    view.sweep_still = !active;
+                    cx.notify();
                 }
             })
         });
@@ -1440,6 +1445,13 @@ impl LauncherView {
     /// Windows asked for less motion, or stopped asking.
     pub fn set_reduce_motion(&mut self, reduce: bool) {
         self.reduce_motion = reduce;
+    }
+
+    pub fn apply_reduce_motion(&mut self, reduce: bool, cx: &mut Context<Self>) {
+        if self.reduce_motion != reduce {
+            self.reduce_motion = reduce;
+            cx.notify();
+        }
     }
 
     /// Whether the popovers move as they appear and go.
@@ -1821,7 +1833,7 @@ impl LauncherView {
     }
 
     /// Drops any GPU preview images held by embedded sub-views.
-    pub(crate) fn clear_embedded_images(&mut self, window: &mut Window, cx: &mut gpui_kit::App) {
+    pub fn clear_embedded_images(&mut self, window: &mut Window, cx: &mut gpui_kit::App) {
         if let LauncherMode::Clipboard(state) = &mut self.mode {
             state.stash_images();
             state.flush_stale_images(window, cx);
@@ -2268,10 +2280,14 @@ impl LauncherView {
         self.brain.open_settings(section);
     }
 
-    pub(crate) fn uses_modal_focus(&self) -> bool {
+    pub fn uses_modal_focus(&self) -> bool {
         self.card.is_some()
             || self.permission_ask.is_some()
-            || matches!(&self.mode, LauncherMode::Extension(ext) if ext.actions_open || ext.dropdown_open)
+            || matches!(
+                &self.mode,
+                LauncherMode::Extension(ext)
+                    if ext.actions_open || ext.dropdown_open || ext.form_open_dropdown.is_some()
+            )
             || matches!(&self.mode, LauncherMode::Selection(s) if s.panel_open || s.all_rows.len() <= 1)
             || matches!(&self.mode, LauncherMode::ScriptOutput(_))
     }
@@ -2447,7 +2463,16 @@ impl LauncherView {
                 }
                 LauncherMode::Extension(state) => {
                     state.actions_open = false;
+                    state.action_filter.clear();
+                    state.action_submenu_stack.clear();
                     state.dropdown_open = false;
+                    state.dropdown_filter.clear();
+                    state.form_open_dropdown = None;
+                    state.form_dropdown_filter.clear();
+                    state.form_dropdown_selected = 0;
+                    state.hovered_form_dropdown = None;
+                    state.form_dropdown_reveal_pending = false;
+                    state.loading_started = None;
                     state.hovered_item = None;
                     state.hovered_action = None;
                     state.hovered_dropdown = None;
@@ -2484,6 +2509,9 @@ impl LauncherView {
             perm.card.hidden();
             perm.hovered_allow = None;
             perm.settle_gen = perm.settle_gen.wrapping_add(1);
+        }
+        if let LauncherMode::Extension(state) = &mut self.mode {
+            state.drain_images_into(&mut self.ext_images_to_drop);
         }
         self.flush_ext_images(window, cx);
         self.countdown = None;
@@ -2804,6 +2832,9 @@ impl LauncherView {
         let keep = self.paths_on_screen();
         for image in self.icons.forget_but(&keep) {
             cx.drop_image(image, Some(window));
+        }
+        if let LauncherMode::Extension(state) = &mut self.mode {
+            state.drain_images_into(&mut self.ext_images_to_drop);
         }
         self.flush_ext_images(window, cx);
         self.let_go_of_grain();

@@ -674,6 +674,7 @@ pub struct ExtIcon {
     pub kind: ExtIconKind,
     pub tint: Option<ExtColor>,
     pub mask: IconMask,
+    pub fallback: Option<Box<ExtIcon>>,
 }
 
 fn drawable_url(src: &str) -> bool {
@@ -716,7 +717,7 @@ pub fn sanitize_svg_data_uri(src: &str) -> String {
 }
 
 pub fn icon_of(value: Option<&Value>, light: bool) -> Option<ExtIcon> {
-    icon_of_inner(value?, None, IconMask::None, light)
+    icon_of_inner(value?, None, IconMask::None, light, 0)
 }
 
 fn icon_of_inner(
@@ -724,7 +725,11 @@ fn icon_of_inner(
     tint: Option<ExtColor>,
     mask: IconMask,
     light: bool,
+    depth: u8,
 ) -> Option<ExtIcon> {
+    if depth > 4 {
+        return None;
+    }
     if let Some(s) = value.as_str() {
         if s.is_empty() {
             return None;
@@ -738,7 +743,12 @@ fn icon_of_inner(
         } else {
             ExtIconKind::Mark(s.to_string())
         };
-        return Some(ExtIcon { kind, tint, mask });
+        return Some(ExtIcon {
+            kind,
+            tint,
+            mask,
+            fallback: None,
+        });
     }
     let map = value.as_object()?;
     if let Some(source) = map.get("source") {
@@ -748,7 +758,15 @@ fn icon_of_inner(
             Some("roundedRectangle") => IconMask::RoundedRectangle,
             _ => mask,
         };
-        return icon_of_inner(source, next_tint, next_mask, light);
+        let mut icon = icon_of_inner(source, next_tint.clone(), next_mask, light, depth + 1)?;
+        if depth == 0 {
+            if let Some(fb_val) = map.get("fallback") {
+                if let Some(fb) = icon_of_inner(fb_val, next_tint, next_mask, light, depth + 1) {
+                    icon.fallback = Some(Box::new(fb));
+                }
+            }
+        }
+        return Some(icon);
     }
     if map.contains_key("dark") || map.contains_key("light") {
         let picked = if light {
@@ -756,14 +774,17 @@ fn icon_of_inner(
         } else {
             map.get("dark").or_else(|| map.get("light"))
         }?;
-        return icon_of_inner(picked, tint, mask, light);
+        return icon_of_inner(picked, tint, mask, light, depth + 1);
     }
     None
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GridContent {
-    Image(String),
+    Image {
+        source: String,
+        fallback: Option<Box<ExtIcon>>,
+    },
     Icon(ExtIcon),
     Swatch(ExtColor),
     Letters(String),
@@ -790,9 +811,10 @@ pub fn grid_content_of(content: Option<&Value>, title: &str, light: bool) -> Gri
     }
     match icon_of(Some(content), light) {
         Some(ExtIcon {
-            kind: ExtIconKind::Image(src),
+            kind: ExtIconKind::Image(source),
+            fallback,
             ..
-        }) => GridContent::Image(src),
+        }) => GridContent::Image { source, fallback },
         Some(icon) => GridContent::Icon(icon),
         None => letters(),
     }

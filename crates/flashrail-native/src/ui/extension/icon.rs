@@ -139,22 +139,112 @@ fn hsla_to_rgba(color: Hsla) -> (u8, u8, u8, f32) {
 }
 
 const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_RASTER_DIM: u32 = 4096;
+const MAX_RASTER_PIXELS: u64 = 4_194_304;
+
+pub fn is_safe_svg(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let lower = text.trim_start_matches('\u{feff}').to_ascii_lowercase();
+    for forbidden in [
+        "<!doctype",
+        "<!entity",
+        "<image",
+        ":image",
+        "<feimage",
+        ":feimage",
+        "&#",
+    ] {
+        if lower.contains(forbidden) {
+            return false;
+        }
+    }
+    let bytes_lc = lower.as_bytes();
+    let mut i = 0usize;
+    while i + 4 <= bytes_lc.len() {
+        if &bytes_lc[i..i + 4] == b"href" {
+            let prev_ok = i == 0 || !bytes_lc[i - 1].is_ascii_alphanumeric();
+            if prev_ok {
+                let mut j = i + 4;
+                while j < bytes_lc.len() && bytes_lc[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes_lc.len() && bytes_lc[j] == b'=' {
+                    j += 1;
+                    while j < bytes_lc.len() && bytes_lc[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < bytes_lc.len() && (bytes_lc[j] == b'"' || bytes_lc[j] == b'\'') {
+                        j += 1;
+                    }
+                    while j < bytes_lc.len() && bytes_lc[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if bytes_lc.get(j) != Some(&b'#') {
+                        return false;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+fn validate_raster_bytes(bytes: Vec<u8>, fmt: image::ImageFormat) -> Option<(Vec<u8>, ImageFormat)> {
+    let (w, h) = image::ImageReader::with_format(std::io::Cursor::new(&bytes), fmt)
+        .into_dimensions()
+        .ok()?;
+    if w == 0
+        || h == 0
+        || w > MAX_RASTER_DIM
+        || h > MAX_RASTER_DIM
+        || u64::from(w) * u64::from(h) > MAX_RASTER_PIXELS
+    {
+        return None;
+    }
+    if matches!(fmt, image::ImageFormat::Gif | image::ImageFormat::WebP) {
+        let decoded = image::load_from_memory_with_format(&bytes, fmt).ok()?;
+        let mut png = std::io::Cursor::new(Vec::new());
+        decoded.write_to(&mut png, image::ImageFormat::Png).ok()?;
+        let out = png.into_inner();
+        if out.is_empty() || out.len() > MAX_IMAGE_BYTES {
+            return None;
+        }
+        return Some((out, ImageFormat::Png));
+    }
+    let gpui_fmt = match fmt {
+        image::ImageFormat::Png => ImageFormat::Png,
+        image::ImageFormat::Jpeg => ImageFormat::Jpeg,
+        image::ImageFormat::Bmp => ImageFormat::Bmp,
+        image::ImageFormat::Ico => ImageFormat::Ico,
+        _ => return None,
+    };
+    Some((bytes, gpui_fmt))
+}
 
 pub fn decode_asset_image(bytes: Vec<u8>, ext: &str) -> Option<Arc<Image>> {
     if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
         return None;
     }
-    let format = match ext {
-        "png" => ImageFormat::Png,
-        "jpg" | "jpeg" => ImageFormat::Jpeg,
-        "gif" => ImageFormat::Gif,
-        "webp" => ImageFormat::Webp,
-        "ico" => ImageFormat::Ico,
-        "bmp" => ImageFormat::Bmp,
-        "svg" => ImageFormat::Svg,
+    if ext == "svg" {
+        if !is_safe_svg(&bytes) {
+            return None;
+        }
+        return Some(Arc::new(Image::from_bytes(ImageFormat::Svg, bytes)));
+    }
+    let img_fmt = match ext {
+        "png" => image::ImageFormat::Png,
+        "jpg" | "jpeg" => image::ImageFormat::Jpeg,
+        "gif" => image::ImageFormat::Gif,
+        "webp" => image::ImageFormat::WebP,
+        "ico" => image::ImageFormat::Ico,
+        "bmp" => image::ImageFormat::Bmp,
         _ => return None,
     };
-    Some(Arc::new(Image::from_bytes(format, bytes)))
+    let (safe_bytes, gpui_fmt) = validate_raster_bytes(bytes, img_fmt)?;
+    Some(Arc::new(Image::from_bytes(gpui_fmt, safe_bytes)))
 }
 
 pub fn decode_data_uri_image(uri: &str) -> Option<Arc<Image>> {
@@ -164,16 +254,16 @@ pub fn decode_data_uri_image(uri: &str) -> Option<Arc<Image>> {
     let rest = uri.strip_prefix("data:")?;
     let (meta, payload) = rest.split_once(',')?;
     let lower = meta.to_ascii_lowercase();
-    let format = if lower.starts_with("image/png") {
-        ImageFormat::Png
+    let ext = if lower.starts_with("image/png") {
+        "png"
     } else if lower.starts_with("image/jpeg") || lower.starts_with("image/jpg") {
-        ImageFormat::Jpeg
+        "jpg"
     } else if lower.starts_with("image/webp") {
-        ImageFormat::Webp
+        "webp"
     } else if lower.starts_with("image/gif") {
-        ImageFormat::Gif
+        "gif"
     } else if lower.starts_with("image/svg+xml") {
-        ImageFormat::Svg
+        "svg"
     } else {
         return None;
     };
@@ -182,10 +272,7 @@ pub fn decode_data_uri_image(uri: &str) -> Option<Arc<Image>> {
     } else {
         percent_decode(payload).into_bytes()
     };
-    if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
-        return None;
-    }
-    Some(Arc::new(Image::from_bytes(format, bytes)))
+    decode_asset_image(bytes, ext)
 }
 
 fn decode_base64(input: &str) -> Option<Vec<u8>> {
@@ -339,6 +426,62 @@ fn render_custom_shape(mark: &str, size_px: f32, ink: Hsla, colours: &RowColours
     None
 }
 
+pub enum ResolvedIconAsset {
+    Loaded(Arc<Image>),
+    Pending,
+    None,
+}
+
+pub fn render_pending_tile(size_px: f32, radius: gpui_kit::Pixels, colours: &RowColours) -> AnyElement {
+    div()
+        .size(px(size_px))
+        .flex_none()
+        .rounded(radius)
+        .bg(if colours.light {
+            hsla(0.0, 0.0, 0.0, 0.05)
+        } else {
+            hsla(0.0, 0.0, 1.0, 0.06)
+        })
+        .border_1()
+        .border_color(colours.hairline)
+        .into_any_element()
+}
+
+pub fn render_ext_icon_resolved(
+    icon: &ExtIcon,
+    size_px: f32,
+    fallback_title: &str,
+    asset: ResolvedIconAsset,
+    icons: &mut Icons,
+    colours: &RowColours,
+) -> AnyElement {
+    let radius = match icon.mask {
+        IconMask::Circle => px(size_px / 2.0),
+        IconMask::RoundedRectangle => px((size_px * 0.25).clamp(4.0, 8.0)),
+        IconMask::None => px(4.0),
+    };
+    match (&icon.kind, asset) {
+        (ExtIconKind::Asset(_) | ExtIconKind::Image(_), ResolvedIconAsset::Pending) => {
+            render_pending_tile(size_px, radius, colours)
+        }
+        (ExtIconKind::Asset(_) | ExtIconKind::Image(_), ResolvedIconAsset::Loaded(pic)) => {
+            render_ext_icon(icon, size_px, fallback_title, Some(pic), icons, colours)
+        }
+        (ExtIconKind::Asset(_) | ExtIconKind::Image(_), ResolvedIconAsset::None) => {
+            if let Some(fb) = icon.fallback.as_deref() {
+                if !matches!(fb.kind, ExtIconKind::Image(_) | ExtIconKind::Asset(_)) {
+                    return render_ext_icon(fb, size_px, fallback_title, None, icons, colours);
+                }
+            }
+            render_monogram_tile(fallback_title, size_px, radius, colours)
+        }
+        (_, ResolvedIconAsset::Loaded(pic)) => {
+            render_ext_icon(icon, size_px, fallback_title, Some(pic), icons, colours)
+        }
+        _ => render_ext_icon(icon, size_px, fallback_title, None, icons, colours),
+    }
+}
+
 pub fn render_ext_icon(
     icon: &ExtIcon,
     size_px: f32,
@@ -469,4 +612,31 @@ pub fn render_monogram_tile(
         .text_color(colours.meta)
         .child(SharedString::from(ch.to_string()))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn svg_safety_filter_rejects_external_image_unc_and_entity_smuggling() {
+        for bad in [
+            "<svg xmlns='http://www.w3.org/2000/svg'><image href='\\\\attacker\\share\\a.png'/></svg>",
+            "<svg xmlns='http://www.w3.org/2000/svg'><svg:image xlink:href='C:\\secret.png'/></svg>",
+            "<svg xmlns='http://www.w3.org/2000/svg'><filter><feImage href='file:///etc/passwd'/></filter></svg>",
+            "<!DOCTYPE svg [<!ENTITY x SYSTEM 'file:///C:/win.ini'>]><svg>&x;</svg>",
+            "<svg><a href='https://evil.example'><rect/></a></svg>",
+            "<svg><&#x69;mage href='\\\\127.0.0.1\\x'/></svg>",
+        ] {
+            assert!(!is_safe_svg(bad.as_bytes()), "must reject: {bad}");
+            assert!(decode_asset_image(bad.as_bytes().to_vec(), "svg").is_none());
+        }
+        for good in [
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M0 0h16v16H0z'/></svg>",
+            "<svg xmlns='http://www.w3.org/2000/svg'><defs><path id='p' d='M1 1h2'/></defs><use href='#p'/></svg>",
+        ] {
+            assert!(is_safe_svg(good.as_bytes()), "must accept: {good}");
+            assert!(decode_asset_image(good.as_bytes().to_vec(), "svg").is_some());
+        }
+    }
 }

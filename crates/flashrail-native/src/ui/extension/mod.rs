@@ -7,17 +7,18 @@ pub mod grid;
 pub mod icon;
 pub mod list;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flashrail_core::ai::approval::Asking;
 use flashrail_core::exthost::api::UiEvent;
 use flashrail_core::exthost::view::{
-    collect_actions, dropdown_of, empty_view_node_of, find_action_for, form_link_accessory_of,
-    grid_aspect_ratio, grid_columns, items_of, pagination_of, prop_str, root_kind, rows_of,
-    search_props, shortcut_keys, toast_actions, ActionEntry, DropdownOption, DropdownSpec,
-    ExtIcon, ExtIconKind, FlatRow, NodeId, RootKind, ViewTree, THROTTLE_MS,
+    collect_actions, dropdown_of, empty_view_node_of, find_action_for, form_fields_of,
+    form_link_accessory_of, grid_aspect_ratio, grid_columns, items_of, pagination_of, prop_str,
+    root_kind, rows_of, search_props, shortcut_keys, toast_actions, ActionEntry, DropdownOption,
+    DropdownSpec, ExtIcon, ExtIconKind, FlatRow, FormFieldKind, NodeId, RootKind, ViewTree,
+    THROTTLE_MS,
 };
 use flashrail_core::launcher::enter::ExtensionLaunch;
 use flashrail_core::launcher::footer;
@@ -35,7 +36,8 @@ use serde_json::{json, Map, Value};
 
 use crate::ui::extension::grid::{ensure_grid_item_visible, grid_step_vertical};
 use crate::ui::extension::icon::{
-    decode_asset_image, decode_data_uri_image, render_ext_icon, render_phosphor_mark,
+    decode_asset_image, decode_data_uri_image, render_ext_icon_resolved, render_phosphor_mark,
+    ResolvedIconAsset,
 };
 use crate::ui::extension::list::ensure_list_item_visible;
 use crate::ui::guard::{guard, polled};
@@ -46,6 +48,8 @@ use crate::ui::launcher::{
 
 const HUD_DURATION: Duration = Duration::from_millis(2200);
 const NOTICE_DURATION: Duration = Duration::from_millis(3000);
+const REMOTE_RETRY_COOLDOWN: Duration = Duration::from_secs(15);
+const IMAGE_CACHE_CAP: usize = 256;
 const CONFIGURE_ACTION_ID: i64 = i64::MIN + 1;
 const DEFAULT_DROPDOWN_STORE_KEY: &str = "searchBarAccessory";
 
@@ -61,6 +65,7 @@ pub struct ActiveToast {
 pub enum AssetSlot {
     Pending,
     Loaded(Arc<Image>),
+    TransientFail(Instant),
     Missing,
 }
 
@@ -88,6 +93,7 @@ pub struct ExtensionState {
     pub nav_pop: Option<String>,
     pub crashed: Option<String>,
     pub status_notice: Option<String>,
+    pub status_notice_is_error: bool,
     pub status_notice_gen: u64,
     pub toast: Option<ActiveToast>,
     pub hud: Option<String>,
@@ -129,6 +135,11 @@ pub struct ExtensionState {
     pub form_subs: HashMap<String, Subscription>,
     pub form_password_shown: HashSet<String>,
     pub form_open_dropdown: Option<String>,
+    pub form_dropdown_selected: usize,
+    pub form_dropdown_filter: String,
+    pub form_dropdown_scroll: ScrollHandle,
+    pub hovered_form_dropdown: Option<usize>,
+    pub form_dropdown_reveal_pending: bool,
     pub form_autofocused: bool,
     pub form_focus: FocusHandle,
     pub form_focus_index: usize,
@@ -140,8 +151,13 @@ pub struct ExtensionState {
     pub meta_scroll: ScrollHandle,
     pub form_scroll: ScrollHandle,
 
+    pub loading_started: Option<Instant>,
     pub assets: HashMap<String, AssetSlot>,
+    pub asset_order: VecDeque<String>,
+    pub remote_images: HashMap<String, AssetSlot>,
+    pub remote_image_order: VecDeque<String>,
     pub data_uris: HashMap<String, Option<Arc<Image>>>,
+    pub data_uri_order: VecDeque<String>,
 }
 
 impl ExtensionState {
@@ -164,6 +180,7 @@ impl ExtensionState {
             nav_pop: None,
             crashed: None,
             status_notice: None,
+            status_notice_is_error: false,
             status_notice_gen: 0,
             toast: None,
             hud: None,
@@ -200,6 +217,11 @@ impl ExtensionState {
             form_subs: HashMap::new(),
             form_password_shown: HashSet::new(),
             form_open_dropdown: None,
+            form_dropdown_selected: 0,
+            form_dropdown_filter: String::new(),
+            form_dropdown_scroll: ScrollHandle::new(),
+            hovered_form_dropdown: None,
+            form_dropdown_reveal_pending: false,
             form_autofocused: false,
             form_focus,
             form_focus_index: 0,
@@ -209,8 +231,13 @@ impl ExtensionState {
             detail_scroll: ScrollHandle::new(),
             meta_scroll: ScrollHandle::new(),
             form_scroll: ScrollHandle::new(),
+            loading_started: None,
             assets: HashMap::new(),
+            asset_order: VecDeque::new(),
+            remote_images: HashMap::new(),
+            remote_image_order: VecDeque::new(),
             data_uris: HashMap::new(),
+            data_uri_order: VecDeque::new(),
         }
     }
 
@@ -333,11 +360,19 @@ impl ExtensionState {
     }
 
     pub fn drain_images_into(&mut self, sink: &mut Vec<Arc<Image>>) {
+        self.asset_order.clear();
         for (_, slot) in self.assets.drain() {
             if let AssetSlot::Loaded(img) = slot {
                 sink.push(img);
             }
         }
+        self.remote_image_order.clear();
+        for (_, slot) in self.remote_images.drain() {
+            if let AssetSlot::Loaded(img) = slot {
+                sink.push(img);
+            }
+        }
+        self.data_uri_order.clear();
         for (_, maybe) in self.data_uris.drain() {
             if let Some(img) = maybe {
                 sink.push(img);
@@ -389,7 +424,12 @@ fn builtin_callback_arg(tag: &str, props: &Map<String, Value>) -> Option<Value> 
     }
 }
 
-fn scroll_handle_to_index(handle: &ScrollHandle, idx: usize, row_h: f32, viewport_h: f32) {
+pub(super) fn scroll_handle_to_index(
+    handle: &ScrollHandle,
+    idx: usize,
+    row_h: f32,
+    viewport_h: f32,
+) {
     let top = idx as f32 * row_h;
     let bottom = top + row_h;
     let cur = -f32::from(handle.offset().y);
@@ -403,7 +443,7 @@ fn scroll_handle_to_index(handle: &ScrollHandle, idx: usize, row_h: f32, viewpor
 }
 
 impl LauncherView {
-    pub(crate) fn open_extension(
+    pub fn open_extension(
         &mut self,
         launch: ExtensionLaunch,
         window: &mut Window,
@@ -491,6 +531,7 @@ impl LauncherView {
                     && matches!(ext.root_kind(), Some(RootKind::List | RootKind::Grid) | None)
                     && !ext.actions_open
                     && !ext.dropdown_open
+                    && ext.form_open_dropdown.is_none()
                     && self.permission_ask.is_none();
                 (
                     ext.pending_field_sync.take(),
@@ -523,9 +564,27 @@ impl LauncherView {
         message: impl Into<String>,
         cx: &mut Context<Self>,
     ) {
+        self.extension_set_notice_styled(message, false, cx);
+    }
+
+    pub(crate) fn extension_set_error_notice(
+        &mut self,
+        message: impl Into<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.extension_set_notice_styled(message, true, cx);
+    }
+
+    fn extension_set_notice_styled(
+        &mut self,
+        message: impl Into<String>,
+        is_error: bool,
+        cx: &mut Context<Self>,
+    ) {
         let gen = match &mut self.mode {
             LauncherMode::Extension(ext) => {
                 ext.status_notice = Some(message.into());
+                ext.status_notice_is_error = is_error;
                 ext.status_notice_gen += 1;
                 ext.status_notice_gen
             }
@@ -538,6 +597,7 @@ impl LauncherView {
                     if let LauncherMode::Extension(ext) = &mut view.mode {
                         if ext.status_notice_gen == gen {
                             ext.status_notice = None;
+                            ext.status_notice_is_error = false;
                             cx.notify();
                         }
                     }
@@ -616,6 +676,27 @@ impl LauncherView {
                     } else {
                         ext.version += 1;
                         let next_kind = ext.root_kind();
+                        if next_kind != Some(RootKind::Form) {
+                            ext.form_open_dropdown = None;
+                            ext.form_dropdown_filter.clear();
+                            ext.form_dropdown_selected = 0;
+                            ext.hovered_form_dropdown = None;
+                            ext.form_dropdown_reveal_pending = false;
+                        } else if let Some(open_key) = ext.form_open_dropdown.as_deref() {
+                            let still_dropdown = ext.tree.top().is_some_and(|root| {
+                                form_fields_of(&ext.tree, root).iter().any(|f| {
+                                    f.key == open_key
+                                        && matches!(f.kind, FormFieldKind::Dropdown { .. })
+                                })
+                            });
+                            if !still_dropdown {
+                                ext.form_open_dropdown = None;
+                                ext.form_dropdown_filter.clear();
+                                ext.form_dropdown_selected = 0;
+                                ext.hovered_form_dropdown = None;
+                                ext.form_dropdown_reveal_pending = false;
+                            }
+                        }
                         if prev_kind != next_kind
                             && matches!(next_kind, Some(RootKind::List | RootKind::Grid))
                         {
@@ -771,6 +852,12 @@ impl LauncherView {
                         ext.form_autofocused = false;
                         ext.form_focus_index = 0;
                         ext.form_open_dropdown = None;
+                        ext.form_dropdown_selected = 0;
+                        ext.form_dropdown_filter.clear();
+                        ext.hovered_form_dropdown = None;
+                        ext.form_dropdown_reveal_pending = false;
+                        ext.status_notice_is_error = false;
+                        ext.loading_started = None;
                         ext.form_values.clear();
                         ext.form_synced_controlled.clear();
                         ext.form_tag_cursor.clear();
@@ -834,6 +921,11 @@ impl LauncherView {
                     });
                     ext.actions_open = false;
                     ext.dropdown_open = false;
+                    ext.form_open_dropdown = None;
+                    ext.form_dropdown_filter.clear();
+                    ext.hovered_form_dropdown = None;
+                    ext.form_dropdown_reveal_pending = false;
+                    ext.loading_started = None;
                 }
                 cx.notify();
             }
@@ -1212,89 +1304,239 @@ impl LauncherView {
         self.launch_by_id(cmd_id, cx);
     }
 
-    pub(crate) fn resolve_ext_icon_asset(
+    pub fn open_markdown_link(&mut self, url: String, cx: &mut Context<Self>) {
+        let session = match &self.mode {
+            LauncherMode::Extension(ext) => Some(ext.session.clone()),
+            _ => None,
+        };
+        let ans = self.brain.open_url(url);
+        cx.spawn(async move |weak, cx| {
+            polled("open extension markdown link", async move {
+                if let Err(why) = ans.await {
+                    let _ = weak.update(cx, |view, cx| {
+                        let same = match (&view.mode, &session) {
+                            (LauncherMode::Extension(ext), Some(s)) => &ext.session == s,
+                            _ => false,
+                        };
+                        if same {
+                            view.extension_set_error_notice(why, cx);
+                        }
+                    });
+                }
+            })
+            .await
+        })
+        .detach();
+    }
+
+    pub(crate) fn resolve_ext_icon_asset_state(
         &mut self,
         icon: &ExtIcon,
         cx: &mut Context<Self>,
-    ) -> Option<Arc<Image>> {
+    ) -> ResolvedIconAsset {
+        if !self.up {
+            return ResolvedIconAsset::None;
+        }
         match &icon.kind {
             ExtIconKind::Image(src) => {
-                if !src.to_ascii_lowercase().starts_with("data:") {
-                    return None;
-                }
-                let LauncherMode::Extension(ext) = &mut self.mode else {
-                    return None;
-                };
-                if let Some(cached) = ext.data_uris.get(src) {
-                    return cached.clone();
-                }
-                let decoded = decode_data_uri_image(src);
-                if ext.data_uris.len() >= 256 {
-                    for (_, prev) in ext.data_uris.drain() {
-                        if let Some(img) = prev {
+                let lower = src.to_ascii_lowercase();
+                if lower.starts_with("data:") {
+                    let LauncherMode::Extension(ext) = &mut self.mode else {
+                        return ResolvedIconAsset::None;
+                    };
+                    if let Some(cached) = ext.data_uris.get(src) {
+                        return match cached {
+                            Some(img) => ResolvedIconAsset::Loaded(img.clone()),
+                            None => ResolvedIconAsset::None,
+                        };
+                    }
+                    let decoded = decode_data_uri_image(src);
+                    while ext.data_uris.len() >= IMAGE_CACHE_CAP {
+                        let Some(oldest) = ext.data_uri_order.pop_front() else {
+                            break;
+                        };
+                        if let Some(Some(img)) = ext.data_uris.remove(&oldest) {
                             self.ext_images_to_drop.push(img);
                         }
                     }
-                }
-                ext.data_uris.insert(src.clone(), decoded.clone());
-                decoded
-            }
-            ExtIconKind::Asset(name) => {
-                let (session, should_fetch, existing) = {
-                    let LauncherMode::Extension(ext) = &mut self.mode else {
-                        return None;
+                    ext.data_uri_order.push_back(src.clone());
+                    ext.data_uris.insert(src.clone(), decoded.clone());
+                    return match decoded {
+                        Some(img) => ResolvedIconAsset::Loaded(img),
+                        None => ResolvedIconAsset::None,
                     };
-                    match ext.assets.get(name) {
-                        Some(AssetSlot::Loaded(img)) => return Some(img.clone()),
-                        Some(AssetSlot::Pending) | Some(AssetSlot::Missing) => return None,
-                        None => {
-                            ext.assets.insert(name.clone(), AssetSlot::Pending);
-                            (ext.session.clone(), true, None)
+                }
+                if !lower.starts_with("http://") && !lower.starts_with("https://") {
+                    return ResolvedIconAsset::None;
+                }
+                let now = cx.background_executor().now();
+                let session = {
+                    let LauncherMode::Extension(ext) = &mut self.mode else {
+                        return ResolvedIconAsset::None;
+                    };
+                    match ext.remote_images.get(src) {
+                        Some(AssetSlot::Loaded(img)) => {
+                            return ResolvedIconAsset::Loaded(img.clone());
+                        }
+                        Some(AssetSlot::Pending) => return ResolvedIconAsset::Pending,
+                        Some(AssetSlot::Missing) => return ResolvedIconAsset::None,
+                        Some(AssetSlot::TransientFail(when))
+                            if now.saturating_duration_since(*when) < REMOTE_RETRY_COOLDOWN =>
+                        {
+                            return ResolvedIconAsset::None;
+                        }
+                        Some(AssetSlot::TransientFail(_)) | None => {
+                            let is_new = !ext.remote_images.contains_key(src);
+                            if is_new && ext.remote_images.len() >= IMAGE_CACHE_CAP {
+                                let mut tries = ext.remote_image_order.len();
+                                while ext.remote_images.len() >= IMAGE_CACHE_CAP && tries > 0 {
+                                    tries -= 1;
+                                    let Some(oldest) = ext.remote_image_order.pop_front() else {
+                                        break;
+                                    };
+                                    if matches!(
+                                        ext.remote_images.get(&oldest),
+                                        Some(AssetSlot::Pending)
+                                    ) {
+                                        ext.remote_image_order.push_back(oldest);
+                                        continue;
+                                    }
+                                    if let Some(AssetSlot::Loaded(img)) =
+                                        ext.remote_images.remove(&oldest)
+                                    {
+                                        self.ext_images_to_drop.push(img);
+                                    }
+                                }
+                                if ext.remote_images.len() >= IMAGE_CACHE_CAP {
+                                    return ResolvedIconAsset::Pending;
+                                }
+                            }
+                            if is_new {
+                                ext.remote_image_order.push_back(src.clone());
+                            }
+                            ext.remote_images.insert(src.clone(), AssetSlot::Pending);
+                            ext.session.clone()
                         }
                     }
                 };
-                if should_fetch {
-                    let asset_name = name.clone();
-                    let ans = self
-                        .brain
-                        .extension_asset_raw(session.clone(), asset_name.clone());
-                    cx.spawn(async move |weak, cx| {
-                        polled("load extension asset", async move {
-                            let res = ans.await;
-                            let _ = weak.update(cx, |view, cx| {
-                                let LauncherMode::Extension(ext) = &mut view.mode else {
-                                    return;
-                                };
-                                if ext.session != session {
-                                    return;
-                                }
-                                let slot = match res {
-                                    Ok(Some((bytes, ext_name))) => {
-                                        match decode_asset_image(bytes, &ext_name) {
-                                            Some(img) => AssetSlot::Loaded(img),
-                                            None => AssetSlot::Missing,
-                                        }
-                                    }
-                                    _ => AssetSlot::Missing,
-                                };
-                                if ext.assets.len() >= 256 {
-                                    for (_, prev) in ext.assets.drain() {
-                                        if let AssetSlot::Loaded(img) = prev {
-                                            view.ext_images_to_drop.push(img);
-                                        }
+                let url = src.clone();
+                let ans = self.brain.extension_remote_image(url.clone());
+                cx.spawn(async move |weak, cx| {
+                    polled("load extension remote image", async move {
+                        let res = ans.await;
+                        let _ = weak.update(cx, |view, cx| {
+                            let LauncherMode::Extension(ext) = &mut view.mode else {
+                                return;
+                            };
+                            if ext.session != session {
+                                return;
+                            }
+                            if !matches!(ext.remote_images.get(&url), Some(AssetSlot::Pending)) {
+                                return;
+                            }
+                            let slot = match res {
+                                Ok(Some((bytes, ext_name))) => {
+                                    match decode_asset_image(bytes, &ext_name) {
+                                        Some(img) => AssetSlot::Loaded(img),
+                                        None => AssetSlot::Missing,
                                     }
                                 }
-                                ext.assets.insert(asset_name, slot);
-                                cx.notify();
-                            });
-                        })
-                        .await
+                                Ok(None) => AssetSlot::Missing,
+                                Err(_) => AssetSlot::TransientFail(cx.background_executor().now()),
+                            };
+                            if let Some(AssetSlot::Loaded(prev)) =
+                                ext.remote_images.insert(url, slot)
+                            {
+                                view.ext_images_to_drop.push(prev);
+                            }
+                            cx.notify();
+                        });
                     })
-                    .detach();
-                }
-                existing
+                    .await
+                })
+                .detach();
+                ResolvedIconAsset::Pending
             }
-            ExtIconKind::Glyph(_) | ExtIconKind::Mark(_) => None,
+            ExtIconKind::Asset(name) => {
+                let session = {
+                    let LauncherMode::Extension(ext) = &mut self.mode else {
+                        return ResolvedIconAsset::None;
+                    };
+                    match ext.assets.get(name) {
+                        Some(AssetSlot::Loaded(img)) => {
+                            return ResolvedIconAsset::Loaded(img.clone());
+                        }
+                        Some(AssetSlot::Pending) => return ResolvedIconAsset::Pending,
+                        Some(AssetSlot::Missing) | Some(AssetSlot::TransientFail(_)) => {
+                            return ResolvedIconAsset::None;
+                        }
+                        None => {
+                            if ext.assets.len() >= IMAGE_CACHE_CAP {
+                                let mut tries = ext.asset_order.len();
+                                while ext.assets.len() >= IMAGE_CACHE_CAP && tries > 0 {
+                                    tries -= 1;
+                                    let Some(oldest) = ext.asset_order.pop_front() else {
+                                        break;
+                                    };
+                                    if matches!(ext.assets.get(&oldest), Some(AssetSlot::Pending)) {
+                                        ext.asset_order.push_back(oldest);
+                                        continue;
+                                    }
+                                    if let Some(AssetSlot::Loaded(img)) = ext.assets.remove(&oldest)
+                                    {
+                                        self.ext_images_to_drop.push(img);
+                                    }
+                                }
+                                if ext.assets.len() >= IMAGE_CACHE_CAP {
+                                    return ResolvedIconAsset::Pending;
+                                }
+                            }
+                            ext.asset_order.push_back(name.clone());
+                            ext.assets.insert(name.clone(), AssetSlot::Pending);
+                            ext.session.clone()
+                        }
+                    }
+                };
+                let asset_name = name.clone();
+                let ans = self
+                    .brain
+                    .extension_asset_raw(session.clone(), asset_name.clone());
+                cx.spawn(async move |weak, cx| {
+                    polled("load extension asset", async move {
+                        let res = ans.await;
+                        let _ = weak.update(cx, |view, cx| {
+                            let LauncherMode::Extension(ext) = &mut view.mode else {
+                                return;
+                            };
+                            if ext.session != session {
+                                return;
+                            }
+                            if !matches!(ext.assets.get(&asset_name), Some(AssetSlot::Pending)) {
+                                return;
+                            }
+                            let slot = match res {
+                                Ok(Some((bytes, ext_name))) => {
+                                    match decode_asset_image(bytes, &ext_name) {
+                                        Some(img) => AssetSlot::Loaded(img),
+                                        None => AssetSlot::Missing,
+                                    }
+                                }
+                                _ => AssetSlot::Missing,
+                            };
+                            if let Some(AssetSlot::Loaded(prev)) =
+                                ext.assets.insert(asset_name, slot)
+                            {
+                                view.ext_images_to_drop.push(prev);
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .await
+                })
+                .detach();
+                ResolvedIconAsset::Pending
+            }
+            ExtIconKind::Glyph(_) | ExtIconKind::Mark(_) => ResolvedIconAsset::None,
         }
     }
 
@@ -1326,17 +1568,24 @@ impl LauncherView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let (is_crashed, actions_open, dropdown_open, root_kind_opt, extension_slug) =
-            match &self.mode {
-                LauncherMode::Extension(ext) => (
-                    ext.crashed.is_some(),
-                    ext.actions_open,
-                    ext.dropdown_open,
-                    ext.root_kind(),
-                    ext.extension.clone(),
-                ),
-                _ => return false,
-            };
+        let (
+            is_crashed,
+            actions_open,
+            dropdown_open,
+            form_dropdown_open,
+            root_kind_opt,
+            extension_slug,
+        ) = match &self.mode {
+            LauncherMode::Extension(ext) => (
+                ext.crashed.is_some(),
+                ext.actions_open,
+                ext.dropdown_open,
+                ext.form_open_dropdown.is_some(),
+                ext.root_kind(),
+                ext.extension.clone(),
+            ),
+            _ => return false,
+        };
 
         let plain = !input.ctrl && !input.alt && !input.shift && !input.meta;
 
@@ -1372,6 +1621,9 @@ impl LauncherView {
         if dropdown_open {
             return self.extension_dropdown_key(input, window, cx);
         }
+        if form_dropdown_open {
+            return self.extension_form_dropdown_key(input, window, cx);
+        }
 
         if self.is_actions_chord(input) {
             if let LauncherMode::Extension(ext) = &mut self.mode {
@@ -1380,6 +1632,9 @@ impl LauncherView {
                 ext.action_selected = 0;
                 ext.action_submenu_stack.clear();
                 ext.action_scroll.set_offset(point(px(0.0), px(0.0)));
+                ext.form_open_dropdown = None;
+                ext.form_dropdown_filter.clear();
+                ext.hovered_form_dropdown = None;
             }
             cx.notify();
             return true;
@@ -1431,15 +1686,7 @@ impl LauncherView {
                     return true;
                 }
                 if input.key == "Escape" {
-                    let had_open = match &mut self.mode {
-                        LauncherMode::Extension(ext) => ext.form_open_dropdown.take().is_some(),
-                        _ => false,
-                    };
-                    if had_open {
-                        cx.notify();
-                    } else {
-                        self.extension_step_back(window, cx);
-                    }
+                    self.extension_step_back(window, cx);
                     return true;
                 }
                 if input.key == "Tab" && !input.ctrl && !input.alt && !input.meta {
@@ -1990,13 +2237,16 @@ impl LauncherView {
     ) -> AnyElement {
         let (loading, dropdown, active_val, form_link) = match &self.mode {
             LauncherMode::Extension(ext) => {
-                let sp = search_props(ext.tree.top());
+                let top = ext.tree.top();
+                let sp = search_props(top);
                 let dd = ext.current_dropdown(colours.light);
-                let link = ext
-                    .tree
-                    .top()
-                    .and_then(|top| form_link_accessory_of(&ext.tree, top));
-                (sp.loading, dd, ext.dropdown_value.clone(), link)
+                let link = top.and_then(|top| form_link_accessory_of(&ext.tree, top));
+                (
+                    (sp.loading || top.is_none()) && ext.crashed.is_none(),
+                    dd,
+                    ext.dropdown_value.clone(),
+                    link,
+                )
             }
             _ => return div().into_any_element(),
         };
@@ -2081,8 +2331,8 @@ impl LauncherView {
                 }
             });
             let icon_el = current.and_then(|o| o.icon.as_ref()).map(|ic| {
-                let asset = self.resolve_ext_icon_asset(ic, cx);
-                render_ext_icon(ic, 14.0, &label, asset, &mut self.icons, colours)
+                let asset = self.resolve_ext_icon_asset_state(ic, cx);
+                render_ext_icon_resolved(ic, 14.0, &label, asset, &mut self.icons, colours)
             });
             let caret = render_phosphor_mark(
                 "caret-down",
@@ -2198,11 +2448,12 @@ impl LauncherView {
                 .and_then(pagination_of)
                 .is_some_and(|p| p.has_more);
             let rows = ext.visible_rows();
+            let loading = (sp.loading || top.is_none()) && ext.crashed.is_none();
             (
                 ext.crashed.clone(),
                 top,
                 rows,
-                sp.loading,
+                loading,
                 has_more,
                 ext.hud.clone(),
                 ext.detail_scroll.clone(),
@@ -2263,14 +2514,84 @@ impl LauncherView {
             self.render_extension_empty_view(None, true, viewport, colours, cx)
         };
 
-        let loading_bar = loading.then(|| {
+        let now = cx.background_executor().now();
+        let loading_started = if loading {
+            let started = match &mut self.mode {
+                LauncherMode::Extension(ext) => {
+                    if ext.loading_started.is_none() {
+                        ext.loading_started = Some(now);
+                    }
+                    ext.loading_started.unwrap_or(now)
+                }
+                _ => now,
+            };
+            if !self.reduce_motion() && self.up && !self.sweep_still {
+                window.request_animation_frame();
+            }
+            Some(started)
+        } else {
+            if let LauncherMode::Extension(ext) = &mut self.mode {
+                ext.loading_started = None;
+            }
+            None
+        };
+
+        let loading_bar = loading_started.map(|started| {
+            let track_w = (across - 16.0).max(80.0);
+            let still = self.reduce_motion() || self.sweep_still;
+            let (left, width, alpha) = flashrail_core::launcher::updates::bar_piece(
+                track_w,
+                None,
+                still,
+                now.duration_since(started),
+            );
+            let fill = if colours.light {
+                colours.accent_bright
+            } else {
+                colours.accent
+            };
+            let peak = if colours.light { alpha } else { alpha * 0.65 };
+            let piece = if still {
+                div()
+                    .id("ext-loading-bar-piece")
+                    .absolute()
+                    .top_0()
+                    .left(px(left))
+                    .h_full()
+                    .w(px(width))
+                    .rounded_full()
+                    .bg(fill.opacity(peak))
+            } else {
+                div()
+                    .id("ext-loading-bar-piece")
+                    .absolute()
+                    .top_0()
+                    .left(px(left))
+                    .h_full()
+                    .w(px(width))
+                    .flex()
+                    .child(div().flex_1().h_full().bg(gpui_kit::linear_gradient(
+                        90.,
+                        gpui_kit::linear_color_stop(fill.opacity(0.0), 0.),
+                        gpui_kit::linear_color_stop(fill.opacity(peak), 1.),
+                    )))
+                    .child(div().flex_1().h_full().bg(gpui_kit::linear_gradient(
+                        90.,
+                        gpui_kit::linear_color_stop(fill.opacity(peak), 0.),
+                        gpui_kit::linear_color_stop(fill.opacity(0.0), 1.),
+                    )))
+            };
             div()
+                .id("ext-loading-bar")
                 .absolute()
                 .top_0()
-                .left_0()
-                .w(gpui_kit::relative(0.38))
+                .left(px(8.0))
+                .right(px(8.0))
                 .h(px(2.0))
-                .bg(colours.accent)
+                .overflow_hidden()
+                .rounded_full()
+                .bg(colours.accent.opacity(0.05))
+                .child(piece)
         });
 
         let hud_overlay = hud.map(|text| {
@@ -2314,8 +2635,12 @@ impl LauncherView {
         colours: &RowColours,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (actions_open, dropdown_open) = match &self.mode {
-            LauncherMode::Extension(ext) => (ext.actions_open, ext.dropdown_open),
+        let (actions_open, dropdown_open, form_dropdown_open) = match &self.mode {
+            LauncherMode::Extension(ext) => (
+                ext.actions_open,
+                ext.dropdown_open,
+                ext.form_open_dropdown.is_some(),
+            ),
             _ => return None,
         };
         let viewport = (frame_height - SEARCH_HEIGHT - 1.0 - CHIN_HEIGHT).max(160.0);
@@ -2326,6 +2651,9 @@ impl LauncherView {
             return Some(
                 self.render_extension_dropdown_popover(frame_height, viewport, colours, cx),
             );
+        }
+        if form_dropdown_open {
+            return Some(self.render_form_dropdown_popover(frame_height, viewport, colours, cx));
         }
         None
     }
@@ -2527,8 +2855,8 @@ impl LauncherView {
                 colours.text
             };
             let icon_el = entry.icon(colours.light).map(|ic| {
-                let asset = self.resolve_ext_icon_asset(&ic, cx);
-                render_ext_icon(&ic, 15.0, &entry.title, asset, &mut self.icons, colours)
+                let asset = self.resolve_ext_icon_asset_state(&ic, cx);
+                render_ext_icon_resolved(&ic, 15.0, &entry.title, asset, &mut self.icons, colours)
             });
             let caps = if let Some(sc) = entry.shortcut.as_ref() {
                 chord_caps(&shortcut_keys(sc), *colours, true)
@@ -2616,10 +2944,40 @@ impl LauncherView {
             .left_0()
             .w_full()
             .h(px(frame_height))
+            .occlude()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|view, _: &MouseDownEvent, _, cx| {
                     guard("close extension actions on scrim click", || {
+                        cx.stop_propagation();
+                        if let LauncherMode::Extension(ext) = &mut view.mode {
+                            ext.actions_open = false;
+                            ext.action_filter.clear();
+                            ext.action_submenu_stack.clear();
+                        }
+                        cx.notify();
+                    })
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|view, _: &MouseDownEvent, _, cx| {
+                    guard("close extension actions on scrim right click", || {
+                        cx.stop_propagation();
+                        if let LauncherMode::Extension(ext) = &mut view.mode {
+                            ext.actions_open = false;
+                            ext.action_filter.clear();
+                            ext.action_submenu_stack.clear();
+                        }
+                        cx.notify();
+                    })
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|view, _: &MouseDownEvent, _, cx| {
+                    guard("close extension actions on scrim middle click", || {
+                        cx.stop_propagation();
                         if let LauncherMode::Extension(ext) = &mut view.mode {
                             ext.actions_open = false;
                             ext.action_filter.clear();
@@ -2647,6 +3005,16 @@ impl LauncherView {
                     .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         guard("keep extension actions open", || cx.stop_propagation())
+                    })
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                        guard("keep extension actions open on right click", || {
+                            cx.stop_propagation()
+                        })
+                    })
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+                        guard("keep extension actions open on middle click", || {
+                            cx.stop_propagation()
+                        })
                     })
                     .child(
                         div()
@@ -2794,8 +3162,8 @@ impl LauncherView {
             let is_hov = hovered == Some(idx);
             let is_active = active_val.as_deref() == Some(opt.value.as_str());
             let icon_el = opt.icon.as_ref().map(|ic| {
-                let asset = self.resolve_ext_icon_asset(ic, cx);
-                render_ext_icon(ic, 14.0, &opt.title, asset, &mut self.icons, colours)
+                let asset = self.resolve_ext_icon_asset_state(ic, cx);
+                render_ext_icon_resolved(ic, 14.0, &opt.title, asset, &mut self.icons, colours)
             });
             let val_pick = opt.value.clone();
             rows.push(
@@ -2872,10 +3240,38 @@ impl LauncherView {
             .left_0()
             .w_full()
             .h(px(frame_height))
+            .occlude()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|view, _: &MouseDownEvent, _, cx| {
                     guard("close extension dropdown on scrim click", || {
+                        cx.stop_propagation();
+                        if let LauncherMode::Extension(ext) = &mut view.mode {
+                            ext.dropdown_open = false;
+                            ext.dropdown_filter.clear();
+                        }
+                        cx.notify();
+                    })
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|view, _: &MouseDownEvent, _, cx| {
+                    guard("close extension dropdown on scrim right click", || {
+                        cx.stop_propagation();
+                        if let LauncherMode::Extension(ext) = &mut view.mode {
+                            ext.dropdown_open = false;
+                            ext.dropdown_filter.clear();
+                        }
+                        cx.notify();
+                    })
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|view, _: &MouseDownEvent, _, cx| {
+                    guard("close extension dropdown on scrim middle click", || {
+                        cx.stop_propagation();
                         if let LauncherMode::Extension(ext) = &mut view.mode {
                             ext.dropdown_open = false;
                             ext.dropdown_filter.clear();
@@ -2902,6 +3298,16 @@ impl LauncherView {
                     .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         guard("keep extension dropdown open", || cx.stop_propagation())
+                    })
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                        guard("keep extension dropdown open on right click", || {
+                            cx.stop_propagation()
+                        })
+                    })
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+                        guard("keep extension dropdown open on middle click", || {
+                            cx.stop_propagation()
+                        })
                     })
                     .child(
                         div()
@@ -2971,38 +3377,47 @@ impl LauncherView {
         colours: &RowColours,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (ext_title, is_crashed, toast, notice, primary_title, is_form, actions_open) =
-            match &self.mode {
-                LauncherMode::Extension(ext) => {
-                    let is_crashed = ext.crashed.is_some();
-                    let actions = ext.active_actions();
-                    let is_form = matches!(ext.root_kind(), Some(RootKind::Form));
-                    let primary = if is_crashed {
-                        None
-                    } else if is_form {
-                        actions
-                            .iter()
-                            .find(|a| a.tag == "Action.SubmitForm")
-                            .or_else(|| actions.iter().find(|a| a.is_runnable()))
-                            .map(|a| a.title.clone())
-                    } else {
-                        actions
-                            .iter()
-                            .find(|a| a.is_runnable())
-                            .map(|a| a.title.clone())
-                    };
-                    (
-                        ext.extension_title.clone(),
-                        is_crashed,
-                        ext.toast.clone(),
-                        ext.status_notice.clone(),
-                        primary,
-                        is_form,
-                        ext.actions_open,
-                    )
-                }
-                _ => return div().into_any_element(),
-            };
+        let (
+            ext_title,
+            is_crashed,
+            toast,
+            notice,
+            notice_is_error,
+            primary_title,
+            is_form,
+            actions_open,
+        ) = match &self.mode {
+            LauncherMode::Extension(ext) => {
+                let is_crashed = ext.crashed.is_some();
+                let actions = ext.active_actions();
+                let is_form = matches!(ext.root_kind(), Some(RootKind::Form));
+                let primary = if is_crashed {
+                    None
+                } else if is_form {
+                    actions
+                        .iter()
+                        .find(|a| a.tag == "Action.SubmitForm")
+                        .or_else(|| actions.iter().find(|a| a.is_runnable()))
+                        .map(|a| a.title.clone())
+                } else {
+                    actions
+                        .iter()
+                        .find(|a| a.is_runnable())
+                        .map(|a| a.title.clone())
+                };
+                (
+                    ext.extension_title.clone(),
+                    is_crashed,
+                    ext.toast.clone(),
+                    ext.status_notice.clone(),
+                    ext.status_notice_is_error,
+                    primary,
+                    is_form,
+                    ext.actions_open,
+                )
+            }
+            _ => return div().into_any_element(),
+        };
 
         if is_crashed {
             let enter_caps = chord_caps(&["Enter".to_string()], *colours, false);
@@ -3086,12 +3501,34 @@ impl LauncherView {
                 .into_any_element();
         }
 
-        let compact_right_for_toast = toast
-            .as_ref()
-            .is_some_and(|t| !t.message.is_empty() && !t.actions.is_empty());
-        let has_toast = toast.is_some();
+        let show_notice = notice.is_some();
+        let compact_right_for_toast = !show_notice
+            && toast
+                .as_ref()
+                .is_some_and(|t| !t.message.is_empty() && !t.actions.is_empty());
+        let has_toast = !show_notice && toast.is_some();
 
-        let left_slot: AnyElement = if let Some(t) = toast {
+        let left_slot: AnyElement = if let Some(msg) = notice {
+            let ink = if notice_is_error {
+                colours.danger_text
+            } else {
+                colours.meta
+            };
+            div()
+                .id("ext-chin-notice")
+                .flex_1()
+                .min_w_0()
+                .text_size(px(11.5))
+                .font_weight(if notice_is_error {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(ink)
+                .truncate()
+                .child(msg)
+                .into_any_element()
+        } else if let Some(t) = toast {
             let dot_color: Hsla = match t.style.to_ascii_lowercase().as_str() {
                 "success" => {
                     if colours.light {
@@ -3167,15 +3604,6 @@ impl LauncherView {
                     )
                 })
                 .children(btn_els)
-                .into_any_element()
-        } else if let Some(msg) = notice {
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(11.5))
-                .text_color(colours.meta)
-                .truncate()
-                .child(msg)
                 .into_any_element()
         } else {
             div()
@@ -3304,6 +3732,9 @@ impl LauncherView {
                                         ext.action_selected = 0;
                                         ext.action_submenu_stack.clear();
                                         ext.dropdown_open = false;
+                                        ext.form_open_dropdown = None;
+                                        ext.form_dropdown_filter.clear();
+                                        ext.hovered_form_dropdown = None;
                                     }
                                     cx.notify();
                                 })

@@ -10,7 +10,7 @@ use gpui_kit::{
     ScrollHandle,
 };
 
-use crate::ui::extension::icon::{ext_color_hsla, render_ext_icon, tag_pill_palette};
+use crate::ui::extension::icon::{ext_color_hsla, render_ext_icon_resolved, tag_pill_palette};
 use crate::ui::guard::guard;
 use crate::ui::launcher::{LauncherMode, LauncherView, RowColours};
 
@@ -316,8 +316,8 @@ impl LauncherView {
         };
 
         let icon_el = icon.as_ref().map(|ic| {
-            let asset = self.resolve_ext_icon_asset(ic, cx);
-            render_ext_icon(ic, 20.0, &title, asset, &mut self.icons, colours)
+            let asset = self.resolve_ext_icon_asset_state(ic, cx);
+            render_ext_icon_resolved(ic, 20.0, &title, asset, &mut self.icons, colours)
         });
 
         let accessory_els: Vec<AnyElement> = accessories
@@ -430,8 +430,8 @@ impl LauncherView {
         if let Some(tag) = &acc.tag {
             let (bg, border, fg) = tag_pill_palette(acc.tint.as_ref(), colours);
             let icon_el = acc.icon.as_ref().map(|ic| {
-                let asset = self.resolve_ext_icon_asset(ic, cx);
-                render_ext_icon(ic, 12.0, tag, asset, &mut self.icons, colours)
+                let asset = self.resolve_ext_icon_asset_state(ic, cx);
+                render_ext_icon_resolved(ic, 12.0, tag, asset, &mut self.icons, colours)
             });
             return div()
                 .h(px(21.0))
@@ -457,8 +457,8 @@ impl LauncherView {
 
         let icon_el = acc.icon.as_ref().map(|ic| {
             let fallback = acc.text.as_deref().unwrap_or("");
-            let asset = self.resolve_ext_icon_asset(ic, cx);
-            render_ext_icon(ic, 14.0, fallback, asset, &mut self.icons, colours)
+            let asset = self.resolve_ext_icon_asset_state(ic, cx);
+            render_ext_icon_resolved(ic, 14.0, fallback, asset, &mut self.icons, colours)
         });
         let text_color = acc
             .tint
@@ -514,8 +514,8 @@ impl LauncherView {
         };
 
         let icon_el = icon.as_ref().map(|ic| {
-            let asset = self.resolve_ext_icon_asset(ic, cx);
-            render_ext_icon(ic, 36.0, &headline, asset, &mut self.icons, colours)
+            let asset = self.resolve_ext_icon_asset_state(ic, cx);
+            render_ext_icon_resolved(ic, 36.0, &headline, asset, &mut self.icons, colours)
         });
 
         div()

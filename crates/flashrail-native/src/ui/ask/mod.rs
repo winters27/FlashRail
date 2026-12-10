@@ -34,7 +34,10 @@ use gpui_kit::{
 
 use crate::ui::ask::brain::AskBrain;
 use crate::ui::ask::events::{AskChanges, AskEvents, AskStreamEvent};
-use crate::ui::ask::markdown::{parse_blocks, render_inline, MdBlock};
+use crate::ui::ask::markdown::{
+    parse_blocks, render_heading_interactive, render_inline_interactive,
+    render_inline_muted_interactive, render_table_interactive, LinkOpener, MdBlock,
+};
 use crate::ui::guard::{guard, polled};
 use crate::ui::settings::controls::{sidebar_glyph, top_bevel_shadow};
 use crate::ui::settings::tokens::{
@@ -370,6 +373,7 @@ pub struct AskView {
     pub streaming_parts: Vec<Part>,
     thinking_started_at: Option<Instant>,
     pub error: Option<String>,
+    pub error_retryable: bool,
     pub last_prompt: Option<(String, Vec<Attached>)>,
 
     /// Pending approval card + settle timestamp (700 ms guard against stray Enter).
@@ -474,6 +478,7 @@ impl AskView {
             streaming_parts: Vec::new(),
             thinking_started_at: None,
             error: None,
+            error_retryable: false,
             last_prompt: None,
             asking: None,
             approval_shown_at: None,
@@ -811,6 +816,7 @@ impl AskView {
                     self.streaming = false;
                     self.expanded_thinking.retain(|(t, _)| *t != usize::MAX);
                     self.error = Some(why);
+                    self.error_retryable = true;
                     turn_ended = true;
                 }
                 AskStreamEvent::Asking(card) => {
@@ -947,6 +953,7 @@ impl AskView {
             }
             if self.error.is_none() {
                 self.error = Some(why);
+                self.error_retryable = true;
             }
         }
         cx.notify();
@@ -985,7 +992,10 @@ impl AskView {
                             view.spent = spent;
                             view.refresh_conversations(cx);
                         }
-                        Err(why) => view.error = Some(why),
+                        Err(why) => {
+                            view.error = Some(why);
+                            view.error_retryable = false;
+                        }
                     }
                     view.transcript_scroll.scroll_to_bottom();
                     cx.notify();
@@ -2091,6 +2101,23 @@ impl AskView {
         out
     }
 
+    pub fn open_markdown_link(&mut self, url: String, cx: &mut Context<Self>) {
+        let answer = self.brain.open_url(url);
+        cx.spawn(async move |view, cx| {
+            polled("open ask markdown link", async move {
+                if let Err(why) = answer.await {
+                    let _ = view.update(cx, |view, cx| {
+                        view.error = Some(why);
+                        view.error_retryable = false;
+                        cx.notify();
+                    });
+                }
+            })
+            .await
+        })
+        .detach();
+    }
+
     fn render_md_block(
         &self,
         turn_key: usize,
@@ -2101,6 +2128,12 @@ impl AskView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.tokens;
+        let weak_view = cx.entity().downgrade();
+        let on_link: LinkOpener = std::rc::Rc::new(move |url, _window, app| {
+            let _ = weak_view.update(app, |view, cx| {
+                view.open_markdown_link(url, cx);
+            });
+        });
         match block {
             MdBlock::Heading { level, text } => {
                 let sz = match level {
@@ -2111,20 +2144,30 @@ impl AskView {
                 div()
                     .w_full()
                     .pt(px(4.0))
-                    .text_size(px(sz))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.text_primary)
-                    .child(text)
+                    .child(render_heading_interactive(
+                        SharedString::from(format!("ask-md-{turn_key}-{part_idx}-{blk_idx}-h")),
+                        &text,
+                        sz,
+                        &t,
+                        mono_font,
+                        Some(on_link),
+                    ))
                     .into_any_element()
             }
-            MdBlock::Paragraph(text) => render_inline(&text, &t, mono_font),
+            MdBlock::Paragraph(text) => render_inline_interactive(
+                SharedString::from(format!("ask-md-{turn_key}-{part_idx}-{blk_idx}-p")),
+                &text,
+                &t,
+                mono_font,
+                Some(on_link),
+            ),
             MdBlock::BulletList(items) => div()
                 .w_full()
                 .pl(px(6.0))
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .children(items.into_iter().map(|item| {
+                .children(items.into_iter().enumerate().map(|(item_idx, item)| {
                     div()
                         .w_full()
                         .flex()
@@ -2137,7 +2180,15 @@ impl AskView {
                                 .text_color(t.text_muted)
                                 .child("•"),
                         )
-                        .child(div().flex_1().min_w_0().child(render_inline(&item, &t, mono_font)))
+                        .child(div().flex_1().min_w_0().child(render_inline_interactive(
+                            SharedString::from(format!(
+                                "ask-md-{turn_key}-{part_idx}-{blk_idx}-ul-{item_idx}"
+                            )),
+                            &item,
+                            &t,
+                            mono_font,
+                            Some(on_link.clone()),
+                        )))
                 }))
                 .into_any_element(),
             MdBlock::OrderedList(items) => div()
@@ -2146,7 +2197,7 @@ impl AskView {
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .children(items.into_iter().map(|(num, item)| {
+                .children(items.into_iter().enumerate().map(|(item_idx, (num, item))| {
                     div()
                         .w_full()
                         .flex()
@@ -2159,7 +2210,15 @@ impl AskView {
                                 .text_color(t.text_muted)
                                 .child(format!("{num}.")),
                         )
-                        .child(div().flex_1().min_w_0().child(render_inline(&item, &t, mono_font)))
+                        .child(div().flex_1().min_w_0().child(render_inline_interactive(
+                            SharedString::from(format!(
+                                "ask-md-{turn_key}-{part_idx}-{blk_idx}-ol-{item_idx}"
+                            )),
+                            &item,
+                            &t,
+                            mono_font,
+                            Some(on_link.clone()),
+                        )))
                 }))
                 .into_any_element(),
             MdBlock::Quote(text) => div()
@@ -2170,10 +2229,13 @@ impl AskView {
                 .border_color(t.accent)
                 .bg(t.section_bg)
                 .rounded_r(px(6.0))
-                .text_size(px(13.0))
-                .line_height(px(20.0))
-                .text_color(t.text_secondary)
-                .child(text)
+                .child(render_inline_muted_interactive(
+                    SharedString::from(format!("ask-md-{turn_key}-{part_idx}-{blk_idx}-q")),
+                    &text,
+                    &t,
+                    mono_font,
+                    Some(on_link),
+                ))
                 .into_any_element(),
             MdBlock::Rule => div()
                 .w_full()
@@ -2181,7 +2243,13 @@ impl AskView {
                 .h(px(1.0))
                 .bg(t.row_hairline)
                 .into_any_element(),
-            MdBlock::Table { headers, rows } => markdown::render_table(&headers, &rows, &t),
+            MdBlock::Table { headers, rows } => render_table_interactive(
+                &format!("ask-md-{turn_key}-{part_idx}-{blk_idx}-tbl"),
+                &headers,
+                &rows,
+                &t,
+                Some(on_link),
+            ),
             MdBlock::CodeBlock { lang, code } => {
                 let copy_id = format!("code:{turn_key}:{part_idx}:{blk_idx}");
                 let scroll_id = SharedString::from(format!("code-scroll-{turn_key}-{part_idx}-{blk_idx}"));
@@ -3099,7 +3167,8 @@ impl Render for AskView {
                                 .items_center()
                                 .gap(px(6.0))
                                 .when(
-                                    self.last_prompt.is_some()
+                                    self.error_retryable
+                                        && self.last_prompt.is_some()
                                         && !self.streaming
                                         && !self.in_flight_turn
                                         && self.ready.ready,

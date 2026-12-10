@@ -362,6 +362,10 @@ pub trait Brain: Send + Sync + 'static {
         session: String,
         name: String,
     ) -> Answer<Result<Option<(Vec<u8>, String)>, String>>;
+    /// Fetches a remote `http://`/`https://` image for an extension icon or Grid thumbnail.
+    fn extension_remote_image(&self, url: String) -> Answer<Result<Option<(Vec<u8>, String)>, String>>;
+    /// Opens an allow-listed external URL safely off the UI thread.
+    fn open_url(&self, url: String) -> Answer<Result<(), String>>;
     /// Opens an unowned Windows file/folder picker for an extension `Form.FilePicker`.
     fn pick_files(
         &self,
@@ -1761,6 +1765,32 @@ impl Brain for CoreBrain {
         })
     }
 
+    fn extension_remote_image(&self, url: String) -> Answer<Result<Option<(Vec<u8>, String)>, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::extensions::extension_remote_image(
+            core, url,
+        ));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn open_url(&self, url: String) -> Answer<Result<(), String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::extensions::open_safe_url(
+            core, url,
+        ));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
     fn pick_files(
         &self,
         session: String,
@@ -1995,6 +2025,8 @@ pub enum BrainCall {
     SearchDestinations(String, String),
     WindowLayouts,
     CopyText(String),
+    ExtensionRemoteImage(String),
+    OpenUrl(String),
 }
 
 /// The asks a [`FakeBrain`] holds until they are let go, as a share that does not answer holds
@@ -2013,6 +2045,7 @@ struct Holding {
     destinations: bool,
     layouts: bool,
     actions: bool,
+    remote_images: bool,
     waits: Vec<async_channel::Sender<()>>,
     /// The waits of the held searches' files alone, which [`FakeBrain::let_files_go`] ends
     /// while the rest still wait (CB3 M10).
@@ -2081,6 +2114,7 @@ pub struct FakeBrain {
     welcome_data: Mutex<Option<flashrail_core::welcome::Welcome>>,
     key_sheet_data: Mutex<Vec<flashrail_core::keysheet::KeySection>>,
     ext_assets: Mutex<std::collections::HashMap<String, (Vec<u8>, String)>>,
+    ext_remote_images: Mutex<std::collections::HashMap<String, (Vec<u8>, String)>>,
     ext_picked_files: Mutex<Vec<String>>,
     ext_pick_gate: Mutex<Option<async_channel::Receiver<Result<Vec<String>, String>>>>,
     ext_builtin_result: Mutex<Option<Result<String, String>>>,
@@ -2166,6 +2200,7 @@ impl Default for FakeBrain {
             welcome_data: Mutex::new(None),
             key_sheet_data: Mutex::new(Vec::new()),
             ext_assets: Mutex::new(std::collections::HashMap::new()),
+            ext_remote_images: Mutex::new(std::collections::HashMap::new()),
             ext_picked_files: Mutex::new(Vec::new()),
             ext_pick_gate: Mutex::new(None),
             ext_builtin_result: Mutex::new(None),
@@ -2622,6 +2657,20 @@ impl FakeBrain {
             .actions = true;
     }
 
+    pub fn hold_remote_images(&self) {
+        self.holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remote_images = true;
+    }
+
+    pub fn set_ext_remote_image(&self, url: &str, bytes: Vec<u8>, ext: &str) {
+        self.ext_remote_images
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(url.to_string(), (bytes, ext.to_string()));
+    }
+
     pub fn set_actions_error(&self, err: Option<String>) {
         *self.actions_error.lock().unwrap_or_else(|p| p.into_inner()) = err;
     }
@@ -2649,6 +2698,7 @@ impl FakeBrain {
         holding.destinations = false;
         holding.layouts = false;
         holding.actions = false;
+        holding.remote_images = false;
         for one in holding.waits.drain(..) {
             let _ = one.try_send(());
         }
@@ -3987,6 +4037,34 @@ impl Brain for FakeBrain {
 
     fn copy_text(&self, text: String) -> Answer<Result<(), String>> {
         self.record(BrainCall::CopyText(text));
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn extension_remote_image(&self, url: String) -> Answer<Result<Option<(Vec<u8>, String)>, String>> {
+        self.record(BrainCall::ExtensionRemoteImage(url.clone()));
+        let found = self
+            .ext_remote_images
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&url)
+            .cloned();
+        if self
+            .holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remote_images
+        {
+            let wait = self.held_ask();
+            return Box::pin(async move {
+                let _ = wait.recv().await;
+                Ok(found)
+            });
+        }
+        Box::pin(std::future::ready(Ok(found)))
+    }
+
+    fn open_url(&self, url: String) -> Answer<Result<(), String>> {
+        self.record(BrainCall::OpenUrl(url));
         Box::pin(std::future::ready(Ok(())))
     }
 }

@@ -8,9 +8,10 @@ use gpui_kit::{
 use serde_json::json;
 
 use crate::ui::ask::markdown::{
-    parse_blocks, render_inline, render_inline_muted, render_table, MdBlock,
+    parse_blocks, render_heading_interactive, render_inline_interactive,
+    render_inline_muted_interactive, render_table_interactive, LinkOpener, MdBlock,
 };
-use crate::ui::extension::icon::{ext_color_hsla, render_ext_icon, tag_pill_palette};
+use crate::ui::extension::icon::{ext_color_hsla, render_ext_icon_resolved, tag_pill_palette};
 use crate::ui::guard::guard;
 use crate::ui::launcher::{LauncherView, RowColours};
 use crate::ui::settings::tokens::SettingsTokens;
@@ -43,11 +44,20 @@ impl LauncherView {
 
         let tokens = SettingsTokens::of(&self.look, false);
         let mono_font = SharedString::from("Consolas");
+        let scope = if beside { "side" } else { "full" };
+        let weak_view = cx.entity().downgrade();
+        let on_link: LinkOpener = std::rc::Rc::new(move |url, _window, app| {
+            let _ = weak_view.update(app, |view, cx| {
+                view.open_markdown_link(url, cx);
+            });
+        });
         let blocks = parse_blocks(&markdown);
         let md_els: Vec<AnyElement> = blocks
             .into_iter()
             .enumerate()
-            .map(|(blk_idx, block)| render_md_block(blk_idx, block, &tokens, &mono_font, cx))
+            .map(|(blk_idx, block)| {
+                render_md_block(scope, blk_idx, block, &tokens, &mono_font, Some(on_link.clone()), cx)
+            })
             .collect();
 
         if beside {
@@ -196,8 +206,8 @@ impl LauncherView {
                     tint,
                 } => {
                     let icon_el = icon.as_ref().map(|ic| {
-                        let asset = self.resolve_ext_icon_asset(ic, cx);
-                        render_ext_icon(ic, 14.0, title, asset, &mut self.icons, colours)
+                        let asset = self.resolve_ext_icon_asset_state(ic, cx);
+                        render_ext_icon_resolved(ic, 14.0, title, asset, &mut self.icons, colours)
                     });
                     let value_color = tint
                         .as_ref()
@@ -241,7 +251,7 @@ impl LauncherView {
                 MetaRow::Link { title, text, url } => {
                     let target_url = url.clone();
                     let link_color: gpui_kit::Hsla = if colours.light {
-                        gpui_kit::rgb(0x1D4ED8).into()
+                        gpui_kit::rgb(0x1E40AF).into()
                     } else {
                         gpui_kit::rgb(0x60A5FA).into()
                     };
@@ -303,8 +313,15 @@ impl LauncherView {
                     for tag in tags {
                         let (bg, border, fg) = tag_pill_palette(tag.tint.as_ref(), colours);
                         let icon_el = tag.icon.as_ref().map(|ic| {
-                            let asset = self.resolve_ext_icon_asset(ic, cx);
-                            render_ext_icon(ic, 12.0, &tag.text, asset, &mut self.icons, colours)
+                            let asset = self.resolve_ext_icon_asset_state(ic, cx);
+                            render_ext_icon_resolved(
+                                ic,
+                                12.0,
+                                &tag.text,
+                                asset,
+                                &mut self.icons,
+                                colours,
+                            )
                         });
                         pill_els.push(
                             div()
@@ -359,10 +376,12 @@ impl LauncherView {
 }
 
 fn render_md_block(
+    scope: &'static str,
     idx: usize,
     block: MdBlock,
     tokens: &SettingsTokens,
     mono_font: &SharedString,
+    on_link: Option<LinkOpener>,
     cx: &mut Context<LauncherView>,
 ) -> AnyElement {
     match block {
@@ -377,20 +396,30 @@ fn render_md_block(
                 .w_full()
                 .flex_none()
                 .pt(px(pt))
-                .text_size(px(size))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(tokens.text_primary)
-                .child(text)
+                .child(render_heading_interactive(
+                    SharedString::from(format!("ext-md-{scope}-{idx}-h")),
+                    &text,
+                    size,
+                    tokens,
+                    mono_font,
+                    on_link,
+                ))
                 .into_any_element()
         }
-        MdBlock::Paragraph(text) => render_inline(&text, tokens, mono_font),
+        MdBlock::Paragraph(text) => render_inline_interactive(
+            SharedString::from(format!("ext-md-{scope}-{idx}-p")),
+            &text,
+            tokens,
+            mono_font,
+            on_link,
+        ),
         MdBlock::BulletList(items) => div()
             .w_full()
             .flex_none()
             .flex()
             .flex_col()
             .gap(px(4.0))
-            .children(items.into_iter().map(|item| {
+            .children(items.into_iter().enumerate().map(|(item_idx, item)| {
                 div()
                     .w_full()
                     .flex_none()
@@ -411,10 +440,13 @@ fn render_md_block(
                             ),
                     )
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(render_inline(&item, tokens, mono_font)),
+                        div().flex_1().min_w_0().child(render_inline_interactive(
+                            SharedString::from(format!("ext-md-{scope}-{idx}-ul-{item_idx}")),
+                            &item,
+                            tokens,
+                            mono_font,
+                            on_link.clone(),
+                        )),
                     )
             }))
             .into_any_element(),
@@ -424,7 +456,7 @@ fn render_md_block(
             .flex()
             .flex_col()
             .gap(px(4.0))
-            .children(items.into_iter().map(|(num, item)| {
+            .children(items.into_iter().enumerate().map(|(item_idx, (num, item))| {
                 div()
                     .w_full()
                     .flex_none()
@@ -442,10 +474,13 @@ fn render_md_block(
                             .child(format!("{num}.")),
                     )
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(render_inline(&item, tokens, mono_font)),
+                        div().flex_1().min_w_0().child(render_inline_interactive(
+                            SharedString::from(format!("ext-md-{scope}-{idx}-ol-{item_idx}")),
+                            &item,
+                            tokens,
+                            mono_font,
+                            on_link.clone(),
+                        )),
                     )
             }))
             .into_any_element(),
@@ -455,8 +490,18 @@ fn render_md_block(
             .pl(px(12.0))
             .py(px(3.0))
             .border_l_2()
-            .border_color(tokens.accent)
-            .child(render_inline_muted(&text, tokens, mono_font))
+            .border_color(if tokens.light {
+                tokens.accent.opacity(0.55)
+            } else {
+                tokens.text_muted.opacity(0.60)
+            })
+            .child(render_inline_muted_interactive(
+                SharedString::from(format!("ext-md-{scope}-{idx}-q")),
+                &text,
+                tokens,
+                mono_font,
+                on_link,
+            ))
             .into_any_element(),
         MdBlock::Rule => div()
             .w_full()
@@ -465,7 +510,13 @@ fn render_md_block(
             .h(px(1.0))
             .bg(tokens.row_hairline)
             .into_any_element(),
-        MdBlock::Table { headers, rows } => render_table(&headers, &rows, tokens),
+        MdBlock::Table { headers, rows } => render_table_interactive(
+            &format!("ext-md-{scope}-{idx}-tbl"),
+            &headers,
+            &rows,
+            tokens,
+            on_link,
+        ),
         MdBlock::CodeBlock { lang, code } => {
             let copy_code = code.clone();
             div()

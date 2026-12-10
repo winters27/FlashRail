@@ -328,7 +328,7 @@ fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
                             view.set_update(progress, cx);
                         }
                         if let Some(settings) = changes.system_settings {
-                            view.set_reduce_motion(settings.reduce_motion);
+                            view.apply_reduce_motion(settings.reduce_motion, cx);
                         }
                         if let Some(standing) = &changes.extension_updates {
                             view.extension_updates(standing, cx);

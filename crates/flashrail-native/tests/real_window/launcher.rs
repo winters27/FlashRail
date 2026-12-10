@@ -1666,6 +1666,12 @@ impl Brain for Counting {
     ) -> Answer<Result<Option<(Vec<u8>, String)>, String>> {
         self.inner.extension_asset_raw(session, name)
     }
+    fn extension_remote_image(&self, url: String) -> Answer<Result<Option<(Vec<u8>, String)>, String>> {
+        self.inner.extension_remote_image(url)
+    }
+    fn open_url(&self, url: String) -> Answer<Result<(), String>> {
+        self.inner.open_url(url)
+    }
     fn pick_files(
         &self,
         session: String,

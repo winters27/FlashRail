@@ -9,16 +9,20 @@ use std::path::Path;
 use flashrail_core::exthost::view::{
     form_fields_of, seed_form_values, FormField, FormFieldKind, FormOption, NodeId,
 };
+use flashrail_core::launcher::keys::KeyInput;
 use gpui_kit::base::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::{
     div, hsla, point, prelude::*, px, rgb, AnyElement, BoxShadow, ClickEvent, Context, Focusable,
-    FontWeight, Hsla, SharedString, Window,
+    FontWeight, Hsla, MouseButton, MouseDownEvent, SharedString, Window,
 };
 use serde_json::{json, Value};
 
 use crate::ui::extension::icon::render_phosphor_mark;
+use crate::ui::glaze;
 use crate::ui::guard::{guard, polled};
-use crate::ui::launcher::{LauncherMode, LauncherView, RowColours};
+use crate::ui::launcher::{
+    popover_shadow, LauncherMode, LauncherView, RowColours, CHIN_HEIGHT, SEARCH_HEIGHT,
+};
 use crate::ui::settings::tokens::SettingsTokens;
 
 struct FormControlCtx<'a> {
@@ -91,7 +95,7 @@ impl LauncherView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (fields, form_scroll, form_focus, focused_key, controlled_changed) = {
+        let (fields, form_scroll, form_focus, focused_key, controlled_changed, dropdown_invalidated) = {
             let LauncherMode::Extension(ext) = &mut self.mode else {
                 return div().into_any_element();
             };
@@ -107,13 +111,20 @@ impl LauncherView {
             ext.form_synced_controlled
                 .retain(|k, _| active_keys.contains(k));
             ext.form_tag_cursor.retain(|k, _| active_keys.contains(k));
-            if ext
-                .form_open_dropdown
-                .as_ref()
-                .is_some_and(|k| !active_keys.contains(k))
-            {
+            let dropdown_invalidated = if ext.form_open_dropdown.as_deref().is_some_and(|k| {
+                !fields
+                    .iter()
+                    .any(|f| f.key == k && matches!(f.kind, FormFieldKind::Dropdown { .. }))
+            }) {
                 ext.form_open_dropdown = None;
-            }
+                ext.form_dropdown_filter.clear();
+                ext.form_dropdown_selected = 0;
+                ext.hovered_form_dropdown = None;
+                ext.form_dropdown_reveal_pending = false;
+                true
+            } else {
+                false
+            };
             let controlled_changed = seed_form_values(
                 &fields,
                 &ext.stored_fields,
@@ -136,12 +147,21 @@ impl LauncherView {
                 ext.form_focus.clone(),
                 focused_key,
                 controlled_changed,
+                dropdown_invalidated,
             )
         };
 
+        if dropdown_invalidated {
+            self.form_focus_current_widget(window, cx);
+            cx.notify();
+        }
         self.ensure_form_widgets(&fields, &controlled_changed, window, cx);
 
-        let tokens = SettingsTokens::of(&self.look, false);
+        let mut tokens = SettingsTokens::of(&self.look, false);
+        if !colours.light && colours.spectral.is_some() {
+            tokens.control_bg = rgb(0x1b1b20).into();
+            tokens.control_border = hsla(0.0, 0.0, 1.0, 0.09);
+        }
         let mut row_els: Vec<AnyElement> = Vec::with_capacity(fields.len());
         let mut interactive_idx = 0usize;
         for field in &fields {
@@ -310,6 +330,9 @@ impl LauncherView {
         let next = match &mut self.mode {
             LauncherMode::Extension(ext) => {
                 ext.form_open_dropdown = None;
+                ext.form_dropdown_filter.clear();
+                ext.form_dropdown_selected = 0;
+                ext.hovered_form_dropdown = None;
                 let cur = ext.form_focus_index as isize;
                 let wrapped = (cur + delta).rem_euclid(count as isize) as usize;
                 ext.form_focus_index = wrapped;
@@ -333,7 +356,7 @@ impl LauncherView {
     pub(crate) fn form_activate_focused_control(
         &mut self,
         key_name: &str,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let field = match &self.mode {
@@ -380,14 +403,11 @@ impl LauncherView {
                         if ext.form_open_dropdown.as_deref() == Some(field.key.as_str())
                 );
                 if matches!(key_name, "Space" | " " | "Enter") {
-                    if let LauncherMode::Extension(ext) = &mut self.mode {
-                        ext.form_open_dropdown = if is_open {
-                            None
-                        } else {
-                            Some(field.key.clone())
-                        };
+                    if is_open {
+                        self.form_close_dropdown_popover(window, cx);
+                    } else {
+                        self.form_open_dropdown_popover(field.key.clone(), window, cx);
                     }
-                    cx.notify();
                     return true;
                 }
                 if matches!(key_name, "Down" | "ArrowDown" | "Up" | "ArrowUp") && !options.is_empty()
@@ -512,6 +532,9 @@ impl LauncherView {
         if let Some(idx) = interactive_pos {
             ext.form_focus_index = idx;
             ext.form_open_dropdown = None;
+            ext.form_dropdown_filter.clear();
+            ext.form_dropdown_selected = 0;
+            ext.hovered_form_dropdown = None;
         }
     }
 
@@ -725,7 +748,10 @@ impl LauncherView {
         let should_focus = matches!(
             &self.mode,
             LauncherMode::Extension(ext)
-                if !ext.form_autofocused && !ext.actions_open && !ext.dropdown_open
+                if !ext.form_autofocused
+                    && !ext.actions_open
+                    && !ext.dropdown_open
+                    && ext.form_open_dropdown.is_none()
         ) && self.permission_ask.is_none();
         if should_focus {
             if let Some((key, is_area, idx)) = first_input_key {
@@ -918,13 +944,13 @@ impl LauncherView {
                             .flex_none()
                             .rounded(px(4.5))
                             .bg(if checked {
-                                colours.accent
+                                tokens.accent
                             } else {
                                 tokens.control_bg
                             })
                             .border_1()
                             .border_color(if checked {
-                                colours.accent
+                                tokens.accent
                             } else {
                                 border_color
                             })
@@ -1148,118 +1174,560 @@ impl LauncherView {
             &mut self.icons,
         );
 
-        let mut list_els: Vec<AnyElement> = Vec::new();
-        if is_open {
-            let mut last_section: Option<&str> = None;
-            for (idx, opt) in options.iter().enumerate() {
-                if opt.section.as_deref() != last_section {
-                    last_section = opt.section.as_deref();
-                    if let Some(sec) = last_section {
-                        list_els.push(
-                            div()
-                                .w_full()
-                                .flex_none()
-                                .px(px(10.0))
-                                .pt(px(6.0))
-                                .pb(px(2.0))
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(colours.meta)
-                                .child(sec.to_string())
-                                .into_any_element(),
-                        );
-                    }
-                }
-                let active = opt.value == current_val;
-                let key_pick = field.key.clone();
-                let val_pick = opt.value.clone();
-                list_els.push(
-                    div()
-                        .id(SharedString::from(format!("ext-fdd-{}-{idx}", field.key)))
-                        .w_full()
-                        .flex_none()
-                        .h(px(28.0))
-                        .px(px(10.0))
-                        .rounded(px(5.0))
-                        .bg(if active {
-                            colours.selected
-                        } else {
-                            hsla(0.0, 0.0, 0.0, 0.0)
-                        })
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                            guard("pick extension form dropdown option", || {
-                                let k = key_pick.clone();
-                                let v = val_pick.clone();
-                                if let LauncherMode::Extension(ext) = &mut view.mode {
-                                    ext.form_open_dropdown = None;
-                                }
-                                view.form_set_field_value(&k, Value::String(v), cx);
-                            })
-                        }))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(if active {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .text_color(colours.text)
-                                .truncate()
-                                .child(opt.title.clone()),
-                        )
-                        .when(active, |d| {
-                            d.child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(colours.accent)
-                                    .child("✓"),
-                            )
-                        })
-                        .into_any_element(),
-                );
-            }
-        }
-
         div()
+            .id(SharedString::from(format!("ext-fdd-trigger-{}", field.key)))
             .w_full()
+            .h(px(32.0))
+            .px(px(10.0))
+            .rounded(px(7.0))
+            .bg(tokens.control_bg)
+            .border_1()
+            .border_color(if is_open {
+                colours.accent
+            } else {
+                border_color
+            })
+            .when_some(focus_ring, |d, s| d.shadow(s))
+            .cursor_pointer()
             .flex()
-            .flex_col()
-            .gap(px(4.0))
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                guard("toggle extension form dropdown", || {
+                    view.form_toggle_dropdown_popover(key_toggle.clone(), interactive_idx, window, cx);
+                })
+            }))
             .child(
                 div()
-                    .id(SharedString::from(format!("ext-fdd-trigger-{}", field.key)))
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(12.5))
+                    .text_color(colours.text)
+                    .truncate()
+                    .child(current_label),
+            )
+            .child(
+                caret.unwrap_or_else(|| {
+                    div()
+                        .flex_none()
+                        .text_size(px(12.0))
+                        .text_color(colours.meta)
+                        .child(if is_open { "▴" } else { "▾" })
+                        .into_any_element()
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn open_form_dropdown_spec(&self) -> Option<(String, String, f32, f32, Vec<FormOption>)> {
+        let LauncherMode::Extension(ext) = &self.mode else {
+            return None;
+        };
+        let key = ext.form_open_dropdown.as_ref()?;
+        let root = ext.tree.top()?;
+        let fields = form_fields_of(&ext.tree, root);
+        let scroll_y = -f32::from(ext.form_scroll.offset().y);
+        let mut cursor_y = SEARCH_HEIGHT + 16.0 - scroll_y;
+        let mut first = true;
+        for field in fields {
+            if matches!(field.kind, FormFieldKind::LinkAccessory { .. }) {
+                continue;
+            }
+            if !first {
+                cursor_y += 13.0;
+            }
+            first = false;
+            let base_h = match &field.kind {
+                FormFieldKind::Separator => 9.0,
+                FormFieldKind::Description { text } => {
+                    let lines = ((text.len() as f32 / 64.0).ceil()).max(1.0);
+                    lines * 19.0
+                }
+                FormFieldKind::TextArea { .. } => 86.0,
+                FormFieldKind::FilePicker { .. } => 44.0,
+                FormFieldKind::TagPicker { .. } => 34.0,
+                _ => 32.0,
+            };
+            let extra_h = if field.error.is_some() { 20.0 } else { 0.0 }
+                + if field.info.is_some() { 20.0 } else { 0.0 };
+            if field.key == *key {
+                if let FormFieldKind::Dropdown { options } = field.kind {
+                    return Some((field.key, field.title, cursor_y, cursor_y + base_h, options));
+                }
+                return None;
+            }
+            cursor_y += base_h + extra_h;
+        }
+        None
+    }
+
+    fn filtered_form_dropdown_options(
+        options: &[FormOption],
+        filter: &str,
+    ) -> Vec<FormOption> {
+        let needle = filter.trim().to_lowercase();
+        if needle.is_empty() {
+            options.to_vec()
+        } else {
+            options
+                .iter()
+                .filter(|o| {
+                    o.title.to_lowercase().contains(&needle)
+                        || o.section
+                            .as_deref()
+                            .is_some_and(|s| s.to_lowercase().contains(&needle))
+                })
+                .cloned()
+                .collect()
+        }
+    }
+
+    fn measure_form_dropdown_content_h(options: &[FormOption]) -> f32 {
+        let mut h = 10.0_f32;
+        let mut last_section: Option<&str> = None;
+        let mut pushed_any = false;
+        for opt in options {
+            if opt.section.as_deref() != last_section {
+                if last_section.is_some() || pushed_any {
+                    h += 9.0;
+                }
+                last_section = opt.section.as_deref();
+                if last_section.is_some() {
+                    h += 22.0;
+                }
+            }
+            h += 31.0;
+            pushed_any = true;
+        }
+        h
+    }
+
+    pub(crate) fn form_open_dropdown_popover(
+        &mut self,
+        key: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let seed_idx = match &self.mode {
+            LauncherMode::Extension(ext) => {
+                let active = ext
+                    .form_values
+                    .get(&key)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                ext.tree
+                    .top()
+                    .and_then(|root| {
+                        form_fields_of(&ext.tree, root)
+                            .into_iter()
+                            .find(|f| f.key == key)
+                            .and_then(|f| match f.kind {
+                                FormFieldKind::Dropdown { options } => {
+                                    options.iter().position(|o| o.value == active)
+                                }
+                                _ => None,
+                            })
+                    })
+                    .unwrap_or(0)
+            }
+            _ => return,
+        };
+        if let LauncherMode::Extension(ext) = &mut self.mode {
+            ext.actions_open = false;
+            ext.dropdown_open = false;
+            ext.form_open_dropdown = Some(key);
+            ext.form_dropdown_filter.clear();
+            ext.form_dropdown_selected = seed_idx;
+            ext.hovered_form_dropdown = None;
+            ext.form_dropdown_reveal_pending = true;
+            ext.form_dropdown_scroll.set_offset(point(px(0.0), px(0.0)));
+        }
+        window.focus(&self.card_focus, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn form_close_dropdown_popover(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let LauncherMode::Extension(ext) = &mut self.mode {
+            ext.form_open_dropdown = None;
+            ext.form_dropdown_filter.clear();
+            ext.form_dropdown_selected = 0;
+            ext.hovered_form_dropdown = None;
+            ext.form_dropdown_reveal_pending = false;
+        }
+        self.form_focus_current_widget(window, cx);
+        cx.notify();
+    }
+
+    fn form_toggle_dropdown_popover(
+        &mut self,
+        key: String,
+        interactive_idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let already_open = matches!(
+            &self.mode,
+            LauncherMode::Extension(ext)
+                if ext.form_open_dropdown.as_deref() == Some(key.as_str())
+        );
+        if let LauncherMode::Extension(ext) = &mut self.mode {
+            ext.form_focus_index = interactive_idx;
+        }
+        if already_open {
+            self.form_close_dropdown_popover(window, cx);
+        } else {
+            self.form_open_dropdown_popover(key, window, cx);
+        }
+    }
+
+    pub(crate) fn extension_form_dropdown_key(
+        &mut self,
+        input: &KeyInput,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((key, _, _, _, all_options)) = self.open_form_dropdown_spec() else {
+            self.form_close_dropdown_popover(window, cx);
+            return true;
+        };
+        let filter = match &self.mode {
+            LauncherMode::Extension(ext) => ext.form_dropdown_filter.clone(),
+            _ => return true,
+        };
+        let filtered = Self::filtered_form_dropdown_options(&all_options, &filter);
+        let len = filtered.len();
+
+        if input.key == "Escape" {
+            if !filter.is_empty() {
+                if let LauncherMode::Extension(ext) = &mut self.mode {
+                    ext.form_dropdown_filter.clear();
+                    ext.form_dropdown_selected = 0;
+                    ext.form_dropdown_reveal_pending = true;
+                    ext.form_dropdown_scroll.set_offset(point(px(0.0), px(0.0)));
+                }
+                cx.notify();
+            } else {
+                self.form_close_dropdown_popover(window, cx);
+            }
+            return true;
+        }
+
+        if input.key == "Tab" && !input.ctrl && !input.alt && !input.meta {
+            self.form_close_dropdown_popover(window, cx);
+            self.form_step_focus(if input.shift { -1 } else { 1 }, window, cx);
+            return true;
+        }
+
+        if matches!(input.key.as_str(), "Down" | "ArrowDown")
+            || (input.ctrl && !input.alt && !input.shift && input.key.eq_ignore_ascii_case("n"))
+        {
+            if let LauncherMode::Extension(ext) = &mut self.mode {
+                if len > 0 {
+                    let cur = ext.form_dropdown_selected.min(len - 1);
+                    ext.form_dropdown_selected = (cur + 1) % len;
+                    ext.form_dropdown_reveal_pending = true;
+                }
+            }
+            cx.notify();
+            return true;
+        }
+
+        if matches!(input.key.as_str(), "Up" | "ArrowUp")
+            || (input.ctrl && !input.alt && !input.shift && input.key.eq_ignore_ascii_case("p"))
+        {
+            if let LauncherMode::Extension(ext) = &mut self.mode {
+                if len > 0 {
+                    let cur = ext.form_dropdown_selected.min(len - 1);
+                    ext.form_dropdown_selected = if cur == 0 { len - 1 } else { cur - 1 };
+                    ext.form_dropdown_reveal_pending = true;
+                }
+            }
+            cx.notify();
+            return true;
+        }
+
+        if input.key == "PageDown" && !input.ctrl && !input.alt && !input.meta {
+            if let LauncherMode::Extension(ext) = &mut self.mode {
+                if len > 0 {
+                    let cur = ext.form_dropdown_selected.min(len - 1);
+                    ext.form_dropdown_selected = (cur + 6).min(len - 1);
+                    ext.form_dropdown_reveal_pending = true;
+                }
+            }
+            cx.notify();
+            return true;
+        }
+
+        if input.key == "PageUp" && !input.ctrl && !input.alt && !input.meta {
+            if let LauncherMode::Extension(ext) = &mut self.mode {
+                if len > 0 {
+                    let cur = ext.form_dropdown_selected.min(len - 1);
+                    ext.form_dropdown_selected = cur.saturating_sub(6);
+                    ext.form_dropdown_reveal_pending = true;
+                }
+            }
+            cx.notify();
+            return true;
+        }
+
+        if input.key == "Home" && !input.ctrl && !input.alt && !input.meta {
+            if let LauncherMode::Extension(ext) = &mut self.mode {
+                ext.form_dropdown_selected = 0;
+                ext.form_dropdown_reveal_pending = true;
+            }
+            cx.notify();
+            return true;
+        }
+
+        if input.key == "End" && !input.ctrl && !input.alt && !input.meta {
+            if let LauncherMode::Extension(ext) = &mut self.mode {
+                if len > 0 {
+                    ext.form_dropdown_selected = len - 1;
+                    ext.form_dropdown_reveal_pending = true;
+                }
+            }
+            cx.notify();
+            return true;
+        }
+
+        if input.key == "Enter" {
+            let pick = match &self.mode {
+                LauncherMode::Extension(ext) => {
+                    let clamped = ext.form_dropdown_selected.min(len.saturating_sub(1));
+                    filtered.get(clamped).map(|o| o.value.clone())
+                }
+                _ => None,
+            };
+            if let Some(val) = pick {
+                self.form_close_dropdown_popover(window, cx);
+                self.form_set_field_value(&key, Value::String(val), cx);
+            }
+            return true;
+        }
+
+        if input.key == "Backspace" {
+            if let LauncherMode::Extension(ext) = &mut self.mode {
+                if input.ctrl {
+                    ext.form_dropdown_filter.clear();
+                } else {
+                    ext.form_dropdown_filter.pop();
+                }
+                ext.form_dropdown_selected = 0;
+                ext.form_dropdown_reveal_pending = true;
+                ext.form_dropdown_scroll.set_offset(point(px(0.0), px(0.0)));
+            }
+            cx.notify();
+            return true;
+        }
+
+        if (input.ctrl || input.meta)
+            && !input.alt
+            && !input.shift
+            && input.key.eq_ignore_ascii_case("v")
+        {
+            if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                let first_line = pasted.lines().next().unwrap_or("").trim();
+                if !first_line.is_empty() {
+                    if let LauncherMode::Extension(ext) = &mut self.mode {
+                        ext.form_dropdown_filter.push_str(first_line);
+                        ext.form_dropdown_selected = 0;
+                        ext.form_dropdown_reveal_pending = true;
+                        ext.form_dropdown_scroll.set_offset(point(px(0.0), px(0.0)));
+                    }
+                    cx.notify();
+                }
+            }
+            return true;
+        }
+
+        let printable_mods =
+            ((!input.ctrl && !input.alt) || (input.ctrl && input.alt)) && !input.meta;
+        if printable_mods && !input.composing && !input.dead {
+            if let Some(ch) = input
+                .produced
+                .as_deref()
+                .filter(|s| !s.is_empty() && !s.chars().all(char::is_control))
+            {
+                if let LauncherMode::Extension(ext) = &mut self.mode {
+                    if !(ext.form_dropdown_filter.is_empty() && ch.trim().is_empty()) {
+                        ext.form_dropdown_filter.push_str(ch);
+                        ext.form_dropdown_selected = 0;
+                        ext.form_dropdown_reveal_pending = true;
+                        ext.form_dropdown_scroll.set_offset(point(px(0.0), px(0.0)));
+                    }
+                }
+                cx.notify();
+            }
+        }
+        true
+    }
+
+    pub(crate) fn render_form_dropdown_popover(
+        &mut self,
+        frame_height: f32,
+        viewport: f32,
+        colours: &RowColours,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some((field_key, field_title, trigger_top, trigger_bottom, all_options)) =
+            self.open_form_dropdown_spec()
+        else {
+            return div().into_any_element();
+        };
+        let (current_val, selected, hovered, filter, scroll, across, reveal_pending) =
+            match &mut self.mode {
+                LauncherMode::Extension(ext) => {
+                    let current_val = ext
+                        .form_values
+                        .get(&field_key)
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let reveal = std::mem::take(&mut ext.form_dropdown_reveal_pending);
+                    (
+                        current_val,
+                        ext.form_dropdown_selected,
+                        ext.hovered_form_dropdown,
+                        ext.form_dropdown_filter.clone(),
+                        ext.form_dropdown_scroll.clone(),
+                        ext.across,
+                        reveal,
+                    )
+                }
+                _ => return div().into_any_element(),
+            };
+
+        let filtered = Self::filtered_form_dropdown_options(&all_options, &filter);
+        let clamped_selected = selected.min(filtered.len().saturating_sub(1));
+        let show_filter = all_options.len() > 6 || !filter.is_empty();
+        let total_count = all_options.len();
+        let shown_count = filtered.len();
+        let check_ink = if colours.light {
+            colours.accent_bright
+        } else {
+            colours.accent
+        };
+
+        let left_x = 22.0 + LABEL_WIDTH + 14.0;
+        let popover_w = (across - left_x - 22.0).clamp(280.0, 540.0);
+        let header_h = 34.0;
+        let footer_h = if show_filter { 32.0 } else { 0.0 };
+        let min_top = SEARCH_HEIGHT + 10.0;
+        let space_below = (frame_height - CHIN_HEIGHT - trigger_bottom - 14.0).max(0.0);
+        let space_above = (trigger_top - 6.0 - min_top).max(0.0);
+        let open_below = space_below >= 180.0 || space_below >= space_above;
+        let side_cap = (viewport - 24.0).clamp(150.0, 296.0);
+        let side_max_h = if open_below { space_below } else { space_above }.clamp(140.0, side_cap);
+        let full_content_h = Self::measure_form_dropdown_content_h(&all_options);
+        let fixed_body_h = full_content_h.clamp(54.0, (side_max_h - header_h - footer_h).max(60.0));
+        let fixed_h = (header_h + fixed_body_h + footer_h).min(side_max_h);
+        let list_viewport = (fixed_h - header_h - footer_h).max(48.0);
+        let filtered_content_h = Self::measure_form_dropdown_content_h(&filtered);
+        let overflows = filtered_content_h > list_viewport + 1.0;
+
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut cursor_y = 5.0_f32;
+        let mut sel_span: Option<(f32, f32)> = None;
+        let mut last_section: Option<&str> = None;
+        for (idx, opt) in filtered.iter().enumerate() {
+            if opt.section.as_deref() != last_section {
+                if last_section.is_some() || !rows.is_empty() {
+                    cursor_y += 10.0;
+                    rows.push(
+                        div()
+                            .flex_none()
+                            .h(px(1.0))
+                            .mx(px(10.0))
+                            .my(px(4.0))
+                            .bg(colours.hairline)
+                            .into_any_element(),
+                    );
+                }
+                last_section = opt.section.as_deref();
+                if let Some(sec) = last_section {
+                    cursor_y += 23.0;
+                    rows.push(
+                        div()
+                            .w_full()
+                            .flex_none()
+                            .px(px(10.0))
+                            .pt(px(4.0))
+                            .pb(px(2.0))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(colours.meta)
+                            .child(sec.to_string())
+                            .into_any_element(),
+                    );
+                }
+            }
+            let is_sel = idx == clamped_selected;
+            let row_top = cursor_y;
+            let row_bottom = cursor_y + 30.0;
+            if is_sel {
+                sel_span = Some((row_top, row_bottom));
+            }
+            cursor_y += 31.0;
+            let is_hov = hovered == Some(idx);
+            let is_active = opt.value == current_val;
+            let key_pick = field_key.clone();
+            let val_pick = opt.value.clone();
+            let check_el = is_active.then(|| {
+                render_phosphor_mark("check", 12.0, check_ink, colours.light, &mut self.icons)
+                    .unwrap_or_else(|| {
+                        div()
+                            .flex_none()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(check_ink)
+                            .child("✓")
+                            .into_any_element()
+                    })
+            });
+            rows.push(
+                div()
+                    .id(SharedString::from(format!("ext-fdd-opt-{idx}")))
                     .w_full()
-                    .h(px(32.0))
-                    .px(px(10.0))
-                    .rounded(px(7.0))
-                    .bg(tokens.control_bg)
-                    .border_1()
-                    .border_color(if is_open { colours.accent } else { border_color })
-                    .when_some(focus_ring, |d, s| d.shadow(s))
+                    .flex_none()
+                    .h(px(30.0))
+                    .pl(px(10.0))
+                    .pr(px(if overflows { 5.0 } else { 10.0 }))
+                    .rounded(px(6.0))
+                    .bg(if is_sel {
+                        colours.selected
+                    } else if is_hov {
+                        colours.hover
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.0)
+                    })
                     .cursor_pointer()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(8.0))
-                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                        guard("toggle extension form dropdown", || {
-                            let k = key_toggle.clone();
+                    .on_hover(cx.listener(move |view, over: &bool, _, cx| {
+                        guard("hover extension form dropdown option", || {
                             if let LauncherMode::Extension(ext) = &mut view.mode {
-                                ext.form_focus_index = interactive_idx;
-                                if ext.form_open_dropdown.as_deref() == Some(k.as_str()) {
-                                    ext.form_open_dropdown = None;
-                                } else {
-                                    ext.form_open_dropdown = Some(k);
+                                if *over {
+                                    ext.hovered_form_dropdown = Some(idx);
+                                } else if ext.hovered_form_dropdown == Some(idx) {
+                                    ext.hovered_form_dropdown = None;
                                 }
                                 cx.notify();
                             }
+                        })
+                    }))
+                    .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                        guard("pick extension form dropdown option", || {
+                            let k = key_pick.clone();
+                            let v = val_pick.clone();
+                            view.form_close_dropdown_popover(window, cx);
+                            view.form_set_field_value(&k, Value::String(v), cx);
                         })
                     }))
                     .child(
@@ -1267,44 +1735,355 @@ impl LauncherView {
                             .flex_1()
                             .min_w_0()
                             .text_size(px(12.5))
+                            .font_weight(if is_active {
+                                FontWeight::SEMIBOLD
+                            } else if is_sel {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
                             .text_color(colours.text)
                             .truncate()
-                            .child(current_label),
+                            .child(opt.title.clone()),
+                    )
+                    .children(check_el)
+                    .into_any_element(),
+            );
+        }
+
+        let total_scroll_h = cursor_y + if overflows { 16.0 } else { 5.0 };
+        let max_scroll = (total_scroll_h - list_viewport).max(0.0);
+        if reveal_pending {
+            if let Some((sel_top, sel_bottom)) = sel_span {
+                let cur_y = (-f32::from(scroll.offset().y)).clamp(0.0, max_scroll);
+                let fade_clearance = if overflows { 22.0 } else { 4.0 };
+                let next_y = if clamped_selected == 0 {
+                    0.0
+                } else if clamped_selected + 1 == filtered.len() && overflows {
+                    max_scroll
+                } else if sel_top < cur_y + 4.0 {
+                    (sel_top - 4.0).clamp(0.0, max_scroll)
+                } else if sel_bottom > cur_y + list_viewport - fade_clearance {
+                    (sel_bottom - list_viewport + fade_clearance).clamp(0.0, max_scroll)
+                } else {
+                    cur_y
+                };
+                scroll.set_offset(point(px(0.0), px(-next_y)));
+            }
+        }
+
+        let top_y = if open_below {
+            (trigger_bottom + 6.0)
+                .min(frame_height - CHIN_HEIGHT - fixed_h - 10.0)
+                .max(min_top)
+        } else {
+            (trigger_top - 6.0 - fixed_h).max(min_top)
+        };
+        let radius = self.menu_radius();
+        let header_label = if field_title.is_empty() {
+            "Select option".to_string()
+        } else {
+            field_title
+        };
+        let count_hint = if !filter.is_empty() {
+            format!("{shown_count} of {total_count}")
+        } else {
+            format!("{total_count} options")
+        };
+
+        let fade_base: Hsla = if colours.light {
+            rgb(0xfafafa).into()
+        } else {
+            rgb(0x24242b).into()
+        };
+        let scroll_thumb = overflows.then(|| {
+            let max_off = f32::from(scroll.max_offset().y).max(max_scroll).max(1.0);
+            let cur_off = (-f32::from(scroll.offset().y)).clamp(0.0, max_off);
+            let track_h = (list_viewport - 12.0).max(24.0);
+            let thumb_h = ((list_viewport / total_scroll_h) * track_h).clamp(22.0, track_h);
+            let thumb_top = 6.0 + (cur_off / max_off) * (track_h - thumb_h);
+            div()
+                .absolute()
+                .top(px(thumb_top))
+                .right(px(3.0))
+                .w(px(3.5))
+                .h(px(thumb_h))
+                .rounded_full()
+                .bg(colours.thumb)
+        });
+        let search_glyph = render_phosphor_mark(
+            "magnifying-glass",
+            13.0,
+            colours.meta,
+            colours.light,
+            &mut self.icons,
+        );
+
+        let shell_base = div()
+            .absolute()
+            .top(px(top_y))
+            .left(px(left_x))
+            .w(px(popover_w))
+            .h(px(fixed_h))
+            .overflow_hidden()
+            .rounded(px(radius))
+            .flex()
+            .flex_col();
+
+        let popover_shell = if colours.light {
+            let lights = self.popover_light(popover_w, fixed_h);
+            glaze::face(
+                colours.glaze.menu,
+                radius,
+                shell_base.shadow(popover_shadow(colours)),
+            )
+            .children(lights)
+        } else {
+            shell_base
+                .bg(rgb(0x24242b))
+                .border_1()
+                .border_color(rgb(0x383842))
+                .shadow(vec![
+                    BoxShadow::new(px(0.0), px(12.0), hsla(0.0, 0.0, 0.0, 0.68))
+                        .blur_radius(px(28.0))
+                        .spread_radius(px(-4.0)),
+                    BoxShadow::new(px(0.0), px(2.0), hsla(0.0, 0.0, 0.0, 0.45))
+                        .blur_radius(px(6.0)),
+                ])
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(px(10.0))
+                        .right(px(10.0))
+                        .h(px(1.0))
+                        .bg(hsla(0.0, 0.0, 1.0, 0.12)),
+                )
+        };
+
+        let popover = popover_shell
+            .id("ext-fdd-popover")
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| {
+                    guard("keep extension form dropdown open", || cx.stop_propagation())
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|_, _, _, cx| {
+                    guard("keep extension form dropdown open on right click", || {
+                        cx.stop_propagation()
+                    })
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|_, _, _, cx| {
+                    guard("keep extension form dropdown open on middle click", || {
+                        cx.stop_propagation()
+                    })
+                }),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .h(px(header_h))
+                    .px(px(15.0))
+                    .border_b_1()
+                    .border_color(colours.hairline)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(colours.text)
+                            .truncate()
+                            .child(header_label),
                     )
                     .child(
-                        caret.unwrap_or_else(|| {
-                            div()
-                                .flex_none()
-                                .text_size(px(12.0))
-                                .text_color(colours.meta)
-                                .child(if is_open { "▴" } else { "▾" })
-                                .into_any_element()
-                        }),
+                        div()
+                            .flex_none()
+                            .text_size(px(11.0))
+                            .text_color(colours.meta)
+                            .child(count_hint),
                     ),
             )
-            .when(is_open, |d| {
-                d.child(
-                    div()
-                        .id(SharedString::from(format!("ext-fdd-menu-{}", field.key)))
-                        .w_full()
-                        .max_h(px(180.0))
-                        .overflow_y_scroll()
-                        .rounded(px(7.0))
-                        .bg(colours.menu_fill)
-                        .border_1()
-                        .border_color(colours.hairline_strong)
-                        .shadow(crate::ui::launcher::popover_shadow(colours))
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("ext-fdd-list")
+                            .w_full()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .p(px(5.0))
+                            .when(overflows, |d| d.pr(px(10.0)).pb(px(16.0)))
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .when(rows.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .py(px(16.0))
+                                        .text_center()
+                                        .text_size(px(12.0))
+                                        .text_color(colours.meta)
+                                        .child("No matching options"),
+                                )
+                            })
+                            .children(rows),
+                    )
+                    .when(overflows, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .bottom(px(2.0))
+                                .left_0()
+                                .right_0()
+                                .h(px(18.0))
+                                .bg(gpui_kit::linear_gradient(
+                                    180.,
+                                    gpui_kit::linear_color_stop(fade_base.opacity(0.0), 0.),
+                                    gpui_kit::linear_color_stop(fade_base.opacity(0.98), 1.),
+                                )),
+                        )
                         .child(
                             div()
-                                .w_full()
-                                .p(px(4.0))
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(2.0))
+                                .bg(fade_base),
+                        )
+                    })
+                    .children(scroll_thumb),
+            )
+            .when(show_filter, |d| {
+                d.child(
+                    div()
+                        .w_full()
+                        .flex_none()
+                        .h(px(footer_h))
+                        .px(px(15.0))
+                        .border_t_1()
+                        .border_color(colours.hairline)
+                        .flex()
+                        .items_center()
+                        .gap(px(7.0))
+                        .children(search_glyph)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .children(list_els),
-                        ),
+                                .items_center()
+                                .gap(px(1.0))
+                                .text_size(px(12.0))
+                                .text_color(if filter.is_empty() {
+                                    colours.meta
+                                } else {
+                                    colours.text
+                                })
+                                .child(if filter.is_empty() {
+                                    "Type to filter...".to_string()
+                                } else {
+                                    filter.clone()
+                                })
+                                .when(!filter.is_empty(), |row| {
+                                    row.child(
+                                        div()
+                                            .flex_none()
+                                            .w(px(1.5))
+                                            .h(px(14.0))
+                                            .rounded_full()
+                                            .bg(check_ink),
+                                    )
+                                }),
+                        )
+                        .when(!filter.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .id("ext-fdd-clear-filter")
+                                    .flex_none()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(colours.chip)
+                                    .cursor_pointer()
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(colours.meta)
+                                    .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                                        guard("clear form dropdown filter", || {
+                                            if let LauncherMode::Extension(ext) = &mut view.mode {
+                                                ext.form_dropdown_filter.clear();
+                                                ext.form_dropdown_selected = 0;
+                                                ext.form_dropdown_reveal_pending = true;
+                                                ext.form_dropdown_scroll
+                                                    .set_offset(point(px(0.0), px(0.0)));
+                                            }
+                                            cx.notify();
+                                        })
+                                    }))
+                                    .child("Clear"),
+                            )
+                        }),
                 )
-            })
+            });
+
+        div()
+            .id("ext-fdd-scrim")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h(px(frame_height))
+            .bg(hsla(0.0, 0.0, 0.0, if colours.light { 0.06 } else { 0.22 }))
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _: &MouseDownEvent, window, cx| {
+                    guard("close extension form dropdown on scrim click", || {
+                        cx.stop_propagation();
+                        view.form_close_dropdown_popover(window, cx);
+                    })
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|view, _: &MouseDownEvent, window, cx| {
+                    guard("close extension form dropdown on scrim right click", || {
+                        cx.stop_propagation();
+                        view.form_close_dropdown_popover(window, cx);
+                    })
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|view, _: &MouseDownEvent, window, cx| {
+                    guard("close extension form dropdown on scrim middle click", || {
+                        cx.stop_propagation();
+                        view.form_close_dropdown_popover(window, cx);
+                    })
+                }),
+            )
+            .child(popover)
             .into_any_element()
     }
 
