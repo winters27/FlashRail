@@ -19,7 +19,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use flashrail_core::commands::system::{CaptureTarget, Purpose, Region};
+use flashrail_core::commands::system::Region;
+use flashrail_core::display_map::DesktopGeometry;
 use flashrail_core::markup::{
     Annotation, MarkLook, MarkStyle, OutputFrame, Point2, Rect, Rgba, StepLook, StepShape, Stroke,
     Tool,
@@ -33,15 +34,18 @@ use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_
 use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
 use crate::ui::capture::markup::open_markup_window;
-use crate::ui::capture::overlay::{open_capture_window, CaptureMode, LogicalRect};
+use crate::ui::capture::backdrop;
+use crate::ui::capture::editor::event::{EdButton, EdEvent};
+use crate::ui::capture::editor::host::HostFacts;
+use crate::ui::capture::editor::Overlay;
 use crate::ui::capture::pin::open_pin_window;
 use crate::ui::capture::raster::{render_scene_png, synthetic_desktop_scene};
 use crate::ui::capture::record_hud::{
     open_record_window, RECORD_COUNTDOWN_SIZE, RECORD_HUD_SIZE,
 };
 use crate::ui::drain::{
-    apply_rounded_corners_between_updates, place_window_between_updates,
-    show_window_between_updates,
+    apply_rounded_corners_between_updates, open_capture_window, place_window_between_updates,
+    show_capture_between_updates, show_window_between_updates,
 };
 use crate::ui::guard::polled;
 use crate::ui::theme;
@@ -99,51 +103,59 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
 
                 // ------------------------------------------------ 1 & 2: Capture Overlay
                 {
-                    let targets = vec![CaptureTarget {
-                        id: 1,
+                    let windows = vec![flashrail_core::windows_list::OnScreenWindow {
+                        rect: (76, 60, 556, 444),
                         title: "FlashRail Workspace".to_string(),
+                        pid: 1,
                         app: "Code.exe".to_string(),
-                        left: 76,
-                        top: 60,
-                        width: 556,
-                        height: 444,
+                        hwnd: 1,
                     }];
+                    let area = (0, 0, 960, 600);
+                    let mut settings = Screenshot::default();
+                    settings.after = AfterCapture::Edit;
+                    let dark_shot = decoded(&dark_png);
+                    let light_shot = decoded(&light_png);
+
+                    backdrop::look::apply(backdrop::look::Look::EDITOR);
                     let opened = cx.update(|cx| {
                         open_capture_window(
+                            area,
+                            HostFacts::headless((0, 0), (960, 600)),
                             None,
-                            dark_look,
-                            loaded,
-                            Purpose::Copy,
-                            AfterCapture::Edit,
-                            (0, 0),
-                            (960, 600),
-                            (960.0, 600.0),
                             None,
-                            Some(dark_png.clone()),
-                            targets.clone(),
-                            true,
-                            None,
+                            |facts, _| {
+                                let mut overlay = Overlay::new(
+                                    facts,
+                                    None,
+                                    DesktopGeometry::bitmap(960, 600),
+                                    dark_shot,
+                                    None,
+                                    settings.clone(),
+                                );
+                                overlay.set_windows(windows.clone());
+                                overlay
+                            },
                             cx,
                         )
                     });
                     if let Ok(cap) = opened {
-                        place_window_between_updates(cap.hwnd, 960, 600);
-                        show_window_between_updates(cap.hwnd);
+                        show_capture_between_updates(cap.hwnd, area);
                         let _ = cap.window.update(cx, |_, window, cx| {
                             cap.view.update(cx, |v, cx| {
-                                v.seed_preview(
-                                    CaptureMode::Area,
-                                    Some(LogicalRect {
-                                        x: 110.0,
-                                        y: 96.0,
-                                        w: 510.0,
-                                        h: 340.0,
-                                    }),
-                                    Some((620.0, 436.0)),
-                                    Some((10, 132, 255)),
-                                    None,
-                                    cx,
-                                );
+                                for event in [
+                                    EdEvent::CursorMoved(110, 96),
+                                    EdEvent::Mouse {
+                                        button: EdButton::Left,
+                                        pressed: true,
+                                    },
+                                    EdEvent::CursorMoved(620, 436),
+                                    EdEvent::Mouse {
+                                        button: EdButton::Left,
+                                        pressed: false,
+                                    },
+                                ] {
+                                    v.send(event, cx);
+                                }
                             });
                             window.refresh();
                         });
@@ -153,46 +165,44 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                             capture_hwnd(cap.hwnd, &out_dir_task.join("01_capture_overlay_dark.png")),
                         );
 
-                        // Close dark capture, open light capture in Eyedropper / Window hover mode
+                        // Close the dark capture, open the second look as the eyedropper
                         let _ = cap.window.update(cx, |_, window, cx| {
-                            cap.view.update(cx, |v, cx| v.will_close(window, cx));
+                            cap.view.update(cx, |v, cx| v.close(window, cx));
                             window.remove_window();
                         });
                     } else if let Err(e) = opened {
                         record_err("01_capture_overlay_dark", Err(e));
                     }
 
+                    backdrop::look::apply(backdrop::look::Look {
+                        scheme: backdrop::look::Scheme::Mono,
+                        background: backdrop::look::Background::Black,
+                    });
                     let opened_light = cx.update(|cx| {
                         open_capture_window(
+                            area,
+                            HostFacts::headless((0, 0), (960, 600)),
                             None,
-                            light_look,
-                            loaded,
-                            Purpose::Colour,
-                            AfterCapture::Copy,
-                            (0, 0),
-                            (960, 600),
-                            (960.0, 600.0),
                             None,
-                            Some(light_png.clone()),
-                            targets,
-                            true,
-                            None,
+                            |facts, _| {
+                                let mut overlay = Overlay::new_for_color_pick(
+                                    facts,
+                                    None,
+                                    DesktopGeometry::bitmap(960, 600),
+                                    light_shot,
+                                    Screenshot::default(),
+                                );
+                                overlay.set_windows(windows.clone());
+                                overlay
+                            },
                             cx,
                         )
                     });
                     if let Ok(cap) = opened_light {
-                        place_window_between_updates(cap.hwnd, 960, 600);
-                        show_window_between_updates(cap.hwnd);
+                        show_capture_between_updates(cap.hwnd, area);
                         let _ = cap.window.update(cx, |_, window, cx| {
                             cap.view.update(cx, |v, cx| {
-                                v.seed_preview(
-                                    CaptureMode::Colour,
-                                    None,
-                                    Some((320.0, 260.0)),
-                                    Some((10, 132, 255)),
-                                    None,
-                                    cx,
-                                );
+                                v.send(EdEvent::CursorMoved(320, 260), cx);
                             });
                             window.refresh();
                         });
@@ -205,12 +215,13 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                             ),
                         );
                         let _ = cap.window.update(cx, |_, window, cx| {
-                            cap.view.update(cx, |v, cx| v.will_close(window, cx));
+                            cap.view.update(cx, |v, cx| v.close(window, cx));
                             window.remove_window();
                         });
                     } else if let Err(e) = opened_light {
                         record_err("02_capture_eyedropper_light", Err(e));
                     }
+                    backdrop::look::apply(backdrop::look::Look::EDITOR);
                 }
 
                 // ------------------------------------------------ 3, 4, 5: Markup Studio
@@ -547,6 +558,13 @@ fn sample_annotations() -> Vec<Annotation> {
     );
 
     vec![spot, rect, arrow, hl, pix, step1, step2, step3, label]
+}
+
+/// The rendered scene as the capture editor's picture; blank when it did not decode.
+fn decoded(png: &[u8]) -> image::RgbaImage {
+    image::load_from_memory(png)
+        .map(|picture| picture.to_rgba8())
+        .unwrap_or_else(|_| image::RgbaImage::new(960, 600))
 }
 
 async fn settle(cx: &mut AsyncApp, ms: u64) {

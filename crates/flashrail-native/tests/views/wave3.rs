@@ -1,13 +1,18 @@
 //! Headless GPUI view tests for Wave 3 native Capture Overlay, 13-tool Markup
 //! Studio, Frameless Pin Window, and Recording Countdown / REC HUD.
 
-use flashrail_core::commands::system::Purpose;
+use flashrail_core::display_map::DesktopGeometry;
 use flashrail_core::markup::{Annotation, OutputFrame, Point2, Rgba, StepLook, StepShape, Tool};
-use flashrail_core::preferences::{AfterCapture, Appearance, Screenshot, Theme};
+use flashrail_core::preferences::{Appearance, Screenshot};
 use flashrail_core::presenter::Look;
 use flashrail_core::record::{EncoderKind, RecordConfig, RecordFormat, RecordPhase, RecordSnapshot};
 use flashrail_native::ui::capture::markup::MarkupView;
-use flashrail_native::ui::capture::overlay::{CaptureMode, CaptureOverlayView, LogicalRect};
+use flashrail_native::ui::capture::backdrop;
+use flashrail_native::ui::capture::editor::event::EdEvent;
+use flashrail_native::ui::capture::editor::host::HostFacts;
+use flashrail_native::ui::capture::editor::Overlay;
+use flashrail_native::ui::capture::outcome::{color_pick_answered, ColorAnswer};
+use flashrail_native::ui::capture::overlay::{OverlayView, Wake};
 use flashrail_native::ui::capture::pin::PinView;
 use flashrail_native::ui::capture::raster::{render_scene_png, synthetic_desktop_scene};
 use flashrail_native::ui::capture::record_hud::RecordHudView;
@@ -16,74 +21,68 @@ use gpui::{TestAppContext, VisualTestContext};
 
 #[gpui::test]
 fn capture_overlay_renders_dark_and_light_modes(cx: &mut TestAppContext) {
-    let dark = Look::of(&Appearance::default());
-    let mut light_app = Appearance::default();
-    light_app.theme = Theme::FrostLight;
-    let light = Look::of(&light_app);
+    backdrop::look::apply(backdrop::look::Look::EDITOR);
+    let mut seat = crate::capture_overlay::open_picker(
+        cx,
+        (640, 400),
+        1.0,
+        crate::capture_overlay::plain(),
+    );
+    let before = seat.frame_hash();
 
-    let scene = synthetic_desktop_scene(320, 200, false);
-    let png = render_scene_png(&scene, &[], None, OutputFrame::None).expect("renders");
+    seat.drag((40.0, 40.0), (260.0, 180.0));
+    seat.released(260.0, 180.0);
+    assert_ne!(before, seat.frame_hash(), "a released drag redraws the screen");
+    let tiles = seat.tiles();
+    assert!(seat.painted(&tiles), "the first look's tiles are painted");
+
+    backdrop::look::apply(backdrop::look::Look {
+        scheme: backdrop::look::Scheme::Mono,
+        background: backdrop::look::Background::Black,
+    });
+    seat.send(EdEvent::Redraw);
+    let tiles = seat.tiles();
+    assert!(seat.painted(&tiles), "the second look's tiles are painted");
+    backdrop::look::apply(backdrop::look::Look::EDITOR);
 
     let (view, cx) = cx.add_window_view(|_, cx| {
-        CaptureOverlayView::new(
+        let shot = image::ImageBuffer::from_pixel(640, 400, image::Rgba([255, 59, 48, 255]));
+        let overlay = Overlay::new_for_color_pick(
+            HostFacts::headless((0, 0), (640, 400)),
             None,
-            dark,
-            theme::Loaded::default(),
-            Purpose::Copy,
-            AfterCapture::Edit,
-            (0, 0),
-            (640, 400),
-            (640.0, 400.0),
-            Some(png),
-            Vec::new(),
-            true,
-            None,
-            cx,
-        )
+            DesktopGeometry::bitmap(640, 400),
+            shot,
+            Screenshot::default(),
+        );
+        OverlayView::new(overlay, Wake::new(), cx)
     });
-
-    cx.update(|window, cx| {
-        view.update(cx, |v, cx| {
-            v.seed_preview(
-                CaptureMode::Area,
-                Some(LogicalRect {
-                    x: 40.0,
-                    y: 40.0,
-                    w: 220.0,
-                    h: 140.0,
-                }),
-                Some((260.0, 180.0)),
-                Some((10, 132, 255)),
-                None,
-                cx,
-            );
-        });
-        window.refresh();
-    });
+    cx.update(|window, cx| view.update(cx, |v, cx| v.focus(window, cx)));
+    cx.simulate_mouse_move(
+        gpui::point(gpui::px(120.0), gpui::px(100.0)),
+        None,
+        gpui::Modifiers::none(),
+    );
+    cx.simulate_mouse_down(
+        gpui::point(gpui::px(120.0), gpui::px(100.0)),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    cx.simulate_mouse_up(
+        gpui::point(gpui::px(120.0), gpui::px(100.0)),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
     cx.run_until_parked();
 
-    cx.update(|window, cx| {
-        view.update(cx, |v, cx| {
-            v.set_look(light, cx);
-            v.seed_preview(
-                CaptureMode::Colour,
-                None,
-                Some((120.0, 100.0)),
-                Some((255, 59, 48)),
-                None,
-                cx,
-            );
-        });
-        window.refresh();
-    });
-    cx.run_until_parked();
-
-    let mode = view.read_with(cx, |v, _| v.mode);
-    assert_eq!(mode, CaptureMode::Colour);
-
-    cx.update(|window, cx| {
-        view.update(cx, |v, cx| v.will_close(window, cx));
-    });
+    let answers: Vec<_> = view
+        .update(cx, |v, _| v.take_outcomes())
+        .iter()
+        .filter_map(color_pick_answered)
+        .collect();
+    assert!(
+        matches!(answers.as_slice(), [ColorAnswer::Picked(_)]),
+        "a click in the colour pick answers with the colour under it"
+    );
 }
 
 #[gpui::test]

@@ -13,29 +13,48 @@
 //! and the command applied without it, so a window GPUI removed never leaves
 //! the drain waiting for it.
 
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::rc::Rc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use flashrail_core::commands::system::{self, OverlayFor, Purpose};
+use flashrail_core::display_map::{
+    DesktopGeometry, DisplayMap, MonitorGeometry, MonitorRect,
+};
+use flashrail_core::file_name::NameFacts;
 use flashrail_core::launcher::place;
+use flashrail_core::preferences::{AfterCapture3, RecordFormat, Screenshot};
 use flashrail_core::presenter::{Dismiss, LauncherSize, Look, Summon};
-use gpui_kit::{AnyWindowHandle, App, AsyncApp, Entity, Task, Window};
+use flashrail_core::read::{ReadAnswer, ReadKind};
+use flashrail_core::scroll::{ScrollEnd, ScrollEvent, ScrollGate, ScrollJob};
+use flashrail_core::threads::Writes;
+use flashrail_core::workers::{AnswerGuard, WorkerKind};
+use gpui_kit::{
+    point, px, size, AnyWindowHandle, App, AppContext, AsyncApp, Bounds, Entity, Subscription, Task,
+    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::core::BOOL;
-use windows::Win32::Foundation::{COLORREF, HWND, RECT};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_TRANSITIONS_FORCEDISABLED,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_COLOR_NONE,
+    DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
-    WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT,
+    GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic,
+    IsWindow, SetCursor, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HTCLIENT, HWND_TOPMOST, LWA_ALPHA,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WM_CHAR, WM_DPICHANGED,
+    WM_KEYDOWN, WM_MOUSEMOVE, WM_NCDESTROY, WM_SETCURSOR, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::shell::{is_visible, Command, NativeShell, Receiver, Sender};
@@ -43,8 +62,20 @@ use crate::ui::ask::{
     brain::CoreAskBrain, events::AskEvents, open_ask_window, OpenedAsk, ASK_LEAST, ASK_SIZE,
 };
 use crate::ui::brain::Brain;
+use crate::ui::capture::editor::cursor::{self, EdCursor};
+use crate::ui::capture::editor::event::EdEvent;
+use crate::ui::capture::editor::host::{HostAsk, HostFacts};
+use crate::ui::capture::editor::wake::CoreJobs;
+use crate::ui::capture::editor::{
+    chosen_for, compose_overlay_groups, tall_for, Overlay, OverlayOutcome,
+};
 use crate::ui::capture::markup::{open_markup_window, OpenedMarkup, MARKUP_SIZE};
-use crate::ui::capture::overlay::{open_capture_window, OpenedCapture};
+use crate::ui::capture::outcome::{
+    self as cap, chooser_capture, chooser_region, chooser_session, color_pick_answered, covers_of,
+    name_facts, Args, ChooserFacts, ChooserSession, ColorAnswer, Opening, Outcome,
+    PendingChosen, Seat, Toasts,
+};
+use crate::ui::capture::overlay::{OverlayEvent, OverlayView, Wake, CAPTURE_WINDOW_TITLE};
 use crate::ui::capture::pin::{open_pin_window, OpenedPin};
 use crate::ui::capture::record_hud::{
     open_record_window, OpenedRecord, RECORD_COUNTDOWN_SIZE, RECORD_HUD_SIZE,
@@ -109,6 +140,24 @@ pub struct Presenter {
     confetti: Option<OpenedConfetti>,
     /// Native borderless virtual-screen Capture overlay (`Window::Capture`).
     capture: Option<OpenedCapture>,
+    /// The eyedropper's screen pick, a second capture window beside the editor that asked.
+    color_pick: Option<OpenedCapture>,
+    /// An editor asked for the eyedropper and its window is not up yet: the next capture
+    /// window opened is the pick's, and the editor's stays where it is.
+    color_pick_wanted: bool,
+    /// Set by the thread that put the pick's screen up when it was refused.
+    color_pick_refused: Arc<std::sync::atomic::AtomicBool>,
+    /// A picked region and the `editor_open` flag it holds, waiting for the detached editor
+    /// window that opens it. That window takes both from here.
+    pub pending_chosen: Rc<RefCell<Option<PendingChosen>>>,
+    /// What an answer reads and changes between the capture windows and the editors.
+    session: Outcome,
+    /// Where the window closed last stood, for the screen to be clear of it before a recording.
+    closed: isize,
+    /// The frozen desktop and its monitors the closed window covered.
+    last_desktop: Option<((i32, i32, u32, u32), Vec<MonitorRect>)>,
+    /// What the capture host's jobs are doing.
+    jobs: HostJobs,
     /// Native 13-tool Markup annotation studio (`Window::Markup`).
     markup: Option<OpenedMarkup>,
     /// Frameless always-on-top pinned screenshot window (`Window::Pin`).
@@ -150,6 +199,14 @@ impl Presenter {
             ask: None,
             confetti: None,
             capture: None,
+            color_pick: None,
+            color_pick_wanted: false,
+            color_pick_refused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            pending_chosen: Rc::new(RefCell::new(None)),
+            session: Outcome::default(),
+            closed: 0,
+            last_desktop: None,
+            jobs: HostJobs::default(),
             markup: None,
             pin: None,
             record: None,
@@ -268,6 +325,7 @@ pub fn spawn(
                 guard("the drain", || {
                     apply(&mut driver, &mut presenter, command, cx)
                 });
+                guard("the capture host", || serve(&mut presenter, cx));
                 noted(&presenter, &mut driver, &mut done, name, before);
                 // A COM call refused on this thread since the last command, by the command or by
                 // the view between them, becomes a trouble the person can read.
@@ -549,6 +607,7 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
                 .is_some_and(|c| c.hwnd == closed_hwnd)
             {
                 presenter.capture = None;
+                presenter.session = Outcome::default();
                 presenter.shell.clear_capture(closed_hwnd);
             }
         }
@@ -650,6 +709,8 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
             close_record(presenter, cx);
             close_pin(presenter, cx);
             close_markup(presenter, cx);
+            end_scroll(presenter);
+            close_color_pick(presenter, cx);
             close_capture(presenter, cx);
             close_confetti(presenter, cx);
             close_ask(presenter, cx);
@@ -835,12 +896,6 @@ fn restyle(presenter: &mut Presenter, before: &Look, cx: &mut AsyncApp) {
                 });
             });
         }
-    }
-    if let Some(cap) = presenter.capture.as_ref() {
-        let view = cap.view.clone();
-        let _ = cap.window.update(cx, |_, _, cx| {
-            view.update(cx, |v, cx| v.set_look(look, cx));
-        });
     }
     if let Some(mk) = presenter.markup.as_ref() {
         let view = mk.view.clone();
@@ -1434,6 +1489,7 @@ fn reap_dead_wave3(presenter: &mut Presenter) {
         if !alive {
             let dead = c.hwnd;
             presenter.capture = None;
+            presenter.session = Outcome::default();
             presenter.shell.clear_capture(dead);
             if let Some(core) = presenter.core {
                 flashrail_core::commands::system::cancel_overlay(core);
@@ -1557,84 +1613,524 @@ fn place_record_window(raw_hwnd: isize, is_countdown: bool) {
     apply_rounded_corners_between_updates(raw_hwnd);
 }
 
-fn open_or_refresh_capture(presenter: &mut Presenter, cx: &mut AsyncApp) {
-    // Always reopen cleanly with the latest frozen desktop snapshot.
-    close_capture(presenter, cx);
-    let Some(core) = presenter.core else {
-        return;
-    };
-    let (left, top, width, height, frozen_png) =
-        match flashrail_core::commands::system::frozen_snapshot(core) {
-            Some(snap) => (snap.0, snap.1, snap.2, snap.3, Some(snap.4)),
-            None => {
-                let (l, t, w, h) = core.platform.virtual_screen();
-                (l, t, w, h, None)
-            }
-        };
-    if width <= 0 || height <= 0 {
-        return;
-    }
-    let area = flashrail_core::placement::Area {
-        left,
-        top,
-        right: left + width,
-        bottom: top + height,
-    };
-    let scale = monitor_dpi_scale(area) as f32;
-    let log_w = (width as f32 / scale).max(320.0);
-    let log_h = (height as f32 / scale).max(240.0);
-    let purpose = flashrail_core::commands::system::overlay_purpose(core);
-    let targets = flashrail_core::commands::system::capture_targets_of(
-        core,
-        flashrail_core::windowing::list(),
-    );
-    let (click_a_window, after_capture) = core
-        .prefs
-        .inner
-        .try_lock()
-        .map(|p| (p.screenshot.click_a_window, p.screenshot.after))
-        .unwrap_or((true, flashrail_core::preferences::AfterCapture::Copy));
-    let send_closed = presenter.send.clone();
-    let on_close: Arc<dyn Fn(isize) + Send + Sync> = Arc::new(move |closed_hwnd| {
-        flashrail_core::commands::system::cancel_overlay(core);
-        send_closed.send(Command::CaptureClosed { hwnd: closed_hwnd });
-    });
+/// A capture window: the editor's view in the window around it, and what it answers.
+pub(crate) struct OpenedCapture {
+    pub window: AnyWindowHandle,
+    pub view: Entity<OverlayView>,
+    pub hwnd: isize,
+    /// The cursor the editor last asked for, which the window's subclass shows.
+    cursor: Rc<Cell<EdCursor>>,
+    /// The purpose a waiting chooser put this window up for.
+    chooser: Option<Purpose>,
+    /// The frozen desktop's origin and size.
+    desktop: (i32, i32, u32, u32),
+    /// Its monitors.
+    monitors: Vec<MonitorRect>,
+    /// The settings this session runs on, kept for what an answer has to read.
+    settings: Screenshot,
+    /// When the window next claims the foreground back, while it is behind another.
+    claim_at: Option<Instant>,
+    _asked: Subscription,
+}
 
-    let opened = cx.update(|cx| {
-        let display_id = display_id_for_area(area, cx);
-        open_capture_window(
-            Some(core),
-            presenter.look,
-            presenter.loaded,
-            purpose,
-            after_capture,
-            (left, top),
-            (width, height),
-            (log_w, log_h),
-            display_id,
-            frozen_png,
-            targets,
-            click_a_window,
-            Some(on_close),
-            cx,
-        )
-    });
+/// The window the shot harness and the capture host share: a GPUI window with the editor's view,
+/// not placed or shown yet.
+pub(crate) struct CaptureWindow {
+    pub window: AnyWindowHandle,
+    pub view: Entity<OverlayView>,
+    pub hwnd: isize,
+    cursor: Rc<Cell<EdCursor>>,
+    asked: Subscription,
+}
 
-    match opened {
-        Ok(opened) => {
-            let h = opened.hwnd;
-            apply_topmost_borderless(h, left, top, width, height, true);
-            let took = flashrail_core::summon::force_foreground(hwnd(h));
-            flashrail_core::commands::system::overlay_shown(core, took);
-            presenter.shell.set_capture(h);
-            presenter.capture = Some(opened);
-        }
-        Err(why) => flashrail_core::say!("could not open capture overlay: {why}"),
+/// What the editor window needs of the screens: its facts, the desktop and its monitors with
+/// their scales.
+struct Screens {
+    facts: HostFacts,
+    desktop: DesktopGeometry,
+    map: DisplayMap,
+    monitors: Vec<MonitorRect>,
+}
+
+/// The screens as the system has them now, for a window over the whole virtual desktop at
+/// `(left, top, width, height)`.
+fn screens_of(left: i32, top: i32, width: i32, height: i32) -> Screens {
+    let listed = flashrail_core::windowing::monitors();
+    let scale_of = |m: &flashrail_core::windowing::Monitor| {
+        monitor_dpi_scale(flashrail_core::placement::Area {
+            left: m.full.x,
+            top: m.full.y,
+            right: m.full.x + m.full.width,
+            bottom: m.full.y + m.full.height,
+        }) as f32
+    };
+    let scaled: Vec<(&flashrail_core::windowing::Monitor, f32)> =
+        listed.iter().map(|m| (m, scale_of(m))).collect();
+    let monitors: Vec<MonitorRect> = listed
+        .iter()
+        .map(|m| MonitorRect::new(m.full.x, m.full.y, m.full.width as u32, m.full.height as u32))
+        .collect();
+    let mut pointer = POINT::default();
+    // SAFETY: a read of the pointer into a local.
+    let pointer = unsafe { GetCursorPos(&mut pointer) }
+        .is_ok()
+        .then_some((pointer.x, pointer.y));
+    let under = pointer
+        .and_then(|p| {
+            scaled
+                .iter()
+                .find(|(m, _)| MonitorRect::new(m.full.x, m.full.y, m.full.width as u32, m.full.height as u32).contains(p))
+        })
+        .or_else(|| scaled.iter().find(|(m, _)| m.primary))
+        .or_else(|| scaled.first());
+    let rect_of = |r: &flashrail_core::windowing::Rect| (r.x, r.y, r.width, r.height);
+    let facts = HostFacts {
+        hwnd: 0,
+        origin: (left, top),
+        size: (width.max(1) as u32, height.max(1) as u32),
+        monitor_rect: under.map_or((left, top, width, height), |(m, _)| rect_of(&m.full)),
+        work_rect: under.map_or((left, top, width, height), |(m, _)| rect_of(&m.work)),
+        refresh_mhz: 0,
+        visible: true,
+        scale: under.map_or(1.0, |(_, s)| f64::from(*s)),
+        pointer,
+        screen_scales: scaled
+            .iter()
+            .map(|(m, s)| (rect_of(&m.full), *s))
+            .collect(),
+    };
+    let geometry: Vec<MonitorGeometry> = scaled
+        .iter()
+        .map(|(m, s)| MonitorGeometry::new(m.full.x, m.full.y, m.full.width as u32, m.full.height as u32, *s))
+        .collect();
+    let map = if geometry.is_empty() {
+        DisplayMap::identity(width.max(1) as u32, height.max(1) as u32)
+    } else {
+        DisplayMap::from_monitors(&geometry)
+    };
+    let desktop = DesktopGeometry::from_monitors(monitors.clone())
+        .unwrap_or_else(|| DesktopGeometry::bitmap(width.max(1) as u32, height.max(1) as u32));
+    Screens {
+        facts,
+        desktop,
+        map,
+        monitors,
     }
 }
 
-fn close_capture(presenter: &mut Presenter, cx: &mut AsyncApp) -> Option<isize> {
-    let opened = presenter.capture.take()?;
+/// Opens the GPUI window for an editor over the virtual desktop at `area`
+/// (`left, top, width, height`), its overlay built by `build` from the window's facts and the
+/// wake its jobs answer through. The window is not placed or shown: [`place_capture`] does it,
+/// between updates. `send` is woken when the view has something to say; `on_close` hears the
+/// window being closed from outside.
+pub(crate) fn open_capture_window(
+    area: (i32, i32, i32, i32),
+    facts: HostFacts,
+    send: Option<Sender>,
+    on_close: Option<Arc<dyn Fn(isize) + Send + Sync>>,
+    build: impl FnOnce(HostFacts, &Wake) -> Overlay,
+    cx: &mut App,
+) -> Result<CaptureWindow, String> {
+    let (left, top, width, height) = area;
+    let scale = facts.scale.max(0.5) as f32;
+    let logical = (
+        (width as f32 / scale).max(320.0),
+        (height as f32 / scale).max(240.0),
+    );
+    let display_id = display_id_for_area(
+        flashrail_core::placement::Area {
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+        },
+        cx,
+    );
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            point(px(0.0), px(0.0)),
+            size(px(logical.0), px(logical.1)),
+        ))),
+        titlebar: Some(TitlebarOptions {
+            title: Some(CAPTURE_WINDOW_TITLE.into()),
+            appears_transparent: true,
+            traffic_light_position: None,
+        }),
+        kind: WindowKind::PopUp,
+        focus: true,
+        show: false,
+        display_id,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Opaque,
+        ..Default::default()
+    };
+    let mut raw_hwnd: isize = 0;
+    let handle = cx
+        .open_window(options, move |window, cx| {
+            if let Ok(wh) = HasWindowHandle::window_handle(window) {
+                if let RawWindowHandle::Win32(win32) = wh.as_raw() {
+                    raw_hwnd = win32.hwnd.get();
+                }
+            }
+            let wake = Wake::new();
+            let mut facts = facts;
+            facts.hwnd = raw_hwnd;
+            let overlay = build(facts, &wake);
+            let view = cx.new(|cx| OverlayView::new(overlay, wake, cx));
+            let closing = view.downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                guard("capture close", || {
+                    if let Some(v) = closing.upgrade() {
+                        v.update(cx, |view, cx| view.close(window, cx));
+                    }
+                    if let Some(cb) = &on_close {
+                        cb(raw_hwnd);
+                    }
+                });
+                true
+            });
+            view
+        })
+        .map_err(|e| format!("could not open capture window: {e}"))?;
+    let view = handle
+        .entity(cx)
+        .map_err(|e| format!("capture view handle lost: {e}"))?;
+    let asked = cx.subscribe(&view, move |_, _: &OverlayEvent, _| {
+        guard("capture view event", || {
+            if let Some(send) = &send {
+                nudge(send);
+            }
+        })
+    });
+    Ok(CaptureWindow {
+        window: handle.into(),
+        view,
+        hwnd: raw_hwnd,
+        cursor: Rc::new(Cell::new(EdCursor::Crosshair)),
+        asked,
+    })
+}
+
+/// Wakes the drain so it looks at the capture host again: a view has something to say, or a
+/// job has finished.
+fn nudge(send: &Sender) {
+    send.send(Command::Job(Box::new(|| {})));
+}
+
+/// Places the window `raw` over `area` as a borderless topmost popup, cloaked, and shows it so
+/// its first frame is drawn before anyone sees it. The window's own scale and the monitor under
+/// it do not decide its rectangle: it is put on the virtual desktop in physical pixels.
+fn place_capture(raw: isize, (left, top, width, height): (i32, i32, i32, i32)) {
+    let h_win = hwnd(raw);
+    // SAFETY: styles, cloaks, positions and shows our own capture window, between GPUI updates.
+    unsafe {
+        let _ = SetWindowLongPtrW(h_win, GWL_STYLE, WS_POPUP.0 as isize);
+        let current = GetWindowLongPtrW(h_win, GWL_EXSTYLE);
+        let bits = (WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0) as isize;
+        let _ = SetWindowLongPtrW(h_win, GWL_EXSTYLE, current | bits);
+        cloak(raw, true);
+        let no_border = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            h_win,
+            DWMWA_BORDER_COLOR,
+            &no_border as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&no_border) as u32,
+        );
+        let square = DWMWCP_DONOTROUND;
+        let _ = DwmSetWindowAttribute(
+            h_win,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &square as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&square) as u32,
+        );
+        let no_fade = BOOL(1);
+        let _ = DwmSetWindowAttribute(
+            h_win,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            &no_fade as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&no_fade) as u32,
+        );
+        let _ = SetWindowPos(
+            h_win,
+            Some(HWND_TOPMOST),
+            left,
+            top,
+            width,
+            height,
+            SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+        let _ = ShowWindow(h_win, SW_SHOWNOACTIVATE);
+    }
+}
+
+/// Hides the window `raw` from the compositor while it is still drawn, or shows it again.
+fn cloak(raw: isize, on: bool) {
+    let flag = BOOL(i32::from(on));
+    // SAFETY: sets one attribute on our own window, between GPUI updates.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd(raw),
+            DWMWA_CLOAK,
+            &flag as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&flag) as u32,
+        );
+    }
+}
+
+/// Places and shows the capture window `raw` over `area` for the shot harness, which has no
+/// first frame to wait for.
+pub(crate) fn show_capture_between_updates(raw: isize, area: (i32, i32, i32, i32)) {
+    place_capture(raw, area);
+    cloak(raw, false);
+    let _ = flashrail_core::summon::force_foreground(hwnd(raw));
+}
+
+/// What the capture window's subclass reaches.
+struct CaptureSubclass {
+    cursor: Rc<Cell<EdCursor>>,
+    hovered: Cell<bool>,
+}
+
+/// The message Windows sends when the pointer leaves the window it was tracked over.
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+/// Tells this subclass apart from any other on the same window.
+const CAPTURE_SUBCLASS: usize = 0xCA97;
+
+/// Puts the capture window's subclass on `raw`: the editor's cursor in the client area, and no
+/// scale change moving the window off the virtual desktop.
+fn subclass_capture(raw: isize, cursor: Rc<Cell<EdCursor>>) {
+    let held = Box::into_raw(Box::new(CaptureSubclass {
+        cursor,
+        hovered: Cell::new(false),
+    }));
+    // SAFETY: a window of this process on this thread; the data is a leaked box the procedure
+    // frees at WM_NCDESTROY.
+    let installed =
+        unsafe { SetWindowSubclass(hwnd(raw), Some(capture_procedure), CAPTURE_SUBCLASS, held as usize) }
+            .as_bool();
+    if !installed {
+        // SAFETY: the box was never handed over, so it is still this function's.
+        drop(unsafe { Box::from_raw(held) });
+        flashrail_core::say!("the capture window's subclass could not be installed");
+    }
+}
+
+/// Shows the cursor the editor asked for.
+fn show_cursor(cursor: EdCursor) {
+    if let Some(shown) = cursor::handle(cursor) {
+        // SAFETY: sets the cursor of this thread to one the editor's cursors own.
+        unsafe { SetCursor(Some(shown)) };
+    }
+}
+
+unsafe extern "system" fn capture_procedure(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    data: usize,
+) -> LRESULT {
+    guard("the capture window's subclass", || {
+        // SAFETY: `subclass_capture` set the data to a live `CaptureSubclass`, which only
+        // WM_NCDESTROY below frees, after its last use.
+        let held = unsafe { &*(data as *const CaptureSubclass) };
+        match message {
+            // The window stays where it was put, whatever scale the monitor under it has.
+            WM_DPICHANGED => return LRESULT(0),
+            WM_SETCURSOR if (lparam.0 & 0xFFFF) as u32 == HTCLIENT => {
+                show_cursor(held.cursor.get());
+                return LRESULT(1);
+            }
+            WM_NCDESTROY => {
+                // SAFETY: removing this subclass from the window it was installed on.
+                let _ = unsafe { RemoveWindowSubclass(window, Some(capture_procedure), CAPTURE_SUBCLASS) };
+                // SAFETY: the subclass is gone, so nothing reaches `held` again.
+                drop(unsafe { Box::from_raw(data as *mut CaptureSubclass) });
+                // SAFETY: the arguments are the ones Windows handed in, unchanged.
+                return unsafe { DefSubclassProc(window, message, wparam, lparam) };
+            }
+            _ => {}
+        }
+        // SAFETY: the arguments are the ones Windows handed in, unchanged.
+        let answer = unsafe { DefSubclassProc(window, message, wparam, lparam) };
+        match message {
+            WM_MOUSEMOVE => {
+                held.hovered.set(true);
+                show_cursor(held.cursor.get());
+            }
+            WM_MOUSELEAVE => held.hovered.set(false),
+            WM_KEYDOWN | WM_CHAR if held.hovered.get() => show_cursor(held.cursor.get()),
+            _ => {}
+        }
+        answer
+    })
+}
+
+/// The settings a capture session runs on: the saved ones, else the defaults when they are
+/// being written.
+fn shot_of(core: &'static flashrail_core::core::Core) -> Screenshot {
+    core.prefs
+        .inner
+        .try_lock()
+        .map(|p| p.screenshot.clone())
+        .unwrap_or_default()
+}
+
+/// The frozen screen as the editor's picture: red-green-blue-alpha, opaque.
+fn picture_of(width: i32, height: i32, mut bgra: Vec<u8>) -> Option<image::RgbaImage> {
+    for px in bgra.chunks_exact_mut(4) {
+        px.swap(0, 2);
+        px[3] = 255;
+    }
+    image::RgbaImage::from_raw(width.max(0) as u32, height.max(0) as u32, bgra)
+}
+
+fn open_or_refresh_capture(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(core) = presenter.core else {
+        return;
+    };
+    // An editor asked for the eyedropper: its screen opens beside it.
+    let picking = std::mem::take(&mut presenter.color_pick_wanted) && presenter.capture.is_some();
+    if !picking {
+        // Always reopen cleanly with the latest frozen desktop snapshot.
+        close_capture(presenter, cx);
+    }
+    let Some((left, top, width, height, bgra)) = system::frozen_raw_snapshot(core) else {
+        system::cancel_overlay(core);
+        return;
+    };
+    if width <= 0 || height <= 0 {
+        system::cancel_overlay(core);
+        return;
+    }
+    let Some(shot) = picture_of(width, height, bgra) else {
+        system::cancel_overlay(core);
+        return;
+    };
+    // The tray menu or any popup of Flashrail's is gone before the screen is looked at.
+    if let Some(tray) = &presenter.tray {
+        tray.close();
+    }
+    let area = (left, top, width, height);
+    let screens = screens_of(left, top, width, height);
+    let purpose = if picking {
+        Purpose::Copy
+    } else {
+        system::overlay_purpose(core)
+    };
+    let session = if picking {
+        None
+    } else {
+        chooser_session(purpose)
+    };
+    let mut settings = shot_of(core);
+    if let Some(session) = session {
+        settings.capture = chooser_capture(session, &settings.capture);
+    }
+    let windows = flashrail_core::privacy::allow(&core.privacy)
+        .map(|allowed| flashrail_core::windows_list::on_screen_windows(&allowed))
+        .unwrap_or_default();
+    let send = presenter.send.clone();
+    let on_close: Arc<dyn Fn(isize) + Send + Sync> = {
+        let send = presenter.send.clone();
+        Arc::new(move |closed_hwnd| {
+            if !picking {
+                system::cancel_overlay(core);
+            }
+            send.send(Command::CaptureClosed { hwnd: closed_hwnd });
+        })
+    };
+    let (facts, desktop, map) = (
+        screens.facts.clone(),
+        screens.desktop.clone(),
+        screens.map.clone(),
+    );
+    let session_settings = settings.clone();
+    let session_windows = windows.clone();
+    let opened = cx.update(|cx| {
+        open_capture_window(
+            area,
+            facts.clone(),
+            Some(send),
+            Some(on_close),
+            move |facts, wake| {
+                let jobs: Option<Rc<dyn crate::ui::capture::editor::wake::Jobs>> = Some(Rc::new(
+                    CoreJobs::new(core, wake.waker(), None),
+                ));
+                let mut overlay = match session {
+                    Some(ChooserSession::ColorPick) => {
+                        Overlay::new_for_color_pick(facts, jobs, desktop, shot, settings)
+                    }
+                    Some(ChooserSession::RegionRecord) => {
+                        Overlay::new_for_region_record(facts, jobs, desktop, shot, None, settings)
+                    }
+                    _ if picking => {
+                        Overlay::new_for_color_pick(facts, jobs, desktop, shot, settings)
+                    }
+                    _ => Overlay::new(facts, jobs, desktop, shot, None, settings),
+                };
+                overlay.set_display_map(map);
+                overlay.set_windows(session_windows);
+                match session {
+                    Some(ChooserSession::Reading(kind)) => overlay.open_reading(kind),
+                    Some(ChooserSession::Scroll) => overlay.open_scroll(),
+                    _ => {}
+                }
+                overlay
+            },
+            cx,
+        )
+    });
+    match opened {
+        Ok(made) => {
+            let h = made.hwnd;
+            place_capture(h, area);
+            subclass_capture(h, made.cursor.clone());
+            cursor::prepare(screens.facts.scale);
+            let held = if picking {
+                None
+            } else {
+                system::take_editor_held(core)
+            };
+            let opened = OpenedCapture {
+                window: made.window,
+                view: made.view,
+                hwnd: h,
+                cursor: made.cursor,
+                chooser: (!picking && session.is_some()).then_some(purpose),
+                desktop: (left, top, width as u32, height as u32),
+                monitors: screens.monitors,
+                settings: session_settings,
+                claim_at: Some(Instant::now()),
+                _asked: made.asked,
+            };
+            if picking {
+                presenter.color_pick = Some(opened);
+            } else {
+                presenter.session = Outcome::default();
+                presenter.session.session_windows = windows;
+                presenter.session.hold(held);
+                presenter.shell.set_capture(h);
+                presenter.capture = Some(opened);
+            }
+        }
+        Err(why) => {
+            flashrail_core::say!("could not open capture overlay: {why}");
+            if picking {
+                refuse_color_pick(presenter, cx);
+            } else {
+                system::cancel_overlay(core);
+            }
+        }
+    }
+}
+
+/// Hides the capture window and gives it back, saying where it stood.
+fn remove_capture(opened: OpenedCapture, cx: &mut AsyncApp) -> isize {
     let h = opened.hwnd;
     if h != 0 {
         // Hide immediately before removing so `capture::off_screen(h)` observes !IsWindowVisible.
@@ -1643,12 +2139,1213 @@ fn close_capture(presenter: &mut Presenter, cx: &mut AsyncApp) -> Option<isize> 
     }
     let view = opened.view.clone();
     let _ = opened.window.update(cx, |_, window, cx| {
-        view.update(cx, |v, cx| v.will_close(window, cx));
+        view.update(cx, |v, cx| v.close(window, cx));
         window.remove_window();
     });
-    drop(opened);
+    h
+}
+
+fn close_capture(presenter: &mut Presenter, cx: &mut AsyncApp) -> Option<isize> {
+    close_color_pick(presenter, cx);
+    let opened = presenter.capture.take()?;
+    presenter.last_desktop = Some((opened.desktop, opened.monitors.clone()));
+    let h = remove_capture(opened, cx);
+    presenter.closed = h;
     presenter.shell.clear_capture(h);
+    presenter.jobs.read = None;
+    presenter.jobs.save_as = None;
     Some(h)
+}
+
+/// Closes the eyedropper's window, if it is up, and drops the screen it froze.
+fn close_color_pick(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    presenter.color_pick_wanted = false;
+    let Some(opened) = presenter.color_pick.take() else {
+        return;
+    };
+    remove_capture(opened, cx);
+    if let Some(core) = presenter.core {
+        system::forget_frozen(core);
+    }
+}
+
+/// The eyedropper could not open: the editor is told the pick is off.
+fn refuse_color_pick(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    presenter.color_pick_wanted = false;
+    editor_view(presenter, cx, |view, cx| {
+        view.overlay_mut().screen_color_cancelled();
+        view.send(EdEvent::Redraw, cx);
+    });
+}
+
+/// The open editor's view, updated.
+fn editor_view<R>(
+    presenter: &Presenter,
+    cx: &mut AsyncApp,
+    f: impl FnOnce(&mut OverlayView, &mut gpui_kit::Context<OverlayView>) -> R,
+) -> Option<R> {
+    let opened = presenter.capture.as_ref()?;
+    let view = opened.view.clone();
+    opened
+        .window
+        .update(cx, |_, _, cx| view.update(cx, f))
+        .ok()
+}
+
+/// What the capture host's jobs are doing.
+#[derive(Default)]
+struct HostJobs {
+    read: Option<ReadPending>,
+    read_gen: u64,
+    scroll: Option<ScrollPending>,
+    save_as: Option<SaveAsPending>,
+    saves: Vec<mpsc::Receiver<Result<flashrail_core::save::Saved, String>>>,
+    copies: Vec<CopyPending>,
+    burns: Vec<mpsc::Receiver<Result<std::path::PathBuf, String>>>,
+    patch: Arc<Mutex<PatchSlot>>,
+    gate: Arc<ScrollGate>,
+    /// The last pictures captured, newest first, while the setting keeps them.
+    recent: VecDeque<image::RgbaImage>,
+}
+
+/// The editor's own setting changes on their way to the preferences, one at a time.
+#[derive(Default)]
+struct PatchSlot {
+    running: bool,
+    waiting: Option<(Screenshot, Screenshot)>,
+}
+
+struct ReadPending {
+    kind: ReadKind,
+    gen: u64,
+    flip: bool,
+    rx: mpsc::Receiver<ReadAnswer>,
+}
+
+struct ScrollPending {
+    area: (i32, i32, i32, i32),
+    flip: bool,
+    stop: flashrail_core::scroll::CancelFlag,
+    rx: mpsc::Receiver<ScrollEvent>,
+}
+
+/// Save As: the dialog being up, then the file being written.
+struct SaveAsPending {
+    picture: image::RgbaImage,
+    stage: SaveAsStage,
+}
+
+enum SaveAsStage {
+    Asking(mpsc::Receiver<flashrail_core::presenter::DialogAnswer>),
+    Writing(mpsc::Receiver<Result<flashrail_core::save::Saved, String>>),
+}
+
+/// What a finished copy leads to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopyThen {
+    CloseEditor,
+    Nothing,
+}
+
+struct CopyPending {
+    then: CopyThen,
+    rx: mpsc::Receiver<flashrail_core::copy::CopyAnswer>,
+}
+
+/// Forwards what `rx` is sent, waking the drain, from a thread that may wait for it.
+fn awaited<T: Send + 'static>(
+    rx: mpsc::Receiver<T>,
+    send: &Sender,
+    cx: &mut AsyncApp,
+) -> mpsc::Receiver<T> {
+    let (tx, forwarded) = mpsc::channel();
+    let send = send.clone();
+    cx.background_executor()
+        .spawn(async move {
+            if let Ok(value) = rx.recv() {
+                let _ = tx.send(value);
+            }
+            nudge(&send);
+        })
+        .detach();
+    forwarded
+}
+
+/// Says a thing to the person where Flashrail has no window for it yet.
+fn said(text: &str) {
+    flashrail_core::say!("capture: {text}");
+}
+
+/// The copy notice's place: Flashrail has no passive toast window yet, so there is none.
+struct HostToasts;
+
+impl Toasts for HostToasts {
+    fn placed(
+        &self,
+        _image: &image::RgbaImage,
+        _spot_for: &dyn Fn((u32, u32)) -> Option<(i32, i32)>,
+    ) -> Option<(i32, i32)> {
+        None
+    }
+}
+
+/// The capture host's pass, after every command: what the windows asked, what they answered,
+/// and what the jobs finished.
+fn serve(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    if presenter.capture.is_none()
+        && presenter.color_pick.is_none()
+        && !presenter.color_pick_wanted
+        && !presenter.jobs.busy()
+    {
+        return;
+    }
+    if presenter
+        .color_pick_refused
+        .swap(false, std::sync::atomic::Ordering::SeqCst)
+    {
+        refuse_color_pick(presenter, cx);
+    }
+    serve_color_pick(presenter, cx);
+    serve_capture(presenter, cx);
+    poll_jobs(presenter, cx);
+}
+
+impl HostJobs {
+    fn busy(&self) -> bool {
+        self.read.is_some()
+            || self.scroll.is_some()
+            || self.save_as.is_some()
+            || !self.saves.is_empty()
+            || !self.copies.is_empty()
+            || !self.burns.is_empty()
+    }
+}
+
+/// What a window said since the host last looked.
+struct Said {
+    asks: Vec<HostAsk>,
+    outcomes: Vec<OverlayOutcome>,
+}
+
+fn take_said(opened: &OpenedCapture, cx: &mut AsyncApp) -> Option<Said> {
+    let view = opened.view.clone();
+    opened
+        .window
+        .update(cx, |_, _, cx| {
+            view.update(cx, |view, _| Said {
+                asks: view.take_asks(),
+                outcomes: view.take_outcomes(),
+            })
+        })
+        .ok()
+}
+
+/// The pointer, virtual-screen pixels.
+fn pointer_now() -> (i32, i32) {
+    let mut at = POINT::default();
+    // SAFETY: a read of the pointer into a local.
+    if unsafe { GetCursorPos(&mut at) }.is_ok() {
+        (at.x, at.y)
+    } else {
+        (0, 0)
+    }
+}
+
+/// Carries out what a window asked of itself.
+fn run_asks(presenter: &mut Presenter, picking: bool, asks: Vec<HostAsk>, cx: &mut AsyncApp) {
+    for ask in asks {
+        let slot = if picking {
+            presenter.color_pick.as_mut()
+        } else {
+            presenter.capture.as_mut()
+        };
+        let Some(opened) = slot else {
+            return;
+        };
+        match ask {
+            HostAsk::FirstFrame => {
+                cloak(opened.hwnd, false);
+                claim_focus(presenter, picking, cx);
+            }
+            HostAsk::ClaimFocus => claim_focus(presenter, picking, cx),
+            HostAsk::Hide(hidden) => {
+                // SAFETY: hides or shows our own capture window between GPUI updates.
+                let _ = unsafe {
+                    ShowWindow(
+                        hwnd(opened.hwnd),
+                        if hidden { SW_HIDE } else { SW_SHOWNOACTIVATE },
+                    )
+                };
+                if !hidden {
+                    claim_focus(presenter, picking, cx);
+                }
+            }
+            HostAsk::Cursor(c) => {
+                opened.cursor.set(c);
+                show_cursor(c);
+            }
+            // Asked only by the detached editor window, which cuts, moves and sizes itself.
+            HostAsk::Region(_)
+            | HostAsk::StripFrame
+            | HostAsk::KeepSize(..)
+            | HostAsk::SkipTaskbar(_)
+            | HostAsk::MoveTo(..)
+            | HostAsk::DragWindow
+            | HostAsk::ImeArea(_)
+            | HostAsk::ImeAllowed(_)
+            | HostAsk::Redraw => {}
+        }
+    }
+}
+
+/// Takes the foreground and the keyboard for the capture window.
+fn claim_focus(presenter: &mut Presenter, picking: bool, cx: &mut AsyncApp) {
+    let slot = if picking {
+        presenter.color_pick.as_ref()
+    } else {
+        presenter.capture.as_ref()
+    };
+    let Some(opened) = slot else {
+        return;
+    };
+    let took = flashrail_core::summon::force_foreground(hwnd(opened.hwnd));
+    let view = opened.view.clone();
+    let _ = opened.window.update(cx, |_, window, cx| {
+        view.update(cx, |view, cx| view.focus(window, cx))
+    });
+    if let Some(core) = presenter.core {
+        system::overlay_shown(core, took);
+    }
+}
+
+/// Keeps the keyboard on a capture window another window took it from, for its first seconds.
+fn guard_focus(presenter: &mut Presenter, picking: bool, cx: &mut AsyncApp) {
+    let slot = if picking {
+        presenter.color_pick.as_mut()
+    } else {
+        presenter.capture.as_mut()
+    };
+    let Some(opened) = slot else {
+        return;
+    };
+    let now = Instant::now();
+    if opened.claim_at.is_none_or(|at| now < at) {
+        return;
+    }
+    // SAFETY: a read of the foreground window.
+    let foreground = unsafe { GetForegroundWindow() } == hwnd(opened.hwnd);
+    let view = opened.view.clone();
+    let next = opened
+        .window
+        .update(cx, |_, _, cx| {
+            view.update(cx, |view, cx| {
+                if view.overlay_mut().guard_focus(foreground) {
+                    view.send(EdEvent::Redraw, cx);
+                }
+                view.overlay().foreground_retry_at(now, foreground)
+            })
+        })
+        .ok()
+        .flatten();
+    opened.claim_at = next;
+    if let Some(at) = next {
+        let send = presenter.send.clone();
+        let wait = at.saturating_duration_since(now);
+        cx.background_executor()
+            .spawn(async move {
+                std::thread::sleep(wait);
+                nudge(&send);
+            })
+            .detach();
+    }
+}
+
+fn serve_color_pick(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(opened) = presenter.color_pick.as_ref() else {
+        return;
+    };
+    let hwnd_of_pick = opened.hwnd;
+    let Some(said) = take_said(opened, cx) else {
+        return;
+    };
+    run_asks(presenter, true, said.asks, cx);
+    guard_focus(presenter, true, cx);
+    for out in said.outcomes {
+        let Some(answer) = color_pick_answered(&out) else {
+            continue;
+        };
+        if presenter
+            .color_pick
+            .as_ref()
+            .is_none_or(|p| p.hwnd != hwnd_of_pick)
+        {
+            return;
+        }
+        close_color_pick(presenter, cx);
+        editor_view(presenter, cx, |view, cx| {
+            match answer {
+                ColorAnswer::Picked(color) => view.overlay_mut().take_screen_color(color),
+                ColorAnswer::Cancelled => view.overlay_mut().screen_color_cancelled(),
+            }
+            view.send(EdEvent::Redraw, cx);
+        });
+        return;
+    }
+}
+
+fn serve_capture(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(opened) = presenter.capture.as_ref() else {
+        return;
+    };
+    let serving = opened.hwnd;
+    let Some(said) = take_said(opened, cx) else {
+        return;
+    };
+    run_asks(presenter, false, said.asks, cx);
+    guard_focus(presenter, false, cx);
+    drain_patch(presenter, cx);
+    for out in said.outcomes {
+        if presenter.capture.as_ref().is_none_or(|c| c.hwnd != serving) {
+            return;
+        }
+        answer_capture(presenter, out, cx);
+    }
+}
+
+/// What a capture window answered, followed through.
+fn answer_capture(presenter: &mut Presenter, out: OverlayOutcome, cx: &mut AsyncApp) {
+    let Some(core) = presenter.core else {
+        return;
+    };
+    let Some(opened) = presenter.capture.as_ref() else {
+        return;
+    };
+    if let Some(purpose) = opened.chooser {
+        answer_chooser(presenter, purpose, out, cx);
+        return;
+    }
+    let shot = opened.settings.clone();
+    let plan = system::after_plan(&shot, false);
+    let args = Args {
+        copy_first: plan.copy_first,
+        auto_copy: shot.after_mode() == AfterCapture3::CopyAndEdit,
+    };
+    let commands = {
+        let Some(view) = presenter.capture.as_ref().map(|c| c.view.clone()) else {
+            return;
+        };
+        let session = &mut presenter.session;
+        let Some(commands) = presenter.capture.as_ref().and_then(|c| {
+            c.window
+                .update(cx, |_, _, cx| {
+                    view.update(cx, |view, _| {
+                        session.answered(view.overlay_mut() as &mut dyn Seat, &HostToasts, out, args)
+                    })
+                })
+                .ok()
+        }) else {
+            return;
+        };
+        commands
+    };
+    run_commands(presenter, core, commands, cx);
+}
+
+/// The answer of a window a chooser is waiting on: the region it asked for, or nothing.
+fn answer_chooser(
+    presenter: &mut Presenter,
+    purpose: Purpose,
+    out: OverlayOutcome,
+    cx: &mut AsyncApp,
+) {
+    let Some(core) = presenter.core else {
+        return;
+    };
+    let Some(opened) = presenter.capture.as_ref() else {
+        return;
+    };
+    let view = opened.view.clone();
+    let picker_rect = opened
+        .window
+        .update(cx, |_, _, cx| view.read(cx).overlay().picker_rect())
+        .ok()
+        .flatten();
+    let facts = ChooserFacts {
+        picker_rect,
+        pointer: pointer_now(),
+        desktop: opened.desktop,
+        monitors: &opened.monitors,
+    };
+    let region = chooser_region(purpose, &out, &facts);
+    close_capture(presenter, cx);
+    presenter.session.close_editor(&out);
+    let closed = presenter.closed;
+    match region {
+        Some(region) => {
+            core.run(async move {
+                flashrail_core::capture::off_screen(closed);
+                let _ = system::hand_back(core, region).await;
+            });
+        }
+        None => system::cancel_overlay(core),
+    }
+}
+
+/// Runs the steps an answer came to, in order.
+fn run_commands(
+    presenter: &mut Presenter,
+    core: &'static flashrail_core::core::Core,
+    commands: Vec<cap::Command>,
+    cx: &mut AsyncApp,
+) {
+    for command in commands {
+        match command {
+            cap::Command::OpenColorPick => open_color_pick(presenter, core, cx),
+            cap::Command::SaveAs(picture) => save_as(presenter, core, picture, cx),
+            cap::Command::SaveEditorPatch => drain_patch(presenter, cx),
+            cap::Command::RememberRegion(region) => {
+                if let Err(why) = system::remember_region(core, region) {
+                    said(&why);
+                }
+            }
+            cap::Command::CloseEditor { .. } => {
+                close_session(presenter, core, cx);
+            }
+            cap::Command::StartRead(picture, kind, flip) => {
+                start_read(presenter, core, picture, kind, flip)
+            }
+            cap::Command::StartScroll(area, flip) => start_scroll(presenter, core, area, flip),
+            cap::Command::OpenChosen {
+                chosen,
+                copy_first,
+                held,
+            } => park(
+                presenter,
+                PendingChosen {
+                    opening: Opening::Region(chosen),
+                    copy_first,
+                    held,
+                },
+            ),
+            cap::Command::BurnAnnotations { video, commit } => {
+                burn(presenter, core, video, commit, cx)
+            }
+            cap::Command::CopyFinal(picture) => copy(presenter, core, picture, CopyThen::Nothing, cx),
+            cap::Command::SaveFinal(picture) => save(presenter, core, picture, cx),
+            cap::Command::MarkCopying => {
+                editor_view(presenter, cx, |view, _| view.overlay_mut().set_copying());
+            }
+            cap::Command::CopyThenClose { image, .. } => {
+                keep_recent(presenter, core, &image);
+                copy(presenter, core, image, CopyThen::CloseEditor, cx)
+            }
+            cap::Command::CopyKeepOpen { image, .. } => {
+                keep_recent(presenter, core, &image);
+                copy(presenter, core, image, CopyThen::Nothing, cx)
+            }
+            cap::Command::Pin(payload, _) => pin(presenter, core, payload, cx),
+            cap::Command::Record(pick) => record(presenter, core, pick),
+        }
+    }
+}
+
+/// Parks a picked region for the detached editor window, which takes it from here.
+fn park(presenter: &mut Presenter, pending: PendingChosen) {
+    let mut slot = presenter.pending_chosen.borrow_mut();
+    if slot.is_some() {
+        said("a picked region is still waiting for its editor window");
+    }
+    *slot = Some(pending);
+}
+
+/// Everything that ends with the capture window or editor.
+fn close_session(
+    presenter: &mut Presenter,
+    core: &'static flashrail_core::core::Core,
+    cx: &mut AsyncApp,
+) {
+    drain_patch(presenter, cx);
+    close_capture(presenter, cx);
+    system::cancel_overlay(core);
+    presenter.jobs.read = None;
+    presenter.jobs.save_as = None;
+}
+
+/// The editor's own setting changes, saved: one write at a time, any that come meanwhile
+/// folded into one.
+fn drain_patch(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(core) = presenter.core else {
+        return;
+    };
+    let taken = editor_view(presenter, cx, |view, _| view.overlay_mut().take_patch()).flatten();
+    let Some((base, next)) = taken else {
+        return;
+    };
+    let slot = presenter.jobs.patch.clone();
+    {
+        let mut held = slot.lock().unwrap_or_else(|p| p.into_inner());
+        held.waiting = Some(match held.waiting.take() {
+            Some((first, _)) => (first, next),
+            None => (base, next),
+        });
+        if held.running {
+            return;
+        }
+        held.running = true;
+    }
+    core.run(async move {
+        loop {
+            let job = {
+                let mut held = slot.lock().unwrap_or_else(|p| p.into_inner());
+                match held.waiting.take() {
+                    Some(job) => job,
+                    None => {
+                        held.running = false;
+                        return;
+                    }
+                }
+            };
+            if let Err(why) =
+                flashrail_core::commands::settings::patch_editor_preferences(core, job.0, job.1)
+                    .await
+            {
+                said(&format!("the editor's settings were not saved: {why}"));
+            }
+        }
+    });
+}
+
+/// The editor's eyedropper: the whole screen frozen again, opened beside the editor.
+fn open_color_pick(
+    presenter: &mut Presenter,
+    core: &'static flashrail_core::core::Core,
+    _cx: &mut AsyncApp,
+) {
+    presenter.color_pick_wanted = true;
+    let send = presenter.send.clone();
+    let refused = presenter.color_pick_refused.clone();
+    core.run(async move {
+        if let Err(why) = system::put_overlay_for(core, OverlayFor::ColorPick).await {
+            said(&why);
+            refused.store(true, std::sync::atomic::Ordering::SeqCst);
+            nudge(&send);
+        }
+    });
+}
+
+/// Save As with the editor hidden while the dialog is up.
+fn save_as(
+    presenter: &mut Presenter,
+    core: &'static flashrail_core::core::Core,
+    picture: image::RgbaImage,
+    cx: &mut AsyncApp,
+) {
+    let facts = name_facts(
+        NameFacts::now(picture.width(), picture.height()),
+        &presenter.session.session_facts.clone().unwrap_or_default(),
+    );
+    let pattern = shot_of(core).capture.file_name_pattern;
+    let offered = format!(
+        "{}.png",
+        flashrail_core::file_name::candidate(&pattern, &facts, 1)
+    );
+    let request = flashrail_core::presenter::DialogRequest::save_file(
+        "Save screenshot as",
+        &offered,
+        "Images",
+        &["png", "jpg", "jpeg", "bmp", "webp", "tif", "tiff"],
+    );
+    let (tx, rx) = async_channel::bounded(1);
+    crate::ui::dialog::ask(Some(core), request, tx);
+    let (forward, asking) = mpsc::channel();
+    let send = presenter.send.clone();
+    cx.background_executor()
+        .spawn(async move {
+            if let Ok(answer) = rx.recv().await {
+                let _ = forward.send(answer);
+            }
+            nudge(&send);
+        })
+        .detach();
+    editor_view(presenter, cx, |view, cx| {
+        view.overlay_mut().set_hidden(true);
+        view.send(EdEvent::Redraw, cx);
+    });
+    presenter.jobs.save_as = Some(SaveAsPending {
+        picture,
+        stage: SaveAsStage::Asking(asking),
+    });
+}
+
+/// Keeps `picture` among the recent pictures, newest ten, when the setting says so.
+fn keep_recent(
+    presenter: &mut Presenter,
+    core: &'static flashrail_core::core::Core,
+    picture: &image::RgbaImage,
+) {
+    let recent = &mut presenter.jobs.recent;
+    if !shot_of(core).capture.keep_recent {
+        recent.clear();
+        return;
+    }
+    recent.push_front(picture.clone());
+    recent.truncate(RECENT_KEPT);
+}
+
+/// How many recent pictures are kept.
+const RECENT_KEPT: usize = 10;
+
+fn start_read(
+    presenter: &mut Presenter,
+    core: &'static flashrail_core::core::Core,
+    picture: image::RgbaImage,
+    kind: ReadKind,
+    flip: bool,
+) {
+    presenter.jobs.read_gen += 1;
+    let picker = presenter.jobs.read_gen;
+    let (tx, rx) = mpsc::channel();
+    let send = presenter.send.clone();
+    let started = core
+        .workers
+        .dispatch(&core.threads, WorkerKind::Read, move || {
+            let answer = AnswerGuard::new(tx, || {
+                ReadAnswer::Failed("The reader stopped before it finished.".to_owned())
+            });
+            answer.answer(system::read_rgba(&picture, kind));
+            nudge(&send);
+        });
+    match started {
+        Ok(()) => {
+            presenter.jobs.read = Some(ReadPending {
+                kind,
+                gen: picker,
+                flip,
+                rx,
+            })
+        }
+        Err(why) => said(&why),
+    }
+}
+
+fn start_scroll(
+    presenter: &mut Presenter,
+    core: &'static flashrail_core::core::Core,
+    area: (i32, i32, i32, i32),
+    flip: bool,
+) {
+    if presenter.jobs.scroll.is_some() || area.2 < 40 || area.3 < 60 {
+        said("Area too small to scroll. Drag over more of the page.");
+        return;
+    }
+    let allowed = match flashrail_core::privacy::allow(&core.privacy) {
+        Ok(allowed) => allowed,
+        Err(why) => {
+            said(&why);
+            return;
+        }
+    };
+    let stop = flashrail_core::scroll::CancelFlag::new();
+    let (events, rx) = mpsc::channel();
+    let gate = presenter.jobs.gate.clone();
+    let send = presenter.send.clone();
+    let cancel = stop.clone();
+    let started = core
+        .threads
+        .spawn("flashrail-scroll", Writes::No, move |quitting| {
+            let on_quit = cancel.clone();
+            quitting.on_raise(move || on_quit.cancel());
+            flashrail_core::scroll::run(
+                &core.threads,
+                &allowed,
+                Some(&gate),
+                ScrollJob {
+                    area,
+                    stop: cancel,
+                    events,
+                },
+            );
+            nudge(&send);
+        });
+    match started {
+        Ok(()) => presenter.jobs.scroll = Some(ScrollPending { area, flip, stop, rx }),
+        Err(why) => said(&why.to_string()),
+    }
+}
+
+/// Ends a scrolling capture that is following a page.
+fn end_scroll(presenter: &mut Presenter) {
+    if let Some(running) = presenter.jobs.scroll.take() {
+        running.stop.cancel();
+    }
+}
+
+fn copy(
+    presenter: &mut Presenter,
+    core: &'static flashrail_core::core::Core,
+    picture: image::RgbaImage,
+    then: CopyThen,
+    cx: &mut AsyncApp,
+) {
+    let (width, height) = picture.dimensions();
+    let Ok(img) = flashrail_core::frame::RgbaImage::from_raw(width, height, picture.into_raw())
+    else {
+        said("the picture could not be copied");
+        return;
+    };
+    let (tx, rx) = mpsc::channel();
+    let job = flashrail_core::copy::CopyJob {
+        tag: 0,
+        what: flashrail_core::copy::CopyWhat::Picture {
+            img,
+            frame: shot_of(core).output_frame(),
+        },
+    };
+    match flashrail_core::copy::dispatch_copy(
+        &core.threads,
+        &core.workers,
+        core.platform.clone(),
+        job,
+        tx,
+    ) {
+        Ok(()) => {
+            let rx = awaited(rx, &presenter.send, cx);
+            presenter.jobs.copies.push(CopyPending { then, rx });
+        }
+        Err(why) => said(&why),
+    }
+}
+
+fn save(
+    presenter: &mut Presenter,
+    core: &'static flashrail_core::core::Core,
+    picture: image::RgbaImage,
+    cx: &mut AsyncApp,
+) {
+    let shot = shot_of(core);
+    let (width, height) = picture.dimensions();
+    let facts = name_facts(
+        NameFacts::now(width, height),
+        &presenter.session.session_facts.clone().unwrap_or_default(),
+    );
+    let to = system::screenshot_target(&shot, system::screenshots_dir(core.paths.data_dir()), facts);
+    if let Some(rx) = write_picture(presenter, core, picture, shot.output_frame(), to, cx) {
+        presenter.jobs.saves.push(rx);
+    }
+}
+
+/// Writes `picture` on the save lane to `to`.
+fn write_picture(
+    presenter: &Presenter,
+    core: &'static flashrail_core::core::Core,
+    picture: image::RgbaImage,
+    frame: flashrail_core::frame::OutputFrame,
+    to: flashrail_core::save::SaveTo,
+    cx: &mut AsyncApp,
+) -> Option<mpsc::Receiver<Result<flashrail_core::save::Saved, String>>> {
+    let (width, height) = picture.dimensions();
+    let Ok(img) = flashrail_core::frame::RgbaImage::from_raw(width, height, picture.into_raw())
+    else {
+        said("the picture could not be saved");
+        return None;
+    };
+    let (tx, rx) = mpsc::channel();
+    let started = core
+        .workers
+        .dispatch(&core.threads, WorkerKind::SaveCopy, move || {
+            let answer = AnswerGuard::new(tx, || Err("save worker stopped before answering".to_owned()));
+            answer.answer(flashrail_core::save::save_sync(
+                &core.atomic_files,
+                &img,
+                frame,
+                to,
+            ));
+        });
+    match started {
+        Ok(()) => Some(awaited(rx, &presenter.send, cx)),
+        Err(why) => {
+            said(&why);
+            None
+        }
+    }
+}
+
+fn pin(
+    presenter: &mut Presenter,
+    core: &'static flashrail_core::core::Core,
+    payload: crate::ui::capture::editor::PinPayload,
+    cx: &mut AsyncApp,
+) {
+    keep_recent(presenter, core, &payload.rendered);
+    let shot = shot_of(core);
+    if shot.after_mode() == AfterCapture3::CopyAndEdit {
+        copy(presenter, core, payload.rendered.clone(), CopyThen::Nothing, cx);
+    }
+    let png_of = |picture: &image::RgbaImage| -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::new();
+        picture
+            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?;
+        Ok(bytes)
+    };
+    let editable = payload.source.as_ref().and_then(|source| {
+        png_of(&source.base)
+            .ok()
+            .map(|base_png| flashrail_core::markup::EditableMarkup {
+                base_png,
+                annotations: source.ink.clone(),
+                frame: shot.output_frame(),
+                crop: None,
+            })
+    });
+    match png_of(&payload.rendered)
+        .and_then(|png| system::pin_bytes(core, png, editable))
+    {
+        Ok(()) => {}
+        Err(why) => said(&format!("pin failed: {why}")),
+    }
+}
+
+fn burn(
+    presenter: &mut Presenter,
+    core: &'static flashrail_core::core::Core,
+    video: std::path::PathBuf,
+    commit: crate::ui::capture::editor::VideoCommit,
+    cx: &mut AsyncApp,
+) {
+    let (width, height) = commit.frame.dimensions();
+    let (tx, rx) = mpsc::channel();
+    let started = flashrail_core::record::burn::dispatch_burn(
+        core,
+        video,
+        commit,
+        NameFacts::now(width, height),
+        |ink, seek| compose_overlay_groups(ink, seek),
+        flashrail_core::record::contract::CancelFlag::new(),
+        tx,
+    );
+    match started {
+        Ok(()) => {
+            let rx = awaited(rx, &presenter.send, cx);
+            presenter.jobs.burns.push(rx);
+        }
+        Err(why) => said(&why),
+    }
+}
+
+/// Starts recording what a record pick covers, once the window is gone from the screen.
+fn record(
+    presenter: &mut Presenter,
+    core: &'static flashrail_core::core::Core,
+    pick: crate::ui::capture::editor::RecordPick,
+) {
+    let shot = shot_of(core);
+    let (desktop, monitors) = presenter
+        .last_desktop
+        .clone()
+        .map_or((None, Vec::new()), |(d, m)| (Some(d), m));
+    let covers = match covers_of(pick, desktop, &monitors, shot.record.resolved_area()) {
+        Ok(covers) => covers,
+        Err(words) => {
+            said(words);
+            return;
+        }
+    };
+    let format: RecordFormat = shot.record.resolved_format();
+    let closed = presenter.closed;
+    core.run(async move {
+        flashrail_core::capture::off_screen(closed);
+        if let Err(why) =
+            system::start_recording_covering(core, covers.region, covers.area, format).await
+        {
+            said(&why);
+        }
+    });
+}
+
+/// Takes in what the jobs finished.
+fn poll_jobs(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    poll_read(presenter, cx);
+    poll_scroll(presenter, cx);
+    poll_copies(presenter, cx);
+    poll_saves(presenter, cx);
+    poll_save_as(presenter, cx);
+    presenter.jobs.burns.retain(|rx| match rx.try_recv() {
+        Ok(Ok(path)) => {
+            said(&format!("Saved the annotated clip to {}", path.display()));
+            false
+        }
+        Ok(Err(why)) => {
+            said(&format!("annotating the clip failed: {why}"));
+            false
+        }
+        Err(mpsc::TryRecvError::Empty) => true,
+        Err(mpsc::TryRecvError::Disconnected) => {
+            said("the annotated clip was not written");
+            false
+        }
+    });
+}
+
+fn poll_copies(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let mut closing = false;
+    presenter.jobs.copies.retain(|copy| match copy.rx.try_recv() {
+        Err(mpsc::TryRecvError::Empty) => true,
+        got => {
+            let landed = matches!(&got, Ok(answer) if answer.result.is_ok());
+            if let Ok(answer) = &got {
+                if let Err(why) = &answer.result {
+                    said(&format!("the picture was not copied: {why}"));
+                }
+            }
+            closing |= copy.then == CopyThen::CloseEditor && landed;
+            false
+        }
+    });
+    if closing {
+        presenter
+            .session
+            .close_editor(&OverlayOutcome::Copied(image::RgbaImage::new(0, 0)));
+        if let Some(core) = presenter.core {
+            close_session(presenter, core, cx);
+        }
+    }
+}
+
+fn poll_saves(presenter: &mut Presenter, _cx: &mut AsyncApp) {
+    presenter.jobs.saves.retain(|rx| match rx.try_recv() {
+        Ok(Ok(saved)) => {
+            said(&format!("Saved {}", saved.path.display()));
+            false
+        }
+        Ok(Err(why)) => {
+            said(&format!("the picture was not saved: {why}"));
+            false
+        }
+        Err(mpsc::TryRecvError::Empty) => true,
+        Err(mpsc::TryRecvError::Disconnected) => false,
+    });
+}
+
+fn poll_save_as(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(core) = presenter.core else {
+        return;
+    };
+    let Some(mut pending) = presenter.jobs.save_as.take() else {
+        return;
+    };
+    let restore = |presenter: &mut Presenter, cx: &mut AsyncApp| {
+        editor_view(presenter, cx, |view, cx| {
+            view.overlay_mut().set_hidden(false);
+            view.send(EdEvent::Redraw, cx);
+        });
+    };
+    match &pending.stage {
+        SaveAsStage::Asking(rx) => match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => {
+                presenter.jobs.save_as = Some(pending);
+            }
+            Ok(flashrail_core::presenter::DialogAnswer::Paths(paths)) if !paths.is_empty() => {
+                let to = flashrail_core::save::SaveTo::Path(paths[0].clone());
+                let frame = shot_of(core).output_frame();
+                match write_picture(presenter, core, pending.picture.clone(), frame, to, cx) {
+                    Some(rx) => {
+                        pending.stage = SaveAsStage::Writing(rx);
+                        presenter.jobs.save_as = Some(pending);
+                    }
+                    None => restore(presenter, cx),
+                }
+            }
+            _ => restore(presenter, cx),
+        },
+        SaveAsStage::Writing(rx) => match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => {
+                presenter.jobs.save_as = Some(pending);
+            }
+            Ok(Ok(saved)) => {
+                said(&format!("Saved {}", saved.path.display()));
+                presenter
+                    .session
+                    .close_editor(&OverlayOutcome::Accepted(image::RgbaImage::new(0, 0)));
+                close_session(presenter, core, cx);
+            }
+            Ok(Err(why)) => {
+                said(&format!("the picture was not saved: {why}"));
+                restore(presenter, cx);
+            }
+            Err(mpsc::TryRecvError::Disconnected) => restore(presenter, cx),
+        },
+    }
+}
+
+/// A read finished: its text, or the QR codes, go on the clipboard and the person is told what
+/// was copied; a QR link opens instead when the settings say so. A picker that waited closes.
+fn poll_read(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(core) = presenter.core else {
+        return;
+    };
+    let Some(job) = presenter.jobs.read.as_ref() else {
+        return;
+    };
+    let answer = match job.rx.try_recv() {
+        Ok(answer) => answer,
+        Err(mpsc::TryRecvError::Empty) => return,
+        Err(mpsc::TryRecvError::Disconnected) => {
+            ReadAnswer::Failed("The reader stopped before it finished.".to_owned())
+        }
+    };
+    let (kind, gen, flip) = (job.kind, job.gen, job.flip);
+    presenter.jobs.read = None;
+    if gen != presenter.jobs.read_gen {
+        return;
+    }
+    let opens = shot_of(core).capture.open_qr_links != flip;
+    let link = answer.link_to_open(opens);
+    let text = match &link {
+        Some((_, host)) => flashrail_core::read::opened_notice(host),
+        None => answer.notice(kind),
+    };
+    close_session(presenter, core, cx);
+    if let Some((url, _)) = link {
+        let copy_instead = answer.clipboard_text().unwrap_or_else(|| url.clone());
+        if flashrail_core::opener::open(&url, None).is_err() {
+            let _ = core.platform.set_clipboard_text(&copy_instead);
+        }
+        said(&text);
+        return;
+    }
+    if let Some(copied) = answer.clipboard_text() {
+        let (tx, rx) = mpsc::channel();
+        let job = flashrail_core::copy::CopyJob {
+            tag: 0,
+            what: flashrail_core::copy::CopyWhat::Text(copied),
+        };
+        if let Err(why) = flashrail_core::copy::dispatch_copy(
+            &core.threads,
+            &core.workers,
+            core.platform.clone(),
+            job,
+            tx,
+        ) {
+            said(&why);
+        } else {
+            let rx = awaited(rx, &presenter.send, cx);
+            presenter.jobs.copies.push(CopyPending {
+                then: CopyThen::Nothing,
+                rx,
+            });
+        }
+    }
+    if let ReadAnswer::Failed(why) = &answer {
+        said(&format!("couldn't read it: {why}"));
+    }
+    said(&text);
+}
+
+/// The scrolling capture's progress, and its result once it ends: in the editor beside where
+/// it was taken when it fits, else copied and saved.
+fn poll_scroll(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(core) = presenter.core else {
+        return;
+    };
+    let Some(run) = presenter.jobs.scroll.as_ref() else {
+        return;
+    };
+    let (area, flip) = (run.area, run.flip);
+    let mut done = None;
+    for event in run.rx.try_iter() {
+        if let ScrollEvent::Done { img, end } = event {
+            done = Some((img, end));
+        }
+    }
+    let Some((picture, end)) = done else {
+        return;
+    };
+    presenter.jobs.scroll = None;
+    match &end {
+        ScrollEnd::Cancelled => return,
+        ScrollEnd::Failed(_) => {
+            said(&end.notice(0).unwrap_or_default());
+            return;
+        }
+        _ => {
+            if let Some(notice) = end.notice(picture.height()) {
+                said(&notice);
+            }
+        }
+    }
+    finish_scroll(presenter, core, picture, area, flip, cx);
+}
+
+fn finish_scroll(
+    presenter: &mut Presenter,
+    core: &'static flashrail_core::core::Core,
+    picture: image::RgbaImage,
+    area: (i32, i32, i32, i32),
+    flip: bool,
+    cx: &mut AsyncApp,
+) {
+    let shot = shot_of(core);
+    let plan = system::scroll_after_plan(&shot, flip);
+    if plan.opens_editor {
+        let monitors = flashrail_core::windowing::monitors();
+        let rects: Vec<MonitorRect> = monitors
+            .iter()
+            .map(|m| MonitorRect::new(m.full.x, m.full.y, m.full.width as u32, m.full.height as u32))
+            .collect();
+        let pic = (area.0, area.1, picture.width() as i32, picture.height() as i32);
+        let middle = (pic.0 + pic.2 / 2, pic.1 + pic.3 / 2);
+        let scale_at = |at: (i32, i32)| {
+            monitors
+                .iter()
+                .find(|m| {
+                    MonitorRect::new(m.full.x, m.full.y, m.full.width as u32, m.full.height as u32)
+                        .contains(at)
+                })
+                .map_or(1.0, |m| {
+                    monitor_dpi_scale(flashrail_core::placement::Area {
+                        left: m.full.x,
+                        top: m.full.y,
+                        right: m.full.x + m.full.width,
+                        bottom: m.full.y + m.full.height,
+                    }) as f32
+                })
+        };
+        if let Some(chosen) = chosen_for(picture.clone(), pic, &rects, scale_at(middle)) {
+            park(
+                presenter,
+                PendingChosen {
+                    opening: Opening::Region(Box::new(chosen)),
+                    copy_first: plan.copy_first,
+                    held: system::hold_editor(core).ok(),
+                },
+            );
+            return;
+        }
+        let work = monitors
+            .iter()
+            .find(|m| {
+                MonitorRect::new(m.full.x, m.full.y, m.full.width as u32, m.full.height as u32)
+                    .contains((area.0 + area.2 / 2, area.1 + area.3 / 2))
+            })
+            .map(|m| (m.work.x, m.work.y, m.work.x + m.work.width, m.work.y + m.work.height));
+        let middle_of_area = (area.0 + area.2 / 2, area.1 + area.3 / 2);
+        if let Some(tall) = work.and_then(|work| {
+            tall_for(picture.clone(), area.0, work, scale_at(middle_of_area))
+        }) {
+            park(
+                presenter,
+                PendingChosen {
+                    opening: Opening::Tall(Box::new(tall)),
+                    copy_first: plan.copy_first,
+                    held: system::hold_editor(core).ok(),
+                },
+            );
+            return;
+        }
+    }
+    copy(presenter, core, picture.clone(), CopyThen::Nothing, cx);
+    save(presenter, core, picture, cx);
 }
 
 fn open_or_refresh_markup(presenter: &mut Presenter, cx: &mut AsyncApp) {
