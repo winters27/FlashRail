@@ -1,7 +1,7 @@
 //! The two panels beside a selection: the tool column (the session's tools in
 //! their groups, then the ink slot, Undo and Redo) and the action bar under
-//! it (Pin, Save, Record, Copy, Close, as the session allows). Their layout,
-//! hit-testing and the tips their buttons show (board: Editor).
+//! it (Pin, Save, Record, Copy, Upload, Close, as the session allows). Their
+//! layout, hit-testing and the tips their buttons show (board: Editor).
 //!
 //! The column stands to the right of the selection, bottom-aligned with it,
 //! and moves to the left when the screen ends; the row hangs under the
@@ -178,6 +178,7 @@ pub(super) enum Action {
     Copy,
     Save,
     Record,
+    Upload,
     Close,
 }
 
@@ -190,11 +191,29 @@ pub(super) const CAPTURE_ACTIONS: [Action; 5] = [
     Action::Copy,
     Action::Close,
 ];
+/// A capture's bar once an upload service is chosen: Upload stands just
+/// before Close.
+pub(super) const CAPTURE_ACTIONS_UPLOAD: [Action; 6] = [
+    Action::Pin,
+    Action::Save,
+    Action::Record,
+    Action::Copy,
+    Action::Upload,
+    Action::Close,
+];
 /// A locked picture (the editor window, a video frame): recording a still
 /// or a frame of a recording means nothing, so Record is left out rather
 /// than left dead.
 pub(super) const LOCKED_ACTIONS: [Action; 4] =
     [Action::Pin, Action::Save, Action::Copy, Action::Close];
+/// A locked picture's bar once an upload service is chosen.
+pub(super) const LOCKED_ACTIONS_UPLOAD: [Action; 5] = [
+    Action::Pin,
+    Action::Save,
+    Action::Copy,
+    Action::Upload,
+    Action::Close,
+];
 /// Picking a region to record: the rectangle is all the session makes.
 pub(super) const RECORD_ACTIONS: [Action; 2] = [Action::Record, Action::Close];
 
@@ -205,6 +224,7 @@ pub(super) fn action_label(a: Action) -> Option<&'static str> {
         Action::Save => Some("Save"),
         Action::Record => Some("Record"),
         Action::Copy => Some("Copy"),
+        Action::Upload => Some("Upload"),
         Action::Close => None,
     }
 }
@@ -343,11 +363,11 @@ fn inner_edges(bounds: Rect4, sel: Rect4) -> (i32, i32) {
 pub(super) fn tool_panel_origin(slots: &[ToolSlot], bounds: Rect4, sel: Rect4) -> (i32, i32) {
     let (bx, by, bw, bh) = bounds;
     let (w, h) = tool_panel_dims(slots);
-    // The widest row this column stands with.
+    // The widest row this column stands with, Upload's slot included.
     let actions: &[Action] = if slots.contains(&ToolSlot::Tool(Tool::Crop)) {
-        &LOCKED_ACTIONS
+        &LOCKED_ACTIONS_UPLOAD
     } else {
-        &CAPTURE_ACTIONS
+        &CAPTURE_ACTIONS_UPLOAD
     };
     let (rx, ry, rw, rh) = row_alone(bounds, sel, actions);
     if column_inside(bounds, sel, w) {
@@ -385,7 +405,7 @@ pub(super) fn tool_panel_origin(slots: &[ToolSlot], bounds: Rect4, sel: Rect4) -
     if y < ry + rh && ry < y + h {
         if x < sel.0 {
             x = x.min(
-                rx.min(sel.0 + sel.2 + 1 - action_panel_dims(&CAPTURE_ACTIONS).0)
+                rx.min(sel.0 + sel.2 + 1 - action_panel_dims(&CAPTURE_ACTIONS_UPLOAD).0)
                     - PANEL_OFFSET
                     - w,
             );
@@ -560,6 +580,7 @@ pub(super) fn action_tip(a: Action, video: bool, record: bool) -> &'static str {
         Action::Save => "Save [Ctrl]+[S]  // hold [Shift] to Save as",
         Action::Record if record => "Record [Enter]",
         Action::Record => "Record this region",
+        Action::Upload => "Upload and copy the link",
         Action::Close => "Close [Esc]",
     }
 }
@@ -893,6 +914,89 @@ mod tests {
         );
         // Labeled buttons: 12 + 15 + 7 + the label + 12.
         assert!(rects[0].2 > 46 && rects[0].2 < 70, "{rects:?}");
+    }
+
+    #[test]
+    fn the_upload_slot_stands_just_before_close_and_widens_the_bar_by_its_own_width() {
+        let screen = (0, 0, 1920, 1080);
+        let sel = (200, 100, 600, 400);
+        for (plain, with) in [
+            (&CAPTURE_ACTIONS[..], &CAPTURE_ACTIONS_UPLOAD[..]),
+            (&LOCKED_ACTIONS[..], &LOCKED_ACTIONS_UPLOAD[..]),
+        ] {
+            let at = with.iter().position(|&a| a == Action::Upload).unwrap();
+            assert_eq!(with[at + 1], Action::Close, "just before Close");
+            let without: Vec<Action> = with.iter().copied().filter(|&a| a != Action::Upload).collect();
+            assert_eq!(without, plain, "the rest of the bar is SF's");
+            assert_eq!(primary_action(with), Some(Action::Copy));
+            let rects = action_rects((0, 0), with);
+            let (before, upload, close) = (rects[at - 1], rects[at], rects[at + 1]);
+            assert_eq!(upload.0, before.0 + before.2 + 2, "2 px from its neighbour");
+            assert_eq!(upload.3, PANEL_BTN);
+            assert_eq!(close.0, upload.0 + upload.2 + 16 + 1 + 2, "Close past its line");
+            assert_eq!(
+                action_sep_x((0, 0), with),
+                Some(upload.0 + upload.2 + 16)
+            );
+            assert_eq!(
+                action_panel_dims(with).0 - action_panel_dims(plain).0,
+                upload.2 + 2
+            );
+            for (i, r) in rects.iter().enumerate() {
+                assert_eq!(
+                    action_at((0, 0), (r.0 + 1, r.1 + 1), with),
+                    Some((i, with[i]))
+                );
+            }
+            let (x, _) = action_panel_origin(screen, sel, with);
+            assert_eq!(
+                x + action_panel_dims(with).0,
+                sel.0 + sel.2 + 1,
+                "still right-aligned with the selection"
+            );
+        }
+        assert!(!RECORD_ACTIONS.contains(&Action::Upload));
+        assert_eq!(action_label(Action::Upload), Some("Upload"));
+    }
+
+    #[test]
+    fn the_panels_never_meet_with_the_upload_slot() {
+        for screen in [(0, 0, 1920, 1080), (-1080, 0, 1080, 1920)] {
+            let (sx, sy, sw, sh) = screen;
+            let steps = |n: i32| [0, n / 40, n / 8, n / 3, n / 2, n - n / 8, n - n / 40, n];
+            for (slots, actions) in [
+                (&PICKER_SLOTS[..], &CAPTURE_ACTIONS_UPLOAD[..]),
+                (&EDITOR_SLOTS[..], &LOCKED_ACTIONS_UPLOAD[..]),
+            ] {
+                let ((cw, ch), (rw, rh)) = (tool_panel_dims(slots), action_panel_dims(actions));
+                for (x0, x1) in steps(sw)
+                    .into_iter()
+                    .flat_map(|a| steps(sw).map(|b| (a, b)))
+                    .filter(|(a, b)| b - a >= 40)
+                {
+                    for (y0, y1) in steps(sh)
+                        .into_iter()
+                        .flat_map(|a| steps(sh).map(|b| (a, b)))
+                        .filter(|(a, b)| b - a >= 40)
+                    {
+                        let sel = (sx + x0, sy + y0, x1 - x0, y1 - y0);
+                        let (cx, cy) = tool_panel_origin(slots, screen, sel);
+                        let (rx, ry) = action_panel_origin(screen, sel, actions);
+                        for (x, y, w, h) in [(cx, cy, cw, ch), (rx, ry, rw, rh)] {
+                            assert!(
+                                x >= sx && y >= sy && x + w <= sx + sw && y + h <= sy + sh,
+                                "off screen: {sel:?} on {screen:?}"
+                            );
+                        }
+                        let apart = cx + cw <= rx || rx + rw <= cx || cy + ch <= ry || ry + rh <= cy;
+                        assert!(
+                            apart,
+                            "column ({cx}, {cy}) meets the row ({rx}, {ry}) for {sel:?} on {screen:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -300,6 +300,7 @@ impl Overlay {
                 Action::Save if shift => self.commit_as_save_as(),
                 Action::Save => self.commit(),
                 Action::Record => self.commit_as_record(),
+                Action::Upload => self.commit_as_upload(),
                 Action::Close => self.request_close(),
             });
         }

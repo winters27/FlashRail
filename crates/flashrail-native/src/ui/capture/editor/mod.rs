@@ -129,6 +129,9 @@ pub enum OverlayOutcome {
     Copied(ImageBuffer<Rgba<u8>, Vec<u8>>),
     /// Copy with `close_after_copy` off: the same, but the editor stays.
     CopiedOpen(ImageBuffer<Rgba<u8>, Vec<u8>>),
+    /// Upload (the Upload button, never a key): send the picture to the chosen
+    /// upload service and copy its link. The editor stays.
+    Upload(ImageBuffer<Rgba<u8>, Vec<u8>>),
     /// Pin (Ctrl+P, Pin): float the picture in an always-on-top window,
     /// its top left at this virtual-screen point, where it was cut from.
     Pinned(PinPayload, (i32, i32)),

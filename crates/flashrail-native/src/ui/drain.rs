@@ -2218,6 +2218,28 @@ struct HostJobs {
     follow: Option<flashrail_core::bus::Subscription>,
     /// The last pictures captured, newest first, while the setting keeps them.
     recent: VecDeque<image::RgbaImage>,
+    /// The one upload that may run at a time.
+    upload: UploadGate,
+}
+
+/// Whether an upload is running. Taking it fails while another upload holds it, and the hold lets
+/// go when it is dropped, however the upload ended, so the next press is never refused for good.
+#[derive(Default)]
+struct UploadGate(Arc<std::sync::atomic::AtomicBool>);
+
+struct UploadHold(Arc<std::sync::atomic::AtomicBool>);
+
+impl UploadGate {
+    fn take(&self) -> Option<UploadHold> {
+        let was_running = self.0.swap(true, std::sync::atomic::Ordering::SeqCst);
+        (!was_running).then(|| UploadHold(self.0.clone()))
+    }
+}
+
+impl Drop for UploadHold {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// The editor's own setting changes on their way to the preferences, one at a time.
@@ -2793,6 +2815,7 @@ fn run_commands(
                 keep_recent(presenter, core, &image);
                 copy(presenter, core, image, CopyThen::Nothing, cx)
             }
+            cap::Command::Upload(picture) => upload(presenter, core, picture),
             cap::Command::Pin(payload, _) => pin(presenter, core, payload, cx),
             cap::Command::Record(pick) => record(presenter, core, pick),
         }
@@ -3158,6 +3181,36 @@ fn pin(
         Ok(()) => {}
         Err(why) => said(&format!("pin failed: {why}")),
     }
+}
+
+/// Sends `picture` to the chosen upload service off the UI thread and says the link or why
+/// there is none. The editor stays; a press while an upload runs is ignored.
+fn upload(
+    presenter: &mut Presenter,
+    core: &'static flashrail_core::core::Core,
+    picture: image::RgbaImage,
+) {
+    let Some(hold) = presenter.jobs.upload.take() else {
+        said("an upload is already running");
+        return;
+    };
+    let send = presenter.send.clone();
+    core.run(async move {
+        let _hold = hold;
+        let mut png = Vec::new();
+        let encoded = picture
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .map_err(|e| format!("the picture could not be encoded: {e}"));
+        let answer = match encoded {
+            Ok(()) => system::upload_markup_bytes(core, png).await,
+            Err(why) => Err(why),
+        };
+        match answer {
+            Ok(link) => said(&link),
+            Err(why) => said(&why),
+        }
+        nudge(&send);
+    });
 }
 
 fn burn(
@@ -4124,6 +4177,20 @@ mod tests {
             0,
             "no window to apply to"
         );
+    }
+
+    /// A second press while an upload runs is refused, and the press after the upload ends,
+    /// by an answer or by the job being dropped unrun, is let through.
+    #[test]
+    fn a_second_upload_is_refused_until_the_first_lets_go() {
+        let gate = UploadGate::default();
+        let first = gate.take().expect("nothing is running");
+        assert!(gate.take().is_none(), "one upload at a time");
+        assert!(gate.take().is_none(), "and still one");
+        drop(first);
+        let again = gate.take();
+        assert!(again.is_some(), "the next press goes through");
+        assert!(gate.take().is_none());
     }
 }
 

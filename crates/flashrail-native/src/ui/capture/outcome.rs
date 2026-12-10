@@ -182,6 +182,9 @@ pub enum Command {
         image: RgbaImage,
         spot: Option<(i32, i32)>,
     },
+    /// Send the finished picture to the chosen upload service and copy its link; the window
+    /// stays, and one upload runs at a time.
+    Upload(RgbaImage),
     /// Float the picture in an always-on-top window at this virtual-screen point.
     Pin(PinPayload, (i32, i32)),
     /// Start recording what was picked.
@@ -318,6 +321,7 @@ impl Outcome {
                 image,
                 spot: toast_at,
             }),
+            OverlayOutcome::Upload(image) => steps.push(Command::Upload(image)),
             OverlayOutcome::Pinned(payload, at) => steps.push(Command::Pin(payload, at)),
             OverlayOutcome::Record(pick) => steps.push(Command::Record(pick)),
             OverlayOutcome::Continue
@@ -640,6 +644,26 @@ mod tests {
         assert!(!steps
             .iter()
             .any(|s| matches!(s, Command::CloseEditor { .. })));
+    }
+
+    #[test]
+    fn an_upload_keeps_the_editor_and_answers_with_the_upload_command() {
+        let mut outcome = Outcome::default();
+        outcome.hold(Some(held()));
+        let steps = run(
+            &mut outcome,
+            &mut Window::new(),
+            OverlayOutcome::Upload(picture()),
+            ARGS,
+        );
+        assert!(matches!(steps.last(), Some(Command::Upload(_))));
+        assert!(!steps
+            .iter()
+            .any(|s| matches!(s, Command::CloseEditor { .. })));
+        assert!(
+            outcome.holds_editor(),
+            "the editor stays for as long as the upload runs"
+        );
     }
 
     #[test]

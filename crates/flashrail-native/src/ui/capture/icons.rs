@@ -27,6 +27,8 @@ pub enum IconKind {
     /// A ring with a solid dot inside. The ring keeps it looking like a
     /// button at 36 px instead of a lone speck.
     Record,
+    /// An arrow rising out of an open tray: sending the picture to a service.
+    Upload,
     /// The flyout's color picker: a pipette, bulb up and right, drawn to
     /// fit a swatch-sized button rather than the panels' 36 px ones.
     Eyedropper,
@@ -329,6 +331,23 @@ fn draw_action(g: &mut Glyph, ink: &Ink, icon: IconKind, accent: Option<[u8; 4]>
                 &paint_of(accent.unwrap_or(ink.fg), 255),
             );
         }
+        IconKind::Upload => {
+            // The tray with its open top, and the arrow rising out of it.
+            g.stroke_opt(
+                poly(
+                    &[(10.0, 20.0), (10.0, 26.0), (26.0, 26.0), (26.0, 20.0)],
+                    false,
+                ),
+                paint,
+                line,
+            );
+            g.stroke_opt(poly(&[(18.0, 21.0), (18.0, 9.5)], false), paint, line);
+            g.stroke_opt(
+                poly(&[(13.0, 14.5), (18.0, 9.5), (23.0, 14.5)], false),
+                paint,
+                line,
+            );
+        }
         IconKind::Eyedropper => {
             // On its own 21 unit grid: the glass tube with its tip at the
             // lower left, the collar across it, the bulb.
@@ -547,7 +566,7 @@ mod tests {
     use super::*;
     use crate::ui::capture::backdrop::look::fingerprint;
 
-    const ALL: [IconKind; 22] = [
+    const ALL: [IconKind; 23] = [
         IconKind::Move,
         IconKind::Tool(Tool::Pen),
         IconKind::Tool(Tool::Line),
@@ -569,6 +588,7 @@ mod tests {
         IconKind::Save,
         IconKind::Close,
         IconKind::Record,
+        IconKind::Upload,
         IconKind::Eyedropper,
     ];
 
@@ -790,7 +810,7 @@ mod tests {
         );
     }
 
-    const EXPECTED: [(IconKind, u64); 22] = [
+    const EXPECTED: [(IconKind, u64); 23] = [
         (IconKind::Move, 0xa8aa14ea63e823e5),
         (IconKind::Tool(Tool::Pen), 0x5de2c2074f28f946),
         (IconKind::Tool(Tool::Line), 0x438bf5472db7defd),
@@ -812,6 +832,7 @@ mod tests {
         (IconKind::Save, 0x70e622bb5f98a9ff),
         (IconKind::Close, 0xaf607e098930ef09),
         (IconKind::Record, 0xba27ebb9a17ac94e),
+        (IconKind::Upload, 0xc68697b0059809f5),
         (IconKind::Eyedropper, 0xa847141da5275f10),
     ];
 

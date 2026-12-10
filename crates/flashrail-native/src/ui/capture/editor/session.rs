@@ -10,7 +10,9 @@ use image::{ImageBuffer, Rgba};
 
 use super::flyout::{step_look, tool_stroke, Slider};
 use super::geometry::{action_room_at, chosen_for, crop, spot_open_clear_of, spot_under, Rect4, EDITOR_EDGE};
-use super::panels::{Action, CAPTURE_ACTIONS, LOCKED_ACTIONS, RECORD_ACTIONS};
+use super::panels::{
+    Action, CAPTURE_ACTIONS, CAPTURE_ACTIONS_UPLOAD, LOCKED_ACTIONS, LOCKED_ACTIONS_UPLOAD, RECORD_ACTIONS,
+};
 use super::*;
 use super::pick::PickMode;
 use crate::ui::capture::painter::{self, ImageSurface};
@@ -30,6 +32,13 @@ pub(super) fn qr_switch_key(settings: &Screenshot) -> SwitchKey {
 
 pub(super) fn scroll_switch_key(settings: &Screenshot) -> SwitchKey {
     SwitchKey::parse_or(&settings.capture.scroll_switch_key, SwitchKey::Shift)
+}
+
+/// Whether the action bar offers Upload: an upload service is chosen (off is an
+/// empty provider). A service that is chosen but incomplete still shows the
+/// button, and pressing it says what is missing.
+pub(super) fn upload_offered(settings: &Screenshot) -> bool {
+    !matches!(flashrail_core::upload::target(&settings.upload), Err(flashrail_core::upload::Refusal::NotSetUp))
 }
 
 /// Which desktop area a recording covers.
@@ -218,6 +227,7 @@ impl Overlay {
     /// `settings` (sizes, the stroke) are read again, so its next save
     /// can't write old ones back.
     pub fn adopt_settings(&mut self, saved: &Screenshot) {
+        let upload_was_offered = upload_offered(&self.settings);
         let mut next = saved.clone();
         let kept = self.unsent.take().map(|mine| {
             lay_changes(&self.settings_base.capture, &mine.capture, &mut next.capture);
@@ -231,6 +241,12 @@ impl Overlay {
         self.stroke = tool_stroke(&self.settings, self.tool);
         self.step_look = step_look(&self.settings);
         if self.tool == Tool::Step { self.stroke.color = self.step_look.part(self.step_part); }
+        if upload_offered(&self.settings) != upload_was_offered {
+            self.hot = None;
+            self.cooling = None;
+            self.tip = None;
+            self.repaint();
+        }
     }
 
     /// Its picture is on the way to the clipboard: the window stays as it
@@ -359,11 +375,16 @@ impl Overlay {
     /// holding its center.
     pub(super) fn panel_bounds(&self, sel: Rect4) -> Rect4 { self.chrome_bounds((sel.0 + sel.2 / 2, sel.1 + sel.3 / 2)) }
 
-    /// This session's action row (each list says why it lacks what it lacks).
+    /// This session's action row (each list says why it lacks what it lacks);
+    /// Upload stands before Close in every row but the record picker's while
+    /// an upload service is chosen.
     pub(super) fn actions(&self) -> &'static [Action] {
+        let upload = upload_offered(&self.settings);
         match self.mode {
             Mode::Record => &RECORD_ACTIONS,
+            m if m.locked() && upload => &LOCKED_ACTIONS_UPLOAD,
             m if m.locked() => &LOCKED_ACTIONS,
+            _ if upload => &CAPTURE_ACTIONS_UPLOAD,
             _ => &CAPTURE_ACTIONS,
         }
     }
@@ -508,6 +529,12 @@ impl Overlay {
     /// unread). The editor stays; the tray says what was copied.
     pub(super) fn commit_as_text(&mut self) -> OverlayOutcome {
         self.compose_final().map_or(OverlayOutcome::Continue, |img| OverlayOutcome::ReadText(img, ReadKind::Text, false))
+    }
+
+    /// Upload: the picture as Copy gives it, with no output frame. The editor
+    /// stays; the host says the link or why there is none.
+    pub(super) fn commit_as_upload(&mut self) -> OverlayOutcome {
+        self.compose_final().map_or(OverlayOutcome::Continue, OverlayOutcome::Upload)
     }
 
     /// Save As. A video's Save burns the clip, which has no format to pick,
@@ -710,5 +737,89 @@ mod record_pick_tests {
         assert_eq!(enter(PickMode::Auto, RecordArea::All, LEFT), RecordPick::AllScreens);
         // One monitor: All monitors records it as Screen.
         assert_eq!(enter(PickMode::Auto, RecordArea::All, WHOLE), RecordPick::Screen((-1620, 200)));
+    }
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::super::event::{EdButton, EdEvent};
+    use super::super::panels::{action_panel_origin, action_rects};
+    use super::*;
+
+    fn with_provider(provider: &str) -> Screenshot {
+        let mut s = Screenshot::default();
+        s.upload.provider = provider.to_owned();
+        s
+    }
+
+    fn editor(settings: Screenshot) -> Overlay {
+        let picture = ImageBuffer::from_pixel(400, 300, Rgba([200, 120, 40, 255]));
+        let placement = EditorPlacement { pos: (100, 80), size: (900, 700), picture_at: (250, 200), scale: 1.0 };
+        Overlay::new_for_editor(HostFacts::headless((100, 80), (900, 700)), None, ChosenRegion { picture, placement }, settings)
+    }
+
+    fn picker(settings: Screenshot) -> Overlay {
+        let (w, h) = (640u32, 480u32);
+        let shot = ImageBuffer::from_pixel(w, h, Rgba([30, 60, 90, 255]));
+        Overlay::new(HostFacts::headless((0, 0), (w, h)), None, DesktopGeometry::bitmap(w, h), shot, None, settings)
+    }
+
+    #[test]
+    fn the_bar_has_no_upload_unless_an_upload_service_is_chosen() {
+        for (provider, offered) in [("", false), ("none", false), (" ", false), ("unheard-of", false), ("imgur", true), ("custom", true)] {
+            let settings = with_provider(provider);
+            assert_eq!(upload_offered(&settings), offered, "{provider:?}");
+            for (what, me) in [("editor", editor(settings.clone())), ("capture", picker(settings.clone()))] {
+                assert_eq!(me.actions().contains(&Action::Upload), offered, "{what} with {provider:?}");
+            }
+        }
+        let off = editor(Screenshot::default());
+        assert_eq!(off.actions(), &LOCKED_ACTIONS[..], "SF's own bar");
+        assert_eq!(picker(Screenshot::default()).actions(), &CAPTURE_ACTIONS[..], "SF's own bar");
+    }
+
+    #[test]
+    fn upload_stands_just_before_close_in_a_capture_and_a_locked_picture_and_never_in_the_record_picker() {
+        let on = with_provider("imgur");
+        for (what, me) in [("editor", editor(on.clone())), ("capture", picker(on.clone()))] {
+            let actions = me.actions();
+            let at = actions.iter().position(|&a| a == Action::Upload).unwrap_or_else(|| panic!("{what} offers Upload"));
+            assert_eq!(actions[at + 1], Action::Close, "{what}: just before Close");
+            assert_eq!(actions.len(), if what == "editor" { 5 } else { 6 }, "{what}");
+        }
+        let mut record = picker(on);
+        record.mode = Mode::Record;
+        assert_eq!(record.actions(), &RECORD_ACTIONS[..]);
+    }
+
+    #[test]
+    fn adopting_settings_adds_and_removes_the_upload_slot_and_asks_for_a_frame_only_then() {
+        let mut me = editor(Screenshot::default());
+        me.take_asks();
+        me.adopt_settings(&with_provider("imgur"));
+        assert!(me.actions().contains(&Action::Upload), "added");
+        assert!(me.take_asks().contains(&HostAsk::Redraw), "the bar is drawn again");
+        me.adopt_settings(&with_provider("custom"));
+        assert!(me.actions().contains(&Action::Upload), "still there");
+        assert!(!me.take_asks().contains(&HostAsk::Redraw), "the bar did not change");
+        me.adopt_settings(&Screenshot::default());
+        assert!(!me.actions().contains(&Action::Upload), "removed");
+        assert!(me.take_asks().contains(&HostAsk::Redraw), "the bar is drawn again");
+    }
+
+    #[test]
+    fn pressing_upload_answers_with_the_picture_and_leaves_the_editor_open() {
+        let mut me = editor(with_provider("imgur"));
+        let (sel, bounds) = me.panel_space().unwrap();
+        let actions = me.actions();
+        let at = actions.iter().position(|&a| a == Action::Upload).unwrap();
+        let (x, y, w, h) = action_rects(action_panel_origin(bounds, sel, actions), actions)[at];
+        me.handle_event(EdEvent::CursorMoved(x + w / 2, y + h / 2));
+        match me.handle_event(EdEvent::Mouse { button: EdButton::Left, pressed: true }) {
+            OverlayOutcome::Upload(picture) => assert_eq!(picture.dimensions(), (400, 300)),
+            _ => panic!("the Upload button answers Upload"),
+        }
+        assert_eq!(me.state, State::Ready, "the editor is still there");
+        assert!(!me.is_copying());
     }
 }

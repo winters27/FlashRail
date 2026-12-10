@@ -202,6 +202,7 @@ pub(super) fn draw_action_panel(
             Action::Copy => (IconKind::Copy, None),
             Action::Save => (IconKind::Save, None),
             Action::Record => (IconKind::Record, Some(RECORD_RED)),
+            Action::Upload => (IconKind::Upload, None),
             Action::Close => (IconKind::Close, None),
         };
         let ink = if white {
