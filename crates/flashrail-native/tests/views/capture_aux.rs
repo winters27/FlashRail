@@ -5,6 +5,7 @@
 use std::time::{Duration, Instant};
 
 use flashrail_core::commands::system::Region;
+use flashrail_core::convert::{GifOpts, PictureKind, VideoPlan};
 use flashrail_core::display_map::MonitorRect;
 use flashrail_core::markup::{Annotation, Point2, Rgba, Stroke};
 use flashrail_core::preferences::Screenshot;
@@ -13,6 +14,17 @@ use flashrail_core::record::{
 };
 use flashrail_native::ui::capture::click_rings::{
     fade_alpha, ring_pixels, ClickRingPool, RingUpdate, FADE, POOL,
+};
+use flashrail_native::ui::capture::convert_image::{
+    self as conv_img, Control as ImgCtl, ConvertImageAction, ConvertImageModel, ImgFormat,
+    ImgResize, Status as ConvertStatus,
+};
+use flashrail_native::ui::capture::convert_video::{
+    self as conv_vid, Control as VidCtl, ConvertVideoAction, ConvertVideoModel, GifFps, VidFormat,
+    VidResize,
+};
+use flashrail_native::ui::capture::dialog_shell::{
+    strip_buttons, DialogEvent, StripButton, DIALOG_H,
 };
 use flashrail_native::ui::capture::editor::{chosen_for, tall_for};
 use flashrail_native::ui::capture::markup::EditorView;
@@ -428,4 +440,209 @@ fn recording_indicator_model_handles_states_dpi_drag_stop_and_placement() {
     let spot = indicator_placement(desktop, Some(region), indicator_size_at(1.0), 24);
     assert!(spot.clear_of_region);
     assert_eq!((spot.x, spot.y), (1000 - 268, 720 + 24));
+}
+
+#[test]
+fn convert_image_dialog_handles_formats_slider_dimming_render_and_actions() {
+    let t0 = Instant::now();
+    let mut model = ConvertImageModel::new(1.0, None, true);
+    let initial_size = model.device_size();
+    assert_eq!(initial_size, (conv_img::CARD_W, conv_img::CARD_H + DIALOG_H as u32));
+
+    // Clicking Convert with no source reports an inline error without launching a job.
+    let btn = conv_img::convert_button(conv_img::CARD);
+    let no_src = model.handle_event(
+        DialogEvent::LeftDown(btn.0 + 10, btn.1 + DIALOG_H + 10),
+        t0,
+    );
+    assert!(no_src.action.is_none());
+    assert_eq!(
+        model.status(),
+        &ConvertStatus::Failed("Choose an image to convert first.".to_owned())
+    );
+
+    // Clicking Source asks for the image file picker.
+    let src_rect = model.form().rect_of(ImgCtl::Source).unwrap();
+    let pick = model.handle_event(
+        DialogEvent::LeftDown(src_rect.0 + 20, src_rect.1 + DIALOG_H + 20),
+        t0,
+    );
+    assert_eq!(
+        pick.action,
+        Some(ConvertImageAction::PickFile {
+            title: "Choose an image",
+            extensions: conv_img::IMAGE_EXTENSIONS,
+        })
+    );
+    assert!(model.set_picked(Some(Ok(std::path::PathBuf::from(r"C:\shots\hero.png")))));
+
+    // Quality row is dimmed on PNG and rejects drags.
+    let q_rect = model.form().rect_of(ImgCtl::Quality).unwrap();
+    assert_eq!(
+        conv_img::quality_helper(ImgFormat::Png),
+        "PNG and BMP keep every pixel"
+    );
+    let ignored = model.handle_event(
+        DialogEvent::LeftDown(q_rect.0 + 4, q_rect.1 + DIALOG_H + 20),
+        t0,
+    );
+    assert!(!ignored.repaint);
+    assert_eq!(model.quality(), 90);
+
+    // Switch to WEBP and 50% (/2); height stays fixed, Quality becomes active, and Convert emits job.
+    let webp_r = model.form().rect_of(ImgCtl::Format(ImgFormat::Webp)).unwrap();
+    let _ = model.handle_event(
+        DialogEvent::LeftDown(webp_r.0 + 4, webp_r.1 + DIALOG_H + 4),
+        t0,
+    );
+    assert_eq!(model.format(), ImgFormat::Webp);
+    assert_eq!(model.device_size(), initial_size);
+    assert_eq!(
+        conv_img::quality_helper(ImgFormat::Webp),
+        "Smaller file at lower values"
+    );
+
+    let p50_r = model.form().rect_of(ImgCtl::Resize(ImgResize::P50)).unwrap();
+    let _ = model.handle_event(
+        DialogEvent::LeftDown(p50_r.0 + 4, p50_r.1 + DIALOG_H + 4),
+        t0,
+    );
+    assert_eq!(model.resize_choice(), ImgResize::P50);
+
+    let _ = model.handle_event(
+        DialogEvent::LeftDown(q_rect.0 + q_rect.2 / 2, q_rect.1 + DIALOG_H + 20),
+        t0,
+    );
+    let _ = model.handle_event(DialogEvent::LeftUp, t0);
+    assert!((48..=52).contains(&model.quality()));
+
+    let start = model.handle_event(
+        DialogEvent::LeftDown(btn.0 + 10, btn.1 + DIALOG_H + 10),
+        t0,
+    );
+    assert_eq!(
+        start.action,
+        Some(ConvertImageAction::StartConvert {
+            src: std::path::PathBuf::from(r"C:\shots\hero.png"),
+            dst: std::path::PathBuf::from(r"C:\shots\hero.flashrail.webp"),
+            kind: PictureKind::Webp,
+            quality: model.quality(),
+            divisor: Some(2),
+        })
+    );
+
+    // Render frame on glass through Working and Saved states, then close via Escape.
+    model.set_working(t0);
+    assert!(model.converting());
+    let (w, h) = model.device_size();
+    let mut buf = vec![0u32; (w * h) as usize];
+    model.render_into(&mut buf, w, h);
+    assert!(buf.iter().any(|&p| p != 0));
+    model.set_result(Ok(std::path::PathBuf::from(r"C:\shots\hero.flashrail.webp")));
+    assert!(!model.converting());
+    let esc = model.handle_event(DialogEvent::Escape, t0);
+    assert!(esc.close);
+}
+
+#[test]
+fn convert_video_dialog_handles_all_formats_dimmed_reasons_plans_and_render() {
+    let t0 = Instant::now();
+    let mut model = ConvertVideoModel::new(1.0, None, true);
+    let initial_size = model.device_size();
+    assert_eq!(initial_size, (conv_vid::CARD_W, conv_vid::CARD_H + DIALOG_H as u32));
+
+    // Verify all 5 formats preserve fixed height and exact Snapflare dimmed-row reasons.
+    for fmt in conv_vid::FORMATS {
+        let r = model.form().rect_of(VidCtl::Format(fmt)).unwrap();
+        let _ = model.handle_event(
+            DialogEvent::LeftDown(r.0 + 4, r.1 + DIALOG_H + 4),
+            t0,
+        );
+        assert_eq!(model.format(), fmt);
+        assert_eq!(model.card_height(), conv_vid::CARD_H);
+        assert_eq!(model.device_size(), initial_size);
+    }
+    assert_eq!(
+        conv_vid::quality_helper(VidFormat::Mkv),
+        "MKV copies the video as it is"
+    );
+    assert_eq!(
+        conv_vid::resize_helper(VidFormat::Mkv),
+        "MKV copies the video as it is"
+    );
+    assert_eq!(conv_vid::fps_helper(VidFormat::Mp4), "GIF only");
+    assert_eq!(
+        conv_vid::quality_helper(VidFormat::Gif),
+        "GIF sets its size by frame rate"
+    );
+
+    // Select GIF + 720p + 12 fps, set source, and verify StartConvert plan.
+    assert!(model.set_picked(Some(Ok(std::path::PathBuf::from(r"D:\clips\demo.mp4")))));
+    let gif_r = model.form().rect_of(VidCtl::Format(VidFormat::Gif)).unwrap();
+    let _ = model.handle_event(
+        DialogEvent::LeftDown(gif_r.0 + 4, gif_r.1 + DIALOG_H + 4),
+        t0,
+    );
+    let p720_r = model.form().rect_of(VidCtl::Resize(VidResize::P720)).unwrap();
+    let _ = model.handle_event(
+        DialogEvent::LeftDown(p720_r.0 + 4, p720_r.1 + DIALOG_H + 4),
+        t0,
+    );
+    let fps12_r = model.form().rect_of(VidCtl::Fps(GifFps::Twelve)).unwrap();
+    let _ = model.handle_event(
+        DialogEvent::LeftDown(fps12_r.0 + 4, fps12_r.1 + DIALOG_H + 4),
+        t0,
+    );
+    let btn = conv_img::convert_button(conv_vid::CARD);
+    let start = model.handle_event(
+        DialogEvent::LeftDown(btn.0 + 10, btn.1 + DIALOG_H + 10),
+        t0,
+    );
+    assert_eq!(
+        start.action,
+        Some(ConvertVideoAction::StartConvert {
+            src: std::path::PathBuf::from(r"D:\clips\demo.mp4"),
+            dst: std::path::PathBuf::from(r"D:\clips\demo.flashrail.gif"),
+            plan: VideoPlan::Gif(GifOpts {
+                fps: 12,
+                scale: Some("scale='min(1280,iw)':'-2'"),
+            }),
+        })
+    );
+
+    // Strip controls (Minimize, drag, Close) and 150% DPI rescale render cleanly.
+    let [(_, min_r), (_, close_r)] = strip_buttons(conv_vid::CARD_W as i32, DIALOG_H);
+    assert!(
+        model
+            .handle_event(DialogEvent::LeftDown(min_r.0 + 4, min_r.1 + 4), t0)
+            .minimize
+    );
+    assert!(
+        model
+            .handle_event(DialogEvent::LeftDown(120, 12), t0)
+            .begin_drag
+    );
+    let rescaled = model.handle_event(
+        DialogEvent::DpiChanged {
+            scale: 1.5,
+            work: None,
+        },
+        t0,
+    );
+    let (w, h) = rescaled.resize.expect("DPI change produces new size");
+    let mut buf = vec![0u32; (w * h) as usize];
+    model.render_into(&mut buf, w, h);
+    assert!(buf.iter().any(|&p| p != 0));
+    let _ = StripButton::Close;
+    assert!(
+        model
+            .handle_event(
+                DialogEvent::LeftDown(
+                    ((close_r.0 + 4) as f32 * 1.5) as i32,
+                    ((close_r.1 + 4) as f32 * 1.5) as i32,
+                ),
+                t0,
+            )
+            .close
+    );
 }

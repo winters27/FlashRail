@@ -58,6 +58,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::shell::{Command, NativeShell, Sender};
+use crate::ui::capture::convert_image::{ConvertImageAction, ConvertImageModel};
+use crate::ui::capture::convert_video::{ConvertVideoAction, ConvertVideoModel};
+use crate::ui::capture::dialog_shell::{self, DialogCursor, DialogEvent};
 use crate::ui::capture::markup::win_input::WM_MOUSELEAVE;
 use crate::ui::capture::pin::{
     Bitmap, PinAction, PinCursor, PinEvent, PinKey, PinMods, PinMouseButton, PinPayload, PinView,
@@ -3348,6 +3351,327 @@ impl TrayHost {
         self.glass
             .with_delegate(|d| d.model.sound_touched())
             .unwrap_or(false)
+    }
+}
+
+fn map_dialog_cursor(cursor: DialogCursor) -> GlassCursor {
+    match cursor {
+        DialogCursor::Default => GlassCursor::Default,
+        DialogCursor::Pointer => GlassCursor::Pointer,
+    }
+}
+
+fn map_glass_to_dialog_event(event: GlassEvent, self_hwnd: isize) -> Option<DialogEvent> {
+    match event {
+        GlassEvent::CloseRequested => Some(DialogEvent::CloseRequested),
+        GlassEvent::KeyDown { vk, .. } if vk == VK_ESCAPE.0 => Some(DialogEvent::Escape),
+        GlassEvent::PointerMoved(x, y) => Some(DialogEvent::PointerMoved(x, y)),
+        GlassEvent::PointerLeft => Some(DialogEvent::PointerLeft),
+        GlassEvent::LeftDown(x, y) => Some(DialogEvent::LeftDown(x, y)),
+        GlassEvent::LeftUp(_, _) | GlassEvent::CancelMode => Some(DialogEvent::LeftUp),
+        GlassEvent::DpiChanged(scale) => Some(DialogEvent::DpiChanged {
+            scale,
+            work: chrome::work_area_of_hwnd(self_hwnd),
+        }),
+        _ => None,
+    }
+}
+
+fn primary_monitor_origin_and_scale() -> ((i32, i32), (i32, i32), Option<(i32, i32, i32, i32)>, f64) {
+    let work = chrome::work_area_at((0, 0));
+    let (origin, extent) = chrome::monitor_rect_at((0, 0))
+        .map(|(o, (w, h))| (o, (w as i32, h as i32)))
+        .unwrap_or(((0, 0), (1920, 1080)));
+    let center = (origin.0 + extent.0 / 2, origin.1 + extent.1 / 2);
+    let scale = chrome::scale_at(center);
+    (origin, extent, work, scale)
+}
+
+struct ConvertImageDelegate {
+    model: ConvertImageModel,
+    actions: VecDeque<ConvertImageAction>,
+    self_hwnd: isize,
+}
+
+impl GlassDelegate for ConvertImageDelegate {
+    fn on_created(&mut self, hwnd: isize) {
+        self.self_hwnd = hwnd;
+    }
+
+    fn on_event(&mut self, event: GlassEvent) -> GlassStep {
+        let now = Instant::now();
+        if matches!(event, GlassEvent::Timer(GLASS_TIMER) | GlassEvent::Tick) {
+            let repaint = self.model.tick(now);
+            return GlassStep {
+                repaint,
+                next_timer: self.model.next_frame_change(now),
+                ..GlassStep::default()
+            };
+        }
+        let Some(dev) = map_glass_to_dialog_event(event, self.self_hwnd) else {
+            return GlassStep::default();
+        };
+        let step = self.model.handle_event(dev, now);
+        let has_action = step.action.is_some();
+        if let Some(action) = step.action {
+            self.actions.push_back(action);
+        }
+        GlassStep {
+            repaint: step.repaint,
+            cursor: Some(map_dialog_cursor(step.cursor)),
+            resize: step.resize.map(|(w, h)| (w, h, 0)),
+            begin_drag: step.begin_drag,
+            minimize: step.minimize,
+            close: step.close,
+            nudge: has_action || step.close,
+            next_timer: step.next_timer,
+        }
+    }
+
+    fn render(&mut self, buf: &mut [u32], width: u32, height: u32) {
+        self.model.render_into(buf, width, height);
+    }
+
+    fn next_timer(&self, now: Instant) -> Option<Instant> {
+        self.model.next_frame_change(now)
+    }
+}
+
+/// D27 Win32 acrylic glass host for the Convert image dialog.
+pub(crate) struct ConvertImageHost {
+    glass: Rc<GlassHost<ConvertImageDelegate>>,
+}
+
+impl ConvertImageHost {
+    pub(crate) fn open(
+        allow_capture: bool,
+        shell: Arc<NativeShell>,
+        send: Sender,
+    ) -> Result<Rc<ConvertImageHost>, String> {
+        let (mon_origin, mon_extent, work, scale) = primary_monitor_origin_and_scale();
+        let glass_on = backdrop::look::glass::translucency_available();
+        let model = ConvertImageModel::new(scale, work, glass_on);
+        let size = model.device_size();
+        let origin = dialog_shell::centred(
+            mon_origin,
+            mon_extent,
+            (size.0 as i32, size.1 as i32),
+        );
+        let glass = GlassHost::open(
+            GlassSpec {
+                class_name: w!("FlashrailConvertImageWindow"),
+                title: w!("FlashRail: Convert image"),
+                topmost: false,
+                skip_taskbar: false,
+                origin,
+                size,
+                allow_capture,
+                exclude_from_capture: false,
+                focus_on_open: true,
+            },
+            ConvertImageDelegate {
+                model,
+                actions: VecDeque::new(),
+                self_hwnd: 0,
+            },
+            shell.clone(),
+            send,
+        )?;
+        shell.set_convert_image(glass.hwnd());
+        Ok(Rc::new(ConvertImageHost { glass }))
+    }
+
+    pub(crate) fn hwnd(&self) -> isize {
+        self.glass.hwnd()
+    }
+
+    pub(crate) fn is_gone(&self) -> bool {
+        self.glass.is_gone()
+    }
+
+    pub(crate) fn focus(&self) {
+        if !self.is_gone() {
+            // SAFETY: restores and focuses our own live dialog window on the UI thread.
+            unsafe {
+                let _ = ShowWindow(hwnd(self.hwnd()), SW_SHOW);
+            }
+            let _ = flashrail_core::summon::force_foreground(hwnd(self.hwnd()));
+        }
+    }
+
+    pub(crate) fn close(&self) {
+        self.glass.close();
+    }
+
+    pub(crate) fn take_actions(&self) -> Vec<ConvertImageAction> {
+        self.glass
+            .with_delegate(|d| d.actions.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn set_picked(&self, picked: Option<Result<std::path::PathBuf, String>>) {
+        let changed = self
+            .glass
+            .with_delegate(|d| d.model.set_picked(picked))
+            .unwrap_or(false);
+        if changed {
+            self.glass.redraw();
+        }
+    }
+
+    pub(crate) fn set_working(&self, now: Instant) {
+        self.glass.with_delegate(|d| d.model.set_working(now));
+        self.glass.redraw();
+        self.glass.push(GlassEvent::Tick);
+    }
+
+    pub(crate) fn set_result(&self, done: Result<std::path::PathBuf, String>) {
+        self.glass.with_delegate(|d| d.model.set_result(done));
+        self.glass.redraw();
+    }
+}
+
+struct ConvertVideoDelegate {
+    model: ConvertVideoModel,
+    actions: VecDeque<ConvertVideoAction>,
+    self_hwnd: isize,
+}
+
+impl GlassDelegate for ConvertVideoDelegate {
+    fn on_created(&mut self, hwnd: isize) {
+        self.self_hwnd = hwnd;
+    }
+
+    fn on_event(&mut self, event: GlassEvent) -> GlassStep {
+        let now = Instant::now();
+        if matches!(event, GlassEvent::Timer(GLASS_TIMER) | GlassEvent::Tick) {
+            let repaint = self.model.tick(now);
+            return GlassStep {
+                repaint,
+                next_timer: self.model.next_frame_change(now),
+                ..GlassStep::default()
+            };
+        }
+        let Some(dev) = map_glass_to_dialog_event(event, self.self_hwnd) else {
+            return GlassStep::default();
+        };
+        let step = self.model.handle_event(dev, now);
+        let has_action = step.action.is_some();
+        if let Some(action) = step.action {
+            self.actions.push_back(action);
+        }
+        GlassStep {
+            repaint: step.repaint,
+            cursor: Some(map_dialog_cursor(step.cursor)),
+            resize: step.resize.map(|(w, h)| (w, h, 0)),
+            begin_drag: step.begin_drag,
+            minimize: step.minimize,
+            close: step.close,
+            nudge: has_action || step.close,
+            next_timer: step.next_timer,
+        }
+    }
+
+    fn render(&mut self, buf: &mut [u32], width: u32, height: u32) {
+        self.model.render_into(buf, width, height);
+    }
+
+    fn next_timer(&self, now: Instant) -> Option<Instant> {
+        self.model.next_frame_change(now)
+    }
+}
+
+/// D27 Win32 acrylic glass host for the Convert video dialog.
+pub(crate) struct ConvertVideoHost {
+    glass: Rc<GlassHost<ConvertVideoDelegate>>,
+}
+
+impl ConvertVideoHost {
+    pub(crate) fn open(
+        allow_capture: bool,
+        shell: Arc<NativeShell>,
+        send: Sender,
+    ) -> Result<Rc<ConvertVideoHost>, String> {
+        let (mon_origin, mon_extent, work, scale) = primary_monitor_origin_and_scale();
+        let glass_on = backdrop::look::glass::translucency_available();
+        let model = ConvertVideoModel::new(scale, work, glass_on);
+        let size = model.device_size();
+        let origin = dialog_shell::centred(
+            mon_origin,
+            mon_extent,
+            (size.0 as i32, size.1 as i32),
+        );
+        let glass = GlassHost::open(
+            GlassSpec {
+                class_name: w!("FlashrailConvertVideoWindow"),
+                title: w!("FlashRail: Convert video"),
+                topmost: false,
+                skip_taskbar: false,
+                origin,
+                size,
+                allow_capture,
+                exclude_from_capture: false,
+                focus_on_open: true,
+            },
+            ConvertVideoDelegate {
+                model,
+                actions: VecDeque::new(),
+                self_hwnd: 0,
+            },
+            shell.clone(),
+            send,
+        )?;
+        shell.set_convert_video(glass.hwnd());
+        Ok(Rc::new(ConvertVideoHost { glass }))
+    }
+
+    pub(crate) fn hwnd(&self) -> isize {
+        self.glass.hwnd()
+    }
+
+    pub(crate) fn is_gone(&self) -> bool {
+        self.glass.is_gone()
+    }
+
+    pub(crate) fn focus(&self) {
+        if !self.is_gone() {
+            // SAFETY: restores and focuses our own live dialog window on the UI thread.
+            unsafe {
+                let _ = ShowWindow(hwnd(self.hwnd()), SW_SHOW);
+            }
+            let _ = flashrail_core::summon::force_foreground(hwnd(self.hwnd()));
+        }
+    }
+
+    pub(crate) fn close(&self) {
+        self.glass.close();
+    }
+
+    pub(crate) fn take_actions(&self) -> Vec<ConvertVideoAction> {
+        self.glass
+            .with_delegate(|d| d.actions.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn set_picked(&self, picked: Option<Result<std::path::PathBuf, String>>) {
+        let changed = self
+            .glass
+            .with_delegate(|d| d.model.set_picked(picked))
+            .unwrap_or(false);
+        if changed {
+            self.glass.redraw();
+        }
+    }
+
+    pub(crate) fn set_working(&self, now: Instant) {
+        self.glass.with_delegate(|d| d.model.set_working(now));
+        self.glass.redraw();
+        self.glass.push(GlassEvent::Tick);
+    }
+
+    pub(crate) fn set_result(&self, done: Result<std::path::PathBuf, String>) {
+        self.glass.with_delegate(|d| d.model.set_result(done));
+        self.glass.redraw();
     }
 }
 

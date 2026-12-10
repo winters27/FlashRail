@@ -28,6 +28,7 @@ pub mod commands;
 pub mod complete;
 pub mod content;
 pub mod controls;
+pub mod convert;
 pub mod copy;
 pub mod core;
 pub mod crash;

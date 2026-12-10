@@ -11,7 +11,10 @@
 pub mod backdrop;
 pub mod chrome;
 pub mod click_rings;
+pub mod convert_image;
+pub mod convert_video;
 pub mod countdown;
+pub mod dialog_shell;
 pub mod editor;
 pub mod geist_tables;
 pub mod icons;

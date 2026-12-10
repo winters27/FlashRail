@@ -65,11 +65,13 @@ use crate::ui::ask::{
     brain::CoreAskBrain, events::AskEvents, open_ask_window, OpenedAsk, ASK_LEAST, ASK_SIZE,
 };
 use crate::ui::aux_host::{
-    cloak, hwnd, ClickRingsHost, CountdownHost, ForegroundHook, IndicatorHost, OpenedPin,
-    ScrollHudHost, ToastHost, TrayHost,
+    cloak, hwnd, ClickRingsHost, ConvertImageHost, ConvertVideoHost, CountdownHost, ForegroundHook,
+    IndicatorHost, OpenedPin, ScrollHudHost, ToastHost, TrayHost,
 };
 use crate::ui::brain::Brain;
 use crate::ui::capture::chrome;
+use crate::ui::capture::convert_image::ConvertImageAction;
+use crate::ui::capture::convert_video::ConvertVideoAction;
 use crate::ui::capture::countdown;
 use crate::ui::capture::editor::cursor::{self, EdCursor};
 use crate::ui::capture::editor::event::EdEvent;
@@ -212,6 +214,24 @@ pub struct Presenter {
     foreground_hook: Option<ForegroundHook>,
     /// Whether the core keyboard hook is currently holding Escape for capture/colour-pick/countdown.
     esc_held: bool,
+    /// Open Convert image glass dialog window.
+    convert_image: Option<Rc<ConvertImageHost>>,
+    /// Open Convert video glass dialog window.
+    convert_video: Option<Rc<ConvertVideoHost>>,
+    /// Pending file picker answer for Convert image.
+    convert_image_pick: Option<mpsc::Receiver<flashrail_core::presenter::DialogAnswer>>,
+    /// Pending file picker answer for Convert video.
+    convert_video_pick: Option<mpsc::Receiver<flashrail_core::presenter::DialogAnswer>>,
+    /// In-flight image conversion job and its cancellation flag.
+    convert_image_job: Option<ActiveConvertJob>,
+    /// In-flight video conversion job and its cancellation flag.
+    convert_video_job: Option<ActiveConvertJob>,
+}
+
+/// An active background conversion job tracked by drain so Quit cancels it and deletes `.part`.
+struct ActiveConvertJob {
+    rx: mpsc::Receiver<flashrail_core::convert::Converted>,
+    stop: flashrail_core::record::contract::CancelFlag,
 }
 
 /// Capture overlay mode initiated directly from the tray menu (runs native overlay flows).
@@ -297,6 +317,12 @@ impl Presenter {
             countdown_gen: 0,
             foreground_hook: None,
             esc_held: false,
+            convert_image: None,
+            convert_video: None,
+            convert_image_pick: None,
+            convert_video_pick: None,
+            convert_image_job: None,
+            convert_video_job: None,
         }
     }
 
@@ -741,11 +767,13 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
             handle_interactive_quit(presenter, cx);
         }
         Command::OpenConvert(kind) => {
-            flashrail_core::say!("convert dialog ({kind:?}) is wired for card 7e");
+            open_convert_dialog(presenter, kind);
         }
         Command::Quit { restart } => {
             presenter.interactive_quitting = false;
             close_tray_menu(presenter, false);
+            cancel_convert_jobs(presenter);
+            close_convert_dialogs(presenter);
             if let Some(core) = presenter.core {
                 core.recording.shutdown();
             }
@@ -2581,6 +2609,7 @@ fn drain_notices(presenter: &mut Presenter) {
 /// and what the jobs finished.
 fn serve(presenter: &mut Presenter, cx: &mut AsyncApp) {
     serve_tray(presenter, cx);
+    serve_convert(presenter, cx);
     if presenter.toast.as_ref().is_some_and(|t| !t.tick()) {
         presenter.toast = None;
     }
@@ -5335,6 +5364,278 @@ fn handle_interactive_quit(presenter: &mut Presenter, cx: &mut AsyncApp) {
         });
     }
     arm_recording_poll(presenter, cx);
+}
+
+fn open_convert_dialog(presenter: &mut Presenter, kind: ConvertKind) {
+    close_tray_menu(presenter, false);
+    match kind {
+        ConvertKind::Image => {
+            if let Some(existing) = presenter.convert_image.as_ref().filter(|h| !h.is_gone()) {
+                existing.focus();
+                return;
+            }
+            presenter.convert_image = None;
+            match ConvertImageHost::open(
+                presenter.allow_capture,
+                presenter.shell.clone(),
+                presenter.send.clone(),
+            ) {
+                Ok(host) => {
+                    if presenter.convert_image_job.is_some() {
+                        host.set_working(Instant::now());
+                    }
+                    presenter.convert_image = Some(host);
+                }
+                Err(why) => {
+                    flashrail_core::say!("convert image dialog could not open: {why}");
+                }
+            }
+        }
+        ConvertKind::Video => {
+            if let Some(existing) = presenter.convert_video.as_ref().filter(|h| !h.is_gone()) {
+                existing.focus();
+                return;
+            }
+            presenter.convert_video = None;
+            match ConvertVideoHost::open(
+                presenter.allow_capture,
+                presenter.shell.clone(),
+                presenter.send.clone(),
+            ) {
+                Ok(host) => {
+                    if presenter.convert_video_job.is_some() {
+                        host.set_working(Instant::now());
+                    }
+                    presenter.convert_video = Some(host);
+                }
+                Err(why) => {
+                    flashrail_core::say!("convert video dialog could not open: {why}");
+                }
+            }
+        }
+    }
+}
+
+fn cancel_convert_jobs(presenter: &mut Presenter) {
+    if let Some(job) = presenter.convert_image_job.take() {
+        job.stop.cancel();
+    }
+    if let Some(job) = presenter.convert_video_job.take() {
+        job.stop.cancel();
+    }
+    presenter.convert_image_pick = None;
+    presenter.convert_video_pick = None;
+}
+
+fn close_convert_dialogs(presenter: &mut Presenter) {
+    if let Some(host) = presenter.convert_image.take() {
+        host.close();
+    }
+    if let Some(host) = presenter.convert_video.take() {
+        host.close();
+    }
+}
+
+fn ask_convert_file(
+    presenter: &Presenter,
+    title: &str,
+    filter_name: &str,
+    extensions: &[&str],
+    cx: &mut AsyncApp,
+) -> mpsc::Receiver<flashrail_core::presenter::DialogAnswer> {
+    let request = flashrail_core::presenter::DialogRequest::pick_file(title, filter_name, extensions);
+    let (tx, rx) = async_channel::bounded(1);
+    crate::ui::dialog::ask(presenter.core, request, tx);
+    let (forward, asking) = mpsc::channel();
+    let send = presenter.send.clone();
+    cx.background_executor()
+        .spawn(async move {
+            if let Ok(answer) = rx.recv().await {
+                let _ = forward.send(answer);
+            }
+            nudge(&send);
+        })
+        .detach();
+    asking
+}
+
+fn serve_convert(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    if presenter.convert_image.as_ref().is_some_and(|h| h.is_gone()) {
+        presenter.convert_image = None;
+        presenter.convert_image_pick = None;
+    }
+    if presenter.convert_video.as_ref().is_some_and(|h| h.is_gone()) {
+        presenter.convert_video = None;
+        presenter.convert_video_pick = None;
+    }
+
+    if let Some(rx) = presenter.convert_image_pick.as_ref() {
+        let picked = match rx.try_recv() {
+            Ok(flashrail_core::presenter::DialogAnswer::Paths(paths)) => {
+                Some(paths.into_iter().next().map(Ok))
+            }
+            Err(mpsc::TryRecvError::Disconnected) => Some(None),
+            Err(mpsc::TryRecvError::Empty) => None,
+        };
+        if let Some(choice) = picked {
+            presenter.convert_image_pick = None;
+            if let Some(host) = presenter.convert_image.as_ref() {
+                host.set_picked(choice);
+            }
+        }
+    }
+
+    if let Some(rx) = presenter.convert_video_pick.as_ref() {
+        let picked = match rx.try_recv() {
+            Ok(flashrail_core::presenter::DialogAnswer::Paths(paths)) => {
+                Some(paths.into_iter().next().map(Ok))
+            }
+            Err(mpsc::TryRecvError::Disconnected) => Some(None),
+            Err(mpsc::TryRecvError::Empty) => None,
+        };
+        if let Some(choice) = picked {
+            presenter.convert_video_pick = None;
+            if let Some(host) = presenter.convert_video.as_ref() {
+                host.set_picked(choice);
+            }
+        }
+    }
+
+    if let Some(job) = presenter.convert_image_job.as_ref() {
+        let finished = match job.rx.try_recv() {
+            Ok(flashrail_core::convert::Converted(done)) => Some(done),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Some(Err("The conversion stopped unexpectedly.".to_owned()))
+            }
+            Err(mpsc::TryRecvError::Empty) => None,
+        };
+        if let Some(done) = finished {
+            presenter.convert_image_job = None;
+            if let Some(host) = presenter.convert_image.as_ref().filter(|h| !h.is_gone()) {
+                host.set_result(done);
+            } else {
+                match done {
+                    Ok(path) => {
+                        let name = path.file_name().map_or_else(
+                            || path.display().to_string(),
+                            |n| n.to_string_lossy().into_owned(),
+                        );
+                        notify(presenter, "FlashRail", &format!("Saved as {name}"), false);
+                    }
+                    Err(why) => notify(presenter, "FlashRail", &why, true),
+                }
+            }
+        }
+    }
+
+    if let Some(job) = presenter.convert_video_job.as_ref() {
+        let finished = match job.rx.try_recv() {
+            Ok(flashrail_core::convert::Converted(done)) => Some(done),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Some(Err("The conversion stopped unexpectedly.".to_owned()))
+            }
+            Err(mpsc::TryRecvError::Empty) => None,
+        };
+        if let Some(done) = finished {
+            presenter.convert_video_job = None;
+            if let Some(host) = presenter.convert_video.as_ref().filter(|h| !h.is_gone()) {
+                host.set_result(done);
+            } else {
+                match done {
+                    Ok(path) => {
+                        let name = path.file_name().map_or_else(
+                            || path.display().to_string(),
+                            |n| n.to_string_lossy().into_owned(),
+                        );
+                        notify(presenter, "FlashRail", &format!("Saved as {name}"), false);
+                    }
+                    Err(why) => notify(presenter, "FlashRail", &why, true),
+                }
+            }
+        }
+    }
+
+    if let Some(host) = presenter.convert_image.clone() {
+        for action in host.take_actions() {
+            match action {
+                ConvertImageAction::PickFile { title, extensions } => {
+                    presenter.convert_image_pick =
+                        Some(ask_convert_file(presenter, title, "Images", extensions, cx));
+                }
+                ConvertImageAction::StartConvert {
+                    src,
+                    dst,
+                    kind,
+                    quality,
+                    divisor,
+                } => {
+                    let Some(core) = presenter.core else {
+                        host.set_result(Err("FlashRail is not ready to convert yet.".to_owned()));
+                        continue;
+                    };
+                    if presenter.convert_image_job.is_some() {
+                        host.set_result(Err("Another image conversion is already running.".to_owned()));
+                        continue;
+                    }
+                    let stop = flashrail_core::record::contract::CancelFlag::new();
+                    let (tx, rx) = mpsc::channel();
+                    let send = presenter.send.clone();
+                    flashrail_core::convert::dispatch_image(
+                        core,
+                        flashrail_core::convert::ConvertImageJob {
+                            src,
+                            dst,
+                            kind,
+                            quality,
+                            divisor,
+                            stop: stop.clone(),
+                        },
+                        tx,
+                        move || nudge(&send),
+                    );
+                    presenter.convert_image_job = Some(ActiveConvertJob { rx, stop });
+                    host.set_working(Instant::now());
+                }
+            }
+        }
+    }
+
+    if let Some(host) = presenter.convert_video.clone() {
+        for action in host.take_actions() {
+            match action {
+                ConvertVideoAction::PickFile { title, extensions } => {
+                    presenter.convert_video_pick =
+                        Some(ask_convert_file(presenter, title, "Videos", extensions, cx));
+                }
+                ConvertVideoAction::StartConvert { src, dst, plan } => {
+                    let Some(core) = presenter.core else {
+                        host.set_result(Err("FlashRail is not ready to convert yet.".to_owned()));
+                        continue;
+                    };
+                    if presenter.convert_video_job.is_some() {
+                        host.set_result(Err("Another video conversion is already running.".to_owned()));
+                        continue;
+                    }
+                    let stop = flashrail_core::record::contract::CancelFlag::new();
+                    let (tx, rx) = mpsc::channel();
+                    let send = presenter.send.clone();
+                    flashrail_core::convert::dispatch_video(
+                        core,
+                        flashrail_core::convert::ConvertJob {
+                            src,
+                            dst,
+                            plan,
+                            stop: stop.clone(),
+                        },
+                        tx,
+                        move || nudge(&send),
+                    );
+                    presenter.convert_video_job = Some(ActiveConvertJob { rx, stop });
+                    host.set_working(Instant::now());
+                }
+            }
+        }
+    }
 }
 
 fn poll_recent_loads(presenter: &mut Presenter, cx: &mut AsyncApp) {

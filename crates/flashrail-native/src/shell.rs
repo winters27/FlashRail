@@ -23,7 +23,7 @@ use flashrail_core::presenter::{
 /// Dropped unanswered, it answers too: Flashrail is quitting.
 pub type Done = async_channel::Sender<()>;
 
-/// Which media conversion dialog to open (stubbed for the Convert card).
+/// Which media conversion dialog to open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConvertKind {
     Image,
@@ -314,6 +314,10 @@ pub struct NativeShell {
     pins: std::sync::Mutex<Vec<isize>>,
     /// The Recording HUD window's HWND, 0 while closed.
     record: AtomicIsize,
+    /// The Convert image dialog window's HWND, 0 while closed.
+    convert_image: AtomicIsize,
+    /// The Convert video dialog window's HWND, 0 while closed.
+    convert_video: AtomicIsize,
     /// The custom glass tray menu window's HWND, 0 while closed.
     tray: AtomicIsize,
     /// The scrolling capture HUD window's HWND, 0 while closed.
@@ -344,6 +348,8 @@ impl NativeShell {
             markup: AtomicIsize::new(0),
             pins: std::sync::Mutex::new(Vec::new()),
             record: AtomicIsize::new(0),
+            convert_image: AtomicIsize::new(0),
+            convert_video: AtomicIsize::new(0),
             tray: AtomicIsize::new(0),
             scroll_hud: AtomicIsize::new(0),
             toasts: std::sync::Mutex::new(Vec::new()),
@@ -607,12 +613,44 @@ impl NativeShell {
         (hwnd != 0).then_some(hwnd)
     }
 
+    pub fn set_convert_image(&self, hwnd: isize) {
+        self.convert_image.store(hwnd, Ordering::SeqCst);
+    }
+
+    pub fn clear_convert_image(&self, hwnd: isize) {
+        let _ = self
+            .convert_image
+            .compare_exchange(hwnd, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    fn convert_image(&self) -> Option<isize> {
+        let hwnd = self.convert_image.load(Ordering::SeqCst);
+        (hwnd != 0).then_some(hwnd)
+    }
+
+    pub fn set_convert_video(&self, hwnd: isize) {
+        self.convert_video.store(hwnd, Ordering::SeqCst);
+    }
+
+    pub fn clear_convert_video(&self, hwnd: isize) {
+        let _ = self
+            .convert_video
+            .compare_exchange(hwnd, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    fn convert_video(&self) -> Option<isize> {
+        let hwnd = self.convert_video.load(Ordering::SeqCst);
+        (hwnd != 0).then_some(hwnd)
+    }
+
     /// Removes `hwnd` from whichever auxiliary or pin slot holds it (called on `WM_NCDESTROY`).
     pub fn unregister_window(&self, hwnd: isize) {
         if hwnd == 0 {
             return;
         }
         self.remove_pin(hwnd);
+        self.clear_convert_image(hwnd);
+        self.clear_convert_video(hwnd);
         self.clear_tray(hwnd);
         self.clear_scroll_hud(hwnd);
         self.remove_toast(hwnd);
@@ -705,6 +743,8 @@ impl Shell for NativeShell {
             .chain(self.markup())
             .chain(self.pins_list())
             .chain(self.record())
+            .chain(self.convert_image())
+            .chain(self.convert_video())
             .chain(self.tray())
             .chain(self.scroll_hud())
             .chain(self.toasts_list())
@@ -1149,5 +1189,19 @@ mod tests {
                 "quit",
             ]
         );
+    }
+
+    #[test]
+    fn convert_dialog_slots_register_as_interactive_and_clear_on_unregister() {
+        let (send, _receive) = queue();
+        let shell = NativeShell::new(send);
+        shell.set_tray(0x90);
+        shell.set_convert_image(0x82);
+        shell.set_convert_video(0x84);
+        shell.set_launcher(0x10);
+        assert_eq!(shell.own_windows(), vec![0x10, 0x82, 0x84, 0x90]);
+        shell.unregister_window(0x82);
+        shell.unregister_window(0x84);
+        assert_eq!(shell.own_windows(), vec![0x10, 0x90]);
     }
 }
