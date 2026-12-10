@@ -2468,6 +2468,9 @@ impl SettingsView {
         if self.panels.advanced_loaded {
             panels::refresh_index_rows(self, cx);
         }
+        if self.panels.extensions_loaded {
+            panels::refresh_extensions(self, cx);
+        }
         cx.notify();
     }
 
@@ -2581,6 +2584,18 @@ impl SettingsView {
     ) {
         if let Some((panel, anchor)) = PanelId::resolve_deep_link(section) {
             self.select_panel(panel, anchor, window, cx);
+            if panel == PanelId::Extensions {
+                panels::refresh_extensions(self, cx);
+            }
+            if let Some((prefix, rest)) = section.trim().split_once(':') {
+                if prefix.eq_ignore_ascii_case("extensions") {
+                    let slug = rest.split(':').next().unwrap_or("").trim();
+                    if !slug.is_empty() {
+                        self.panels.ext_expanded = Some(slug.to_string());
+                        panels::load_extension_prefs(self, slug.to_string(), cx);
+                    }
+                }
+            }
         }
     }
 
@@ -2948,6 +2963,14 @@ impl SettingsView {
         // Tier 3: Open narrow drawer closes on Esc.
         if self.drawer_open && matches!(key_lower.as_str(), "escape" | "esc") {
             self.drawer_open = false;
+            cx.notify();
+            return true;
+        }
+
+        if self.panels.ext_pref_editing.is_some() && matches!(key_lower.as_str(), "escape" | "esc") {
+            self.panels.ext_pref_editing = None;
+            self.panels.ext_pref_revealed = false;
+            window.focus(&self.focus_handle, cx);
             cx.notify();
             return true;
         }

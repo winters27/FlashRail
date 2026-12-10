@@ -21,6 +21,8 @@ export {
   showHUD,
   popToRoot,
   closeMainWindow,
+  openExtensionPreferences,
+  openCommandPreferences,
   open,
   getSelectedText,
   getApplications,

@@ -533,6 +533,7 @@ pub enum LauncherMode {
     Switcher(crate::ui::switcher::SwitcherState),
     Welcome(crate::ui::welcome::WelcomeState),
     KeySheet(crate::ui::welcome::KeySheetState),
+    Extension(Box<crate::ui::extension::ExtensionState>),
 }
 
 pub struct LauncherView {
@@ -543,7 +544,7 @@ pub struct LauncherView {
     /// The rows on screen, and the query they answer.
     rows: Vec<Row>,
     showing: String,
-    selected: usize,
+    pub(crate) selected: usize,
     /// Bumped by every search; an answer for an older one is dropped.
     searched: u64,
     /// The search still running, if any.
@@ -586,12 +587,12 @@ pub struct LauncherView {
     /// The rows as the list draws them, under their headings.
     lines: Vec<Line>,
     /// How far the list is scrolled, and how tall it was last drawn.
-    scroll_top: f32,
+    pub(crate) scroll_top: f32,
     viewport: f32,
     /// The pointer chose the selection, so it is not scrolled into view.
     pointer_selected: bool,
     /// The person explicitly moved or clicked a row under the current query.
-    selection_moved: bool,
+    pub(crate) selection_moved: bool,
     pub(crate) icons: Icons,
     /// The window's device pixels per point at the last draw: what a file icon's picture is
     /// made at.
@@ -683,7 +684,7 @@ pub struct LauncherView {
     asker: Option<chip::Asker>,
     chip_lit: bool,
     /// The look the window is drawn in, and the face its words take.
-    look: flashrail_core::presenter::Look,
+    pub(crate) look: flashrail_core::presenter::Look,
     face: crate::ui::theme::Typeface,
     /// The theme's chroma wash as last drawn, and the theme, strength and size it was drawn
     /// for.
@@ -767,7 +768,7 @@ pub struct LauncherView {
     card_generation: u64,
     /// Holds the window's keyboard while a card is up, so the field shows no caret and no key
     /// types into it.
-    card_focus: FocusHandle,
+    pub(crate) card_focus: FocusHandle,
     /// The countdown's repaint, once a second, while a card with a deadline is drawn shown.
     countdown: Option<gpui_kit::Task<()>>,
     /// The card's buttons as the last frame drew them: each one's id, face, words, and ring.
@@ -778,6 +779,10 @@ pub struct LauncherView {
     subview_back_hover: bool,
     /// Cached widgets preferences, world clock readings, weather snapshot, and visible-only tick.
     pub(crate) widgets: crate::ui::widgets::WidgetsCache,
+    pub(crate) early_ext_events: Vec<(String, Vec<flashrail_core::exthost::api::UiEvent>)>,
+    pub(crate) ext_images_to_drop: Vec<Arc<gpui_kit::Image>>,
+    pub(crate) pending_root_field_reset: bool,
+    pub(crate) permission_ask: Option<crate::ui::extension::PermissionAskState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1009,6 +1014,7 @@ impl LauncherView {
                             LauncherMode::Store(_) => view.store_query_changed(cx),
                             LauncherMode::Switcher(_) => view.switcher_query_changed(cx),
                             LauncherMode::Welcome(_) | LauncherMode::KeySheet(_) => {}
+                            LauncherMode::Extension(_) => view.extension_query_changed(cx),
                         }
                     }
                 })
@@ -1172,6 +1178,10 @@ impl LauncherView {
             mode: LauncherMode::Root,
             subview_back_hover: false,
             widgets: crate::ui::widgets::WidgetsCache::default(),
+            early_ext_events: Vec::new(),
+            ext_images_to_drop: Vec::new(),
+            pending_root_field_reset: false,
+            permission_ask: None,
             _subscriptions: vec![changed, composed, filtered, activated],
         };
         view.read_keys(cx);
@@ -1733,7 +1743,9 @@ impl LauncherView {
                         let said = answer.await;
                         let _ = view.update(cx, |view, cx| {
                             match said {
-                                Ok(message) if !message.is_empty() => view.status = message,
+                                Ok(launched) if !launched.message.is_empty() => {
+                                    view.status = launched.message
+                                }
                                 Ok(_) => {}
                                 Err(why) => view.status = footer::sentence(&why),
                             }
@@ -1775,9 +1787,13 @@ impl LauncherView {
         self.take_keyboard(window, cx);
     }
 
-    /// Current launcher mode (Root, Emoji Picker, Clipboard, or Wave 2 embedded views).
+    /// Current launcher mode (Root or embedded native sub-view).
     pub fn mode(&self) -> &LauncherMode {
         &self.mode
+    }
+
+    pub fn mode_mut(&mut self) -> &mut LauncherMode {
+        &mut self.mode
     }
 
     /// Cached widgets preferences and live readings shared by the board and footer chin.
@@ -1796,6 +1812,10 @@ impl LauncherView {
             state.flush_stale_images(window, cx);
             self.brain.forget_window_previews();
         }
+        if let LauncherMode::Extension(state) = &mut self.mode {
+            state.drain_images_into(&mut self.ext_images_to_drop);
+        }
+        self.flush_ext_images(window, cx);
     }
 
     /// Asks the presenter shell to hide the launcher window and restore foreground focus.
@@ -1824,11 +1844,18 @@ impl LauncherView {
                 .detach();
             }
         }
+        if matches!(&self.mode, LauncherMode::Extension(_)) {
+            self.extension_leave(true, window, cx);
+        }
     }
 
     /// Steps back one screen when the user clicks the top-left `<- Subview` pill: matches
     /// Escape inside nested screens (Store Lightbox -> Capability Review -> Detail -> Browse -> Root).
     pub(crate) fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(&self.mode, LauncherMode::Extension(_)) {
+            self.extension_step_back(window, cx);
+            return;
+        }
         if let LauncherMode::Store(s) = &mut self.mode {
             if s.enlarged.is_some() {
                 s.enlarged = None;
@@ -1882,6 +1909,13 @@ impl LauncherView {
     /// Clears the query, open sub-views/menus, and selection back to the top of the root list
     /// when `hotkey.resetOnSummon` is enabled.
     fn reset_to_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let LauncherMode::Extension(ext) = &mut self.mode {
+            let picking = ext.picking_files;
+            let preserved = std::mem::take(&mut ext.preserve_across_picker_summon);
+            if picking || preserved {
+                return;
+            }
+        }
         if !matches!(self.mode, LauncherMode::Root) {
             self.exit_subview_to_root(window, cx);
             return;
@@ -1923,12 +1957,19 @@ impl LauncherView {
         self.away = false;
         self.closing = None;
         self.favorite_at = None;
+        if let LauncherMode::Extension(ext) = &mut self.mode {
+            if !ext.picking_files {
+                ext.preserve_across_picker_summon = false;
+            }
+        }
         self.read_history(cx);
         self.ask_file_search_gap(cx);
         // The question waiting, read afresh: a window made again draws the card it lost, and a
         // card drawn before the hide comes back with Cancel focused and its settle to count.
         let front = self.brain.question();
         self.show_question(front, cx);
+        let asking = self.brain.ai_outstanding();
+        self.show_permission_ask(asking, cx);
         // A favorite pinned or unpinned since the last summon is in the bar at this one.
         if self.compact.is_some_and(|compact| compact.favorites) {
             self.read_favorites(cx);
@@ -2068,15 +2109,45 @@ impl LauncherView {
             }
             _ => {}
         }
-        let answer = self.brain.launch(id.clone());
+        self.launch_by_id(id.clone(), cx);
+    }
+
+    pub(crate) fn launch_by_id(&mut self, id: String, cx: &mut Context<Self>) {
+        let fallback_slug = id.split_once(':').map(|(slug, _)| slug.to_string());
+        let answer = self.brain.launch(id);
         cx.spawn(async move |view, cx| {
             polled("a command run by its id", async move {
                 let said = answer.await;
-                let _ = view.update(cx, |view, cx| {
+                let _ = view.update_in(cx, |view, window, cx| {
                     match said {
-                        Ok(message) if !message.is_empty() => view.status = message,
+                        Ok(launched) if launched.mode == "view" && !launched.session.is_empty() => {
+                            view.open_extension(
+                                flashrail_core::launcher::enter::ExtensionLaunch {
+                                    session: launched.session,
+                                    title: launched.title,
+                                    extension_title: launched.extension_title,
+                                    extension: launched.extension,
+                                    command: launched.command,
+                                    stored_fields: launched.stored_fields,
+                                },
+                                window,
+                                cx,
+                            );
+                            return;
+                        }
+                        Ok(launched) if !launched.message.is_empty() => {
+                            view.status = launched.message;
+                        }
                         Ok(_) => {}
-                        Err(why) => view.status = footer::sentence(&why),
+                        Err(why) => {
+                            view.status = footer::sentence(&why);
+                            if why.contains("Set it in Settings, under Extensions.") {
+                                if let Some(slug) = fallback_slug.as_deref() {
+                                    view.brain
+                                        .open_settings(Some(format!("extensions:{slug}")));
+                                }
+                            }
+                        }
                     }
                     cx.notify();
                 });
@@ -2098,9 +2169,19 @@ impl LauncherView {
     /// The field focused, and its text selected so the next key replaces it, unless
     /// `hotkey.selectQueryOnSummon` is off.
     pub fn take_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A card up holds the keyboard: the field shows no caret and nothing types into it.
-        if self.card.is_some() {
+        if self.card.is_some()
+            || self.permission_ask.is_some()
+            || matches!(&self.mode, LauncherMode::Extension(ext) if ext.actions_open || ext.dropdown_open)
+        {
             window.focus(&self.card_focus, cx);
+            cx.notify();
+            return;
+        }
+        if matches!(
+            &self.mode,
+            LauncherMode::Extension(ext) if ext.root_kind() == Some(flashrail_core::exthost::view::RootKind::Form)
+        ) {
+            self.form_focus_current_widget(window, cx);
             cx.notify();
             return;
         }
@@ -2252,6 +2333,13 @@ impl LauncherView {
                 LauncherMode::Welcome(state) => {
                     state.hovered = None;
                 }
+                LauncherMode::Extension(state) => {
+                    state.actions_open = false;
+                    state.dropdown_open = false;
+                    state.hovered_item = None;
+                    state.hovered_action = None;
+                    state.hovered_dropdown = None;
+                }
                 LauncherMode::Root
                 | LauncherMode::Emoji(_)
                 | LauncherMode::NamingWorkspace(_)
@@ -2273,6 +2361,12 @@ impl LauncherView {
         if let Some((_, card)) = self.card.as_mut() {
             card.hidden();
         }
+        if let Some(perm) = self.permission_ask.as_mut() {
+            perm.card.hidden();
+            perm.hovered_allow = None;
+            perm.settle_gen = perm.settle_gen.wrapping_add(1);
+        }
+        self.flush_ext_images(window, cx);
         self.countdown = None;
         // Nothing is said while it is away, and what it says when it is next up is said then.
         self.up = false;
@@ -2592,6 +2686,7 @@ impl LauncherView {
         for image in self.icons.forget_but(&keep) {
             cx.drop_image(image, Some(window));
         }
+        self.flush_ext_images(window, cx);
         self.let_go_of_grain();
         self.count_images();
     }
@@ -3193,6 +3288,7 @@ impl LauncherView {
     fn below(&self) -> bool {
         !matches!(self.mode, LauncherMode::Root)
             || self.card.is_some()
+            || self.permission_ask.is_some()
             || self.not_drawn.is_some()
             || !self.status.is_empty()
             || self.search_failed.is_some()
@@ -4195,6 +4291,7 @@ impl LauncherView {
             self.status = footer::opening(&row.title);
             cx.notify();
         }
+        let ext_slug = row.extension_slug().map(str::to_string);
         let answer = self.brain.open(row, self.showing.clone());
         cx.spawn(async move |view, cx| {
             polled("what Enter opened", async move {
@@ -4204,6 +4301,12 @@ impl LauncherView {
                         flashrail_core::say!("{why}");
                         let _ = view.update(cx, |view, cx| {
                             view.status = footer::sentence(&why);
+                            if why.contains("Set it in Settings, under Extensions.") {
+                                if let Some(slug) = ext_slug.as_deref() {
+                                    view.brain
+                                        .open_settings(Some(format!("extensions:{slug}")));
+                                }
+                            }
                             // The batch marked running at the press never ran, or ended
                             // before it could say so: nothing else will let the row go.
                             if applies {
@@ -4266,6 +4369,7 @@ impl LauncherView {
             Follow::OpenSaveWorkspace => self.open_save_workspace(window, cx),
             Follow::OpenWidgets => self.open_widgets(window, cx),
             Follow::OpenStore { updates } => self.open_store(updates, window, cx),
+            Follow::OpenExtension(launch) => self.open_extension(launch, window, cx),
             // Drawn in place of the list before this is reached.
             Follow::NotDrawn => {}
         }
@@ -4630,17 +4734,39 @@ impl LauncherView {
     /// card's settle; and a card with a deadline repaints once a second while shown, nothing
     /// otherwise.
     fn card_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let modal_focus = self.card.is_some()
+            || self.permission_ask.is_some()
+            || matches!(&self.mode, LauncherMode::Extension(ext) if ext.actions_open || ext.dropdown_open);
         if self.up {
-            if self.card.is_some() {
+            if modal_focus {
                 if !self.card_focus.is_focused(window) {
                     window.focus(&self.card_focus, cx);
                 }
             } else if self.card_focus.is_focused(window) {
-                self.field.update(cx, |field, cx| field.focus(window, cx));
+                if matches!(
+                    &self.mode,
+                    LauncherMode::Extension(ext) if ext.root_kind() == Some(flashrail_core::exthost::view::RootKind::Form)
+                ) {
+                    self.form_focus_current_widget(window, cx);
+                } else {
+                    self.field.update(cx, |field, cx| field.focus(window, cx));
+                }
             }
         }
         let now = cx.background_executor().now();
         let active = self.up && window.is_window_active();
+        if active {
+            let perm_just_shown = if let Some(perm) = self.permission_ask.as_mut() {
+                let was_none = perm.card.shown_at.is_none();
+                perm.card.drawn(now);
+                was_none
+            } else {
+                false
+            };
+            if perm_just_shown {
+                self.arm_permission_settle_redraw(now, cx);
+            }
+        }
         let deadline = match self.card.as_mut() {
             Some((front, card)) => {
                 if active {
@@ -4677,7 +4803,7 @@ impl LauncherView {
 
     /// Whether what a summon gives the keyboard to has it: the field, or a card that is up.
     pub fn keyboard_taken(&self, window: &Window, cx: &gpui_kit::App) -> bool {
-        if self.card.is_some() {
+        if self.card.is_some() || self.permission_ask.is_some() {
             self.card_focus.is_focused(window)
         } else {
             self.field_focused(window, cx)
@@ -4974,6 +5100,9 @@ impl LauncherView {
             self.card_step(step, cx);
             return true;
         }
+        if self.permission_ask.is_some() {
+            return self.permission_key(&input, cx);
+        }
         // A view's name drawn in place of the list gives way to any key, which is then routed
         // as it would have been.
         self.clear_not_drawn(cx);
@@ -5038,6 +5167,7 @@ impl LauncherView {
             LauncherMode::Switcher(_) => return self.switcher_key(&input, window, cx),
             LauncherMode::Welcome(_) => return self.welcome_key(&input, window, cx),
             LauncherMode::KeySheet(_) => return self.key_sheet_key(&input, window, cx),
+            LauncherMode::Extension(_) => return self.extension_key(&input, window, cx),
             LauncherMode::Root => {}
         }
         // The keyboard on the bar's favorites: the arrows walk them, Enter opens, Escape goes
@@ -5122,7 +5252,14 @@ impl LauncherView {
                 field.replace_text_in_range(None, &text, window, cx);
                 field.focus(window, cx);
             }),
-            KeyAction::OpenSettings => self.settings(None, cx),
+            KeyAction::OpenSettings => {
+                let section = self
+                    .rows
+                    .get(self.selected)
+                    .and_then(Row::extension_slug)
+                    .map(|slug| format!("extensions:{slug}"));
+                self.settings(section, cx);
+            }
             KeyAction::Tab => self.tab_pressed(cx),
             KeyAction::KeySheet => {
                 self.open_key_sheet(false, window, cx);
@@ -6945,6 +7082,7 @@ impl LauncherView {
         for image in std::mem::take(&mut self.icons_to_drop) {
             cx.drop_image(image, Some(window));
         }
+        self.extension_flush_window_sync(window, cx);
         self.sweep_still = !window.is_window_active();
         self.card_frame(window, cx);
         // The panel's filter field: emptied with a panel that opens empty, the keyboard's while
@@ -7083,13 +7221,25 @@ impl LauncherView {
             .favorite_at
             .and_then(|at| self.favorites.get(at))
             .map(|favorite| favorite.title.clone());
-        let card_said = self.card.as_ref().map(|(front, card)| {
-            let focused = match card.focus {
-                Button::Confirm => &front.confirm,
-                Button::Cancel => &front.cancel,
-            };
-            question::announced(&front.title, &front.text, focused)
-        });
+        let card_said = self
+            .card
+            .as_ref()
+            .map(|(front, card)| {
+                let focused = match card.focus {
+                    Button::Confirm => &front.confirm,
+                    Button::Cancel => &front.cancel,
+                };
+                question::announced(&front.title, &front.text, focused)
+            })
+            .or_else(|| {
+                self.permission_ask.as_ref().map(|perm| {
+                    let focused = match perm.card.focus {
+                        Button::Confirm => "Allow",
+                        Button::Cancel => "Deny",
+                    };
+                    question::announced(&perm.asking.title, &perm.asking.touches, focused)
+                })
+            });
         let saying = self.up.then(|| {
             // A card is said first: it holds the keyboard, and its focused button is the answer.
             if card_said.is_some() {
@@ -7164,8 +7314,11 @@ impl LauncherView {
         let menu = menu_drawn.map(|drawn| self.menu_element(drawn.state, drawn.shown, across, cx));
         let action_panel = panel_drawn
             .map(|drawn| self.panel_element(height, across, drawn.state, drawn.shown, cx));
+        let ext_popovers = self.render_extension_popovers(height, &colours, cx);
         let tooltip = self.tooltip(window, cx);
-        let card = self.card_element(height, f32::from(window.viewport_size().width), cx);
+        let window_width = f32::from(window.viewport_size().width);
+        let card = self.card_element(height, window_width, cx);
+        let permission_card = self.render_permission_card(height, window_width, cx);
         let asker = self.ai_chip(window, cx);
         // In the bar while the field is empty, and still there when something said below it
         // opened the fold.
@@ -7263,6 +7416,7 @@ impl LauncherView {
             LauncherMode::Welcome(_) => Some("Search"),
             LauncherMode::KeySheet(s) if s.return_to_welcome.is_some() => Some("Welcome"),
             LauncherMode::KeySheet(_) => Some("Search"),
+            LauncherMode::Extension(ext) => Some(if ext.nav_depth > 1 { "Back" } else { "Search" }),
         };
         let subview_header_right: Option<AnyElement> = match &self.mode {
             LauncherMode::Root => None,
@@ -7274,6 +7428,7 @@ impl LauncherView {
             LauncherMode::Store(_) => Some(self.render_store_header_right(colours, cx)),
             LauncherMode::Switcher(_) => Some(self.render_switcher_header_right(&colours, cx)),
             LauncherMode::Welcome(_) | LauncherMode::KeySheet(_) => None,
+            LauncherMode::Extension(_) => Some(self.render_extension_header_right(&colours, cx)),
         };
         let subview_body: Option<AnyElement> = match &self.mode {
             LauncherMode::Root => None,
@@ -7286,6 +7441,9 @@ impl LauncherView {
             LauncherMode::Switcher(_) => Some(self.render_switcher(viewport, &colours, window, cx)),
             LauncherMode::Welcome(_) => Some(self.render_welcome(viewport, &colours, cx)),
             LauncherMode::KeySheet(_) => Some(self.render_key_sheet(viewport, &colours, cx)),
+            LauncherMode::Extension(_) => {
+                Some(self.render_extension(viewport, window_width, &colours, window, cx))
+            }
         };
         let subview_chin: Option<AnyElement> = match &self.mode {
             LauncherMode::Root => None,
@@ -7294,6 +7452,7 @@ impl LauncherView {
             LauncherMode::Switcher(_) => Some(self.render_switcher_chin(&colours, cx)),
             LauncherMode::Welcome(_) => Some(self.render_welcome_chin(&colours, cx)),
             LauncherMode::KeySheet(_) => Some(self.render_key_sheet_chin(&colours, cx)),
+            LauncherMode::Extension(_) => Some(self.render_extension_chin(&colours, cx)),
             LauncherMode::ListSubview(_)
             | LauncherMode::NamingWorkspace(_)
             | LauncherMode::Widgets(_)
@@ -7421,6 +7580,8 @@ impl LauncherView {
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(if back_hover {
                                             colours.text
+                                        } else if colours.light {
+                                            colours.tile_text
                                         } else {
                                             colours.meta
                                         })
@@ -7429,16 +7590,17 @@ impl LauncherView {
                         )
                     })
                     .child({
-                        let static_header: Option<&'static str> = match &self.mode {
-                            LauncherMode::Widgets(_) => Some("Widgets overview"),
+                        let static_header: Option<String> = match &self.mode {
+                            LauncherMode::Widgets(_) => Some("Widgets overview".to_string()),
                             LauncherMode::Store(s) if s.enlarged.is_some() => {
-                                Some("Screenshot preview")
+                                Some("Screenshot preview".to_string())
                             }
                             LauncherMode::Store(s) if s.deciding.is_some() => {
-                                Some("Capability review")
+                                Some("Capability review".to_string())
                             }
-                            LauncherMode::Welcome(_) => Some("Welcome to FlashRail"),
-                            LauncherMode::KeySheet(_) => Some("Keyboard shortcuts"),
+                            LauncherMode::Welcome(_) => Some("Welcome to FlashRail".to_string()),
+                            LauncherMode::KeySheet(_) => Some("Keyboard shortcuts".to_string()),
+                            LauncherMode::Extension(ext) => ext.static_header_title(),
                             _ => None,
                         };
                         if let Some(title) = static_header {
@@ -7591,9 +7753,14 @@ impl LauncherView {
                         .border_color(colours.hairline),
                 )
             })
-            .when(!bar, |this| this.children(menu).children(action_panel))
+            .when(!bar, |this| {
+                this.children(menu)
+                    .children(action_panel)
+                    .children(ext_popovers)
+            })
             // Over the rows and the popovers, under nothing but the tooltip.
             .children(card)
+            .children(permission_card)
             // Over everything, and taking no press.
             .children(tooltip)
             .children(holding);

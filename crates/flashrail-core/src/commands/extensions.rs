@@ -72,6 +72,40 @@ pub async fn extension_asset(
         .map_err(|err| err.to_string())
 }
 
+/// Raw bytes and lowercase file extension for an asset inside a running extension's `assets/`.
+pub async fn extension_asset_raw(
+    core: &'static Core,
+    session: String,
+    name: String,
+) -> Result<Option<(Vec<u8>, String)>, String> {
+    let host = running_host(&core.host)
+        .await
+        .ok_or_else(|| format!("no such session: {session}"))?;
+    let extension = host
+        .extension_of(&session)
+        .ok_or_else(|| format!("no such session: {session}"))?;
+
+    let home = crate::store::extensions_home(&crate::state::data_dir(core));
+    let Some(path) = crate::extension_install::asset_path(&home, &extension, &name) else {
+        return Ok(None);
+    };
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    tokio::task::spawn_blocking(move || {
+        const MAX_ASSET_BYTES: u64 = 4 * 1024 * 1024;
+        let meta = std::fs::metadata(&path).ok()?;
+        if !meta.is_file() || meta.len() > MAX_ASSET_BYTES {
+            return None;
+        }
+        std::fs::read(&path).ok().map(|b| (b, ext))
+    })
+    .await
+    .map_err(|err| err.to_string())
+}
+
 /// Tears down a running command.
 ///
 /// Also does not start the host. The window unloads on its way back to the
@@ -460,6 +494,19 @@ pub fn extension_stored_fields(
 /// feed from a dropdown, the choice has already been made and acted on, and
 /// there is nothing they could do with "the launcher could not write that
 /// down" except see an error about something that worked.
+pub async fn remember_extension_field_async(
+    core: &'static Core,
+    extension: String,
+    command: String,
+    id: String,
+    value: Value,
+) {
+    let _ = tokio::task::spawn_blocking(move || {
+        remember_extension_field(core, extension, command, id, value);
+    })
+    .await;
+}
+
 pub fn remember_extension_field(
     core: &'static Core,
     extension: String,

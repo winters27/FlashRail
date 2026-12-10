@@ -429,6 +429,8 @@ above.
 | `getPreferenceValues` | What somebody entered for the preferences the manifest declares |
 | `getSelectedText` | The selection in whichever program is in front. Asks to be allowed to read a selection |
 | `open` | Opens a file or an address, optionally with a named application |
+| `openCommandPreferences` | Opens native FlashRail Settings directly on this extension's preferences |
+| `openExtensionPreferences` | Opens native FlashRail Settings directly on this extension's preferences |
 | `popToRoot` | Leaves the command and returns to the root search |
 | `showHUD` | A short message across the launcher |
 | `showToast` | A toast. `primaryAction` and `secondaryAction` are drawn as buttons beside it, with their chords, and pressing one runs the callback through the same activation an action panel row uses |
@@ -488,13 +490,13 @@ does with it when it gets there.
 | `Action.Paste` | Flashrail writes the `content` and types it into whatever is in front |
 | `Action.PickDate` | A row that runs its `onAction`. Flashrail does not draw a date picker for it |
 | `Action.Push` | Renders its `target` as a new screen, and only then. The target is never mounted while the row is merely on offer |
-| `Action.ShowInFinder` | A row that runs its `onAction`. Flashrail does not reveal the file for it |
+| `Action.ShowInFinder` | Flashrail reveals the `path` in File Explorer (gated by `processLaunch`) |
 | `Action.SubmitForm` | A row in a form's panel. Runs `onSubmit` with the form's values |
 | `Action.ToggleQuickLook` | A row that runs its `onAction`. Flashrail has no quick look to toggle |
-| `Action.Trash` | A row that runs its `onAction`. Flashrail does not delete the file for it |
-| `ActionPanel` | The panel itself |
+| `Action.Trash` | Flashrail moves `paths` to the Windows Recycle Bin (gated by `fileWrite`) |
+| `ActionPanel` | The panel itself, with search filtering and extension configure shortcut |
 | `ActionPanel.Section` | A heading over the actions declared inside it |
-| `ActionPanel.Submenu` | Read as a section rather than as a submenu, so its actions are in the panel under its title |
+| `ActionPanel.Submenu` | Drill-in submenu with back navigation and shortcut support |
 | `Detail` | A markdown page. The text may be the `markdown` prop or the children |
 | `Detail.Metadata` | The panel beside the page |
 | `Detail.Metadata.Label` | A labelled value, with an optional icon |
@@ -508,9 +510,9 @@ does with it when it gets there.
 | `Form.Description` | Text between fields |
 | `Form.Dropdown` | A picker |
 | `Form.Dropdown.Item` | One option |
-| `Form.Dropdown.Section` | Its options appear; the section's own title is not drawn |
+| `Form.Dropdown.Section` | Groups dropdown options under its section heading |
 | `Form.FilePicker` | A button that opens Windows' own dialog, and the names of whatever was chosen. Nothing is read: the field's value is paths, and opening one still needs the filesystem permission |
-| `Form.LinkAccessory` | Not drawn |
+| `Form.LinkAccessory` | Drawn as a clickable link pill in the form header |
 | `Form.PasswordField` | A field that hides what is typed |
 | `Form.Separator` | A rule between fields |
 | `Form.TagPicker` | A set of values, several selectable at once |

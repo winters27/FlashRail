@@ -218,7 +218,8 @@ pub struct PanelsState {
     pub extension_grants: Vec<GrantedTo>,
     pub ext_expanded: Option<String>,
     pub ext_prefs: HashMap<String, Vec<ExtensionPreference>>,
-    pub ext_pref_editing: Option<String>,
+    pub ext_pref_editing: Option<(String, String, String, bool, bool)>,
+    pub ext_pref_revealed: bool,
     pub ext_pref_value_input: Entity<InputState>,
     pub ext_token_input: Entity<InputState>,
     pub ext_token_revealed: bool,
@@ -1025,6 +1026,40 @@ impl PanelsState {
             },
         );
 
+        let ext_pref_value_sub = cx.subscribe_in(
+            &ext_pref_value_input,
+            window,
+            |view: &mut SettingsView, field, event: &InputEvent, _, cx| {
+                guard("settings extension pref value input", || {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        if let Some((ext_id, cmd_id, pref_name, is_secret, secret_is_set)) =
+                            view.panels.ext_pref_editing.take()
+                        {
+                            view.panels.ext_pref_revealed = false;
+                            let val = field.read(cx).value().trim().to_string();
+                            if is_secret && val.is_empty() {
+                                view.panels.ext_note = if secret_is_set {
+                                    Some("Kept existing secret (use Clear to remove it).".into())
+                                } else {
+                                    None
+                                };
+                                cx.notify();
+                            } else {
+                                save_extension_pref(
+                                    view,
+                                    ext_id,
+                                    cmd_id,
+                                    pref_name,
+                                    serde_json::Value::String(val),
+                                    cx,
+                                );
+                            }
+                        }
+                    }
+                })
+            },
+        );
+
         let scripts_timeout_sub = cx.subscribe_in(
             &scripts_timeout_input,
             window,
@@ -1278,6 +1313,7 @@ impl PanelsState {
             ext_expanded: None,
             ext_prefs: HashMap::new(),
             ext_pref_editing: None,
+            ext_pref_revealed: false,
             ext_pref_value_input,
             ext_token_input,
             ext_token_revealed: false,
@@ -1374,6 +1410,7 @@ impl PanelsState {
                 tts_key_sub,
                 tts_model_sub,
                 ext_token_sub,
+                ext_pref_value_sub,
                 scripts_timeout_sub,
                 index_query_sub,
                 mcp_name_sub,
@@ -2025,6 +2062,7 @@ pub fn save_extension_pref(
     cx: &mut Context<SettingsView>,
 ) {
     let brain = view.brain.clone();
+    let saved_name = name.clone();
     cx.spawn(async move |weak, cx| {
         polled("settings save extension pref", async move {
             let res = brain
@@ -2035,11 +2073,14 @@ pub fn save_extension_pref(
                 match res {
                     Ok(()) => {
                         view.panels.ext_error = None;
+                        view.panels.ext_note =
+                            Some(format!("Saved preference \"{saved_name}\".").into());
                         if let Ok(list) = reloaded {
                             view.panels.ext_prefs.insert(extension, list);
                         }
                     }
                     Err(err) => {
+                        view.panels.ext_note = None;
                         view.panels.ext_error = Some(err.into());
                     }
                 }

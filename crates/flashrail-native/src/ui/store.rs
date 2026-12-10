@@ -603,7 +603,7 @@ impl LauncherView {
         };
         self.status.clear();
 
-        let ans = self.brain.store_install(name);
+        let ans = self.brain.store_install(name.clone());
         cx.spawn(async move |view, cx| {
             polled("store install", async move {
                 let res = ans.await;
@@ -618,6 +618,15 @@ impl LauncherView {
                         s.deciding_since = None;
                         match res {
                             Ok(done) => {
+                                if let Some(opened) = s.opened.as_mut() {
+                                    if opened.name == name {
+                                        opened.installed = Some(flashrail_core::store::Installed {
+                                            revision: done.revision.clone(),
+                                            source: "store".to_string(),
+                                            outdated: false,
+                                        });
+                                    }
+                                }
                                 let extra = if done.granted_beyond_listed.is_empty() {
                                     String::new()
                                 } else {
@@ -695,6 +704,12 @@ impl LauncherView {
         let Some(store_row) = row else {
             return;
         };
+        if action_id == "flashrail.store.configure" {
+            self.brain
+                .open_settings(Some(format!("extensions:{}", store_row.name)));
+            cx.notify();
+            return;
+        }
         let target_name = store_row.name.clone();
         let obj = synthetic_store_row(&store_row);
         let ans = self.brain.run_action(action_id.to_string(), obj);
@@ -801,13 +816,23 @@ impl LauncherView {
                 let has_installed = s
                     .current_target_row()
                     .is_some_and(|r| r.installed.is_some());
-                let count = if has_installed { 2 } else { 1 };
+                let count = if has_installed { 3 } else { 1 };
                 if input.key == "Escape" || is_actions_chord {
                     if let LauncherMode::Store(s) = &mut self.mode {
                         s.actions_open = false;
                     }
                     cx.notify();
                     return true;
+                }
+                if input.ctrl && !input.alt && !input.meta {
+                    if !input.shift && input.key == "," && has_installed {
+                        self.store_run_listing_action("flashrail.store.configure", cx);
+                        return true;
+                    }
+                    if input.shift && input.key.eq_ignore_ascii_case("x") && has_installed {
+                        self.store_run_listing_action("flashrail.store.remove", cx);
+                        return true;
+                    }
                 }
                 match input.key.as_str() {
                     "Down" | "ArrowDown" => {
@@ -835,6 +860,8 @@ impl LauncherView {
                         };
                         let action_id = if idx == 0 {
                             "flashrail.store.copySource"
+                        } else if idx == 1 && has_installed {
+                            "flashrail.store.configure"
                         } else {
                             "flashrail.store.remove"
                         };
@@ -877,6 +904,17 @@ impl LauncherView {
                 "r" | "R" if !input.shift => {
                     self.store_browse_now(true, cx);
                     return true;
+                }
+                "," if !input.shift => {
+                    let is_installed = matches!(
+                        &self.mode,
+                        LauncherMode::Store(s)
+                            if s.current_target_row().is_some_and(|r| r.installed.is_some())
+                    );
+                    if is_installed {
+                        self.store_run_listing_action("flashrail.store.configure", cx);
+                        return true;
+                    }
                 }
                 "x" | "X" if input.shift => {
                     let is_installed = matches!(
@@ -927,6 +965,8 @@ impl LauncherView {
                                 || row.installed.as_ref().is_some_and(|i| i.outdated));
                         if actionable {
                             self.store_begin_prepare(row.name, cx);
+                        } else if row.installed.is_some() {
+                            self.store_run_listing_action("flashrail.store.configure", cx);
                         }
                     }
                 } else {
@@ -1090,15 +1130,30 @@ impl LauncherView {
         colours: RowColours,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut entries: Vec<(&'static str, &'static str, bool)> =
-            vec![("flashrail.store.copySource", "Copy Source Link", false)];
+        let mut entries: Vec<(&'static str, &'static str, &'static [&'static str], bool)> = vec![(
+            "flashrail.store.copySource",
+            "Copy Source Link",
+            &[],
+            false,
+        )];
         if has_installed {
-            entries.push(("flashrail.store.remove", "Remove Extension", true));
+            entries.push((
+                "flashrail.store.configure",
+                "Configure Extension",
+                &["Ctrl", ","],
+                false,
+            ));
+            entries.push((
+                "flashrail.store.remove",
+                "Remove Extension",
+                &["Ctrl", "Shift", "X"],
+                true,
+            ));
         }
         let items: Vec<AnyElement> = entries
             .into_iter()
             .enumerate()
-            .map(|(idx, (id, label, danger))| {
+            .map(|(idx, (id, label, keys, danger))| {
                 let is_sel = idx == action_selected;
                 let is_hov = hovered_action == Some(idx);
                 let bg = if is_sel {
@@ -1120,6 +1175,8 @@ impl LauncherView {
                     .bg(bg)
                     .flex()
                     .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
                     .cursor_pointer()
                     .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
@@ -1147,6 +1204,30 @@ impl LauncherView {
                         })
                     }))
                     .child(label)
+                    .when(!keys.is_empty(), |r| {
+                        r.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.5))
+                                .children(keys.iter().map(|k| {
+                                    div()
+                                        .h(px(17.0))
+                                        .min_w(px(17.0))
+                                        .px(px(4.0))
+                                        .rounded(px(4.0))
+                                        .bg(colours.chip)
+                                        .border_1()
+                                        .border_color(colours.hairline)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(10.0))
+                                        .text_color(colours.meta)
+                                        .child(*k)
+                                })),
+                        )
+                    })
                     .into_any_element()
             })
             .collect();
@@ -1172,7 +1253,7 @@ impl LauncherView {
                     .absolute()
                     .right(px(14.0))
                     .bottom(px(10.0))
-                    .w(px(210.0))
+                    .w(px(248.0))
                     .p(px(6.0))
                     .rounded(px(10.0))
                     .bg(colours.menu_fill)
@@ -2114,34 +2195,73 @@ impl LauncherView {
                                     ),
                             ),
                     )
-                    .when(actionable, |hdr| {
-                        hdr.child(
-                            div()
-                                .id("store-detail-cta")
-                                .h(px(30.0))
-                                .px(px(14.0))
-                                .rounded(px(7.0))
-                                .bg(if busy {
-                                    subtle_surface(&colours)
-                                } else {
-                                    cta_bg
-                                })
-                                .flex()
-                                .items_center()
-                                .when(!busy, |el| el.cursor_pointer())
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if busy { colours.meta } else { cta_fg })
-                                .when(!busy, |el| {
-                                    el.on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                                        guard("click store install", || {
-                                            view.store_begin_prepare(row_name.clone(), cx);
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .when(is_installed, |row_cta| {
+                                let cfg_name = row.name.clone();
+                                row_cta.child(
+                                    div()
+                                        .id("store-detail-configure")
+                                        .h(px(30.0))
+                                        .px(px(12.0))
+                                        .rounded(px(7.0))
+                                        .bg(subtle_surface(&colours))
+                                        .border_1()
+                                        .border_color(colours.hairline)
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(colours.text)
+                                        .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                                            guard("configure store extension", || {
+                                                view.brain.open_settings(Some(format!(
+                                                    "extensions:{cfg_name}"
+                                                )));
+                                                cx.notify();
+                                            })
+                                        }))
+                                        .child("Configure"),
+                                )
+                            })
+                            .when(actionable, |hdr| {
+                                hdr.child(
+                                    div()
+                                        .id("store-detail-cta")
+                                        .h(px(30.0))
+                                        .px(px(14.0))
+                                        .rounded(px(7.0))
+                                        .bg(if busy {
+                                            subtle_surface(&colours)
+                                        } else {
+                                            cta_bg
                                         })
-                                    }))
-                                })
-                                .child(if busy { "Preparing..." } else { cta_label }),
-                        )
-                    }),
+                                        .flex()
+                                        .items_center()
+                                        .when(!busy, |el| el.cursor_pointer())
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(if busy { colours.meta } else { cta_fg })
+                                        .when(!busy, |el| {
+                                            el.on_click(cx.listener(
+                                                move |view, _: &ClickEvent, _, cx| {
+                                                    guard("click store install", || {
+                                                        view.store_begin_prepare(
+                                                            row_name.clone(),
+                                                            cx,
+                                                        );
+                                                    })
+                                                },
+                                            ))
+                                        })
+                                        .child(if busy { "Preparing..." } else { cta_label }),
+                                )
+                            }),
+                    ),
             )
             .child(
                 div()
@@ -2280,7 +2400,8 @@ impl LauncherView {
                     .flex()
                     .items_center()
                     .gap(px(12.0))
-                    .when(actionable, |r| {
+                    .when(actionable || is_installed, |r| {
+                        let enter_label = if actionable { cta_label } else { "Configure" };
                         r.child(
                             div()
                                 .flex()
@@ -2291,7 +2412,7 @@ impl LauncherView {
                                         .text_size(px(12.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(colours.text)
-                                        .child(cta_label),
+                                        .child(enter_label),
                                 )
                                 .children(chord_caps(&["Enter".to_string()], colours, false)),
                         )

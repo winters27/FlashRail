@@ -49,6 +49,8 @@ pub const NEEDED: &[(&str, &[Capability])] = &[
     // ending its own screen, which is `Ui` for the reason `UI/render` is: the
     // only thing it puts away is the thing it drew.
     ("UI/popToRoot", &[Capability::Ui]),
+    ("UI/openExtensionPreferences", &[Capability::Ui]),
+    ("UI/openCommandPreferences", &[Capability::Ui]),
     // Taking the window off the screen, which is not drawing in it.
     //
     // This was `Ui`, and `Ui` is the one capability nothing has to be granted,

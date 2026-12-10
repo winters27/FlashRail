@@ -2181,6 +2181,7 @@ impl AskView {
                 .h(px(1.0))
                 .bg(t.row_hairline)
                 .into_any_element(),
+            MdBlock::Table { headers, rows } => markdown::render_table(&headers, &rows, &t),
             MdBlock::CodeBlock { lang, code } => {
                 let copy_id = format!("code:{turn_key}:{part_idx}:{blk_idx}");
                 let scroll_id = SharedString::from(format!("code-scroll-{turn_key}-{part_idx}-{blk_idx}"));

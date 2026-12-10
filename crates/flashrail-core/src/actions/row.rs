@@ -458,7 +458,14 @@ impl Action for OpenCommandPreferences {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        crate::commands::settings::settings_window(ctx.core, Some("extensions"))?;
+        let section = object
+            .id
+            .split_once(':')
+            .map(|(slug, _)| format!("extensions:{slug}"));
+        crate::commands::settings::settings_window(
+            ctx.core,
+            section.as_deref().or(Some("extensions")),
+        )?;
         crate::commands::system::dismiss(ctx.core);
 
         Ok(Outcome::done(format!(

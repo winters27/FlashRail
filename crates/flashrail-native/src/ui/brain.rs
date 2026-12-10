@@ -139,8 +139,11 @@ pub trait Brain: Send + Sync + 'static {
     fn open_settings(&self, section: Option<String>);
     /// Whether the first scan of what is installed is still running.
     fn building(&self) -> Answer<bool>;
-    /// Launches the command `id` with nothing typed: what it said, or why it could not.
-    fn launch(&self, id: String) -> Answer<Result<String, String>>;
+    /// Launches the command `id` with nothing typed: its structured result, or why it could not.
+    fn launch(
+        &self,
+        id: String,
+    ) -> Answer<Result<flashrail_core::commands::launch::LaunchedCommand, String>>;
     /// Quits Flashrail.
     fn quit(&self);
     /// What a summon's status line says before anything is done: the notice that Flashrail was
@@ -329,6 +332,48 @@ pub trait Brain: Send + Sync + 'static {
     ) -> Answer<Result<Option<flashrail_core::welcome::Welcome>, String>>;
     /// Live keyboard shortcut reference assembled from registered bindings.
     fn key_sheet(&self) -> Answer<Result<Vec<flashrail_core::keysheet::KeySection>, String>>;
+
+    /// Activates a registered callback in a running extension worker session.
+    fn activate_handler(
+        &self,
+        session: String,
+        handler: String,
+        args: Option<serde_json::Value>,
+    ) -> Answer<Result<serde_json::Value, String>>;
+    /// Performs a Raycast built-in action (Copy, Paste, Open, OpenInBrowser, ShowInFinder, Trash).
+    fn perform_builtin(
+        &self,
+        session: String,
+        tag: String,
+        props: serde_json::Value,
+    ) -> Answer<Result<String, String>>;
+    /// Tears down a running extension worker session.
+    fn unload_extension(&self, session: String) -> Answer<Result<bool, String>>;
+    /// Raw bytes and lowercase extension for an asset inside a running extension's `assets/`.
+    fn extension_asset_raw(
+        &self,
+        session: String,
+        name: String,
+    ) -> Answer<Result<Option<(Vec<u8>, String)>, String>>;
+    /// Opens an unowned Windows file/folder picker for an extension `Form.FilePicker`.
+    fn pick_files(
+        &self,
+        session: String,
+        directories: bool,
+        multiple: bool,
+    ) -> Answer<Result<Vec<String>, String>>;
+    /// Persists one `storeValue` field for an extension command off the UI thread.
+    fn remember_extension_field(
+        &self,
+        extension: String,
+        command: String,
+        id: String,
+        value: serde_json::Value,
+    );
+    /// The runtime capability approval card waiting on the user, if any.
+    fn ai_outstanding(&self) -> Option<flashrail_core::ai::approval::Asking>;
+    /// Answers a runtime capability approval card.
+    fn ai_decide(&self, id: String, allowed: bool);
 }
 
 /// The search outside the index under way: its files as soon as they are found, ahead of the
@@ -794,13 +839,13 @@ impl Brain for CoreBrain {
         Box::pin(async move { work.await.ok().flatten().unwrap_or(false) })
     }
 
-    fn launch(&self, id: String) -> Answer<Result<String, String>> {
+    fn launch(
+        &self,
+        id: String,
+    ) -> Answer<Result<flashrail_core::commands::launch::LaunchedCommand, String>> {
         let core = self.0;
-        let work = core.run(async move {
-            flashrail_core::commands::launch::launch_command(core, id, None)
-                .await
-                .map(|launched| launched.message)
-        });
+        let work =
+            core.run(async move { flashrail_core::commands::launch::launch_command(core, id, None).await });
         Box::pin(async move {
             work.await
                 .ok()
@@ -1614,6 +1659,116 @@ impl Brain for CoreBrain {
                 .unwrap_or_else(|| Err(STOPPING.to_string()))
         })
     }
+
+    fn activate_handler(
+        &self,
+        session: String,
+        handler: String,
+        args: Option<serde_json::Value>,
+    ) -> Answer<Result<serde_json::Value, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::extensions::activate_handler(
+            core, session, handler, args,
+        ));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn perform_builtin(
+        &self,
+        session: String,
+        tag: String,
+        props: serde_json::Value,
+    ) -> Answer<Result<String, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::launch::perform_builtin(
+            core, session, tag, props,
+        ));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn unload_extension(&self, session: String) -> Answer<Result<bool, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::extensions::unload_extension(
+            core, session,
+        ));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn extension_asset_raw(
+        &self,
+        session: String,
+        name: String,
+    ) -> Answer<Result<Option<(Vec<u8>, String)>, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::extensions::extension_asset_raw(
+            core, session, name,
+        ));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn pick_files(
+        &self,
+        session: String,
+        directories: bool,
+        multiple: bool,
+    ) -> Answer<Result<Vec<String>, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::extensions::pick_files(
+            core,
+            session,
+            directories,
+            multiple,
+        ));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn remember_extension_field(
+        &self,
+        extension: String,
+        command: String,
+        id: String,
+        value: serde_json::Value,
+    ) {
+        let core = self.0;
+        let _ = core.run(
+            flashrail_core::commands::extensions::remember_extension_field_async(
+                core, extension, command, id, value,
+            ),
+        );
+    }
+
+    fn ai_outstanding(&self) -> Option<flashrail_core::ai::approval::Asking> {
+        flashrail_core::commands::ai::ai_outstanding(self.0)
+    }
+
+    fn ai_decide(&self, id: String, allowed: bool) {
+        flashrail_core::commands::ai::ai_decide(self.0, id, allowed);
+    }
 }
 
 /// Whether a forwarded command line asks for the memory readout rather than a summon.
@@ -1695,6 +1850,13 @@ pub enum BrainCall {
     ForgetWindowPreviews,
     Welcome(bool),
     KeySheet,
+    ActivateHandler(String, String, Option<serde_json::Value>),
+    PerformBuiltin(String, String, serde_json::Value),
+    UnloadExtension(String),
+    ExtensionAsset(String, String),
+    PickFiles(String, bool, bool),
+    RememberExtensionField(String, String, String, serde_json::Value),
+    AiDecide(String, bool),
 }
 
 /// The asks a [`FakeBrain`] holds until they are let go, as a share that does not answer holds
@@ -1775,6 +1937,13 @@ pub struct FakeBrain {
     window_previews: Mutex<std::collections::HashMap<String, Vec<u8>>>,
     welcome_data: Mutex<Option<flashrail_core::welcome::Welcome>>,
     key_sheet_data: Mutex<Vec<flashrail_core::keysheet::KeySection>>,
+    ext_assets: Mutex<std::collections::HashMap<String, (Vec<u8>, String)>>,
+    ext_picked_files: Mutex<Vec<String>>,
+    ext_pick_gate: Mutex<Option<async_channel::Receiver<Result<Vec<String>, String>>>>,
+    ext_builtin_result: Mutex<Option<Result<String, String>>>,
+    ext_stored_fields: Mutex<serde_json::Map<String, serde_json::Value>>,
+    ai_asking: Mutex<Option<flashrail_core::ai::approval::Asking>>,
+    launched: Mutex<Result<flashrail_core::commands::launch::LaunchedCommand, String>>,
     question: Mutex<Option<flashrail_core::questions::FrontQuestion>>,
     settings_brain: std::sync::Arc<crate::ui::settings::brain::FakeSettingsBrain>,
 }
@@ -1846,6 +2015,13 @@ impl Default for FakeBrain {
             window_previews: Mutex::new(std::collections::HashMap::new()),
             welcome_data: Mutex::new(None),
             key_sheet_data: Mutex::new(Vec::new()),
+            ext_assets: Mutex::new(std::collections::HashMap::new()),
+            ext_picked_files: Mutex::new(Vec::new()),
+            ext_pick_gate: Mutex::new(None),
+            ext_builtin_result: Mutex::new(None),
+            ext_stored_fields: Mutex::new(serde_json::Map::new()),
+            ai_asking: Mutex::new(None),
+            launched: Mutex::new(Ok(flashrail_core::commands::launch::LaunchedCommand::default())),
             question: Mutex::new(None),
             settings_brain: std::sync::Arc::new(
                 crate::ui::settings::brain::FakeSettingsBrain::new(),
@@ -1887,6 +2063,51 @@ impl FakeBrain {
             .key_sheet_data
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = sections;
+    }
+
+    pub fn set_ext_asset(&self, name: impl Into<String>, bytes: Vec<u8>, ext: impl Into<String>) {
+        self.ext_assets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(name.into(), (bytes, ext.into()));
+    }
+
+    pub fn set_ext_picked_files(&self, files: Vec<String>) {
+        *self
+            .ext_picked_files
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = files;
+    }
+
+    pub fn hold_ext_pick(&self) -> async_channel::Sender<Result<Vec<String>, String>> {
+        let (tx, rx) = async_channel::bounded(1);
+        *self.ext_pick_gate.lock().unwrap_or_else(|p| p.into_inner()) = Some(rx);
+        tx
+    }
+
+    pub fn set_ext_builtin_result(&self, result: Option<Result<String, String>>) {
+        *self
+            .ext_builtin_result
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = result;
+    }
+
+    pub fn set_ext_stored_fields(&self, fields: serde_json::Map<String, serde_json::Value>) {
+        *self
+            .ext_stored_fields
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = fields;
+    }
+
+    pub fn set_ai_asking(&self, asking: Option<flashrail_core::ai::approval::Asking>) {
+        *self.ai_asking.lock().unwrap_or_else(|p| p.into_inner()) = asking;
+    }
+
+    pub fn set_launched(
+        &self,
+        launched: Result<flashrail_core::commands::launch::LaunchedCommand, String>,
+    ) {
+        *self.launched.lock().unwrap_or_else(|p| p.into_inner()) = launched;
     }
 
     /// Sets the emoji ids returned as recently used by [`FakeBrain::emoji_recent`].
@@ -2494,7 +2715,7 @@ impl Brain for FakeBrain {
 
     fn open(&self, row: Row, query: String) -> Answer<Result<Opened, String>> {
         self.record(BrainCall::Open(row.id, query));
-        let opened = self
+        let mut opened = self
             .opened
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -2503,6 +2724,17 @@ impl Brain for FakeBrain {
                 message: String::new(),
                 follow: Follow::Nothing,
             }));
+        if let Ok(ref mut o) = opened {
+            if let Follow::OpenExtension(ref mut ext_launch) = o.follow {
+                if ext_launch.stored_fields.is_empty() {
+                    ext_launch.stored_fields = self
+                        .ext_stored_fields
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .clone();
+                }
+            }
+        }
         Box::pin(std::future::ready(opened))
     }
 
@@ -2563,9 +2795,17 @@ impl Brain for FakeBrain {
         Box::pin(std::future::ready(building))
     }
 
-    fn launch(&self, id: String) -> Answer<Result<String, String>> {
+    fn launch(
+        &self,
+        id: String,
+    ) -> Answer<Result<flashrail_core::commands::launch::LaunchedCommand, String>> {
         self.record(BrainCall::Launch(id));
-        Box::pin(std::future::ready(Ok(String::new())))
+        let launched = self
+            .launched
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(launched))
     }
 
     fn quit(&self) {
@@ -3263,6 +3503,119 @@ impl Brain for FakeBrain {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         Box::pin(std::future::ready(Ok(sections)))
+    }
+
+    fn activate_handler(
+        &self,
+        session: String,
+        handler: String,
+        args: Option<serde_json::Value>,
+    ) -> Answer<Result<serde_json::Value, String>> {
+        self.record(BrainCall::ActivateHandler(session, handler, args));
+        Box::pin(std::future::ready(Ok(serde_json::Value::Null)))
+    }
+
+    fn perform_builtin(
+        &self,
+        session: String,
+        tag: String,
+        props: serde_json::Value,
+    ) -> Answer<Result<String, String>> {
+        self.record(BrainCall::PerformBuiltin(session, tag.clone(), props));
+        if let Some(res) = self
+            .ext_builtin_result
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        {
+            return Box::pin(std::future::ready(res));
+        }
+        let msg = match tag.as_str() {
+            "Action.CopyToClipboard" => "Copied",
+            "Action.Paste" => "Pasted",
+            "Action.ShowInFinder" => "Revealed",
+            "Action.Trash" => "Moved to Recycle Bin",
+            _ => "Opened",
+        };
+        Box::pin(std::future::ready(Ok(msg.to_string())))
+    }
+
+    fn unload_extension(&self, session: String) -> Answer<Result<bool, String>> {
+        self.record(BrainCall::UnloadExtension(session));
+        Box::pin(std::future::ready(Ok(true)))
+    }
+
+    fn extension_asset_raw(
+        &self,
+        session: String,
+        name: String,
+    ) -> Answer<Result<Option<(Vec<u8>, String)>, String>> {
+        self.record(BrainCall::ExtensionAsset(session, name.clone()));
+        let got = self
+            .ext_assets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&name)
+            .cloned();
+        Box::pin(std::future::ready(Ok(got)))
+    }
+
+    fn pick_files(
+        &self,
+        session: String,
+        directories: bool,
+        multiple: bool,
+    ) -> Answer<Result<Vec<String>, String>> {
+        self.record(BrainCall::PickFiles(session, directories, multiple));
+        if let Some(rx) = self
+            .ext_pick_gate
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            return Box::pin(async move {
+                rx.recv()
+                    .await
+                    .unwrap_or_else(|_| Err("picker cancelled".to_string()))
+            });
+        }
+        let picked = self
+            .ext_picked_files
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(Ok(picked)))
+    }
+
+    fn remember_extension_field(
+        &self,
+        extension: String,
+        command: String,
+        id: String,
+        value: serde_json::Value,
+    ) {
+        self.record(BrainCall::RememberExtensionField(
+            extension,
+            command,
+            id.clone(),
+            value.clone(),
+        ));
+        self.ext_stored_fields
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(id, value);
+    }
+
+    fn ai_outstanding(&self) -> Option<flashrail_core::ai::approval::Asking> {
+        self.ai_asking
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    fn ai_decide(&self, id: String, allowed: bool) {
+        self.record(BrainCall::AiDecide(id, allowed));
+        *self.ai_asking.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 }
 

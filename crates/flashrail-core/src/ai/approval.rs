@@ -84,25 +84,9 @@ pub enum Answer {
 #[derive(Default)]
 pub struct Pending {
     waiting: Mutex<HashMap<String, oneshot::Sender<bool>>>,
-    /// Numbers the cards, so two in one turn are told apart.
     asked: Mutex<u64>,
-    /**
-    The card that has been put up and not yet answered.
-
-    **Because the event alone loses the card in the one case it matters most.**
-    [`raise`] emits, and then opens the chat window when nothing of Flashrail's is on
-    screen; a window built in that moment did not exist when the emit happened,
-    its page mounts its listener afterwards, and the question that caused the
-    window to open is the one question that window never hears. Ninety seconds
-    later it refuses itself, which reads to whoever asked as the feature being
-    broken rather than as permission being withheld.
-
-    So the card is also a thing that can be asked for. A window opening reads
-    what is outstanding, which is at most one because the turn that raised it
-    is paused, and draws it. The event stays: it is what makes an already-open
-    window show the card at the moment it is raised rather than never.
-    */
     showing: Mutex<Option<Asking>>,
+    bus: Mutex<Option<crate::bus::Bus>>,
 }
 
 impl Pending {
@@ -148,13 +132,38 @@ impl Pending {
     /// By id, because a card that timed out while a second was already up
     /// must not clear the second one on its way past.
     fn done_with(&self, id: &str) {
-        let mut showing = match self.showing.lock() {
-            Ok(showing) => showing,
+        let cleared = {
+            let mut showing = match self.showing.lock() {
+                Ok(showing) => showing,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if showing.as_ref().is_some_and(|held| held.id == id) {
+                *showing = None;
+                true
+            } else {
+                false
+            }
+        };
+        if cleared {
+            self.publish_cleared();
+        }
+    }
+
+    fn attach_bus(&self, bus: crate::bus::Bus) {
+        let mut slot = match self.bus.lock() {
+            Ok(slot) => slot,
             Err(poisoned) => poisoned.into_inner(),
         };
+        *slot = Some(bus);
+    }
 
-        if showing.as_ref().is_some_and(|held| held.id == id) {
-            *showing = None;
+    fn publish_cleared(&self) {
+        let bus = match self.bus.lock() {
+            Ok(slot) => slot.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
+        if let Some(bus) = bus {
+            bus.publish::<AiAsking>(None);
         }
     }
 
@@ -223,19 +232,21 @@ impl Pending {
     /// nobody holds its turn open for a minute and a half, and the answer
     /// arrives long after somebody moved on.
     pub fn refuse_everything(&self) {
-        let Ok(mut waiting) = self.waiting.lock() else {
-            return;
+        let drained: Vec<oneshot::Sender<bool>> = {
+            let mut waiting = self.waiting.lock().unwrap_or_else(|p| p.into_inner());
+            waiting.drain().map(|(_, sender)| sender).collect()
         };
 
-        for (_, sender) in waiting.drain() {
+        for sender in drained {
             let _ = sender.send(false);
         }
 
-        // Said here as well as on the waiter's way out, because leaving is the
-        // one moment nothing may be waiting: a card raised by something that
-        // gave up would otherwise be drawn by the next window to open.
-        if let Ok(mut showing) = self.showing.lock() {
-            *showing = None;
+        let cleared = match self.showing.lock() {
+            Ok(mut showing) => showing.take().is_some(),
+            Err(poisoned) => poisoned.into_inner().take().is_some(),
+        };
+        if cleared {
+            self.publish_cleared();
         }
     }
 }
@@ -266,9 +277,7 @@ pub const SURFACES: &[&str] = &["ask", "main"];
 /// the page is in, and drawing the card there anyway would take Enter and
 /// Escape away from somebody in the middle of typing.
 pub fn raise(core: &Core, asking: Asking) {
-    // Written down before it is published, so a window opened by the
-    // publication's own consequence has something to ask for. See
-    // [`Pending::outstanding`].
+    core.approval.attach_bus(core.bus.clone());
     core.approval.raised(&asking);
 
     core.bus.publish::<AiAsking>(Some(asking));

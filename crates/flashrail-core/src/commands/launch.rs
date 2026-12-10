@@ -118,25 +118,43 @@ pub async fn launch_command(
         None
     };
 
+    let session = outcome.session.unwrap_or_default();
+    let stored_fields = if record.mode == "view" && !session.is_empty() {
+        let ext = record.extension.clone();
+        let cmd = record.command.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::commands::extensions::extension_stored_fields(core, ext, cmd)
+        })
+        .await
+        .unwrap_or_default()
+    } else {
+        serde_json::Map::new()
+    };
+
     Ok(LaunchedCommand {
         // Empty rather than absent: the window has always read this as a
         // string and an extension command is the only thing that fills it.
-        session: outcome.session.unwrap_or_default(),
+        session,
         title: record.title,
         extension_title: record.extension_title,
+        extension: record.extension,
+        command: record.command,
         mode: record.mode,
         message: outcome.message,
         toggle,
+        stored_fields,
     })
 }
 
 /// What the UI needs to show once a command is running.
-#[derive(serde::Serialize)]
+#[derive(Clone, Debug, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchedCommand {
     pub session: String,
     pub title: String,
     pub extension_title: String,
+    pub extension: String,
+    pub command: String,
     /// "view" or "no-view"; the UI stays at the root list for no-view.
     pub mode: String,
     /// What the action said it did, in one line.
@@ -144,6 +162,8 @@ pub struct LaunchedCommand {
     /// Where a switch is now, for a row that stays on screen showing it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub toggle: Option<bool>,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub stored_fields: serde_json::Map<String, Value>,
 }
 
 /**
@@ -160,7 +180,8 @@ pub fn builtin_needs(tag: &str) -> &'static [crate::action::Capability] {
 
     match tag {
         "Action.CopyToClipboard" => &[ClipboardWrite],
-        "Action.OpenInBrowser" | "Action.Open" => &[ProcessLaunch],
+        "Action.OpenInBrowser" | "Action.Open" | "Action.ShowInFinder" => &[ProcessLaunch],
+        "Action.Trash" => &[FileWrite],
         // Writes the clipboard and then presses keys in somebody else's
         // window, which is two different things to have agreed to.
         "Action.Paste" => &[ClipboardWrite, InputInjection],
@@ -237,18 +258,26 @@ pub async fn perform_builtin(
             Ok("Copied".to_string())
         }
 
-        "Action.OpenInBrowser" | "Action.Open" => {
+        "Action.OpenInBrowser" => {
             let target = props
                 .get("url")
                 .or_else(|| props.get("target"))
                 .and_then(Value::as_str)
                 .ok_or_else(|| "that action carried nothing to open".to_string())?;
+            let target = crate::reach::url(target)?;
+            core.platform
+                .open(&target, None)
+                .map_err(|e| e.to_string())?;
+            Ok("Opened".to_string())
+        }
 
-            // An extension wrote this. `Action.Open` carries a path as often
-            // as an address, so both shapes are allowed and only the schemes
-            // Flashrail opens get through.
+        "Action.Open" => {
+            let target = props
+                .get("target")
+                .or_else(|| props.get("url"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| "that action carried nothing to open".to_string())?;
             let target = crate::reach::target(target)?;
-
             core.platform
                 .open(&target, None)
                 .map_err(|e| e.to_string())?;
@@ -269,8 +298,100 @@ pub async fn perform_builtin(
             Ok("Pasted".to_string())
         }
 
+        "Action.ShowInFinder" => {
+            let path = props
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "that action carried no path to reveal".to_string())?;
+            let normalized = validate_safe_fs_path(path)?;
+            let owned = normalized.to_string_lossy().into_owned();
+            tokio::task::spawn_blocking(move || crate::actions::reveal_in_folder(&owned, &owned))
+                .await
+                .map_err(|e| e.to_string())??;
+            Ok("Revealed".to_string())
+        }
+
+        "Action.Trash" => {
+            let mut raw_paths: Vec<String> = Vec::new();
+            match props.get("paths") {
+                Some(Value::String(s)) if !s.is_empty() => {
+                    raw_paths.push(s.clone());
+                }
+                Some(Value::Array(arr)) => {
+                    for item in arr {
+                        if let Some(s) = item.as_str().filter(|s| !s.is_empty()) {
+                            raw_paths.push(s.to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if raw_paths.is_empty() {
+                return Err("that action carried no paths to move to Recycle Bin".to_string());
+            }
+            let count = raw_paths.len();
+            tokio::task::spawn_blocking(move || -> Result<(), String> {
+                let mut validated = Vec::with_capacity(raw_paths.len());
+                for raw in &raw_paths {
+                    validated.push(validate_recyclable_path(raw)?);
+                }
+                for p in validated {
+                    crate::actions::recycle(&p)?;
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            Ok(if count == 1 {
+                "Moved to Recycle Bin".to_string()
+            } else {
+                format!("Moved {count} items to Recycle Bin")
+            })
+        }
+
         other => Err(format!("{other} is not a built-in Flashrail can perform")),
     }
+}
+
+fn validate_safe_fs_path(raw: &str) -> Result<std::path::PathBuf, String> {
+    if raw.is_empty() || raw.chars().any(|c| c.is_control()) {
+        return Err("that path contains invalid characters".to_string());
+    }
+    if raw.contains('*') || raw.contains('?') {
+        return Err("wildcard paths are not allowed".to_string());
+    }
+    let normalized = if cfg!(windows) {
+        raw.replace('/', "\\")
+    } else {
+        raw.to_string()
+    };
+    let path = std::path::PathBuf::from(&normalized);
+    if !path.is_absolute() {
+        return Err("path must be absolute".to_string());
+    }
+    let mut has_normal = false;
+    for comp in path.components() {
+        match comp {
+            std::path::Component::ParentDir => {
+                return Err("parent directory traversal (..) is not allowed".to_string());
+            }
+            std::path::Component::Normal(_) => has_normal = true,
+            _ => {}
+        }
+    }
+    if !has_normal {
+        return Err("drive or filesystem roots cannot be targeted".to_string());
+    }
+    Ok(path)
+}
+
+fn validate_recyclable_path(raw: &str) -> Result<std::path::PathBuf, String> {
+    let path = validate_safe_fs_path(raw)?;
+    if std::fs::symlink_metadata(&path).is_err() {
+        return Err(format!("path does not exist: {raw}"));
+    }
+    crate::actions::recyclable(&path)?;
+    Ok(path)
 }
 
 /// An object the window is pointing at.
@@ -583,4 +704,26 @@ pub async fn record_use(
 /// somebody abandoned would mostly be offering them their mistakes.
 pub async fn query_history(core: &'static Core) -> Result<Vec<String>, String> {
     Ok(core.registry.ranking().frecency.history().to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_fs_path_validation_blocks_wildcards_nul_and_relative() {
+        assert!(validate_safe_fs_path("").is_err());
+        assert!(validate_safe_fs_path("relative\\file.txt").is_err());
+        assert!(validate_safe_fs_path("C:\\Users\\Alice\\*").is_err());
+        assert!(validate_safe_fs_path("C:\\Users\\Alice\\?.txt").is_err());
+        assert!(validate_safe_fs_path("C:\\ok.txt\0C:\\secret.key").is_err());
+        assert!(validate_safe_fs_path("C:\\").is_err());
+        assert!(validate_safe_fs_path("C:/").is_err());
+        assert!(validate_safe_fs_path("C:\\Users\\Alice\\..\\secret.txt").is_err());
+        let ok = validate_safe_fs_path("C:/Users/Alice/note.txt").unwrap();
+        assert_eq!(ok.to_string_lossy(), "C:\\Users\\Alice\\note.txt");
+        assert!(crate::reach::url("C:\\Windows\\System32\\cmd.exe").is_err());
+        assert!(crate::reach::url("\\\\attacker\\share\\payload.exe").is_err());
+        assert!(crate::reach::url("https://example.com/docs").is_ok());
+    }
 }

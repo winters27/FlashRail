@@ -7,7 +7,7 @@
 //! telemetry.
 
 use flashrail_core::store::updates::Doing;
-use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::prelude::{FluentBuilder, InteractiveElement, StatefulInteractiveElement};
 use gpui_kit::{
     div, px, Context, Div, FontWeight, IntoElement, ParentElement, SharedString, Styled,
 };
@@ -496,27 +496,89 @@ pub fn render(
                             let scope = if pref.command_title.is_empty() {
                                 pref.title.clone()
                             } else {
-                                format!("{} - {}", pref.command_title, pref.title)
+                                format!("{} · {}", pref.command_title, pref.title)
                             };
                             let ext_s = ext.extension.clone();
                             let cmd_s = pref.command.clone();
                             let name_s = pref.name.clone();
                             let e_set = cx.entity().downgrade();
+                            let is_missing_required = pref.required
+                                && match &pref.value {
+                                    serde_json::Value::Null => true,
+                                    serde_json::Value::String(s) => s.trim().is_empty(),
+                                    serde_json::Value::Bool(b) if pref.kind == "password" => !*b,
+                                    _ => false,
+                                };
+                            let label_row = div()
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(t.text_primary)
+                                        .child(scope.clone()),
+                                )
+                                .when(pref.required, |r| {
+                                    r.child(
+                                        div()
+                                            .px(px(5.0))
+                                            .py(px(1.0))
+                                            .rounded(px(4.0))
+                                            .bg(if is_missing_required {
+                                                t.danger_fill
+                                            } else {
+                                                t.control_bg
+                                            })
+                                            .border_1()
+                                            .border_color(if is_missing_required {
+                                                t.danger_border
+                                            } else {
+                                                t.control_border
+                                            })
+                                            .text_size(px(10.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(if is_missing_required {
+                                                t.danger_text
+                                            } else {
+                                                t.text_muted
+                                            })
+                                            .child(if is_missing_required {
+                                                "Required"
+                                            } else {
+                                                "Set"
+                                            }),
+                                    )
+                                });
 
                             if pref.kind == "checkbox" {
                                 let checked = pref.value.as_bool().unwrap_or(false);
                                 box_div = box_div.child(
                                     div()
                                         .w_full()
+                                        .py(px(3.0))
                                         .flex()
                                         .items_center()
                                         .justify_between()
                                         .gap(px(8.0))
                                         .child(
                                             div()
-                                                .text_size(px(12.0))
-                                                .text_color(t.text_primary)
-                                                .child(scope),
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.0))
+                                                .child(label_row)
+                                                .when(!pref.description.is_empty(), |col| {
+                                                    col.child(
+                                                        div()
+                                                            .text_size(px(11.0))
+                                                            .text_color(t.text_muted)
+                                                            .child(pref.description.clone()),
+                                                    )
+                                                }),
                                         )
                                         .child(toggle(
                                             SharedString::from(format!(
@@ -544,32 +606,279 @@ pub fn render(
                                             },
                                         )),
                                 );
+                            } else if pref.kind == "dropdown" && !pref.choices.is_empty() {
+                                let mut choice_row = div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(5.0));
+                                for (c_idx, choice) in pref.choices.iter().enumerate() {
+                                    let active = choice.value == pref.value;
+                                    let ext_c = ext_s.clone();
+                                    let cmd_c = cmd_s.clone();
+                                    let name_c = name_s.clone();
+                                    let val_c = choice.value.clone();
+                                    let e_ch = cx.entity().downgrade();
+                                    choice_row = choice_row.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "ext-pref-dd-{idx}-{p_idx}-{c_idx}"
+                                            )))
+                                            .h(px(24.0))
+                                            .px(px(9.0))
+                                            .rounded(px(6.0))
+                                            .bg(if active {
+                                                t.accent.opacity(0.14)
+                                            } else {
+                                                t.control_bg
+                                            })
+                                            .border_1()
+                                            .border_color(if active {
+                                                t.accent
+                                            } else {
+                                                t.control_border
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .text_size(px(11.5))
+                                            .font_weight(if active {
+                                                FontWeight::MEDIUM
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(if active {
+                                                t.text_primary
+                                            } else {
+                                                t.text_secondary
+                                            })
+                                            .on_click(cx.listener(move |view, _: &gpui_kit::ClickEvent, _, cx| {
+                                                crate::ui::guard::guard("save extension dropdown preference", || {
+                                                    let _ = &e_ch;
+                                                    panels::save_extension_pref(
+                                                        view,
+                                                        ext_c.clone(),
+                                                        cmd_c.clone(),
+                                                        name_c.clone(),
+                                                        val_c.clone(),
+                                                        cx,
+                                                    );
+                                                })
+                                            }))
+                                            .child(choice.title.clone()),
+                                    );
+                                }
+                                box_div = box_div.child(
+                                    div()
+                                        .w_full()
+                                        .py(px(3.0))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(5.0))
+                                        .child(label_row)
+                                        .when(!pref.description.is_empty(), |col| {
+                                            col.child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(t.text_muted)
+                                                    .child(pref.description.clone()),
+                                            )
+                                        })
+                                        .child(choice_row),
+                                );
+                            } else if pref.kind == "file" || pref.kind == "directory" {
+                                let is_dir = pref.kind == "directory";
+                                let current_path = pref
+                                    .value
+                                    .as_str()
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string);
+                                let ext_p = ext_s.clone();
+                                let cmd_p = cmd_s.clone();
+                                let name_p = name_s.clone();
+                                let title_p = pref.title.clone();
+                                let e_pick = cx.entity().downgrade();
+                                let ext_clr = ext_s.clone();
+                                let cmd_clr = cmd_s.clone();
+                                let name_clr = name_s.clone();
+                                let e_clr = cx.entity().downgrade();
+                                box_div = box_div.child(
+                                    div()
+                                        .w_full()
+                                        .py(px(3.0))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(2.0))
+                                                        .child(label_row)
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(11.0))
+                                                                .text_color(t.text_muted)
+                                                                .truncate()
+                                                                .child(
+                                                                    current_path
+                                                                        .clone()
+                                                                        .unwrap_or_else(|| {
+                                                                            if is_dir {
+                                                                                "No folder chosen"
+                                                                                    .to_string()
+                                                                            } else {
+                                                                                "No file chosen"
+                                                                                    .to_string()
+                                                                            }
+                                                                        }),
+                                                                ),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(6.0))
+                                                        .child(view.panel_button(
+                                                            SharedString::from(format!(
+                                                                "ext-pref-pick-{idx}-{p_idx}"
+                                                            )),
+                                                            "Choose...",
+                                                            move |_, cx| {
+                                                                let ext_p = ext_p.clone();
+                                                                let cmd_p = cmd_p.clone();
+                                                                let name_p = name_p.clone();
+                                                                let title_p = title_p.clone();
+                                                                if let Some(v) = e_pick.upgrade() {
+                                                                    v.update(cx, |view, cx| {
+                                                                        let brain =
+                                                                            view.brain.clone();
+                                                                        cx.spawn(
+                                                                            async move |weak, cx| {
+                                                                                polled(
+                                                                                    "pick extension pref path",
+                                                                                    async move {
+                                                                                        let chosen = if is_dir {
+                                                                                            brain.pick_folder(title_p).await
+                                                                                        } else {
+                                                                                            brain.pick_file(title_p, "All files".into(), Vec::new()).await
+                                                                                        };
+                                                                                        if let Some(path) = chosen {
+                                                                                            let _ = weak.update(cx, |view, cx| {
+                                                                                                panels::save_extension_pref(
+                                                                                                    view,
+                                                                                                    ext_p,
+                                                                                                    cmd_p,
+                                                                                                    name_p,
+                                                                                                    serde_json::Value::String(path),
+                                                                                                    cx,
+                                                                                                );
+                                                                                            });
+                                                                                        }
+                                                                                    },
+                                                                                )
+                                                                                .await
+                                                                            },
+                                                                        )
+                                                                        .detach();
+                                                                    });
+                                                                }
+                                                            },
+                                                        ))
+                                                        .when(current_path.is_some(), |r| {
+                                                            r.child(view.panel_button(
+                                                                SharedString::from(format!(
+                                                                    "ext-pref-clr-{idx}-{p_idx}"
+                                                                )),
+                                                                "Clear",
+                                                                move |_, cx| {
+                                                                    let ext_clr = ext_clr.clone();
+                                                                    let cmd_clr = cmd_clr.clone();
+                                                                    let name_clr = name_clr.clone();
+                                                                    if let Some(v) = e_clr.upgrade()
+                                                                    {
+                                                                        v.update(cx, |view, cx| {
+                                                                            panels::save_extension_pref(
+                                                                                view,
+                                                                                ext_clr,
+                                                                                cmd_clr,
+                                                                                name_clr,
+                                                                                serde_json::Value::String(String::new()),
+                                                                                cx,
+                                                                            );
+                                                                        });
+                                                                    }
+                                                                },
+                                                            ))
+                                                        }),
+                                                ),
+                                        ),
+                                );
                             } else {
-                                let val_summary = if pref.kind == "password" {
-                                    if pref.value.as_bool().unwrap_or(false) {
+                                let is_secret = pref.kind == "password";
+                                let secret_is_set =
+                                    is_secret && pref.value.as_bool().unwrap_or(false);
+                                let existing_text = if is_secret {
+                                    String::new()
+                                } else {
+                                    match &pref.value {
+                                        serde_json::Value::String(s) => s.clone(),
+                                        serde_json::Value::Null => String::new(),
+                                        other => other.to_string(),
+                                    }
+                                };
+                                let val_summary = if is_secret {
+                                    if secret_is_set {
                                         "Sealed secret is set".to_string()
                                     } else {
                                         "Not set".to_string()
                                     }
                                 } else {
                                     match &pref.value {
-                                        serde_json::Value::String(s) if !s.is_empty() => s.clone(),
+                                        serde_json::Value::String(s) if !s.is_empty() => {
+                                            if pref.is_default {
+                                                format!("{s} (default)")
+                                            } else {
+                                                s.clone()
+                                            }
+                                        }
                                         serde_json::Value::Null => "Default".to_string(),
                                         other => other.to_string(),
                                     }
                                 };
-                                let editing_key =
-                                    format!("{}:{}:{}", ext.extension, pref.command, pref.name);
-                                let is_editing = view.panels.ext_pref_editing.as_deref()
-                                    == Some(editing_key.as_str());
-                                let edit_key_open = editing_key.clone();
+                                let edit_tuple = (
+                                    ext.extension.clone(),
+                                    pref.command.clone(),
+                                    pref.name.clone(),
+                                    is_secret,
+                                    secret_is_set,
+                                );
+                                let is_editing =
+                                    view.panels.ext_pref_editing.as_ref() == Some(&edit_tuple);
+                                let edit_open = edit_tuple.clone();
                                 let e_open_edit = cx.entity().downgrade();
                                 let e_commit_edit = cx.entity().downgrade();
-                                let is_secret = pref.kind == "password";
+                                let e_clear_secret = cx.entity().downgrade();
+                                let e_reveal_secret = cx.entity().downgrade();
+                                let revealed = view.panels.ext_pref_revealed;
+                                let ext_clr = ext_s.clone();
+                                let cmd_clr = cmd_s.clone();
+                                let name_clr = name_s.clone();
 
                                 box_div = box_div.child(
                                     div()
                                         .w_full()
+                                        .py(px(3.0))
                                         .flex()
                                         .flex_col()
                                         .gap(px(4.0))
@@ -583,47 +892,128 @@ pub fn render(
                                                 .gap(px(8.0))
                                                 .child(
                                                     div()
-                                                        .text_size(px(12.0))
-                                                        .text_color(t.text_primary)
-                                                        .child(format!("{scope}: {val_summary}")),
-                                                )
-                                                .child(view.panel_button(
-                                                    SharedString::from(format!(
-                                                        "ext-pref-edit-{idx}-{p_idx}"
-                                                    )),
-                                                    if is_editing { "Cancel" } else { "Edit" },
-                                                    move |window, cx| {
-                                                        let k = edit_key_open.clone();
-                                                        if let Some(v) = e_open_edit.upgrade() {
-                                                            v.update(cx, |view, cx| {
-                                                                if view
-                                                                    .panels
-                                                                    .ext_pref_editing
-                                                                    .as_deref()
-                                                                    == Some(k.as_str())
-                                                                {
-                                                                    view.panels.ext_pref_editing =
-                                                                        None;
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(2.0))
+                                                        .child(label_row)
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(11.0))
+                                                                .text_color(t.text_muted)
+                                                                .truncate()
+                                                                .child(if pref.description.is_empty() {
+                                                                    val_summary.clone()
                                                                 } else {
-                                                                    view.panels.ext_pref_editing =
-                                                                        Some(k);
-                                                                    view.panels
-                                                                        .ext_pref_value_input
-                                                                        .update(cx, |f, cx| {
-                                                                            f.set_masked(
-                                                                                is_secret, window,
+                                                                    format!(
+                                                                        "{val_summary} · {}",
+                                                                        pref.description
+                                                                    )
+                                                                }),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(6.0))
+                                                        .when(secret_is_set && !is_editing, |r| {
+                                                            r.child(view.panel_button(
+                                                                SharedString::from(format!(
+                                                                    "ext-pref-clr-sec-{idx}-{p_idx}"
+                                                                )),
+                                                                "Clear",
+                                                                move |_, cx| {
+                                                                    let ext_clr = ext_clr.clone();
+                                                                    let cmd_clr = cmd_clr.clone();
+                                                                    let name_clr = name_clr.clone();
+                                                                    if let Some(v) =
+                                                                        e_clear_secret.upgrade()
+                                                                    {
+                                                                        v.update(cx, |view, cx| {
+                                                                            panels::save_extension_pref(
+                                                                                view,
+                                                                                ext_clr,
+                                                                                cmd_clr,
+                                                                                name_clr,
+                                                                                serde_json::Value::String(
+                                                                                    String::new(),
+                                                                                ),
                                                                                 cx,
                                                                             );
-                                                                            f.set_value(
-                                                                                "", window, cx,
-                                                                            );
                                                                         });
+                                                                    }
+                                                                },
+                                                            ))
+                                                        })
+                                                        .child(view.panel_button(
+                                                            SharedString::from(format!(
+                                                                "ext-pref-edit-{idx}-{p_idx}"
+                                                            )),
+                                                            if is_editing { "Cancel" } else { "Edit" },
+                                                            move |window, cx| {
+                                                                let k = edit_open.clone();
+                                                                let seed = existing_text.clone();
+                                                                if let Some(v) =
+                                                                    e_open_edit.upgrade()
+                                                                {
+                                                                    v.update(cx, |view, cx| {
+                                                                        if view
+                                                                            .panels
+                                                                            .ext_pref_editing
+                                                                            .as_ref()
+                                                                            == Some(&k)
+                                                                        {
+                                                                            view.panels
+                                                                                .ext_pref_editing =
+                                                                                None;
+                                                                            view.panels
+                                                                                .ext_pref_revealed =
+                                                                                false;
+                                                                        } else {
+                                                                            view.panels
+                                                                                .ext_pref_editing =
+                                                                                Some(k);
+                                                                            view.panels
+                                                                                .ext_pref_revealed =
+                                                                                false;
+                                                                            view.panels
+                                                                                .ext_pref_value_input
+                                                                                .update(cx, |f, cx| {
+                                                                                    f.set_masked(
+                                                                                        is_secret,
+                                                                                        window,
+                                                                                        cx,
+                                                                                    );
+                                                                                    f.set_placeholder(
+                                                                                        if is_secret
+                                                                                            && secret_is_set
+                                                                                        {
+                                                                                            "Enter new secret..."
+                                                                                        } else {
+                                                                                            "New value..."
+                                                                                        },
+                                                                                        window,
+                                                                                        cx,
+                                                                                    );
+                                                                                    f.set_value(
+                                                                                        seed,
+                                                                                        window,
+                                                                                        cx,
+                                                                                    );
+                                                                                    f.focus(
+                                                                                        window,
+                                                                                        cx,
+                                                                                    );
+                                                                                });
+                                                                        }
+                                                                        cx.notify();
+                                                                    });
                                                                 }
-                                                                cx.notify();
-                                                            });
-                                                        }
-                                                    },
-                                                )),
+                                                            },
+                                                        )),
+                                                ),
                                         )
                                         .when(is_editing, |d| {
                                             let ext_c = ext_s.clone();
@@ -649,6 +1039,37 @@ pub fn render(
                                                             None,
                                                         ),
                                                     ))
+                                                    .when(is_secret, |row| {
+                                                        row.child(view.panel_button(
+                                                            SharedString::from(format!(
+                                                                "ext-pref-reveal-{idx}-{p_idx}"
+                                                            )),
+                                                            if revealed { "Hide" } else { "Show" },
+                                                            move |window, cx| {
+                                                                if let Some(v) =
+                                                                    e_reveal_secret.upgrade()
+                                                                {
+                                                                    v.update(cx, |view, cx| {
+                                                                        let next = !view
+                                                                            .panels
+                                                                            .ext_pref_revealed;
+                                                                        view.panels
+                                                                            .ext_pref_revealed =
+                                                                            next;
+                                                                        view.panels
+                                                                            .ext_pref_value_input
+                                                                            .update(cx, |f, cx| {
+                                                                                f.set_masked(
+                                                                                    !next, window,
+                                                                                    cx,
+                                                                                );
+                                                                            });
+                                                                        cx.notify();
+                                                                    });
+                                                                }
+                                                            },
+                                                        ))
+                                                    })
                                                     .child(view.panel_button(
                                                         SharedString::from(format!(
                                                             "ext-pref-save-{idx}-{p_idx}"
@@ -670,16 +1091,30 @@ pub fn render(
                                                                         .to_string();
                                                                     view.panels.ext_pref_editing =
                                                                         None;
-                                                                    panels::save_extension_pref(
-                                                                        view,
-                                                                        ext_c,
-                                                                        cmd_c,
-                                                                        name_c,
-                                                                        serde_json::Value::String(
-                                                                            val,
-                                                                        ),
-                                                                        cx,
-                                                                    );
+                                                                    view.panels.ext_pref_revealed =
+                                                                        false;
+                                                                    if is_secret && val.is_empty() {
+                                                                        view.panels.ext_note = if secret_is_set {
+                                                                            Some(
+                                                                                "Kept existing secret (use Clear to remove it)."
+                                                                                    .into(),
+                                                                            )
+                                                                        } else {
+                                                                            None
+                                                                        };
+                                                                        cx.notify();
+                                                                    } else {
+                                                                        panels::save_extension_pref(
+                                                                            view,
+                                                                            ext_c,
+                                                                            cmd_c,
+                                                                            name_c,
+                                                                            serde_json::Value::String(
+                                                                                val,
+                                                                            ),
+                                                                            cx,
+                                                                        );
+                                                                    }
                                                                 });
                                                             }
                                                         },
@@ -747,7 +1182,15 @@ pub fn render(
         installed_list = installed_list.child(cost_box);
     }
 
-    // --------------------------------------------------- Permissions section
+    let perm_ext_count = installed
+        .iter()
+        .filter(|e| !e.permissions.is_empty())
+        .count();
+    let granted_count: usize = installed
+        .iter()
+        .flat_map(|e| &e.permissions)
+        .filter(|p| p.granted)
+        .count();
     let perms_header = view.row_anchor(
         RowAnchor::ExtensionsPermissions,
         "Permissions",
@@ -755,7 +1198,11 @@ pub fn render(
         div()
             .text_size(px(12.0))
             .text_color(t.text_muted)
-            .child(format!("{} grant group(s)", view.panels.extension_grants.len()))
+            .child(if perm_ext_count == 0 {
+                "None declared".to_string()
+            } else {
+                format!("{granted_count} granted across {perm_ext_count} extension(s)")
+            })
             .into_any_element(),
         narrow,
         false,
@@ -821,14 +1268,17 @@ pub fn render(
                                     let brain = view.brain.clone();
                                     cx.spawn(async move |weak, cx| {
                                         polled("settings toggle extension permission", async move {
-                                            if next {
-                                                let _ = brain
+                                            let err = if next {
+                                                brain
                                                     .grant_extension_permission(ext_id, cap)
-                                                    .await;
+                                                    .await
+                                                    .err()
                                             } else {
                                                 brain.revoke_extension_grant(ext_id, cap).await;
-                                            }
+                                                None
+                                            };
                                             let _ = weak.update(cx, |view, cx| {
+                                                view.panels.ext_error = err.map(Into::into);
                                                 panels::refresh_extensions(view, cx);
                                             });
                                         })
@@ -871,11 +1321,6 @@ pub fn render(
         .w_full()
         .flex()
         .flex_col()
-        .child(div().w_full().pb(px(14.0)).child(notice_banner(
-            "No-view extension commands and the Extension Store run natively. Custom interactive extension views are not in the native app yet.",
-            false,
-            &t,
-        )))
         .child(store_section)
         .child(installed_section)
 }

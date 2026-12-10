@@ -214,6 +214,9 @@ impl PanelId {
         if trimmed == "history" {
             return Some((PanelId::Dictation, Some(RowAnchor::DictationTranscripts)));
         }
+        if trimmed.starts_with("extensions:") {
+            return Some((PanelId::Extensions, Some(RowAnchor::ExtensionsInstalled)));
+        }
         PanelId::ALL
             .into_iter()
             .find(|panel| panel.id() == trimmed)

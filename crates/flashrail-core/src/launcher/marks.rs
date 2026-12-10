@@ -296,9 +296,12 @@ impl Marks {
         )
     }
 
-    /// The outline an action's Raycast icon name is drawn as, when it has one.
     pub fn action_outline(&self, icon: &str) -> Option<&'static str> {
-        let mark = crate::exthost::icons::mark_for(icon)?;
+        let mark = crate::exthost::icons::resolve_mark(icon).unwrap_or(icon);
+        self.outlines().get(mark).copied()
+    }
+
+    pub fn outline_by_mark(&self, mark: &str) -> Option<&'static str> {
         self.outlines().get(mark).copied()
     }
 }

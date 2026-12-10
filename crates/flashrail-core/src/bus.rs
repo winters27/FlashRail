@@ -34,7 +34,7 @@ struct Inner {
 }
 
 /// The publish and subscribe point. One per [`crate::core::Core`].
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Bus {
     inner: Arc<Inner>,
 }

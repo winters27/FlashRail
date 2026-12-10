@@ -89,6 +89,11 @@ pub enum UiEvent {
     CloseMainWindow {
         session: String,
     },
+    OpenPreferences {
+        session: String,
+        extension: String,
+        command: Option<String>,
+    },
     /// A command died on its own.
     ///
     /// Was logged and dropped, which left the window waiting for a first
@@ -413,6 +418,25 @@ impl ApiLayer {
             "UI/closeMainWindow" => {
                 self.emit(UiEvent::CloseMainWindow {
                     session: session.to_string(),
+                });
+                Ok(Value::Null)
+            }
+
+            "UI/openExtensionPreferences" => {
+                self.emit(UiEvent::OpenPreferences {
+                    session: session.to_string(),
+                    extension: extension.to_string(),
+                    command: None,
+                });
+                Ok(Value::Null)
+            }
+
+            "UI/openCommandPreferences" => {
+                let cmd = string("command");
+                self.emit(UiEvent::OpenPreferences {
+                    session: session.to_string(),
+                    extension: extension.to_string(),
+                    command: (!cmd.is_empty()).then_some(cmd),
                 });
                 Ok(Value::Null)
             }

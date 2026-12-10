@@ -2433,7 +2433,7 @@ fn validate_reveal_target(target: &str, title: &str) -> Result<String, String> {
 /// Opens the parent folder in File Explorer with `target` highlighted via
 /// `SHOpenFolderAndSelectItems`, avoiding `explorer.exe /select,` argument quoting quirks
 /// (where a leading quote before `/select,` on paths with spaces falls back to Documents).
-fn reveal_in_folder(target: &str, title: &str) -> Result<(), String> {
+pub(crate) fn reveal_in_folder(target: &str, title: &str) -> Result<(), String> {
     let path = validate_reveal_target(target, title)?;
     reveal_in_folder_platform(&path)
 }

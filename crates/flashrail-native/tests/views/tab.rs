@@ -221,17 +221,21 @@ fn tab_on_an_empty_field_opens_quick_ai_or_its_settings(cx: &mut TestAppContext)
     assert_eq!(launcher.query(), "");
 }
 
-/// `?` on an exactly empty field names the keyboard reference and types nothing; after any
-/// text it is typed.
+/// `?` on an exactly empty field opens the native keyboard reference and types nothing;
+/// after returning to root, typing text followed by `?` inserts `?`.
 #[gpui::test]
 fn a_question_mark_on_an_empty_field_is_the_keyboard_reference(cx: &mut TestAppContext) {
     let mut launcher = open_over(cx, std::sync::Arc::new(FakeBrain::new()));
     launcher.pressed("?");
     assert_eq!(launcher.query(), "");
-    assert_eq!(
-        named(&mut launcher),
-        Some(not_drawn("The keyboard reference"))
+    assert!(
+        launcher.view.read_with(launcher.cx, |view, _| matches!(
+            view.mode(),
+            flashrail_native::ui::launcher::LauncherMode::KeySheet(_)
+        )),
+        "? on an empty field should open the native KeySheet"
     );
+    launcher.pressed("escape");
     launcher.typed("why");
     launcher.pressed("?");
     assert_eq!(launcher.query(), "why?");

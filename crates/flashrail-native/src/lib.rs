@@ -342,6 +342,12 @@ fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
                         if let Some(skipped) = changes.clipboard_skipped {
                             view.clipboard_skipped(skipped, cx);
                         }
+                        if let Some(asking) = changes.ai_asking {
+                            view.show_permission_ask(asking, cx);
+                        }
+                        for ev in changes.extension_ui {
+                            view.extension_ui_event(ev, cx);
+                        }
                     });
                 });
             }

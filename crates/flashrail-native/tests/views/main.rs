@@ -38,6 +38,7 @@ mod wave1;
 mod wave2;
 mod wave3;
 mod wave4a;
+mod wave4b;
 
 use std::sync::Arc;
 

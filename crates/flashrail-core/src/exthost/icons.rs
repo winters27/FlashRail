@@ -547,6 +547,33 @@ pub fn mark_for(name: &str) -> Option<&'static str> {
         .map(|(_, mark)| *mark)
 }
 
+pub fn resolve_mark(name: &str) -> Option<&'static str> {
+    if let Some(exact) = mark_for(name) {
+        return Some(exact);
+    }
+    let stripped = name
+        .strip_suffix("-16")
+        .or_else(|| name.strip_suffix("-24"))
+        .unwrap_or(name);
+    let fold = |s: &str| -> String {
+        s.chars()
+            .filter(|c| *c != '-' && *c != '_' && *c != ' ')
+            .map(|c| c.to_ascii_lowercase())
+            .collect()
+    };
+    let needle = fold(stripped);
+    if needle.is_empty() {
+        return None;
+    }
+    if let Some((_, mark)) = MARKS.iter().find(|(known, _)| fold(known) == needle) {
+        return Some(*mark);
+    }
+    MARKS
+        .iter()
+        .find(|(_, mark)| *mark == stripped || fold(mark) == needle)
+        .map(|(_, mark)| *mark)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

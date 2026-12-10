@@ -211,6 +211,15 @@ export async function closeMainWindow(options?: { clearRootSearch?: boolean }): 
   });
 }
 
+export async function openExtensionPreferences(): Promise<void> {
+  await getBridge().request("UI/openExtensionPreferences");
+}
+
+export async function openCommandPreferences(): Promise<void> {
+  const command = getBridge().environment.commandName ?? "";
+  await getBridge().request("UI/openCommandPreferences", { command });
+}
+
 export async function open(target: string, application?: string): Promise<void> {
   await getBridge().request("Application/open", { target, appId: application });
 }

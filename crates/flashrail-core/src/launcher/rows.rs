@@ -55,6 +55,15 @@ pub struct Row {
     pub shortcut: Option<String>,
 }
 
+impl Row {
+    pub fn extension_slug(&self) -> Option<&str> {
+        if !matches!(self.mode.as_str(), "view" | "no-view") {
+            return None;
+        }
+        self.id.split_once(':').map(|(slug, _)| slug).filter(|s| !s.is_empty())
+    }
+}
+
 /// Windows' own shortcuts for the targets that have one (SECTION-CE 4.9), matched by what the
 /// row opens, never by its title: the program's file name, or its packaged app id.
 pub fn windows_shortcut(mode: &str, target: &str) -> Option<&'static str> {

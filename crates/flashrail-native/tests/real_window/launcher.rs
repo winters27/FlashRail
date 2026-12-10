@@ -1376,13 +1376,18 @@ impl Brain for Counting {
         }
         self.inner.building()
     }
-    fn launch(&self, id: String) -> Answer<Result<String, String>> {
+    fn launch(
+        &self,
+        id: String,
+    ) -> Answer<Result<flashrail_core::commands::launch::LaunchedCommand, String>> {
         // Recorded only, so no case launches a real command.
         self.opened
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .push((id, String::new()));
-        Box::pin(std::future::ready(Ok(String::new())))
+        Box::pin(std::future::ready(Ok(
+            flashrail_core::commands::launch::LaunchedCommand::default(),
+        )))
     }
     fn quit(&self) {
         self.inner.quit();
@@ -1627,6 +1632,56 @@ impl Brain for Counting {
     }
     fn key_sheet(&self) -> Answer<Result<Vec<flashrail_core::keysheet::KeySection>, String>> {
         self.inner.key_sheet()
+    }
+    fn activate_handler(
+        &self,
+        session: String,
+        handler: String,
+        args: Option<serde_json::Value>,
+    ) -> Answer<Result<serde_json::Value, String>> {
+        self.inner.activate_handler(session, handler, args)
+    }
+    fn perform_builtin(
+        &self,
+        session: String,
+        tag: String,
+        props: serde_json::Value,
+    ) -> Answer<Result<String, String>> {
+        self.inner.perform_builtin(session, tag, props)
+    }
+    fn unload_extension(&self, session: String) -> Answer<Result<bool, String>> {
+        self.inner.unload_extension(session)
+    }
+    fn extension_asset_raw(
+        &self,
+        session: String,
+        name: String,
+    ) -> Answer<Result<Option<(Vec<u8>, String)>, String>> {
+        self.inner.extension_asset_raw(session, name)
+    }
+    fn pick_files(
+        &self,
+        session: String,
+        directories: bool,
+        multiple: bool,
+    ) -> Answer<Result<Vec<String>, String>> {
+        self.inner.pick_files(session, directories, multiple)
+    }
+    fn remember_extension_field(
+        &self,
+        extension: String,
+        command: String,
+        id: String,
+        value: serde_json::Value,
+    ) {
+        self.inner
+            .remember_extension_field(extension, command, id, value)
+    }
+    fn ai_outstanding(&self) -> Option<flashrail_core::ai::approval::Asking> {
+        self.inner.ai_outstanding()
+    }
+    fn ai_decide(&self, id: String, allowed: bool) {
+        self.inner.ai_decide(id, allowed)
     }
 }
 

@@ -16,6 +16,7 @@ pub mod permission;
 pub mod preferences;
 pub mod rpc;
 pub mod storage;
+pub mod view;
 
 use std::collections::HashMap;
 use std::path::Path;

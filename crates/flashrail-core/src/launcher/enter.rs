@@ -10,8 +10,19 @@ use crate::core::Core;
 use crate::emoji::Primary;
 use crate::launcher::rows::{self, after_launch, After, Capture, Enter, Row, Then};
 
+/// Live extension command session handed to the native GPUI extension view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionLaunch {
+    pub session: String,
+    pub title: String,
+    pub extension_title: String,
+    pub extension: String,
+    pub command: String,
+    pub stored_fields: serde_json::Map<String, serde_json::Value>,
+}
+
 /// What the launcher does after Enter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Follow {
     /// Nothing more: it stays, or the brain has already put it away.
     Nothing,
@@ -39,6 +50,8 @@ pub enum Follow {
     OpenWidgets,
     /// Open the embedded Extension Store inside the launcher.
     OpenStore { updates: bool },
+    /// Open a running Raycast extension view inside the launcher.
+    OpenExtension(ExtensionLaunch),
     /// The row opens a view the launcher does not draw natively yet: nothing was done, and the
     /// message names the view, drawn in place of the list rather than on the status line.
     NotDrawn,
@@ -372,7 +385,17 @@ async fn launch(core: &'static Core, row: Row, query: String) -> Result<Opened, 
         }
         After::Stay => Ok(Opened::said(launched.message, Follow::Nothing)),
         After::Switch => Ok(Opened::said(launched.message, Follow::RefreshSwitches)),
-        After::View => Ok(Opened::not_drawn(&format!("{}'s own view", launched.title))),
+        After::View => Ok(Opened::said(
+            String::new(),
+            Follow::OpenExtension(ExtensionLaunch {
+                session: launched.session,
+                title: launched.title,
+                extension_title: launched.extension_title,
+                extension: launched.extension,
+                command: launched.command,
+                stored_fields: launched.stored_fields,
+            }),
+        )),
     }
 }
 

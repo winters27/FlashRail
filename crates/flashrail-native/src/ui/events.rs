@@ -17,7 +17,9 @@ use flashrail_core::clipboard::monitor::{ClipboardChanged, ClipboardSkipped, Ski
 use flashrail_core::commands::extension_updates::ExtensionUpdatesChanged;
 use flashrail_core::commands::settings::PreferencesChanged;
 use flashrail_core::commands::store::StoreInstall;
+use flashrail_core::exthost::UiEvent;
 use flashrail_core::file_index::FileIndexChanged;
+use flashrail_core::host::ExtensionUi;
 use flashrail_core::questions::{FrontQuestion, QuestionChanged};
 use flashrail_core::session::SystemSettingChanged;
 use flashrail_core::update::UpdateChanged;
@@ -62,6 +64,8 @@ pub struct Changes {
     pub clipboard_changed: Option<()>,
     /// A copy was declined for looking like a credential.
     pub clipboard_skipped: Option<Skipped>,
+    /// Ordered extension UI events (never coalesced so incremental render ops stay lossless).
+    pub extension_ui: Vec<UiEvent>,
 }
 
 impl Changes {
@@ -78,6 +82,7 @@ impl Changes {
             && self.question.is_none()
             && self.clipboard_changed.is_none()
             && self.clipboard_skipped.is_none()
+            && self.extension_ui.is_empty()
     }
 }
 
@@ -94,13 +99,14 @@ pub struct Events {
     question: Slot<QuestionChanged>,
     clipboard_changed: Slot<ClipboardChanged>,
     clipboard_skipped: Slot<ClipboardSkipped>,
+    extension_ui: Mutex<Vec<UiEvent>>,
     wake: async_channel::Sender<()>,
     woken: async_channel::Receiver<()>,
     subscriptions: Mutex<Vec<Subscription>>,
 }
 
 /// The names of the events [`Events::subscribe`] listens to, as the brain publishes them.
-pub const SUBSCRIBED: [&str; 11] = [
+pub const SUBSCRIBED: [&str; 12] = [
     PreferencesChanged::NAME,
     RegistryUpdated::NAME,
     FileIndexChanged::NAME,
@@ -112,6 +118,7 @@ pub const SUBSCRIBED: [&str; 11] = [
     QuestionChanged::NAME,
     ClipboardChanged::NAME,
     ClipboardSkipped::NAME,
+    ExtensionUi::NAME,
 ];
 
 impl Events {
@@ -130,9 +137,21 @@ impl Events {
             question: Slot::default(),
             clipboard_changed: Slot::default(),
             clipboard_skipped: Slot::default(),
+            extension_ui: Mutex::new(Vec::new()),
             wake,
             woken,
             subscriptions: Mutex::new(Vec::new()),
+        });
+        let weak_ext = Arc::downgrade(&events);
+        let ext_sub = bus.subscribe::<ExtensionUi>(move |payload| {
+            if let Some(events) = weak_ext.upgrade() {
+                events
+                    .extension_ui
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(payload.clone());
+                let _ = events.wake.try_send(());
+            }
         });
         let subscriptions = vec![
             follow::<PreferencesChanged>(bus, &events, |e| &e.preferences),
@@ -146,6 +165,7 @@ impl Events {
             follow::<QuestionChanged>(bus, &events, |e| &e.question),
             follow::<ClipboardChanged>(bus, &events, |e| &e.clipboard_changed),
             follow::<ClipboardSkipped>(bus, &events, |e| &e.clipboard_skipped),
+            ext_sub,
         ];
         *events
             .subscriptions
@@ -178,6 +198,9 @@ impl Events {
             question: self.question.take(),
             clipboard_changed: self.clipboard_changed.take(),
             clipboard_skipped: self.clipboard_skipped.take(),
+            extension_ui: std::mem::take(
+                &mut *self.extension_ui.lock().unwrap_or_else(|p| p.into_inner()),
+            ),
         }
     }
 
@@ -246,7 +269,7 @@ mod tests {
         let changes = events.take();
         assert_eq!(changes.system_settings, Some(settings));
         assert!(changes.registry.is_none() && changes.update.is_none());
-        assert_eq!(SUBSCRIBED.len(), 11);
+        assert_eq!(SUBSCRIBED.len(), 12);
         assert_eq!(bus.subscribers::<SystemSettingChanged>(), 1);
         events.unsubscribe();
         assert_eq!(bus.subscribers::<SystemSettingChanged>(), 0);
@@ -263,6 +286,26 @@ mod tests {
         bus.publish::<RegistryUpdated>(7);
         assert!(events.take().is_empty());
         assert!(!events.pending());
+    }
+
+    #[test]
+    fn extension_ui_events_arrive_losslessly_in_fifo_order() {
+        let bus = Bus::new();
+        let events = Events::subscribe(&bus);
+        for i in 0..20 {
+            bus.publish::<ExtensionUi>(UiEvent::ShowHud {
+                session: "s1".to_string(),
+                text: format!("hud-{i}"),
+            });
+        }
+        let changes = events.take();
+        assert_eq!(changes.extension_ui.len(), 20);
+        for (i, ev) in changes.extension_ui.iter().enumerate() {
+            match ev {
+                UiEvent::ShowHud { text, .. } => assert_eq!(text, &format!("hud-{i}")),
+                other => panic!("unexpected event: {other:?}"),
+            }
+        }
     }
 
     /// No name the launcher follows is one the brain keeps for an intent.
