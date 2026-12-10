@@ -69,7 +69,6 @@ use crate::ui::capture::editor::wake::CoreJobs;
 use crate::ui::capture::editor::{
     chosen_for, compose_overlay_groups, tall_for, Overlay, OverlayOutcome,
 };
-use crate::ui::capture::markup::{open_markup_window, OpenedMarkup, MARKUP_SIZE};
 use crate::ui::capture::outcome::{
     self as cap, chooser_capture, chooser_region, chooser_session, color_pick_answered, covers_of,
     name_facts, Args, ChooserFacts, ChooserSession, ColorAnswer, Opening, Outcome,
@@ -158,8 +157,6 @@ pub struct Presenter {
     last_desktop: Option<((i32, i32, u32, u32), Vec<MonitorRect>)>,
     /// What the capture host's jobs are doing.
     jobs: HostJobs,
-    /// Native 13-tool Markup annotation studio (`Window::Markup`).
-    markup: Option<OpenedMarkup>,
     /// Frameless always-on-top pinned screenshot window (`Window::Pin`).
     pin: Option<OpenedPin>,
     /// Native Recording Countdown / floating REC HUD (`Window::Record`).
@@ -216,7 +213,6 @@ impl Presenter {
             closed: 0,
             last_desktop: None,
             jobs: HostJobs::default(),
-            markup: None,
             pin: None,
             record: None,
             detached: None,
@@ -625,17 +621,16 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
             open_or_refresh_markup(presenter, cx);
         }
         Command::CloseMarkup(done) => {
-            close_markup(presenter, cx);
+            close_detached(presenter);
             let _ = done.try_send(());
         }
         Command::MarkupClosed { hwnd: closed_hwnd } => {
             if presenter
-                .markup
+                .detached
                 .as_ref()
-                .is_some_and(|m| m.hwnd == closed_hwnd)
+                .is_some_and(|d| d.hwnd == closed_hwnd)
             {
-                presenter.markup = None;
-                presenter.shell.clear_markup(closed_hwnd);
+                close_detached(presenter);
             }
         }
         Command::OpenPin => {
@@ -718,7 +713,6 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
             }
             close_record(presenter, cx);
             close_pin(presenter, cx);
-            close_markup(presenter, cx);
             close_detached(presenter);
             end_scroll(presenter);
             close_color_pick(presenter, cx);
@@ -907,12 +901,6 @@ fn restyle(presenter: &mut Presenter, before: &Look, cx: &mut AsyncApp) {
                 });
             });
         }
-    }
-    if let Some(mk) = presenter.markup.as_ref() {
-        let view = mk.view.clone();
-        let _ = mk.window.update(cx, |_, _, cx| {
-            view.update(cx, |v, cx| v.set_look(look, cx));
-        });
     }
     if let Some(pin) = presenter.pin.as_ref() {
         let view = pin.view.clone();
@@ -1504,17 +1492,6 @@ fn reap_dead_wave3(presenter: &mut Presenter) {
             presenter.shell.clear_capture(dead);
             if let Some(core) = presenter.core {
                 flashrail_core::commands::system::cancel_overlay(core);
-            }
-        }
-    }
-    if let Some(m) = presenter.markup.as_ref() {
-        let alive = m.hwnd != 0 && unsafe { IsWindow(Some(hwnd(m.hwnd))) }.as_bool();
-        if !alive {
-            let dead = m.hwnd;
-            presenter.markup = None;
-            presenter.shell.clear_markup(dead);
-            if let Some(core) = presenter.core {
-                flashrail_core::commands::system::forget_marking(core);
             }
         }
     }
@@ -2617,9 +2594,7 @@ fn open_pending_detached(presenter: &mut Presenter, cx: &mut AsyncApp) {
         Ok(host) => {
             let raw = host.hwnd();
             presenter.session.hold(held);
-            if presenter.markup.is_none() {
-                presenter.shell.set_markup(raw);
-            }
+            presenter.shell.set_markup(raw);
             follow_preferences(presenter, core);
             presenter.detached = Some(OpenedDetached {
                 host: host.clone(),
@@ -3525,125 +3500,77 @@ fn finish_scroll(
     save(presenter, core, picture, cx);
 }
 
+/// Opens the picture held for marking in the detached editor window, centred on the cursor's
+/// monitor, with the marks it carried restored. Another editor being open refuses it.
 fn open_or_refresh_markup(presenter: &mut Presenter, cx: &mut AsyncApp) {
     let Some(core) = presenter.core else {
         return;
     };
-    let Some((png, editable)) = flashrail_core::commands::system::marking_snapshot(core) else {
+    let Some((png, editable)) = system::marking_snapshot(core) else {
         return;
     };
-
-    if let Some(existing) = presenter.markup.as_ref() {
-        let alive = existing.hwnd != 0 && unsafe { IsWindow(Some(hwnd(existing.hwnd))) }.as_bool();
-        if alive {
-            let m_view = existing.view.clone();
-            let m_hwnd = existing.hwnd;
-            let loaded_ok = existing
-                .window
-                .update(cx, |_, window, cx| {
-                    let res =
-                        m_view.update(cx, |v, cx| v.load_image(png.clone(), editable.clone(), cx));
-                    window.refresh();
-                    res.is_ok()
-                })
-                .unwrap_or(false);
-            if loaded_ok {
-                if unsafe { IsIconic(hwnd(m_hwnd)) }.as_bool() {
-                    let _ = unsafe { ShowWindow(hwnd(m_hwnd), SW_RESTORE) };
-                } else {
-                    let _ = unsafe { ShowWindow(hwnd(m_hwnd), SW_SHOW) };
-                }
-                let _ = flashrail_core::summon::force_foreground(hwnd(m_hwnd));
-                return;
-            }
+    system::forget_marking(core);
+    let held = match system::hold_editor(core) {
+        Ok(held) => held,
+        Err(why) => {
+            said(&why);
+            return;
         }
-        close_markup(presenter, cx);
-    }
-
+    };
+    let picture = match image::load_from_memory_with_format(&png, image::ImageFormat::Png) {
+        Ok(decoded) => decoded.to_rgba8(),
+        Err(why) => {
+            said(&format!("the picture could not be opened for marking: {why}"));
+            return;
+        }
+    };
     let area = flashrail_core::placement::area_for(flashrail_core::preferences::SummonOn::Cursor)
         .or_else(|| {
             (presenter.hwnd != 0)
                 .then(|| flashrail_core::placement::own_area(presenter.hwnd))
                 .flatten()
         });
-    let scale = area.map(monitor_dpi_scale).unwrap_or(1.0);
-    let work_logical = area
-        .map(|a| (f64::from(a.width()) / scale, f64::from(a.height()) / scale))
-        .unwrap_or((1920.0, 1080.0));
-    let log_w = MARKUP_SIZE.0.min((work_logical.0 - 48.0).max(760.0));
-    let log_h = MARKUP_SIZE.1.min((work_logical.1 - 48.0).max(520.0));
-
-    let prefs = core
-        .prefs
-        .inner
-        .try_lock()
-        .map(|p| p.screenshot.clone())
-        .unwrap_or_default();
-    let send_closed = presenter.send.clone();
-    let on_close: Arc<dyn Fn(isize) + Send + Sync> = Arc::new(move |closed_hwnd| {
-        flashrail_core::commands::system::forget_marking(core);
-        send_closed.send(Command::MarkupClosed { hwnd: closed_hwnd });
-    });
-
-    let opened = cx.update(|cx| {
-        open_markup_window(
-            Some(core),
-            presenter.look,
-            presenter.loaded,
-            prefs,
-            png,
-            editable,
-            Some(on_close),
-            cx,
-        )
-    });
-
-    match opened {
-        Ok(opened) => {
-            let h = opened.hwnd;
-            // Place Markup as a normal (NON-topmost) window centered on the cursor's monitor.
-            let w_phys = (log_w * scale).round() as i32;
-            let h_phys = (log_h * scale).round() as i32;
-            if let Some(a) = area {
-                let (x, y) = flashrail_core::placement::centred_in(a, w_phys, h_phys);
-                // SAFETY: moves/resizes our own hidden normal Markup window outside GPUI updates.
-                let _ = unsafe {
-                    SetWindowPos(
-                        hwnd(h),
-                        None,
-                        x,
-                        y,
-                        w_phys,
-                        h_phys,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
-                    )
-                };
-            }
-            presenter.shell.set_markup(h);
-            presenter.markup = Some(opened);
-            // SAFETY: shows our newly opened normal Markup window outside GPUI updates.
-            let _ = unsafe { ShowWindow(hwnd(h), SW_SHOW) };
-            let _ = flashrail_core::summon::force_foreground(hwnd(h));
-        }
-        Err(why) => flashrail_core::say!("could not open markup studio: {why}"),
-    }
-}
-
-fn close_markup(presenter: &mut Presenter, cx: &mut AsyncApp) {
-    let Some(opened) = presenter.markup.take() else {
+    let Some(area) = area else {
+        said("no screen to open the picture on");
         return;
     };
-    let h = opened.hwnd;
-    let view = opened.view.clone();
-    let _ = opened.window.update(cx, |_, window, cx| {
-        view.update(cx, |v, cx| {
-            v.mark_allow_close();
-            v.will_close(window, cx);
-        });
-        window.remove_window();
-    });
-    drop(opened);
-    presenter.shell.clear_markup(h);
+    let scale = monitor_dpi_scale(area);
+    let monitor = MonitorRect::new(
+        area.left,
+        area.top,
+        area.width().max(0) as u32,
+        area.height().max(0) as u32,
+    );
+    let (x, y) = flashrail_core::placement::centred_in(area, picture.width() as i32, picture.height() as i32);
+    let pic = (x, y, picture.width() as i32, picture.height() as i32);
+    let opening = match chosen_for(picture.clone(), pic, &[monitor], scale as f32) {
+        Some(chosen) => Opening::Region(Box::new(chosen)),
+        None => {
+            let work = (area.left, area.top, area.right, area.bottom);
+            match tall_for(picture, x.max(area.left), work, scale as f32) {
+                Some(tall) => Opening::Tall(Box::new(tall)),
+                None => {
+                    said("the picture does not fit a window on this screen");
+                    return;
+                }
+            }
+        }
+    };
+    park(
+        presenter,
+        PendingChosen {
+            opening,
+            copy_first: false,
+            held: Some(held),
+        },
+    );
+    open_pending_detached(presenter, cx);
+    if let Some(ink) = editable.map(|e| e.annotations).filter(|a| !a.is_empty()) {
+        if let Some(opened) = presenter.detached.as_ref() {
+            opened.host.with_overlay(|overlay| overlay.restore_ink(ink));
+            opened.host.send_events(Vec::new());
+        }
+    }
 }
 
 fn open_or_refresh_pin(presenter: &mut Presenter, cx: &mut AsyncApp) {

@@ -67,6 +67,10 @@ mod session;
 mod tall;
 mod tools;
 mod video;
+#[cfg(test)]
+mod previews;
+#[cfg(test)]
+mod goldens;
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};

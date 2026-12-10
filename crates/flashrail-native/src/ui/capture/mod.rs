@@ -22,7 +22,6 @@ pub mod markup;
 pub mod outcome;
 pub mod overlay;
 pub mod pin;
-pub mod raster;
 pub mod record_hud;
 
 use flashrail_core::markup::Tool;

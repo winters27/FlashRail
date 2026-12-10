@@ -22,8 +22,7 @@ use std::time::Duration;
 use flashrail_core::commands::system::Region;
 use flashrail_core::display_map::DesktopGeometry;
 use flashrail_core::markup::{
-    Annotation, MarkLook, MarkStyle, OutputFrame, Point2, Rect, Rgba, StepLook, StepShape, Stroke,
-    Tool,
+    Annotation, MarkLook, MarkStyle, Point2, Rect, Rgba, StepLook, StepShape, Stroke, Tool,
 };
 use flashrail_core::preferences::{AfterCapture, Appearance, Screenshot, Theme};
 use flashrail_core::presenter::Look;
@@ -33,13 +32,12 @@ use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
-use crate::ui::capture::markup::open_markup_window;
+use crate::ui::capture::markup::{drive, scene, EditorView};
 use crate::ui::capture::backdrop;
 use crate::ui::capture::editor::event::{EdButton, EdEvent};
 use crate::ui::capture::editor::host::HostFacts;
-use crate::ui::capture::editor::Overlay;
+use crate::ui::capture::editor::{Overlay, OverlayOutcome};
 use crate::ui::capture::pin::open_pin_window;
-use crate::ui::capture::raster::{render_scene_png, synthetic_desktop_scene};
 use crate::ui::capture::record_hud::{
     open_record_window, RECORD_COUNTDOWN_SIZE, RECORD_HUD_SIZE,
 };
@@ -94,12 +92,10 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     }
                 };
 
-                let dark_desktop = synthetic_desktop_scene(960, 600, false);
-                let dark_png =
-                    render_scene_png(&dark_desktop, &[], None, OutputFrame::None).unwrap_or_default();
-                let light_desktop = synthetic_desktop_scene(960, 600, true);
-                let light_png =
-                    render_scene_png(&light_desktop, &[], None, OutputFrame::None).unwrap_or_default();
+                let dark_desktop = scene::desktop(960, 600, false);
+                let dark_png = scene::desktop_png(960, 600, false);
+                let light_desktop = scene::desktop(960, 600, true);
+                let light_png = scene::desktop_png(960, 600, true);
 
                 // ------------------------------------------------ 1 & 2: Capture Overlay
                 {
@@ -227,108 +223,60 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                 // ------------------------------------------------ 3, 4, 5: Markup Studio
                 let demo_marks = sample_annotations();
                 {
-                    let opened = cx.update(|cx| {
-                        open_markup_window(
-                            None,
-                            dark_look,
-                            loaded,
-                            Screenshot::default(),
-                            dark_png.clone(),
-                            None,
-                            None,
-                            cx,
-                        )
-                    });
-                    if let Ok(mk) = opened {
-                        place_window_between_updates(mk.hwnd, 1080, 740);
-                        show_window_between_updates(mk.hwnd);
-                        let _ = mk.window.update(cx, |_, window, cx| {
-                            mk.view.update(cx, |v, cx| {
-                                v.seed_scene(
-                                    demo_marks.clone(),
-                                    Tool::Arrow,
-                                    OutputFrame::None,
-                                    None,
-                                    cx,
-                                );
-                            });
-                            window.refresh();
-                        });
-                        settle(cx, 340).await;
-                        record_err(
-                            "03_markup_editor_dark",
-                            capture_hwnd(mk.hwnd, &out_dir_task.join("03_markup_editor_dark.png")),
-                        );
+                    record_err(
+                        "03_markup_editor_dark",
+                        editor_shot(
+                            &dark_desktop,
+                            demo_marks.clone(),
+                            |_| drive::pick(Tool::Arrow),
+                            &out_dir_task.join("03_markup_editor_dark.png"),
+                        ),
+                    );
 
-                        // 05: Crop + Magnify lens callout in Spectral Dark
-                        let mut crop_marks = demo_marks.clone();
-                        let mut mag = Annotation::magnify(
-                            Stroke {
-                                color: Rgba::from_rgb_hex(0x0A84FF),
-                                thickness: 4.0,
+                    let mut crop_marks = demo_marks.clone();
+                    let mut mag = Annotation::magnify(
+                        Stroke {
+                            color: Rgba::from_rgb_hex(0x0A84FF),
+                            thickness: 4.0,
+                        },
+                        Point2::new(760.0, 290.0),
+                        2,
+                    );
+                    mag.extend(Point2::new(840.0, 290.0));
+                    crop_marks.push(mag);
+                    record_err(
+                        "05_markup_crop_dark",
+                        editor_shot(
+                            &dark_desktop,
+                            crop_marks,
+                            |view| {
+                                let mut events = drive::pick(Tool::Crop);
+                                events.extend(drive::drag(
+                                    view.at(70, 56),
+                                    &[view.at(300, 250)],
+                                    view.at(650, 504),
+                                ));
+                                events
                             },
-                            Point2::new(760.0, 290.0),
-                            2,
-                        );
-                        mag.extend(Point2::new(840.0, 290.0));
-                        crop_marks.push(mag);
-                        let _ = mk.window.update(cx, |_, window, cx| {
-                            mk.view.update(cx, |v, cx| {
-                                v.seed_scene(
-                                    crop_marks,
-                                    Tool::Crop,
-                                    OutputFrame::Border,
-                                    Some((70, 56, 580, 448)),
-                                    cx,
-                                );
-                            });
-                            window.refresh();
-                        });
-                        settle(cx, 340).await;
-                        record_err(
-                            "05_markup_crop_dark",
-                            capture_hwnd(mk.hwnd, &out_dir_task.join("05_markup_crop_dark.png")),
-                        );
+                            &out_dir_task.join("05_markup_crop_dark.png"),
+                        ),
+                    );
 
-                        // 04: Frost Light with Shadow output frame
-                        let _ = mk.window.update(cx, |_, window, cx| {
-                            mk.view.update(cx, |v, cx| {
-                                v.set_look(light_look, cx);
-                                let _ = v.load_image(light_png.clone(), None, cx);
-                                v.seed_scene(
-                                    demo_marks.clone(),
-                                    Tool::Step,
-                                    OutputFrame::Shadow,
-                                    None,
-                                    cx,
-                                );
-                            });
-                            window.refresh();
-                        });
-                        settle(cx, 340).await;
-                        record_err(
-                            "04_markup_editor_light",
-                            capture_hwnd(mk.hwnd, &out_dir_task.join("04_markup_editor_light.png")),
-                        );
-
-                        let _ = mk.window.update(cx, |_, window, cx| {
-                            mk.view.update(cx, |v, cx| v.will_close(window, cx));
-                            window.remove_window();
-                        });
-                    } else if let Err(e) = opened {
-                        record_err("03_markup_editor_dark", Err(e));
-                    }
+                    record_err(
+                        "04_markup_editor_light",
+                        editor_shot(
+                            &light_desktop,
+                            demo_marks.clone(),
+                            |_| drive::pick(Tool::Step),
+                            &out_dir_task.join("04_markup_editor_light.png"),
+                        ),
+                    );
                 }
 
                 // ------------------------------------------------ 6: Pin Window (Dark)
                 {
-                    let pinned_png = render_scene_png(
-                        &dark_desktop,
-                        &demo_marks[..4],
-                        Some((70, 56, 570, 444)),
-                        OutputFrame::None,
-                    )
-                    .unwrap_or_else(|_| dark_png.clone());
+                    let pinned_png = pinned_picture(&dark_desktop, &demo_marks[..4], (70, 56, 570, 444))
+                        .unwrap_or_else(|| dark_png.clone());
 
                     let opened = cx.update(|cx| {
                         open_pin_window(
@@ -558,6 +506,47 @@ fn sample_annotations() -> Vec<Annotation> {
     );
 
     vec![spot, rect, arrow, hl, pix, step1, step2, step3, label]
+}
+
+/// The editor over `picture` with `marks` restored and what `steps` makes of the opened editor
+/// driven, its window's frame written to `path` as a PNG.
+fn editor_shot(
+    picture: &image::RgbaImage,
+    marks: Vec<Annotation>,
+    steps: impl FnOnce(&EditorView) -> Vec<EdEvent>,
+    path: &Path,
+) -> Result<(), String> {
+    let mut view = EditorView::over(picture.clone(), Screenshot::default())
+        .ok_or_else(|| "no editor window fits the picture".to_string())?;
+    view.overlay_mut().restore_ink(marks);
+    let events = steps(&view);
+    view.run(Vec::new());
+    view.run(events);
+    let png = view
+        .frame_png()
+        .ok_or_else(|| "the editor drew no frame".to_string())?;
+    std::fs::write(path, png).map_err(|e| format!("write {} failed: {e}", path.display()))
+}
+
+/// `area` (left, top, width, height) of `picture` as the editor accepts it with `marks` on it,
+/// as a PNG; `None` when the editor does not answer with a picture.
+fn pinned_picture(
+    picture: &image::RgbaImage,
+    marks: &[Annotation],
+    area: (u32, u32, u32, u32),
+) -> Option<Vec<u8>> {
+    let cut = image::imageops::crop_imm(picture, area.0, area.1, area.2, area.3).to_image();
+    let moved = marks
+        .iter()
+        .map(|mark| flashrail_core::markup::edit::translated(mark, -(area.0 as f32), -(area.1 as f32)))
+        .collect();
+    let mut view = EditorView::over(cut, Screenshot::default())?;
+    view.overlay_mut().restore_ink(moved);
+    view.run(drive::enter());
+    view.take_outcomes().into_iter().find_map(|outcome| match outcome {
+        OverlayOutcome::Accepted(done) => Some(scene::png_of(&done)),
+        _ => None,
+    })
 }
 
 /// The rendered scene as the capture editor's picture; blank when it did not decode.

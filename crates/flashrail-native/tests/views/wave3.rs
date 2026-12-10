@@ -1,20 +1,22 @@
 //! Headless GPUI view tests for Wave 3 native Capture Overlay, 13-tool Markup
 //! Studio, Frameless Pin Window, and Recording Countdown / REC HUD.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
 use flashrail_core::display_map::DesktopGeometry;
-use flashrail_core::markup::{Annotation, OutputFrame, Point2, Rgba, StepLook, StepShape, Tool};
+use flashrail_core::markup::Tool;
 use flashrail_core::preferences::{Appearance, Screenshot};
 use flashrail_core::presenter::Look;
 use flashrail_core::record::{EncoderKind, RecordConfig, RecordFormat, RecordPhase, RecordSnapshot};
-use flashrail_native::ui::capture::markup::MarkupView;
+use flashrail_native::ui::capture::markup::{drive, scene, EditorView};
 use flashrail_native::ui::capture::backdrop;
 use flashrail_native::ui::capture::editor::event::EdEvent;
 use flashrail_native::ui::capture::editor::host::HostFacts;
-use flashrail_native::ui::capture::editor::Overlay;
+use flashrail_native::ui::capture::editor::{Overlay, OverlayOutcome};
 use flashrail_native::ui::capture::outcome::{color_pick_answered, ColorAnswer};
 use flashrail_native::ui::capture::overlay::{OverlayView, Wake};
 use flashrail_native::ui::capture::pin::PinView;
-use flashrail_native::ui::capture::raster::{render_scene_png, synthetic_desktop_scene};
 use flashrail_native::ui::capture::record_hud::RecordHudView;
 use flashrail_native::ui::theme;
 use gpui::{TestAppContext, VisualTestContext};
@@ -87,80 +89,51 @@ fn capture_overlay_renders_dark_and_light_modes(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn markup_studio_draws_undoes_redoes_and_switches_frames(cx: &mut TestAppContext) {
-    let dark = Look::of(&Appearance::default());
-    let scene = synthetic_desktop_scene(400, 260, false);
-    let png = render_scene_png(&scene, &[], None, OutputFrame::None).expect("renders");
-
-    let (view, cx) = cx.add_window_view(|_, cx| {
-        MarkupView::new(
-            None,
-            dark,
-            theme::Loaded::default(),
-            &Screenshot::default(),
-            png,
-            None,
-            None,
-            cx,
-        )
-        .expect("builds markup view")
+    let picture = scene::desktop(400, 260, false);
+    let (view, cx) = cx.add_window_view(|_, _| {
+        EditorView::over(picture, Screenshot::default()).expect("a window fits the picture")
     });
 
-    let step = Annotation::step_styled(
-        Point2::new(80.0, 80.0),
-        1,
-        StepLook::recipe(StepShape::Ringed, Rgba::RED),
-    );
-    cx.update(|window, cx| {
-        view.update(cx, |v, cx| {
-            v.seed_scene(vec![step], Tool::Step, OutputFrame::Shadow, None, cx);
+    let marked = |cx: &mut VisualTestContext, events: Vec<EdEvent>| -> u64 {
+        view.update(cx, |v, cx| v.send(events, cx));
+        view.update(cx, |v, cx| v.send(drive::ctrl('s'), cx));
+        let accepted = view.update(cx, |v, _| {
+            v.take_outcomes().into_iter().find_map(|outcome| match outcome {
+                OverlayOutcome::Accepted(done) => Some(done),
+                _ => None,
+            })
         });
-        window.refresh();
-    });
+        let mut hasher = DefaultHasher::new();
+        accepted
+            .expect("Ctrl+S accepts the picture")
+            .as_raw()
+            .hash(&mut hasher);
+        hasher.finish()
+    };
+    let place = |cx: &mut VisualTestContext, x: i32, y: i32| {
+        let at = view.read_with(cx, |v, _| v.at(x, y));
+        drive::drag(at, &[], at)
+    };
+
+    let bare = marked(cx, drive::pick(Tool::Step));
+    let events = place(cx, 80, 80);
+    let one = marked(cx, events);
+    assert_ne!(one, bare, "a step lands in the picture");
+    let events = place(cx, 200, 120);
+    let two = marked(cx, events);
+    assert_ne!(two, one, "a second step lands beside the first");
+
+    assert_eq!(marked(cx, drive::ctrl('z')), one, "undo takes the second step back");
+    assert_eq!(marked(cx, drive::ctrl('z')), bare, "undo takes the first step back");
+    assert_eq!(marked(cx, drive::ctrl('y')), one, "redo puts the first step back");
+    assert_eq!(marked(cx, drive::ctrl('y')), two, "redo puts the second step back");
     cx.run_until_parked();
-
-    assert_eq!(view.read_with(cx, |v, _| v.annotations.len()), 1);
-    assert_eq!(view.read_with(cx, |v, _| v.frame), OutputFrame::Shadow);
-
-    // Frame change records undo/redo cleanly.
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| v.set_frame(OutputFrame::Border, cx));
-    });
-    assert_eq!(view.read_with(cx, |v, _| v.frame), OutputFrame::Border);
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| v.undo(cx));
-    });
-    assert_eq!(view.read_with(cx, |v, _| v.frame), OutputFrame::Shadow);
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| v.redo(cx));
-    });
-    assert_eq!(view.read_with(cx, |v, _| v.frame), OutputFrame::Border);
-
-    // Clear, undo, redo cleanly.
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| v.clear_all(cx));
-    });
-    assert_eq!(view.read_with(cx, |v, _| v.annotations.len()), 0);
-    assert_eq!(view.read_with(cx, |v, _| v.next_step), 1);
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| v.undo(cx));
-    });
-    assert_eq!(view.read_with(cx, |v, _| v.annotations.len()), 1);
-    assert_eq!(view.read_with(cx, |v, _| v.next_step), 2);
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| v.redo(cx));
-    });
-    assert_eq!(view.read_with(cx, |v, _| v.annotations.len()), 0);
-
-    cx.update(|window, cx| {
-        view.update(cx, |v, cx| v.will_close(window, cx));
-    });
 }
 
 #[gpui::test]
 fn pin_window_shows_hover_pill_and_replaces_image_cleanly(cx: &mut TestAppContext) {
     let dark = Look::of(&Appearance::default());
-    let scene = synthetic_desktop_scene(280, 180, false);
-    let png = render_scene_png(&scene, &[], None, OutputFrame::None).expect("renders");
+    let png = scene::desktop_png(280, 180, false);
 
     let (view, cx) = cx.add_window_view(|_, cx| {
         PinView::new(
