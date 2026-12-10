@@ -1,7 +1,6 @@
 //! Routes that leave the root: a summon for a view the native launcher does not draw, a command
 //! run by its id, and the settings, each named in place of the list or done.
 
-use flashrail_core::launcher::enter::not_drawn;
 use flashrail_core::presenter::Summon;
 use flashrail_native::ui::brain::{BrainCall, FakeBrain};
 use gpui::TestAppContext;
@@ -28,7 +27,11 @@ fn summoned_for(launcher: &mut Launcher, request: Summon) {
 fn a_summon_names_what_is_not_drawn_and_launches_the_rest(cx: &mut TestAppContext) {
     let mut launcher = open_over(cx, std::sync::Arc::new(FakeBrain::new()));
     summoned_for(&mut launcher, Summon::ActOn(Vec::new()));
-    assert_eq!(named(&mut launcher), Some(not_drawn("Acting on a selection")));
+    assert_eq!(named(&mut launcher), None);
+    assert!(launcher.view.read_with(launcher.cx, |v, _| matches!(
+        v.mode(),
+        flashrail_native::ui::launcher::LauncherMode::Selection(_)
+    )));
     summoned_for(&mut launcher, Summon::Switcher);
     assert_eq!(named(&mut launcher), None);
     assert!(launcher.view.read_with(launcher.cx, |v, _| matches!(

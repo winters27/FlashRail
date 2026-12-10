@@ -78,18 +78,37 @@ fn open() {
         "Enter on an answer did not copy it"
     );
 
-    let refused = run(row(
+    let script = run(row(
         "script:demo",
         "script",
         "Demo Script",
         "",
     ))
-    .expect("a view not drawn is refused, not failed");
+    .expect("Enter on a script opens the native script runner");
     assert_eq!(
-        refused.message,
-        "A script's arguments and output is not in FlashRail yet"
+        script.follow,
+        Follow::RunScript {
+            path: "Demo Script".to_string(),
+            title: "Demo Script".to_string(),
+            args: Vec::new(),
+        }
     );
-    assert_eq!(refused.follow, Follow::NotDrawn);
+
+    let ql = run(row(
+        "quicklink:gh",
+        "quicklink-arg",
+        "GitHub Search",
+        "https://github.com/search?q={query}",
+    ))
+    .expect("Enter on a quicklink with a hole prompts natively");
+    assert_eq!(
+        ql.follow,
+        Follow::FillQuicklink {
+            id: "GitHub Search".to_string(),
+            title: "GitHub Search".to_string(),
+            link: "https://github.com/search?q={query}".to_string(),
+        }
+    );
 
     let app_vol = run(row(
         "flashrail:appVolume",

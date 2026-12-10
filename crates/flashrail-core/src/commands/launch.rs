@@ -479,11 +479,12 @@ pub async fn search_destinations(
             .recent_with_prefix(MOVED_TO, 8)
     };
 
-    // Always. These are read off the disk rather than looked up, so a folder
-    // made a minute ago is here even though no index has seen it yet, and a
-    // folder somebody just made is exactly the one they are about to move
-    // something into.
-    let close_by = crate::files_ops::likely_destinations(recent, std::path::Path::new(&source));
+    let source_path = std::path::PathBuf::from(&source);
+    let close_by = tokio::task::spawn_blocking(move || {
+        crate::files_ops::likely_destinations(recent, &source_path)
+    })
+    .await
+    .unwrap_or_default();
 
     let typed = query.trim();
 
@@ -526,7 +527,7 @@ pub async fn search_destinations(
 
     Ok(folders
         .into_iter()
-        .filter(|folder| folder != &already_in)
+        .filter(|folder| !folder.eq_ignore_ascii_case(&already_in))
         .map(|folder| registry::SearchResult::from_record(registry::destination_record(&folder)))
         .collect())
 }

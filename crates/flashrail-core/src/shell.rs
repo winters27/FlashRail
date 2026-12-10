@@ -36,6 +36,7 @@
 //! letting an elevated run wear the same word as one that finished.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -280,8 +281,14 @@ pub enum Ended {
 /// Its own type rather than a bare `Notify` so a caller cannot accidentally
 /// pass the wrong channel, and so a run that nobody intends to cancel can be
 /// given [`Stop::never`] and read as deliberate.
+#[derive(Default)]
+struct StopInner {
+    stopped: AtomicBool,
+    notify: Notify,
+}
+
 #[derive(Clone, Default)]
-pub struct Stop(Arc<Notify>);
+pub struct Stop(Arc<StopInner>);
 
 impl Stop {
     pub fn new() -> Self {
@@ -294,7 +301,20 @@ impl Stop {
     }
 
     pub fn stop(&self) {
-        self.0.notify_waiters();
+        self.0.stopped.store(true, Ordering::SeqCst);
+        self.0.notify.notify_waiters();
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.0.stopped.load(Ordering::SeqCst)
+    }
+
+    async fn cancelled(&self) {
+        let notified = self.0.notify.notified();
+        if self.is_stopped() {
+            return;
+        }
+        notified.await;
     }
 }
 
@@ -608,6 +628,17 @@ pub async fn run(
     let started = Instant::now();
     somewhere_to_run(setup.cwd)?;
 
+    if stop.is_stopped() {
+        return Ok(Ran {
+            stdout: String::new(),
+            stderr: String::new(),
+            code: None,
+            truncated: false,
+            ended: Ended::Cancelled,
+            took_ms: started.elapsed().as_millis() as u64,
+        });
+    }
+
     // Its own path from here. None of the limits below exist for an elevated
     // run, and pretending otherwise would mean a deadline that never fires
     // and a stop button that does nothing.
@@ -671,7 +702,7 @@ pub async fn run(
             let _ = child.kill().await;
             (Ended::TimedOut, None)
         }
-        _ = stop.0.notified() => {
+        _ = stop.cancelled() => {
             drop(job);
             let _ = child.kill().await;
             (Ended::Cancelled, None)
@@ -1191,6 +1222,22 @@ mod tests {
             started.elapsed() < Duration::from_secs(10),
             "it waited for the command rather than for the deadline",
         );
+    }
+
+    #[tokio::test]
+    async fn stopping_before_run_returns_cancelled_without_spawning() {
+        let stop = Stop::new();
+        stop.stop();
+        let (_dir, path) = script("ping -n 30 127.0.0.1 >nul");
+        let started = Instant::now();
+        let ran = run(
+            &Setup::new(Shell::Cmd, &path).within(Duration::from_secs(30)),
+            &stop,
+        )
+        .await
+        .expect("ran");
+        assert_eq!(ran.ended, Ended::Cancelled);
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[tokio::test]

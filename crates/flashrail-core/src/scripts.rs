@@ -466,16 +466,29 @@ pub fn read(path: &Path) -> Option<Script> {
 /// should say "branch". A declared argument with no placeholder still has to
 /// be asked for, and "argument 2" is at least honest about which one it is;
 /// leaving it blank would be a prompt with nothing above it.
-pub fn asks(script: &Script) -> Vec<String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptArgSpec {
+    pub name: String,
+    pub optional: bool,
+}
+
+pub fn ask_specs(script: &Script) -> Vec<ScriptArgSpec> {
     script
         .arguments
         .iter()
         .enumerate()
-        .map(|(at, argument)| match argument.placeholder.trim() {
-            "" => format!("argument {}", at + 1),
-            said => said.to_string(),
+        .map(|(at, argument)| ScriptArgSpec {
+            name: match argument.placeholder.trim() {
+                "" => format!("argument {}", at + 1),
+                said => said.to_string(),
+            },
+            optional: argument.optional,
         })
         .collect()
+}
+
+pub fn asks(script: &Script) -> Vec<String> {
+    ask_specs(script).into_iter().map(|s| s.name).collect()
 }
 
 /// Every script command in these folders, one level deep.

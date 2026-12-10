@@ -4628,6 +4628,7 @@
         "launcher::rows::tests::keeping_the_selection_while_the_list_changes::nothing_held_starts_where_it_was_if_that_still_exists",
         "launcher::rows::tests::next_and_previous_wrap_and_a_screen_stops_at_the_ends",
         "launcher::rows::tests::nothing_found_names_the_word_typed_and_only_when_there_is_one",
+        "launcher::rows::tests::selection_rows_maps_files_text_clipboard_and_reminders_faithfully",
         "launcher::updates::tests::a_bar_is_filled_still_or_swept",
         "launcher::updates::tests::a_press_applies_waits_or_opens_the_store",
         "launcher::updates::tests::an_installs_progress_reads_as_v048s",
@@ -5269,6 +5270,7 @@
         "shell::tests::somewhere_to_run_it::a_folder_that_is_not_there_is_named_rather_than_numbered",
         "shell::tests::somewhere_to_run_it::a_real_folder_is_fine",
         "shell::tests::somewhere_to_run_it::no_folder_named_is_not_a_problem",
+        "shell::tests::stopping_before_run_returns_cancelled_without_spawning",
         "shell::tests::stopping_one_kills_it_rather_than_leaving_it",
         "shell::tests::the_cmd_line::a_metacharacter_in_an_argument_cannot_start_a_second_command",
         "shell::tests::the_cmd_line::a_quote_inside_an_argument_is_doubled_rather_than_ending_it",
@@ -8198,6 +8200,7 @@
         "ui::events::tests::each_of_the_seven_reaches_its_own_slot",
         "ui::events::tests::extension_ui_events_arrive_losslessly_in_fifo_order",
         "ui::events::tests::no_subscription_is_an_intent",
+        "ui::events::tests::script_done_events_arrive_losslessly_in_fifo_order",
         "ui::glaze::tests::a_faces_light_is_drawn_in_flat_bands_a_level_apart",
         "ui::glaze::tests::a_masked_layer_is_banded_along_its_mask",
         "ui::glaze::tests::a_shadows_blur_is_the_stylesheets_halved",
@@ -8275,6 +8278,9 @@
         "ui::tray_menu::tests::the_menu_opens_above_a_bottom_taskbar_and_stays_on_screen",
         "ui::tray_menu::tests::the_record_row_follows_the_recording_from_the_press_to_the_finish",
         "ui::tray_menu::tests::the_update_row_follows_what_is_known",
+        "ui::wave4c::tests::layout_diagram_geometry_never_panics_on_extreme_or_non_finite_coords",
+        "ui::wave4c::tests::quicklink_preview_encodes_urls_and_leaves_paths_plain",
+        "ui::wave4c::tests::rename_validation_rejects_empty_dots_reserved_and_forbidden_chars",
         "ui::welcome::tests::welcome_state_clamps_navigation_to_real_step_count"
       ],
       "ignored": [
@@ -8647,7 +8653,16 @@
         "wave4b::extension_list_renders_filters_dropdown_paginates_actions_and_unloads",
         "wave4b::file_picker_summon_before_resolve_and_builtin_callback_error_guard",
         "wave4b::permission_card_enforces_settle_guard_and_root_ctrl_comma_deep_links",
-        "wave4b::summon_run_opens_extension_view_natively"
+        "wave4b::summon_run_opens_extension_view_natively",
+        "wave4c::act_on_selection_auto_opens_panel_for_single_and_stays_closed_for_multiple",
+        "wave4c::move_destination_and_layout_picker_defer_enter_while_loading",
+        "wave4c::panel_rename_move_alias_and_layout_picker_flows_work_end_to_end",
+        "wave4c::prompt_shift_tab_preserves_drafts_and_never_exits_at_step_zero",
+        "wave4c::quicklink_and_multifield_snippet_with_step_back_work_natively",
+        "wave4c::script_args_output_early_completion_cancel_copy_and_rerun_work",
+        "wave4c::script_early_done_pre_job_cancel_and_reset_on_summon_preservation",
+        "wave4c::selection_defers_loading_updates_paths_on_rename_and_supports_undo",
+        "wave4c::switcher_actions_include_window_layout_and_return_to_switcher"
       ],
       "ignored": []
     },

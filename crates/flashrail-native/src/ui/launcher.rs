@@ -534,6 +534,11 @@ pub enum LauncherMode {
     Welcome(crate::ui::welcome::WelcomeState),
     KeySheet(crate::ui::welcome::KeySheetState),
     Extension(Box<crate::ui::extension::ExtensionState>),
+    Prompt(crate::ui::wave4c::PromptState),
+    ScriptOutput(crate::ui::wave4c::ScriptOutputState),
+    MoveDestination(crate::ui::wave4c::MoveDestState),
+    LayoutPicker(crate::ui::wave4c::LayoutPickerState),
+    Selection(crate::ui::wave4c::SelectionState),
 }
 
 pub struct LauncherView {
@@ -625,7 +630,7 @@ pub struct LauncherView {
     pub(crate) panel: Option<Panel>,
     panel_field: Entity<InputState>,
     /// The last action's undo, and the field's text it was offered with.
-    undo: Option<(u64, String)>,
+    pub(crate) undo: Option<(u64, String)>,
     /// The queries searched before, most recent first, and where Up has walked to in them.
     past: Vec<String>,
     walked: history::Walked,
@@ -783,6 +788,10 @@ pub struct LauncherView {
     pub(crate) ext_images_to_drop: Vec<Arc<gpui_kit::Image>>,
     pub(crate) pending_root_field_reset: bool,
     pub(crate) permission_ask: Option<crate::ui::extension::PermissionAskState>,
+    pub(crate) early_script_done:
+        std::collections::VecDeque<flashrail_core::commands::scripts::Finished>,
+    pub(crate) wave4c_seq: u64,
+    pub(crate) undo_selection: Option<(u64, Vec<flashrail_core::object::Object>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1015,6 +1024,13 @@ impl LauncherView {
                             LauncherMode::Switcher(_) => view.switcher_query_changed(cx),
                             LauncherMode::Welcome(_) | LauncherMode::KeySheet(_) => {}
                             LauncherMode::Extension(_) => view.extension_query_changed(cx),
+                            LauncherMode::Prompt(_) => view.prompt_query_changed(cx),
+                            LauncherMode::ScriptOutput(_) => {}
+                            LauncherMode::MoveDestination(_) => {
+                                view.move_destination_query_changed(cx)
+                            }
+                            LauncherMode::LayoutPicker(_) => view.layout_picker_query_changed(cx),
+                            LauncherMode::Selection(_) => view.selection_query_changed(cx),
                         }
                     }
                 })
@@ -1182,6 +1198,9 @@ impl LauncherView {
             ext_images_to_drop: Vec::new(),
             pending_root_field_reset: false,
             permission_ask: None,
+            early_script_done: std::collections::VecDeque::new(),
+            wave4c_seq: 0,
+            undo_selection: None,
             _subscriptions: vec![changed, composed, filtered, activated],
         };
         view.read_keys(cx);
@@ -1880,19 +1899,94 @@ impl LauncherView {
                 return;
             }
         }
+        if matches!(&self.mode, LauncherMode::Prompt(_)) {
+            self.prompt_step_back(true, window, cx);
+            return;
+        }
+        if let LauncherMode::MoveDestination(s) = &self.mode {
+            if s.busy {
+                return;
+            }
+            let target = s.return_to.clone();
+            match target {
+                crate::ui::wave4c::ReturnTarget::Selection(objs) => {
+                    self.open_selection(objs, false, window, cx);
+                    return;
+                }
+                crate::ui::wave4c::ReturnTarget::Switcher => {
+                    self.open_switcher(window, cx);
+                    return;
+                }
+                crate::ui::wave4c::ReturnTarget::Root => {}
+            }
+        }
+        if let LauncherMode::LayoutPicker(s) = &self.mode {
+            if s.busy {
+                return;
+            }
+            let target = s.return_to.clone();
+            match target {
+                crate::ui::wave4c::ReturnTarget::Selection(objs) => {
+                    self.open_selection(objs, false, window, cx);
+                    return;
+                }
+                crate::ui::wave4c::ReturnTarget::Switcher => {
+                    self.open_switcher(window, cx);
+                    return;
+                }
+                crate::ui::wave4c::ReturnTarget::Root => {}
+            }
+        }
+        if matches!(&self.mode, LauncherMode::ScriptOutput(_)) {
+            self.script_output_stop_or_exit(window, cx);
+            return;
+        }
+        if let LauncherMode::Selection(s) = &mut self.mode {
+            if s.busy {
+                return;
+            }
+            if s.panel_open {
+                let focus_field = s.all_rows.len() > 1;
+                s.panel_open = false;
+                s.panel_filter.clear();
+                s.hovered_action = None;
+                if focus_field {
+                    self.field.update(cx, |field, cx| field.focus(window, cx));
+                }
+                cx.notify();
+                return;
+            }
+        }
         if self.key_sheet_return_to_welcome(cx) {
             return;
         }
         self.exit_subview_to_root(window, cx);
     }
 
-    /// Exits an embedded sub-view back to the root search list, restoring the placeholder
-    /// and clearing the query.
+    pub(crate) fn next_wave4c_gen(&mut self) -> u64 {
+        self.wave4c_seq += 1;
+        self.wave4c_seq
+    }
+
     pub(crate) fn exit_subview_to_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.exit_subview_to_root_with(None, None, window, cx);
+    }
+
+    pub(crate) fn exit_subview_to_root_with(
+        &mut self,
+        status: Option<String>,
+        undo: Option<(u64, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.leave_current_mode(window, cx);
         self.mode = LauncherMode::Root;
         self.subview_back_hover = false;
-        self.status.clear();
+        self.status = status.unwrap_or_default();
+        self.undo_selection = None;
+        if let Some(u) = undo {
+            self.undo = Some(u);
+        }
         self.field.update(cx, |field, cx| {
             field.set_value("", window, cx);
             field.set_placeholder(PLACEHOLDER, window, cx);
@@ -1909,6 +2003,9 @@ impl LauncherView {
     /// Clears the query, open sub-views/menus, and selection back to the top of the root list
     /// when `hotkey.resetOnSummon` is enabled.
     fn reset_to_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(&self.mode, LauncherMode::ScriptOutput(_)) {
+            return;
+        }
         if let LauncherMode::Extension(ext) = &mut self.mode {
             let picking = ext.picking_files;
             let preserved = std::mem::take(&mut ext.preserve_across_picker_summon);
@@ -1957,6 +2054,7 @@ impl LauncherView {
         self.away = false;
         self.closing = None;
         self.favorite_at = None;
+        self.undo_selection = None;
         if let LauncherMode::Extension(ext) = &mut self.mode {
             if !ext.picking_files {
                 ext.preserve_across_picker_summon = false;
@@ -2040,6 +2138,10 @@ impl LauncherView {
             }
             flashrail_core::presenter::Summon::Welcome => {
                 self.open_welcome(window, cx);
+                return;
+            }
+            flashrail_core::presenter::Summon::ActOn(objects) => {
+                self.open_selection(objects.clone(), true, window, cx);
                 return;
             }
             flashrail_core::presenter::Summon::Run(_) => {}
@@ -2166,13 +2268,18 @@ impl LauncherView {
         self.brain.open_settings(section);
     }
 
+    pub(crate) fn uses_modal_focus(&self) -> bool {
+        self.card.is_some()
+            || self.permission_ask.is_some()
+            || matches!(&self.mode, LauncherMode::Extension(ext) if ext.actions_open || ext.dropdown_open)
+            || matches!(&self.mode, LauncherMode::Selection(s) if s.panel_open || s.all_rows.len() <= 1)
+            || matches!(&self.mode, LauncherMode::ScriptOutput(_))
+    }
+
     /// The field focused, and its text selected so the next key replaces it, unless
     /// `hotkey.selectQueryOnSummon` is off.
     pub fn take_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.card.is_some()
-            || self.permission_ask.is_some()
-            || matches!(&self.mode, LauncherMode::Extension(ext) if ext.actions_open || ext.dropdown_open)
-        {
+        if self.uses_modal_focus() {
             window.focus(&self.card_focus, cx);
             cx.notify();
             return;
@@ -2213,6 +2320,7 @@ impl LauncherView {
         self.away = false;
         self.closing = None;
         self.favorite_at = None;
+        self.undo_selection = None;
         // An Enter held for an answer opens nothing once the launcher is put away (CB3 M4).
         self.open_when_shown = None;
         self.open_when_files = None;
@@ -2263,6 +2371,10 @@ impl LauncherView {
                 | LauncherMode::NamingWorkspace(_)
                 | LauncherMode::Switcher(_)
                 | LauncherMode::KeySheet(_)
+                | LauncherMode::Prompt(_)
+                | LauncherMode::MoveDestination(_)
+                | LauncherMode::LayoutPicker(_)
+                | LauncherMode::Selection(_)
         ) || matches!(
             &self.mode,
             LauncherMode::ListSubview(s) if !s.kind.resumes_on_summon()
@@ -2340,11 +2452,18 @@ impl LauncherView {
                     state.hovered_action = None;
                     state.hovered_dropdown = None;
                 }
+                LauncherMode::ScriptOutput(state) => {
+                    state.hovered_action = None;
+                }
                 LauncherMode::Root
                 | LauncherMode::Emoji(_)
                 | LauncherMode::NamingWorkspace(_)
                 | LauncherMode::Switcher(_)
-                | LauncherMode::KeySheet(_) => {}
+                | LauncherMode::KeySheet(_)
+                | LauncherMode::Prompt(_)
+                | LauncherMode::MoveDestination(_)
+                | LauncherMode::LayoutPicker(_)
+                | LauncherMode::Selection(_) => {}
             }
         }
         self.pointer_row = None;
@@ -4370,6 +4489,15 @@ impl LauncherView {
             Follow::OpenWidgets => self.open_widgets(window, cx),
             Follow::OpenStore { updates } => self.open_store(updates, window, cx),
             Follow::OpenExtension(launch) => self.open_extension(launch, window, cx),
+            Follow::FillQuicklink { id, title, link } => {
+                self.open_quicklink_prompt(id, title, link, window, cx)
+            }
+            Follow::FillSnippet { id, title, fields } => {
+                self.open_snippet_prompt(id, title, fields, window, cx)
+            }
+            Follow::RunScript { path, title, args } => {
+                self.open_script_flow(path, title, args, window, cx)
+            }
             // Drawn in place of the list before this is reached.
             Follow::NotDrawn => {}
         }
@@ -4480,7 +4608,7 @@ impl LauncherView {
     }
 
     /// Runs the panel's entry at `at` on the selected row, and closes the panel.
-    fn run_entry(&mut self, at: usize, cx: &mut Context<Self>) {
+    fn run_entry(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.panel = None;
         cx.notify();
         let (Some(entry), Some(row)) = (
@@ -4491,6 +4619,16 @@ impl LauncherView {
         };
         if entry.primary {
             self.open_selected(cx);
+            return;
+        }
+        if let Some(flow) = panel::inline_flow(&entry.id) {
+            self.open_panel_flow(
+                flow,
+                row,
+                crate::ui::wave4c::ReturnTarget::Root,
+                window,
+                cx,
+            );
             return;
         }
         if let Some(view) = panel::view_of(&entry.id) {
@@ -4525,7 +4663,7 @@ impl LauncherView {
     }
 
     /// Takes back the last action, while what it was done with is still in the field.
-    fn take_back(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn take_back(&mut self, cx: &mut Context<Self>) -> bool {
         let query = self.query(cx);
         let Some((id, _)) = self.undo.take_if(|(_, said_for)| *said_for == query) else {
             return false;
@@ -4535,10 +4673,17 @@ impl LauncherView {
             polled("what an undo did", async move {
                 let said = answer.await;
                 let _ = view.update(cx, |view, cx| {
-                    view.status = match said {
-                        Ok(message) => message,
-                        Err(why) => footer::sentence(&why),
-                    };
+                    match said {
+                        Ok(message) => {
+                            view.status = message;
+                            if let Some((_, prev_objects)) =
+                                view.undo_selection.take_if(|(uid, _)| *uid == id)
+                            {
+                                view.restore_selection_objects(prev_objects, cx);
+                            }
+                        }
+                        Err(why) => view.status = footer::sentence(&why),
+                    }
                     cx.notify();
                 });
             })
@@ -4578,7 +4723,7 @@ impl LauncherView {
             PanelKey::Select(at) => open.selected = at,
             PanelKey::Run(at) => {
                 if let Some(entry) = shown.get(at).copied() {
-                    self.run_entry(entry, cx);
+                    self.run_entry(entry, window, cx);
                 }
                 self.filter_let_go(window, cx);
             }
@@ -4699,6 +4844,11 @@ impl LauncherView {
         self.menu = None;
         self.panel = None;
         self.hint = None;
+        if let LauncherMode::Selection(s) = &mut self.mode {
+            s.panel_open = false;
+            s.panel_filter.clear();
+            s.hovered_action = None;
+        }
         cx.notify();
     }
 
@@ -4734,9 +4884,7 @@ impl LauncherView {
     /// card's settle; and a card with a deadline repaints once a second while shown, nothing
     /// otherwise.
     fn card_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let modal_focus = self.card.is_some()
-            || self.permission_ask.is_some()
-            || matches!(&self.mode, LauncherMode::Extension(ext) if ext.actions_open || ext.dropdown_open);
+        let modal_focus = self.uses_modal_focus();
         if self.up {
             if modal_focus {
                 if !self.card_focus.is_focused(window) {
@@ -4803,7 +4951,7 @@ impl LauncherView {
 
     /// Whether what a summon gives the keyboard to has it: the field, or a card that is up.
     pub fn keyboard_taken(&self, window: &Window, cx: &gpui_kit::App) -> bool {
-        if self.card.is_some() || self.permission_ask.is_some() {
+        if self.uses_modal_focus() {
             self.card_focus.is_focused(window)
         } else {
             self.field_focused(window, cx)
@@ -5168,6 +5316,13 @@ impl LauncherView {
             LauncherMode::Welcome(_) => return self.welcome_key(&input, window, cx),
             LauncherMode::KeySheet(_) => return self.key_sheet_key(&input, window, cx),
             LauncherMode::Extension(_) => return self.extension_key(&input, window, cx),
+            LauncherMode::Prompt(_) => return self.prompt_key(&input, window, cx),
+            LauncherMode::ScriptOutput(_) => return self.script_output_key(&input, window, cx),
+            LauncherMode::MoveDestination(_) => {
+                return self.move_destination_key(&input, window, cx)
+            }
+            LauncherMode::LayoutPicker(_) => return self.layout_picker_key(&input, window, cx),
+            LauncherMode::Selection(_) => return self.selection_key(&input, window, cx),
             LauncherMode::Root => {}
         }
         // The keyboard on the bar's favorites: the arrows walk them, Enter opens, Escape goes
@@ -5201,7 +5356,7 @@ impl LauncherView {
                 return true;
             }
             Route::Action(at) => {
-                self.run_entry(at, cx);
+                self.run_entry(at, window, cx);
                 return true;
             }
             Route::Outcome => {}
@@ -7315,6 +7470,7 @@ impl LauncherView {
         let action_panel = panel_drawn
             .map(|drawn| self.panel_element(height, across, drawn.state, drawn.shown, cx));
         let ext_popovers = self.render_extension_popovers(height, &colours, cx);
+        let selection_popover = self.render_selection_popover(colours, cx);
         let tooltip = self.tooltip(window, cx);
         let window_width = f32::from(window.viewport_size().width);
         let card = self.card_element(height, window_width, cx);
@@ -7417,6 +7573,11 @@ impl LauncherView {
             LauncherMode::KeySheet(s) if s.return_to_welcome.is_some() => Some("Welcome"),
             LauncherMode::KeySheet(_) => Some("Search"),
             LauncherMode::Extension(ext) => Some(if ext.nav_depth > 1 { "Back" } else { "Search" }),
+            LauncherMode::Prompt(p) => Some(p.kind.crumb_label()),
+            LauncherMode::ScriptOutput(_) => Some("Script"),
+            LauncherMode::MoveDestination(_) => Some("Move"),
+            LauncherMode::LayoutPicker(_) => Some("Layout"),
+            LauncherMode::Selection(_) => Some("Selection"),
         };
         let subview_header_right: Option<AnyElement> = match &self.mode {
             LauncherMode::Root => None,
@@ -7429,6 +7590,11 @@ impl LauncherView {
             LauncherMode::Switcher(_) => Some(self.render_switcher_header_right(&colours, cx)),
             LauncherMode::Welcome(_) | LauncherMode::KeySheet(_) => None,
             LauncherMode::Extension(_) => Some(self.render_extension_header_right(&colours, cx)),
+            LauncherMode::Prompt(_)
+            | LauncherMode::ScriptOutput(_)
+            | LauncherMode::MoveDestination(_)
+            | LauncherMode::LayoutPicker(_)
+            | LauncherMode::Selection(_) => None,
         };
         let subview_body: Option<AnyElement> = match &self.mode {
             LauncherMode::Root => None,
@@ -7444,6 +7610,11 @@ impl LauncherView {
             LauncherMode::Extension(_) => {
                 Some(self.render_extension(viewport, window_width, &colours, window, cx))
             }
+            LauncherMode::Prompt(_) => Some(self.render_prompt(colours, cx)),
+            LauncherMode::ScriptOutput(_) => Some(self.render_script_output(colours, cx)),
+            LauncherMode::MoveDestination(_) => Some(self.render_move_destination(colours, cx)),
+            LauncherMode::LayoutPicker(_) => Some(self.render_layout_picker(colours, cx)),
+            LauncherMode::Selection(_) => Some(self.render_selection(colours, cx)),
         };
         let subview_chin: Option<AnyElement> = match &self.mode {
             LauncherMode::Root => None,
@@ -7456,7 +7627,12 @@ impl LauncherView {
             LauncherMode::ListSubview(_)
             | LauncherMode::NamingWorkspace(_)
             | LauncherMode::Widgets(_)
-            | LauncherMode::Store(_) => None,
+            | LauncherMode::Store(_)
+            | LauncherMode::Prompt(_)
+            | LauncherMode::ScriptOutput(_)
+            | LauncherMode::MoveDestination(_)
+            | LauncherMode::LayoutPicker(_)
+            | LauncherMode::Selection(_) => None,
         };
         let in_subview = subview_label.is_some();
         let back_hover = self.subview_back_hover;
@@ -7601,6 +7777,13 @@ impl LauncherView {
                             LauncherMode::Welcome(_) => Some("Welcome to FlashRail".to_string()),
                             LauncherMode::KeySheet(_) => Some("Keyboard shortcuts".to_string()),
                             LauncherMode::Extension(ext) => ext.static_header_title(),
+                            LauncherMode::ScriptOutput(s) => Some(s.title.clone()),
+                            LauncherMode::Selection(s) if s.all_rows.len() == 1 => {
+                                Some(format!("Act on {}", s.all_rows[0].title))
+                            }
+                            LauncherMode::Selection(s) if s.all_rows.is_empty() => {
+                                Some("Act on selection".to_string())
+                            }
                             _ => None,
                         };
                         if let Some(title) = static_header {
@@ -7757,6 +7940,7 @@ impl LauncherView {
                 this.children(menu)
                     .children(action_panel)
                     .children(ext_popovers)
+                    .children(selection_popover)
             })
             // Over the rows and the popovers, under nothing but the tooltip.
             .children(card)
@@ -7892,7 +8076,7 @@ impl LauncherView {
         keys: Vec<String>,
         words: SharedString,
         (ink, weight): (Hsla, FontWeight),
-        pressed: Option<fn(&mut LauncherView, &mut Context<LauncherView>)>,
+        pressed: Option<fn(&mut LauncherView, &mut Window, &mut Context<LauncherView>)>,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
         let colours = self.colours;
@@ -7927,8 +8111,8 @@ impl LauncherView {
             .child(div().whitespace_nowrap().child(words));
         let element = self.pointed_at(id, element, cx);
         match pressed {
-            Some(pressed) => element.on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                guard("a press on the footer", || pressed(view, cx))
+            Some(pressed) => element.on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                guard("a press on the footer", || pressed(view, window, cx))
             })),
             None => element,
         }
@@ -8044,11 +8228,11 @@ impl LauncherView {
                 vec![footer::legend("Enter")],
                 SharedString::from(words.into_owned()),
                 (colours.text, FontWeight::MEDIUM),
-                Some(|view, cx| {
+                Some(|view, window, cx| {
                     if let Some(at) = view.menu {
                         view.run_menu(at, cx);
                     } else if let Some(at) = view.panel_highlighted() {
-                        view.run_entry(at, cx);
+                        view.run_entry(at, window, cx);
                     } else {
                         view.open_selected(cx);
                     }
@@ -8064,7 +8248,7 @@ impl LauncherView {
                     chord.clone(),
                     "Actions".into(),
                     (colours.footer, FontWeight::NORMAL),
-                    Some(|view, cx| view.toggle_panel(cx)),
+                    Some(|view, _, cx| view.toggle_panel(cx)),
                     cx,
                 )
             });
@@ -8406,7 +8590,7 @@ impl LauncherView {
     /// with the `chosen` ink laid over it at `lit` (0 to 1), a picture per ink rather than one
     /// per frame of a change; a weight up on the dark themes, where a thin light line on a dark
     /// face breaks into dots.
-    fn popover_glyph(
+    pub(crate) fn popover_glyph(
         &mut self,
         path: Option<&'static str>,
         size: f32,
@@ -8453,7 +8637,7 @@ impl LauncherView {
 
     /// A popover's rim and highlight, laid over its rows so a selected row's fill cannot cover
     /// them: `across` wide and about `tall` high.
-    fn popover_light(&self, across: f32, tall: f32) -> [gpui_kit::Div; 2] {
+    pub(crate) fn popover_light(&self, across: f32, tall: f32) -> [gpui_kit::Div; 2] {
         let glaze = self.colours.glaze;
         [
             glaze.menu_rim(self.menu_radius(), tall),
@@ -8462,7 +8646,7 @@ impl LauncherView {
     }
 
     /// A popover's corners: Spectral's are less round (SECTION-CE 2.2).
-    fn menu_radius(&self) -> f32 {
+    pub(crate) fn menu_radius(&self) -> f32 {
         if self.colours.spectral.is_some() {
             SPECTRAL_MENU_RADIUS
         } else {
@@ -8594,10 +8778,10 @@ impl LauncherView {
                             },
                         ))
                         .on_click(cx.listener(
-                            move |view, _: &ClickEvent, _, cx| {
+                            move |view, _: &ClickEvent, window, cx| {
                                 guard("a press on the action panel", || {
                                     if view.panel.is_some() {
-                                        view.run_entry(index, cx)
+                                        view.run_entry(index, window, cx)
                                     }
                                 })
                             },

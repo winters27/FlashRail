@@ -214,6 +214,9 @@ impl PanelId {
         if trimmed == "history" {
             return Some((PanelId::Dictation, Some(RowAnchor::DictationTranscripts)));
         }
+        if trimmed == "layouts" || trimmed == "shortcuts:layouts" {
+            return Some((PanelId::Shortcuts, Some(RowAnchor::ShortcutsCustomLayouts)));
+        }
         if trimmed.starts_with("extensions:") {
             return Some((PanelId::Extensions, Some(RowAnchor::ExtensionsInstalled)));
         }

@@ -434,11 +434,14 @@ pub async fn paste_snippet_filled(
     id: String,
     values: std::collections::BTreeMap<String, String>,
 ) -> Result<String, String> {
-    let expansion = expand_snippet(core, id, Some(values))?;
-
-    core.platform
-        .set_clipboard_text(&expansion.text)
-        .map_err(|err| format!("Could not copy the snippet: {err}"))?;
+    tokio::task::spawn_blocking(move || {
+        let expansion = expand_snippet(core, id, Some(values))?;
+        core.platform
+            .set_clipboard_text(&expansion.text)
+            .map_err(|err| format!("Could not copy the snippet: {err}"))
+    })
+    .await
+    .map_err(|err| format!("Could not prepare the snippet: {err}"))??;
 
     crate::dictation::paste::deliver(core).await;
     Ok("Pasted".to_string())

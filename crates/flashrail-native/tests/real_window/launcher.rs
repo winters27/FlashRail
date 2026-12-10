@@ -1414,7 +1414,14 @@ impl Brain for Counting {
         self.inner.actions(row)
     }
     fn run_action(&self, id: String, row: Row) -> Answer<Result<(String, Option<u64>), String>> {
-        // Recorded only, so no case acts on a real program or file.
+        self.run_action_with_arg(id, row, None)
+    }
+    fn run_action_with_arg(
+        &self,
+        id: String,
+        row: Row,
+        _argument: Option<String>,
+    ) -> Answer<Result<(String, Option<u64>), String>> {
         self.opened
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -1682,6 +1689,43 @@ impl Brain for Counting {
     }
     fn ai_decide(&self, id: String, allowed: bool) {
         self.inner.ai_decide(id, allowed)
+    }
+    fn open_quicklink(&self, id: String, query: String) -> Answer<Result<String, String>> {
+        self.opened
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((format!("quicklink:{id}"), query));
+        Box::pin(std::future::ready(Ok(String::new())))
+    }
+    fn paste_snippet_filled(
+        &self,
+        id: String,
+        _values: std::collections::BTreeMap<String, String>,
+    ) -> Answer<Result<String, String>> {
+        self.opened
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((format!("snippet:{id}"), String::new()));
+        Box::pin(std::future::ready(Ok("Pasted".to_string())))
+    }
+    fn run_script(&self, path: String, _args: Vec<String>) -> Answer<Result<String, String>> {
+        self.opened
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((format!("script:{path}"), String::new()));
+        Box::pin(std::future::ready(Ok("job0".to_string())))
+    }
+    fn cancel_script(&self, _job: String) -> bool {
+        true
+    }
+    fn search_destinations(&self, query: String, source: String) -> Answer<Result<Vec<Row>, String>> {
+        self.inner.search_destinations(query, source)
+    }
+    fn window_layouts(&self) -> Answer<Vec<flashrail_core::layouts::Layout>> {
+        self.inner.window_layouts()
+    }
+    fn copy_text(&self, _text: String) -> Answer<Result<(), String>> {
+        Box::pin(std::future::ready(Ok(())))
     }
 }
 

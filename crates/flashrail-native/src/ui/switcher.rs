@@ -28,7 +28,6 @@ const LIST_PAD_X: f32 = 8.0;
 const PREVIEW_STRIP_WIDTH: f32 = 280.0;
 const PREVIEW_SETTLE_MS: u64 = 90;
 const PRIMARY_WINDOW_ACTION: &str = "flashrail.window.focus";
-const LAYOUT_WINDOW_ACTION: &str = "flashrail.window.layout";
 
 /// Interactive state for the embedded native Window Switcher.
 pub struct SwitcherState {
@@ -304,6 +303,8 @@ impl LauncherView {
             self.mode = LauncherMode::Switcher(SwitcherState::new());
         }
         self.status.clear();
+        self.undo = None;
+        self.undo_selection = None;
         self.clear_not_drawn(cx);
         self.field.update(cx, |field, cx| {
             field.set_value("", window, cx);
@@ -525,10 +526,7 @@ impl LauncherView {
                         state.actions_loading = false;
                         match res {
                             Ok(actions) => {
-                                state.panel_actions = actions
-                                    .into_iter()
-                                    .filter(|a| a.id != LAYOUT_WINDOW_ACTION)
-                                    .collect();
+                                state.panel_actions = actions;
                                 state.action_selected = 0;
                             }
                             Err(err) => {
@@ -594,7 +592,18 @@ impl LauncherView {
     ) -> bool {
         let actions_open = matches!(&self.mode, LauncherMode::Switcher(s) if s.actions_open);
         if actions_open {
-            return self.switcher_actions_key(input, cx);
+            return self.switcher_actions_key(input, window, cx);
+        }
+
+        if input.ctrl
+            && !input.alt
+            && !input.shift
+            && !input.meta
+            && input.key.eq_ignore_ascii_case("z")
+            && self.selection(cx).is_empty()
+            && self.take_back(cx)
+        {
+            return true;
         }
 
         let is_actions_chord = self.keys.navigation.get(&input.chord) == Some(&Move::Actions)
@@ -675,7 +684,12 @@ impl LauncherView {
         true
     }
 
-    fn switcher_actions_key(&mut self, input: &KeyInput, cx: &mut Context<Self>) -> bool {
+    fn switcher_actions_key(
+        &mut self,
+        input: &KeyInput,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let nav = self.keys.navigation.get(&input.chord).copied();
         if nav == Some(Move::Actions)
             || (input.ctrl && !input.alt && !input.shift && input.key.eq_ignore_ascii_case("k"))
@@ -732,6 +746,16 @@ impl LauncherView {
                 _ => None,
             };
             if let Some((action, row)) = picked {
+                if let Some(flow) = flashrail_core::launcher::panel::inline_flow(&action.id) {
+                    self.open_panel_flow(
+                        flow,
+                        row,
+                        crate::ui::wave4c::ReturnTarget::Switcher,
+                        window,
+                        cx,
+                    );
+                    return true;
+                }
                 let close_after = action.id == PRIMARY_WINDOW_ACTION;
                 self.switcher_run_action(action.id, row, close_after, cx);
             }
@@ -751,6 +775,16 @@ impl LauncherView {
             _ => None,
         };
         if let Some((action, row)) = shortcut_hit {
+            if let Some(flow) = flashrail_core::launcher::panel::inline_flow(&action.id) {
+                self.open_panel_flow(
+                    flow,
+                    row,
+                    crate::ui::wave4c::ReturnTarget::Switcher,
+                    window,
+                    cx,
+                );
+                return true;
+            }
             let close_after = action.id == PRIMARY_WINDOW_ACTION;
             self.switcher_run_action(action.id, row, close_after, cx);
             return true;
@@ -1342,13 +1376,25 @@ impl LauncherView {
                                     }
                                 })
                             }))
-                            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                            .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
                                 guard("click switcher action", || {
                                     let row = match &view.mode {
                                         LauncherMode::Switcher(s) => s.selected_row().cloned(),
                                         _ => None,
                                     };
                                     if let Some(row) = row {
+                                        if let Some(flow) =
+                                            flashrail_core::launcher::panel::inline_flow(&act_id)
+                                        {
+                                            view.open_panel_flow(
+                                                flow,
+                                                row,
+                                                crate::ui::wave4c::ReturnTarget::Switcher,
+                                                window,
+                                                cx,
+                                            );
+                                            return;
+                                        }
                                         view.switcher_run_action(
                                             act_id.clone(),
                                             row,

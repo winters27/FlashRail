@@ -106,6 +106,14 @@ pub fn script_arguments(path: String) -> Vec<String> {
     crate::scripts::asks(&script)
 }
 
+pub fn script_argument_specs(path: String) -> Vec<crate::scripts::ScriptArgSpec> {
+    let Some(script) = crate::scripts::read(std::path::Path::new(&path)) else {
+        return Vec::new();
+    };
+
+    crate::scripts::ask_specs(&script)
+}
+
 /// Starts a script and answers with the job, not the result.
 ///
 /// The result arrives on `flashrail://script-done`. Returning the job first is what
@@ -117,8 +125,13 @@ pub async fn run_script(
     path: String,
     args: Vec<String>,
 ) -> Result<String, String> {
-    let script = crate::scripts::read(std::path::Path::new(&path))
-        .ok_or_else(|| format!("{path} is not a script command"))?;
+    let path_for_read = path.clone();
+    let script = tokio::task::spawn_blocking(move || {
+        crate::scripts::read(std::path::Path::new(&path_for_read))
+    })
+    .await
+    .map_err(|err| format!("could not inspect script: {err}"))?
+    .ok_or_else(|| format!("{path} is not a script command"))?;
 
     let (timeout, allowed) = {
         let held = core.prefs.inner.lock().await;
@@ -128,11 +141,10 @@ pub async fn run_script(
         )
     };
 
-    // Before the job is made, so a script that cannot run answers the caller
-    // rather than starting a job that reports a failure by event a moment
-    // later. The window has somewhere to show this; a job it has not been
-    // told about yet does not.
-    let plan = crate::scripts::plan(&script, &allowed)?;
+    let script_for_plan = script.clone();
+    let plan = tokio::task::spawn_blocking(move || crate::scripts::plan(&script_for_plan, &allowed))
+        .await
+        .map_err(|err| format!("could not prepare script: {err}"))??;
 
     let stop = Stop::new();
     let job = core.running_scripts.start(stop.clone());

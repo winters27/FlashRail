@@ -163,6 +163,13 @@ pub trait Brain: Send + Sync + 'static {
     fn actions(&self, row: Row) -> Answer<Result<Vec<ActionInfo>, String>>;
     /// Runs the action `id` on `row`: what it said, and the activity entry that takes it back.
     fn run_action(&self, id: String, row: Row) -> Answer<Result<(String, Option<u64>), String>>;
+    /// Runs the action `id` on `row` with an inline prompt/picker `argument`.
+    fn run_action_with_arg(
+        &self,
+        id: String,
+        row: Row,
+        argument: Option<String>,
+    ) -> Answer<Result<(String, Option<u64>), String>>;
     /// Takes back the activity entry `id`: what that said.
     fn undo(&self, id: u64) -> Answer<Result<String, String>>;
     /// Which way each switch of `ids` is set now, or none where it cannot be read.
@@ -374,6 +381,25 @@ pub trait Brain: Send + Sync + 'static {
     fn ai_outstanding(&self) -> Option<flashrail_core::ai::approval::Asking>;
     /// Answers a runtime capability approval card.
     fn ai_decide(&self, id: String, allowed: bool);
+
+    /// Opens a saved quicklink by `id` with `query` substituted into its `{query}` placeholder.
+    fn open_quicklink(&self, id: String, query: String) -> Answer<Result<String, String>>;
+    /// Expands a snippet with all named field holes filled and pastes it into the prior window.
+    fn paste_snippet_filled(
+        &self,
+        id: String,
+        values: BTreeMap<String, String>,
+    ) -> Answer<Result<String, String>>;
+    /// Starts a script command asynchronously and returns its tracking job id.
+    fn run_script(&self, path: String, args: Vec<String>) -> Answer<Result<String, String>>;
+    /// Cancels a running script job; returns whether the job was still live.
+    fn cancel_script(&self, job: String) -> bool;
+    /// Searches candidate destination folders for moving `source`.
+    fn search_destinations(&self, query: String, source: String) -> Answer<Result<Vec<Row>, String>>;
+    /// Saved custom window layouts configured in Preferences.
+    fn window_layouts(&self) -> Answer<Vec<flashrail_core::layouts::Layout>>;
+    /// Writes plain text to the system clipboard off the UI thread.
+    fn copy_text(&self, text: String) -> Answer<Result<(), String>>;
 }
 
 /// The search outside the index under way: its files as soon as they are found, ahead of the
@@ -953,9 +979,18 @@ impl Brain for CoreBrain {
     }
 
     fn run_action(&self, id: String, row: Row) -> Answer<Result<(String, Option<u64>), String>> {
+        self.run_action_with_arg(id, row, None)
+    }
+
+    fn run_action_with_arg(
+        &self,
+        id: String,
+        row: Row,
+        argument: Option<String>,
+    ) -> Answer<Result<(String, Option<u64>), String>> {
         let core = self.0;
         let work = core.run(async move {
-            flashrail_core::commands::launch::run_action(core, id, object_of(&row), None)
+            flashrail_core::commands::launch::run_action(core, id, object_of(&row), argument)
                 .await
                 .map(|outcome| (outcome.message, outcome.undone_by))
         });
@@ -1769,6 +1804,101 @@ impl Brain for CoreBrain {
     fn ai_decide(&self, id: String, allowed: bool) {
         flashrail_core::commands::ai::ai_decide(self.0, id, allowed);
     }
+
+    fn open_quicklink(&self, id: String, query: String) -> Answer<Result<String, String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            core.threads
+                .handle()
+                .spawn_blocking(move || {
+                    flashrail_core::quicklinks::commands::open_quicklink(core, id, query)
+                })
+                .await
+                .map_err(|err| format!("Could not open quicklink: {err}"))?
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
+    }
+
+    fn paste_snippet_filled(
+        &self,
+        id: String,
+        values: BTreeMap<String, String>,
+    ) -> Answer<Result<String, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::snippets::commands::paste_snippet_filled(
+            core, id, values,
+        ));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
+    }
+
+    fn run_script(&self, path: String, args: Vec<String>) -> Answer<Result<String, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::scripts::run_script(
+            core, path, args,
+        ));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
+    }
+
+    fn cancel_script(&self, job: String) -> bool {
+        flashrail_core::commands::scripts::cancel_script(self.0, job)
+    }
+
+    fn search_destinations(&self, query: String, source: String) -> Answer<Result<Vec<Row>, String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            let found =
+                flashrail_core::commands::launch::search_destinations(core, query, source).await?;
+            Ok(found.iter().map(row).collect())
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
+    }
+
+    fn window_layouts(&self) -> Answer<Vec<flashrail_core::layouts::Layout>> {
+        let core = self.0;
+        let work = core.run(async move { core.prefs.inner.lock().await.layouts.clone() });
+        Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
+    }
+
+    fn copy_text(&self, text: String) -> Answer<Result<(), String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            core.threads
+                .handle()
+                .spawn_blocking(move || {
+                    core.platform
+                        .set_clipboard_text(&text)
+                        .map_err(|err| err.to_string())
+                })
+                .await
+                .map_err(|err| format!("Could not copy: {err}"))?
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
+    }
 }
 
 /// Whether a forwarded command line asks for the memory readout rather than a summon.
@@ -1817,6 +1947,7 @@ pub enum BrainCall {
     CompletePath(String),
     Actions(String),
     RunAction(String, String),
+    RunActionWithArg(String, String, Option<String>),
     Undo(u64),
     Switches(Vec<String>),
     FilePreview(String),
@@ -1857,6 +1988,13 @@ pub enum BrainCall {
     PickFiles(String, bool, bool),
     RememberExtensionField(String, String, String, serde_json::Value),
     AiDecide(String, bool),
+    OpenQuicklink(String, String),
+    PasteSnippetFilled(String, BTreeMap<String, String>),
+    RunScript(String, Vec<String>),
+    CancelScript(String),
+    SearchDestinations(String, String),
+    WindowLayouts,
+    CopyText(String),
 }
 
 /// The asks a [`FakeBrain`] holds until they are let go, as a share that does not answer holds
@@ -1871,6 +2009,10 @@ struct Holding {
     /// Searches outside the index: their pages alone wait, as pages waiting for the summon's
     /// update of the history copies do (D250).
     pages: bool,
+    run_script: bool,
+    destinations: bool,
+    layouts: bool,
+    actions: bool,
     waits: Vec<async_channel::Sender<()>>,
     /// The waits of the held searches' files alone, which [`FakeBrain::let_files_go`] ends
     /// while the rest still wait (CB3 M10).
@@ -1898,6 +2040,7 @@ pub struct FakeBrain {
     building: Mutex<bool>,
     opened: Mutex<Option<Result<Opened, String>>>,
     actions: Mutex<Vec<ActionInfo>>,
+    actions_error: Mutex<Option<String>>,
     ran: Mutex<(String, Option<u64>)>,
     switched: Mutex<bool>,
     past: Mutex<Vec<String>>,
@@ -1943,6 +2086,12 @@ pub struct FakeBrain {
     ext_builtin_result: Mutex<Option<Result<String, String>>>,
     ext_stored_fields: Mutex<serde_json::Map<String, serde_json::Value>>,
     ai_asking: Mutex<Option<flashrail_core::ai::approval::Asking>>,
+    ran_error: Mutex<Option<String>>,
+    quicklink_result: Mutex<Result<String, String>>,
+    snippet_result: Mutex<Result<String, String>>,
+    script_job_result: Mutex<Result<String, String>>,
+    destinations: Mutex<Result<Vec<Row>, String>>,
+    layouts: Mutex<Vec<flashrail_core::layouts::Layout>>,
     launched: Mutex<Result<flashrail_core::commands::launch::LaunchedCommand, String>>,
     question: Mutex<Option<flashrail_core::questions::FrontQuestion>>,
     settings_brain: std::sync::Arc<crate::ui::settings::brain::FakeSettingsBrain>,
@@ -1969,6 +2118,7 @@ impl Default for FakeBrain {
             building: Mutex::new(false),
             opened: Mutex::new(None),
             actions: Mutex::new(Vec::new()),
+            actions_error: Mutex::new(None),
             ran: Mutex::new((String::new(), None)),
             switched: Mutex::new(true),
             past: Mutex::new(Vec::new()),
@@ -2021,6 +2171,12 @@ impl Default for FakeBrain {
             ext_builtin_result: Mutex::new(None),
             ext_stored_fields: Mutex::new(serde_json::Map::new()),
             ai_asking: Mutex::new(None),
+            ran_error: Mutex::new(None),
+            quicklink_result: Mutex::new(Ok("https://example.com".to_string())),
+            snippet_result: Mutex::new(Ok("Pasted".to_string())),
+            script_job_result: Mutex::new(Ok("job0".to_string())),
+            destinations: Mutex::new(Ok(Vec::new())),
+            layouts: Mutex::new(Vec::new()),
             launched: Mutex::new(Ok(flashrail_core::commands::launch::LaunchedCommand::default())),
             question: Mutex::new(None),
             settings_brain: std::sync::Arc::new(
@@ -2077,6 +2233,39 @@ impl FakeBrain {
             .ext_picked_files
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = files;
+    }
+
+    pub fn set_ran_error(&self, err: Option<String>) {
+        *self.ran_error.lock().unwrap_or_else(|p| p.into_inner()) = err;
+    }
+
+    pub fn set_quicklink_result(&self, res: Result<String, String>) {
+        *self
+            .quicklink_result
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = res;
+    }
+
+    pub fn set_snippet_result(&self, res: Result<String, String>) {
+        *self
+            .snippet_result
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = res;
+    }
+
+    pub fn set_script_job_result(&self, res: Result<String, String>) {
+        *self
+            .script_job_result
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = res;
+    }
+
+    pub fn set_destinations(&self, res: Result<Vec<Row>, String>) {
+        *self.destinations.lock().unwrap_or_else(|p| p.into_inner()) = res;
+    }
+
+    pub fn set_layouts(&self, layouts: Vec<flashrail_core::layouts::Layout>) {
+        *self.layouts.lock().unwrap_or_else(|p| p.into_inner()) = layouts;
     }
 
     pub fn hold_ext_pick(&self) -> async_channel::Sender<Result<Vec<String>, String>> {
@@ -2405,6 +2594,38 @@ impl FakeBrain {
             .elsewhere = true;
     }
 
+    pub fn hold_run_script(&self) {
+        self.holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .run_script = true;
+    }
+
+    pub fn hold_destinations(&self) {
+        self.holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .destinations = true;
+    }
+
+    pub fn hold_layouts(&self) {
+        self.holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .layouts = true;
+    }
+
+    pub fn hold_actions(&self) {
+        self.holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .actions = true;
+    }
+
+    pub fn set_actions_error(&self, err: Option<String>) {
+        *self.actions_error.lock().unwrap_or_else(|p| p.into_inner()) = err;
+    }
+
     /// How many held previews, icons and searches are still waited for.
     pub fn waiting_asks(&self) -> usize {
         self.holding
@@ -2424,6 +2645,10 @@ impl FakeBrain {
         holding.searches = false;
         holding.elsewhere = false;
         holding.pages = false;
+        holding.run_script = false;
+        holding.destinations = false;
+        holding.layouts = false;
+        holding.actions = false;
         for one in holding.waits.drain(..) {
             let _ = one.try_send(());
         }
@@ -2856,16 +3081,54 @@ impl Brain for FakeBrain {
 
     fn actions(&self, row: Row) -> Answer<Result<Vec<ActionInfo>, String>> {
         self.record(BrainCall::Actions(row.id));
-        let actions = self
-            .actions
+        let answer = if let Some(err) = self
+            .actions_error
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        Box::pin(std::future::ready(Ok(actions)))
+            .clone()
+        {
+            Err(err)
+        } else {
+            Ok(self
+                .actions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone())
+        };
+        if self
+            .holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .actions
+        {
+            let wait = self.held_ask();
+            return Box::pin(async move {
+                let _ = wait.recv().await;
+                answer
+            });
+        }
+        Box::pin(std::future::ready(answer))
     }
 
     fn run_action(&self, id: String, row: Row) -> Answer<Result<(String, Option<u64>), String>> {
         self.record(BrainCall::RunAction(id, row.id));
+        if let Some(err) = self.ran_error.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+            return Box::pin(std::future::ready(Err(err)));
+        }
+        let ran = self.ran.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        Box::pin(std::future::ready(Ok(ran)))
+    }
+
+    fn run_action_with_arg(
+        &self,
+        id: String,
+        row: Row,
+        argument: Option<String>,
+    ) -> Answer<Result<(String, Option<u64>), String>> {
+        self.record(BrainCall::RunActionWithArg(id, row.id, argument));
+        if let Some(err) = self.ran_error.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+            return Box::pin(std::future::ready(Err(err)));
+        }
         let ran = self.ran.lock().unwrap_or_else(|p| p.into_inner()).clone();
         Box::pin(std::future::ready(Ok(ran)))
     }
@@ -3616,6 +3879,115 @@ impl Brain for FakeBrain {
     fn ai_decide(&self, id: String, allowed: bool) {
         self.record(BrainCall::AiDecide(id, allowed));
         *self.ai_asking.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    fn open_quicklink(&self, id: String, query: String) -> Answer<Result<String, String>> {
+        self.record(BrainCall::OpenQuicklink(id, query));
+        let res = self
+            .quicklink_result
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(res))
+    }
+
+    fn paste_snippet_filled(
+        &self,
+        id: String,
+        values: BTreeMap<String, String>,
+    ) -> Answer<Result<String, String>> {
+        self.record(BrainCall::PasteSnippetFilled(id, values));
+        let res = self
+            .snippet_result
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(res))
+    }
+
+    fn run_script(&self, path: String, args: Vec<String>) -> Answer<Result<String, String>> {
+        self.record(BrainCall::RunScript(path, args));
+        let res = self
+            .script_job_result
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if self
+            .holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .run_script
+        {
+            let wait = self.held_ask();
+            return Box::pin(async move {
+                let _ = wait.recv().await;
+                res
+            });
+        }
+        Box::pin(std::future::ready(res))
+    }
+
+    fn cancel_script(&self, job: String) -> bool {
+        self.record(BrainCall::CancelScript(job));
+        true
+    }
+
+    fn search_destinations(&self, query: String, source: String) -> Answer<Result<Vec<Row>, String>> {
+        self.record(BrainCall::SearchDestinations(query.clone(), source));
+        let res = self
+            .destinations
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .map(|rows| {
+                let q = query.trim().to_ascii_lowercase();
+                if q.is_empty() {
+                    rows
+                } else {
+                    rows.into_iter()
+                        .filter(|r| {
+                            r.title.to_ascii_lowercase().contains(&q)
+                                || r.target.to_ascii_lowercase().contains(&q)
+                        })
+                        .collect()
+                }
+            });
+        if self
+            .holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .destinations
+        {
+            let wait = self.held_ask();
+            return Box::pin(async move {
+                let _ = wait.recv().await;
+                res
+            });
+        }
+        Box::pin(std::future::ready(res))
+    }
+
+    fn window_layouts(&self) -> Answer<Vec<flashrail_core::layouts::Layout>> {
+        self.record(BrainCall::WindowLayouts);
+        let list = self.layouts.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if self
+            .holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .layouts
+        {
+            let wait = self.held_ask();
+            return Box::pin(async move {
+                let _ = wait.recv().await;
+                list
+            });
+        }
+        Box::pin(std::future::ready(list))
+    }
+
+    fn copy_text(&self, text: String) -> Answer<Result<(), String>> {
+        self.record(BrainCall::CopyText(text));
+        Box::pin(std::future::ready(Ok(())))
     }
 }
 

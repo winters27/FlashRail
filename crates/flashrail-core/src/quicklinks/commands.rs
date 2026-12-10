@@ -79,6 +79,7 @@ pub fn open_quicklink(
     filled.query = query;
     let target = resolve::resolve(&link.link, &filled);
 
+    crate::summon::forget_foreground();
     open(
         core,
         &target,

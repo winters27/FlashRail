@@ -521,7 +521,7 @@ fn sample_empty_ops() -> serde_json::Value {
     ])
 }
 
-fn capture_window_png(hwnd: isize, dest: &Path) -> Result<(u32, u32), String> {
+pub(crate) fn capture_window_png(hwnd: isize, dest: &Path) -> Result<(u32, u32), String> {
     let rect = window_rect(hwnd)?;
     let w = (rect.right - rect.left).max(1);
     let h = (rect.bottom - rect.top).max(1);

@@ -202,15 +202,29 @@ pub fn asked_for(mode: &str, id: &str, alias: Option<&str>) -> String {
     format!("{mode}\0{id}\0{}", alias.unwrap_or_default())
 }
 
-/// The actions that leave the root for a view of their own, each named as a view.
-pub fn view_of(action: &str) -> Option<&'static str> {
+/// The panel actions that transition the launcher into an inline interactive flow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelFlow {
+    RenameFile,
+    MoveFile,
+    SetAlias,
+    WindowLayout,
+}
+
+/// Which inline flow `action` opens inside the native launcher, if any.
+pub fn inline_flow(action: &str) -> Option<PanelFlow> {
     Some(match action {
-        "flashrail.file.move" => "Moving a file",
-        "flashrail.window.layout" => "A window's layout",
-        "flashrail.row.alias" => "Naming a row",
-        "flashrail.file.rename" => "Renaming a file",
+        "flashrail.file.rename" => PanelFlow::RenameFile,
+        "flashrail.file.move" => PanelFlow::MoveFile,
+        "flashrail.row.alias" => PanelFlow::SetAlias,
+        "flashrail.window.layout" => PanelFlow::WindowLayout,
         _ => return None,
     })
+}
+
+/// The actions that leave the root for a view not yet drawn natively.
+pub fn view_of(_action: &str) -> Option<&'static str> {
+    None
 }
 
 /// The action that takes a row's alias away, after which the list is searched again.
@@ -387,7 +401,15 @@ mod tests {
             asked_for("app", "a", None),
             asked_for("app", "a", Some("x"))
         );
-        assert_eq!(view_of("flashrail.file.rename"), Some("Renaming a file"));
+        assert_eq!(view_of("flashrail.file.rename"), None);
+        assert_eq!(view_of("flashrail.file.move"), None);
+        assert_eq!(view_of("flashrail.row.alias"), None);
+        assert_eq!(view_of("flashrail.window.layout"), None);
         assert_eq!(view_of("flashrail.copyPath"), None);
+        assert_eq!(inline_flow("flashrail.file.rename"), Some(PanelFlow::RenameFile));
+        assert_eq!(inline_flow("flashrail.file.move"), Some(PanelFlow::MoveFile));
+        assert_eq!(inline_flow("flashrail.row.alias"), Some(PanelFlow::SetAlias));
+        assert_eq!(inline_flow("flashrail.window.layout"), Some(PanelFlow::WindowLayout));
+        assert_eq!(inline_flow("flashrail.copyPath"), None);
     }
 }

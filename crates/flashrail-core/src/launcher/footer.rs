@@ -167,7 +167,9 @@ pub fn enter_words(
         | Enter::Widgets
         | Enter::Store { .. }
         | Enter::OpenAsk
-        | Enter::OpenConversations => "Open Command",
+        | Enter::OpenConversations
+        | Enter::Script
+        | Enter::QuicklinkArg => "Open Command",
         Enter::ResumeConversation | Enter::View("the conversation") => "Open Conversation",
         Enter::View(_) => "Open Command",
         Enter::Capture(_) => "Run Command",

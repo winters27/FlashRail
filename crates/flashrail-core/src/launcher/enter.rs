@@ -52,6 +52,24 @@ pub enum Follow {
     OpenStore { updates: bool },
     /// Open a running Raycast extension view inside the launcher.
     OpenExtension(ExtensionLaunch),
+    /// Borrow the search field to fill a quicklink's `{query}` placeholder.
+    FillQuicklink {
+        id: String,
+        title: String,
+        link: String,
+    },
+    /// Borrow the search field to step through a snippet's named `{field}` holes.
+    FillSnippet {
+        id: String,
+        title: String,
+        fields: Vec<String>,
+    },
+    /// Prompt for any script positional arguments, then run the script and show its output.
+    RunScript {
+        path: String,
+        title: String,
+        args: Vec<crate::scripts::ScriptArgSpec>,
+    },
     /// The row opens a view the launcher does not draw natively yet: nothing was done, and the
     /// message names the view, drawn in place of the list rather than on the status line.
     NotDrawn,
@@ -92,8 +110,11 @@ pub fn summoned(summon: &crate::presenter::Summon) -> Option<String> {
     use crate::presenter::Summon;
     let view = match summon {
         Summon::Run(id) => crate::launcher::rows::view_of_id(id)?,
-        Summon::ActOn(_) => "acting on a selection",
-        Summon::Switcher | Summon::Welcome | Summon::Toggle { .. } | Summon::Show { .. } => {
+        Summon::ActOn(_)
+        | Summon::Switcher
+        | Summon::Welcome
+        | Summon::Toggle { .. }
+        | Summon::Show { .. } => {
             return None;
         }
     };
@@ -275,13 +296,53 @@ pub async fn open(core: &'static Core, row: Row, query: String) -> Result<Opened
             Ok(Opened::said(String::new(), Follow::Nothing))
         }
         Enter::Snippet => {
-            let holes = crate::snippets::commands::snippet_fields(core, row.target.clone())
-                .unwrap_or_default();
+            let target = row.target.clone();
+            let holes = tokio::task::spawn_blocking(move || {
+                crate::snippets::commands::snippet_fields(core, target).unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default();
             if holes.is_empty() {
                 launch(core, row, query).await
             } else {
-                Ok(Opened::not_drawn("A snippet's fields"))
+                count(core, &row, &query, true).await;
+                Ok(Opened::said(
+                    String::new(),
+                    Follow::FillSnippet {
+                        id: row.target,
+                        title: row.title,
+                        fields: holes,
+                    },
+                ))
             }
+        }
+        Enter::QuicklinkArg => {
+            count(core, &row, &query, true).await;
+            Ok(Opened::said(
+                String::new(),
+                Follow::FillQuicklink {
+                    id: row.target,
+                    title: row.title,
+                    link: row.subtitle,
+                },
+            ))
+        }
+        Enter::Script => {
+            count(core, &row, &query, true).await;
+            let path = row.target.clone();
+            let args = tokio::task::spawn_blocking(move || {
+                crate::commands::scripts::script_argument_specs(path)
+            })
+            .await
+            .unwrap_or_default();
+            Ok(Opened::said(
+                String::new(),
+                Follow::RunScript {
+                    path: row.target,
+                    title: row.title,
+                    args,
+                },
+            ))
         }
         Enter::OpenSettings(section) => {
             count(core, &row, &query, true).await;
@@ -418,7 +479,7 @@ mod tests {
     fn a_summon_names_what_the_native_launcher_does_not_draw() {
         assert_eq!(summoned(&Summon::Switcher), None);
         assert_eq!(summoned(&Summon::Welcome), None);
-        assert!(summoned(&Summon::ActOn(Vec::new())).is_some());
+        assert_eq!(summoned(&Summon::ActOn(Vec::new())), None);
         assert_eq!(summoned(&Summon::Run("flashrail:appVolume".into())), None);
         assert_eq!(summoned(&Summon::Run("flashrail:processes".into())), None);
         assert_eq!(summoned(&Summon::Run("flashrail:controls".into())), None);

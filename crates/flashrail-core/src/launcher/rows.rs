@@ -263,6 +263,10 @@ pub enum Enter {
     OpenConversations,
     /// Resumes a saved AI conversation in the standalone AI Chat window.
     ResumeConversation,
+    /// Prompts for a script's positional arguments (if any) and shows its output view.
+    Script,
+    /// Borrows the search field to fill a quicklink's `{query}` placeholder.
+    QuicklinkArg,
     /// A view of its own the launcher does not draw natively yet, named.
     View(&'static str),
     /// What was typed, asked of the AI as Tab asks it: Quick AI's fallback command (D235).
@@ -392,9 +396,9 @@ pub fn enter(row: &Row) -> Enter {
     }
     match row.mode.as_str() {
         "conversation" => Enter::ResumeConversation,
-        "script" | "script-arg" => Enter::View("a script's arguments and output"),
+        "script" | "script-arg" => Enter::Script,
         "snippet" => Enter::Snippet,
-        "quicklink-arg" => Enter::View("a quicklink's argument"),
+        "quicklink-arg" => Enter::QuicklinkArg,
         "file" => Enter::OpenFile,
         "terminal-profile" => action("flashrail.terminal.open", true, Then::Dismiss),
         "websearch" => action("flashrail.searchWeb", false, Then::Stay),
@@ -582,6 +586,91 @@ pub fn after_launch(mode: &str, session: &str, toggle: Option<bool>) -> After {
         _ if session.is_empty() => After::Dismiss,
         _ => After::View,
     }
+}
+
+fn glance_selection_text(text: &str) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut overflow = false;
+    for word in text.split_whitespace() {
+        if count > 0 {
+            if count >= 80 {
+                overflow = true;
+                break;
+            }
+            out.push(' ');
+            count += 1;
+        }
+        for ch in word.chars() {
+            if count >= 80 {
+                overflow = true;
+                break;
+            }
+            out.push(ch);
+            count += 1;
+        }
+        if overflow {
+            break;
+        }
+    }
+    if overflow {
+        out.push('\u{2026}');
+    }
+    out
+}
+
+pub fn selection_rows(objects: &[crate::object::Object]) -> Vec<Row> {
+    objects
+        .iter()
+        .map(|obj| {
+            let mode = obj.mode.as_str();
+            let heading = match mode {
+                "folder" => "Folder",
+                "file" => "File",
+                "clipboard" => "Clipboard",
+                "text" => "Selection",
+                "reminder-shown" => "Reminder",
+                "window" => "Window",
+                _ => "File",
+            };
+            let words = matches!(mode, "text" | "reminder-shown");
+            let subtitle = if words {
+                glance_selection_text(&obj.target)
+            } else {
+                obj.target.clone()
+            };
+            let icon_raw = match mode {
+                "text" => "mark:text",
+                "reminder-shown" => "mark:reminders",
+                "clipboard" => "mark:picture",
+                "window" => "mark:arrangements",
+                _ => obj.target.as_str(),
+            };
+            let icon = icon_of(mode, Some(icon_raw), None, &subtitle, &obj.target, &obj.title);
+            Row {
+                id: obj.id.clone(),
+                title: obj.title.clone(),
+                matched: Vec::new(),
+                source: subtitle.clone(),
+                kind: heading.to_string(),
+                mode: obj.mode.clone(),
+                subtitle,
+                target: obj.target.clone(),
+                toggle: None,
+                group: heading.to_string(),
+                alias: None,
+                icon,
+                keep_tail: !words && matches!(mode, "file" | "folder"),
+                answer: false,
+                update: false,
+                verb: None,
+                source_matched: Vec::new(),
+                address: obj.address.clone(),
+                program: obj.program.clone(),
+                shortcut: None,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1157,10 +1246,9 @@ mod tests {
             enter(&of("flashrail:store-updates", "builtin")),
             Enter::Store { updates: true }
         );
-        assert_eq!(
-            enter(&of("x", "script")),
-            Enter::View("a script's arguments and output")
-        );
+        assert_eq!(enter(&of("x", "script")), Enter::Script);
+        assert_eq!(enter(&of("x", "script-arg")), Enter::Script);
+        assert_eq!(enter(&of("x", "quicklink-arg")), Enter::QuicklinkArg);
         assert_eq!(
             enter(&of("x", "conversation")),
             Enter::ResumeConversation
@@ -1300,5 +1388,80 @@ mod tests {
         assert_eq!(view_of_id("flashrail:save-workspace"), None);
         assert_eq!(view_of_id("flashrail:widgets"), None);
         assert_eq!(view_of_id("flashrail:store"), None);
+    }
+
+    #[test]
+    fn selection_rows_maps_files_text_clipboard_and_reminders_faithfully() {
+        use crate::object::{Object, ObjectKind};
+        let long_text = format!("  hello   {}\nworld  ", "x".repeat(90));
+        let objs = vec![
+            Object {
+                kind: ObjectKind::File,
+                id: "sel:1".into(),
+                target: "C:\\Users\\Brandon\\notes.txt".into(),
+                title: "notes.txt".into(),
+                mode: "file".into(),
+                address: None,
+                program: None,
+            },
+            Object {
+                kind: ObjectKind::Folder,
+                id: "sel:2".into(),
+                target: "C:\\Users\\Brandon\\Docs".into(),
+                title: "Docs".into(),
+                mode: "folder".into(),
+                address: None,
+                program: None,
+            },
+            Object {
+                kind: ObjectKind::Text,
+                id: "sel:3".into(),
+                target: long_text,
+                title: "Highlighted text".into(),
+                mode: "text".into(),
+                address: None,
+                program: None,
+            },
+            Object {
+                kind: ObjectKind::Text,
+                id: "sel:4".into(),
+                target: "Stand up in 5m".into(),
+                title: "Stand up".into(),
+                mode: "reminder-shown".into(),
+                address: None,
+                program: None,
+            },
+            Object {
+                kind: ObjectKind::ClipboardEntry,
+                id: "sel:5".into(),
+                target: "42".into(),
+                title: "Screenshot".into(),
+                mode: "clipboard".into(),
+                address: None,
+                program: None,
+            },
+        ];
+        let rows = selection_rows(&objs);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0].group, "File");
+        assert!(rows[0].keep_tail);
+        assert_eq!(
+            rows[0].icon,
+            Icon::File {
+                path: "C:\\Users\\Brandon\\notes.txt".into(),
+                letter: "N".into(),
+            }
+        );
+        assert_eq!(rows[1].group, "Folder");
+        assert!(rows[1].keep_tail);
+        assert_eq!(rows[2].group, "Selection");
+        assert!(!rows[2].keep_tail);
+        assert!(rows[2].source.ends_with('\u{2026}'));
+        assert!(rows[2].source.chars().count() <= 81);
+        assert_eq!(rows[2].icon, Icon::Tile("text".into()));
+        assert_eq!(rows[3].group, "Reminder");
+        assert_eq!(rows[3].icon, Icon::Tile("reminders".into()));
+        assert_eq!(rows[4].group, "Clipboard");
+        assert_eq!(rows[4].icon, Icon::Tile("picture".into()));
     }
 }

@@ -312,6 +312,9 @@ fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
                                     view.store_preferences_changed(cx)
                                 }
                                 ui::launcher::LauncherMode::Welcome(_) => view.welcome_refresh(cx),
+                                ui::launcher::LauncherMode::LayoutPicker(_) => {
+                                    view.layout_picker_refresh(cx)
+                                }
                                 _ => {}
                             }
                         }
@@ -347,6 +350,9 @@ fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
                         }
                         for ev in changes.extension_ui {
                             view.extension_ui_event(ev, cx);
+                        }
+                        for fin in changes.script_done {
+                            view.script_done_event(fin, cx);
                         }
                     });
                 });

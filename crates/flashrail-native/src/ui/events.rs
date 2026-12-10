@@ -15,6 +15,7 @@ use flashrail_core::ai::approval::{AiAsking, Asking};
 use flashrail_core::bus::{Bus, Event, Subscription};
 use flashrail_core::clipboard::monitor::{ClipboardChanged, ClipboardSkipped, Skipped};
 use flashrail_core::commands::extension_updates::ExtensionUpdatesChanged;
+use flashrail_core::commands::scripts::{Finished as ScriptFinished, ScriptDone};
 use flashrail_core::commands::settings::PreferencesChanged;
 use flashrail_core::commands::store::StoreInstall;
 use flashrail_core::exthost::UiEvent;
@@ -66,6 +67,8 @@ pub struct Changes {
     pub clipboard_skipped: Option<Skipped>,
     /// Ordered extension UI events (never coalesced so incremental render ops stay lossless).
     pub extension_ui: Vec<UiEvent>,
+    /// Ordered script completion events so concurrent or rapid script finishes are never dropped.
+    pub script_done: Vec<ScriptFinished>,
 }
 
 impl Changes {
@@ -83,6 +86,7 @@ impl Changes {
             && self.clipboard_changed.is_none()
             && self.clipboard_skipped.is_none()
             && self.extension_ui.is_empty()
+            && self.script_done.is_empty()
     }
 }
 
@@ -100,13 +104,14 @@ pub struct Events {
     clipboard_changed: Slot<ClipboardChanged>,
     clipboard_skipped: Slot<ClipboardSkipped>,
     extension_ui: Mutex<Vec<UiEvent>>,
+    script_done: Mutex<Vec<ScriptFinished>>,
     wake: async_channel::Sender<()>,
     woken: async_channel::Receiver<()>,
     subscriptions: Mutex<Vec<Subscription>>,
 }
 
 /// The names of the events [`Events::subscribe`] listens to, as the brain publishes them.
-pub const SUBSCRIBED: [&str; 12] = [
+pub const SUBSCRIBED: [&str; 13] = [
     PreferencesChanged::NAME,
     RegistryUpdated::NAME,
     FileIndexChanged::NAME,
@@ -119,6 +124,7 @@ pub const SUBSCRIBED: [&str; 12] = [
     ClipboardChanged::NAME,
     ClipboardSkipped::NAME,
     ExtensionUi::NAME,
+    ScriptDone::NAME,
 ];
 
 impl Events {
@@ -138,6 +144,7 @@ impl Events {
             clipboard_changed: Slot::default(),
             clipboard_skipped: Slot::default(),
             extension_ui: Mutex::new(Vec::new()),
+            script_done: Mutex::new(Vec::new()),
             wake,
             woken,
             subscriptions: Mutex::new(Vec::new()),
@@ -147,6 +154,17 @@ impl Events {
             if let Some(events) = weak_ext.upgrade() {
                 events
                     .extension_ui
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(payload.clone());
+                let _ = events.wake.try_send(());
+            }
+        });
+        let weak_script = Arc::downgrade(&events);
+        let script_sub = bus.subscribe::<ScriptDone>(move |payload| {
+            if let Some(events) = weak_script.upgrade() {
+                events
+                    .script_done
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .push(payload.clone());
@@ -166,6 +184,7 @@ impl Events {
             follow::<ClipboardChanged>(bus, &events, |e| &e.clipboard_changed),
             follow::<ClipboardSkipped>(bus, &events, |e| &e.clipboard_skipped),
             ext_sub,
+            script_sub,
         ];
         *events
             .subscriptions
@@ -200,6 +219,9 @@ impl Events {
             clipboard_skipped: self.clipboard_skipped.take(),
             extension_ui: std::mem::take(
                 &mut *self.extension_ui.lock().unwrap_or_else(|p| p.into_inner()),
+            ),
+            script_done: std::mem::take(
+                &mut *self.script_done.lock().unwrap_or_else(|p| p.into_inner()),
             ),
         }
     }
@@ -269,7 +291,7 @@ mod tests {
         let changes = events.take();
         assert_eq!(changes.system_settings, Some(settings));
         assert!(changes.registry.is_none() && changes.update.is_none());
-        assert_eq!(SUBSCRIBED.len(), 12);
+        assert_eq!(SUBSCRIBED.len(), 13);
         assert_eq!(bus.subscribers::<SystemSettingChanged>(), 1);
         events.unsubscribe();
         assert_eq!(bus.subscribers::<SystemSettingChanged>(), 0);
@@ -305,6 +327,30 @@ mod tests {
                 UiEvent::ShowHud { text, .. } => assert_eq!(text, &format!("hud-{i}")),
                 other => panic!("unexpected event: {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn script_done_events_arrive_losslessly_in_fifo_order() {
+        let bus = Bus::new();
+        let events = Events::subscribe(&bus);
+        for i in 0..5 {
+            bus.publish::<ScriptDone>(ScriptFinished {
+                job: format!("job{i}"),
+                title: format!("Script {i}"),
+                stdout: format!("out-{i}"),
+                stderr: String::new(),
+                code: Some(0),
+                ended: flashrail_core::shell::Ended::Finished,
+                truncated: false,
+                took_ms: i as u64,
+            });
+        }
+        let changes = events.take();
+        assert_eq!(changes.script_done.len(), 5);
+        for (i, fin) in changes.script_done.iter().enumerate() {
+            assert_eq!(fin.job, format!("job{i}"));
+            assert_eq!(fin.stdout, format!("out-{i}"));
         }
     }
 
