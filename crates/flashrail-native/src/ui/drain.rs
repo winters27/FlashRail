@@ -1998,6 +1998,7 @@ fn open_or_refresh_capture(presenter: &mut Presenter, cx: &mut AsyncApp) {
             if picking {
                 presenter.color_pick = Some(opened);
             } else {
+                presenter.jobs.recent_session = core.recent.new_session();
                 presenter.session = Outcome::default();
                 presenter.session.session_windows = windows;
                 presenter.session.hold(held);
@@ -2114,8 +2115,10 @@ struct HostJobs {
     adopt: Arc<Mutex<Option<Screenshot>>>,
     /// Hears the preferences change while an editor window is open.
     follow: Option<flashrail_core::bus::Subscription>,
-    /// The last pictures captured, newest first, while the setting keeps them.
-    recent: VecDeque<image::RgbaImage>,
+    /// Current capture session id so repeated outputs replace the session's recent entry.
+    recent_session: u64,
+    /// Whether `core.recent` lazy load and core capture notice wake have been primed.
+    recent_primed: bool,
     /// The one upload that may run at a time.
     upload: UploadGate,
     /// Notices queued from background tasks to be shown as passive toasts on the UI thread.
@@ -3213,23 +3216,60 @@ fn save_as(
     });
 }
 
-/// Keeps `picture` among the recent pictures, newest ten, when the setting says so.
+/// Keeps `picture` in the persistent `core.recent` store when the setting says so.
 fn keep_recent(
     presenter: &mut Presenter,
     core: &'static flashrail_core::core::Core,
     picture: &image::RgbaImage,
 ) {
-    let recent = &mut presenter.jobs.recent;
     if !shot_of(core).capture.keep_recent {
-        recent.clear();
+        if core.recent.is_enabled() {
+            let _ = core.recent.set_enabled(core, false);
+        }
         return;
     }
-    recent.push_front(picture.clone());
-    recent.truncate(RECENT_KEPT);
+    if !core.recent.is_enabled() {
+        let _ = core.recent.set_enabled(core, true);
+    }
+    if presenter.jobs.recent_session == 0 {
+        presenter.jobs.recent_session = core.recent.new_session();
+    }
+    let _ = core
+        .recent
+        .write(core, presenter.jobs.recent_session, picture.clone());
 }
 
-/// How many recent pictures are kept.
-const RECENT_KEPT: usize = 10;
+/// Primes lazy disk loading of `core.recent` and core capture-toast wake once `core` is set.
+fn prime_recent_and_notices(presenter: &mut Presenter) {
+    if presenter.jobs.recent_primed {
+        return;
+    }
+    let Some(core) = presenter.core else {
+        return;
+    };
+    presenter.jobs.recent_primed = true;
+    let _ = core.recent.ensure_loaded(core);
+    let send = presenter.send.clone();
+    core.capture_notices.set_wake(Some(Arc::new(move || {
+        guard("core capture notice wake", || {
+            nudge(&send);
+        })
+    })));
+}
+
+/// Drains passive capture toast notices emitted by core commands such as `run_last_region`.
+fn poll_core_notices(presenter: &mut Presenter) {
+    let Some(core) = presenter.core else {
+        return;
+    };
+    for notice in system::take_capture_notices(core) {
+        let built = match &notice.detail {
+            Some(detail) => toast::Notice::notify(&notice.title, detail, notice.warn),
+            None => toast::Notice::said(&notice.title, notice.warn),
+        };
+        show_corner_toast(presenter, built);
+    }
+}
 
 fn start_read(
     presenter: &mut Presenter,
@@ -3391,6 +3431,7 @@ fn save(
     picture: image::RgbaImage,
     cx: &mut AsyncApp,
 ) {
+    keep_recent(presenter, core, &picture);
     let shot = shot_of(core);
     let (width, height) = picture.dimensions();
     let facts = name_facts(
@@ -3591,6 +3632,8 @@ fn record(
 
 /// Takes in what the jobs finished.
 fn poll_jobs(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    prime_recent_and_notices(presenter);
+    poll_core_notices(presenter);
     poll_read(presenter, cx);
     poll_scroll(presenter, cx);
     poll_copies(presenter, cx);
@@ -3753,6 +3796,7 @@ fn poll_save_as(presenter: &mut Presenter, cx: &mut AsyncApp) {
                 presenter.jobs.save_as = Some(pending);
             }
             Ok(Ok(saved)) => {
+                keep_recent(presenter, core, &pending.picture);
                 notify(
                     presenter,
                     "FlashRail",
@@ -3991,6 +4035,10 @@ fn open_or_refresh_markup(presenter: &mut Presenter, cx: &mut AsyncApp) {
     let Some(core) = presenter.core else {
         return;
     };
+    if let Some(video) = system::take_video_annotating(core) {
+        open_video_annotate(presenter, core, video, cx);
+        return;
+    }
     let Some((png, editable)) = system::marking_snapshot(core) else {
         return;
     };
@@ -4002,6 +4050,7 @@ fn open_or_refresh_markup(presenter: &mut Presenter, cx: &mut AsyncApp) {
             return;
         }
     };
+    presenter.jobs.recent_session = core.recent.new_session();
     let picture = match image::load_from_memory_with_format(&png, image::ImageFormat::Png) {
         Ok(decoded) => decoded.to_rgba8(),
         Err(why) => {
@@ -4064,6 +4113,105 @@ fn open_or_refresh_markup(presenter: &mut Presenter, cx: &mut AsyncApp) {
         if let Some(opened) = presenter.detached.as_ref() {
             opened.host.with_overlay(|overlay| overlay.restore_ink(ink));
             opened.host.send_events(Vec::new());
+        }
+    }
+}
+
+/// Opens a recorded clip in the video annotation editor window, centred on the cursor's monitor.
+fn open_video_annotate(
+    presenter: &mut Presenter,
+    core: &'static flashrail_core::core::Core,
+    opened_video: system::VideoOpened,
+    cx: &mut AsyncApp,
+) {
+    let held = match system::hold_editor(core) {
+        Ok(held) => held,
+        Err(why) => {
+            notify(presenter, "FlashRail: annotate", &why, true);
+            return;
+        }
+    };
+    close_capture(presenter, cx);
+    let monitor_area =
+        flashrail_core::placement::area_for(flashrail_core::preferences::SummonOn::Cursor)
+            .or_else(|| {
+                (presenter.hwnd != 0)
+                    .then(|| flashrail_core::placement::own_area(presenter.hwnd))
+                    .flatten()
+            });
+    let (frame_w, frame_h) = (
+        opened_video.frame.width().max(1) as i32,
+        opened_video.frame.height().max(1) as i32,
+    );
+    let (left, top, width, height) = match monitor_area {
+        Some(area) => {
+            let w = frame_w.min(area.width().max(1));
+            let h = frame_h.min(area.height().max(1));
+            let (x, y) = flashrail_core::placement::centred_in(area, w, h);
+            (x, y, w, h)
+        }
+        None => (0, 0, frame_w, frame_h),
+    };
+    let screens = screens_of(left, top, width, height);
+    let settings = shot_of(core);
+    let session_settings = settings.clone();
+    let send = presenter.send.clone();
+    let on_close: Arc<dyn Fn(isize) + Send + Sync> = {
+        let send = presenter.send.clone();
+        Arc::new(move |closed_hwnd| {
+            send.send(Command::CaptureClosed { hwnd: closed_hwnd });
+        })
+    };
+    let facts = screens.facts.clone();
+    let frame = opened_video.frame;
+    let video = opened_video.video;
+    let duration = opened_video.duration;
+    let opened = cx.update(|cx| {
+        open_capture_window(
+            (left, top, width, height),
+            facts,
+            Some(send),
+            Some(on_close),
+            move |facts, wake| {
+                let jobs: Option<Rc<dyn crate::ui::capture::editor::wake::Jobs>> = Some(Rc::new(
+                    CoreJobs::new(core, wake.waker(), None),
+                ));
+                Overlay::new_for_video(facts, jobs, frame, settings, video, duration)
+            },
+            cx,
+        )
+    });
+    match opened {
+        Ok(made) => {
+            let h = made.hwnd;
+            place_capture(h, (left, top, width, height));
+            subclass_capture(h, made.cursor.clone());
+            cursor::prepare(screens.facts.scale);
+            presenter.jobs.recent_session = core.recent.new_session();
+            presenter.session = Outcome::default();
+            presenter.session.hold(Some(held));
+            presenter.shell.set_capture(h);
+            presenter.capture = Some(OpenedCapture {
+                window: made.window,
+                view: made.view,
+                hwnd: h,
+                cursor: made.cursor,
+                chooser: None,
+                desktop: (left, top, width as u32, height as u32),
+                monitors: screens.monitors,
+                settings: session_settings,
+                claim_at: Some(Instant::now()),
+                _asked: made.asked,
+            });
+        }
+        Err(why) => {
+            drop(held);
+            notify(
+                presenter,
+                "FlashRail: annotate failed",
+                &format!("could not open the video editor: {why}"),
+                true,
+            );
         }
     }
 }

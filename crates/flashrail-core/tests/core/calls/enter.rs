@@ -180,3 +180,91 @@ fn open() {
         Err("Could not open: no such command: app:nowhere".to_string())
     );
 }
+
+#[test]
+fn capture_delay_last_region_and_annotate_rows_dispatch_through_enter() {
+    use flashrail_core::platform::FakeScreen;
+    use flashrail_core::presenter::{Call, Window};
+
+    let temp = crate::support::data_dir();
+    std::fs::write(
+        temp.path().join("preferences.json"),
+        r#"{ "screenshot": { "after": "copy" } }"#,
+    )
+    .expect("prefs");
+    let built = core_in(temp.path());
+    let core = built.core;
+    built.shell.draws(Window::Capture);
+    built.platform.set_screen(FakeScreen {
+        area: (0, 0, 8, 6),
+        bgra: [5, 10, 15, 255],
+    });
+    let run = |r: Row| {
+        core.threads
+            .handle()
+            .block_on(enter_open(core, r, String::new()))
+    };
+
+    for (id, secs) in [
+        ("flashrail:capture-delay-3", 3u32),
+        ("flashrail:capture-delay-5", 5u32),
+        ("flashrail:capture-delay-10", 10u32),
+    ] {
+        let opened = run(row(id, "builtin", "Capture delayed", "")).expect("delay starts");
+        assert_eq!(opened.follow, Follow::Nothing);
+        assert!(
+            built
+                .shell
+                .calls()
+                .contains(&Call::Open(Window::Capture, format!("countdown:{secs}"))),
+            "expected countdown:{secs}"
+        );
+        assert!(flashrail_core::commands::system::cancel_countdown(core));
+        built.shell.clear();
+    }
+
+    let missing_region = run(row(
+        "flashrail:capture-last-region",
+        "builtin",
+        "Capture Last Region",
+        "",
+    ));
+    assert_eq!(
+        missing_region,
+        Err(flashrail_core::commands::system::NO_LAST_REGION.to_string())
+    );
+
+    flashrail_core::commands::system::remember_region(core, (1, 1, 4, 3)).expect("remember");
+    core.workers
+        .call(&core.threads, flashrail_core::workers::WorkerKind::SaveCopy, || Ok(()))
+        .expect("flushed");
+    let captured = run(row(
+        "flashrail:capture-last-region",
+        "builtin",
+        "Capture Last Region",
+        "",
+    ))
+    .expect("last region captured");
+    assert_eq!(captured.message, "Copied a 4x3 picture");
+    assert_eq!(core.recent.load_entries(core).expect("recent").len(), 1);
+
+    let not_native = run(row(
+        "flashrail:annotate-last-recording",
+        "builtin",
+        "Annotate Last Recording",
+        "",
+    ));
+    assert!(not_native.is_err());
+
+    built.shell.draws(Window::Markup);
+    let no_recording = run(row(
+        "flashrail:annotate-last-recording",
+        "builtin",
+        "Annotate Last Recording",
+        "",
+    ));
+    assert_eq!(
+        no_recording,
+        Err(flashrail_core::commands::system::NO_RECORDING_FOUND.to_string())
+    );
+}

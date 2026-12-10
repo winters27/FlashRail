@@ -278,6 +278,9 @@ pub enum Then {
 pub enum Capture {
     Area,
     Screen,
+    LastRegion,
+    Delay(u32),
+    AnnotateLastRecording,
     MarkUp,
     ExtractText,
     Scroll,
@@ -366,6 +369,11 @@ pub fn enter(row: &Row) -> Enter {
         "flashrail:conversations" => return Enter::OpenConversations,
         "flashrail:capture-area" => return Enter::Capture(Capture::Area),
         "flashrail:capture-screen" => return Enter::Capture(Capture::Screen),
+        "flashrail:capture-last-region" => return Enter::Capture(Capture::LastRegion),
+        "flashrail:capture-delay-3" => return Enter::Capture(Capture::Delay(3)),
+        "flashrail:capture-delay-5" => return Enter::Capture(Capture::Delay(5)),
+        "flashrail:capture-delay-10" => return Enter::Capture(Capture::Delay(10)),
+        "flashrail:annotate-last-recording" => return Enter::Capture(Capture::AnnotateLastRecording),
         "flashrail:capture-scroll" => return Enter::Capture(Capture::Scroll),
         "flashrail:record-area" => return Enter::Capture(Capture::RecordVideo),
         "flashrail:record-gif" => return Enter::Capture(Capture::RecordGif),
@@ -1077,6 +1085,26 @@ mod tests {
         assert_eq!(
             enter(&of("flashrail:capture-screen", "builtin")),
             Enter::Capture(Capture::Screen)
+        );
+        assert_eq!(
+            enter(&of("flashrail:capture-last-region", "builtin")),
+            Enter::Capture(Capture::LastRegion)
+        );
+        assert_eq!(
+            enter(&of("flashrail:capture-delay-3", "builtin")),
+            Enter::Capture(Capture::Delay(3))
+        );
+        assert_eq!(
+            enter(&of("flashrail:capture-delay-5", "builtin")),
+            Enter::Capture(Capture::Delay(5))
+        );
+        assert_eq!(
+            enter(&of("flashrail:capture-delay-10", "builtin")),
+            Enter::Capture(Capture::Delay(10))
+        );
+        assert_eq!(
+            enter(&of("flashrail:annotate-last-recording", "builtin")),
+            Enter::Capture(Capture::AnnotateLastRecording)
         );
         assert_eq!(
             enter(&of("flashrail:extract-text", "builtin")),

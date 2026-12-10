@@ -1420,6 +1420,70 @@ struct LastRegionFile {
 pub const NO_LAST_REGION: &str =
     "Capture a region once; Capture last region then takes it again.";
 
+/// What to say when the saved last region no longer intersects any connected screen.
+pub const LAST_REGION_OFF_SCREEN: &str = "The last region is off screen now. Drag a new one.";
+
+/// Passive toast message emitted by core capture flows such as [`run_last_region`].
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct CaptureNotice {
+    pub title: String,
+    pub detail: Option<String>,
+    pub warn: bool,
+}
+
+/// Core-owned inbox of passive capture toast notices waiting for the presenter to display.
+#[derive(Default)]
+pub struct CaptureNotices {
+    queue: std::sync::Mutex<std::collections::VecDeque<CaptureNotice>>,
+    wake: std::sync::Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl CaptureNotices {
+    /// Registers a presenter wake callback invoked whenever a new notice is pushed.
+    pub fn set_wake(&self, wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
+        if let Ok(mut slot) = self.wake.lock() {
+            *slot = wake;
+        }
+    }
+
+    /// Enqueues `notice` and wakes the presenter if one is attached.
+    pub fn push(&self, notice: CaptureNotice) {
+        if let Ok(mut q) = self.queue.lock() {
+            q.push_back(notice);
+        }
+        let wake = self.wake.lock().ok().and_then(|slot| slot.clone());
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    /// Drains all queued notices in FIFO order.
+    pub fn take_all(&self) -> Vec<CaptureNotice> {
+        let Ok(mut q) = self.queue.lock() else {
+            return Vec::new();
+        };
+        q.drain(..).collect()
+    }
+}
+
+/// Drains all passive capture toast notices queued on `core`.
+pub fn take_capture_notices(core: &'static Core) -> Vec<CaptureNotice> {
+    core.capture_notices.take_all()
+}
+
+/// Converts a BGRA [`crate::capture::Shot`] into an opaque RGBA image for recent storage.
+pub fn shot_to_rgba(shot: &crate::capture::Shot) -> Option<image::RgbaImage> {
+    if shot.width <= 0 || shot.height <= 0 {
+        return None;
+    }
+    let mut rgba = shot.pixels.clone();
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+        pixel[3] = 255;
+    }
+    image::RgbaImage::from_raw(shot.width as u32, shot.height as u32, rgba)
+}
+
 /// A rectangle a capture could have taken: positive size, and no edge past what `i32` math can
 /// reach.
 pub fn valid_region(r: [i32; 4]) -> bool {
@@ -1534,6 +1598,65 @@ pub async fn capture_last_region(core: &'static Core) -> Result<LastRegionShot, 
     })
 }
 
+/// End-to-end "Capture last region": grabs the last saved region, applies [`after_plan`],
+/// copies to the clipboard and records into `core.recent` when configured, opens the editor
+/// when `opens_editor`, and publishes a [`CaptureToast`] when copied without an editor.
+pub async fn run_last_region(core: &'static Core) -> Result<String, String> {
+    let grabbed = capture_last_region(core).await?;
+    let Some((_rect, shot)) = grabbed.cut() else {
+        return Err(LAST_REGION_OFF_SCREEN.to_string());
+    };
+    let shot_prefs = core.prefs.inner.lock().await.screenshot.clone();
+    let plan = after_plan(&shot_prefs, false);
+    let width = shot.width;
+    let height = shot.height;
+    let size = format!("{width}x{height}");
+    let png = if plan.opens_editor {
+        Some(shot.to_png()?)
+    } else {
+        None
+    };
+
+    if plan.copy_first {
+        if shot_prefs.capture.keep_recent {
+            if let Some(rgba) = shot_to_rgba(&shot) {
+                let session = core.recent.new_session();
+                let _ = core.recent.write(core, session, rgba);
+            }
+        }
+        put_image_on_clipboard(core, shot)?;
+    }
+
+    if let Some(png) = png {
+        *core
+            .marking
+            .0
+            .lock()
+            .map_err(|_| "markup slot poisoned".to_string())? = Some(png);
+        if let Ok(mut ed) = core.editable_markup.markup.lock() {
+            *ed = None;
+        }
+        if let Err(refused) = core.shell.open(crate::presenter::Window::Markup, "markup") {
+            forget_marking(core);
+            if !plan.copy_first {
+                return Err(format!("could not open the editor: {refused}"));
+            }
+            crate::say!("the picture was copied, and not opened for marking up: {refused}");
+        }
+        if !plan.copy_first {
+            return Ok(format!("Opened a {size} picture"));
+        }
+    } else {
+        core.capture_notices.push(CaptureNotice {
+            title: "Copied".to_string(),
+            detail: Some(format!("{width} x {height}")),
+            warn: false,
+        });
+    }
+
+    Ok(format!("Copied a {size} picture"))
+}
+
 /// What follows a region once it is taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AfterPlan {
@@ -1617,6 +1740,22 @@ pub enum AnnotateAnswer {
     Failed(String),
 }
 
+/// What is said when "Annotate last recording" finds no recording on disk.
+pub const NO_RECORDING_FOUND: &str = "No recording found. Record something first.";
+
+/// Pending clip queued for the native video annotation editor.
+#[derive(Default)]
+pub struct VideoAnnotating(pub std::sync::Mutex<Option<VideoOpened>>);
+
+/// Takes the clip queued for the native video annotation editor, if any.
+pub fn take_video_annotating(core: &'static Core) -> Option<VideoOpened> {
+    core.video_annotating
+        .0
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take())
+}
+
 /// What is said while a recording is being made or finished.
 pub const ANNOTATE_RECORDING_BUSY: &str =
     "Stop the current recording first, and let its GIF finish.";
@@ -1659,6 +1798,41 @@ pub fn annotate_last_recording(
         core.recording.resolve_recordings_dir(core),
         reply,
     )
+}
+
+/// End-to-end "Annotate last recording": finds the newest clip via
+/// [`annotate_last_recording`], parks its first frame for the video editor, and
+/// opens `Window::Markup`.
+pub async fn open_annotate_last_recording(core: &'static Core) -> Result<String, String> {
+    if !core.shell.can_open(crate::presenter::Window::Markup) {
+        return Err(crate::presenter::NotNative(crate::presenter::Window::Markup).to_string());
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    annotate_last_recording(core, None, tx)?;
+    let answer = tokio::task::spawn_blocking(move || rx.recv())
+        .await
+        .map_err(|e| format!("annotate recording failed: {e}"))?
+        .map_err(|_| "the clip could not be read".to_string())?;
+    match answer {
+        AnnotateAnswer::NoRecording => Err(NO_RECORDING_FOUND.to_string()),
+        AnnotateAnswer::Failed(why) => Err(why),
+        AnnotateAnswer::Opened(opened) => {
+            refuse_when_busy(core)?;
+            *core
+                .video_annotating
+                .0
+                .lock()
+                .map_err(|_| "video annotation slot poisoned".to_string())? = Some(opened);
+            crate::dismiss_main(core);
+            core.shell
+                .open(crate::presenter::Window::Markup, "markup")
+                .map_err(|refused| {
+                    let _ = take_video_annotating(core);
+                    format!("could not open the video editor: {refused}")
+                })?;
+            Ok(String::new())
+        }
+    }
 }
 
 fn annotate_on(

@@ -1578,3 +1578,161 @@ fn capture_after_parks_countdown_refuses_duplicates_and_clears_on_cancel_or_erro
     assert!(flashrail_core::commands::system::capture_after(core, 3).is_err());
     assert!(!core.capturing.is_capturing());
 }
+
+#[test]
+fn run_last_region_applies_after_plan_records_recent_and_emits_toast() {
+    use flashrail_core::commands::system::{
+        remember_region, run_last_region, take_capture_notices, CaptureNotice,
+        LAST_REGION_OFF_SCREEN, NO_LAST_REGION,
+    };
+    use flashrail_core::platform::PlatformCall;
+    use flashrail_core::workers::WorkerKind;
+
+    // CopyOnly mode: copies to clipboard, writes Recent, queues CaptureNotice, does not open Markup.
+    let temp = crate::support::data_dir();
+    std::fs::write(
+        temp.path().join("preferences.json"),
+        r#"{ "screenshot": { "after": "copy" } }"#,
+    )
+    .expect("prefs");
+    let built = core_in(temp.path());
+    let core = built.core;
+    built.shell.draws(Window::Markup);
+    built.platform.set_screen(FakeScreen {
+        area: (0, 0, 10, 8),
+        bgra: [4, 8, 12, 255],
+    });
+
+    assert_eq!(
+        block(core, run_last_region(core)),
+        Err(NO_LAST_REGION.to_string())
+    );
+
+    remember_region(core, (100, 100, 4, 4)).expect("remember off-screen");
+    core.workers
+        .call(&core.threads, WorkerKind::SaveCopy, || Ok(()))
+        .expect("flushed");
+    assert_eq!(
+        block(core, run_last_region(core)),
+        Err(LAST_REGION_OFF_SCREEN.to_string())
+    );
+
+    remember_region(core, (2, 2, 4, 3)).expect("remember on-screen");
+    core.workers
+        .call(&core.threads, WorkerKind::SaveCopy, || Ok(()))
+        .expect("flushed");
+    let copied = block(core, run_last_region(core)).expect("copy-only succeeds");
+    assert_eq!(copied, "Copied a 4x3 picture");
+    assert!(
+        built
+            .platform
+            .calls()
+            .iter()
+            .any(|c| matches!(c, PlatformCall::SetClipboardImage(img) if img.width == 4 && img.height == 3))
+    );
+    assert!(built.shell.calls().is_empty(), "CopyOnly must not open Markup");
+    assert_eq!(
+        take_capture_notices(core),
+        vec![CaptureNotice {
+            title: "Copied".to_string(),
+            detail: Some("4 x 3".to_string()),
+            warn: false,
+        }]
+    );
+    let recent = core.recent.load_entries(core).expect("recent entries");
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].size, (4, 3));
+
+    // Edit mode (default): opens Markup without copying first.
+    let edit_dir = crate::support::data_dir();
+    let edit_built = core_in(edit_dir.path());
+    let edit_core = edit_built.core;
+    edit_built.shell.draws(Window::Markup);
+    edit_built.platform.set_screen(FakeScreen {
+        area: (0, 0, 10, 8),
+        bgra: [4, 8, 12, 255],
+    });
+    remember_region(edit_core, (1, 1, 5, 4)).expect("remember edit region");
+    edit_core
+        .workers
+        .call(&edit_core.threads, WorkerKind::SaveCopy, || Ok(()))
+        .expect("flushed");
+    let opened = block(edit_core, run_last_region(edit_core)).expect("edit opens");
+    assert_eq!(opened, "Opened a 5x4 picture");
+    assert!(
+        edit_built
+            .shell
+            .calls()
+            .contains(&Call::Open(Window::Markup, "markup".to_string()))
+    );
+    assert!(
+        !edit_built
+            .platform
+            .calls()
+            .iter()
+            .any(|c| matches!(c, PlatformCall::SetClipboardImage(_))),
+        "Edit mode must not copy before opening editor"
+    );
+    assert!(edit_core.marking.0.lock().unwrap().is_some());
+}
+
+#[test]
+fn open_annotate_last_recording_checks_native_busy_and_empty_folder() {
+    use flashrail_core::commands::system::{
+        hold_editor, open_annotate_last_recording, BUSY, NO_RECORDING_FOUND,
+    };
+
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+
+    assert!(block(core, open_annotate_last_recording(core)).is_err());
+
+    built.shell.draws(Window::Markup);
+    let _held = hold_editor(core).expect("hold editor");
+    assert_eq!(
+        block(core, open_annotate_last_recording(core)),
+        Err(BUSY.to_string())
+    );
+    drop(_held);
+
+    assert_eq!(
+        block(core, open_annotate_last_recording(core)),
+        Err(NO_RECORDING_FOUND.to_string())
+    );
+}
+
+#[test]
+fn core_recent_store_spawns_zero_threads_on_build_persists_and_wipes_on_disable() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    assert!(core.threads.live().is_empty(), "Core::build must spawn zero threads");
+    assert_eq!(core.recent.dir(), temp.path().join("recent"));
+
+    let session = core.recent.new_session();
+    let img = image::RgbaImage::from_pixel(32, 24, image::Rgba([10, 20, 30, 255]));
+    core.recent.write(core, session, img).expect("write recent");
+    let entries = core.recent.load_entries(core).expect("load entries");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].size, (32, 24));
+    assert_eq!(core.recent.snapshot().len(), 1);
+
+    let full = core
+        .recent
+        .read_entry(core, &entries[0].id)
+        .expect("read entry")
+        .expect("image exists");
+    assert_eq!(full.dimensions(), (32, 24));
+
+    core.recent.set_enabled(core, false).expect("disable wipes");
+    let after = core.recent.load_entries(core).expect("after disable");
+    assert!(after.is_empty());
+    assert!(core.recent.snapshot().is_empty());
+    assert_eq!(
+        std::fs::read_dir(core.recent.dir())
+            .map(|i| i.count())
+            .unwrap_or(0),
+        0
+    );
+}

@@ -195,6 +195,20 @@ pub async fn open(core: &'static Core, row: Row, query: String) -> Result<Opened
                     String::new()
                 }
                 Capture::Screen => crate::commands::system::capture_screen(core).await?,
+                Capture::LastRegion => {
+                    if crate::commands::system::last_region(core).is_some() {
+                        crate::dismiss_main(core);
+                    }
+                    crate::commands::system::run_last_region(core).await?
+                }
+                Capture::Delay(secs) => {
+                    crate::commands::system::capture_after(core, secs)?;
+                    crate::dismiss_main(core);
+                    String::new()
+                }
+                Capture::AnnotateLastRecording => {
+                    crate::commands::system::open_annotate_last_recording(core).await?
+                }
                 Capture::MarkUp => match crate::bindings::last_image(core) {
                     Ok(object) => {
                         if !core.shell.can_open(crate::presenter::Window::Markup) {

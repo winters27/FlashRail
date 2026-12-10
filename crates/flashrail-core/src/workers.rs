@@ -31,10 +31,12 @@ pub enum WorkerKind {
     Burn,
     /// "Annotate last recording" finding its clip, first frame and length.
     VideoOpen,
+    /// Recent captures store: PNG + thumbnail writes, loads, clears and eviction.
+    Recent,
 }
 
 impl WorkerKind {
-    pub const ALL: [WorkerKind; 10] = [
+    pub const ALL: [WorkerKind; 11] = [
         WorkerKind::Capture,
         WorkerKind::SaveCopy,
         WorkerKind::Read,
@@ -45,6 +47,7 @@ impl WorkerKind {
         WorkerKind::ScrollProbe,
         WorkerKind::Burn,
         WorkerKind::VideoOpen,
+        WorkerKind::Recent,
     ];
 
     /// Thread name exposed in diagnostics and `Threads::live()`.
@@ -60,13 +63,17 @@ impl WorkerKind {
             WorkerKind::ScrollProbe => "flashrail-scroll-probe",
             WorkerKind::Burn => "flashrail-shot-burn",
             WorkerKind::VideoOpen => "flashrail-video-open",
+            WorkerKind::Recent => "flashrail-shot-recent",
         }
     }
 
     /// Whether an active job on this lane writes files that shutdown should wait for.
     pub fn writes(self) -> Writes {
         match self {
-            WorkerKind::SaveCopy | WorkerKind::Record | WorkerKind::Burn => Writes::Yes,
+            WorkerKind::SaveCopy
+            | WorkerKind::Record
+            | WorkerKind::Burn
+            | WorkerKind::Recent => Writes::Yes,
             WorkerKind::Capture
             | WorkerKind::Read
             | WorkerKind::Convert
@@ -241,6 +248,7 @@ pub struct Workers {
     scroll_probe: QueuedLane,
     burn: QueuedLane,
     video_open: QueuedLane,
+    recent: QueuedLane,
 }
 
 impl Default for Workers {
@@ -263,6 +271,7 @@ impl Workers {
             scroll_probe: QueuedLane::new(),
             burn: QueuedLane::new(),
             video_open: QueuedLane::new(),
+            recent: QueuedLane::new(),
         }
     }
 
@@ -277,6 +286,7 @@ impl Workers {
             WorkerKind::ScrollProbe => Some(&self.scroll_probe),
             WorkerKind::Burn => Some(&self.burn),
             WorkerKind::VideoOpen => Some(&self.video_open),
+            WorkerKind::Recent => Some(&self.recent),
             WorkerKind::VideoSeek => None,
         }
     }
@@ -351,6 +361,7 @@ impl Workers {
         self.scroll_probe.close();
         self.burn.close();
         self.video_open.close();
+        self.recent.close();
     }
 }
 
@@ -544,6 +555,7 @@ mod tests {
             assert!(names.insert(kind.thread_name()), "{kind:?} reuses a name");
         }
         assert_eq!(WorkerKind::Burn.writes(), Writes::Yes);
+        assert_eq!(WorkerKind::Recent.writes(), Writes::Yes);
         for kind in [
             WorkerKind::Thumb,
             WorkerKind::ScrollProbe,
@@ -557,6 +569,7 @@ mod tests {
             WorkerKind::ScrollProbe,
             WorkerKind::Burn,
             WorkerKind::VideoOpen,
+            WorkerKind::Recent,
         ] {
             let out = workers
                 .call(&threads, kind, || Ok(7usize))

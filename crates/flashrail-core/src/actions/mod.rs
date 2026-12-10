@@ -619,6 +619,32 @@ impl Action for RunBuiltin {
 
                 return copy_codes(ctx, found);
             }
+            "capture-last-region" => {
+                if crate::commands::system::last_region(core).is_some() {
+                    crate::dismiss_main(core);
+                }
+                let msg = crate::commands::system::run_last_region(core).await?;
+                return Ok(Outcome::done(msg));
+            }
+            "capture-delay-3" => {
+                crate::commands::system::capture_after(core, 3)?;
+                crate::dismiss_main(core);
+                return Ok(Outcome::done("Capture in 3 seconds"));
+            }
+            "capture-delay-5" => {
+                crate::commands::system::capture_after(core, 5)?;
+                crate::dismiss_main(core);
+                return Ok(Outcome::done("Capture in 5 seconds"));
+            }
+            "capture-delay-10" => {
+                crate::commands::system::capture_after(core, 10)?;
+                crate::dismiss_main(core);
+                return Ok(Outcome::done("Capture in 10 seconds"));
+            }
+            "annotate-last-recording" => {
+                let msg = crate::commands::system::open_annotate_last_recording(core).await?;
+                return Ok(Outcome::done(msg));
+            }
             "capture-scroll" => {
                 use crate::commands::system::{
                     capture_scrolling_region, choose_region, Purpose,

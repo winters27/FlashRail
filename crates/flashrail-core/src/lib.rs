@@ -100,6 +100,7 @@ pub mod radios;
 pub mod reach;
 pub mod reads;
 pub mod real_platform;
+pub mod recent;
 pub mod record;
 pub mod recycle_bin;
 pub mod registry;

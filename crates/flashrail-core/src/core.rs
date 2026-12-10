@@ -200,8 +200,14 @@ pub struct Core {
     pub marking: crate::commands::system::Marking,
     /// Optional live annotation state attached to the markup window.
     pub editable_markup: crate::commands::system::EditableMarking,
+    /// Video clip queued for the video annotation editor.
+    pub video_annotating: crate::commands::system::VideoAnnotating,
+    /// Passive capture toast notices queued by core capture commands for the presenter.
+    pub capture_notices: crate::commands::system::CaptureNotices,
     /// Pending pictures queued for floating pin windows.
     pub pinning: crate::commands::system::Pinning,
+    /// Persistent recent captures store (`<data_dir>/recent`), lazily dispatched on `WorkerKind::Recent`.
+    pub recent: crate::recent::Recent,
     /// Screen video & GIF recording service.
     pub recording: crate::record::RecordingService,
     /// The Parakeet model, loaded by the first dictation that uses it and let go when idle.
@@ -351,6 +357,10 @@ impl Core {
             Arc::clone(&memory),
             read.files.index,
         );
+        let recent = crate::recent::Recent::new(
+            config.paths.recent_dir(),
+            read.screenshot.capture.keep_recent,
+        );
         let threads = Threads::new()?;
         // Each table of reads of somebody's paths reads through the platform, so an entry point
         // that asks a table cannot read inline without going round it.
@@ -434,7 +444,10 @@ impl Core {
             choosing: crate::commands::system::Choosing::default(),
             marking: crate::commands::system::Marking::default(),
             editable_markup: crate::commands::system::EditableMarking::default(),
+            video_annotating: crate::commands::system::VideoAnnotating::default(),
+            capture_notices: crate::commands::system::CaptureNotices::default(),
             pinning: crate::commands::system::Pinning::default(),
+            recent,
             recording: crate::record::RecordingService::new(),
             parakeet: crate::dictation::parakeet::Parakeet::default(),
             actions: crate::actions::builtins(),

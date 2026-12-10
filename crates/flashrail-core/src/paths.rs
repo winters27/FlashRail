@@ -132,6 +132,11 @@ impl Paths {
         &self.data_dir
     }
 
+    /// Persistent recent captures folder (`<data_dir>/recent`).
+    pub fn recent_dir(&self) -> PathBuf {
+        self.data_dir.join("recent")
+    }
+
     pub fn install(&self) -> Install {
         self.install
     }
