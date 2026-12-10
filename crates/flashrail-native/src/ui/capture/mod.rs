@@ -10,6 +10,7 @@
 
 pub mod backdrop;
 pub mod chrome;
+pub mod click_rings;
 pub mod countdown;
 pub mod editor;
 pub mod geist_tables;
@@ -18,7 +19,9 @@ pub mod mark;
 pub mod page_map;
 pub mod painter;
 pub mod pixels;
+pub mod rec_indicator;
 pub mod schedule;
+pub mod scroll_hud;
 pub mod text_ui;
 pub mod toast;
 
@@ -26,7 +29,6 @@ pub mod markup;
 pub mod outcome;
 pub mod overlay;
 pub mod pin;
-pub mod record_hud;
 
 use flashrail_core::markup::Tool;
 use flashrail_core::preferences::Theme;

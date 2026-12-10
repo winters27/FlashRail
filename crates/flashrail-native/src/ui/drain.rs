@@ -21,14 +21,17 @@ use std::time::{Duration, Instant};
 
 use flashrail_core::commands::system::{self, OverlayFor, Purpose};
 use flashrail_core::display_map::{
-    DesktopGeometry, DisplayMap, MonitorGeometry, MonitorRect,
+    sanitize_scale, to_device, DesktopGeometry, DisplayMap, MonitorGeometry, MonitorRect,
 };
 use flashrail_core::file_name::NameFacts;
 use flashrail_core::launcher::place;
 use flashrail_core::preferences::{AfterCapture3, RecordFormat, Screenshot};
 use flashrail_core::presenter::{Dismiss, LauncherSize, Look, Summon};
 use flashrail_core::read::{ReadAnswer, ReadKind};
-use flashrail_core::scroll::{ScrollEnd, ScrollEvent, ScrollGate, ScrollJob};
+use flashrail_core::record::{
+    indicator_placement, DesktopBounds, RecordPhase, RecordSnapshot,
+};
+use flashrail_core::scroll::{ScrollEnd, ScrollEvent, ScrollGate};
 use flashrail_core::threads::Writes;
 use flashrail_core::workers::{AnswerGuard, WorkerKind};
 use gpui_kit::{
@@ -40,7 +43,7 @@ use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_TRANSITIONS_FORCEDISABLED,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
 use windows::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Threading::GetCurrentProcessId;
@@ -60,7 +63,8 @@ use crate::ui::ask::{
     brain::CoreAskBrain, events::AskEvents, open_ask_window, OpenedAsk, ASK_LEAST, ASK_SIZE,
 };
 use crate::ui::aux_host::{
-    cloak, exclude_window_from_capture, hwnd, CountdownHost, ForegroundHook, OpenedPin, ToastHost,
+    cloak, hwnd, ClickRingsHost, CountdownHost, ForegroundHook, IndicatorHost, OpenedPin,
+    ScrollHudHost, ToastHost,
 };
 use crate::ui::brain::Brain;
 use crate::ui::capture::chrome;
@@ -79,9 +83,7 @@ use crate::ui::capture::outcome::{
 };
 use crate::ui::capture::overlay::{OverlayEvent, OverlayView, Wake, CAPTURE_WINDOW_TITLE};
 use crate::ui::capture::pin::{PinAction, PinEditable, PinPayload};
-use crate::ui::capture::record_hud::{
-    open_record_window, OpenedRecord, RECORD_COUNTDOWN_SIZE, RECORD_HUD_SIZE,
-};
+use crate::ui::capture::rec_indicator;
 use crate::ui::capture::schedule::{Countdown, CountdownKind};
 use crate::ui::capture::toast;
 use crate::ui::confetti::{open_confetti_window, OpenedConfetti};
@@ -164,8 +166,22 @@ pub struct Presenter {
     jobs: HostJobs,
     /// Floating always-on-top pinned screenshot windows (`Window::Pin`).
     pins: Vec<OpenedPin>,
-    /// Native Recording Countdown / floating REC HUD (`Window::Record`).
-    record: Option<OpenedRecord>,
+    /// Active click-through scrolling capture HUD window.
+    scroll_hud: Option<Rc<ScrollHudHost>>,
+    /// Active Raw Input click-ring pool shown while recording with `record.show_clicks`.
+    click_rings: Option<Rc<ClickRingsHost>>,
+    /// Floating topmost Recording Indicator window (`Window::Record`).
+    indicator: Option<Rc<IndicatorHost>>,
+    /// Avoids repeatedly retrying indicator open during `Starting` if capture exclusion failed.
+    indicator_tried_starting: bool,
+    /// Avoids repeatedly retrying indicator open during `Recording` if capture exclusion failed.
+    indicator_tried_recording: bool,
+    /// Sound line shown under the recording countdown number on `CountdownHost`.
+    recording_countdown_line: Option<String>,
+    /// Whether a background wake is armed to poll recording state transitions.
+    recording_poll_armed: bool,
+    /// Last recording failure message shown in a toast so we never repeat it.
+    last_record_failed: Option<String>,
     /// The detached editor window a picked region is open in.
     detached: Option<OpenedDetached>,
     /// Whether auxiliary windows skip `WDA_EXCLUDEFROMCAPTURE` (test instances with env var only).
@@ -235,7 +251,14 @@ impl Presenter {
             last_desktop: None,
             jobs: HostJobs::default(),
             pins: Vec::new(),
-            record: None,
+            scroll_hud: None,
+            click_rings: None,
+            indicator: None,
+            indicator_tried_starting: false,
+            indicator_tried_recording: false,
+            recording_countdown_line: None,
+            recording_poll_armed: false,
+            last_record_failed: None,
             detached: None,
             allow_capture: false,
             toast: None,
@@ -432,9 +455,7 @@ fn readiness(presenter: &Presenter, command: &Command, cx: &mut AsyncApp) -> Rea
             | Command::ClosePin(_)
             | Command::PinClosed { .. }
             | Command::OpenRecord
-            | Command::LayoutRecord { .. }
             | Command::CloseRecord(_)
-            | Command::RecordClosed { .. }
     ) {
         return Ready::Now;
     }
@@ -681,28 +702,12 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
             presenter.shell.remove_pin(closed_hwnd);
         }
         Command::OpenRecord => {
-            open_or_refresh_record(presenter, cx);
-        }
-        Command::LayoutRecord { is_countdown } => {
-            if let Some(rec) = presenter.record.as_ref() {
-                if rec.hwnd != 0 {
-                    place_record_window(rec.hwnd, is_countdown);
-                }
-            }
+            presenter.last_record_failed = None;
+            sync_recording_ui(presenter, cx);
         }
         Command::CloseRecord(done) => {
-            close_record(presenter, cx);
+            close_recording_ui(presenter);
             let _ = done.try_send(());
-        }
-        Command::RecordClosed { hwnd: closed_hwnd } => {
-            if presenter
-                .record
-                .as_ref()
-                .is_some_and(|r| r.hwnd == closed_hwnd)
-            {
-                presenter.record = None;
-                presenter.shell.clear_record(closed_hwnd);
-            }
         }
         Command::Quit { restart } => {
             if let Some(core) = presenter.core {
@@ -717,7 +722,7 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
                     flashrail_core::snippets::expander::sync_esc_hold(core, None);
                 }
             }
-            close_record(presenter, cx);
+            close_recording_ui(presenter);
             close_all_pins(presenter);
             close_detached(presenter);
             end_scroll(presenter);
@@ -903,12 +908,6 @@ fn restyle(presenter: &mut Presenter, before: &Look, cx: &mut AsyncApp) {
                 });
             });
         }
-    }
-    if let Some(rec) = presenter.record.as_ref() {
-        let view = rec.view.clone();
-        let _ = rec.window.update(cx, |_, _, cx| {
-            view.update(cx, |v, cx| v.set_look(look, cx));
-        });
     }
 }
 
@@ -1503,75 +1502,15 @@ fn reap_dead_wave3(presenter: &mut Presenter) {
     for dead in dead_pins {
         presenter.shell.remove_pin(dead);
     }
-    if let Some(r) = presenter.record.as_ref() {
-        let alive = r.hwnd != 0 && unsafe { IsWindow(Some(hwnd(r.hwnd))) }.as_bool();
-        if !alive {
-            let dead = r.hwnd;
-            presenter.record = None;
-            presenter.shell.clear_record(dead);
-            if let Some(core) = presenter.core {
-                core.recording.discard();
-            }
-        }
+    if presenter.scroll_hud.as_ref().is_some_and(|h| h.is_gone()) {
+        presenter.scroll_hud = None;
     }
-}
-
-fn apply_topmost_borderless(raw_hwnd: isize, x: i32, y: i32, w: i32, h: i32, activate: bool) {
-    let h_win = hwnd(raw_hwnd);
-    // SAFETY: applies borderless topmost styles and positions our own window outside GPUI updates.
-    unsafe {
-        let current = GetWindowLongPtrW(h_win, GWL_EXSTYLE);
-        let bits = (WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0) as isize;
-        let _ = SetWindowLongPtrW(h_win, GWL_EXSTYLE, current | bits);
-        let no_fade = BOOL(1);
-        let _ = DwmSetWindowAttribute(
-            h_win,
-            DWMWA_TRANSITIONS_FORCEDISABLED,
-            &no_fade as *const _ as *const core::ffi::c_void,
-            std::mem::size_of_val(&no_fade) as u32,
-        );
-        let flags = if activate {
-            SWP_SHOWWINDOW | SWP_FRAMECHANGED
-        } else {
-            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED
-        };
-        let _ = SetWindowPos(h_win, Some(HWND_TOPMOST), x, y, w, h, flags);
-        let _ = ShowWindow(h_win, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
+    if presenter.click_rings.as_ref().is_some_and(|h| h.is_gone()) {
+        presenter.click_rings = None;
     }
-}
-
-/// Applies clean Windows 11 DWM rounded corners (used for the Recording HUD and shot harness).
-pub(crate) fn apply_rounded_corners_between_updates(raw_hwnd: isize) {
-    let h_win = hwnd(raw_hwnd);
-    let rounded = DWMWCP_ROUND;
-    // SAFETY: sets corner preference on our own window outside any GPUI update.
-    unsafe {
-        let _ = DwmSetWindowAttribute(
-            h_win,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &rounded as *const _ as *const core::ffi::c_void,
-            std::mem::size_of_val(&rounded) as u32,
-        );
+    if presenter.indicator.as_ref().is_some_and(|h| h.is_gone()) {
+        presenter.indicator = None;
     }
-}
-
-fn place_record_window(raw_hwnd: isize, is_countdown: bool) {
-    let logical = if is_countdown {
-        RECORD_COUNTDOWN_SIZE
-    } else {
-        RECORD_HUD_SIZE
-    };
-    let area = flashrail_core::placement::area_for(flashrail_core::preferences::SummonOn::Primary);
-    let scale = area.map(monitor_dpi_scale).unwrap_or(1.0);
-    let pw = (logical.0 * scale).round() as i32;
-    let ph = (logical.1 * scale).round() as i32;
-    let (x, y) = match area {
-        Some(a) if is_countdown => flashrail_core::placement::centred_in(a, pw, ph),
-        Some(a) => (a.left + (a.width() - pw) / 2, a.bottom - ph - 32),
-        None => (200, 120),
-    };
-    apply_topmost_borderless(raw_hwnd, x, y, pw, ph, is_countdown);
-    apply_rounded_corners_between_updates(raw_hwnd);
 }
 
 /// A capture window: the editor's view in the window around it, and what it answers.
@@ -2381,17 +2320,29 @@ fn start_countdown(presenter: &mut Presenter, secs: u32, cx: &mut AsyncApp) {
 }
 
 fn cancel_countdown(presenter: &mut Presenter) {
-    let had = presenter.countdown.take().is_some();
+    let prior = presenter.countdown.take();
     if let Some(overlay) = presenter.countdown_overlay.take() {
         overlay.close();
     }
     presenter.countdown_overlay_tried = false;
+    presenter.recording_countdown_line = None;
     presenter.countdown_gen = presenter.countdown_gen.wrapping_add(1);
     if let Some(core) = presenter.core {
-        let _ = system::cancel_countdown(core);
+        match prior.map(|c| c.kind) {
+            Some(CountdownKind::Recording) => {
+                core.recording.cancel_countdown(None);
+            }
+            _ => {
+                let _ = system::cancel_countdown(core);
+            }
+        }
     }
-    if had {
-        flashrail_core::say!("Delayed capture cancelled.");
+    if let Some(c) = prior {
+        if c.kind == CountdownKind::Capture {
+            flashrail_core::say!("Delayed capture cancelled.");
+        } else {
+            flashrail_core::say!("Recording countdown cancelled.");
+        }
     }
 }
 
@@ -2403,9 +2354,14 @@ fn sync_countdown_overlay(presenter: &mut Presenter) {
         presenter.countdown_overlay_tried = false;
         return;
     };
+    let line = if c.kind == CountdownKind::Recording {
+        presenter.recording_countdown_line.clone()
+    } else {
+        None
+    };
     let shown = countdown::Shown {
         number: c.shown(),
-        line: None,
+        line,
         waiting: false,
     };
     match presenter.countdown_overlay.as_ref() {
@@ -2448,6 +2404,9 @@ fn step_countdown(presenter: &mut Presenter, cx: &mut AsyncApp) {
     let Some(c) = presenter.countdown.as_mut() else {
         return;
     };
+    if c.kind == CountdownKind::Recording {
+        return;
+    }
     if !c.step(now) {
         sync_countdown_overlay(presenter);
         schedule_countdown_wake(presenter, cx);
@@ -2572,6 +2531,7 @@ fn serve(presenter: &mut Presenter, cx: &mut AsyncApp) {
         presenter.toast = None;
     }
     step_countdown(presenter, cx);
+    serve_recording(presenter, cx);
     drain_notices(presenter);
     serve_pins(presenter, cx);
     open_pending_detached(presenter, cx);
@@ -3343,20 +3303,38 @@ fn start_scroll(
         .spawn("flashrail-scroll", Writes::No, move |quitting| {
             let on_quit = cancel.clone();
             quitting.on_raise(move || on_quit.cancel());
-            flashrail_core::scroll::run(
+            let wake_events = events.clone();
+            let wake_send = send.clone();
+            let (img, end) = flashrail_core::scroll::follow(
                 &core.threads,
                 &allowed,
                 Some(&gate),
-                ScrollJob {
-                    area,
-                    stop: cancel,
-                    events,
+                area,
+                &cancel,
+                &move |ev| {
+                    let _ = wake_events.send(ev);
+                    nudge(&wake_send);
                 },
             );
+            let _ = events.send(ScrollEvent::Done { img, end });
             nudge(&send);
         });
     match started {
-        Ok(()) => presenter.jobs.scroll = Some(ScrollPending { area, flip, stop, rx }),
+        Ok(()) => {
+            presenter.jobs.scroll = Some(ScrollPending {
+                area,
+                flip,
+                stop,
+                rx,
+            });
+            if let Some(old) = presenter.scroll_hud.take() {
+                old.close();
+            }
+            match ScrollHudHost::open(area, presenter.allow_capture, presenter.shell.clone()) {
+                Ok(hud) => presenter.scroll_hud = Some(hud),
+                Err(why) => flashrail_core::say!("scroll hud not shown: {why}"),
+            }
+        }
         Err(why) => notify(presenter, "FlashRail: scrolling failed", &why.to_string(), true),
     }
 }
@@ -3365,6 +3343,9 @@ fn start_scroll(
 fn end_scroll(presenter: &mut Presenter) {
     if let Some(running) = presenter.jobs.scroll.take() {
         running.stop.cancel();
+    }
+    if let Some(hud) = presenter.scroll_hud.take() {
+        hud.close();
     }
 }
 
@@ -3878,6 +3859,9 @@ fn poll_read(presenter: &mut Presenter, cx: &mut AsyncApp) {
 /// The scrolling capture's progress, and its result once it ends: in the editor beside where
 /// it was taken when it fits, else copied and saved.
 fn poll_scroll(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    if let Some(hud) = presenter.scroll_hud.as_ref() {
+        hud.tick();
+    }
     let Some(core) = presenter.core else {
         return;
     };
@@ -3887,14 +3871,29 @@ fn poll_scroll(presenter: &mut Presenter, cx: &mut AsyncApp) {
     let (area, flip) = (run.area, run.flip);
     let mut done = None;
     for event in run.rx.try_iter() {
-        if let ScrollEvent::Done { img, end } = event {
-            done = Some((img, end));
+        match event {
+            ScrollEvent::Progress(h) => {
+                if let Some(hud) = presenter.scroll_hud.as_ref() {
+                    hud.set_height(h);
+                }
+            }
+            ScrollEvent::Lost(lost) => {
+                if let Some(hud) = presenter.scroll_hud.as_ref() {
+                    hud.set_lost(lost);
+                }
+            }
+            ScrollEvent::Done { img, end } => {
+                done = Some((img, end));
+            }
         }
     }
     let Some((picture, end)) = done else {
         return;
     };
     presenter.jobs.scroll = None;
+    if let Some(hud) = presenter.scroll_hud.take() {
+        hud.close();
+    }
     match &end {
         ScrollEnd::Cancelled => return,
         ScrollEnd::Failed(_) => {
@@ -4357,103 +4356,257 @@ fn close_all_pins(presenter: &mut Presenter) {
     }
 }
 
-fn open_or_refresh_record(presenter: &mut Presenter, cx: &mut AsyncApp) {
-    let Some(core) = presenter.core else {
-        return;
-    };
-    let phase = core.recording.snapshot(core.paths.data_dir()).phase;
-    if matches!(
-        phase,
-        flashrail_core::record::RecordPhase::Idle
-            | flashrail_core::record::RecordPhase::Done { .. }
-    ) {
-        close_record(presenter, cx);
-        return;
+fn indicator_bounds_for(region: Option<flashrail_core::commands::system::Region>) -> DesktopBounds {
+    if region.is_some() {
+        let b = flashrail_core::record::capture::read_display_map().virtual_bounds();
+        return DesktopBounds::new(b.left, b.top, b.width, b.height);
     }
-    let is_countdown = matches!(
-        phase,
-        flashrail_core::record::RecordPhase::Countdown { .. }
-    );
-
-    // Resize & sync in-place when transitioning Countdown -> REC HUD (avoids flicker / handle race).
-    if let Some(existing) = presenter.record.as_ref() {
-        let alive = existing.hwnd != 0 && unsafe { IsWindow(Some(hwnd(existing.hwnd))) }.as_bool();
-        if alive {
-            let r_view = existing.view.clone();
-            let r_hwnd = existing.hwnd;
-            let synced = existing
-                .window
-                .update(cx, |_, window, cx| {
-                    r_view.update(cx, |v, cx| v.sync_from_core(cx));
-                    window.refresh();
-                })
-                .is_ok();
-            if synced {
-                place_record_window(r_hwnd, is_countdown);
-                return;
-            }
-        }
-        close_record(presenter, cx);
+    if let Some(((x, y), (w, h))) = chrome::monitor_rect_at((0, 0)) {
+        return DesktopBounds::new(x, y, w, h);
     }
+    let b = flashrail_core::record::capture::read_display_map().virtual_bounds();
+    DesktopBounds::new(b.left, b.top, b.width, b.height)
+}
 
-    let reduce_motion = presenter.brain.system_settings().reduce_motion;
-    let logical = if is_countdown {
-        RECORD_COUNTDOWN_SIZE
-    } else {
-        RECORD_HUD_SIZE
-    };
-    let send_layout = presenter.send.clone();
-    let on_layout: Arc<dyn Fn(bool) + Send + Sync> = Arc::new(move |countdown| {
-        send_layout.send(Command::LayoutRecord {
-            is_countdown: countdown,
-        });
-    });
-    let core_opt = presenter.core;
-    let send_closed = presenter.send.clone();
-    let on_close: Arc<dyn Fn(isize) + Send + Sync> = Arc::new(move |closed_hwnd| {
-        if let Some(core) = core_opt {
-            core.recording.discard();
-        }
-        send_closed.send(Command::RecordClosed { hwnd: closed_hwnd });
-    });
-
-    let opened = cx.update(|cx| {
-        open_record_window(
-            presenter.core,
-            presenter.look,
-            presenter.loaded,
-            reduce_motion,
-            logical,
-            Some(on_layout),
-            Some(on_close),
-            cx,
+fn indicator_origin_for(snap: &RecordSnapshot) -> (i32, i32) {
+    let bounds = indicator_bounds_for(snap.config.region);
+    let place = |s: f32| {
+        indicator_placement(
+            bounds,
+            snap.config.region,
+            rec_indicator::size_at(s),
+            to_device(24.0, s),
         )
-    });
+    };
+    let first = place(1.0);
+    let s = sanitize_scale(chrome::scale_at((first.x + 1, first.y + 1)) as f32);
+    let spot = if s == 1.0 { first } else { place(s) };
+    (spot.x, spot.y)
+}
 
-    match opened {
-        Ok(opened) => {
-            let h = opened.hwnd;
-            let _ = exclude_window_from_capture(h, presenter.allow_capture);
-            place_record_window(h, is_countdown);
-            presenter.shell.set_record(h);
-            presenter.record = Some(opened);
+fn close_recording_countdown(presenter: &mut Presenter) {
+    if presenter
+        .countdown
+        .is_some_and(|c| c.kind == CountdownKind::Recording)
+    {
+        presenter.countdown = None;
+        if let Some(overlay) = presenter.countdown_overlay.take() {
+            overlay.close();
         }
-        Err(why) => flashrail_core::say!("could not open recording HUD: {why}"),
+        presenter.countdown_overlay_tried = false;
+        presenter.recording_countdown_line = None;
+        presenter.countdown_gen = presenter.countdown_gen.wrapping_add(1);
     }
 }
 
-fn close_record(presenter: &mut Presenter, cx: &mut AsyncApp) {
-    let Some(opened) = presenter.record.take() else {
+fn close_indicator_and_rings(presenter: &mut Presenter) {
+    if let Some(rings) = presenter.click_rings.take() {
+        rings.close();
+    }
+    if let Some(ind) = presenter.indicator.take() {
+        ind.close();
+    }
+    presenter.indicator_tried_starting = false;
+    presenter.indicator_tried_recording = false;
+}
+
+fn close_recording_ui(presenter: &mut Presenter) {
+    close_recording_countdown(presenter);
+    close_indicator_and_rings(presenter);
+    presenter.recording_poll_armed = false;
+}
+
+fn arm_recording_poll(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    if presenter.recording_poll_armed {
+        return;
+    }
+    presenter.recording_poll_armed = true;
+    let send = presenter.send.clone();
+    cx.background_executor()
+        .spawn(async move {
+            std::thread::sleep(Duration::from_millis(200));
+            nudge(&send);
+        })
+        .detach();
+}
+
+fn serve_recording(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let active = presenter.indicator.is_some()
+        || presenter.click_rings.is_some()
+        || presenter
+            .countdown
+            .is_some_and(|c| c.kind == CountdownKind::Recording)
+        || presenter.recording_poll_armed;
+    if !active {
+        return;
+    }
+    presenter.recording_poll_armed = false;
+    sync_recording_ui(presenter, cx);
+}
+
+fn sync_recording_ui(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(core) = presenter.core else {
         return;
     };
-    let h = opened.hwnd;
-    let view = opened.view.clone();
-    let _ = opened.window.update(cx, |_, window, cx| {
-        view.update(cx, |v, _| v.will_close());
-        window.remove_window();
-    });
-    drop(opened);
-    presenter.shell.clear_record(h);
+    let snap = core.recording.snapshot(core.paths.data_dir());
+
+    if presenter
+        .indicator
+        .as_ref()
+        .is_some_and(|ind| ind.take_stop_requested())
+    {
+        let was_starting = presenter
+            .indicator
+            .as_ref()
+            .is_some_and(|ind| ind.starting())
+            || matches!(snap.phase, RecordPhase::Starting | RecordPhase::Countdown { .. });
+        close_recording_ui(presenter);
+        if was_starting {
+            system::discard_recording(core);
+        } else {
+            let notices = presenter.jobs.notices.clone();
+            let send = presenter.send.clone();
+            core.run(async move {
+                if let Err(err) = system::stop_recording(core).await {
+                    flashrail_core::say!("stop recording failed: {err}");
+                    queue_notice(
+                        &notices,
+                        &send,
+                        toast::Notice::notify("FlashRail: recording failed", &err, true),
+                    );
+                }
+            });
+        }
+        return;
+    }
+
+    match &snap.phase {
+        RecordPhase::Countdown { remaining } => {
+            close_indicator_and_rings(presenter);
+            presenter.recording_countdown_line = Some(rec_indicator::sound_line(&snap.config));
+            let steps = (*remaining).max(1);
+            match presenter.countdown.as_mut() {
+                Some(c) if c.kind == CountdownKind::Recording => {
+                    c.steps = steps;
+                }
+                _ => {
+                    if let Some(overlay) = presenter.countdown_overlay.take() {
+                        overlay.close();
+                    }
+                    presenter.countdown_overlay_tried = false;
+                    presenter.countdown = Some(Countdown::start(
+                        CountdownKind::Recording,
+                        Duration::from_secs(u64::from(steps)),
+                        Instant::now(),
+                    ));
+                }
+            }
+            sync_countdown_overlay(presenter);
+            arm_recording_poll(presenter, cx);
+        }
+        RecordPhase::Starting => {
+            close_recording_countdown(presenter);
+            if let Some(rings) = presenter.click_rings.take() {
+                rings.close();
+            }
+            let sound = rec_indicator::sound_line(&snap.config);
+            if let Some(ind) = presenter.indicator.as_ref() {
+                ind.set_sound(sound);
+                ind.tick();
+            } else if !presenter.indicator_tried_starting {
+                presenter.indicator_tried_starting = true;
+                let origin = indicator_origin_for(&snap);
+                match IndicatorHost::open(
+                    origin,
+                    sound,
+                    true,
+                    presenter.allow_capture,
+                    presenter.shell.clone(),
+                    presenter.send.clone(),
+                ) {
+                    Ok(ind) => presenter.indicator = Some(ind),
+                    Err(e) => {
+                        flashrail_core::say!(
+                            "REC panel not shown ({e}); stop the recording from the tray menu."
+                        );
+                    }
+                }
+            }
+            arm_recording_poll(presenter, cx);
+        }
+        RecordPhase::Recording | RecordPhase::Paused => {
+            close_recording_countdown(presenter);
+            let show_clicks = shot_of(core).record.show_clicks;
+            if show_clicks && matches!(snap.phase, RecordPhase::Recording) {
+                if presenter.click_rings.is_none() {
+                    presenter.click_rings = ClickRingsHost::open(presenter.shell.clone());
+                }
+            } else if !show_clicks {
+                if let Some(rings) = presenter.click_rings.take() {
+                    rings.close();
+                }
+            }
+
+            let sound = rec_indicator::sound_line(&snap.config);
+            let pause_words = if matches!(snap.phase, RecordPhase::Paused) {
+                Some(
+                    snap.pause_reason
+                        .map(rec_indicator::pause_reason_line)
+                        .unwrap_or_else(|| "Paused by user".to_owned()),
+                )
+            } else {
+                None
+            };
+
+            if let Some(ind) = presenter.indicator.as_ref() {
+                if ind.starting() {
+                    ind.started();
+                }
+                ind.set_sound(sound);
+                ind.set_paused(pause_words);
+                ind.tick();
+            } else if !presenter.indicator_tried_recording {
+                presenter.indicator_tried_recording = true;
+                let origin = indicator_origin_for(&snap);
+                match IndicatorHost::open(
+                    origin,
+                    sound,
+                    false,
+                    presenter.allow_capture,
+                    presenter.shell.clone(),
+                    presenter.send.clone(),
+                ) {
+                    Ok(ind) => {
+                        if let Some(words) = pause_words {
+                            ind.set_paused(Some(words));
+                        }
+                        presenter.indicator = Some(ind);
+                    }
+                    Err(e) => {
+                        flashrail_core::say!(
+                            "REC panel not shown ({e}); stop the recording from the tray menu."
+                        );
+                    }
+                }
+            }
+            arm_recording_poll(presenter, cx);
+        }
+        RecordPhase::Finalizing => {
+            close_recording_countdown(presenter);
+            close_indicator_and_rings(presenter);
+            arm_recording_poll(presenter, cx);
+        }
+        RecordPhase::Failed(err) => {
+            close_recording_ui(presenter);
+            if presenter.last_record_failed.as_deref() != Some(err.as_str()) {
+                presenter.last_record_failed = Some(err.clone());
+                notify(presenter, "FlashRail: recording failed", err, true);
+            }
+        }
+        RecordPhase::Idle | RecordPhase::Done { .. } => {
+            close_recording_ui(presenter);
+        }
+    }
 }
 
 /// Closes an open Settings window cleanly, flushing pending edits and dropping

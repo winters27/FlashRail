@@ -27,9 +27,9 @@ pub mod timeline;
 pub mod video;
 
 pub use contract::{
-    pick_encoder_from_list, EncoderKind, ExitFlag, MicList, RecId, RecordArea, RecordConfig,
-    RecordEncoder, RecordFormat, RecordPhase, RecordQuality, RecordSize, RecordSnapshot, RunToken,
-    Sound,
+    indicator_placement, pick_encoder_from_list, DesktopBounds, EncoderKind, ExitFlag,
+    IndicatorPlacement, MicList, PauseReason, RecId, RecordArea, RecordConfig, RecordEncoder,
+    RecordFormat, RecordPhase, RecordQuality, RecordSize, RecordSnapshot, RunToken, Sound,
 };
 
 use std::path::{Path, PathBuf};
@@ -80,6 +80,7 @@ pub fn gif_work_dir(data_dir: &Path) -> PathBuf {
 #[derive(Default)]
 struct InnerState {
     phase: RecordPhase,
+    pause_reason: Option<PauseReason>,
     config: RecordConfig,
     countdown_gen: u64,
     elapsed_ms: u64,
@@ -196,29 +197,59 @@ impl RecordingService {
     pub fn snapshot(&self, data_dir: &Path) -> RecordSnapshot {
         let ffmpeg_found = !discover_candidates(data_dir).is_empty();
         let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if matches!(g.phase, RecordPhase::Recording | RecordPhase::Paused) {
-            let poll = g.active.as_mut().map(ActiveDriver::poll_status);
-            match poll {
-                Some(Ok((ms, bytes))) => {
-                    g.elapsed_ms = ms;
-                    g.bytes_written = bytes;
-                }
-                Some(Err(err)) => {
-                    if let Some(driver) = g.active.take() {
-                        driver.discard();
+        match &g.phase {
+            RecordPhase::Recording | RecordPhase::Paused => {
+                let poll = g.active.as_mut().map(ActiveDriver::poll_status);
+                match poll {
+                    Some(Ok((ms, bytes))) => {
+                        g.elapsed_ms = ms;
+                        g.bytes_written = bytes;
                     }
-                    g.phase = RecordPhase::Failed(err);
+                    Some(Err(err)) => {
+                        if let Some(driver) = g.active.take() {
+                            driver.discard();
+                        }
+                        g.pause_reason = None;
+                        g.phase = RecordPhase::Failed(err);
+                    }
+                    None => {}
                 }
-                None => {}
             }
+            RecordPhase::Idle
+            | RecordPhase::Countdown { .. }
+            | RecordPhase::Starting
+            | RecordPhase::Finalizing
+            | RecordPhase::Done { .. }
+            | RecordPhase::Failed(_) => {}
         }
         let encoder = g.probed_encoder.unwrap_or(g.config.encoder);
         let output_path = match &g.phase {
             RecordPhase::Done { path } => Some(path.clone()),
-            _ => None,
+            RecordPhase::Idle
+            | RecordPhase::Countdown { .. }
+            | RecordPhase::Starting
+            | RecordPhase::Recording
+            | RecordPhase::Paused
+            | RecordPhase::Finalizing
+            | RecordPhase::Failed(_) => None,
+        };
+        let pause_reason = match &g.phase {
+            RecordPhase::Paused => g
+                .active
+                .as_ref()
+                .and_then(|driver| driver.session.pause_reason())
+                .or(g.pause_reason),
+            RecordPhase::Idle
+            | RecordPhase::Countdown { .. }
+            | RecordPhase::Starting
+            | RecordPhase::Recording
+            | RecordPhase::Finalizing
+            | RecordPhase::Done { .. }
+            | RecordPhase::Failed(_) => None,
         };
         RecordSnapshot {
             phase: g.phase.clone(),
+            pause_reason,
             config: g.config.clone(),
             elapsed_ms: g.elapsed_ms,
             bytes_written: g.bytes_written,
@@ -237,12 +268,13 @@ impl RecordingService {
         let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
         match &g.phase {
             RecordPhase::Countdown { .. }
+            | RecordPhase::Starting
             | RecordPhase::Recording
             | RecordPhase::Paused
             | RecordPhase::Finalizing => {
                 return Err(String::from("A recording is already active."));
             }
-            _ => {}
+            RecordPhase::Idle | RecordPhase::Done { .. } | RecordPhase::Failed(_) => {}
         }
         if discover_candidates(data_dir).is_empty() {
             return Err(crate::ffmpeg::FfmpegFault::NotFound.words());
@@ -256,6 +288,7 @@ impl RecordingService {
         let gen = g.countdown_gen;
         let secs = config.countdown_seconds.min(10);
         g.config = config;
+        g.pause_reason = None;
         g.elapsed_ms = 0;
         g.bytes_written = 0;
         g.quitting = false;
@@ -271,21 +304,40 @@ impl RecordingService {
         if g.countdown_gen != gen {
             return false;
         }
-        if !matches!(g.phase, RecordPhase::Countdown { .. }) {
-            return false;
+        match &g.phase {
+            RecordPhase::Countdown { .. } => {
+                g.phase = RecordPhase::Countdown { remaining };
+                true
+            }
+            RecordPhase::Idle
+            | RecordPhase::Starting
+            | RecordPhase::Recording
+            | RecordPhase::Paused
+            | RecordPhase::Finalizing
+            | RecordPhase::Done { .. }
+            | RecordPhase::Failed(_) => false,
         }
-        g.phase = RecordPhase::Countdown { remaining };
-        true
     }
 
     /// Cancels an active countdown if `gen` matches (or unconditionally when `None`).
     pub fn cancel_countdown(&self, gen: Option<u64>) {
         let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if gen.is_none_or(|wanted| g.countdown_gen == wanted)
-            && matches!(g.phase, RecordPhase::Countdown { .. })
-        {
-            g.countdown_gen += 1;
-            g.phase = RecordPhase::Idle;
+        if !gen.is_none_or(|wanted| g.countdown_gen == wanted) {
+            return;
+        }
+        match &g.phase {
+            RecordPhase::Countdown { .. } => {
+                g.countdown_gen += 1;
+                g.pause_reason = None;
+                g.phase = RecordPhase::Idle;
+            }
+            RecordPhase::Idle
+            | RecordPhase::Starting
+            | RecordPhase::Recording
+            | RecordPhase::Paused
+            | RecordPhase::Finalizing
+            | RecordPhase::Done { .. }
+            | RecordPhase::Failed(_) => {}
         }
     }
 
@@ -324,18 +376,41 @@ impl RecordingService {
         );
         let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
         g.probed_encoder = Some(probed.encoder);
-        if matches!(g.phase, RecordPhase::Countdown { .. }) {
-            g.config.encoder = probed.encoder;
+        match &g.phase {
+            RecordPhase::Countdown { .. } => {
+                g.config.encoder = probed.encoder;
+            }
+            RecordPhase::Idle
+            | RecordPhase::Starting
+            | RecordPhase::Recording
+            | RecordPhase::Paused
+            | RecordPhase::Finalizing
+            | RecordPhase::Done { .. }
+            | RecordPhase::Failed(_) => {}
         }
     }
 
     /// Transitions countdown generation `gen` into live FFmpeg/audio capture.
     pub fn begin_capture(&self, core: &'static Core, gen: u64) -> Result<(), String> {
         let config = {
-            let g = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if g.countdown_gen != gen || !matches!(g.phase, RecordPhase::Countdown { .. }) {
+            let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if g.countdown_gen != gen {
                 return Err(String::from("recording countdown was cancelled"));
             }
+            match &g.phase {
+                RecordPhase::Countdown { .. } => {}
+                RecordPhase::Idle
+                | RecordPhase::Starting
+                | RecordPhase::Recording
+                | RecordPhase::Paused
+                | RecordPhase::Finalizing
+                | RecordPhase::Done { .. }
+                | RecordPhase::Failed(_) => {
+                    return Err(String::from("recording countdown was cancelled"));
+                }
+            }
+            g.phase = RecordPhase::Starting;
+            g.pause_reason = None;
             let mut cfg = g.config.clone();
             if let Ok(prefs) = core.prefs.inner.try_lock() {
                 let rec = &prefs.screenshot.record;
@@ -354,6 +429,10 @@ impl RecordingService {
             }
             cfg
         };
+
+        if core.shell.can_open(crate::presenter::Window::Record) {
+            let _ = core.shell.open(crate::presenter::Window::Record, "record");
+        }
 
         let fallback = recordings_dir(core.paths.data_dir());
         let write_folder = config
@@ -420,6 +499,7 @@ impl RecordingService {
     pub fn mark_failed(&self, err: &str) {
         let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
         g.active = None;
+        g.pause_reason = None;
         g.phase = RecordPhase::Failed(err.to_owned());
     }
 
@@ -435,7 +515,12 @@ impl RecordingService {
             match &g.phase {
                 RecordPhase::Recording => Op::Pause,
                 RecordPhase::Paused => Op::Resume,
-                other => Op::None(other.clone()),
+                RecordPhase::Idle
+                | RecordPhase::Countdown { .. }
+                | RecordPhase::Starting
+                | RecordPhase::Finalizing
+                | RecordPhase::Done { .. }
+                | RecordPhase::Failed(_) => Op::None(g.phase.clone()),
             }
         };
         match op {
@@ -445,6 +530,8 @@ impl RecordingService {
                 if let Some(driver) = g.active.as_mut() {
                     match driver.pause() {
                         Ok(()) => {
+                            let reason = driver.session.pause_reason().unwrap_or(PauseReason::User);
+                            g.pause_reason = Some(reason);
                             g.phase = RecordPhase::Paused;
                             RecordPhase::Paused
                         }
@@ -452,6 +539,7 @@ impl RecordingService {
                             if let Some(d) = g.active.take() {
                                 d.discard();
                             }
+                            g.pause_reason = None;
                             g.phase = RecordPhase::Failed(e.clone());
                             RecordPhase::Failed(e)
                         }
@@ -465,6 +553,7 @@ impl RecordingService {
                 if let Some(driver) = g.active.as_mut() {
                     match driver.resume(core) {
                         Ok(()) => {
+                            g.pause_reason = None;
                             g.phase = RecordPhase::Recording;
                             RecordPhase::Recording
                         }
@@ -472,6 +561,7 @@ impl RecordingService {
                             if let Some(d) = g.active.take() {
                                 d.discard();
                             }
+                            g.pause_reason = None;
                             g.phase = RecordPhase::Failed(e.clone());
                             RecordPhase::Failed(e)
                         }
@@ -483,31 +573,45 @@ impl RecordingService {
         }
     }
 
-    /// Stops live capture and finalizes pieces into the user's configured recordings folder.
-    pub fn stop(&self, _core: &'static Core) -> Result<PathBuf, String> {
-        let driver = {
-            let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if matches!(g.phase, RecordPhase::Finalizing) {
+    fn take_driver_for_stop(&self) -> Result<ActiveDriver, String> {
+        let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        match &g.phase {
+            RecordPhase::Finalizing => {
                 return Err(String::from("recording is already finalizing"));
             }
-            if matches!(g.phase, RecordPhase::Countdown { .. }) {
+            RecordPhase::Countdown { .. } | RecordPhase::Starting => {
                 g.countdown_gen += 1;
+                self.cancel_flag.store(true, Ordering::SeqCst);
+                g.pause_reason = None;
                 g.phase = RecordPhase::Idle;
-                return Err(String::from("recording cancelled during countdown"));
+                return Err(String::from("recording cancelled before start"));
             }
-            let Some(active) = g.active.take() else {
-                if !matches!(g.phase, RecordPhase::Finalizing) {
+            RecordPhase::Recording | RecordPhase::Paused => {
+                let Some(active) = g.active.take() else {
+                    g.pause_reason = None;
                     g.phase = RecordPhase::Idle;
-                }
-                return Err(String::from("no active recording"));
-            };
-            g.phase = RecordPhase::Finalizing;
-            active
-        };
+                    return Err(String::from("no active recording"));
+                };
+                g.pause_reason = None;
+                g.phase = RecordPhase::Finalizing;
+                Ok(active)
+            }
+            RecordPhase::Idle | RecordPhase::Done { .. } | RecordPhase::Failed(_) => {
+                g.pause_reason = None;
+                g.phase = RecordPhase::Idle;
+                Err(String::from("no active recording"))
+            }
+        }
+    }
+
+    /// Stops live capture and finalizes pieces into the user's configured recordings folder.
+    pub fn stop(&self, _core: &'static Core) -> Result<PathBuf, String> {
+        let driver = self.take_driver_for_stop()?;
 
         let result = driver.finish_and_close(&self.exit_flag, &self.cancel_flag);
         let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
         g.quitting = false;
+        g.pause_reason = None;
         match &result {
             Ok(path) => {
                 g.phase = RecordPhase::Done { path: path.clone() };
@@ -528,6 +632,7 @@ impl RecordingService {
             g.countdown_gen += 1;
             g.elapsed_ms = 0;
             g.bytes_written = 0;
+            g.pause_reason = None;
             g.phase = RecordPhase::Idle;
             g.quitting = false;
             g.active.take()
@@ -541,11 +646,15 @@ impl RecordingService {
     /// the UI can show `"Quit now"` / allow finalizing to land; second press or idle returns `true`.
     pub fn request_interactive_quit(&self) -> bool {
         let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if !matches!(
-            g.phase,
-            RecordPhase::Recording | RecordPhase::Paused | RecordPhase::Finalizing
-        ) {
-            return true;
+        match &g.phase {
+            RecordPhase::Starting
+            | RecordPhase::Recording
+            | RecordPhase::Paused
+            | RecordPhase::Finalizing => {}
+            RecordPhase::Idle
+            | RecordPhase::Countdown { .. }
+            | RecordPhase::Done { .. }
+            | RecordPhase::Failed(_) => return true,
         }
         if g.quitting {
             drop(g);
@@ -638,6 +747,67 @@ mod tests {
             .is_err());
         svc.cancel_countdown(Some(gen));
         assert_eq!(svc.snapshot(&dir).phase, RecordPhase::Idle);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn starting_phase_rejects_overlap_holds_quit_and_cancels_cleanly_on_stop_or_discard() {
+        let svc = RecordingService::new();
+        let dir = std::env::temp_dir().join(format!("fr-rec-starting-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("ffmpeg.exe"), b"stub").unwrap();
+
+        let (gen, _) = svc
+            .prepare_countdown(&dir, RecordConfig::default())
+            .unwrap();
+        {
+            let mut g = svc.state.lock().unwrap();
+            assert_eq!(g.countdown_gen, gen);
+            g.phase = RecordPhase::Starting;
+        }
+        assert!(
+            svc.prepare_countdown(&dir, RecordConfig::default()).is_err(),
+            "prepare_countdown must reject Starting"
+        );
+        assert!(
+            !svc.request_interactive_quit(),
+            "first interactive quit during Starting holds for second press"
+        );
+        assert!(svc.is_quitting());
+
+        let err = svc
+            .take_driver_for_stop()
+            .err()
+            .expect("stop during Starting must cancel with error");
+        assert!(err.contains("cancelled"));
+        assert!(svc.cancel_flag.load(Ordering::SeqCst));
+        assert_eq!(svc.snapshot(&dir).phase, RecordPhase::Idle);
+        assert_eq!(svc.state.lock().unwrap().countdown_gen, gen + 1);
+
+        let (gen2, _) = svc
+            .prepare_countdown(&dir, RecordConfig::default())
+            .unwrap();
+        {
+            let mut g = svc.state.lock().unwrap();
+            g.phase = RecordPhase::Starting;
+        }
+        svc.discard();
+        assert!(svc.cancel_flag.load(Ordering::SeqCst));
+        assert_eq!(svc.snapshot(&dir).phase, RecordPhase::Idle);
+        assert_eq!(svc.state.lock().unwrap().countdown_gen, gen2 + 1);
+
+        // Snapshot exposes PauseReason while paused and clears it otherwise.
+        {
+            let mut g = svc.state.lock().unwrap();
+            g.phase = RecordPhase::Paused;
+            g.pause_reason = Some(PauseReason::Sleep);
+        }
+        let snap = svc.snapshot(&dir);
+        assert_eq!(snap.phase, RecordPhase::Paused);
+        assert_eq!(snap.pause_reason, Some(PauseReason::Sleep));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

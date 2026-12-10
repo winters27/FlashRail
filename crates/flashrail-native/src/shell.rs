@@ -102,14 +102,10 @@ pub enum Command {
     ClosePin(Done),
     /// A Pin window was destroyed: prune its handle from the presenter.
     PinClosed { hwnd: isize },
-    /// Open or refresh the native Recording Countdown / REC HUD (`Window::Record`).
+    /// Open or refresh the native Recording Countdown / Indicator (`Window::Record`).
     OpenRecord,
-    /// Resize and reposition the live Recording window between Countdown and REC HUD states.
-    LayoutRecord { is_countdown: bool },
-    /// Close the Recording HUD cleanly if open and answer once closed.
+    /// Close the Recording Countdown / Indicator cleanly if open and answer once closed.
     CloseRecord(Done),
-    /// The Recording HUD was closed: release its handle if `hwnd` still matches.
-    RecordClosed { hwnd: isize },
 }
 
 impl Command {
@@ -156,9 +152,7 @@ impl Command {
             Command::ClosePin(_) => "close pin",
             Command::PinClosed { .. } => "pin closed",
             Command::OpenRecord => "open record",
-            Command::LayoutRecord { .. } => "layout record",
             Command::CloseRecord(_) => "close record",
-            Command::RecordClosed { .. } => "record closed",
         }
     }
 }
@@ -203,11 +197,7 @@ impl std::fmt::Debug for Command {
             Command::ClosePin(_) => f.write_str("ClosePin"),
             Command::PinClosed { hwnd } => write!(f, "PinClosed {{ hwnd: {hwnd:#x} }}"),
             Command::OpenRecord => f.write_str("OpenRecord"),
-            Command::LayoutRecord { is_countdown } => {
-                write!(f, "LayoutRecord {{ is_countdown: {is_countdown} }}")
-            }
             Command::CloseRecord(_) => f.write_str("CloseRecord"),
-            Command::RecordClosed { hwnd } => write!(f, "RecordClosed {{ hwnd: {hwnd:#x} }}"),
         }
     }
 }
@@ -665,7 +655,11 @@ impl Shell for NativeShell {
             Window::Capture => self.capture().is_some_and(is_visible),
             Window::Markup => self.markup().is_some_and(is_visible),
             Window::Pin => self.pins_list().into_iter().any(is_visible),
-            Window::Record => self.record().is_some_and(is_visible),
+            Window::Record => {
+                self.record().is_some_and(is_visible)
+                    || self.indicator().is_some_and(is_visible)
+                    || self.countdown().is_some_and(is_visible)
+            }
             _ => false,
         }
     }

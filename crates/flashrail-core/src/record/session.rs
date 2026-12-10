@@ -75,6 +75,17 @@ impl Session {
         self.start_next_part()
     }
 
+    pub fn pause_reason(&self) -> Option<PauseReason> {
+        match self.state {
+            SessionState::Paused { reason, .. } => Some(reason),
+            SessionState::Idle
+            | SessionState::Recording { .. }
+            | SessionState::Closing
+            | SessionState::Done
+            | SessionState::Failed(_) => None,
+        }
+    }
+
     pub fn pause(&mut self, reason: PauseReason) -> Option<Action> {
         match self.state {
             SessionState::Recording { part } => {

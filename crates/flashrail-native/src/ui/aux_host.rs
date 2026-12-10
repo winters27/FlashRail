@@ -14,7 +14,7 @@ use std::time::Instant;
 use flashrail_core::display_map::to_device;
 use flashrail_core::markup::Annotation;
 use windows::core::{w, BOOL, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmEnableBlurBehindWindow, DwmSetWindowAttribute, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW,
     DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
@@ -24,8 +24,9 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, ClientToScreen, CombineRgn, CreateCompatibleDC, CreateDIBSection,
     CreateRectRgn, DeleteDC, DeleteObject, EndPaint, GetDC, GetMonitorInfoW, MonitorFromRect,
-    ReleaseDC, SelectObject, SetWindowRgn, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-    HBITMAP, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONULL, PAINTSTRUCT, RGN_OR, SRCCOPY,
+    ReleaseDC, SelectObject, SetWindowRgn, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, MONITORINFO,
+    MONITOR_DEFAULTTONULL, PAINTSTRUCT, RGN_OR, SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
@@ -33,19 +34,23 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL,
     VK_ESCAPE, VK_MENU, VK_RETURN, VK_SHIFT,
 };
+use windows::Win32::UI::Input::{
+    GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
+    RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEMOUSE,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetWindowLongPtrW,
     GetWindowRect, IsWindow, IsZoomed, KillTimer, LoadCursorW, PostMessageW, RegisterClassW,
     SetCursor, SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA, GWL_EXSTYLE, HTCAPTION,
-    HTCLIENT, HWND_TOPMOST, IDC_HAND, IDC_SIZEALL, LWA_ALPHA, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_DPICHANGED,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCDESTROY,
-    WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSW,
-    WNDPROC, WS_BORDER, WS_CAPTION, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE,
-    WS_POPUP, WS_SYSMENU,
+    SetWindowPos, ShowWindow, UpdateLayeredWindow, EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA,
+    GWL_EXSTYLE, HTCAPTION, HTCLIENT, HWND_TOPMOST, IDC_HAND, IDC_SIZEALL, LWA_ALPHA,
+    NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
+    SW_SHOWNOACTIVATE, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_DPICHANGED, WM_INPUT, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT,
+    WM_RBUTTONDOWN, WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSW, WNDPROC, WS_BORDER, WS_CAPTION,
+    WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_POPUP, WS_SYSMENU,
 };
 
 use crate::shell::{Command, NativeShell, Sender};
@@ -53,15 +58,33 @@ use crate::ui::capture::markup::win_input::WM_MOUSELEAVE;
 use crate::ui::capture::pin::{
     Bitmap, PinAction, PinCursor, PinEvent, PinKey, PinMods, PinMouseButton, PinPayload, PinView,
 };
-use crate::ui::capture::{backdrop, chrome, countdown, pixels, toast};
+use crate::ui::capture::{
+    backdrop, chrome, click_rings, countdown, pixels, rec_indicator, scroll_hud, toast,
+};
 use crate::ui::guard::guard;
 
 /// The shortest and longest a clock timer is set for, in milliseconds.
 const LEAST_MS: u32 = 1;
 const MOST_MS: u32 = 60_000;
 
-/// Timer identifier for passive toast fade frames.
+/// Timer identifiers for auxiliary hosts.
 const TOAST_TIMER: usize = 1;
+const SCROLL_HUD_TIMER: usize = 2;
+const CLICK_RINGS_TIMER: usize = 3;
+const INDICATOR_TIMER: usize = 4;
+
+/// Mouse buttons that trigger a recording click ring (left, right, middle down).
+const CLICK_BUTTONS_DOWN: u16 = 0x0001 | 0x0004 | 0x0010;
+
+/// Extended styles for layered click-ring windows: layered, click-through, non-activating,
+/// topmost, off the taskbar.
+pub(crate) const RING_STYLE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(
+    WS_EX_LAYERED.0
+        | WS_EX_TRANSPARENT.0
+        | WS_EX_NOACTIVATE.0
+        | WS_EX_TOOLWINDOW.0
+        | WS_EX_TOPMOST.0,
+);
 
 /// Custom wake message posted to auxiliary windows.
 pub(crate) const AUX_WAKE: u32 = WM_APP + 1;
@@ -1444,6 +1467,1125 @@ unsafe extern "system" fn pin_proc(
     })
 }
 
+/// Click-through scrolling capture HUD host (`AuxStyle::PopupClickThrough`, `LWA_ALPHA(255)`,
+/// `SetWindowRgn` cutout around the captured area and both tags, `WDA_EXCLUDEFROMCAPTURE` gated
+/// by `allow_capture`, never re-strips frame after `SetWindowRgn`).
+pub(crate) struct ScrollHudHost {
+    raw: isize,
+    model: RefCell<scroll_hud::ScrollHudModel>,
+    surface: RefCell<Option<Surface>>,
+    buf: RefCell<Vec<u32>>,
+    has_prev_frame: Cell<bool>,
+    size: (u32, u32),
+    shell: Arc<NativeShell>,
+    armed: Cell<bool>,
+    running: Cell<bool>,
+    deferred: RefCell<VecDeque<ScrollHudEvent>>,
+    gone: AtomicBool,
+}
+
+#[derive(Clone, Copy)]
+enum ScrollHudEvent {
+    Height(u32),
+    Lost(bool),
+    Tick,
+}
+
+impl ScrollHudHost {
+    pub(crate) fn open(
+        area: (i32, i32, i32, i32),
+        allow_capture: bool,
+        shell: Arc<NativeShell>,
+    ) -> Result<Rc<ScrollHudHost>, String> {
+        let middle = (area.0 + area.2 / 2, area.1 + area.3 / 2);
+        let work = chrome::work_area_at(middle)
+            .or_else(|| chrome::work_area_at((0, 0)))
+            .unwrap_or((
+                area.0 - 100,
+                area.1 - 100,
+                area.0 + area.2 + 100,
+                area.1 + area.3 + 100,
+            ));
+        let scale = toast::scale_for(middle);
+        let now = Instant::now();
+        let mut model = scroll_hud::ScrollHudModel::new(area, work, scale, now);
+        let (wx, wy, ww, wh) = model.window_rect();
+        let size = (ww.max(1) as u32, wh.max(1) as u32);
+        let raw = create_aux_window(
+            w!("FlashrailScrollHudWindow"),
+            w!("FlashRail"),
+            AuxStyle::PopupClickThrough,
+            (wx, wy),
+            size,
+            Some(scroll_hud_proc),
+        )?;
+        let surface =
+            Surface::new(size).ok_or_else(|| "scroll hud DIB creation failed".to_string())?;
+        let mut buf = vec![0u32; (size.0 * size.1) as usize];
+        model.render_into(&mut buf, size.0 as usize, size.1 as usize, now, false);
+        surface.write(&buf);
+        shell.set_scroll_hud(raw);
+        let _ = exclude_window_from_capture(raw, allow_capture);
+        set_click_through_opacity(raw, 255);
+        let initial_shape = model.shape();
+        // SAFETY: cuts our newly created scroll HUD window to the frame and tags only.
+        unsafe {
+            cut_to_bounds(hwnd(raw), &initial_shape, false);
+        }
+        let host = Rc::new(ScrollHudHost {
+            raw,
+            model: RefCell::new(model),
+            surface: RefCell::new(Some(surface)),
+            buf: RefCell::new(buf),
+            has_prev_frame: Cell::new(true),
+            size,
+            shell,
+            armed: Cell::new(false),
+            running: Cell::new(false),
+            deferred: RefCell::new(VecDeque::new()),
+            gone: AtomicBool::new(false),
+        });
+        // SAFETY: associates a counted reference with our window; `WM_NCDESTROY` reclaims it.
+        unsafe {
+            SetWindowLongPtrW(
+                hwnd(raw),
+                GWLP_USERDATA,
+                Rc::into_raw(host.clone()) as isize,
+            );
+        }
+        cloak(raw, true);
+        // SAFETY: reveals cloaked scroll HUD without taking focus, paints, then uncloaks.
+        unsafe {
+            let _ = ShowWindow(hwnd(raw), SW_SHOWNOACTIVATE);
+        }
+        if let Some(surf) = host.surface.borrow().as_ref() {
+            surf.blit_now(hwnd(raw));
+        }
+        cloak(raw, false);
+        host.arm_timer(now);
+        Ok(host)
+    }
+
+    pub(crate) fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn set_height(&self, h: u32) {
+        if !self.is_gone() {
+            self.push(ScrollHudEvent::Height(h));
+        }
+    }
+
+    pub(crate) fn set_lost(&self, lost: bool) {
+        if !self.is_gone() {
+            self.push(ScrollHudEvent::Lost(lost));
+        }
+    }
+
+    pub(crate) fn tick(&self) {
+        if !self.is_gone() {
+            self.push(ScrollHudEvent::Tick);
+        }
+    }
+
+    pub(crate) fn close(&self) {
+        self.disarm();
+        // SAFETY: destroys our own scroll HUD window if still alive.
+        unsafe {
+            if IsWindow(Some(hwnd(self.raw))).as_bool() {
+                let _ = DestroyWindow(hwnd(self.raw));
+            }
+        }
+    }
+
+    fn push(&self, event: ScrollHudEvent) {
+        self.deferred.borrow_mut().push_back(event);
+        if self.running.replace(true) {
+            return;
+        }
+        let _running = Running(&self.running);
+        let mut dirty = false;
+        while let Some(ev) = self.deferred.borrow_mut().pop_front() {
+            if self.is_gone() {
+                return;
+            }
+            let Ok(mut model) = self.model.try_borrow_mut() else {
+                return;
+            };
+            match ev {
+                ScrollHudEvent::Height(h) => dirty |= model.set_height(h),
+                ScrollHudEvent::Lost(lost) => dirty |= model.set_lost(lost),
+                ScrollHudEvent::Tick => dirty |= model.needs_tick_redraw(Instant::now()),
+            }
+        }
+        let now = Instant::now();
+        if dirty && !self.is_gone() {
+            let outcome = {
+                let Ok(mut model) = self.model.try_borrow_mut() else {
+                    return;
+                };
+                let Ok(mut buf) = self.buf.try_borrow_mut() else {
+                    return;
+                };
+                let (w, h) = (self.size.0 as usize, self.size.1 as usize);
+                if buf.len() != w * h {
+                    buf.resize(w * h, 0);
+                    self.has_prev_frame.set(false);
+                }
+                let out = model.render_into(&mut buf, w, h, now, self.has_prev_frame.get());
+                self.has_prev_frame.set(true);
+                if let Some(surf) = self.surface.borrow().as_ref() {
+                    surf.write(&buf);
+                }
+                out
+            };
+            if let Some(rects) = outcome.re_cut {
+                // SAFETY: re-cuts the lower tag to its updated line width without frame stripping.
+                unsafe {
+                    cut_to_bounds(hwnd(self.raw), &rects, false);
+                }
+            }
+            if let Some(surf) = self.surface.borrow().as_ref() {
+                surf.blit_now(hwnd(self.raw));
+            }
+        }
+        if !self.is_gone() {
+            self.arm_timer(now);
+        }
+    }
+
+    fn arm_timer(&self, now: Instant) {
+        let next = self
+            .model
+            .try_borrow()
+            .ok()
+            .and_then(|m| m.next_frame_change(now));
+        match next {
+            Some(at) => {
+                let ms = timer_ms(now, at);
+                // SAFETY: updates our scroll HUD sweep timer on the UI thread.
+                let set = unsafe { SetTimer(Some(hwnd(self.raw)), SCROLL_HUD_TIMER, ms, None) };
+                self.armed.set(set != 0);
+            }
+            None => self.disarm(),
+        }
+    }
+
+    fn disarm(&self) {
+        if self.armed.replace(false) {
+            // SAFETY: kills our scroll HUD timer on the UI thread.
+            let _ = unsafe { KillTimer(Some(hwnd(self.raw)), SCROLL_HUD_TIMER) };
+        }
+    }
+}
+
+unsafe extern "system" fn scroll_hud_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    guard("the scroll hud window", || {
+        let data = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) };
+        if data == 0 {
+            return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+        }
+        if message == WM_NCDESTROY {
+            let host = unsafe {
+                SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+                Rc::from_raw(data as *const ScrollHudHost)
+            };
+            host.disarm();
+            host.gone.store(true, Ordering::SeqCst);
+            host.shell.unregister_window(host.raw);
+            drop(host);
+            return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+        }
+        let host = unsafe { &*(data as *const ScrollHudHost) };
+        match message {
+            WM_TIMER if wparam.0 == SCROLL_HUD_TIMER => {
+                host.disarm();
+                host.push(ScrollHudEvent::Tick);
+                LRESULT(0)
+            }
+            AUX_WAKE => {
+                host.push(ScrollHudEvent::Tick);
+                LRESULT(0)
+            }
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                unsafe {
+                    let target = BeginPaint(window, &mut ps);
+                    if let Some(surf) = host.surface.borrow().as_ref() {
+                        surf.blit(target);
+                    }
+                    let _ = EndPaint(window, &ps);
+                }
+                LRESULT(0)
+            }
+            WM_SETCURSOR if (lparam.0 & 0xFFFF) as u32 == HTCLIENT => LRESULT(0),
+            _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+        }
+    })
+}
+
+/// Raw Input mouse listener + 3-window `UpdateLayeredWindow` click-ring pool shown while
+/// recording with `record.show_clicks` enabled. Rings are intentionally never excluded from
+/// screen capture so they appear in the finished video.
+pub(crate) struct ClickRingsHost {
+    raw: isize,
+    ring_hwnds: RefCell<Vec<isize>>,
+    pool: RefCell<click_rings::ClickRingPool>,
+    listening: Cell<bool>,
+    armed: Cell<bool>,
+    running: Cell<bool>,
+    deferred: RefCell<VecDeque<ClickRingsEvent>>,
+    shell: Arc<NativeShell>,
+    gone: AtomicBool,
+}
+
+#[derive(Clone, Copy)]
+enum ClickRingsEvent {
+    Click { x: i32, y: i32 },
+    Tick,
+}
+
+impl ClickRingsHost {
+    pub(crate) fn open(shell: Arc<NativeShell>) -> Option<Rc<ClickRingsHost>> {
+        // SAFETY: registers hidden Raw Input sink + 3 layered popup ring windows on the UI thread.
+        let instance = unsafe { GetModuleHandleW(None) }.ok()?;
+        let sink_class = w!("FlashrailClickRingsSink");
+        let sink_wc = WNDCLASSW {
+            lpfnWndProc: Some(click_rings_sink_proc),
+            hInstance: instance.into(),
+            lpszClassName: sink_class,
+            ..Default::default()
+        };
+        unsafe { RegisterClassW(&sink_wc) };
+        let sink = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                sink_class,
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                Some(instance.into()),
+                None,
+            )
+        }
+        .ok()?;
+        let raw = sink.0 as isize;
+
+        let ring_class = w!("FlashrailClickRing");
+        let ring_wc = WNDCLASSW {
+            lpfnWndProc: Some(click_ring_window_proc),
+            hInstance: instance.into(),
+            lpszClassName: ring_class,
+            ..Default::default()
+        };
+        unsafe { RegisterClassW(&ring_wc) };
+        let mut ring_hwnds = Vec::with_capacity(click_rings::POOL);
+        for _ in 0..click_rings::POOL {
+            match unsafe {
+                CreateWindowExW(
+                    RING_STYLE,
+                    ring_class,
+                    w!(""),
+                    WS_POPUP,
+                    0,
+                    0,
+                    1,
+                    1,
+                    None,
+                    None,
+                    Some(instance.into()),
+                    None,
+                )
+            } {
+                Ok(h) => ring_hwnds.push(h.0 as isize),
+                Err(e) => flashrail_core::say!("click rings: a ring window was refused ({e})"),
+            }
+        }
+        if ring_hwnds.is_empty() {
+            unsafe {
+                let _ = DestroyWindow(sink);
+            }
+            return None;
+        }
+        if let Err(e) = register_raw_mouse_clicks(sink, true) {
+            flashrail_core::say!("click rings: Raw Input registration refused ({e})");
+            for h in ring_hwnds {
+                unsafe {
+                    let _ = DestroyWindow(hwnd(h));
+                }
+            }
+            unsafe {
+                let _ = DestroyWindow(sink);
+            }
+            return None;
+        }
+        let count = ring_hwnds.len();
+        shell.set_click_rings(raw);
+        let host = Rc::new(ClickRingsHost {
+            raw,
+            ring_hwnds: RefCell::new(ring_hwnds),
+            pool: RefCell::new(click_rings::ClickRingPool::with_capacity(count)),
+            listening: Cell::new(true),
+            armed: Cell::new(false),
+            running: Cell::new(false),
+            deferred: RefCell::new(VecDeque::new()),
+            shell,
+            gone: AtomicBool::new(false),
+        });
+        // SAFETY: associates a counted reference with the hidden sink window; `WM_NCDESTROY` reclaims it.
+        unsafe {
+            SetWindowLongPtrW(sink, GWLP_USERDATA, Rc::into_raw(host.clone()) as isize);
+        }
+        Some(host)
+    }
+
+    pub(crate) fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn close(&self) {
+        self.teardown_resources();
+        // SAFETY: destroys our hidden Raw Input sink window if still alive.
+        unsafe {
+            if IsWindow(Some(hwnd(self.raw))).as_bool() {
+                let _ = DestroyWindow(hwnd(self.raw));
+            }
+        }
+    }
+
+    fn teardown_resources(&self) {
+        self.disarm();
+        if self.listening.replace(false) {
+            let _ = register_raw_mouse_clicks(hwnd(self.raw), false);
+        }
+        let rings: Vec<isize> = self.ring_hwnds.borrow_mut().drain(..).collect();
+        for h in rings {
+            // SAFETY: destroys our own click-ring popup windows on the UI thread.
+            unsafe {
+                if IsWindow(Some(hwnd(h))).as_bool() {
+                    let _ = DestroyWindow(hwnd(h));
+                }
+            }
+        }
+    }
+
+    fn push(&self, event: ClickRingsEvent) {
+        self.deferred.borrow_mut().push_back(event);
+        if self.running.replace(true) {
+            return;
+        }
+        let _running = Running(&self.running);
+        while let Some(ev) = self.deferred.borrow_mut().pop_front() {
+            if self.is_gone() {
+                return;
+            }
+            let now = Instant::now();
+            match ev {
+                ClickRingsEvent::Click { x, y } => {
+                    let scale = toast::scale_for((x, y));
+                    let trig = self
+                        .pool
+                        .try_borrow()
+                        .ok()
+                        .and_then(|p| p.prepare_trigger(x, y, scale));
+                    if let Some(trig) = trig {
+                        let ring_raw = self
+                            .ring_hwnds
+                            .borrow()
+                            .get(trig.slot)
+                            .copied()
+                            .unwrap_or(0);
+                        if ring_raw != 0
+                            && present_click_ring(
+                                hwnd(ring_raw),
+                                trig.origin,
+                                trig.side,
+                                &trig.pixels,
+                            )
+                        {
+                            if let Ok(mut pool) = self.pool.try_borrow_mut() {
+                                pool.mark_shown(trig.slot, now);
+                            }
+                            // SAFETY: reveals our click-through layered ring without activating.
+                            unsafe {
+                                let _ = ShowWindow(hwnd(ring_raw), SW_SHOWNOACTIVATE);
+                            }
+                        }
+                    }
+                }
+                ClickRingsEvent::Tick => {
+                    let updates = self
+                        .pool
+                        .try_borrow_mut()
+                        .map(|mut p| p.tick(now))
+                        .unwrap_or_default();
+                    let rings = self.ring_hwnds.borrow();
+                    for update in updates {
+                        match update {
+                            click_rings::RingUpdate::Fade { slot, alpha } => {
+                                if let Some(&ring_raw) = rings.get(slot) {
+                                    let blend = ring_blend(alpha);
+                                    // SAFETY: updates constant alpha of our layered ring window.
+                                    unsafe {
+                                        let _ = UpdateLayeredWindow(
+                                            hwnd(ring_raw),
+                                            None,
+                                            None,
+                                            None,
+                                            None,
+                                            None,
+                                            COLORREF(0),
+                                            Some(std::ptr::from_ref(&blend)),
+                                            ULW_ALPHA,
+                                        );
+                                    }
+                                }
+                            }
+                            click_rings::RingUpdate::Hide { slot } => {
+                                if let Some(&ring_raw) = rings.get(slot) {
+                                    // SAFETY: hides our finished click-ring window.
+                                    unsafe {
+                                        let _ = ShowWindow(hwnd(ring_raw), SW_HIDE);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !self.is_gone() {
+            self.arm_timer(Instant::now());
+        }
+    }
+
+    fn arm_timer(&self, now: Instant) {
+        let next = self
+            .pool
+            .try_borrow()
+            .ok()
+            .and_then(|p| p.next_frame_change(now));
+        match next {
+            Some(at) => {
+                let ms = timer_ms(now, at);
+                // SAFETY: schedules our click-ring fade timer on the UI thread.
+                let set = unsafe { SetTimer(Some(hwnd(self.raw)), CLICK_RINGS_TIMER, ms, None) };
+                self.armed.set(set != 0);
+            }
+            None => self.disarm(),
+        }
+    }
+
+    fn disarm(&self) {
+        if self.armed.replace(false) {
+            // SAFETY: kills our click-ring fade timer on the UI thread.
+            let _ = unsafe { KillTimer(Some(hwnd(self.raw)), CLICK_RINGS_TIMER) };
+        }
+    }
+}
+
+fn register_raw_mouse_clicks(target: HWND, on: bool) -> windows::core::Result<()> {
+    let device = RAWINPUTDEVICE {
+        usUsagePage: 0x01,
+        usUsage: 0x02,
+        dwFlags: if on { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
+        hwndTarget: if on { target } else { HWND::default() },
+    };
+    // SAFETY: registers or removes a mouse Raw Input sink for our own UI-thread window.
+    unsafe { RegisterRawInputDevices(&[device], std::mem::size_of::<RAWINPUTDEVICE>() as u32) }
+}
+
+unsafe fn raw_mouse_button_down(lparam: LPARAM) -> bool {
+    let mut raw = RAWINPUT::default();
+    let mut size = std::mem::size_of::<RAWINPUT>() as u32;
+    let got = GetRawInputData(
+        HRAWINPUT(lparam.0 as *mut core::ffi::c_void),
+        RID_INPUT,
+        Some(std::ptr::from_mut(&mut raw).cast()),
+        &mut size,
+        std::mem::size_of::<RAWINPUTHEADER>() as u32,
+    );
+    if got == u32::MAX || got == 0 || raw.header.dwType != RIM_TYPEMOUSE.0 {
+        return false;
+    }
+    let flags = raw.data.mouse.Anonymous.Anonymous.usButtonFlags;
+    flags & CLICK_BUTTONS_DOWN != 0
+}
+
+fn ring_blend(alpha: u8) -> BLENDFUNCTION {
+    BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: alpha,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    }
+}
+
+fn present_click_ring(window: HWND, at: (i32, i32), side: u32, px: &[u32]) -> bool {
+    let header = BITMAPINFOHEADER {
+        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: side as i32,
+        biHeight: -(side as i32),
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB.0,
+        ..Default::default()
+    };
+    let info = BITMAPINFO {
+        bmiHeader: header,
+        ..Default::default()
+    };
+    // SAFETY: creates a temporary DIB section, uploads premultiplied BGRA via UpdateLayeredWindow,
+    // and frees the GDI objects before returning.
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        if dc.is_invalid() {
+            return false;
+        }
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let Ok(bitmap) = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+        else {
+            let _ = DeleteDC(dc);
+            return false;
+        };
+        if bits.is_null() {
+            let _ = DeleteObject(HGDIOBJ(bitmap.0));
+            let _ = DeleteDC(dc);
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(
+            px.as_ptr(),
+            bits.cast::<u32>(),
+            px.len().min((side * side) as usize),
+        );
+        let old = SelectObject(dc, HGDIOBJ(bitmap.0));
+        let dst = POINT { x: at.0, y: at.1 };
+        let size = SIZE {
+            cx: side as i32,
+            cy: side as i32,
+        };
+        let src = POINT::default();
+        let blend = ring_blend(255);
+        let done = UpdateLayeredWindow(
+            window,
+            None,
+            Some(std::ptr::from_ref(&dst)),
+            Some(std::ptr::from_ref(&size)),
+            Some(dc),
+            Some(std::ptr::from_ref(&src)),
+            COLORREF(0),
+            Some(std::ptr::from_ref(&blend)),
+            ULW_ALPHA,
+        )
+        .is_ok();
+        SelectObject(dc, old);
+        let _ = DeleteObject(HGDIOBJ(bitmap.0));
+        let _ = DeleteDC(dc);
+        done
+    }
+}
+
+unsafe extern "system" fn click_ring_window_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    guard("a click ring window", || unsafe {
+        DefWindowProcW(window, message, wparam, lparam)
+    })
+}
+
+unsafe extern "system" fn click_rings_sink_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    guard("the click rings raw input sink", || {
+        let data = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) };
+        if data == 0 {
+            return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+        }
+        if message == WM_NCDESTROY {
+            let host = unsafe {
+                SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+                Rc::from_raw(data as *const ClickRingsHost)
+            };
+            host.teardown_resources();
+            host.gone.store(true, Ordering::SeqCst);
+            host.shell.unregister_window(host.raw);
+            drop(host);
+            return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+        }
+        let host = unsafe { &*(data as *const ClickRingsHost) };
+        match message {
+            WM_INPUT => {
+                if unsafe { raw_mouse_button_down(lparam) } {
+                    let mut pt = POINT::default();
+                    if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                        host.push(ClickRingsEvent::Click { x: pt.x, y: pt.y });
+                    }
+                }
+                unsafe { DefWindowProcW(window, message, wparam, lparam) }
+            }
+            WM_TIMER if wparam.0 == CLICK_RINGS_TIMER => {
+                host.disarm();
+                host.push(ClickRingsEvent::Tick);
+                LRESULT(0)
+            }
+            _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+        }
+    })
+}
+
+/// Topmost floating Win32 host for the Recording Indicator (`AuxStyle::FramelessShadow`,
+/// `DWMWCP_ROUND` + `DWMWA_BORDER_COLOR = backdrop::look::current().border()`, `HTCAPTION` drag,
+/// `WM_DPICHANGED` rescaling, refuses to open if `WDA_EXCLUDEFROMCAPTURE` fails when
+/// `!allow_capture`).
+pub(crate) struct IndicatorHost {
+    raw: isize,
+    model: RefCell<rec_indicator::RecordingIndicator>,
+    surface: RefCell<Option<Surface>>,
+    cursor: Cell<rec_indicator::IndicatorCursor>,
+    tracking_leave: Cell<bool>,
+    stop_requested: AtomicBool,
+    armed: Cell<bool>,
+    running: Cell<bool>,
+    deferred: RefCell<VecDeque<IndicatorEvent>>,
+    shell: Arc<NativeShell>,
+    send: Sender,
+    gone: AtomicBool,
+}
+
+enum IndicatorEvent {
+    Started,
+    Sound(String),
+    Paused(Option<String>),
+    PointerMoved(i32, i32),
+    PointerLeft,
+    LeftPressed(i32, i32),
+    CloseRequested,
+    DpiChanged {
+        dpi: u32,
+        suggested: Option<(i32, i32)>,
+    },
+    Tick,
+    Redraw,
+}
+
+impl IndicatorHost {
+    pub(crate) fn open(
+        origin: (i32, i32),
+        sound: String,
+        starting: bool,
+        allow_capture: bool,
+        shell: Arc<NativeShell>,
+        send: Sender,
+    ) -> Result<Rc<IndicatorHost>, String> {
+        let scale = chrome::scale_at((origin.0 + 1, origin.1 + 1));
+        let now = Instant::now();
+        let mut model = rec_indicator::RecordingIndicator::new(scale, sound, starting, now);
+        let size = model.device_size();
+        let raw = create_aux_window(
+            w!("FlashrailIndicatorWindow"),
+            w!("FlashRail: recording"),
+            AuxStyle::FramelessShadow {
+                topmost: true,
+                skip_taskbar: false,
+            },
+            origin,
+            size,
+            Some(indicator_proc),
+        )?;
+        if !exclude_window_from_capture(raw, allow_capture) {
+            // SAFETY: refuses to show the recording panel if capture exclusion failed.
+            unsafe {
+                let _ = DestroyWindow(hwnd(raw));
+            }
+            return Err("Windows refused to hide the recording panel from capture".to_string());
+        }
+        let Some(surface) = Surface::new(size) else {
+            unsafe {
+                let _ = DestroyWindow(hwnd(raw));
+            }
+            return Err("recording indicator DIB creation failed".to_string());
+        };
+        let frame = model.render(size.0 as usize, size.1 as usize, now);
+        surface.write(&frame);
+        shell.set_indicator(raw);
+        let host = Rc::new(IndicatorHost {
+            raw,
+            model: RefCell::new(model),
+            surface: RefCell::new(Some(surface)),
+            cursor: Cell::new(rec_indicator::IndicatorCursor::Move),
+            tracking_leave: Cell::new(false),
+            stop_requested: AtomicBool::new(false),
+            armed: Cell::new(false),
+            running: Cell::new(false),
+            deferred: RefCell::new(VecDeque::new()),
+            shell,
+            send,
+            gone: AtomicBool::new(false),
+        });
+        // SAFETY: associates a counted reference with our window; `WM_NCDESTROY` reclaims it.
+        unsafe {
+            SetWindowLongPtrW(
+                hwnd(raw),
+                GWLP_USERDATA,
+                Rc::into_raw(host.clone()) as isize,
+            );
+        }
+        cloak(raw, true);
+        // SAFETY: reveals cloaked indicator without stealing focus, paints, then uncloaks.
+        unsafe {
+            let _ = ShowWindow(hwnd(raw), SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(
+                hwnd(raw),
+                Some(HWND_TOPMOST),
+                origin.0,
+                origin.1,
+                size.0 as i32,
+                size.1 as i32,
+                SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+        if let Some(surf) = host.surface.borrow().as_ref() {
+            surf.blit_now(hwnd(raw));
+        }
+        cloak(raw, false);
+        host.arm_timer(now);
+        Ok(host)
+    }
+
+    pub(crate) fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn starting(&self) -> bool {
+        self.model
+            .try_borrow()
+            .map(|m| m.starting())
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn take_stop_requested(&self) -> bool {
+        self.stop_requested.swap(false, Ordering::SeqCst)
+    }
+
+    pub(crate) fn started(&self) {
+        if !self.is_gone() {
+            self.push(IndicatorEvent::Started);
+        }
+    }
+
+    pub(crate) fn set_sound(&self, sound: String) {
+        if !self.is_gone() {
+            self.push(IndicatorEvent::Sound(sound));
+        }
+    }
+
+    pub(crate) fn set_paused(&self, why: Option<String>) {
+        if !self.is_gone() {
+            self.push(IndicatorEvent::Paused(why));
+        }
+    }
+
+    pub(crate) fn tick(&self) {
+        if !self.is_gone() {
+            self.push(IndicatorEvent::Tick);
+        }
+    }
+
+    pub(crate) fn close(&self) {
+        self.disarm();
+        // SAFETY: destroys our own indicator window if still alive.
+        unsafe {
+            if IsWindow(Some(hwnd(self.raw))).as_bool() {
+                let _ = DestroyWindow(hwnd(self.raw));
+            }
+        }
+    }
+
+    fn push(&self, event: IndicatorEvent) {
+        self.deferred.borrow_mut().push_back(event);
+        if self.running.replace(true) {
+            return;
+        }
+        let _running = Running(&self.running);
+        while let Some(ev) = self.deferred.borrow_mut().pop_front() {
+            if self.is_gone() {
+                return;
+            }
+            let now = Instant::now();
+            let mut repaint = false;
+            let mut begin_drag = false;
+            let mut stop_now = false;
+            let mut resize_to: Option<((i32, i32), (u32, u32))> = None;
+            {
+                let Ok(mut model) = self.model.try_borrow_mut() else {
+                    return;
+                };
+                match ev {
+                    IndicatorEvent::Started => repaint = model.started(now),
+                    IndicatorEvent::Sound(s) => repaint = model.set_sound(s),
+                    IndicatorEvent::Paused(why) => repaint = model.set_paused(why.as_deref(), now),
+                    IndicatorEvent::PointerMoved(x, y) => {
+                        let step = model.pointer_moved((x, y));
+                        repaint = step.repaint;
+                        let prev = self.cursor.replace(step.cursor);
+                        if prev != step.cursor {
+                            set_indicator_cursor(step.cursor);
+                        }
+                    }
+                    IndicatorEvent::PointerLeft => {
+                        let step = model.pointer_left();
+                        repaint = step.repaint;
+                        let prev = self.cursor.replace(step.cursor);
+                        if prev != step.cursor {
+                            set_indicator_cursor(step.cursor);
+                        }
+                    }
+                    IndicatorEvent::LeftPressed(x, y) => {
+                        let step = model.left_pressed((x, y));
+                        repaint = step.repaint;
+                        stop_now = step.stop_requested;
+                        begin_drag = step.begin_drag;
+                    }
+                    IndicatorEvent::CloseRequested => {
+                        let step = model.close_requested();
+                        stop_now = step.stop_requested;
+                    }
+                    IndicatorEvent::DpiChanged { dpi, suggested } => {
+                        let scale = (f64::from(dpi) / 96.0).max(1.0);
+                        let new_size = model.rescale(scale);
+                        if let Some(pos) = suggested {
+                            resize_to = Some((pos, new_size));
+                        }
+                        repaint = true;
+                    }
+                    IndicatorEvent::Tick => repaint = model.needs_tick_redraw(now),
+                    IndicatorEvent::Redraw => repaint = true,
+                }
+            }
+            if let Some(((x, y), (w, h))) = resize_to {
+                // SAFETY: resizes our own indicator window to the new DPI's physical size.
+                unsafe {
+                    let _ = SetWindowPos(
+                        hwnd(self.raw),
+                        None,
+                        x,
+                        y,
+                        w as i32,
+                        h as i32,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+            if repaint {
+                self.repaint(now);
+            }
+            if stop_now {
+                self.stop_requested.store(true, Ordering::SeqCst);
+                self.send.send(Command::Job(Box::new(|| {})));
+            }
+            if begin_drag {
+                begin_caption_drag(self.raw);
+            }
+        }
+        if !self.is_gone() {
+            self.arm_timer(Instant::now());
+        }
+    }
+
+    fn repaint(&self, now: Instant) {
+        let frame_and_size = {
+            let Ok(mut model) = self.model.try_borrow_mut() else {
+                return;
+            };
+            let size = self.client_size(&model);
+            let px = model.render(size.0 as usize, size.1 as usize, now);
+            (px, size)
+        };
+        let (px, size) = frame_and_size;
+        let mut held = self.surface.borrow_mut();
+        if held.as_ref().is_none_or(|s| s.size != size) {
+            *held = Surface::new(size);
+        }
+        if let Some(surf) = held.as_ref() {
+            surf.write(&px);
+            surf.blit_now(hwnd(self.raw));
+        }
+    }
+
+    fn client_size(&self, model: &rec_indicator::RecordingIndicator) -> (u32, u32) {
+        let mut rect = RECT::default();
+        // SAFETY: reads this thread's own indicator client area into a stack local.
+        let ok = unsafe { GetClientRect(hwnd(self.raw), &mut rect) }.is_ok();
+        if ok && rect.right > rect.left && rect.bottom > rect.top {
+            (
+                (rect.right - rect.left) as u32,
+                (rect.bottom - rect.top) as u32,
+            )
+        } else {
+            model.device_size()
+        }
+    }
+
+    fn arm_timer(&self, now: Instant) {
+        let next = self
+            .model
+            .try_borrow()
+            .ok()
+            .and_then(|m| m.next_frame_change(now));
+        match next {
+            Some(at) => {
+                let ms = timer_ms(now, at);
+                // SAFETY: updates our indicator clock/sweep timer on the UI thread.
+                let set = unsafe { SetTimer(Some(hwnd(self.raw)), INDICATOR_TIMER, ms, None) };
+                self.armed.set(set != 0);
+            }
+            None => self.disarm(),
+        }
+    }
+
+    fn disarm(&self) {
+        if self.armed.replace(false) {
+            // SAFETY: kills our indicator timer on the UI thread.
+            let _ = unsafe { KillTimer(Some(hwnd(self.raw)), INDICATOR_TIMER) };
+        }
+    }
+}
+
+fn set_indicator_cursor(cursor: rec_indicator::IndicatorCursor) {
+    let id = match cursor {
+        rec_indicator::IndicatorCursor::Move => IDC_SIZEALL,
+        rec_indicator::IndicatorCursor::Pointer => IDC_HAND,
+    };
+    // SAFETY: loads a standard system cursor and assigns it on the UI thread.
+    unsafe {
+        if let Ok(handle) = LoadCursorW(None, id) {
+            SetCursor(Some(handle));
+        }
+    }
+}
+
+unsafe extern "system" fn indicator_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    guard("the recording indicator window", || {
+        if message == WM_NCCALCSIZE {
+            if let Some(res) = unsafe { apply_nccalcsize(window, wparam, lparam, true) } {
+                return res;
+            }
+            return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+        }
+        let data = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) };
+        if data == 0 {
+            return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+        }
+        if message == WM_NCDESTROY {
+            let host = unsafe {
+                SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+                Rc::from_raw(data as *const IndicatorHost)
+            };
+            host.disarm();
+            host.gone.store(true, Ordering::SeqCst);
+            host.shell.unregister_window(host.raw);
+            drop(host);
+            return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+        }
+        let host = unsafe { &*(data as *const IndicatorHost) };
+        match message {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                unsafe {
+                    let target = BeginPaint(window, &mut ps);
+                    if let Some(surf) = host.surface.borrow().as_ref() {
+                        surf.blit(target);
+                    }
+                    let _ = EndPaint(window, &ps);
+                }
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == INDICATOR_TIMER => {
+                host.disarm();
+                host.push(IndicatorEvent::Tick);
+                LRESULT(0)
+            }
+            AUX_WAKE => {
+                host.push(IndicatorEvent::Tick);
+                LRESULT(0)
+            }
+            WM_DPICHANGED => {
+                let dpi = (wparam.0 & 0xFFFF) as u32;
+                let suggested = if lparam.0 != 0 {
+                    // SAFETY: Windows passes a valid suggested RECT pointer in `lparam` for WM_DPICHANGED.
+                    let rect = unsafe { *(lparam.0 as *const RECT) };
+                    Some((rect.left, rect.top))
+                } else {
+                    None
+                };
+                host.push(IndicatorEvent::DpiChanged { dpi, suggested });
+                LRESULT(0)
+            }
+            WM_SIZE => {
+                host.push(IndicatorEvent::Redraw);
+                LRESULT(0)
+            }
+            WM_SETCURSOR if (lparam.0 & 0xFFFF) as u32 == HTCLIENT => {
+                set_indicator_cursor(host.cursor.get());
+                LRESULT(1)
+            }
+            WM_MOUSEMOVE => {
+                if !host.tracking_leave.replace(true) {
+                    let mut track = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: window,
+                        dwHoverTime: 0,
+                    };
+                    // SAFETY: requests WM_MOUSELEAVE for our own live window.
+                    unsafe {
+                        let _ = TrackMouseEvent(&mut track);
+                    }
+                }
+                let (x, y) = point_from_lparam(lparam);
+                host.push(IndicatorEvent::PointerMoved(x, y));
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE => {
+                host.tracking_leave.set(false);
+                host.push(IndicatorEvent::PointerLeft);
+                LRESULT(0)
+            }
+            WM_LBUTTONDOWN => {
+                let (x, y) = point_from_lparam(lparam);
+                host.push(IndicatorEvent::LeftPressed(x, y));
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                host.push(IndicatorEvent::CloseRequested);
+                LRESULT(0)
+            }
+            _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1555,5 +2697,14 @@ mod tests {
     fn exclude_window_skips_display_affinity_when_allow_capture_is_true() {
         assert!(exclude_window_from_capture(0, true));
         assert!(!exclude_window_from_capture(0, false));
+    }
+
+    #[test]
+    fn click_ring_style_is_layered_click_through_and_no_activate() {
+        assert_eq!(RING_STYLE.0 & WS_EX_TRANSPARENT.0, WS_EX_TRANSPARENT.0);
+        assert_eq!(RING_STYLE.0 & WS_EX_LAYERED.0, WS_EX_LAYERED.0);
+        assert_eq!(RING_STYLE.0 & WS_EX_NOACTIVATE.0, WS_EX_NOACTIVATE.0);
+        assert_eq!(RING_STYLE.0 & WS_EX_TOOLWINDOW.0, WS_EX_TOOLWINDOW.0);
+        assert_eq!(RING_STYLE.0 & WS_EX_TOPMOST.0, WS_EX_TOPMOST.0);
     }
 }

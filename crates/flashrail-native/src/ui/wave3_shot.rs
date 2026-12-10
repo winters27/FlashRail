@@ -19,32 +19,26 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use flashrail_core::commands::system::Region;
 use flashrail_core::display_map::DesktopGeometry;
 use flashrail_core::markup::{
     Annotation, MarkLook, MarkStyle, Point2, Rect, Rgba, StepLook, StepShape, Stroke, Tool,
 };
-use flashrail_core::preferences::{AfterCapture, Appearance, Screenshot, Theme};
+use flashrail_core::preferences::{AfterCapture, Appearance, Screenshot};
 use flashrail_core::presenter::Look;
-use flashrail_core::record::{EncoderKind, RecordConfig, RecordFormat, RecordPhase, RecordSnapshot};
 use gpui_kit::{App, AsyncApp};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
-use crate::ui::capture::markup::{drive, scene, EditorView};
 use crate::ui::capture::backdrop;
+use crate::ui::capture::countdown;
 use crate::ui::capture::editor::event::{EdButton, EdEvent};
 use crate::ui::capture::editor::host::HostFacts;
 use crate::ui::capture::editor::{Overlay, OverlayOutcome};
+use crate::ui::capture::markup::{drive, scene, EditorView};
 use crate::ui::capture::pin::{PinEvent, PinPayload, PinView};
-use crate::ui::capture::record_hud::{
-    open_record_window, RECORD_COUNTDOWN_SIZE, RECORD_HUD_SIZE,
-};
-use crate::ui::drain::{
-    apply_rounded_corners_between_updates, open_capture_window, place_window_between_updates,
-    show_capture_between_updates, show_window_between_updates,
-};
+use crate::ui::capture::rec_indicator;
+use crate::ui::drain::{open_capture_window, show_capture_between_updates};
 use crate::ui::guard::polled;
 use crate::ui::theme;
 
@@ -73,9 +67,6 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
         }
 
         let dark_look = Look::of(&Appearance::default());
-        let mut light_app = Appearance::default();
-        light_app.theme = Theme::FrostLight;
-        let light_look = Look::of(&light_app);
         theme::apply(dark_look, loaded, cx);
 
         let failures_task = failures_run.clone();
@@ -285,115 +276,43 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
 
                 // ------------------------------------------------ 7: Record Countdown (Dark)
                 {
-                    let opened = cx.update(|cx| {
-                        open_record_window(
-                            None,
-                            dark_look,
-                            loaded,
-                            false,
-                            RECORD_COUNTDOWN_SIZE,
-                            None,
-                            None,
-                            cx,
-                        )
-                    });
-                    if let Ok(rec) = opened {
-                        place_window_between_updates(
-                            rec.hwnd,
-                            RECORD_COUNTDOWN_SIZE.0 as i32,
-                            RECORD_COUNTDOWN_SIZE.1 as i32,
-                        );
-                        apply_rounded_corners_between_updates(rec.hwnd);
-                        show_window_between_updates(rec.hwnd);
-                        let snap = RecordSnapshot {
-                            phase: RecordPhase::Countdown { remaining: 3 },
-                            config: RecordConfig {
-                                region: Some(Region {
-                                    left: 120,
-                                    top: 80,
-                                    width: 1280,
-                                    height: 720,
-                                }),
-                                format: RecordFormat::Mp4,
-                                encoder: EncoderKind::H264Nvenc,
-                                ..RecordConfig::default()
-                            },
-                            encoder_badge: EncoderKind::H264Nvenc.badge(),
-                            ffmpeg_found: true,
-                            ..RecordSnapshot::default()
-                        };
-                        let _ = rec.window.update(cx, |_, window, cx| {
-                            rec.view.update(cx, |v, cx| v.seed_snapshot(snap, cx));
-                            window.refresh();
-                        });
-                        settle(cx, 320).await;
-                        record_err(
-                            "07_record_countdown_dark",
-                            capture_hwnd(
-                                rec.hwnd,
-                                &out_dir_task.join("07_record_countdown_dark.png"),
-                            ),
-                        );
-                        let _ = rec.window.update(cx, |_, window, cx| {
-                            rec.view.update(cx, |v, _| v.will_close());
-                            window.remove_window();
-                        });
-                    } else if let Err(e) = opened {
-                        record_err("07_record_countdown_dark", Err(e));
-                    }
+                    let (buf, size) = countdown::render(
+                        &countdown::Shown {
+                            number: 3,
+                            line: Some("Mic and PC sound".to_owned()),
+                            waiting: false,
+                        },
+                        1.0,
+                    );
+                    record_err(
+                        "07_record_countdown_dark",
+                        write_xrgb_png(
+                            &buf,
+                            size,
+                            &out_dir_task.join("07_record_countdown_dark.png"),
+                        ),
+                    );
                 }
 
-                // ------------------------------------------------ 8: Record HUD Pill (Light)
+                // ------------------------------------------------ 8: Recording Indicator
                 {
-                    let opened = cx.update(|cx| {
-                        open_record_window(
-                            None,
-                            light_look,
-                            loaded,
-                            false,
-                            RECORD_HUD_SIZE,
-                            None,
-                            None,
-                            cx,
-                        )
-                    });
-                    if let Ok(rec) = opened {
-                        place_window_between_updates(
-                            rec.hwnd,
-                            RECORD_HUD_SIZE.0 as i32,
-                            RECORD_HUD_SIZE.1 as i32,
-                        );
-                        apply_rounded_corners_between_updates(rec.hwnd);
-                        show_window_between_updates(rec.hwnd);
-                        let snap = RecordSnapshot {
-                            phase: RecordPhase::Recording,
-                            config: RecordConfig {
-                                format: RecordFormat::Mp4,
-                                encoder: EncoderKind::H264Nvenc,
-                                ..RecordConfig::default()
-                            },
-                            elapsed_ms: 42_500,
-                            bytes_written: 14_820_000,
-                            encoder_badge: EncoderKind::H264Nvenc.badge(),
-                            ffmpeg_found: true,
-                            output_path: None,
-                        };
-                        let _ = rec.window.update(cx, |_, window, cx| {
-                            rec.view.update(cx, |v, cx| v.seed_snapshot(snap, cx));
-                            window.refresh();
-                        });
-                        settle(cx, 320).await;
-                        record_err(
-                            "08_record_hud_light",
-                            capture_hwnd(rec.hwnd, &out_dir_task.join("08_record_hud_light.png")),
-                        );
-                        let _ = rec.window.update(cx, |_, window, cx| {
-                            rec.view.update(cx, |v, _| v.will_close());
-                            window.remove_window();
-                        });
-                    } else if let Err(e) = opened {
-                        record_err("08_record_hud_light", Err(e));
-                    }
+                    let (buf, size) = rec_indicator::render_snapshot(
+                        Duration::from_secs(42),
+                        false,
+                        "Mic and PC sound",
+                        None,
+                        false,
+                        None,
+                        1.0,
+                    );
+                    record_err(
+                        "08_record_hud_light",
+                        write_xrgb_png(
+                            &buf,
+                            size,
+                            &out_dir_task.join("08_record_hud_light.png"),
+                        ),
+                    );
                 }
 
                 let _ = cx.update(|cx| cx.quit());
@@ -537,8 +456,12 @@ fn pin_shot(png: &[u8], path: &Path) -> Result<(), String> {
         view.handle_event(PinEvent::CursorMoved(16, 16));
     }
     let frame = view.render(w as usize, h as usize);
+    write_xrgb_png(&frame, (w, h), path)
+}
+
+fn write_xrgb_png(frame: &[u32], (w, h): (u32, u32), path: &Path) -> Result<(), String> {
     let mut rgba = Vec::with_capacity(frame.len() * 4);
-    for px in frame {
+    for &px in frame {
         rgba.extend_from_slice(&[
             ((px >> 16) & 0xFF) as u8,
             ((px >> 8) & 0xFF) as u8,
@@ -547,7 +470,7 @@ fn pin_shot(png: &[u8], path: &Path) -> Result<(), String> {
         ]);
     }
     let image = image::RgbaImage::from_raw(w, h, rgba)
-        .ok_or_else(|| "pin frame buffer size mismatch".to_string())?;
+        .ok_or_else(|| "frame buffer size mismatch".to_string())?;
     let out = scene::png_of(&image);
     std::fs::write(path, out).map_err(|e| format!("write {} failed: {e}", path.display()))
 }

@@ -1623,13 +1623,14 @@ pub const ANNOTATE_RECORDING_BUSY: &str =
 
 fn recording_busy(phase: &crate::record::RecordPhase) -> bool {
     use crate::record::RecordPhase;
-    matches!(
-        phase,
+    match phase {
         RecordPhase::Countdown { .. }
-            | RecordPhase::Recording
-            | RecordPhase::Paused
-            | RecordPhase::Finalizing
-    )
+        | RecordPhase::Starting
+        | RecordPhase::Recording
+        | RecordPhase::Paused
+        | RecordPhase::Finalizing => true,
+        RecordPhase::Idle | RecordPhase::Done { .. } | RecordPhase::Failed(_) => false,
+    }
 }
 
 /// "Annotate last recording": finds the newest clip (`last` first when it is still there), reads
@@ -2904,6 +2905,7 @@ mod annotate_open {
         }));
         assert!(!recording_busy(&RecordPhase::Failed("x".to_string())));
         assert!(recording_busy(&RecordPhase::Countdown { remaining: 3 }));
+        assert!(recording_busy(&RecordPhase::Starting));
         assert!(recording_busy(&RecordPhase::Recording));
         assert!(recording_busy(&RecordPhase::Paused));
         assert!(recording_busy(&RecordPhase::Finalizing));

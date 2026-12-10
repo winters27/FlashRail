@@ -167,7 +167,7 @@ impl RecordConfig {
     }
 }
 
-/// Phase reported to the native Recording HUD (`Window::Record`).
+/// Phase reported to the native Recording Indicator and Countdown (`Window::Record`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum RecordPhase {
     #[default]
@@ -175,6 +175,7 @@ pub enum RecordPhase {
     Countdown {
         remaining: u32,
     },
+    Starting,
     Recording,
     Paused,
     Finalizing,
@@ -184,10 +185,11 @@ pub enum RecordPhase {
     Failed(String),
 }
 
-/// Live UI snapshot polled by `RecordHudView`.
+/// Live UI snapshot polled by the native recording indicator and tray.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordSnapshot {
     pub phase: RecordPhase,
+    pub pause_reason: Option<PauseReason>,
     pub config: RecordConfig,
     pub elapsed_ms: u64,
     pub bytes_written: u64,
@@ -200,6 +202,7 @@ impl Default for RecordSnapshot {
     fn default() -> Self {
         Self {
             phase: RecordPhase::Idle,
+            pause_reason: None,
             config: RecordConfig::default(),
             elapsed_ms: 0,
             bytes_written: 0,
@@ -576,6 +579,16 @@ pub enum FallbackWhy {
 pub enum PauseReason {
     User,
     Sleep,
+}
+
+impl PauseReason {
+    /// Human-readable toast/status wording for why the recording paused.
+    pub fn words(self) -> &'static str {
+        match self {
+            PauseReason::User => "Paused: paused by user",
+            PauseReason::Sleep => "Paused: the computer went to sleep",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -980,5 +993,230 @@ pub fn record_rect_from_selection(region: Region, desktop: (i32, i32, u32, u32))
         top,
         width: even_dimension(req_w.min(avail_w)) as i32,
         height: even_dimension(req_h.min(avail_h)) as i32,
+    }
+}
+
+/// The box around all monitors, in virtual-desktop pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DesktopBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    /// Device pixels per logical point on the desktop these numbers came from.
+    pub scale: f32,
+}
+
+impl DesktopBounds {
+    /// Bounds at 1x.
+    pub fn new(x: i32, y: i32, width: u32, height: u32) -> Self {
+        DesktopBounds {
+            x,
+            y,
+            width,
+            height,
+            scale: 1.0,
+        }
+    }
+
+    /// The same bounds on a desktop with `scale` pixels per point. A scale
+    /// that is zero, negative or not finite is stored as `1.0`.
+    pub fn with_scale(self, scale: f32) -> Self {
+        let usable = scale.is_finite() && scale > 0.0;
+        DesktopBounds {
+            scale: if usable { scale } else { 1.0 },
+            ..self
+        }
+    }
+
+    /// The column just past the right edge.
+    pub fn right(&self) -> i32 {
+        far_edge(self.x, self.width)
+    }
+
+    /// The row just past the bottom edge.
+    pub fn bottom(&self) -> i32 {
+        far_edge(self.y, self.height)
+    }
+}
+
+fn far_edge(start: i32, len: u32) -> i32 {
+    start.saturating_add(len.min(i32::MAX as u32) as i32)
+}
+
+fn region_overlaps(r: Region, x: i32, y: i32, w: u32, h: u32) -> bool {
+    let rec_right = r.left.saturating_add(r.width.max(0));
+    let rec_bottom = r.top.saturating_add(r.height.max(0));
+    let across = x < rec_right && far_edge(x, w) > r.left;
+    let down = y < rec_bottom && far_edge(y, h) > r.top;
+    across && down
+}
+
+/// Where the floating recording indicator should sit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndicatorPlacement {
+    pub x: i32,
+    pub y: i32,
+    /// True when the panel is completely outside the recorded rectangle.
+    pub clear_of_region: bool,
+}
+
+/// Find a spot for the recording indicator of `size` that keeps it out of the recording.
+///
+/// Spots are tried in order: under the region, over it, right of it, left of it,
+/// and finally the desktop's top-right corner. The first one that is fully on the
+/// desktop and does not touch the region wins.
+pub fn indicator_placement(
+    bounds: DesktopBounds,
+    region: Option<Region>,
+    size: (u32, u32),
+    margin: i32,
+) -> IndicatorPlacement {
+    let (panel_w, panel_h) = (size.0 as i32, size.1 as i32);
+
+    let corner_x = (bounds.right() - panel_w - margin).max(bounds.x + margin);
+    let corner = (corner_x, margin + bounds.y);
+    let at = |(x, y): (i32, i32), clear_of_region: bool| IndicatorPlacement {
+        x,
+        y,
+        clear_of_region,
+    };
+
+    let Some(rec) = region else {
+        return at(corner, true);
+    };
+
+    let on_desktop = |(x, y): (i32, i32)| {
+        x >= bounds.x
+            && y >= bounds.y
+            && x.saturating_add(panel_w) <= bounds.right()
+            && y.saturating_add(panel_h) <= bounds.bottom()
+    };
+    let clear = |(x, y): (i32, i32)| !region_overlaps(rec, x, y, size.0, size.1);
+
+    let rec_right = rec.left.saturating_add(rec.width.max(0));
+    let rec_bottom = rec.top.saturating_add(rec.height.max(0));
+
+    let under = (rec_right - panel_w, rec_bottom + margin);
+    let over = (rec_right - panel_w, rec.top - margin - panel_h);
+    let beside_right = (rec_right + margin, rec.top);
+    let beside_left = (rec.left - margin - panel_w, rec.top);
+
+    [under, over, beside_right, beside_left, corner]
+        .into_iter()
+        .find(|&spot| on_desktop(spot) && clear(spot))
+        .map_or_else(|| at(corner, false), |spot| at(spot, true))
+}
+
+#[cfg(test)]
+mod indicator_tests {
+    use super::*;
+
+    const PANEL_W: i32 = 268;
+    const PANEL_H: i32 = 56;
+    const PANEL: (u32, u32) = (PANEL_W as u32, PANEL_H as u32);
+    const GAP: i32 = 24;
+    const HD_CORNER: (i32, i32) = (1920 - PANEL_W - GAP, GAP);
+
+    fn hd() -> DesktopBounds {
+        DesktopBounds::new(0, 0, 1920, 1080)
+    }
+
+    fn region(left: i32, top: i32, width: i32, height: i32) -> Region {
+        Region {
+            left,
+            top,
+            width,
+            height,
+        }
+    }
+
+    fn assert_clear_and_on_screen(p: IndicatorPlacement, r: Region, bounds: DesktopBounds) {
+        assert!(p.clear_of_region, "no clear spot was found");
+        assert!(
+            !region_overlaps(r, p.x, p.y, PANEL.0, PANEL.1),
+            "panel covers the recording"
+        );
+        let panel_box = (p.x, p.y, p.x + PANEL_W, p.y + PANEL_H);
+        assert!(
+            panel_box.0 >= bounds.x && panel_box.1 >= bounds.y,
+            "{panel_box:?} starts off the desktop"
+        );
+        assert!(
+            panel_box.2 <= bounds.right() && panel_box.3 <= bounds.bottom(),
+            "{panel_box:?} ends off it"
+        );
+    }
+
+    #[test]
+    fn desktop_bounds_with_scale_ignores_unusable_values() {
+        let base = DesktopBounds::new(0, 0, 10, 10);
+        assert_eq!(base.with_scale(0.0).scale, 1.0);
+        assert_eq!(base.with_scale(-2.0).scale, 1.0);
+        assert_eq!(base.with_scale(f32::NAN).scale, 1.0);
+        assert_eq!(base.with_scale(f32::INFINITY).scale, 1.0);
+        assert_eq!(base.with_scale(1.5).scale, 1.5);
+        assert_eq!(base.with_scale(1.5).width, 10);
+    }
+
+    #[test]
+    fn with_no_region_the_indicator_uses_the_corner() {
+        let p = indicator_placement(hd(), None, PANEL, GAP);
+        assert_eq!(
+            p,
+            IndicatorPlacement {
+                x: HD_CORNER.0,
+                y: HD_CORNER.1,
+                clear_of_region: true,
+            }
+        );
+    }
+
+    #[test]
+    fn the_indicator_goes_under_a_region_first() {
+        let r = region(200, 100, 800, 600);
+        let p = indicator_placement(hd(), Some(r), PANEL, GAP);
+        assert_clear_and_on_screen(p, r, hd());
+        assert_eq!((p.x, p.y), (1000 - PANEL_W, 700 + GAP));
+    }
+
+    #[test]
+    fn a_region_on_the_bottom_edge_pushes_it_above() {
+        let r = region(200, 300, 800, 780);
+        let p = indicator_placement(hd(), Some(r), PANEL, GAP);
+        assert_clear_and_on_screen(p, r, hd());
+        assert_eq!(p.y, r.top - GAP - PANEL_H);
+    }
+
+    #[test]
+    fn a_full_height_region_puts_it_alongside() {
+        let r = region(0, 0, 1000, 1080);
+        let p = indicator_placement(hd(), Some(r), PANEL, GAP);
+        assert_clear_and_on_screen(p, r, hd());
+        assert_eq!((p.x, p.y), (1000 + GAP, 0));
+    }
+
+    #[test]
+    fn a_full_height_region_on_the_right_puts_it_to_the_left() {
+        let r = region(900, 0, 1020, 1080);
+        let p = indicator_placement(hd(), Some(r), PANEL, GAP);
+        assert_clear_and_on_screen(p, r, hd());
+        assert_eq!((p.x, p.y), (900 - GAP - PANEL_W, 0));
+    }
+
+    #[test]
+    fn recording_the_whole_desktop_leaves_no_clear_spot() {
+        let r = region(0, 0, 1920, 1080);
+        let p = indicator_placement(hd(), Some(r), PANEL, GAP);
+        assert!(!p.clear_of_region);
+        assert_eq!((p.x, p.y), HD_CORNER);
+    }
+
+    #[test]
+    fn the_indicator_stays_on_a_desktop_with_a_negative_corner() {
+        let tall_left = DesktopBounds::new(-2560, -300, 4480, 1440);
+        let r = region(-2400, -200, 600, 400);
+        let p = indicator_placement(tall_left, Some(r), PANEL, GAP);
+        assert_clear_and_on_screen(p, r, tall_left);
     }
 }

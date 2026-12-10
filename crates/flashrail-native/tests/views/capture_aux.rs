@@ -4,14 +4,28 @@
 
 use std::time::{Duration, Instant};
 
+use flashrail_core::commands::system::Region;
 use flashrail_core::display_map::MonitorRect;
 use flashrail_core::markup::{Annotation, Point2, Rgba, Stroke};
 use flashrail_core::preferences::Screenshot;
+use flashrail_core::record::{
+    indicator_placement, DesktopBounds, PauseReason, RecordConfig, RecordFormat, Sound,
+};
+use flashrail_native::ui::capture::click_rings::{
+    fade_alpha, ring_pixels, ClickRingPool, RingUpdate, FADE, POOL,
+};
 use flashrail_native::ui::capture::editor::{chosen_for, tall_for};
 use flashrail_native::ui::capture::markup::EditorView;
 use flashrail_native::ui::capture::pin::{
     PinAction, PinBtn, PinCursor, PinEditable, PinEvent, PinKey, PinMods, PinMouseButton,
     PinPayload, PinView,
+};
+use flashrail_native::ui::capture::rec_indicator::{
+    pause_reason_line, size_at as indicator_size_at, sound_line, IndicatorCursor,
+    RecordingIndicator, BUTTON,
+};
+use flashrail_native::ui::capture::scroll_hud::{
+    count as scroll_count, shape as scroll_shape, ScrollHudModel,
 };
 use image::{ImageBuffer, Rgba as ImageRgba};
 
@@ -284,4 +298,134 @@ fn unpin_preserves_distinct_editable_ink_and_fits_region_or_tall_editor() {
     let tall = tall_for(tall_pic, 120, (0, 0, 1920, 1040), 1.0)
         .expect("tall pin opens in scrolling editor");
     assert_eq!(tall.picture.dimensions(), (320, 2400));
+}
+
+#[test]
+fn scroll_hud_tracks_height_lost_hint_and_keeps_capture_area_uncovered() {
+    let t0 = Instant::now();
+    let work = (0, 0, 1920, 1040);
+    let area = (300, 200, 600, 400);
+    let mut hud = ScrollHudModel::new(area, work, 1.5, t0);
+    assert_eq!(scroll_count(4_210), "4,210 px");
+    let (wx, wy, ww, wh) = hud.window_rect();
+    let (w, h) = (ww as usize, wh as usize);
+    let mut buf = vec![0u32; w * h];
+
+    let initial = hud.render_into(&mut buf, w, h, t0, false);
+    assert!(initial.re_cut.is_none());
+    let after_first = buf.clone();
+
+    assert!(hud.set_height(4_210));
+    let grown = hud.render_into(&mut buf, w, h, t0, true);
+    assert!(grown.re_cut.is_none());
+    assert_ne!(after_first, buf, "height update repaints top tag count");
+
+    assert!(hud.set_lost(true));
+    let lost = hud.render_into(&mut buf, w, h, t0, true);
+    assert!(
+        lost.re_cut.is_some(),
+        "switching to lost hint re-cuts lower tag shape"
+    );
+
+    for (x0, y0, x1, y1) in scroll_shape(hud.place(), true) {
+        let (dx0, dy0, dx1, dy1) = (wx + x0, wy + y0, wx + x1, wy + y1);
+        let hits_area = dx0 < area.0 + area.2
+            && dx1 > area.0
+            && dy0 < area.1 + area.3
+            && dy1 > area.1;
+        assert!(!hits_area, "HUD cutout must never cover captured page area");
+    }
+}
+
+#[test]
+fn click_rings_pool_generates_premultiplied_rings_recycles_oldest_and_fades() {
+    let (side_150, px_150) = ring_pixels(1.5);
+    assert_eq!(side_150, 90);
+    assert!(px_150.iter().all(|&p| {
+        let a = p >> 24;
+        ((p >> 16) & 0xFF) <= a && ((p >> 8) & 0xFF) <= a && (p & 0xFF) <= a
+    }));
+    assert_eq!(fade_alpha(Duration::ZERO), Some(255));
+    assert_eq!(fade_alpha(FADE), None);
+
+    let mut pool = ClickRingPool::default();
+    assert_eq!(pool.len(), POOL);
+    let t0 = Instant::now();
+    for i in 0..4 {
+        let trig = pool
+            .trigger(200 + i * 20, 300, 1.0, t0 + Duration::from_millis(i as u64 * 10))
+            .expect("slot assigned");
+        if i == 3 {
+            assert_eq!(trig.slot, 0, "fourth click recycles the oldest ring");
+        }
+    }
+    assert_eq!(pool.active_count(), POOL);
+    let hidden = pool.tick(t0 + FADE + Duration::from_millis(50));
+    assert_eq!(
+        hidden,
+        vec![
+            RingUpdate::Hide { slot: 0 },
+            RingUpdate::Hide { slot: 1 },
+            RingUpdate::Hide { slot: 2 },
+        ]
+    );
+    assert_eq!(pool.active_count(), 0);
+}
+
+#[test]
+fn recording_indicator_model_handles_states_dpi_drag_stop_and_placement() {
+    let mut cfg = RecordConfig::default();
+    cfg.sound = Sound::Both;
+    assert_eq!(sound_line(&cfg), "Mic and PC sound");
+    cfg.format = RecordFormat::Gif;
+    assert_eq!(sound_line(&cfg), "GIF, no sound");
+
+    let t0 = Instant::now();
+    let mut ind = RecordingIndicator::new(1.0, "Mic and PC sound".to_owned(), true, t0);
+    assert_eq!(ind.device_size(), (268, 56));
+    assert_eq!(ind.rescale(1.5), indicator_size_at(1.5));
+    assert_eq!(ind.rescale(1.0), (268, 56));
+
+    // Drag outside Stop/Cancel, hover & click inside Stop/Cancel.
+    let drag = ind.left_pressed((40, 20));
+    assert!(drag.begin_drag && !drag.stop_requested);
+    let over = ind.pointer_moved((BUTTON.x + 8, BUTTON.y + 8));
+    assert_eq!(over.cursor, IndicatorCursor::Pointer);
+    assert!(over.repaint);
+
+    // Transition Starting -> Recording -> Paused -> Resumed.
+    assert!(ind.started(t0 + Duration::from_secs(2)));
+    assert_eq!(
+        ind.elapsed(t0 + Duration::from_secs(12)),
+        Duration::from_secs(10)
+    );
+    let why = pause_reason_line(PauseReason::Sleep);
+    assert_eq!(why, "The computer went to sleep");
+    assert!(ind.set_paused(Some(&why), t0 + Duration::from_secs(12)));
+    assert_eq!(
+        ind.elapsed(t0 + Duration::from_secs(60)),
+        Duration::from_secs(10),
+        "clock stops while paused"
+    );
+    assert!(ind.set_paused(None, t0 + Duration::from_secs(60)));
+    assert_eq!(
+        ind.elapsed(t0 + Duration::from_secs(65)),
+        Duration::from_secs(15),
+        "clock resumes cleanly from paused duration"
+    );
+
+    let stop = ind.left_pressed((BUTTON.x + 8, BUTTON.y + 8));
+    assert!(stop.stop_requested);
+
+    // Indicator placement keeps clear of a recorded region.
+    let desktop = DesktopBounds::new(0, 0, 1920, 1080);
+    let region = Region {
+        left: 200,
+        top: 120,
+        width: 800,
+        height: 600,
+    };
+    let spot = indicator_placement(desktop, Some(region), indicator_size_at(1.0), 24);
+    assert!(spot.clear_of_region);
+    assert_eq!((spot.x, spot.y), (1000 - 268, 720 + 24));
 }

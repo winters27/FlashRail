@@ -3,22 +3,24 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::time::{Duration, Instant};
 
 use flashrail_core::display_map::DesktopGeometry;
 use flashrail_core::markup::Tool;
-use flashrail_core::preferences::{Appearance, Screenshot};
-use flashrail_core::presenter::Look;
-use flashrail_core::record::{EncoderKind, RecordConfig, RecordFormat, RecordPhase, RecordSnapshot};
-use flashrail_native::ui::capture::markup::{drive, scene, EditorView};
+use flashrail_core::preferences::Screenshot;
+use flashrail_core::record::PauseReason;
 use flashrail_native::ui::capture::backdrop;
+use flashrail_native::ui::capture::countdown;
 use flashrail_native::ui::capture::editor::event::EdEvent;
 use flashrail_native::ui::capture::editor::host::HostFacts;
 use flashrail_native::ui::capture::editor::{Overlay, OverlayOutcome};
+use flashrail_native::ui::capture::markup::{drive, scene, EditorView};
 use flashrail_native::ui::capture::outcome::{color_pick_answered, ColorAnswer};
 use flashrail_native::ui::capture::overlay::{OverlayView, Wake};
 use flashrail_native::ui::capture::pin::{PinCursor, PinEditable, PinEvent, PinPayload, PinView};
-use flashrail_native::ui::capture::record_hud::RecordHudView;
-use flashrail_native::ui::theme;
+use flashrail_native::ui::capture::rec_indicator::{
+    pause_reason_line, RecordingIndicator, SIZE as INDICATOR_SIZE,
+};
 use gpui::{TestAppContext, VisualTestContext};
 
 #[gpui::test]
@@ -178,61 +180,52 @@ fn pin_window_shows_hover_pill_and_replaces_image_cleanly() {
     assert_eq!(replaced.len(), 320 * 200);
 }
 
-#[gpui::test]
-fn record_hud_renders_countdown_and_live_recording_states(cx: &mut TestAppContext) {
-    let dark = Look::of(&Appearance::default());
-    let (view, cx): (_, &mut VisualTestContext) = cx.add_window_view(|_, cx| {
-        RecordHudView::new(None, dark, theme::Loaded::default(), false, None, None, cx)
-    });
+#[test]
+fn record_hud_renders_countdown_and_live_recording_states() {
+    let (cd3, cd_size) = countdown::render(
+        &countdown::Shown {
+            number: 3,
+            line: Some("Mic and PC sound".to_owned()),
+            waiting: false,
+        },
+        1.0,
+    );
+    let (cd2, _) = countdown::render(
+        &countdown::Shown {
+            number: 2,
+            line: Some("Mic and PC sound".to_owned()),
+            waiting: false,
+        },
+        1.0,
+    );
+    assert_eq!(cd_size, (232, 184));
+    assert_eq!(cd3.len(), (cd_size.0 * cd_size.1) as usize);
+    assert_ne!(cd3, cd2, "countdown digit updates redraw the overlay");
 
-    cx.update(|window, cx| {
-        view.update(cx, |v, cx| {
-            v.seed_snapshot(
-                RecordSnapshot {
-                    phase: RecordPhase::Countdown { remaining: 3 },
-                    config: RecordConfig {
-                        format: RecordFormat::Mp4,
-                        encoder: EncoderKind::H264Nvenc,
-                        ..RecordConfig::default()
-                    },
-                    encoder_badge: "NVENC",
-                    ffmpeg_found: true,
-                    ..RecordSnapshot::default()
-                },
-                cx,
-            );
-        });
-        window.refresh();
-    });
-    cx.run_until_parked();
+    let t0 = Instant::now();
+    let mut indicator = RecordingIndicator::new(1.0, "Mic and PC sound".to_owned(), true, t0);
+    let (w, h) = indicator.device_size();
+    assert_eq!((w, h), INDICATOR_SIZE);
+
+    let starting_frame = indicator.render(w as usize, h as usize, t0);
+    assert!(indicator.starting());
+
+    assert!(indicator.started(t0 + Duration::from_secs(1)));
+    assert!(!indicator.starting());
+    let live_frame = indicator.render(w as usize, h as usize, t0 + Duration::from_secs(16));
+    assert_ne!(starting_frame, live_frame);
     assert_eq!(
-        view.read_with(cx, |v, _| v.snapshot.phase.clone()),
-        RecordPhase::Countdown { remaining: 3 }
+        indicator.elapsed(t0 + Duration::from_secs(16)),
+        Duration::from_secs(15)
     );
 
-    cx.update(|window, cx| {
-        view.update(cx, |v, cx| {
-            v.seed_snapshot(
-                RecordSnapshot {
-                    phase: RecordPhase::Recording,
-                    elapsed_ms: 15_000,
-                    bytes_written: 4_200_000,
-                    encoder_badge: "NVENC",
-                    ffmpeg_found: true,
-                    ..RecordSnapshot::default()
-                },
-                cx,
-            );
-        });
-        window.refresh();
-    });
-    cx.run_until_parked();
+    let reason = pause_reason_line(PauseReason::User);
+    assert!(indicator.set_paused(Some(&reason), t0 + Duration::from_secs(16)));
+    let paused_frame = indicator.render(w as usize, h as usize, t0 + Duration::from_secs(45));
+    assert_ne!(live_frame, paused_frame);
     assert_eq!(
-        view.read_with(cx, |v, _| v.snapshot.phase.clone()),
-        RecordPhase::Recording
+        indicator.elapsed(t0 + Duration::from_secs(45)),
+        Duration::from_secs(15),
+        "recording clock stands still while paused"
     );
-
-    cx.update(|_, cx| {
-        view.update(cx, |v, _| v.will_close());
-    });
 }
