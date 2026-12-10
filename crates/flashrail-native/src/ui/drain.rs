@@ -37,7 +37,7 @@ use gpui_kit::{
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::core::BOOL;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_TRANSITIONS_FORCEDISABLED,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
@@ -48,11 +48,11 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, SetCursor, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    GWL_EXSTYLE, GWL_STYLE, HTCLIENT, HWND_TOPMOST, LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
-    WM_CHAR, WM_DPICHANGED, WM_KEYDOWN, WM_MOUSEMOVE, WM_NCDESTROY, WM_SETCURSOR, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    IsWindow, SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
+    HTCLIENT, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, WM_CHAR, WM_DPICHANGED,
+    WM_KEYDOWN, WM_MOUSEMOVE, WM_NCDESTROY, WM_SETCURSOR, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::shell::{is_visible, Command, NativeShell, Receiver, Sender};
@@ -60,16 +60,17 @@ use crate::ui::ask::{
     brain::CoreAskBrain, events::AskEvents, open_ask_window, OpenedAsk, ASK_LEAST, ASK_SIZE,
 };
 use crate::ui::aux_host::{
-    cloak, exclude_window_from_capture, hwnd, CountdownHost, ForegroundHook, ToastHost,
+    cloak, exclude_window_from_capture, hwnd, CountdownHost, ForegroundHook, OpenedPin, ToastHost,
 };
 use crate::ui::brain::Brain;
+use crate::ui::capture::chrome;
 use crate::ui::capture::countdown;
 use crate::ui::capture::editor::cursor::{self, EdCursor};
 use crate::ui::capture::editor::event::EdEvent;
 use crate::ui::capture::editor::host::{HostAsk, HostFacts};
 use crate::ui::capture::editor::wake::CoreJobs;
 use crate::ui::capture::editor::{
-    chosen_for, compose_overlay_groups, tall_for, Overlay, OverlayOutcome,
+    chosen_for, compose_overlay_groups, tall_for, toast_spot, Overlay, OverlayOutcome,
 };
 use crate::ui::capture::outcome::{
     self as cap, chooser_capture, chooser_region, chooser_session, color_pick_answered, covers_of,
@@ -77,7 +78,7 @@ use crate::ui::capture::outcome::{
     PendingChosen, Seat, Toasts,
 };
 use crate::ui::capture::overlay::{OverlayEvent, OverlayView, Wake, CAPTURE_WINDOW_TITLE};
-use crate::ui::capture::pin::{open_pin_window, OpenedPin};
+use crate::ui::capture::pin::{PinAction, PinEditable, PinPayload};
 use crate::ui::capture::record_hud::{
     open_record_window, OpenedRecord, RECORD_COUNTDOWN_SIZE, RECORD_HUD_SIZE,
 };
@@ -161,8 +162,8 @@ pub struct Presenter {
     last_desktop: Option<((i32, i32, u32, u32), Vec<MonitorRect>)>,
     /// What the capture host's jobs are doing.
     jobs: HostJobs,
-    /// Frameless always-on-top pinned screenshot window (`Window::Pin`).
-    pin: Option<OpenedPin>,
+    /// Floating always-on-top pinned screenshot windows (`Window::Pin`).
+    pins: Vec<OpenedPin>,
     /// Native Recording Countdown / floating REC HUD (`Window::Record`).
     record: Option<OpenedRecord>,
     /// The detached editor window a picked region is open in.
@@ -233,7 +234,7 @@ impl Presenter {
             closed: 0,
             last_desktop: None,
             jobs: HostJobs::default(),
-            pin: None,
+            pins: Vec::new(),
             record: None,
             detached: None,
             allow_capture: false,
@@ -428,8 +429,6 @@ fn readiness(presenter: &Presenter, command: &Command, cx: &mut AsyncApp) -> Rea
             | Command::CloseMarkup(_)
             | Command::MarkupClosed { .. }
             | Command::OpenPin
-            | Command::ResizePin { .. }
-            | Command::SetPinOpacity { .. }
             | Command::ClosePin(_)
             | Command::PinClosed { .. }
             | Command::OpenRecord
@@ -671,54 +670,15 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
             }
         }
         Command::OpenPin => {
-            open_or_refresh_pin(presenter, cx);
-        }
-        Command::ResizePin { width, height } => {
-            if let Some(pin) = presenter.pin.as_ref() {
-                if pin.hwnd != 0 {
-                    let area = flashrail_core::placement::own_area(pin.hwnd).or_else(|| {
-                        flashrail_core::placement::area_for(
-                            flashrail_core::preferences::SummonOn::Primary,
-                        )
-                    });
-                    let (max_w, max_h) = area
-                        .map(|a| ((a.width() - 48).max(240), (a.height() - 48).max(160)))
-                        .unwrap_or((1600, 1000));
-                    // SAFETY: resizes our own pin window between GPUI updates.
-                    unsafe {
-                        let _ = SetWindowPos(
-                            hwnd(pin.hwnd),
-                            None,
-                            0,
-                            0,
-                            width.clamp(120, max_w),
-                            height.clamp(90, max_h),
-                            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-                        );
-                    }
-                }
-            }
-        }
-        Command::SetPinOpacity { alpha } => {
-            if let Some(pin) = presenter.pin.as_ref() {
-                if pin.hwnd != 0 {
-                    apply_layered_opacity(pin.hwnd, alpha);
-                }
-            }
+            open_pending_pins(presenter);
         }
         Command::ClosePin(done) => {
-            close_pin(presenter, cx);
+            close_all_pins(presenter);
             let _ = done.try_send(());
         }
         Command::PinClosed { hwnd: closed_hwnd } => {
-            if presenter
-                .pin
-                .as_ref()
-                .is_some_and(|p| p.hwnd == closed_hwnd)
-            {
-                presenter.pin = None;
-                presenter.shell.clear_pin(closed_hwnd);
-            }
+            presenter.pins.retain(|p| p.hwnd != closed_hwnd);
+            presenter.shell.remove_pin(closed_hwnd);
         }
         Command::OpenRecord => {
             open_or_refresh_record(presenter, cx);
@@ -758,7 +718,7 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
                 }
             }
             close_record(presenter, cx);
-            close_pin(presenter, cx);
+            close_all_pins(presenter);
             close_detached(presenter);
             end_scroll(presenter);
             close_color_pick(presenter, cx);
@@ -943,12 +903,6 @@ fn restyle(presenter: &mut Presenter, before: &Look, cx: &mut AsyncApp) {
                 });
             });
         }
-    }
-    if let Some(pin) = presenter.pin.as_ref() {
-        let view = pin.view.clone();
-        let _ = pin.window.update(cx, |_, _, cx| {
-            view.update(cx, |v, cx| v.set_look(look, cx));
-        });
     }
     if let Some(rec) = presenter.record.as_ref() {
         let view = rec.view.clone();
@@ -1537,16 +1491,17 @@ fn reap_dead_wave3(presenter: &mut Presenter) {
             }
         }
     }
-    if let Some(p) = presenter.pin.as_ref() {
-        let alive = p.hwnd != 0 && unsafe { IsWindow(Some(hwnd(p.hwnd))) }.as_bool();
+    let mut dead_pins = Vec::new();
+    presenter.pins.retain(|p| {
+        let alive =
+            !p.host.is_gone() && p.hwnd != 0 && unsafe { IsWindow(Some(hwnd(p.hwnd))) }.as_bool();
         if !alive {
-            let dead = p.hwnd;
-            presenter.pin = None;
-            presenter.shell.clear_pin(dead);
-            if let Some(core) = presenter.core {
-                flashrail_core::commands::system::forget_pin(core);
-            }
+            dead_pins.push(p.hwnd);
         }
+        alive
+    });
+    for dead in dead_pins {
+        presenter.shell.remove_pin(dead);
     }
     if let Some(r) = presenter.record.as_ref() {
         let alive = r.hwnd != 0 && unsafe { IsWindow(Some(hwnd(r.hwnd))) }.as_bool();
@@ -1582,20 +1537,6 @@ fn apply_topmost_borderless(raw_hwnd: isize, x: i32, y: i32, w: i32, h: i32, act
         };
         let _ = SetWindowPos(h_win, Some(HWND_TOPMOST), x, y, w, h, flags);
         let _ = ShowWindow(h_win, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
-    }
-}
-
-/// Applies real OS-level layered window opacity (`WS_EX_LAYERED` + `LWA_ALPHA`).
-fn apply_layered_opacity(raw_hwnd: isize, alpha: u8) {
-    let h_win = hwnd(raw_hwnd);
-    // SAFETY: updates extended style & alpha on our own Pin window between GPUI updates.
-    unsafe {
-        let current = GetWindowLongPtrW(h_win, GWL_EXSTYLE);
-        let layered = WS_EX_LAYERED.0 as isize;
-        if (current & layered) == 0 {
-            let _ = SetWindowLongPtrW(h_win, GWL_EXSTYLE, current | layered);
-        }
-        let _ = SetLayeredWindowAttributes(h_win, COLORREF(0), alpha, LWA_ALPHA);
     }
 }
 
@@ -2632,6 +2573,7 @@ fn serve(presenter: &mut Presenter, cx: &mut AsyncApp) {
     }
     step_countdown(presenter, cx);
     drain_notices(presenter);
+    serve_pins(presenter, cx);
     open_pending_detached(presenter, cx);
     if presenter.capture.is_some()
         || presenter.color_pick.is_some()
@@ -3152,7 +3094,7 @@ fn run_commands(
                 )
             }
             cap::Command::Upload(picture) => upload(presenter, core, picture),
-            cap::Command::Pin(payload, _) => pin(presenter, core, payload, cx),
+            cap::Command::Pin(payload, at) => pin(presenter, core, payload, at, cx),
             cap::Command::Record(pick) => record(presenter, core, pick),
         }
     }
@@ -3527,41 +3469,41 @@ fn write_picture(
 fn pin(
     presenter: &mut Presenter,
     core: &'static flashrail_core::core::Core,
-    payload: crate::ui::capture::editor::PinPayload,
+    payload: PinPayload,
+    at: (i32, i32),
     cx: &mut AsyncApp,
 ) {
     keep_recent(presenter, core, &payload.rendered);
     let shot = shot_of(core);
-    if shot.after_mode() == AfterCapture3::CopyAndEdit {
-        copy(presenter, core, payload.rendered.clone(), CopyThen::Nothing, cx);
-    }
-    let png_of = |picture: &image::RgbaImage| -> Result<Vec<u8>, String> {
-        let mut bytes = Vec::new();
-        picture
-            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
-            .map_err(|e| e.to_string())?;
-        Ok(bytes)
-    };
-    let editable = payload.source.as_ref().and_then(|source| {
-        png_of(&source.base)
-            .ok()
-            .map(|base_png| flashrail_core::markup::EditableMarkup {
-                base_png,
-                annotations: source.ink.clone(),
-                frame: shot.output_frame(),
-                crop: None,
-            })
-    });
-    match png_of(&payload.rendered)
-        .and_then(|png| system::pin_bytes(core, png, editable))
-    {
-        Ok(()) => {}
-        Err(why) => notify(
+    if shot.capture.auto_copy || shot.after_mode() == AfterCapture3::CopyAndEdit {
+        copy(
             presenter,
-            "FlashRail: pin failed",
-            &format!("pin failed: {why}"),
-            true,
-        ),
+            core,
+            payload.rendered.clone(),
+            CopyThen::Nothing,
+            cx,
+        );
+    }
+    open_pin_window_at(presenter, payload, at);
+}
+
+fn open_pin_window_at(presenter: &mut Presenter, payload: PinPayload, at: (i32, i32)) {
+    match OpenedPin::open(
+        payload,
+        at,
+        presenter.shell.clone(),
+        presenter.send.clone(),
+    ) {
+        Ok(opened) => presenter.pins.push(opened),
+        Err(why) => {
+            flashrail_core::say!("pin window: {why}");
+            notify(
+                presenter,
+                "FlashRail: pin failed",
+                &format!("pin failed: {why}"),
+                true,
+            );
+        }
     }
 }
 
@@ -4127,121 +4069,292 @@ fn open_or_refresh_markup(presenter: &mut Presenter, cx: &mut AsyncApp) {
     }
 }
 
-fn open_or_refresh_pin(presenter: &mut Presenter, cx: &mut AsyncApp) {
+/// Drains every picture queued in the core pin inbox into its own floating pin window.
+fn open_pending_pins(presenter: &mut Presenter) {
     let Some(core) = presenter.core else {
         return;
     };
-    let Some((png, w, h, has_editable)) = flashrail_core::commands::system::pin_snapshot(core)
-    else {
+    let pending = system::take_pending_pins(core);
+    if pending.is_empty() {
         return;
-    };
+    }
     let area = flashrail_core::placement::area_for(flashrail_core::preferences::SummonOn::Cursor)
         .or_else(|| {
             flashrail_core::placement::area_for(flashrail_core::preferences::SummonOn::Primary)
         });
-    let scale = area.map(monitor_dpi_scale).unwrap_or(1.0);
-    let (max_w, max_h) = area
-        .map(|a| (f64::from(a.width() - 96).max(320.0), f64::from(a.height() - 96).max(240.0)))
-        .unwrap_or((1440.0, 900.0));
-    let initial_scale = (max_w / f64::from(w.max(1)))
-        .min(max_h / f64::from(h.max(1)))
-        .min(1.0)
-        .clamp(0.25, 2.0);
-    let fit = flashrail_core::commands::system::fit_pin(core, initial_scale).ok();
-    let phys_w = fit
-        .map(|f| f.width as i32)
-        .unwrap_or((f64::from(w) * initial_scale).round() as i32)
-        .clamp(180, max_w as i32);
-    let phys_h = fit
-        .map(|f| f.height as i32)
-        .unwrap_or((f64::from(h) * initial_scale).round() as i32)
-        .clamp(120, max_h as i32);
-    let (px_x, px_y) = match area {
-        Some(a) => flashrail_core::placement::centred_in(a, phys_w, phys_h),
-        None => (140, 120),
-    };
-
-    if let Some(existing) = presenter.pin.as_ref() {
-        let alive = existing.hwnd != 0 && unsafe { IsWindow(Some(hwnd(existing.hwnd))) }.as_bool();
-        if alive {
-            let p_view = existing.view.clone();
-            let p_hwnd = existing.hwnd;
-            let replaced = existing
-                .window
-                .update(cx, |_, window, cx| {
-                    p_view.update(cx, |v, cx| {
-                        v.replace_image(png.clone(), w, h, initial_scale, has_editable, cx)
-                    });
-                    window.refresh();
+    for pinned in pending {
+        let rendered =
+            match image::load_from_memory_with_format(&pinned.png, image::ImageFormat::Png) {
+                Ok(decoded) => decoded.to_rgba8(),
+                Err(why) => {
+                    notify(
+                        presenter,
+                        "FlashRail: pin failed",
+                        &format!("pin failed: {why}"),
+                        true,
+                    );
+                    continue;
+                }
+            };
+        let source = pinned.editable.and_then(|ed| {
+            let base =
+                image::load_from_memory_with_format(&ed.base_png, image::ImageFormat::Png)
+                    .map(|d| d.to_rgba8())
+                    .unwrap_or_else(|_| rendered.clone());
+            (!ed.annotations.is_empty()).then(|| {
+                Box::new(PinEditable {
+                    base,
+                    ink: ed.annotations,
                 })
-                .is_ok();
-            if replaced {
-                apply_topmost_borderless(p_hwnd, px_x, px_y, phys_w, phys_h, true);
-                apply_layered_opacity(p_hwnd, 255);
-                return;
-            }
-        }
-        close_pin(presenter, cx);
-    }
-
-    let send_resize = presenter.send.clone();
-    let on_resize: Arc<dyn Fn(i32, i32) + Send + Sync> = Arc::new(move |rw, rh| {
-        send_resize.send(Command::ResizePin {
-            width: rw,
-            height: rh,
+            })
         });
-    });
-    let send_opacity = presenter.send.clone();
-    let on_opacity: Arc<dyn Fn(u8) + Send + Sync> = Arc::new(move |alpha| {
-        send_opacity.send(Command::SetPinOpacity { alpha });
-    });
-    let send_closed = presenter.send.clone();
-    let on_close: Arc<dyn Fn(isize) + Send + Sync> = Arc::new(move |closed_hwnd| {
-        flashrail_core::commands::system::forget_pin(core);
-        send_closed.send(Command::PinClosed { hwnd: closed_hwnd });
-    });
-
-    let opened = cx.update(|cx| {
-        open_pin_window(
-            Some(core),
-            presenter.look,
-            presenter.loaded,
-            png,
-            w,
-            h,
-            initial_scale,
-            ((phys_w as f64 / scale) as f32, (phys_h as f64 / scale) as f32),
-            has_editable,
-            Some(on_resize),
-            Some(on_opacity),
-            Some(on_close),
-            cx,
-        )
-    });
-
-    match opened {
-        Ok(opened) => {
-            let raw = opened.hwnd;
-            apply_topmost_borderless(raw, px_x, px_y, phys_w, phys_h, true);
-            presenter.shell.set_pin(raw);
-            presenter.pin = Some(opened);
-        }
-        Err(why) => flashrail_core::say!("could not open pin window: {why}"),
+        let (w, h) = (rendered.width() as i32, rendered.height() as i32);
+        let cascade = (presenter.pins.len() as i32 % 8) * 24;
+        let at = match area {
+            Some(a) => {
+                let (cx, cy) = flashrail_core::placement::centred_in(a, w, h);
+                (cx + cascade, cy + cascade)
+            }
+            None => (140 + cascade, 120 + cascade),
+        };
+        open_pin_window_at(presenter, PinPayload { rendered, source }, at);
     }
 }
 
-fn close_pin(presenter: &mut Presenter, cx: &mut AsyncApp) {
-    let Some(opened) = presenter.pin.take() else {
+/// Processes actions queued by any open floating pin window (`Close`, `Copy`, `Edit`).
+fn serve_pins(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let mut gone = Vec::new();
+    presenter.pins.retain(|p| {
+        if p.host.is_gone() {
+            gone.push(p.hwnd);
+            false
+        } else {
+            true
+        }
+    });
+    for h in gone {
+        presenter.shell.remove_pin(h);
+    }
+    let pending: Vec<(isize, Vec<PinAction>)> = presenter
+        .pins
+        .iter()
+        .map(|p| (p.hwnd, p.host.take_actions()))
+        .filter(|(_, actions)| !actions.is_empty())
+        .collect();
+    for (pin_hwnd, actions) in pending {
+        for action in actions {
+            match action {
+                PinAction::Stay => {}
+                PinAction::Close => {
+                    if let Some(pos) = presenter.pins.iter().position(|p| p.hwnd == pin_hwnd) {
+                        let pin = presenter.pins.swap_remove(pos);
+                        pin.host.close();
+                        presenter.shell.remove_pin(pin_hwnd);
+                    }
+                    break;
+                }
+                PinAction::Copy => {
+                    if let (Some(core), Some(pin)) = (
+                        presenter.core,
+                        presenter.pins.iter().find(|p| p.hwnd == pin_hwnd),
+                    ) {
+                        if let Some(img) = pin.host.bitmap() {
+                            let pos = pin.host.screen_pos();
+                            let (w, h) = (img.width() as i32, img.height() as i32);
+                            let mid = (pos.0 + w / 2, pos.1 + h / 2);
+                            let s = toast::scale_for(mid);
+                            let monitors = all_monitor_rects();
+                            let mon = monitors
+                                .iter()
+                                .copied()
+                                .find(|m| {
+                                    (m.x..m.x + m.width as i32).contains(&mid.0)
+                                        && (m.y..m.y + m.height as i32).contains(&mid.1)
+                                })
+                                .or_else(|| monitors.first().copied())
+                                .unwrap_or(MonitorRect::new(0, 0, 1920, 1080));
+                            let notice = HostToasts::for_core(core).copied_notice(&img);
+                            let size = toast::size_for(&notice, s);
+                            let spot = Some(toast_spot((pos.0, pos.1, w, h), mon, size, s));
+                            copy(
+                                presenter,
+                                core,
+                                img,
+                                CopyThen::Toast {
+                                    spot,
+                                    notice,
+                                    close: false,
+                                },
+                                cx,
+                            );
+                        }
+                    }
+                }
+                PinAction::Edit => {
+                    unpin_to_editor(presenter, pin_hwnd, cx);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Unpins a floating screenshot back into the detached editor right where it sits on screen,
+/// restoring any live annotations it carried. Asks an open editor to close first.
+fn unpin_to_editor(presenter: &mut Presenter, pin_hwnd: isize, cx: &mut AsyncApp) {
+    let Some(core) = presenter.core else {
         return;
     };
-    let h = opened.hwnd;
-    let view = opened.view.clone();
-    let _ = opened.window.update(cx, |_, window, cx| {
-        view.update(cx, |v, cx| v.will_close(window, cx));
-        window.remove_window();
+    if let Some(opened) = presenter.detached.as_ref() {
+        let host = opened.host.clone();
+        let clean = host.with_overlay(|ov| ov.ask_to_close()).unwrap_or(false);
+        if !clean {
+            host.send_events(Vec::new());
+            return;
+        }
+        close_session(presenter, core, cx);
+    }
+    if let Some(opened) = presenter.capture.as_ref() {
+        let view = opened.view.clone();
+        let clean = opened
+            .window
+            .update(cx, |_, _, cx| {
+                view.update(cx, |v, _| v.overlay_mut().ask_to_close())
+            })
+            .unwrap_or(false);
+        if !clean {
+            let _ = opened.window.update(cx, |_, window, _| window.refresh());
+            return;
+        }
+        close_session(presenter, core, cx);
+    }
+    let held = match system::hold_editor(core) {
+        Ok(held) => held,
+        Err(why) => {
+            notify(presenter, "FlashRail", &why, true);
+            return;
+        }
+    };
+    let Some(index) = presenter.pins.iter().position(|p| p.hwnd == pin_hwnd) else {
+        return;
+    };
+    let pin = presenter.pins.swap_remove(index);
+    let pos = pin.host.screen_pos();
+    let Some(rendered) = pin.host.bitmap() else {
+        pin.host.close();
+        presenter.shell.remove_pin(pin_hwnd);
+        return;
+    };
+    let (base, ink) = pin
+        .host
+        .take_editable()
+        .unwrap_or_else(|| (rendered.clone(), Vec::new()));
+    pin.host.close();
+    presenter.shell.remove_pin(pin_hwnd);
+
+    let monitors = all_monitor_rects();
+    let (w, h) = (base.width() as i32, base.height() as i32);
+    let pic = (pos.0, pos.1, w, h);
+    let center = (pos.0 + w / 2, pos.1 + h / 2);
+    let s = toast::scale_for(center);
+
+    let opened = chosen_for(base.clone(), pic, &monitors, s).or_else(|| {
+        let m = monitors
+            .iter()
+            .copied()
+            .find(|m| {
+                (m.x..m.x + m.width as i32).contains(&center.0)
+                    && (m.y..m.y + m.height as i32).contains(&center.1)
+            })
+            .or_else(|| monitors.first().copied())?;
+        let centered = (
+            m.x + (m.width as i32 - w) / 2,
+            m.y + (m.height as i32 - h) / 2,
+            w,
+            h,
+        );
+        chosen_for(base.clone(), centered, &monitors, s)
     });
-    drop(opened);
-    presenter.shell.clear_pin(h);
+
+    if let Some(chosen) = opened {
+        park(
+            presenter,
+            PendingChosen {
+                opening: Opening::Region(Box::new(chosen)),
+                copy_first: false,
+                held: Some(held),
+            },
+        );
+        open_pending_detached(presenter, cx);
+        if !ink.is_empty() {
+            if let Some(detached) = presenter.detached.as_ref() {
+                detached
+                    .host
+                    .with_overlay(|overlay| overlay.restore_ink(ink));
+                detached.host.send_events(Vec::new());
+            }
+        }
+        return;
+    }
+
+    let work = chrome::work_area_at(center).or_else(|| {
+        monitors
+            .first()
+            .map(|m| (m.x, m.y, m.x + m.width as i32, m.y + m.height as i32))
+    });
+    if let Some(work) = work {
+        if let Some(tall) = tall_for(base.clone(), pos.0, work, s) {
+            park(
+                presenter,
+                PendingChosen {
+                    opening: Opening::Tall(Box::new(tall)),
+                    copy_first: false,
+                    held: Some(held),
+                },
+            );
+            open_pending_detached(presenter, cx);
+            if !ink.is_empty() {
+                if let Some(detached) = presenter.detached.as_ref() {
+                    detached
+                        .host
+                        .with_overlay(|overlay| overlay.restore_ink(ink));
+                    detached.host.send_events(Vec::new());
+                }
+            }
+            return;
+        }
+    }
+
+    // Couldn't fit an editor window: restore the pin at its previous spot rather than losing it.
+    drop(held);
+    let payload = PinPayload {
+        rendered,
+        source: (!ink.is_empty()).then(|| Box::new(PinEditable { base, ink })),
+    };
+    open_pin_window_at(presenter, payload, pos);
+}
+
+fn all_monitor_rects() -> Vec<MonitorRect> {
+    flashrail_core::windowing::monitors()
+        .into_iter()
+        .map(|m| {
+            MonitorRect::new(
+                m.full.x,
+                m.full.y,
+                m.full.width.max(0) as u32,
+                m.full.height.max(0) as u32,
+            )
+        })
+        .collect()
+}
+
+/// Closes and destroys every open floating pin window.
+fn close_all_pins(presenter: &mut Presenter) {
+    let pins: Vec<OpenedPin> = presenter.pins.drain(..).collect();
+    for pin in pins {
+        pin.host.close();
+        presenter.shell.remove_pin(pin.hwnd);
+    }
 }
 
 fn open_or_refresh_record(presenter: &mut Presenter, cx: &mut AsyncApp) {

@@ -198,9 +198,9 @@ pub struct Core {
     pub choosing: crate::commands::system::Choosing,
     /// The picture the markup window is working on.
     pub marking: crate::commands::system::Marking,
-    /// Optional live annotation state attached to the markup or pin window.
+    /// Optional live annotation state attached to the markup window.
     pub editable_markup: crate::commands::system::EditableMarking,
-    /// The picture the pin window is showing.
+    /// Pending pictures queued for floating pin windows.
     pub pinning: crate::commands::system::Pinning,
     /// Screen video & GIF recording service.
     pub recording: crate::record::RecordingService,

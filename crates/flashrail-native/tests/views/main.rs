@@ -7,6 +7,7 @@
 //! real-window suite's.
 
 mod announce;
+mod capture_aux;
 mod capture_overlay;
 mod chip;
 mod compact;

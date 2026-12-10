@@ -512,43 +512,59 @@ fn the_editor_is_put_away_when_finished_or_cancelled() {
     assert!(core.marking.0.lock().unwrap().is_none());
 }
 
-/// A pin opens on its picture and is sized from it at a bounded scale, and
-/// closing it puts it away; one that cannot be drawn keeps nothing.
+/// Pins enqueue onto the inbox in order, notify the presenter for each pin,
+/// drop entries on refusal, and keep multiple pins out of capture targets.
 #[test]
-fn a_pin_opens_on_its_picture_and_is_put_away() {
-    use flashrail_core::commands::system::PinFit;
-
+fn pins_enqueue_in_order_and_drop_on_refusal() {
     let (_temp, built) = built();
     let core = built.core;
-    let picture = as_data_uri(&a_png());
+    let png = a_png();
+    let picture = as_data_uri(&png);
 
     assert_eq!(
         flashrail_core::commands::system::pin(core, &picture),
         Err("could not show the pin: the Pin window is not drawn natively yet".to_string())
     );
-    assert!(core.pinning.0.lock().unwrap().is_none());
+    assert!(core.pinning.0.lock().unwrap().is_empty());
 
     built.shell.draws(Window::Pin);
-    flashrail_core::commands::system::pin(core, &picture).expect("drawn");
-    let fit = |scale| flashrail_core::commands::system::fit_pin(core, scale).expect("a pin");
-    assert_eq!(fit(1.0), PinFit { scale: 1.0, width: 3, height: 2 });
-    assert_eq!(fit(1.5), PinFit { scale: 1.5, width: 5, height: 3 });
-    assert_eq!(fit(9.0), PinFit { scale: 2.0, width: 6, height: 4 });
-    assert_eq!(fit(0.0), PinFit { scale: 0.25, width: 1, height: 1 });
-
-    flashrail_core::commands::system::unpin(core);
+    flashrail_core::commands::system::pin(core, &picture).expect("first pin");
+    flashrail_core::commands::system::pin_bytes(core, png.clone(), None).expect("second pin");
     assert_eq!(
         built.shell.calls(),
         vec![
             Call::Open(Window::Pin, "pin".to_string()),
             Call::Open(Window::Pin, "pin".to_string()),
-            Call::PutAway(Window::Pin),
+            Call::Open(Window::Pin, "pin".to_string()),
         ]
     );
-    assert_eq!(
-        flashrail_core::commands::system::fit_pin(core, 1.0),
-        Err("there is no pin".to_string())
+    let queued = flashrail_core::commands::system::take_pending_pins(core);
+    assert_eq!(queued.len(), 2);
+    assert_eq!((queued[0].width, queued[0].height), (3, 2));
+    assert_eq!((queued[1].width, queued[1].height), (3, 2));
+    assert!(core.pinning.0.lock().unwrap().is_empty());
+
+    built.shell.clear();
+    built.shell.own(Some(10), vec![10, 60, 61]);
+    let window = |id: isize| flashrail_core::windowing::Window {
+        id,
+        title: format!("window {id}"),
+        app: "App".to_string(),
+        app_path: String::new(),
+        pid: 1,
+        minimized: false,
+        maximized: false,
+        rect: flashrail_core::windowing::Rect { x: 0, y: 0, width: 10, height: 10 },
+        monitor: 0,
+        elsewhere: false,
+        desktop: None,
+    };
+    let offered = flashrail_core::commands::system::capture_targets_of(
+        core,
+        vec![window(5), window(60), window(61)],
     );
+    assert_eq!(offered.iter().map(|w| w.id).collect::<Vec<_>>(), vec![5]);
+    assert_eq!(built.shell.calls(), vec![Call::OwnWindows]);
 }
 
 /// Confetti opens over the launcher's screen and is put away once it has fallen.

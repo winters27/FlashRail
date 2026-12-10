@@ -37,7 +37,7 @@ use crate::ui::capture::backdrop;
 use crate::ui::capture::editor::event::{EdButton, EdEvent};
 use crate::ui::capture::editor::host::HostFacts;
 use crate::ui::capture::editor::{Overlay, OverlayOutcome};
-use crate::ui::capture::pin::open_pin_window;
+use crate::ui::capture::pin::{PinEvent, PinPayload, PinView};
 use crate::ui::capture::record_hud::{
     open_record_window, RECORD_COUNTDOWN_SIZE, RECORD_HUD_SIZE,
 };
@@ -277,43 +277,10 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                 {
                     let pinned_png = pinned_picture(&dark_desktop, &demo_marks[..4], (70, 56, 570, 444))
                         .unwrap_or_else(|| dark_png.clone());
-
-                    let opened = cx.update(|cx| {
-                        open_pin_window(
-                            None,
-                            dark_look,
-                            loaded,
-                            pinned_png,
-                            570,
-                            444,
-                            1.0,
-                            (570.0, 444.0),
-                            true,
-                            None,
-                            None,
-                            None,
-                            cx,
-                        )
-                    });
-                    if let Ok(pin) = opened {
-                        place_window_between_updates(pin.hwnd, 570, 444);
-                        show_window_between_updates(pin.hwnd);
-                        let _ = pin.window.update(cx, |_, window, cx| {
-                            pin.view.update(cx, |v, cx| v.set_show_controls(true, cx));
-                            window.refresh();
-                        });
-                        settle(cx, 320).await;
-                        record_err(
-                            "06_pin_window_dark",
-                            capture_hwnd(pin.hwnd, &out_dir_task.join("06_pin_window_dark.png")),
-                        );
-                        let _ = pin.window.update(cx, |_, window, cx| {
-                            pin.view.update(cx, |v, cx| v.will_close(window, cx));
-                            window.remove_window();
-                        });
-                    } else if let Err(e) = opened {
-                        record_err("06_pin_window_dark", Err(e));
-                    }
+                    record_err(
+                        "06_pin_window_dark",
+                        pin_shot(&pinned_png, &out_dir_task.join("06_pin_window_dark.png")),
+                    );
                 }
 
                 // ------------------------------------------------ 7: Record Countdown (Dark)
@@ -547,6 +514,42 @@ fn pinned_picture(
         OverlayOutcome::Accepted(done) => Some(scene::png_of(&done)),
         _ => None,
     })
+}
+
+/// Renders a pinned capture through the pure `PinView` model with its hover pill visible
+/// and writes the frame as a PNG to `path`.
+fn pin_shot(png: &[u8], path: &Path) -> Result<(), String> {
+    let rendered = image::load_from_memory(png)
+        .map_err(|e| format!("decode pin picture failed: {e}"))?
+        .to_rgba8();
+    let (w, h) = rendered.dimensions();
+    let mut view = PinView::new(
+        PinPayload {
+            rendered,
+            source: None,
+        },
+        1.0,
+    );
+    if let Some((_, btns)) = view.pill_layout() {
+        let r = btns[0].1;
+        view.handle_event(PinEvent::CursorMoved(r.0 + r.2 / 2, r.1 + r.3 / 2));
+    } else {
+        view.handle_event(PinEvent::CursorMoved(16, 16));
+    }
+    let frame = view.render(w as usize, h as usize);
+    let mut rgba = Vec::with_capacity(frame.len() * 4);
+    for px in frame {
+        rgba.extend_from_slice(&[
+            ((px >> 16) & 0xFF) as u8,
+            ((px >> 8) & 0xFF) as u8,
+            (px & 0xFF) as u8,
+            255,
+        ]);
+    }
+    let image = image::RgbaImage::from_raw(w, h, rgba)
+        .ok_or_else(|| "pin frame buffer size mismatch".to_string())?;
+    let out = scene::png_of(&image);
+    std::fs::write(path, out).map_err(|e| format!("write {} failed: {e}", path.display()))
 }
 
 /// The rendered scene as the capture editor's picture; blank when it did not decode.

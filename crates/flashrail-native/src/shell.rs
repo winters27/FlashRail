@@ -96,15 +96,11 @@ pub enum Command {
     CloseMarkup(Done),
     /// The Markup studio was closed: release its handle if `hwnd` still matches.
     MarkupClosed { hwnd: isize },
-    /// Open or refresh the frameless always-on-top Pin window (`Window::Pin`).
+    /// Drain pending pictures from the core pin inbox into floating Pin windows (`Window::Pin`).
     OpenPin,
-    /// Resize the Pin window to physical `(width, height)` between GPUI updates.
-    ResizePin { width: i32, height: i32 },
-    /// Apply OS-level layered window alpha (`0..=255`) to the Pin window.
-    SetPinOpacity { alpha: u8 },
-    /// Close the Pin window cleanly if open and answer once closed.
+    /// Close all open Pin windows cleanly and answer once closed.
     ClosePin(Done),
-    /// The Pin window was closed: release its handle if `hwnd` still matches.
+    /// A Pin window was destroyed: prune its handle from the presenter.
     PinClosed { hwnd: isize },
     /// Open or refresh the native Recording Countdown / REC HUD (`Window::Record`).
     OpenRecord,
@@ -157,8 +153,6 @@ impl Command {
             Command::CloseMarkup(_) => "close markup",
             Command::MarkupClosed { .. } => "markup closed",
             Command::OpenPin => "open pin",
-            Command::ResizePin { .. } => "resize pin",
-            Command::SetPinOpacity { .. } => "set pin opacity",
             Command::ClosePin(_) => "close pin",
             Command::PinClosed { .. } => "pin closed",
             Command::OpenRecord => "open record",
@@ -206,10 +200,6 @@ impl std::fmt::Debug for Command {
             Command::CloseMarkup(_) => f.write_str("CloseMarkup"),
             Command::MarkupClosed { hwnd } => write!(f, "MarkupClosed {{ hwnd: {hwnd:#x} }}"),
             Command::OpenPin => f.write_str("OpenPin"),
-            Command::ResizePin { width, height } => {
-                write!(f, "ResizePin {{ width: {width}, height: {height} }}")
-            }
-            Command::SetPinOpacity { alpha } => write!(f, "SetPinOpacity {{ alpha: {alpha} }}"),
             Command::ClosePin(_) => f.write_str("ClosePin"),
             Command::PinClosed { hwnd } => write!(f, "PinClosed {{ hwnd: {hwnd:#x} }}"),
             Command::OpenRecord => f.write_str("OpenRecord"),
@@ -474,18 +464,6 @@ impl NativeShell {
     fn markup(&self) -> Option<isize> {
         let hwnd = self.markup.load(Ordering::SeqCst);
         (hwnd != 0).then_some(hwnd)
-    }
-
-    pub fn set_pin(&self, hwnd: isize) {
-        let mut pins = self.pins.lock().unwrap_or_else(|p| p.into_inner());
-        pins.clear();
-        if hwnd != 0 {
-            pins.push(hwnd);
-        }
-    }
-
-    pub fn clear_pin(&self, hwnd: isize) {
-        self.remove_pin(hwnd);
     }
 
     pub fn add_pin(&self, hwnd: isize) {
@@ -1074,12 +1052,12 @@ mod tests {
 
         shell.set_capture(0x40);
         shell.set_markup(0x50);
-        shell.set_pin(0x60);
+        shell.add_pin(0x60);
         shell.set_record(0x70);
         assert_eq!(shell.own_windows(), vec![0x40, 0x50, 0x60, 0x70]);
         shell.clear_capture(0x40);
         shell.clear_markup(0x50);
-        shell.clear_pin(0x60);
+        shell.remove_pin(0x60);
         shell.clear_record(0x70);
         assert!(shell.own_windows().is_empty());
     }

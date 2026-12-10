@@ -16,7 +16,7 @@ use flashrail_native::ui::capture::editor::host::HostFacts;
 use flashrail_native::ui::capture::editor::{Overlay, OverlayOutcome};
 use flashrail_native::ui::capture::outcome::{color_pick_answered, ColorAnswer};
 use flashrail_native::ui::capture::overlay::{OverlayView, Wake};
-use flashrail_native::ui::capture::pin::PinView;
+use flashrail_native::ui::capture::pin::{PinCursor, PinEditable, PinEvent, PinPayload, PinView};
 use flashrail_native::ui::capture::record_hud::RecordHudView;
 use flashrail_native::ui::theme;
 use gpui::{TestAppContext, VisualTestContext};
@@ -130,43 +130,52 @@ fn markup_studio_draws_undoes_redoes_and_switches_frames(cx: &mut TestAppContext
     cx.run_until_parked();
 }
 
-#[gpui::test]
-fn pin_window_shows_hover_pill_and_replaces_image_cleanly(cx: &mut TestAppContext) {
-    let dark = Look::of(&Appearance::default());
-    let png = scene::desktop_png(280, 180, false);
+#[test]
+fn pin_window_shows_hover_pill_and_replaces_image_cleanly() {
+    let first = scene::desktop(280, 180, false);
+    let second = scene::desktop(320, 200, true);
+    let mut view = PinView::new(
+        PinPayload {
+            rendered: first.clone(),
+            source: Some(Box::new(PinEditable {
+                base: first,
+                ink: Vec::new(),
+            })),
+        },
+        1.0,
+    );
 
-    let (view, cx) = cx.add_window_view(|_, cx| {
-        PinView::new(
-            None,
-            dark,
-            theme::Loaded::default(),
-            png.clone(),
-            280,
-            180,
-            1.0,
-            true,
-            None,
-            None,
-            None,
-            cx,
-        )
+    let bare = view.render(280, 180);
+    let (pill, btns) = view.pill_layout().expect("hover pill fits 280x180 pin");
+    let edit_rect = btns[0].1;
+    let step = view.handle_event(PinEvent::CursorMoved(
+        edit_rect.0 + edit_rect.2 / 2,
+        edit_rect.1 + edit_rect.3 / 2,
+    ));
+    assert!(step.repaint);
+    assert_eq!(step.cursor, PinCursor::Pointer);
+    assert!(view.hovered());
+    assert!(view.has_editable());
+
+    let hovered = view.render(280, 180);
+    assert_ne!(
+        bare, hovered,
+        "hovering paints the top-right pill at ({}, {})",
+        pill.0, pill.1
+    );
+
+    view.replace_payload(PinPayload {
+        rendered: second.clone(),
+        source: Some(Box::new(PinEditable {
+            base: second,
+            ink: Vec::new(),
+        })),
     });
-
-    cx.update(|window, cx| {
-        view.update(cx, |v, cx| {
-            v.set_show_controls(true, cx);
-            v.replace_image(png, 280, 180, 1.0, true, cx);
-        });
-        window.refresh();
-    });
-    cx.run_until_parked();
-
-    assert!(view.read_with(cx, |v, _| v.show_controls));
-    assert!(view.read_with(cx, |v, _| v.has_editable));
-
-    cx.update(|window, cx| {
-        view.update(cx, |v, cx| v.will_close(window, cx));
-    });
+    assert_eq!(view.size(), (320, 200));
+    assert!(view.hovered());
+    assert!(view.has_editable());
+    let replaced = view.render(320, 200);
+    assert_eq!(replaced.len(), 320 * 200);
 }
 
 #[gpui::test]

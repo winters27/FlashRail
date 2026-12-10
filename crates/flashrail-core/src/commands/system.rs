@@ -1214,12 +1214,11 @@ fn put_image_on_clipboard(
 #[derive(Default)]
 pub struct Marking(pub std::sync::Mutex<Option<Vec<u8>>>);
 
-/// Live editable annotations paired with `Window::Markup` and `Window::Pin`
-/// so reopening a pinned screenshot restores every vector mark cleanly.
+/// Live editable annotations paired with `Window::Markup` so reopening an
+/// annotated capture restores every vector mark cleanly.
 #[derive(Default)]
 pub struct EditableMarking {
     pub markup: std::sync::Mutex<Option<crate::markup::EditableMarkup>>,
-    pub pin: std::sync::Mutex<Option<crate::markup::EditableMarkup>>,
 }
 
 /// Raw PNG bytes currently held for `Window::Markup`, plus any live editable marks.
@@ -1236,83 +1235,38 @@ pub fn marking_snapshot(
     Some((png, editable))
 }
 
-/// Raw PNG bytes and dimensions currently held for `Window::Pin`.
-pub fn pin_snapshot(core: &'static crate::core::Core) -> Option<(Vec<u8>, i32, i32, bool)> {
-    let held = core.pinning.0.lock().ok()?;
-    let pinned = held.as_ref()?;
-    let has_editable = core
-        .editable_markup
-        .pin
-        .lock()
-        .ok()
-        .is_some_and(|e| e.is_some());
-    Some((pinned.png.clone(), pinned.width, pinned.height, has_editable))
+/// Drains every picture queued in the pin inbox in FIFO order.
+pub fn take_pending_pins(core: &'static crate::core::Core) -> Vec<Pinned> {
+    let Ok(mut queue) = core.pinning.0.lock() else {
+        return Vec::new();
+    };
+    queue.drain(..).collect()
 }
 
-/// Pins raw PNG bytes directly (no base64 round-trip) with optional live editable annotations.
+/// Enqueues raw PNG bytes (with optional live editable annotations) for a new floating pin window.
 pub fn pin_bytes(
     core: &'static crate::core::Core,
     bytes: Vec<u8>,
     editable: Option<crate::markup::EditableMarkup>,
 ) -> Result<(), String> {
     let (width, height) = png_size(&bytes)?;
-    *core
-        .pinning
+    core.pinning
         .0
         .lock()
-        .map_err(|_| "pin slot poisoned".to_string())? = Some(Pinned {
-        png: bytes,
-        width,
-        height,
-    });
-    if let Ok(mut slot) = core.editable_markup.pin.lock() {
-        *slot = editable;
-    }
+        .map_err(|_| "pin queue poisoned".to_string())?
+        .push_back(Pinned {
+            png: bytes,
+            width,
+            height,
+            editable,
+        });
     core.shell
         .open(crate::presenter::Window::Pin, "pin")
         .map_err(|refused| {
-            forget_pin(core);
+            if let Ok(mut queue) = core.pinning.0.lock() {
+                let _ = queue.pop_back();
+            }
             format!("could not show the pin: {refused}")
-        })
-}
-
-/// Reopens the currently pinned image inside `Window::Markup`, restoring live
-/// annotations if present, and closes `Window::Pin` so the topmost pin never
-/// occludes the editor canvas.
-pub fn reopen_pin_in_markup(core: &'static crate::core::Core) -> Result<(), String> {
-    refuse_when_busy(core)?;
-    let editable = core
-        .editable_markup
-        .pin
-        .lock()
-        .ok()
-        .and_then(|e| e.clone());
-    let png = match editable.as_ref() {
-        Some(ed) => ed.base_png.clone(),
-        None => core
-            .pinning
-            .0
-            .lock()
-            .map_err(|_| "pin slot poisoned".to_string())?
-            .as_ref()
-            .map(|p| p.png.clone())
-            .ok_or_else(|| "there is no pin".to_string())?,
-    };
-    *core
-        .marking
-        .0
-        .lock()
-        .map_err(|_| "markup slot poisoned".to_string())? = Some(png);
-    if let Ok(mut slot) = core.editable_markup.markup.lock() {
-        *slot = editable;
-    }
-    drop(core.shell.put_away(crate::presenter::Window::Pin));
-    forget_pin(core);
-    core.shell
-        .open(crate::presenter::Window::Markup, "markup")
-        .map_err(|refused| {
-            forget_marking(core);
-            format!("could not show the markup window: {refused}")
         })
 }
 
@@ -1742,172 +1696,41 @@ fn annotate_on(
     })
 }
 
-/// A pinned picture, and the size the window has to be to hold it.
-///
-/// The size is carried rather than worked out each time it is wanted. Scaling
-/// happens a step per notch of the wheel, and decoding a whole-screen PNG for
-/// its two dimensions is thirty megabytes allocated and thrown away per notch.
+/// A pinned picture queued for a new floating pin window, with its pixel
+/// dimensions and optional live editable annotations.
 pub struct Pinned {
     pub png: Vec<u8>,
     pub width: i32,
     pub height: i32,
+    pub editable: Option<crate::markup::EditableMarkup>,
 }
 
-/// The picture the pin window is showing, on the same terms as `Marking`.
-///
-/// Its own slot rather than a shared one. A pin outlives the editor that made
-/// it, so sharing would mean the next markup replaced a picture somebody had
-/// deliberately left on their screen.
+/// Inbox of pictures queued for floating pin windows. Each entry opens as its
+/// own window and carries its own optional live ink so back-to-back pins never
+/// overwrite one another.
 #[derive(Default)]
-pub struct Pinning(pub std::sync::Mutex<Option<Pinned>>);
-
-/// How small and how large a pinned picture may be scaled.
-///
-/// Bounded both ways because the scale arrives from a page. Below a quarter it
-/// is a smudge nobody can hit with a pointer to close it, and above twice it
-/// is a screenshot enlarged past its own pixels, which is only blurrier.
-const PIN_SCALE: std::ops::RangeInclusive<f64> = 0.25..=2.0;
+pub struct Pinning(pub std::sync::Mutex<std::collections::VecDeque<Pinned>>);
 
 /// Leaves a picture floating over everything until it is closed.
 pub async fn pin_shot(core: &'static Core, png: String) -> Result<(), String> {
     pin(core, &png)
 }
 
-/// Holds a picture for the pin window and asks for it.
-///
-/// The window reads its picture once it is up (`pin_image`) and takes its
-/// size from [`fit_pin`] at a scale of one, so the arithmetic sits beside the
-/// picture's real dimensions. A presenter that cannot draw the pin drops the
-/// picture again: it is a picture of somebody's screen.
+/// Enqueues a base64/data-URI PNG for a new pin window and asks the presenter
+/// to open it. A presenter that cannot draw the pin pops the entry back off.
 pub fn pin(core: &'static crate::core::Core, png: &str) -> Result<(), String> {
     let bytes = png_bytes(png)?;
-    // The header only. It is read before anything is shown, so a picture that
-    // cannot be read fails here rather than as an empty window, and reading
-    // the header rather than the frame means the pixels are never decoded on
-    // this side at all: the window itself is the thing that draws them.
-    let (width, height) = png_size(&bytes)?;
-
-    *core
-        .pinning
-        .0
-        .lock()
-        .map_err(|_| "pin slot poisoned".to_string())? = Some(Pinned {
-        png: bytes,
-        width,
-        height,
-    });
-
-    core.shell
-        .open(crate::presenter::Window::Pin, "pin")
-        .map_err(|refused| {
-            forget_pin(core);
-            format!("could not show the pin: {refused}")
-        })
+    pin_bytes(core, bytes, None)
 }
 
 /// How big a PNG is, without decoding a pixel of it.
-///
-/// `read_info` stops at the header, which is the whole of what is wanted here.
-/// `bgra_from_png` would answer the same question and allocate the entire
-/// picture to do it.
 fn png_size(bytes: &[u8]) -> Result<(i32, i32), String> {
-    // Wrapped because the decoder seeks, and a byte slice on its own cannot.
     let reader = png::Decoder::new(std::io::Cursor::new(bytes))
         .read_info()
         .map_err(|err| format!("that image could not be read: {err}"))?;
 
     let info = reader.info();
     Ok((info.width as i32, info.height as i32))
-}
-
-/// The scale a pin is drawn at, and the size its window takes for it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PinFit {
-    /// The scale applied, which is the one asked for kept within bounds.
-    pub scale: f64,
-    /// Physical pixels, so a picture pins at one to one on the display it
-    /// came from. Logical pixels would shrink it by the scale factor on a 150%
-    /// screen, which is exactly the display somebody notices it on.
-    pub width: u32,
-    pub height: u32,
-}
-
-/// The size the pin window takes for its picture at a scale.
-///
-/// The two numbers are read, not the picture: this is asked once per notch
-/// of the wheel. Signed dimensions because that is what the decoder answers
-/// with, and the conversion is where a negative or a zero would otherwise
-/// become an enormous unsigned number and ask Windows for a window the size
-/// of the address space.
-pub fn fit_pin(core: &'static crate::core::Core, scale: f64) -> Result<PinFit, String> {
-    let (width, height) = core
-        .pinning
-        .0
-        .lock()
-        .map_err(|_| "pin slot poisoned".to_string())?
-        .as_ref()
-        .map(|pinned| (pinned.width, pinned.height))
-        .ok_or_else(|| "there is no pin".to_string())?;
-
-    let scale = scale.clamp(*PIN_SCALE.start(), *PIN_SCALE.end());
-    let sized = |side: i32| ((side.max(1) as f64) * scale).round().max(1.0) as u32;
-
-    Ok(PinFit {
-        scale,
-        width: sized(width),
-        height: sized(height),
-    })
-}
-
-/// Drops the pinned picture.
-pub fn forget_pin(core: &'static crate::core::Core) {
-    if let Ok(mut held) = core.pinning.0.lock() {
-        *held = None;
-    }
-    if let Ok(mut ed) = core.editable_markup.pin.lock() {
-        *ed = None;
-    }
-}
-
-/// The picture the pin window should be showing, as a data URI.
-pub async fn pin_image(core: &'static Core) -> Result<Option<String>, String> {
-    use base64::Engine;
-
-    let held = core
-        .pinning
-        .0
-        .lock()
-        .map_err(|_| "pin slot poisoned".to_string())?;
-
-    Ok(held.as_ref().map(|pinned| {
-        format!(
-            "data:image/png;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(&pinned.png)
-        )
-    }))
-}
-
-/// Scales the pinned picture, and the window with it.
-pub async fn scale_pin(core: &'static Core, scale: f64) -> Result<f64, String> {
-    // Answered rather than assumed, so the page draws at the scale that was
-    // actually applied instead of the one it asked for and was refused. The
-    // window's size for it is whatever draws the pin's to apply.
-    fit_pin(core, scale).map(|fit| fit.scale)
-}
-
-/// Takes the pin off the screen and gives its picture back.
-pub async fn close_pin(core: &'static Core) -> Result<(), String> {
-    unpin(core);
-    Ok(())
-}
-
-/// Puts the pin window away and drops its picture.
-///
-/// The same reason `forget_marking` exists: this is a picture of somebody's
-/// screen, and on this desk a whole-screen capture is a 3640x2241 PNG.
-pub fn unpin(core: &'static crate::core::Core) {
-    drop(core.shell.put_away(crate::presenter::Window::Pin));
-    forget_pin(core);
 }
 
 /// The row number of the last picture copied.

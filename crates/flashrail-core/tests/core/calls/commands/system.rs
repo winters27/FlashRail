@@ -770,9 +770,12 @@ fn capture_screen() {
     );
 }
 
-/// Pinned and asked for when the pin can be drawn; dropped again when it cannot.
+/// Enqueues pinned pictures onto the pin inbox in FIFO order, preserving each
+/// pin's own editable annotations across back-to-back calls, and drops on refusal.
 #[test]
 fn pin_shot() {
+    use flashrail_core::markup::{Annotation, EditableMarkup, OutputFrame, Point2, Rgba, Stroke};
+
     let temp = crate::support::data_dir();
     let built = core_in(temp.path());
     let core = built.core;
@@ -782,7 +785,7 @@ fn pin_shot() {
         block(core, flashrail_core::commands::system::pin_shot(core, uri.clone())),
         Err("could not show the pin: the Pin window is not drawn natively yet".to_string())
     );
-    assert!(core.pinning.0.lock().unwrap().is_none(), "nothing is held for no window");
+    assert!(core.pinning.0.lock().unwrap().is_empty(), "nothing is held for no window");
     assert_eq!(
         block(core, flashrail_core::commands::system::pin_shot(core, "plain words".into())),
         Err("that is not a picture".to_string())
@@ -790,57 +793,55 @@ fn pin_shot() {
 
     built.shell.draws(Window::Pin);
     assert_eq!(block(core, flashrail_core::commands::system::pin_shot(core, uri)), Ok(()));
-    let held = core.pinning.0.lock().unwrap();
-    let pinned = held.as_ref().expect("held for the pin");
-    assert_eq!((pinned.width, pinned.height), (2, 1));
-    assert_eq!(pinned.png, png);
+    {
+        let held = core.pinning.0.lock().unwrap();
+        assert_eq!(held.len(), 1);
+        let pinned = held.front().expect("held for the pin");
+        assert_eq!((pinned.width, pinned.height), (2, 1));
+        assert_eq!(pinned.png, png);
+        assert!(pinned.editable.is_none());
+    }
     assert_eq!(built.shell.calls().last(), Some(&Call::Open(Window::Pin, "pin".to_string())));
-}
 
-/// Nothing before a pin, the pinned picture after.
-#[test]
-fn pin_image() {
-    let temp = crate::support::data_dir();
-    let built = core_in(temp.path());
-    let core = built.core;
-    let (_, uri) = png_uri(two_pixels());
-    assert_eq!(block(core, flashrail_core::commands::system::pin_image(core)), Ok(None));
+    // Drain first pin, then verify back-to-back pins keep distinct editable ink.
+    let drained = flashrail_core::commands::system::take_pending_pins(core);
+    assert_eq!(drained.len(), 1);
+    assert!(core.pinning.0.lock().unwrap().is_empty());
 
-    built.shell.draws(Window::Pin);
-    flashrail_core::commands::system::pin(core, &uri).expect("pinned");
-    assert_eq!(block(core, flashrail_core::commands::system::pin_image(core)), Ok(Some(uri)));
-}
-
-/// The scale applied is the one asked for, kept between a quarter and twice.
-#[test]
-fn scale_pin() {
-    let temp = crate::support::data_dir();
-    let built = core_in(temp.path());
-    let core = built.core;
-    assert_eq!(
-        block(core, flashrail_core::commands::system::scale_pin(core, 1.0)),
-        Err("there is no pin".to_string())
+    let mut arrow = Annotation::arrow(
+        Stroke {
+            color: Rgba::RED,
+            thickness: 3.0,
+        },
+        Point2::new(1.0, 1.0),
     );
+    arrow.extend(Point2::new(10.0, 10.0));
+    let ed_one = EditableMarkup {
+        base_png: png.clone(),
+        annotations: vec![arrow],
+        frame: OutputFrame::None,
+        crop: None,
+    };
+    let ed_two = EditableMarkup {
+        base_png: png.clone(),
+        annotations: vec![
+            Annotation::text(Rgba::WHITE, Point2::new(2.0, 2.0), "first"),
+            Annotation::text(Rgba::WHITE, Point2::new(4.0, 4.0), "second"),
+        ],
+        frame: OutputFrame::None,
+        crop: None,
+    };
+    flashrail_core::commands::system::pin_bytes(core, png.clone(), Some(ed_one))
+        .expect("first editable pin queued");
+    flashrail_core::commands::system::pin_bytes(core, png, Some(ed_two))
+        .expect("second editable pin queued");
+    assert_eq!(core.pinning.0.lock().unwrap().len(), 2);
 
-    built.shell.draws(Window::Pin);
-    flashrail_core::commands::system::pin(core, &png_uri(two_pixels()).1).expect("pinned");
-    assert_eq!(block(core, flashrail_core::commands::system::scale_pin(core, 5.0)), Ok(2.0));
-    assert_eq!(block(core, flashrail_core::commands::system::scale_pin(core, 0.1)), Ok(0.25));
-    assert_eq!(block(core, flashrail_core::commands::system::scale_pin(core, 1.5)), Ok(1.5));
-}
-
-/// The pin is put away and its picture dropped.
-#[test]
-fn close_pin() {
-    let temp = crate::support::data_dir();
-    let built = core_in(temp.path());
-    let core = built.core;
-    built.shell.draws(Window::Pin);
-    flashrail_core::commands::system::pin(core, &png_uri(two_pixels()).1).expect("pinned");
-
-    assert_eq!(block(core, flashrail_core::commands::system::close_pin(core)), Ok(()));
-    assert!(core.pinning.0.lock().unwrap().is_none());
-    assert!(built.shell.calls().contains(&Call::PutAway(Window::Pin)));
+    let pending = flashrail_core::commands::system::take_pending_pins(core);
+    assert_eq!(pending.len(), 2);
+    assert_eq!(pending[0].editable.as_ref().map(|e| e.annotations.len()), Some(1));
+    assert_eq!(pending[1].editable.as_ref().map(|e| e.annotations.len()), Some(2));
+    assert!(core.pinning.0.lock().unwrap().is_empty());
 }
 
 /// A picture row in the clipboard history, holding `png`.

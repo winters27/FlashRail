@@ -12,8 +12,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use flashrail_core::display_map::to_device;
+use flashrail_core::markup::Annotation;
 use windows::core::{w, BOOL, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmEnableBlurBehindWindow, DwmSetWindowAttribute, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW,
     DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
@@ -21,27 +22,37 @@ use windows::Win32::Graphics::Dwm::{
     DWMWCP_DONOTROUND, DWMWCP_ROUND, DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CombineRgn, CreateCompatibleDC, CreateDIBSection, CreateRectRgn, DeleteDC,
-    DeleteObject, EndPaint, GetDC, GetMonitorInfoW, MonitorFromRect, ReleaseDC, SelectObject,
-    SetWindowRgn, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
-    MONITORINFO, MONITOR_DEFAULTTONULL, PAINTSTRUCT, RGN_OR, SRCCOPY,
+    BeginPaint, BitBlt, ClientToScreen, CombineRgn, CreateCompatibleDC, CreateDIBSection,
+    CreateRectRgn, DeleteDC, DeleteObject, EndPaint, GetDC, GetMonitorInfoW, MonitorFromRect,
+    ReleaseDC, SelectObject, SetWindowRgn, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    HBITMAP, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONULL, PAINTSTRUCT, RGN_OR, SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
-use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL,
+    VK_ESCAPE, VK_MENU, VK_RETURN, VK_SHIFT,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, IsWindow, IsZoomed,
-    KillTimer, PostMessageW, RegisterClassW, SetLayeredWindowAttributes, SetTimer,
-    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, EVENT_SYSTEM_FOREGROUND,
-    GWLP_USERDATA, GWL_EXSTYLE, HTCAPTION, HTCLIENT, HWND_TOPMOST, LWA_ALPHA, NCCALCSIZE_PARAMS,
-    SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WM_APP, WM_DPICHANGED, WM_NCCALCSIZE, WM_NCDESTROY,
-    WM_NCLBUTTONDOWN, WM_PAINT, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WNDPROC, WS_BORDER, WS_CAPTION,
-    WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_POPUP, WS_SYSMENU,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW,
+    GetWindowRect, IsWindow, IsZoomed, KillTimer, LoadCursorW, PostMessageW, RegisterClassW,
+    SetCursor, SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA, GWL_EXSTYLE, HTCAPTION,
+    HTCLIENT, HWND_TOPMOST, IDC_HAND, IDC_SIZEALL, LWA_ALPHA, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_DPICHANGED,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSW,
+    WNDPROC, WS_BORDER, WS_CAPTION, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE,
+    WS_POPUP, WS_SYSMENU,
 };
 
 use crate::shell::{Command, NativeShell, Sender};
+use crate::ui::capture::markup::win_input::WM_MOUSELEAVE;
+use crate::ui::capture::pin::{
+    Bitmap, PinAction, PinCursor, PinEvent, PinKey, PinMods, PinMouseButton, PinPayload, PinView,
+};
 use crate::ui::capture::{backdrop, chrome, countdown, pixels, toast};
 use crate::ui::guard::guard;
 
@@ -1012,11 +1023,431 @@ unsafe extern "system" fn countdown_proc(
     })
 }
 
+/// Owned handle to a floating topmost pin window (`Window::Pin`).
+pub(crate) struct OpenedPin {
+    pub(crate) host: Rc<PinHost>,
+    pub(crate) hwnd: isize,
+}
+
+impl OpenedPin {
+    pub(crate) fn open(
+        payload: PinPayload,
+        screen_pos: (i32, i32),
+        shell: Arc<NativeShell>,
+        send: Sender,
+    ) -> Result<OpenedPin, String> {
+        let host = PinHost::open(payload, screen_pos, shell, send)?;
+        let hwnd = host.hwnd();
+        Ok(OpenedPin { host, hwnd })
+    }
+}
+
+/// Topmost floating Win32 host for one pinned screenshot (`AuxStyle::PlainFloating`,
+/// focused on open, `HTCAPTION` drag, physical pixel size locked across DPI changes,
+/// no `WDA_EXCLUDEFROMCAPTURE`, no DWM corner rounding override).
+pub(crate) struct PinHost {
+    raw: isize,
+    view: RefCell<PinView>,
+    surface: RefCell<Option<Surface>>,
+    cursor: Cell<PinCursor>,
+    tracking_leave: Cell<bool>,
+    last_pos: Cell<(i32, i32)>,
+    shell: Arc<NativeShell>,
+    send: Sender,
+    running: Cell<bool>,
+    deferred: RefCell<VecDeque<PinEvent>>,
+    actions: RefCell<VecDeque<PinAction>>,
+    gone: AtomicBool,
+}
+
+impl PinHost {
+    pub(crate) fn open(
+        payload: PinPayload,
+        screen_pos: (i32, i32),
+        shell: Arc<NativeShell>,
+        send: Sender,
+    ) -> Result<Rc<PinHost>, String> {
+        let (raw_w, raw_h) = payload.rendered.dimensions();
+        let size = (raw_w.max(1), raw_h.max(1));
+        let center = (
+            screen_pos.0 + (size.0 / 2) as i32,
+            screen_pos.1 + (size.1 / 2) as i32,
+        );
+        let scale = chrome::scale_at(center) as f32;
+        let raw = create_aux_window(
+            w!("FlashrailPinWindow"),
+            w!("FlashRail: pinned"),
+            AuxStyle::PlainFloating {
+                topmost: true,
+                skip_taskbar: false,
+            },
+            screen_pos,
+            size,
+            Some(pin_proc),
+        )?;
+        let view = PinView::new(payload, scale);
+        let frame = view.render(size.0 as usize, size.1 as usize);
+        let surface = Surface::new(size).ok_or_else(|| "pin DIB creation failed".to_string())?;
+        surface.write(&frame);
+        shell.add_pin(raw);
+        let host = Rc::new(PinHost {
+            raw,
+            view: RefCell::new(view),
+            surface: RefCell::new(Some(surface)),
+            cursor: Cell::new(PinCursor::Move),
+            tracking_leave: Cell::new(false),
+            last_pos: Cell::new(screen_pos),
+            shell,
+            send,
+            running: Cell::new(false),
+            deferred: RefCell::new(VecDeque::new()),
+            actions: RefCell::new(VecDeque::new()),
+            gone: AtomicBool::new(false),
+        });
+        // SAFETY: associates a counted reference with our window; `WM_NCDESTROY` reclaims it.
+        unsafe {
+            SetWindowLongPtrW(
+                hwnd(raw),
+                GWLP_USERDATA,
+                Rc::into_raw(host.clone()) as isize,
+            );
+        }
+        cloak(raw, true);
+        // SAFETY: reveals our cloaked pin, re-asserts exact physical pixel size, paints,
+        // uncloaks, and focuses it without flash.
+        unsafe {
+            let _ = ShowWindow(hwnd(raw), SW_SHOW);
+            let _ = SetWindowPos(
+                hwnd(raw),
+                Some(HWND_TOPMOST),
+                screen_pos.0,
+                screen_pos.1,
+                size.0 as i32,
+                size.1 as i32,
+                SWP_FRAMECHANGED,
+            );
+        }
+        if let Some(surf) = host.surface.borrow().as_ref() {
+            surf.blit_now(hwnd(raw));
+        }
+        cloak(raw, false);
+        let _ = flashrail_core::summon::force_foreground(hwnd(raw));
+        Ok(host)
+    }
+
+    pub(crate) fn hwnd(&self) -> isize {
+        self.raw
+    }
+
+    pub(crate) fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::SeqCst)
+    }
+
+    /// Physical bitmap dimensions locked for this pin.
+    pub(crate) fn physical_size(&self) -> (u32, u32) {
+        self.view
+            .try_borrow()
+            .map(|v| {
+                let (w, h) = v.size();
+                (w.max(1), h.max(1))
+            })
+            .unwrap_or((1, 1))
+    }
+
+    /// Current top-left corner of the pin in virtual-screen physical pixels.
+    pub(crate) fn screen_pos(&self) -> (i32, i32) {
+        if !self.is_gone() {
+            let window = hwnd(self.raw);
+            let mut pt = POINT { x: 0, y: 0 };
+            // SAFETY: reads the live window's client/outer screen origin into stack locals.
+            unsafe {
+                if ClientToScreen(window, &mut pt).as_bool() {
+                    self.last_pos.set((pt.x, pt.y));
+                    return (pt.x, pt.y);
+                }
+                let mut rect = RECT::default();
+                if GetWindowRect(window, &mut rect).is_ok() {
+                    self.last_pos.set((rect.left, rect.top));
+                    return (rect.left, rect.top);
+                }
+            }
+        }
+        self.last_pos.get()
+    }
+
+    pub(crate) fn bitmap(&self) -> Option<Bitmap> {
+        self.view.try_borrow().ok().map(|v| v.bitmap().clone())
+    }
+
+    /// Extracts the clean base image plus any live annotations for reopening in the editor.
+    pub(crate) fn take_editable(&self) -> Option<(Bitmap, Vec<Annotation>)> {
+        self.view
+            .try_borrow_mut()
+            .ok()
+            .map(|mut v| v.take_editable())
+    }
+
+    pub(crate) fn take_actions(&self) -> Vec<PinAction> {
+        self.actions.borrow_mut().drain(..).collect()
+    }
+
+    pub(crate) fn close(&self) {
+        // SAFETY: destroys our own pin window if still alive.
+        unsafe {
+            if IsWindow(Some(hwnd(self.raw))).as_bool() {
+                let _ = DestroyWindow(hwnd(self.raw));
+            }
+        }
+    }
+
+    fn push(&self, event: PinEvent) {
+        self.deferred.borrow_mut().push_back(event);
+        if self.running.replace(true) {
+            return;
+        }
+        let _running = Running(&self.running);
+        while let Some(ev) = self.deferred.borrow_mut().pop_front() {
+            if self.is_gone() {
+                break;
+            }
+            let (step, frame_size) = {
+                let Ok(mut view) = self.view.try_borrow_mut() else {
+                    break;
+                };
+                let step = view.handle_event(ev);
+                let frame_size = if step.repaint {
+                    let (w, h) = self.client_size(&view);
+                    Some((view.render(w as usize, h as usize), (w, h)))
+                } else {
+                    None
+                };
+                (step, frame_size)
+            };
+            let prev_cursor = self.cursor.replace(step.cursor);
+            if prev_cursor != step.cursor {
+                set_pin_cursor(step.cursor);
+            }
+            if let Some((buf, size)) = frame_size {
+                let mut held = self.surface.borrow_mut();
+                if held.as_ref().is_none_or(|s| s.size != size) {
+                    *held = Surface::new(size);
+                }
+                if let Some(surf) = held.as_ref() {
+                    surf.write(&buf);
+                    surf.blit_now(hwnd(self.raw));
+                }
+            }
+            if step.action != PinAction::Stay {
+                self.actions.borrow_mut().push_back(step.action);
+                self.send.send(Command::Job(Box::new(|| {})));
+            }
+            if step.begin_drag {
+                begin_caption_drag(self.raw);
+            }
+        }
+    }
+
+    fn client_size(&self, view: &PinView) -> (u32, u32) {
+        let mut rect = RECT::default();
+        // SAFETY: reads this thread's own window client area into a stack local.
+        let ok = unsafe { GetClientRect(hwnd(self.raw), &mut rect) }.is_ok();
+        if ok && rect.right > rect.left && rect.bottom > rect.top {
+            ((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32)
+        } else {
+            let (w, h) = view.size();
+            (w.max(1), h.max(1))
+        }
+    }
+}
+
+fn point_from_lparam(lparam: LPARAM) -> (i32, i32) {
+    let raw = lparam.0 as usize;
+    let x = (raw & 0xFFFF) as u16 as i16 as i32;
+    let y = ((raw >> 16) & 0xFFFF) as u16 as i16 as i32;
+    (x, y)
+}
+
+fn pin_mods_now() -> PinMods {
+    let down = |vk: i32| {
+        // SAFETY: reads modifier key state for the current UI-thread message.
+        unsafe { GetKeyState(vk) < 0 }
+    };
+    PinMods {
+        control: down(i32::from(VK_CONTROL.0)),
+        alt: down(i32::from(VK_MENU.0)),
+        shift: down(i32::from(VK_SHIFT.0)),
+    }
+}
+
+fn set_pin_cursor(cursor: PinCursor) {
+    let id = match cursor {
+        PinCursor::Move => IDC_SIZEALL,
+        PinCursor::Pointer => IDC_HAND,
+    };
+    // SAFETY: loads a standard system cursor and assigns it on the UI thread.
+    unsafe {
+        if let Ok(handle) = LoadCursorW(None, id) {
+            SetCursor(Some(handle));
+        }
+    }
+}
+
+unsafe extern "system" fn pin_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    guard("the pin window", || {
+        // Handle WM_NCCALCSIZE before userdata is attached so CreateWindowExW keeps zero non-client frame.
+        if message == WM_NCCALCSIZE {
+            if let Some(res) = unsafe { apply_nccalcsize(window, wparam, lparam, false) } {
+                return res;
+            }
+            return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+        }
+        let data = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) };
+        if data == 0 {
+            return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+        }
+        if message == WM_NCDESTROY {
+            let host = unsafe {
+                SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+                Rc::from_raw(data as *const PinHost)
+            };
+            host.gone.store(true, Ordering::SeqCst);
+            host.shell.unregister_window(host.raw);
+            host.send.send(Command::PinClosed { hwnd: host.raw });
+            drop(host);
+            return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+        }
+        let host = unsafe { &*(data as *const PinHost) };
+        match message {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                // SAFETY: paints this window from its DIB between BeginPaint and EndPaint.
+                unsafe {
+                    let target = BeginPaint(window, &mut ps);
+                    if let Some(surf) = host.surface.borrow().as_ref() {
+                        surf.blit(target);
+                    }
+                    let _ = EndPaint(window, &ps);
+                }
+                LRESULT(0)
+            }
+            WM_DPICHANGED => {
+                let dpi = (wparam.0 & 0xFFFF) as u32;
+                let scale = (dpi as f32 / 96.0).max(1.0);
+                let (w, h) = host.physical_size();
+                if lparam.0 != 0 {
+                    // SAFETY: Windows passes a valid suggested RECT pointer in `lparam` for WM_DPICHANGED.
+                    let suggested = unsafe { *(lparam.0 as *const RECT) };
+                    host.last_pos.set((suggested.left, suggested.top));
+                    // Lock physical bitmap size instead of accepting Windows' DPI-scaled suggestion.
+                    unsafe {
+                        let _ = SetWindowPos(
+                            window,
+                            None,
+                            suggested.left,
+                            suggested.top,
+                            w as i32,
+                            h as i32,
+                            SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+                host.push(PinEvent::ScaleChanged(scale));
+                LRESULT(0)
+            }
+            WM_SIZE => {
+                host.push(PinEvent::Redraw);
+                LRESULT(0)
+            }
+            WM_SETCURSOR if (lparam.0 & 0xFFFF) as u32 == HTCLIENT => {
+                set_pin_cursor(host.cursor.get());
+                LRESULT(1)
+            }
+            WM_MOUSEMOVE => {
+                if !host.tracking_leave.replace(true) {
+                    let mut track = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: window,
+                        dwHoverTime: 0,
+                    };
+                    // SAFETY: requests WM_MOUSELEAVE for our own live window.
+                    unsafe {
+                        let _ = TrackMouseEvent(&mut track);
+                    }
+                }
+                let (x, y) = point_from_lparam(lparam);
+                host.push(PinEvent::CursorMoved(x, y));
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE => {
+                host.tracking_leave.set(false);
+                host.push(PinEvent::CursorLeft);
+                LRESULT(0)
+            }
+            WM_LBUTTONDOWN => {
+                let at = point_from_lparam(lparam);
+                host.push(PinEvent::MousePressed {
+                    button: PinMouseButton::Left,
+                    at,
+                    now: Instant::now(),
+                });
+                LRESULT(0)
+            }
+            WM_RBUTTONDOWN => {
+                let at = point_from_lparam(lparam);
+                host.push(PinEvent::MousePressed {
+                    button: PinMouseButton::Right,
+                    at,
+                    now: Instant::now(),
+                });
+                LRESULT(0)
+            }
+            WM_MBUTTONDOWN => {
+                let at = point_from_lparam(lparam);
+                host.push(PinEvent::MousePressed {
+                    button: PinMouseButton::Middle,
+                    at,
+                    now: Instant::now(),
+                });
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                let vk = wparam.0 as u32;
+                let key = match vk {
+                    k if k == u32::from(VK_ESCAPE.0) => Some(PinKey::Escape),
+                    k if k == u32::from(VK_RETURN.0) => Some(PinKey::Enter),
+                    0x45 => Some(PinKey::Char('e')),
+                    0x43 => Some(PinKey::Char('c')),
+                    _ => None,
+                };
+                if let Some(key) = key {
+                    host.push(PinEvent::KeyPressed {
+                        key,
+                        mods: pin_mods_now(),
+                    });
+                    LRESULT(0)
+                } else {
+                    unsafe { DefWindowProcW(window, message, wparam, lparam) }
+                }
+            }
+            WM_CLOSE => {
+                host.push(PinEvent::CloseRequested);
+                LRESULT(0)
+            }
+            _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
-    use windows::Win32::Foundation::RECT;
 
     #[test]
     fn winit_styles_match_frameless_shadow_glass_plain_and_click_through() {
