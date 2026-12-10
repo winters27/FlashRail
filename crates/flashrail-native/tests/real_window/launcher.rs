@@ -1672,6 +1672,18 @@ impl Brain for Counting {
     fn open_url(&self, url: String) -> Answer<Result<(), String>> {
         self.inner.open_url(url)
     }
+    fn list_folder(
+        &self,
+        path: String,
+    ) -> Answer<Result<flashrail_core::folder_browse::FolderListing, String>> {
+        self.inner.list_folder(path)
+    }
+    fn folder_summary(
+        &self,
+        path: String,
+    ) -> Answer<Result<flashrail_core::folder_browse::FolderSummary, String>> {
+        self.inner.folder_summary(path)
+    }
     fn pick_files(
         &self,
         session: String,

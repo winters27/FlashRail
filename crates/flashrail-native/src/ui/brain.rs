@@ -366,6 +366,16 @@ pub trait Brain: Send + Sync + 'static {
     fn extension_remote_image(&self, url: String) -> Answer<Result<Option<(Vec<u8>, String)>, String>>;
     /// Opens an allow-listed external URL safely off the UI thread.
     fn open_url(&self, url: String) -> Answer<Result<(), String>>;
+    /// Reads one directory's entries and breadcrumbs off the UI thread.
+    fn list_folder(
+        &self,
+        path: String,
+    ) -> Answer<Result<flashrail_core::folder_browse::FolderListing, String>>;
+    /// Reads a bounded quick summary of a subfolder for the split preview pane.
+    fn folder_summary(
+        &self,
+        path: String,
+    ) -> Answer<Result<flashrail_core::folder_browse::FolderSummary, String>>;
     /// Opens an unowned Windows file/folder picker for an extension `Form.FilePicker`.
     fn pick_files(
         &self,
@@ -1791,6 +1801,34 @@ impl Brain for CoreBrain {
         })
     }
 
+    fn list_folder(
+        &self,
+        path: String,
+    ) -> Answer<Result<flashrail_core::folder_browse::FolderListing, String>> {
+        let core = self.0;
+        let work = core.run_cancelling(flashrail_core::folder_browse::list_folder(path));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn folder_summary(
+        &self,
+        path: String,
+    ) -> Answer<Result<flashrail_core::folder_browse::FolderSummary, String>> {
+        let core = self.0;
+        let work = core.run_cancelling(flashrail_core::folder_browse::summarize_folder(path));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
     fn pick_files(
         &self,
         session: String,
@@ -2027,6 +2065,8 @@ pub enum BrainCall {
     CopyText(String),
     ExtensionRemoteImage(String),
     OpenUrl(String),
+    ListFolder(String),
+    FolderSummary(String),
 }
 
 /// The asks a [`FakeBrain`] holds until they are let go, as a share that does not answer holds
@@ -2046,6 +2086,7 @@ struct Holding {
     layouts: bool,
     actions: bool,
     remote_images: bool,
+    folders: bool,
     waits: Vec<async_channel::Sender<()>>,
     /// The waits of the held searches' files alone, which [`FakeBrain::let_files_go`] ends
     /// while the rest still wait (CB3 M10).
@@ -2115,6 +2156,18 @@ pub struct FakeBrain {
     key_sheet_data: Mutex<Vec<flashrail_core::keysheet::KeySection>>,
     ext_assets: Mutex<std::collections::HashMap<String, (Vec<u8>, String)>>,
     ext_remote_images: Mutex<std::collections::HashMap<String, (Vec<u8>, String)>>,
+    folder_listings: Mutex<
+        std::collections::HashMap<
+            String,
+            Result<flashrail_core::folder_browse::FolderListing, String>,
+        >,
+    >,
+    folder_summaries: Mutex<
+        std::collections::HashMap<
+            String,
+            Result<flashrail_core::folder_browse::FolderSummary, String>,
+        >,
+    >,
     ext_picked_files: Mutex<Vec<String>>,
     ext_pick_gate: Mutex<Option<async_channel::Receiver<Result<Vec<String>, String>>>>,
     ext_builtin_result: Mutex<Option<Result<String, String>>>,
@@ -2201,6 +2254,8 @@ impl Default for FakeBrain {
             key_sheet_data: Mutex::new(Vec::new()),
             ext_assets: Mutex::new(std::collections::HashMap::new()),
             ext_remote_images: Mutex::new(std::collections::HashMap::new()),
+            folder_listings: Mutex::new(std::collections::HashMap::new()),
+            folder_summaries: Mutex::new(std::collections::HashMap::new()),
             ext_picked_files: Mutex::new(Vec::new()),
             ext_pick_gate: Mutex::new(None),
             ext_builtin_result: Mutex::new(None),
@@ -2699,6 +2754,7 @@ impl FakeBrain {
         holding.layouts = false;
         holding.actions = false;
         holding.remote_images = false;
+        holding.folders = false;
         for one in holding.waits.drain(..) {
             let _ = one.try_send(());
         }
@@ -2764,6 +2820,41 @@ impl FakeBrain {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(path.to_string(), answer);
+    }
+
+    pub fn set_folder_listing(
+        &self,
+        path: &str,
+        answer: Result<flashrail_core::folder_browse::FolderListing, String>,
+    ) {
+        self.folder_listings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(
+                flashrail_core::folder_browse::normalize_display_path(path),
+                answer,
+            );
+    }
+
+    pub fn set_folder_summary(
+        &self,
+        path: &str,
+        answer: Result<flashrail_core::folder_browse::FolderSummary, String>,
+    ) {
+        self.folder_summaries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(
+                flashrail_core::folder_browse::normalize_display_path(path),
+                answer,
+            );
+    }
+
+    pub fn hold_folders(&self) {
+        self.holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .folders = true;
     }
 
     fn record(&self, call: BrainCall) {
@@ -4066,6 +4157,73 @@ impl Brain for FakeBrain {
     fn open_url(&self, url: String) -> Answer<Result<(), String>> {
         self.record(BrainCall::OpenUrl(url));
         Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn list_folder(
+        &self,
+        path: String,
+    ) -> Answer<Result<flashrail_core::folder_browse::FolderListing, String>> {
+        let key = flashrail_core::folder_browse::normalize_display_path(&path);
+        self.record(BrainCall::ListFolder(key.clone()));
+        let found = self
+            .folder_listings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| Err(format!("Folder not found: {key}")));
+        if self
+            .holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .folders
+        {
+            let wait = self.held_ask();
+            return Box::pin(async move {
+                let _ = wait.recv().await;
+                found
+            });
+        }
+        Box::pin(std::future::ready(found))
+    }
+
+    fn folder_summary(
+        &self,
+        path: String,
+    ) -> Answer<Result<flashrail_core::folder_browse::FolderSummary, String>> {
+        let key = flashrail_core::folder_browse::normalize_display_path(&path);
+        self.record(BrainCall::FolderSummary(key.clone()));
+        let found = self
+            .folder_summaries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| {
+                Ok(flashrail_core::folder_browse::FolderSummary {
+                    path: key,
+                    item_count: 0,
+                    folder_count: 0,
+                    file_count: 0,
+                    hidden_count: 0,
+                    truncated: false,
+                    sample_names: Vec::new(),
+                    hidden_sample_names: Vec::new(),
+                })
+            });
+        if self
+            .holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .previews
+        {
+            let wait = self.held_ask();
+            return Box::pin(async move {
+                let _ = wait.recv().await;
+                found
+            });
+        }
+        Box::pin(std::future::ready(found))
     }
 }
 

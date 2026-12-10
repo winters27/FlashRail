@@ -48,6 +48,7 @@ pub mod ffmpeg;
 pub mod file_name;
 pub mod files;
 pub mod files_ops;
+pub mod folder_browse;
 pub mod fonts;
 pub mod frame;
 pub mod games;

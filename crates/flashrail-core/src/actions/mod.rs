@@ -68,6 +68,7 @@ pub fn builtins() -> ActionRegistry {
         Box::new(CopyAnswer),
         Box::new(CopyPath),
         Box::new(RevealInFolder),
+        Box::new(BrowseFolder),
         Box::new(CopyName),
         Box::new(TerminalHere),
         // Beside the other action that means "take this path somewhere",
@@ -2390,6 +2391,35 @@ impl Action for RevealInFolder {
 
         crate::dismiss_main(ctx.core);
         Ok(Outcome::done("Opened the folder"))
+    }
+}
+
+struct BrowseFolder;
+
+#[async_trait]
+impl Action for BrowseFolder {
+    fn id(&self) -> &str {
+        "flashrail.folder.browse"
+    }
+
+    fn title(&self) -> &str {
+        "Browse Folder"
+    }
+
+    fn icon(&self) -> &'static str {
+        "Finder"
+    }
+
+    fn accepts(&self, kind: ObjectKind) -> bool {
+        matches!(kind, ObjectKind::File | ObjectKind::Folder)
+    }
+
+    fn capabilities(&self) -> &'static [Capability] {
+        &[Capability::FileRead]
+    }
+
+    async fn run(&self, _ctx: &ActionCtx, _object: &Object) -> Result<Outcome, String> {
+        Err("Browse Folder opens in the launcher window.".to_string())
     }
 }
 

@@ -92,6 +92,12 @@ pub enum ReturnTarget {
     Root,
     Selection(Vec<Object>),
     Switcher,
+    FolderBrowse {
+        path: String,
+        focus_path: Option<String>,
+        sort: flashrail_core::folder_browse::FolderSort,
+        show_hidden: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -844,6 +850,17 @@ fn update_selection_object_path(
             }
             ReturnTarget::Selection(objs)
         }
+        ReturnTarget::FolderBrowse {
+            path,
+            sort,
+            show_hidden,
+            ..
+        } => ReturnTarget::FolderBrowse {
+            path,
+            focus_path: new_title.map(|_| new_target),
+            sort,
+            show_hidden,
+        },
         other => other,
     }
 }
@@ -862,6 +879,13 @@ impl LauncherView {
             PanelFlow::MoveFile => self.open_move_destination(row, return_to, window, cx),
             PanelFlow::SetAlias => self.open_alias_prompt(row, return_to, window, cx),
             PanelFlow::WindowLayout => self.open_layout_picker(row, return_to, window, cx),
+            PanelFlow::BrowseFolder => {
+                if let Some((folder, focus)) =
+                    flashrail_core::folder_browse::browse_target_for_row(&row)
+                {
+                    self.open_folder_browse(folder, focus, window, cx);
+                }
+            }
         }
     }
 
@@ -1050,6 +1074,25 @@ impl LauncherView {
             ReturnTarget::Switcher => {
                 self.open_switcher(window, cx);
                 if let Some(msg) = status {
+                    self.status = msg;
+                }
+                if let Some(u) = undo {
+                    self.undo = Some(u);
+                }
+                cx.notify();
+            }
+            ReturnTarget::FolderBrowse {
+                path,
+                focus_path,
+                sort,
+                show_hidden,
+            } => {
+                self.open_folder_browse_with_opts(path, focus_path, sort, show_hidden, window, cx);
+                if let Some(msg) = status {
+                    if let LauncherMode::FolderBrowse(s) = &mut self.mode {
+                        s.status_notice = Some((msg.clone(), false));
+                        s.undo = undo.as_ref().map(|(id, q)| (*id, q.clone()));
+                    }
                     self.status = msg;
                 }
                 if let Some(u) = undo {

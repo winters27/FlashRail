@@ -345,7 +345,7 @@ pub const PREVIEW_PICTURE_RADIUS: f32 = 5.0;
 
 /// A picture the file preview strip drew is let go from GPUI's image cache and every window's
 /// texture atlas.
-fn let_go(shown: Shown, window: &mut Window, cx: &mut Context<LauncherView>) {
+fn let_go(shown: Shown, window: &mut Window, cx: &mut gpui_kit::App) {
     if let Some(image) = shown.picture().cloned() {
         if let Some(render) = image.clone().get_render_image(window, cx) {
             cx.drop_image(render, Some(window));
@@ -539,6 +539,7 @@ pub enum LauncherMode {
     MoveDestination(crate::ui::wave4c::MoveDestState),
     LayoutPicker(crate::ui::wave4c::LayoutPickerState),
     Selection(crate::ui::wave4c::SelectionState),
+    FolderBrowse(Box<crate::ui::folder_browse::FolderBrowseState>),
 }
 
 pub struct LauncherView {
@@ -601,7 +602,7 @@ pub struct LauncherView {
     pub(crate) icons: Icons,
     /// The window's device pixels per point at the last draw: what a file icon's picture is
     /// made at.
-    scale: f32,
+    pub(crate) scale: f32,
     /// What the icons and marks hold, for the memory registry, which reads it from any thread.
     images_held: Arc<std::sync::atomic::AtomicUsize>,
     /// Whether the launcher is up, for the memory registry: a trim it cannot apply while up is
@@ -690,7 +691,7 @@ pub struct LauncherView {
     chip_lit: bool,
     /// The look the window is drawn in, and the face its words take.
     pub(crate) look: flashrail_core::presenter::Look,
-    face: crate::ui::theme::Typeface,
+    pub(crate) face: crate::ui::theme::Typeface,
     /// The theme's chroma wash as last drawn, and the theme, strength and size it was drawn
     /// for.
     wash: Option<(WashFor, Option<Arc<gpui_kit::Image>>)>,
@@ -1031,6 +1032,7 @@ impl LauncherView {
                             }
                             LauncherMode::LayoutPicker(_) => view.layout_picker_query_changed(cx),
                             LauncherMode::Selection(_) => view.selection_query_changed(cx),
+                            LauncherMode::FolderBrowse(_) => view.folder_browse_query_changed(cx),
                         }
                     }
                 })
@@ -1832,8 +1834,14 @@ impl LauncherView {
         &self.widgets
     }
 
-    /// Drops any GPU preview images held by embedded sub-views.
+    /// Drops any GPU preview images held by embedded sub-views and Root's preview strip.
     pub fn clear_embedded_images(&mut self, window: &mut Window, cx: &mut gpui_kit::App) {
+        self.preview_ask = None;
+        let _ = self.strip.hidden();
+        self.strip_shown = None;
+        if let Some(drawn) = self.strip_last.take().flatten() {
+            let_go(drawn, window, cx);
+        }
         if let LauncherMode::Clipboard(state) = &mut self.mode {
             state.stash_images();
             state.flush_stale_images(window, cx);
@@ -1845,6 +1853,15 @@ impl LauncherView {
         }
         if let LauncherMode::Extension(state) = &mut self.mode {
             state.drain_images_into(&mut self.ext_images_to_drop);
+        }
+        if let LauncherMode::FolderBrowse(state) = &mut self.mode {
+            state.list_task = None;
+            state.preview_task = None;
+            state.preview_gen += 1;
+            state.preview_path = None;
+            state.stash_images();
+            state.flush_stale_images(window, cx);
+            self.brain.forget_file_previews();
         }
         self.flush_ext_images(window, cx);
     }
@@ -1929,6 +1946,15 @@ impl LauncherView {
                     self.open_switcher(window, cx);
                     return;
                 }
+                crate::ui::wave4c::ReturnTarget::FolderBrowse {
+                    path,
+                    focus_path,
+                    sort,
+                    show_hidden,
+                } => {
+                    self.open_folder_browse_with_opts(path, focus_path, sort, show_hidden, window, cx);
+                    return;
+                }
                 crate::ui::wave4c::ReturnTarget::Root => {}
             }
         }
@@ -1946,7 +1972,26 @@ impl LauncherView {
                     self.open_switcher(window, cx);
                     return;
                 }
+                crate::ui::wave4c::ReturnTarget::FolderBrowse {
+                    path,
+                    focus_path,
+                    sort,
+                    show_hidden,
+                } => {
+                    self.open_folder_browse_with_opts(path, focus_path, sort, show_hidden, window, cx);
+                    return;
+                }
                 crate::ui::wave4c::ReturnTarget::Root => {}
+            }
+        }
+        if let LauncherMode::FolderBrowse(s) = &mut self.mode {
+            if s.actions_open {
+                s.actions_open = false;
+                s.actions_filter.clear();
+                s.actions_hovered = None;
+                self.field.update(cx, |f, cx| f.focus(window, cx));
+                cx.notify();
+                return;
             }
         }
         if matches!(&self.mode, LauncherMode::ScriptOutput(_)) {
@@ -2125,6 +2170,9 @@ impl LauncherView {
             LauncherMode::Welcome(_) => {
                 self.welcome_refresh(cx);
             }
+            LauncherMode::FolderBrowse(_) => {
+                self.folder_browse_reload(None, cx);
+            }
             _ => {}
         }
         cx.notify();
@@ -2276,7 +2324,7 @@ impl LauncherView {
     /// Does not send `Command::Hide`: `commands::settings::open_settings` calls
     /// `summon::forget_foreground()` and `dismiss()` strictly after opening Settings
     /// so Windows foreground focus lands cleanly on the Settings window.
-    fn settings(&mut self, section: Option<String>, _cx: &mut Context<Self>) {
+    pub(crate) fn settings(&mut self, section: Option<String>, _cx: &mut Context<Self>) {
         self.brain.open_settings(section);
     }
 
@@ -2289,6 +2337,7 @@ impl LauncherView {
                     if ext.actions_open || ext.dropdown_open || ext.form_open_dropdown.is_some()
             )
             || matches!(&self.mode, LauncherMode::Selection(s) if s.panel_open || s.all_rows.len() <= 1)
+            || matches!(&self.mode, LauncherMode::FolderBrowse(s) if s.actions_open)
             || matches!(&self.mode, LauncherMode::ScriptOutput(_))
     }
 
@@ -2479,6 +2528,26 @@ impl LauncherView {
                 }
                 LauncherMode::ScriptOutput(state) => {
                     state.hovered_action = None;
+                }
+                LauncherMode::FolderBrowse(state) => {
+                    state.actions_open = false;
+                    state.actions_filter.clear();
+                    state.actions_hovered = None;
+                    state.hovered_row = None;
+                    state.hovered_crumb = None;
+                    state.hovered_up = false;
+                    state.hovered_sort = false;
+                    state.hovered_hidden = false;
+                    state.hovered_sample = None;
+                    state.hovered_error_up = false;
+                    state.undo = None;
+                    state.list_task = None;
+                    state.preview_task = None;
+                    state.preview_gen += 1;
+                    state.preview_path = None;
+                    state.stash_images();
+                    state.flush_stale_images(window, cx);
+                    self.brain.forget_file_previews();
                 }
                 LauncherMode::Root
                 | LauncherMode::Emoji(_)
@@ -2754,7 +2823,7 @@ impl LauncherView {
     }
 
     /// Asks the brain for the icon of `path`, once, and draws again when it answers.
-    fn ask_icon(&mut self, path: String, cx: &mut Context<Self>) {
+    pub(crate) fn ask_icon(&mut self, path: String, cx: &mut Context<Self>) {
         self.icons.asking(&path);
         let answer = self.brain.icon(path.clone());
         let asked = path.clone();
@@ -2836,6 +2905,14 @@ impl LauncherView {
         if let LauncherMode::Extension(state) = &mut self.mode {
             state.drain_images_into(&mut self.ext_images_to_drop);
         }
+        if let LauncherMode::FolderBrowse(state) = &mut self.mode {
+            state.list_task = None;
+            state.preview_task = None;
+            state.preview_gen += 1;
+            state.preview_path = None;
+            state.stash_images();
+            state.flush_stale_images(window, cx);
+        }
         self.flush_ext_images(window, cx);
         self.let_go_of_grain();
         self.count_images();
@@ -2851,7 +2928,10 @@ impl LauncherView {
     /// The file preview strip follows the selection: a file row selected in the list is looked
     /// inside once the selection rests on it; leaving the files lets go of every look.
     fn look_at_selected(&mut self, cx: &mut Context<Self>) {
-        let path = if self.not_drawn.is_some() || !self.up {
+        let path = if !matches!(self.mode, LauncherMode::Root)
+            || self.not_drawn.is_some()
+            || !self.up
+        {
             None
         } else {
             preview::path_of(self.rows.get(self.selected)).map(str::to_string)
@@ -4486,7 +4566,7 @@ impl LauncherView {
     }
 
     /// What the launcher does once Enter's work has answered.
-    fn followed(&mut self, follow: Follow, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn followed(&mut self, follow: Follow, window: &mut Window, cx: &mut Context<Self>) {
         match follow {
             Follow::Nothing => {}
             Follow::SearchAgain => self.search(cx),
@@ -5354,12 +5434,46 @@ impl LauncherView {
             }
             LauncherMode::LayoutPicker(_) => return self.layout_picker_key(&input, window, cx),
             LauncherMode::Selection(_) => return self.selection_key(&input, window, cx),
+            LauncherMode::FolderBrowse(_) => return self.folder_browse_key(&input, window, cx),
             LauncherMode::Root => {}
         }
         // The keyboard on the bar's favorites: the arrows walk them, Enter opens, Escape goes
         // back to the field.
         if let Some(taken) = self.favorite_key(&input, cx) {
             return taken;
+        }
+        if self.panel.is_none()
+            && !self.bar_only(cx)
+            && input.key == "Right"
+            && !input.alt
+            && !input.shift
+            && !input.meta
+            && !input.composing
+            && !input.repeat
+        {
+            let q = self.query(cx);
+            let sel = self.selection(cx);
+            let at_end = sel.is_empty() && sel.end == q.len();
+            let fresh_rows = self.answering.is_none() && q == self.showing;
+            if at_end && fresh_rows {
+                if let Some(row) = self.rows.get(self.selected).cloned() {
+                    if !input.ctrl
+                        && (flashrail_core::folder_browse::is_browsable_folder_row(&row)
+                            || flashrail_core::folder_browse::is_browsable_path_row(&row))
+                    {
+                        self.open_folder_browse(row.target, None, window, cx);
+                        return true;
+                    }
+                    if input.ctrl {
+                        if let Some((folder, focus)) =
+                            flashrail_core::folder_browse::browse_target_for_row(&row)
+                        {
+                            self.open_folder_browse(folder, focus, window, cx);
+                            return true;
+                        }
+                    }
+                }
+            }
         }
         let state = KeyState {
             navigation: &self.keys.navigation,
@@ -7502,6 +7616,7 @@ impl LauncherView {
             .map(|drawn| self.panel_element(height, across, drawn.state, drawn.shown, cx));
         let ext_popovers = self.render_extension_popovers(height, &colours, cx);
         let selection_popover = self.render_selection_popover(colours, cx);
+        let folder_browse_popover = self.render_folder_browse_popover(cx);
         let tooltip = self.tooltip(window, cx);
         let window_width = f32::from(window.viewport_size().width);
         let card = self.card_element(height, window_width, cx);
@@ -7609,6 +7724,7 @@ impl LauncherView {
             LauncherMode::MoveDestination(_) => Some("Move"),
             LauncherMode::LayoutPicker(_) => Some("Layout"),
             LauncherMode::Selection(_) => Some("Selection"),
+            LauncherMode::FolderBrowse(_) => Some("Folders"),
         };
         let subview_header_right: Option<AnyElement> = match &self.mode {
             LauncherMode::Root => None,
@@ -7621,6 +7737,7 @@ impl LauncherView {
             LauncherMode::Switcher(_) => Some(self.render_switcher_header_right(&colours, cx)),
             LauncherMode::Welcome(_) | LauncherMode::KeySheet(_) => None,
             LauncherMode::Extension(_) => Some(self.render_extension_header_right(&colours, cx)),
+            LauncherMode::FolderBrowse(_) => Some(self.draw_folder_browse_header_controls(cx)),
             LauncherMode::Prompt(_)
             | LauncherMode::ScriptOutput(_)
             | LauncherMode::MoveDestination(_)
@@ -7646,6 +7763,7 @@ impl LauncherView {
             LauncherMode::MoveDestination(_) => Some(self.render_move_destination(colours, cx)),
             LauncherMode::LayoutPicker(_) => Some(self.render_layout_picker(colours, cx)),
             LauncherMode::Selection(_) => Some(self.render_selection(colours, cx)),
+            LauncherMode::FolderBrowse(_) => Some(self.draw_folder_browse_body(viewport, window, cx)),
         };
         let subview_chin: Option<AnyElement> = match &self.mode {
             LauncherMode::Root => None,
@@ -7655,6 +7773,7 @@ impl LauncherView {
             LauncherMode::Welcome(_) => Some(self.render_welcome_chin(&colours, cx)),
             LauncherMode::KeySheet(_) => Some(self.render_key_sheet_chin(&colours, cx)),
             LauncherMode::Extension(_) => Some(self.render_extension_chin(&colours, cx)),
+            LauncherMode::FolderBrowse(_) => Some(self.draw_folder_browse_chin(cx)),
             LauncherMode::ListSubview(_)
             | LauncherMode::NamingWorkspace(_)
             | LauncherMode::Widgets(_)
@@ -7972,6 +8091,7 @@ impl LauncherView {
                     .children(action_panel)
                     .children(ext_popovers)
                     .children(selection_popover)
+                    .children(folder_browse_popover)
             })
             // Over the rows and the popovers, under nothing but the tooltip.
             .children(card)

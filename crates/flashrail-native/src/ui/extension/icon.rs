@@ -192,7 +192,13 @@ pub fn is_safe_svg(bytes: &[u8]) -> bool {
     true
 }
 
-fn validate_raster_bytes(bytes: Vec<u8>, fmt: image::ImageFormat) -> Option<(Vec<u8>, ImageFormat)> {
+pub(crate) fn validate_raster_bytes_with_dims(
+    bytes: Vec<u8>,
+    fmt: image::ImageFormat,
+) -> Option<(Vec<u8>, ImageFormat, (u32, u32))> {
+    if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
     let (w, h) = image::ImageReader::with_format(std::io::Cursor::new(&bytes), fmt)
         .into_dimensions()
         .ok()?;
@@ -212,7 +218,7 @@ fn validate_raster_bytes(bytes: Vec<u8>, fmt: image::ImageFormat) -> Option<(Vec
         if out.is_empty() || out.len() > MAX_IMAGE_BYTES {
             return None;
         }
-        return Some((out, ImageFormat::Png));
+        return Some((out, ImageFormat::Png, (w, h)));
     }
     let gpui_fmt = match fmt {
         image::ImageFormat::Png => ImageFormat::Png,
@@ -221,7 +227,12 @@ fn validate_raster_bytes(bytes: Vec<u8>, fmt: image::ImageFormat) -> Option<(Vec
         image::ImageFormat::Ico => ImageFormat::Ico,
         _ => return None,
     };
-    Some((bytes, gpui_fmt))
+    Some((bytes, gpui_fmt, (w, h)))
+}
+
+fn validate_raster_bytes(bytes: Vec<u8>, fmt: image::ImageFormat) -> Option<(Vec<u8>, ImageFormat)> {
+    let (safe, gpui_fmt, _) = validate_raster_bytes_with_dims(bytes, fmt)?;
+    Some((safe, gpui_fmt))
 }
 
 pub fn decode_asset_image(bytes: Vec<u8>, ext: &str) -> Option<Arc<Image>> {

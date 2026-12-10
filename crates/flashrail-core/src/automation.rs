@@ -211,6 +211,11 @@ answered by the same rule without anybody remembering this file exists, and a
 list of ids kept here would be a list a new action joins by default.
 */
 pub fn may_schedule(id: &str, capabilities: &[Capability]) -> Result<(), String> {
+    if crate::launcher::panel::inline_flow(id).is_some() {
+        return Err(format!(
+            "Flashrail will not schedule {id}, because it opens an interactive flow in the launcher window."
+        ));
+    }
     if crate::ai::acting::needs_asking(capabilities) {
         return Err(format!(
             "Flashrail will not schedule {id}, because it {}. A trigger fires when \

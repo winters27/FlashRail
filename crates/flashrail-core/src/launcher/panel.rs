@@ -209,6 +209,7 @@ pub enum PanelFlow {
     MoveFile,
     SetAlias,
     WindowLayout,
+    BrowseFolder,
 }
 
 /// Which inline flow `action` opens inside the native launcher, if any.
@@ -218,6 +219,7 @@ pub fn inline_flow(action: &str) -> Option<PanelFlow> {
         "flashrail.file.move" => PanelFlow::MoveFile,
         "flashrail.row.alias" => PanelFlow::SetAlias,
         "flashrail.window.layout" => PanelFlow::WindowLayout,
+        "flashrail.folder.browse" => PanelFlow::BrowseFolder,
         _ => return None,
     })
 }
