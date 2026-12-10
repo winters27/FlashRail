@@ -34,7 +34,7 @@ pub use contract::{
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::core::Core;
@@ -88,6 +88,7 @@ struct InnerState {
     probed_encoder: Option<EncoderKind>,
     active: Option<ActiveDriver>,
     quitting: bool,
+    pause_busy: bool,
     last_mics: Option<MicList>,
 }
 
@@ -104,6 +105,7 @@ impl Default for InnerState {
             probed_encoder: None,
             active: None,
             quitting: false,
+            pause_busy: false,
             last_mics: None,
         }
     }
@@ -123,6 +125,7 @@ pub struct RecordingService {
     cancel_flag: Arc<AtomicBool>,
     part_serial: Arc<AtomicU64>,
     state: Mutex<InnerState>,
+    pause_cv: Condvar,
 }
 
 impl Default for RecordingService {
@@ -150,6 +153,7 @@ impl RecordingService {
             cancel_flag: Arc::new(AtomicBool::new(false)),
             part_serial: Arc::new(AtomicU64::new(1)),
             state: Mutex::new(InnerState::default()),
+            pause_cv: Condvar::new(),
         }
     }
 
@@ -595,76 +599,113 @@ impl RecordingService {
     /// Toggles pause/resume cleanly via segment closing and fresh segment launch.
     pub fn toggle_pause(&self, core: &'static Core) -> RecordPhase {
         enum Op {
-            Pause(ActiveDriver),
-            Resume(ActiveDriver),
+            Pause(ActiveDriver, u64),
+            Resume(ActiveDriver, u64),
             None(RecordPhase),
         }
         let op = {
             let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            match &g.phase {
-                RecordPhase::Recording => match g.active.take() {
-                    Some(driver) => Op::Pause(driver),
-                    None => Op::None(g.phase.clone()),
-                },
-                RecordPhase::Paused => match g.active.take() {
-                    Some(driver) => Op::Resume(driver),
-                    None => Op::None(g.phase.clone()),
-                },
-                RecordPhase::Idle
-                | RecordPhase::Countdown { .. }
-                | RecordPhase::Starting
-                | RecordPhase::Finalizing
-                | RecordPhase::Done { .. }
-                | RecordPhase::Failed(_) => Op::None(g.phase.clone()),
+            if g.pause_busy {
+                Op::None(g.phase.clone())
+            } else {
+                let gen = g.countdown_gen;
+                match &g.phase {
+                    RecordPhase::Recording => match g.active.take() {
+                        Some(driver) => {
+                            g.pause_busy = true;
+                            Op::Pause(driver, gen)
+                        }
+                        None => Op::None(g.phase.clone()),
+                    },
+                    RecordPhase::Paused => match g.active.take() {
+                        Some(driver) => {
+                            g.pause_busy = true;
+                            Op::Resume(driver, gen)
+                        }
+                        None => Op::None(g.phase.clone()),
+                    },
+                    RecordPhase::Idle
+                    | RecordPhase::Countdown { .. }
+                    | RecordPhase::Starting
+                    | RecordPhase::Finalizing
+                    | RecordPhase::Done { .. }
+                    | RecordPhase::Failed(_) => Op::None(g.phase.clone()),
+                }
             }
         };
         match op {
             Op::None(p) => p,
-            Op::Pause(mut driver) => match driver.pause() {
+            Op::Pause(mut driver, gen) => match driver.pause() {
                 Ok(()) => {
                     let reason = driver.session.pause_reason().unwrap_or(PauseReason::User);
                     let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                    if matches!(g.phase, RecordPhase::Recording) && !self.exit_flag.is_set() {
+                    g.pause_busy = false;
+                    let out = if g.countdown_gen == gen
+                        && matches!(g.phase, RecordPhase::Recording)
+                        && !self.exit_flag.is_set()
+                    {
                         g.active = Some(driver);
                         g.pause_reason = Some(reason);
                         g.phase = RecordPhase::Paused;
-                        RecordPhase::Paused
+                        self.pause_cv.notify_all();
+                        return RecordPhase::Paused;
                     } else {
-                        let phase = g.phase.clone();
-                        drop(g);
-                        driver.discard();
-                        phase
-                    }
+                        g.phase.clone()
+                    };
+                    self.pause_cv.notify_all();
+                    drop(g);
+                    driver.discard();
+                    out
                 }
                 Err(e) => {
                     driver.discard();
                     let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                    g.pause_reason = None;
-                    g.phase = RecordPhase::Failed(e.clone());
-                    RecordPhase::Failed(e)
+                    g.pause_busy = false;
+                    let out = if g.countdown_gen == gen && !self.exit_flag.is_set() {
+                        g.pause_reason = None;
+                        g.phase = RecordPhase::Failed(e.clone());
+                        RecordPhase::Failed(e)
+                    } else {
+                        g.phase.clone()
+                    };
+                    self.pause_cv.notify_all();
+                    out
                 }
             },
-            Op::Resume(mut driver) => match driver.resume(core) {
+            Op::Resume(mut driver, gen) => match driver.resume(core) {
                 Ok(()) => {
                     let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                    if matches!(g.phase, RecordPhase::Paused) && !self.exit_flag.is_set() {
+                    g.pause_busy = false;
+                    let out = if g.countdown_gen == gen
+                        && matches!(g.phase, RecordPhase::Paused)
+                        && !self.exit_flag.is_set()
+                    {
                         g.active = Some(driver);
                         g.pause_reason = None;
                         g.phase = RecordPhase::Recording;
-                        RecordPhase::Recording
+                        self.pause_cv.notify_all();
+                        return RecordPhase::Recording;
                     } else {
-                        let phase = g.phase.clone();
-                        drop(g);
-                        driver.discard();
-                        phase
-                    }
+                        g.phase.clone()
+                    };
+                    self.pause_cv.notify_all();
+                    drop(g);
+                    driver.discard();
+                    out
                 }
                 Err(e) => {
                     driver.discard();
                     let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                    g.pause_reason = None;
-                    g.phase = RecordPhase::Failed(e.clone());
-                    RecordPhase::Failed(e)
+                    g.pause_busy = false;
+                    let out = if g.countdown_gen == gen && !self.exit_flag.is_set() {
+                        g.pause_reason = None;
+                        g.phase = RecordPhase::Failed(e.clone());
+                        RecordPhase::Failed(e)
+                    } else {
+                        g.phase.clone()
+                    };
+                    self.pause_cv.notify_all();
+                    out
                 }
             },
         }
@@ -672,6 +713,9 @@ impl RecordingService {
 
     fn take_driver_for_stop(&self) -> Result<ActiveDriver, String> {
         let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        while g.pause_busy {
+            g = self.pause_cv.wait(g).unwrap_or_else(|p| p.into_inner());
+        }
         match &g.phase {
             RecordPhase::Finalizing => {
                 return Err(String::from("recording is already finalizing"));

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::core::Core;
-use crate::helper::{spawn_person, Helper, Io, Spec, CREATE_NO_WINDOW};
+use crate::helper::{spawn_helper, Helper, Io, Spec, CREATE_NO_WINDOW};
 use crate::job::Job;
 use crate::record::contract::{MicList, PumpArg, PumpOpen, PumpReport, PumpRequest, PumpSource};
 use crate::record::pump::{encode_arg, BUILD};
@@ -26,29 +26,21 @@ pub fn list_mics(list_counter: &AtomicU32) -> Result<MicList, String> {
         .stdout(Io::Piped)
         .stderr(Io::Piped)
         .creation_flags(CREATE_NO_WINDOW);
-    let mut child = spawn_person(&spec).map_err(|e| format!("list mics spawn failed: {e}"))?;
-    let deadline = std::time::Instant::now() + Duration::from_secs(4);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
+    let helper = spawn_helper(None, None, &spec)
+        .map_err(|e| format!("list mics spawn failed: {e}"))?;
+    let out = helper
+        .wait_with_output_while(Duration::from_secs(4), &|| true)
+        .map_err(|e| {
+            if e.kind() == io::ErrorKind::TimedOut {
+                String::from("microphone list timed out")
+            } else {
+                format!("microphone list output failed: {e}")
             }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(String::from("microphone list timed out"));
-            }
-            Err(e) => return Err(format!("microphone list wait failed: {e}")),
-        }
-    }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("microphone list output failed: {e}"))?;
+        })?;
     if !out.status.success() {
         return Err(format!(
             "microphone list exited {}: {}",
-            out.status,
+            out.status.0,
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }

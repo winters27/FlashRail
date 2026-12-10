@@ -211,7 +211,7 @@ pub struct Presenter {
     /// Generation counter for countdown wake timers so cancelled countdowns drop stale wakes.
     countdown_gen: u64,
     /// Deduplicates countdown wake timer scheduling for the current generation and deadline.
-    countdown_wake_due: Option<(u64, Instant)>,
+    countdown_wake_due: Arc<Mutex<Option<(u64, Instant)>>>,
     /// UI-thread `EVENT_SYSTEM_FOREGROUND` hook held while capture or colour pick wants focus.
     foreground_hook: Option<ForegroundHook>,
     /// Whether the core keyboard hook is currently holding Escape for capture/colour-pick/countdown.
@@ -317,7 +317,7 @@ impl Presenter {
             countdown_overlay: None,
             countdown_overlay_tried: false,
             countdown_gen: 0,
-            countdown_wake_due: None,
+            countdown_wake_due: Arc::new(Mutex::new(None)),
             foreground_hook: None,
             esc_held: false,
             convert_image: None,
@@ -2429,7 +2429,10 @@ fn start_countdown(presenter: &mut Presenter, secs: u32, cx: &mut AsyncApp) {
     }
     presenter.countdown_overlay_tried = false;
     presenter.countdown_gen = presenter.countdown_gen.wrapping_add(1);
-    presenter.countdown_wake_due = None;
+    *presenter
+        .countdown_wake_due
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = None;
     let secs = secs.max(1);
     flashrail_core::say!("Capture in {secs} s.");
     let c = Countdown::start(
@@ -2450,7 +2453,10 @@ fn cancel_countdown(presenter: &mut Presenter) {
     presenter.countdown_overlay_tried = false;
     presenter.recording_countdown_line = None;
     presenter.countdown_gen = presenter.countdown_gen.wrapping_add(1);
-    presenter.countdown_wake_due = None;
+    *presenter
+        .countdown_wake_due
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = None;
     if let Some(core) = presenter.core {
         match prior.map(|c| c.kind) {
             Some(CountdownKind::Recording) => {
@@ -2514,16 +2520,28 @@ fn schedule_countdown_wake(presenter: &mut Presenter, cx: &mut AsyncApp) {
         return;
     };
     let key = (presenter.countdown_gen, due);
-    if presenter.countdown_wake_due == Some(key) {
-        return;
+    {
+        let mut slot = presenter
+            .countdown_wake_due
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if *slot == Some(key) {
+            return;
+        }
+        *slot = Some(key);
     }
-    presenter.countdown_wake_due = Some(key);
     let wait = due.saturating_duration_since(Instant::now());
     let send = presenter.send.clone();
+    let wake_due = Arc::clone(&presenter.countdown_wake_due);
     let timer = cx.background_executor().timer(wait);
     cx.background_executor()
         .spawn(async move {
             timer.await;
+            let mut slot = wake_due.lock().unwrap_or_else(|p| p.into_inner());
+            if *slot == Some(key) {
+                *slot = None;
+            }
+            drop(slot);
             nudge(&send);
         })
         .detach();
@@ -2549,7 +2567,10 @@ fn step_countdown(presenter: &mut Presenter, cx: &mut AsyncApp) {
     }
     presenter.countdown_overlay_tried = false;
     presenter.countdown_gen = presenter.countdown_gen.wrapping_add(1);
-    presenter.countdown_wake_due = None;
+    *presenter
+        .countdown_wake_due
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = None;
     if kind != CountdownKind::Capture {
         return;
     }
@@ -4708,7 +4729,10 @@ fn close_recording_countdown(presenter: &mut Presenter) {
         presenter.countdown_overlay_tried = false;
         presenter.recording_countdown_line = None;
         presenter.countdown_gen = presenter.countdown_gen.wrapping_add(1);
-        presenter.countdown_wake_due = None;
+        *presenter
+        .countdown_wake_due
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = None;
     }
 }
 

@@ -281,7 +281,6 @@ fn screenshot_preferences_keep_v048_wire_shape_and_round_trip_via_transfer() {
     prefs.screenshot.capture.output_frame = "Shadow".into();
     prefs.screenshot.capture.capture_cursor = true;
     prefs.screenshot.record.fps = 30;
-    prefs.screenshot.hotkeys.scroll = "Ctrl+Shift+S".into();
     prefs.screenshot.folders.save_directory = r"D:\Captures".into();
     prefs.screenshot.step_start = 5;
 
@@ -290,6 +289,12 @@ fn screenshot_preferences_keep_v048_wire_shape_and_round_trip_via_transfer() {
         .handle()
         .block_on(set_preferences(core, prefs.clone()))
         .expect("save quiet screenshot prefs");
+
+    prefs.screenshot.hotkeys.scroll = "Ctrl+Shift+S".into();
+    assert!(
+        !flashrail_core::hotkeys::from_prefs(&prefs).is_empty(),
+        "shot hotkey must register in hotkeys::from_prefs"
+    );
 
     let exported = preferences_transfer::to_json(&prefs).expect("export json");
     let exported_doc: serde_json::Value = serde_json::from_str(&exported).expect("export doc");

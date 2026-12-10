@@ -1871,9 +1871,13 @@ pub async fn capture_last_region(core: &'static Core) -> Result<LastRegionShot, 
     if width <= 0 || height <= 0 {
         return Err("no screens were found".to_string());
     }
+    let capture_cursor = core.prefs.inner.lock().await.screenshot.capture.capture_cursor;
     let platform = core.platform.clone();
     let (shot, windows) = tokio::task::spawn_blocking(move || {
-        let shot = platform.capture_region(&allowed, (left, top, width, height))?;
+        let mut shot = platform.capture_region(&allowed, (left, top, width, height))?;
+        if capture_cursor {
+            composite_cursor_into_shot(&allowed, &mut shot, left, top);
+        }
         Ok::<_, String>((shot, crate::windows_list::on_screen_windows(&allowed)))
     })
     .await
