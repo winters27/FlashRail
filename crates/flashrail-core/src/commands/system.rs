@@ -338,9 +338,15 @@ pub async fn put_overlay_for(
      * rather than read again, so what is dragged over is what is copied and
      * nothing of the overlay can be in it.
      */
+    let capture_cursor = what == OverlayFor::Capture
+        && core.prefs.inner.lock().await.screenshot.capture.capture_cursor;
     let platform = core.platform.clone();
     let shot = tokio::task::spawn_blocking(move || {
-        platform.capture_region(&allowed, (left, top, width, height))
+        let mut shot = platform.capture_region(&allowed, (left, top, width, height))?;
+        if capture_cursor {
+            composite_cursor_into_shot(&allowed, &mut shot, left, top);
+        }
+        Ok::<_, String>(shot)
     })
     .await
     .map_err(|err| format!("the capture failed: {err}"))??;
@@ -1289,15 +1295,53 @@ pub async fn capture_screen(core: &'static Core) -> Result<String, String> {
 pub async fn copy_every_screen(core: &'static crate::core::Core) -> Result<String, String> {
     let (left, top, width, height) = core.platform.virtual_screen();
 
+    let capture_cursor = core.prefs.inner.lock().await.screenshot.capture.capture_cursor;
     let allowed = crate::privacy::allow(&core.privacy)?;
     let platform = core.platform.clone();
     let shot = tokio::task::spawn_blocking(move || {
-        platform.capture_region(&allowed, (left, top, width, height))
+        let mut shot = platform.capture_region(&allowed, (left, top, width, height))?;
+        if capture_cursor {
+            composite_cursor_into_shot(&allowed, &mut shot, left, top);
+        }
+        Ok::<_, String>(shot)
     })
     .await
     .map_err(|err| format!("the capture failed: {err}"))??;
 
     finish_direct_capture(core, shot, true).await
+}
+
+fn composite_cursor_into_shot(
+    allowed: &crate::privacy::Allowed,
+    shot: &mut crate::capture::Shot,
+    left: i32,
+    top: i32,
+) {
+    if shot.width <= 0 || shot.height <= 0 {
+        return;
+    }
+    let mut rgba = crate::frame::RgbaImage::from_shot(shot);
+    let map = crate::display_map::DisplayMap::from_monitors(&[
+        crate::display_map::MonitorGeometry::new(
+            left,
+            top,
+            shot.width as u32,
+            shot.height as u32,
+            1.0,
+        ),
+    ]);
+    if crate::cursor::draw_into(allowed, &mut rgba, &map).is_some() {
+        for (dst, src) in shot
+            .pixels
+            .chunks_exact_mut(4)
+            .zip(rgba.rgba.chunks_exact(4))
+        {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = 255;
+        }
+    }
 }
 
 fn copy_framed_shot(

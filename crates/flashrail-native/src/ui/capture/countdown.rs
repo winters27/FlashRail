@@ -3,7 +3,7 @@
 
 use crate::ui::capture::backdrop::look::{
     paint::{self as lp, BoxSpec, Rgba},
-    spectral as sp,
+    spectral as sp, text,
 };
 use crate::ui::capture::pixels::{PixelWriter, Pixels};
 use crate::ui::capture::text_ui::{self as ui, Curve, Style, Weight};
@@ -18,6 +18,7 @@ const DIGIT_HEIGHT: f32 = 0.71;
 
 /// The words shown while a part that ended before go waits.
 pub const WAITING: &str = "Waiting for the screen";
+const CANCEL_HINT: &str = "Esc cancels";
 
 fn number_style(scale: f32) -> Style {
     Style::new(96.0 * scale, Weight::Bold).tabular()
@@ -25,6 +26,10 @@ fn number_style(scale: f32) -> Style {
 
 fn line_style(scale: f32) -> Style {
     Style::new(13.0 * scale, Weight::Medium)
+}
+
+fn hint_style(scale: f32) -> Style {
+    Style::new(11.5 * scale, Weight::Regular)
 }
 
 /// What the overlay shows.
@@ -65,16 +70,14 @@ pub fn paint(out: &mut dyn PixelWriter, shown: &Shown, scale: f32) {
     g.border = Some((Rgba::hex(sp::BORDER), Rgba::hex(sp::EDGE_LIT)));
     lp::blit(out, &g.render(), 0, 0, 1.0);
 
-    let (ns, ls) = (number_style(scale), line_style(scale));
-    let lines: Vec<(&str, u32)> = [
-        shown.line.as_deref().map(|l| (l, sp::TEXT)),
-        shown.waiting.then_some((WAITING, sp::TEXT_2)),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let slots = if shown.line.is_some() { 2 } else { lines.len() };
-    let (digit_top, line_tops) = layout(h as f32, scale, slots);
+    let (ns, ls, hs) = (number_style(scale), line_style(scale), hint_style(scale));
+    let lines: Vec<(&str, u32)> = shown
+        .line
+        .as_deref()
+        .map(|l| (l, sp::TEXT))
+        .into_iter()
+        .collect();
+    let (digit_top, line_tops) = layout(h as f32, scale, lines.len());
     let digits = shown.number.to_string();
     let nx = ((w as f32 - ui::width(&digits, ns)) / 2.0).round();
     let lead = 1.005 * ns.px - DIGIT_HEIGHT * ns.px;
@@ -88,11 +91,34 @@ pub fn paint(out: &mut dyn PixelWriter, shown: &Shown, scale: f32) {
         Curve::Light,
     );
     let room = w as f32 - 2.0 * SIDE * scale;
-    for ((text, ink), top) in lines.into_iter().zip(line_tops) {
-        let text = ui::fit_end(text, ls, room);
-        let x = ((w as f32 - ui::width(&text, ls)) / 2.0).round();
-        ui::draw_top(out, x, top.round() as i32, &text, ls, ink, Curve::Light);
+    let mut band_start = digit_top + DIGIT_HEIGHT * ns.px;
+    for ((text_str, ink), top) in lines.into_iter().zip(&line_tops) {
+        let fitted = ui::fit_end(text_str, ls, room);
+        let x = ((w as f32 - ui::width(&fitted, ls)) / 2.0).round();
+        ui::draw_top(out, x, top.round() as i32, &fitted, ls, ink, Curve::Light);
+        band_start = top + ui::line_height(ls);
     }
+    let (caption, caption_style, caption_ink) = if shown.waiting {
+        (WAITING, ls, sp::TEXT_2)
+    } else {
+        (CANCEL_HINT, hs, text::CAPTION)
+    };
+    let fitted = ui::fit_end(caption, caption_style, room);
+    let cx = ((w as f32 - ui::width(&fitted, caption_style)) / 2.0).round();
+    let caption_h = ui::line_height(caption_style);
+    let bottom_pad = 12.0 * scale;
+    let cy = ((band_start + (h as f32 - bottom_pad - band_start - caption_h) / 2.0)
+        .max(band_start + 4.0 * scale))
+    .min(h as f32 - bottom_pad - caption_h);
+    ui::draw_top(
+        out,
+        cx,
+        cy.round() as i32,
+        &fitted,
+        caption_style,
+        caption_ink,
+        Curve::Light,
+    );
 }
 
 /// Renders `shown` into a fresh `0x00RRGGBB` pixel buffer at `scale`.

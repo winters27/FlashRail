@@ -136,7 +136,7 @@ pub struct Presenter {
     /// Screen point of the last tray menu click, for placing Recent copy toasts beside the icon.
     tray_click_at: Option<(i32, i32)>,
     /// Capture mode requested from the tray menu without an awaiting `core.choosing` caller.
-    pending_tray_capture: Option<TrayCaptureMode>,
+    pending_tray_capture: Arc<std::sync::Mutex<Option<TrayCaptureMode>>>,
     /// True once interactive quit asked a live recording to finish before exiting.
     interactive_quitting: bool,
     /// Said to the supervisor as the quit begins, with whether it is a restart.
@@ -210,6 +210,8 @@ pub struct Presenter {
     countdown_overlay_tried: bool,
     /// Generation counter for countdown wake timers so cancelled countdowns drop stale wakes.
     countdown_gen: u64,
+    /// Deduplicates countdown wake timer scheduling for the current generation and deadline.
+    countdown_wake_due: Option<(u64, Instant)>,
     /// UI-thread `EVENT_SYSTEM_FOREGROUND` hook held while capture or colour pick wants focus.
     foreground_hook: Option<ForegroundHook>,
     /// Whether the core keyboard hook is currently holding Escape for capture/colour-pick/countdown.
@@ -279,7 +281,7 @@ impl Presenter {
             tray_glass: None,
             tray_menu_closed: None,
             tray_click_at: None,
-            pending_tray_capture: None,
+            pending_tray_capture: Arc::new(std::sync::Mutex::new(None)),
             interactive_quitting: false,
             quitting: None,
             recreated: None,
@@ -315,6 +317,7 @@ impl Presenter {
             countdown_overlay: None,
             countdown_overlay_tried: false,
             countdown_gen: 0,
+            countdown_wake_due: None,
             foreground_hook: None,
             esc_held: false,
             convert_image: None,
@@ -1730,17 +1733,22 @@ pub(crate) fn open_capture_window(
         window_background: WindowBackgroundAppearance::Opaque,
         ..Default::default()
     };
-    let mut raw_hwnd: isize = 0;
+    let raw_hwnd = Rc::new(Cell::new(0isize));
+    let hwnd_cell = raw_hwnd.clone();
     let handle = cx
         .open_window(options, move |window, cx| {
-            if let Ok(wh) = HasWindowHandle::window_handle(window) {
-                if let RawWindowHandle::Win32(win32) = wh.as_raw() {
-                    raw_hwnd = win32.hwnd.get();
+            let captured_hwnd = if let Ok(wh) = HasWindowHandle::window_handle(window) {
+                match wh.as_raw() {
+                    RawWindowHandle::Win32(win32) => win32.hwnd.get(),
+                    _ => 0,
                 }
-            }
+            } else {
+                0
+            };
+            hwnd_cell.set(captured_hwnd);
             let wake = Wake::new();
             let mut facts = facts;
-            facts.hwnd = raw_hwnd;
+            facts.hwnd = captured_hwnd;
             let overlay = build(facts, &wake);
             let view = cx.new(|cx| OverlayView::new(overlay, wake, cx));
             let closing = view.downgrade();
@@ -1750,7 +1758,7 @@ pub(crate) fn open_capture_window(
                         v.update(cx, |view, cx| view.close(window, cx));
                     }
                     if let Some(cb) = &on_close {
-                        cb(raw_hwnd);
+                        cb(captured_hwnd);
                     }
                 });
                 true
@@ -1771,7 +1779,7 @@ pub(crate) fn open_capture_window(
     Ok(CaptureWindow {
         window: handle.into(),
         view,
-        hwnd: raw_hwnd,
+        hwnd: raw_hwnd.get(),
         cursor: Rc::new(Cell::new(EdCursor::Crosshair)),
         asked,
     })
@@ -1950,15 +1958,26 @@ fn open_or_refresh_capture(presenter: &mut Presenter, cx: &mut AsyncApp) {
         // Always reopen cleanly with the latest frozen desktop snapshot.
         close_capture(presenter, cx);
     }
+    let clear_pending_modes = |presenter: &Presenter| {
+        if !picking {
+            if let Ok(mut slot) = presenter.pending_tray_capture.lock() {
+                *slot = None;
+            }
+            system::clear_pending_hotkey_mode(core);
+        }
+    };
     let Some((left, top, width, height, bgra)) = system::frozen_raw_snapshot(core) else {
+        clear_pending_modes(presenter);
         system::cancel_overlay(core);
         return;
     };
     if width <= 0 || height <= 0 {
+        clear_pending_modes(presenter);
         system::cancel_overlay(core);
         return;
     }
     let Some(shot) = picture_of(width, height, bgra) else {
+        clear_pending_modes(presenter);
         system::cancel_overlay(core);
         return;
     };
@@ -1976,18 +1995,41 @@ fn open_or_refresh_capture(presenter: &mut Presenter, cx: &mut AsyncApp) {
     } else {
         chooser_session(purpose)
     };
+    let hotkey_mode = if picking {
+        None
+    } else {
+        system::take_pending_hotkey_mode(core).map(|m| match m {
+            system::HotkeyCaptureMode::Scroll => TrayCaptureMode::Scroll,
+            system::HotkeyCaptureMode::Text => TrayCaptureMode::Text,
+            system::HotkeyCaptureMode::Qr => TrayCaptureMode::Qr,
+            system::HotkeyCaptureMode::Record => TrayCaptureMode::Record,
+        })
+    };
+    let pending_tray = if picking {
+        None
+    } else {
+        presenter
+            .pending_tray_capture
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+    };
     let tray_mode = if picking || session.is_some() {
         None
     } else {
-        presenter.pending_tray_capture.take()
+        pending_tray.or(hotkey_mode)
     };
     let mut settings = shot_of(core);
     if let Some(session) = session {
         settings.capture = chooser_capture(session, &settings.capture);
     }
-    let windows = flashrail_core::privacy::allow(&core.privacy)
-        .map(|allowed| flashrail_core::windows_list::on_screen_windows(&allowed))
-        .unwrap_or_default();
+    let windows = if settings.click_a_window {
+        flashrail_core::privacy::allow(&core.privacy)
+            .map(|allowed| flashrail_core::windows_list::on_screen_windows(&allowed))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let send = presenter.send.clone();
     let on_close: Arc<dyn Fn(isize) + Send + Sync> = {
         let send = presenter.send.clone();
@@ -2387,6 +2429,7 @@ fn start_countdown(presenter: &mut Presenter, secs: u32, cx: &mut AsyncApp) {
     }
     presenter.countdown_overlay_tried = false;
     presenter.countdown_gen = presenter.countdown_gen.wrapping_add(1);
+    presenter.countdown_wake_due = None;
     let secs = secs.max(1);
     flashrail_core::say!("Capture in {secs} s.");
     let c = Countdown::start(
@@ -2407,6 +2450,7 @@ fn cancel_countdown(presenter: &mut Presenter) {
     presenter.countdown_overlay_tried = false;
     presenter.recording_countdown_line = None;
     presenter.countdown_gen = presenter.countdown_gen.wrapping_add(1);
+    presenter.countdown_wake_due = None;
     if let Some(core) = presenter.core {
         match prior.map(|c| c.kind) {
             Some(CountdownKind::Recording) => {
@@ -2465,15 +2509,21 @@ fn sync_countdown_overlay(presenter: &mut Presenter) {
     }
 }
 
-fn schedule_countdown_wake(presenter: &Presenter, cx: &mut AsyncApp) {
+fn schedule_countdown_wake(presenter: &mut Presenter, cx: &mut AsyncApp) {
     let Some(due) = presenter.countdown.and_then(|c| c.due()) else {
         return;
     };
+    let key = (presenter.countdown_gen, due);
+    if presenter.countdown_wake_due == Some(key) {
+        return;
+    }
+    presenter.countdown_wake_due = Some(key);
     let wait = due.saturating_duration_since(Instant::now());
     let send = presenter.send.clone();
+    let timer = cx.background_executor().timer(wait);
     cx.background_executor()
         .spawn(async move {
-            std::thread::sleep(wait);
+            timer.await;
             nudge(&send);
         })
         .detach();
@@ -2499,6 +2549,7 @@ fn step_countdown(presenter: &mut Presenter, cx: &mut AsyncApp) {
     }
     presenter.countdown_overlay_tried = false;
     presenter.countdown_gen = presenter.countdown_gen.wrapping_add(1);
+    presenter.countdown_wake_due = None;
     if kind != CountdownKind::Capture {
         return;
     }
@@ -2508,9 +2559,10 @@ fn step_countdown(presenter: &mut Presenter, cx: &mut AsyncApp) {
     let _ = system::cancel_countdown(core);
     let notices = presenter.jobs.notices.clone();
     let send = presenter.send.clone();
+    let timer = cx.background_executor().timer(DELAY_SETTLE);
     cx.background_executor()
         .spawn(async move {
-            std::thread::sleep(DELAY_SETTLE);
+            timer.await;
             core.run(async move {
                 if let Err(why) = system::put_overlay_up(core).await {
                     queue_notice(
@@ -2527,8 +2579,9 @@ fn step_countdown(presenter: &mut Presenter, cx: &mut AsyncApp) {
 fn handle_outside_esc(presenter: &mut Presenter, cx: &mut AsyncApp) {
     if presenter.countdown.is_some() {
         cancel_countdown(presenter);
+        return;
     }
-    if let Some(opened) = presenter.capture.as_ref() {
+    if let Some(opened) = presenter.color_pick.as_ref() {
         let view = opened.view.clone();
         let _ = opened.window.update(cx, |_, _, cx| {
             view.update(cx, |view, cx| {
@@ -2536,8 +2589,9 @@ fn handle_outside_esc(presenter: &mut Presenter, cx: &mut AsyncApp) {
                 view.send(EdEvent::Redraw, cx);
             })
         });
+        return;
     }
-    if let Some(opened) = presenter.color_pick.as_ref() {
+    if let Some(opened) = presenter.capture.as_ref() {
         let view = opened.view.clone();
         let _ = opened.window.update(cx, |_, _, cx| {
             view.update(cx, |view, cx| {
@@ -2608,6 +2662,8 @@ fn drain_notices(presenter: &mut Presenter) {
 /// The capture host's pass, after every command: what the windows asked, what they answered,
 /// and what the jobs finished.
 fn serve(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    prime_recent_and_notices(presenter);
+    poll_core_notices(presenter);
     serve_tray(presenter, cx);
     serve_convert(presenter, cx);
     if presenter.toast.as_ref().is_some_and(|t| !t.tick()) {
@@ -2635,6 +2691,7 @@ fn serve(presenter: &mut Presenter, cx: &mut AsyncApp) {
         serve_detached(presenter, cx);
         poll_jobs(presenter, cx);
         open_pending_detached(presenter, cx);
+        poll_core_notices(presenter);
         drain_notices(presenter);
     }
     sync_foreground_and_esc(presenter, cx);
@@ -2782,9 +2839,10 @@ fn guard_focus(presenter: &mut Presenter, picking: bool, cx: &mut AsyncApp) {
     if let Some(at) = next {
         let send = presenter.send.clone();
         let wait = at.saturating_duration_since(now);
+        let timer = cx.background_executor().timer(wait);
         cx.background_executor()
             .spawn(async move {
-                std::thread::sleep(wait);
+                timer.await;
                 nudge(&send);
             })
             .detach();
@@ -3480,6 +3538,8 @@ fn copy(
     let (width, height) = picture.dimensions();
     let Ok(img) = flashrail_core::frame::RgbaImage::from_raw(width, height, picture.into_raw())
     else {
+        with_editor(presenter, cx, |overlay| overlay.clear_copying());
+        redraw_editor(presenter, cx);
         notify(presenter, "FlashRail", "the picture could not be copied", true);
         return;
     };
@@ -3502,7 +3562,11 @@ fn copy(
             let rx = awaited(rx, &presenter.send, cx);
             presenter.jobs.copies.push(CopyPending { then, rx });
         }
-        Err(why) => notify(presenter, "FlashRail: copy failed", &why, true),
+        Err(why) => {
+            with_editor(presenter, cx, |overlay| overlay.clear_copying());
+            redraw_editor(presenter, cx);
+            notify(presenter, "FlashRail: copy failed", &why, true);
+        }
     }
 }
 
@@ -3767,10 +3831,16 @@ fn poll_copies(presenter: &mut Presenter, cx: &mut AsyncApp) {
             Err(mpsc::TryRecvError::Empty) => remaining.push(copy),
             got => {
                 let landed = matches!(&got, Ok(answer) if answer.result.is_ok());
-                if let Ok(answer) = &got {
-                    if let Err(why) = &answer.result {
-                        failed.push(format!("the picture was not copied: {why}"));
+                match &got {
+                    Ok(answer) => {
+                        if let Err(why) = &answer.result {
+                            failed.push(format!("the picture was not copied: {why}"));
+                        }
                     }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        failed.push("the copy worker stopped unexpectedly".to_owned());
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
                 }
                 match copy.then {
                     CopyThen::Toast {
@@ -3794,8 +3864,13 @@ fn poll_copies(presenter: &mut Presenter, cx: &mut AsyncApp) {
         }
     }
     presenter.jobs.copies = remaining;
+    let had_failure = !failed.is_empty();
     for why in failed {
         notify(presenter, "FlashRail: copy failed", &why, true);
+    }
+    if had_failure && !closing {
+        with_editor(presenter, cx, |overlay| overlay.clear_copying());
+        redraw_editor(presenter, cx);
     }
     if closing {
         presenter
@@ -4246,6 +4321,7 @@ fn open_video_annotate(
     };
     let facts = screens.facts.clone();
     let frame = opened_video.frame;
+    let video_path = opened_video.video.clone();
     let video = opened_video.video;
     let duration = opened_video.duration;
     let opened = cx.update(|cx| {
@@ -4271,6 +4347,7 @@ fn open_video_annotate(
             cursor::prepare(screens.facts.scale);
             presenter.jobs.recent_session = core.recent.new_session();
             presenter.session = Outcome::default();
+            presenter.session.video_annotate = Some(video_path);
             presenter.session.hold(Some(held));
             presenter.shell.set_capture(h);
             presenter.capture = Some(OpenedCapture {
@@ -4445,14 +4522,19 @@ fn unpin_to_editor(presenter: &mut Presenter, pin_hwnd: isize, cx: &mut AsyncApp
     }
     if let Some(opened) = presenter.capture.as_ref() {
         let view = opened.view.clone();
-        let clean = opened
+        let (clean, asks) = opened
             .window
             .update(cx, |_, _, cx| {
-                view.update(cx, |v, _| v.overlay_mut().ask_to_close())
+                view.update(cx, |v, _| {
+                    let clean = v.overlay_mut().ask_to_close();
+                    let asks = if clean { Vec::new() } else { v.take_asks() };
+                    (clean, asks)
+                })
             })
-            .unwrap_or(false);
+            .unwrap_or((false, Vec::new()));
         if !clean {
             let _ = opened.window.update(cx, |_, window, _| window.refresh());
+            run_asks(presenter, false, asks, cx);
             return;
         }
         close_session(presenter, core, cx);
@@ -4626,6 +4708,7 @@ fn close_recording_countdown(presenter: &mut Presenter) {
         presenter.countdown_overlay_tried = false;
         presenter.recording_countdown_line = None;
         presenter.countdown_gen = presenter.countdown_gen.wrapping_add(1);
+        presenter.countdown_wake_due = None;
     }
 }
 
@@ -4652,9 +4735,10 @@ fn arm_recording_poll(presenter: &mut Presenter, cx: &mut AsyncApp) {
     }
     presenter.recording_poll_armed = true;
     let send = presenter.send.clone();
+    let timer = cx.background_executor().timer(Duration::from_millis(200));
     cx.background_executor()
         .spawn(async move {
-            std::thread::sleep(Duration::from_millis(200));
+            timer.await;
             nudge(&send);
         })
         .detach();
@@ -4775,10 +4859,8 @@ fn sync_recording_ui(presenter: &mut Presenter, cx: &mut AsyncApp) {
                 if presenter.click_rings.is_none() {
                     presenter.click_rings = ClickRingsHost::open(presenter.shell.clone());
                 }
-            } else if !show_clicks {
-                if let Some(rings) = presenter.click_rings.take() {
-                    rings.close();
-                }
+            } else if let Some(rings) = presenter.click_rings.take() {
+                rings.close();
             }
 
             let sound = rec_indicator::sound_line(&snap.config);
@@ -5025,6 +5107,37 @@ fn open_or_toggle_tray_menu(presenter: &mut Presenter, at: (i32, i32)) {
     }
 }
 
+fn with_tray_record_prefs(
+    base: &flashrail_core::preferences::Preferences,
+    sound: Option<Sound>,
+    sound_touched: bool,
+    format: Option<RecordFormat>,
+) -> flashrail_core::preferences::Preferences {
+    let mut next = base.clone();
+    if let Some(s) = sound {
+        next.screenshot.record.sound = sound_pref_name(s).to_owned();
+    }
+    if sound_touched {
+        next.screenshot.record.hotkey_follows_sound = true;
+    }
+    if let Some(f) = format {
+        match f {
+            RecordFormat::Mp4 => {
+                next.screenshot.record.format = "MP4".to_owned();
+                next.screenshot.record.container = "MP4".to_owned();
+            }
+            RecordFormat::Mkv => {
+                next.screenshot.record.format = "MKV".to_owned();
+                next.screenshot.record.container = "MKV".to_owned();
+            }
+            RecordFormat::Gif => {
+                next.screenshot.record.format = "GIF".to_owned();
+            }
+        }
+    }
+    next
+}
+
 /// Persists Sound and/or Format chip changes to preferences via `patch_preferences` while
 /// keeping the tray menu open.
 fn save_tray_record_prefs(
@@ -5038,29 +5151,10 @@ fn save_tray_record_prefs(
     }
     core.run(async move {
         let base = core.prefs.inner.lock().await.clone();
-        let mut next = base.clone();
-        if let Some(s) = sound {
-            next.screenshot.record.sound = sound_pref_name(s).to_owned();
-        }
-        if sound_touched {
-            next.screenshot.record.hotkey_follows_sound = true;
-        }
-        if let Some(f) = format {
-            match f {
-                RecordFormat::Mp4 => {
-                    next.screenshot.record.format = "MP4".to_owned();
-                    next.screenshot.record.container = "MP4".to_owned();
-                }
-                RecordFormat::Mkv => {
-                    next.screenshot.record.format = "MKV".to_owned();
-                    next.screenshot.record.container = "MKV".to_owned();
-                }
-                RecordFormat::Gif => {
-                    next.screenshot.record.format = "GIF".to_owned();
-                }
-            }
-        }
-        if let Err(why) = flashrail_core::commands::settings::patch_preferences(core, base, next).await {
+        let next = with_tray_record_prefs(&base, sound, sound_touched, format);
+        if let Err(why) =
+            flashrail_core::commands::settings::patch_preferences(core, base, next).await
+        {
             flashrail_core::say!("tray menu prefs save failed: {why}");
         }
     });
@@ -5084,15 +5178,23 @@ fn serve_tray(presenter: &mut Presenter, cx: &mut AsyncApp) {
         return;
     }
     let closed_hwnd = host.hwnd();
-    if let Some(core) = presenter.core {
-        let (sound_chg, format_chg) = host.take_pref_changes();
-        if sound_chg.is_some() || format_chg.is_some() {
-            save_tray_record_prefs(core, sound_chg, host.sound_touched(), format_chg);
+    let chosen_format = host.format();
+    let sound_touched = host.sound_touched();
+    let starting_recording = matches!(
+        outcome,
+        Some(tray_menu::MenuOutcome::Run(tray_menu::TrayEvent::StartRecording(_)))
+    );
+    if !starting_recording {
+        if let Some(core) = presenter.core {
+            let (sound_chg, format_chg) = host.take_pref_changes();
+            if sound_chg.is_some() || format_chg.is_some() {
+                save_tray_record_prefs(core, sound_chg, sound_touched, format_chg);
+            }
         }
     }
     close_tray_menu(presenter, true);
     if let Some(out) = outcome {
-        finish_tray_menu(presenter, out, closed_hwnd, cx);
+        finish_tray_menu(presenter, out, closed_hwnd, chosen_format, sound_touched, cx);
     }
 }
 
@@ -5101,6 +5203,8 @@ fn finish_tray_menu(
     presenter: &mut Presenter,
     outcome: tray_menu::MenuOutcome,
     closed_hwnd: isize,
+    chosen_format: Option<RecordFormat>,
+    sound_touched: bool,
     cx: &mut AsyncApp,
 ) {
     use tray_menu::{MenuOutcome, TrayEvent};
@@ -5147,8 +5251,13 @@ fn finish_tray_menu(
             TrayEvent::CaptureScroll => {
                 spawn_tray_capture(presenter, closed_hwnd, Some(TrayCaptureMode::Scroll));
             }
-            TrayEvent::StartRecording(_sound) => {
-                spawn_tray_capture(presenter, closed_hwnd, Some(TrayCaptureMode::Record));
+            TrayEvent::StartRecording(sound) => {
+                spawn_tray_capture_with_prefs(
+                    presenter,
+                    closed_hwnd,
+                    Some(TrayCaptureMode::Record),
+                    Some((Some(sound), sound_touched, chosen_format)),
+                );
             }
             TrayEvent::CaptureFullScreen => {
                 let Some(core) = presenter.core else {
@@ -5319,15 +5428,43 @@ fn spawn_tray_capture(
     closed_hwnd: isize,
     mode: Option<TrayCaptureMode>,
 ) {
+    spawn_tray_capture_with_prefs(presenter, closed_hwnd, mode, None);
+}
+
+fn spawn_tray_capture_with_prefs(
+    presenter: &mut Presenter,
+    closed_hwnd: isize,
+    mode: Option<TrayCaptureMode>,
+    record_prefs: Option<(Option<Sound>, bool, Option<RecordFormat>)>,
+) {
     let Some(core) = presenter.core else {
         return;
     };
-    presenter.pending_tray_capture = mode;
+    if let Ok(mut slot) = presenter.pending_tray_capture.lock() {
+        *slot = mode;
+    }
+    let pending = presenter.pending_tray_capture.clone();
     let notices = presenter.jobs.notices.clone();
     let send = presenter.send.clone();
     core.run(async move {
+        if let Some((sound, sound_touched, format)) = record_prefs {
+            if sound.is_some() || sound_touched || format.is_some() {
+                let base = core.prefs.inner.lock().await.clone();
+                let next = with_tray_record_prefs(&base, sound, sound_touched, format);
+                if let Err(why) =
+                    flashrail_core::commands::settings::patch_preferences(core, base, next).await
+                {
+                    flashrail_core::say!("tray menu prefs save failed: {why}");
+                }
+            }
+        }
         flashrail_core::capture::off_screen(closed_hwnd);
         if let Err(why) = system::put_overlay_up(core).await {
+            if let Ok(mut slot) = pending.lock() {
+                if *slot == mode {
+                    *slot = None;
+                }
+            }
             queue_notice(
                 &notices,
                 &send,
@@ -5596,6 +5733,11 @@ fn serve_convert(presenter: &mut Presenter, cx: &mut AsyncApp) {
                     presenter.convert_image_job = Some(ActiveConvertJob { rx, stop });
                     host.set_working(Instant::now());
                 }
+                ConvertImageAction::CancelConvert => {
+                    if let Some(job) = presenter.convert_image_job.as_ref() {
+                        job.stop.cancel();
+                    }
+                }
             }
         }
     }
@@ -5632,6 +5774,11 @@ fn serve_convert(presenter: &mut Presenter, cx: &mut AsyncApp) {
                     );
                     presenter.convert_video_job = Some(ActiveConvertJob { rx, stop });
                     host.set_working(Instant::now());
+                }
+                ConvertVideoAction::CancelConvert => {
+                    if let Some(job) = presenter.convert_video_job.as_ref() {
+                        job.stop.cancel();
+                    }
                 }
             }
         }
@@ -6568,9 +6715,14 @@ mod detached_host {
                 // SAFETY: the arguments are the ones Windows handed in, unchanged.
                 return unsafe { DefWindowProcW(window, message, wparam, lparam) };
             }
-            // SAFETY: see above; the host outlives this call.
-            let host = unsafe { &*(data as *const Host) };
-            route(host, window, message, wparam, lparam)
+            // SAFETY: bump reference count for the duration of this message so a destroy inside
+            // `route` cannot free `host` while it is still borrowed.
+            let ptr = data as *const Host;
+            let host = unsafe {
+                Rc::increment_strong_count(ptr);
+                Rc::from_raw(ptr)
+            };
+            route(&host, window, message, wparam, lparam)
         })
     }
 

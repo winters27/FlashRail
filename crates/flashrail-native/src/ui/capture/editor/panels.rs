@@ -27,6 +27,7 @@ const ACTION_GAP: i32 = 2;
 /// button before it to the 1 px line, then 2 px to Close's box, whose X ink
 /// starts 14 px in, so the line has 16 px of air on both sides.
 const SEP_BEFORE: i32 = 16;
+const SEP_BEFORE_UNFILLED: i32 = 4;
 const SEP_AFTER: i32 = 2;
 /// Between the selection and a panel (the board's 14 px; the frame takes
 /// one of them).
@@ -289,6 +290,15 @@ pub(super) fn tool_panel_dims(slots: &[ToolSlot]) -> (i32, i32) {
     (PANEL_BTN + 2 * PANEL_PAD, buttons + 2 * PANEL_PAD)
 }
 
+fn sep_before(actions: &[Action], close_idx: usize) -> i32 {
+    let prev = actions.get(close_idx.wrapping_sub(1)).copied();
+    if prev.is_some() && primary_action(actions) == prev {
+        SEP_BEFORE
+    } else {
+        SEP_BEFORE_UNFILLED
+    }
+}
+
 /// Every action button's rectangle for a bar whose top left is `origin`.
 /// Close stands past a separator.
 pub(super) fn action_rects(origin: (i32, i32), actions: &[Action]) -> Vec<Rect4> {
@@ -298,7 +308,7 @@ pub(super) fn action_rects(origin: (i32, i32), actions: &[Action]) -> Vec<Rect4>
     for (i, &a) in actions.iter().enumerate() {
         if i > 0 {
             x += if a == Action::Close {
-                SEP_BEFORE + 1 + SEP_AFTER
+                sep_before(actions, i) + 1 + SEP_AFTER
             } else {
                 ACTION_GAP
             };
@@ -317,7 +327,7 @@ pub(super) fn action_sep_x(origin: (i32, i32), actions: &[Action]) -> Option<i32
         .position(|&a| a == Action::Close)
         .filter(|&i| i > 0)?;
     let before = action_rects(origin, actions)[i - 1];
-    Some(before.0 + before.2 + SEP_BEFORE)
+    Some(before.0 + before.2 + sep_before(actions, i))
 }
 
 /// The action bar's outer width and height.
@@ -415,8 +425,12 @@ pub(super) fn tool_panel_origin_for(
     } else {
         right
     };
-    // Its foot on the selection's frame line, one pixel outside the picture.
-    let y = (sel.1 + sel.3 - h + 1).min(by + bh - h).max(by);
+    // Its foot on the selection's frame line, one pixel outside the picture,
+    // kept 8 px clear of the monitor's top and bottom edges when there is room.
+    let inset = if bh >= h + 16 { 8 } else { 0 };
+    let y = (sel.1 + sel.3 - h + 1)
+        .min(by + bh - h - inset)
+        .max(by + inset);
     // Where it runs into the row's band (a short selection at the monitor's
     // top, or one as tall as the screen with the row inside), it stands
     // clear of the row, which reaches past a narrow selection (on the left,
@@ -778,7 +792,7 @@ mod tests {
         let sel = (1800, 20, 100, 60);
         let (cw, ch) = tool_panel_dims(&EDITOR_SLOTS);
         let (cx, cy) = tool_panel_origin(&EDITOR_SLOTS, screen, sel);
-        assert_eq!(cy, 0);
+        assert_eq!(cy, 8);
         assert!(
             cy + ch > sel.1 + sel.3 + PANEL_OFFSET,
             "the case under test"
@@ -952,14 +966,18 @@ mod tests {
             let (before, upload, close) = (rects[at - 1], rects[at], rects[at + 1]);
             assert_eq!(upload.0, before.0 + before.2 + 2, "2 px from its neighbour");
             assert_eq!(upload.3, PANEL_BTN);
-            assert_eq!(close.0, upload.0 + upload.2 + 16 + 1 + 2, "Close past its line");
+            assert_eq!(
+                close.0,
+                upload.0 + upload.2 + SEP_BEFORE_UNFILLED + 1 + SEP_AFTER,
+                "Close past its optically centred line after unfilled Upload"
+            );
             assert_eq!(
                 action_sep_x((0, 0), with),
-                Some(upload.0 + upload.2 + 16)
+                Some(upload.0 + upload.2 + SEP_BEFORE_UNFILLED)
             );
             assert_eq!(
                 action_panel_dims(with).0 - action_panel_dims(plain).0,
-                upload.2 + 2
+                upload.2 + ACTION_GAP - (SEP_BEFORE - SEP_BEFORE_UNFILLED)
             );
             for (i, r) in rects.iter().enumerate() {
                 assert_eq!(

@@ -294,6 +294,7 @@ pub enum ConvertVideoAction {
         dst: PathBuf,
         plan: VideoPlan,
     },
+    CancelConvert,
 }
 
 /// Result of feeding one event into [`ConvertVideoModel`].
@@ -491,13 +492,19 @@ impl ConvertVideoModel {
     }
 
     fn control_at(&self, p: (i32, i32)) -> Option<Control> {
-        if !self.status.working() && inside(convert_button(CARD), p) {
+        if inside(convert_button(CARD), p) {
             return Some(Control::Convert);
+        }
+        if self.status.working() {
+            return None;
         }
         self.form.hit(p, |c| applies(self.format, c))
     }
 
     fn press(&mut self, control: Control) -> Option<ConvertVideoAction> {
+        if self.status.working() {
+            return (control == Control::Convert).then_some(ConvertVideoAction::CancelConvert);
+        }
         match control {
             Control::Source if !self.picking => {
                 self.picking = true;
@@ -588,11 +595,12 @@ pub struct Shown<'a> {
 
 pub fn paint_body(page: &mut Page, form: &Form<Control>, s: &Shown<'_>) {
     let right = form.right();
+    let working = s.status.working();
     form.paint(page, |page, row| {
         let Some(&(first, _)) = row.ctls.first() else {
             return;
         };
-        let lit = applies(s.format, first);
+        let lit = !working && applies(s.format, first);
         match first {
             Control::Source => draw_file_row(
                 page,
@@ -600,7 +608,8 @@ pub fn paint_body(page: &mut Page, form: &Form<Control>, s: &Shown<'_>) {
                 right,
                 s.source,
                 "No video chosen",
-                s.hot == Some(Control::Source),
+                !working && s.hot == Some(Control::Source),
+                working,
             ),
             Control::Format(_) => {
                 let caption = |c: Control| {
@@ -618,7 +627,7 @@ pub fn paint_body(page: &mut Page, form: &Form<Control>, s: &Shown<'_>) {
                     Control::Format(s.format),
                     s.hot,
                     None,
-                    false,
+                    working,
                 );
             }
             Control::Quality(_) => {
@@ -685,7 +694,7 @@ pub fn paint_body(page: &mut Page, form: &Form<Control>, s: &Shown<'_>) {
         page,
         CARD,
         s.hot == Some(Control::Convert),
-        s.status.working(),
+        working,
     );
     s.status.paint(page, CARD);
 }

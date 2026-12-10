@@ -15,6 +15,7 @@ use crate::ui::capture::text_ui::{self as ui, Curve, Style, Weight};
 
 pub const FADE_IN: Duration = Duration::from_millis(120);
 pub const HOLD: Duration = Duration::from_millis(1400);
+pub const WARN_HOLD: Duration = Duration::from_millis(4000);
 pub const FADE_OUT: Duration = Duration::from_millis(300);
 
 /// The toast's geometry: 14 px top and bottom, 16 px at the sides, a 34 px
@@ -25,6 +26,7 @@ const TEXT_X: i32 = PAD_X + TILE + 12;
 const HEIGHT: i32 = 14 + TILE + 14;
 const MIN_W: i32 = 240;
 const MAX_W: i32 = 380;
+const MAX_W_WARN: i32 = 460;
 pub const RADIUS: i32 = 10;
 
 /// Distance from the bottom-right corner of the work area for fallback notices.
@@ -95,7 +97,8 @@ pub fn logical_size(n: &Notice) -> (u32, u32) {
             .as_deref()
             .map_or(0.0, |d| ui::width(d, detail_style())),
     );
-    let w = (TEXT_X + words.ceil() as i32 + 18).clamp(MIN_W, MAX_W);
+    let max_w = if n.warn { MAX_W_WARN } else { MAX_W };
+    let w = (TEXT_X + words.ceil() as i32 + 18).clamp(MIN_W, max_w);
     (w as u32, HEIGHT as u32)
 }
 
@@ -133,25 +136,43 @@ pub fn bottom_right_spot(anchor: (i32, i32), size: (u32, u32)) -> Option<(i32, i
     Some((x, y))
 }
 
+pub fn hold_for(warn: bool) -> Duration {
+    if warn {
+        WARN_HOLD
+    } else {
+        HOLD
+    }
+}
+
 /// How opaque the toast is `t` after it opened, 0 to 1: up quickly, held,
 /// then down slowly. `None` once it is over.
 pub fn opacity(t: Duration) -> Option<f32> {
+    opacity_for(t, false)
+}
+
+pub fn opacity_for(t: Duration, warn: bool) -> Option<f32> {
+    let hold = hold_for(warn);
     if t < FADE_IN {
         return Some(t.as_secs_f32() / FADE_IN.as_secs_f32());
     }
-    if t < FADE_IN + HOLD {
+    if t < FADE_IN + hold {
         return Some(1.0);
     }
-    let out = t.checked_sub(FADE_IN + HOLD).filter(|o| *o < FADE_OUT)?;
+    let out = t.checked_sub(FADE_IN + hold).filter(|o| *o < FADE_OUT)?;
     Some(1.0 - out.as_secs_f32() / FADE_OUT.as_secs_f32())
 }
 
 /// The fade's next step after `now` for a toast opened at `opened`.
 pub fn next_fade_step(opened: Instant, now: Instant) -> Option<Instant> {
+    next_fade_step_for(opened, now, false)
+}
+
+pub fn next_fade_step_for(opened: Instant, now: Instant, warn: bool) -> Option<Instant> {
+    let hold = hold_for(warn);
     let (shown, fading_out, end) = (
         opened + FADE_IN,
-        opened + FADE_IN + HOLD,
-        opened + FADE_IN + HOLD + FADE_OUT,
+        opened + FADE_IN + hold,
+        opened + FADE_IN + hold + FADE_OUT,
     );
     if now >= end {
         return None;
@@ -385,5 +406,19 @@ mod tests {
         assert_eq!(n.title, "FlashRail: couldn't read it");
         assert_eq!(n.detail.as_deref(), Some("No text"));
         assert!(n.warn);
+    }
+
+    #[test]
+    fn warning_toasts_hold_longer_and_allow_wider_copy() {
+        assert_eq!(hold_for(false), HOLD);
+        assert_eq!(hold_for(true), WARN_HOLD);
+        assert_eq!(opacity_for(FADE_IN + HOLD + FADE_OUT, true), Some(1.0));
+        assert_eq!(opacity_for(FADE_IN + WARN_HOLD + FADE_OUT, true), None);
+        let long_warn = Notice::notify(
+            "FlashRail: capture failed",
+            "Could not write screenshot to the chosen directory because permission was denied",
+            true,
+        );
+        assert_eq!(logical_size(&long_warn).0, MAX_W_WARN as u32);
     }
 }

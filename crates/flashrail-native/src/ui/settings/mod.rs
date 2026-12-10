@@ -376,6 +376,7 @@ pub struct SettingsView {
     pub(crate) screenshot_more_recording_open: bool,
     pub(crate) screenshot_mics: Option<flashrail_core::record::contract::MicList>,
     pub(crate) screenshot_mics_loading: bool,
+    pub(crate) screenshot_mics_error: Option<String>,
     pub(crate) screenshot_probe_result: Option<flashrail_core::record::contract::ProbeResult>,
     pub(crate) screenshot_probing: bool,
     screenshot_probe_loaded: bool,
@@ -510,6 +511,7 @@ impl SettingsView {
             screenshot_more_recording_open: false,
             screenshot_mics: None,
             screenshot_mics_loading: false,
+            screenshot_mics_error: None,
             screenshot_probe_result: None,
             screenshot_probing: false,
             screenshot_probe_loaded: false,
@@ -1709,6 +1711,42 @@ impl SettingsView {
         self.screenshot_mics_loading
     }
 
+    /// Error message from the most recent failed microphone discovery probe, if any.
+    pub fn screenshot_mics_error(&self) -> Option<&str> {
+        self.screenshot_mics_error.as_deref()
+    }
+
+    /// Retries async microphone discovery after a previous probe error.
+    pub fn retry_screenshot_mics(&mut self, cx: &mut Context<Self>) {
+        if self.screenshot_mics_loading {
+            return;
+        }
+        self.screenshot_mics_loading = true;
+        self.screenshot_mics_error = None;
+        cx.notify();
+        let mics_fut = self.brain.list_record_mics();
+        cx.spawn(async move |weak, cx| {
+            polled("settings screenshot mics retry", async move {
+                let res = mics_fut.await;
+                let _ = weak.update(cx, |view, cx| {
+                    view.screenshot_mics_loading = false;
+                    match res {
+                        Ok(list) => {
+                            view.screenshot_mics = Some(list);
+                            view.screenshot_mics_error = None;
+                        }
+                        Err(err) => {
+                            view.screenshot_mics_error = Some(err);
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
     /// Sets the "More recording options" disclosure state cleanly.
     pub fn set_screenshot_more_recording_open(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.screenshot_more_recording_open != open {
@@ -1760,7 +1798,10 @@ impl SettingsView {
         })
         .detach();
 
-        if !self.screenshot_mics_loading && self.screenshot_mics.is_none() {
+        if !self.screenshot_mics_loading
+            && self.screenshot_mics.is_none()
+            && self.screenshot_mics_error.is_none()
+        {
             self.screenshot_mics_loading = true;
             let mics_fut = brain.list_record_mics();
             cx.spawn(async move |weak, cx| {
@@ -1768,8 +1809,14 @@ impl SettingsView {
                     let res = mics_fut.await;
                     let _ = weak.update(cx, |view, cx| {
                         view.screenshot_mics_loading = false;
-                        if let Ok(list) = res {
-                            view.screenshot_mics = Some(list);
+                        match res {
+                            Ok(list) => {
+                                view.screenshot_mics = Some(list);
+                                view.screenshot_mics_error = None;
+                            }
+                            Err(err) => {
+                                view.screenshot_mics_error = Some(err);
+                            }
                         }
                         cx.notify();
                     });

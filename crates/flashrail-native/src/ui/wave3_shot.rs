@@ -1,46 +1,62 @@
 //! Dev/review visual screenshot capture mode for Wave 3 native Capture, Markup,
-//! Pin, and Recording HUD views (`--wave3-shot [out_dir]`).
+//! Pin, Tray Menu, Scroll HUD, Toast, Convert Dialogs, and Recording HUD views
+//! (`--wave3-shot [out_dir]`).
 //!
-//! Launches real GPU-rendered GPUI windows seeded with rich synthetic desktop
-//! imagery and realistic annotations (zero writes to user data) and writes 8
-//! real Windows PNG captures across Spectral Monochrome Dark and Frost Light:
+//! Launches real GPU-rendered GPUI windows and pure software renderers seeded
+//! with rich synthetic desktop imagery and realistic annotations (zero writes to
+//! user data) and writes 15 real Windows PNG captures:
 //!
-//! 1. `01_capture_overlay_dark`   Capture overlay with 8-handle selection, dim badge & action dock (Dark)
-//! 2. `02_capture_eyedropper_light` Capture overlay in Eyedropper mode with hover window highlight & loupe (Light)
-//! 3. `03_markup_editor_dark`     13-tool Markup studio with arrows, rect, steps, pixelate, blur, spotlight, text (Dark)
-//! 4. `04_markup_editor_light`    13-tool Markup studio with Shadow output frame & Frost Light chrome (Light)
-//! 5. `05_markup_crop_dark`       Markup studio with Crop draft overlay + Magnify lens callout (Dark)
-//! 6. `06_pin_window_dark`        Frameless always-on-top Pin window with hover glass Edit/Copy/Save pill (Dark)
-//! 7. `07_record_countdown_dark`  Screen recording 3-2-1 countdown overlay with MP4/NVENC badge (Dark)
-//! 8. `08_record_hud_light`       Floating REC HUD pill with live timer, Pause/Stop/Audio controls (Light)
+//! 1.  `01_capture_overlay_dark`       Capture overlay with 8-handle selection, dim badge & action dock (Dark)
+//! 2.  `02_capture_eyedropper_light`   Capture overlay in Eyedropper mode with hover window highlight & loupe (Light)
+//! 3.  `03_markup_editor_dark`         13-tool Markup studio with arrows, rect, steps, pixelate, blur, spotlight, text (Dark)
+//! 4.  `04_markup_editor_light`        13-tool Markup studio with Shadow output frame & Frost Light chrome (Light)
+//! 5.  `05_markup_crop_dark`           Markup studio with Crop draft overlay + Magnify lens callout (Dark)
+//! 6.  `06_pin_window_dark`            Frameless always-on-top Pin window with hover glass Edit/Copy/Save pill (Dark)
+//! 7.  `07_record_countdown_dark`      Screen recording 3-2-1 countdown overlay with MP4/NVENC badge (Dark)
+//! 8.  `08_record_hud_light`           Floating REC HUD pill with live timer, Pause/Stop/Audio controls (Light)
+//! 9.  `09_tray_menu_dark`             Acrylic glass tray menu over dark striped backdrop with Recent 2x5 thumbs
+//! 10. `10_scroll_hud_dark`            Scrolling capture HUD showing live height "4,210 px" + "Too fast" lost hint
+//! 11. `11_toast_dark`                 Copy notice + warning notice toast pills over dark desktop backdrop
+//! 12. `12_convert_image_dark`         Convert image dialog on dialog_shell with PNG dimmed quality reason
+//! 13. `13_convert_video_dark`         Convert video dialog on dialog_shell with MP4/GIF options
+//! 14. `14_editor_flyout_color_upload` EditorView with open Color Spectrum flyout (16 swatches, no HEX) + Upload slot
+//! 15. `15_overlay_150dpi`             EditorView rendered at 1.5x scale factor proving crisp 150% DPI chrome & tiles
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use flashrail_core::display_map::DesktopGeometry;
+use flashrail_core::display_map::{DesktopGeometry, MonitorRect};
 use flashrail_core::markup::{
     Annotation, MarkLook, MarkStyle, Point2, Rect, Rgba, StepLook, StepShape, Stroke, Tool,
 };
 use flashrail_core::preferences::{AfterCapture, Appearance, Screenshot};
 use flashrail_core::presenter::Look;
+use flashrail_core::recent::{RecentEntry, THUMB};
+use flashrail_core::record::{RecordFormat, Sound};
 use gpui_kit::{App, AsyncApp};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
 use crate::ui::capture::backdrop;
+use crate::ui::capture::convert_image;
+use crate::ui::capture::convert_video;
 use crate::ui::capture::countdown;
 use crate::ui::capture::editor::event::{EdButton, EdEvent};
 use crate::ui::capture::editor::host::HostFacts;
-use crate::ui::capture::editor::{Overlay, OverlayOutcome};
+use crate::ui::capture::editor::{chosen_for, Overlay, OverlayOutcome};
 use crate::ui::capture::markup::{drive, scene, EditorView};
+use crate::ui::capture::outcome::Opening;
 use crate::ui::capture::pin::{PinEvent, PinPayload, PinView};
+use crate::ui::capture::pixels::inside_rounded;
 use crate::ui::capture::rec_indicator;
+use crate::ui::capture::scroll_hud;
+use crate::ui::capture::toast;
 use crate::ui::drain::{open_capture_window, show_capture_between_updates};
 use crate::ui::guard::polled;
-use crate::ui::theme;
+use crate::ui::{theme, tray_menu};
 
 pub fn run(args: &[OsString]) -> Result<(), String> {
     let out_dir = args
@@ -217,11 +233,13 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     record_err(
                         "03_markup_editor_dark",
                         editor_shot(
+                            cx,
                             &dark_desktop,
                             demo_marks.clone(),
                             |_| drive::pick(Tool::Arrow),
                             &out_dir_task.join("03_markup_editor_dark.png"),
-                        ),
+                        )
+                        .await,
                     );
 
                     let mut crop_marks = demo_marks.clone();
@@ -238,6 +256,7 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     record_err(
                         "05_markup_crop_dark",
                         editor_shot(
+                            cx,
                             &dark_desktop,
                             crop_marks,
                             |view| {
@@ -250,17 +269,20 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                                 events
                             },
                             &out_dir_task.join("05_markup_crop_dark.png"),
-                        ),
+                        )
+                        .await,
                     );
 
                     record_err(
                         "04_markup_editor_light",
                         editor_shot(
+                            cx,
                             &light_desktop,
                             demo_marks.clone(),
                             |_| drive::pick(Tool::Step),
                             &out_dir_task.join("04_markup_editor_light.png"),
-                        ),
+                        )
+                        .await,
                     );
                 }
 
@@ -312,6 +334,90 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                             size,
                             &out_dir_task.join("08_record_hud_light.png"),
                         ),
+                    );
+                }
+
+                backdrop::look::apply(backdrop::look::Look::EDITOR);
+
+                // ------------------------------------------------ 9: Acrylic Glass Tray Menu (Dark)
+                {
+                    record_err(
+                        "09_tray_menu_dark",
+                        tray_menu_shot(
+                            &dark_desktop,
+                            &light_desktop,
+                            &out_dir_task.join("09_tray_menu_dark.png"),
+                        ),
+                    );
+                }
+
+                // ------------------------------------------------ 10: Scrolling Capture HUD (Dark)
+                {
+                    record_err(
+                        "10_scroll_hud_dark",
+                        scroll_hud_shot(&out_dir_task.join("10_scroll_hud_dark.png")),
+                    );
+                }
+
+                // ------------------------------------------------ 11: Copy & Warning Toasts (Dark)
+                {
+                    record_err(
+                        "11_toast_dark",
+                        toast_shot(&out_dir_task.join("11_toast_dark.png")),
+                    );
+                }
+
+                // ------------------------------------------------ 12: Convert Image Dialog (Dark)
+                {
+                    record_err(
+                        "12_convert_image_dark",
+                        convert_image_shot(&out_dir_task.join("12_convert_image_dark.png")),
+                    );
+                }
+
+                // ------------------------------------------------ 13: Convert Video Dialog (Dark)
+                {
+                    record_err(
+                        "13_convert_video_dark",
+                        convert_video_shot(&out_dir_task.join("13_convert_video_dark.png")),
+                    );
+                }
+
+                // ------------------------------------------------ 14: Color Spectrum Flyout + Upload Slot
+                {
+                    let mut upload_settings = Screenshot::default();
+                    upload_settings.upload.provider = "imgur".to_owned();
+                    upload_settings.upload.imgur_client_id = "demo-client".to_owned();
+                    record_err(
+                        "14_editor_flyout_color_upload",
+                        editor_flyout_shot(
+                            cx,
+                            &dark_desktop,
+                            demo_marks.clone(),
+                            upload_settings,
+                            1.0,
+                            &out_dir_task.join("14_editor_flyout_color_upload.png"),
+                        )
+                        .await,
+                    );
+                }
+
+                // ------------------------------------------------ 15: 150% DPI Overlay / Editor
+                {
+                    let mut upload_settings = Screenshot::default();
+                    upload_settings.upload.provider = "imgur".to_owned();
+                    upload_settings.upload.imgur_client_id = "demo-client".to_owned();
+                    record_err(
+                        "15_overlay_150dpi",
+                        editor_flyout_shot(
+                            cx,
+                            &dark_desktop,
+                            demo_marks,
+                            upload_settings,
+                            1.5,
+                            &out_dir_task.join("15_overlay_150dpi.png"),
+                        )
+                        .await,
                     );
                 }
 
@@ -396,7 +502,8 @@ fn sample_annotations() -> Vec<Annotation> {
 
 /// The editor over `picture` with `marks` restored and what `steps` makes of the opened editor
 /// driven, its window's frame written to `path` as a PNG.
-fn editor_shot(
+async fn editor_shot(
+    cx: &mut AsyncApp,
     picture: &image::RgbaImage,
     marks: Vec<Annotation>,
     steps: impl FnOnce(&EditorView) -> Vec<EdEvent>,
@@ -408,6 +515,8 @@ fn editor_shot(
     let events = steps(&view);
     view.run(Vec::new());
     view.run(events);
+    settle(cx, 220).await;
+    view.run(vec![EdEvent::Redraw]);
     let png = view
         .frame_png()
         .ok_or_else(|| "the editor drew no frame".to_string())?;
@@ -473,6 +582,328 @@ fn write_xrgb_png(frame: &[u32], (w, h): (u32, u32), path: &Path) -> Result<(), 
         .ok_or_else(|| "frame buffer size mismatch".to_string())?;
     let out = scene::png_of(&image);
     std::fs::write(path, out).map_err(|e| format!("write {} failed: {e}", path.display()))
+}
+
+fn striped_backdrop(w: u32, h: u32) -> image::RgbaImage {
+    image::RgbaImage::from_fn(w, h, |x, y| {
+        let diag = (x + y) % 44;
+        let stripe = diag < 18;
+        let gx = x as f32 / w.max(1) as f32;
+        let gy = y as f32 / h.max(1) as f32;
+        let glow = (1.0 - ((gx - 0.55).powi(2) + (gy - 0.42).powi(2)).sqrt() * 1.4).max(0.0);
+        let base_r = if stripe { 34.0 } else { 19.0 } + glow * 26.0;
+        let base_g = if stripe { 41.0 } else { 23.0 } + glow * 34.0;
+        let base_b = if stripe { 56.0 } else { 32.0 } + glow * 54.0;
+        image::Rgba([
+            base_r.min(255.0) as u8,
+            base_g.min(255.0) as u8,
+            base_b.min(255.0) as u8,
+            255,
+        ])
+    })
+}
+
+fn composite_premul_glass(
+    bg: &mut image::RgbaImage,
+    fg: &[u32],
+    (fw, fh): (u32, u32),
+    (ox, oy): (u32, u32),
+    corner_radius: i32,
+) {
+    let (bw, bh) = bg.dimensions();
+    for y in 0..fh {
+        let dy = oy + y;
+        if dy >= bh {
+            continue;
+        }
+        for x in 0..fw {
+            let dx = ox + x;
+            if dx >= bw {
+                continue;
+            }
+            if corner_radius > 0
+                && !inside_rounded(x as i32, y as i32, fw as i32, fh as i32, corner_radius)
+            {
+                continue;
+            }
+            let px = fg[(y * fw + x) as usize];
+            let a = (px >> 24) & 0xFF;
+            let sr = (px >> 16) & 0xFF;
+            let sg = (px >> 8) & 0xFF;
+            let sb = px & 0xFF;
+            let dst = bg.get_pixel_mut(dx, dy);
+            let inv = 255 - a;
+            dst[0] = (sr + ((u32::from(dst[0]) * inv + 127) / 255)).min(255) as u8;
+            dst[1] = (sg + ((u32::from(dst[1]) * inv + 127) / 255)).min(255) as u8;
+            dst[2] = (sb + ((u32::from(dst[2]) * inv + 127) / 255)).min(255) as u8;
+            dst[3] = 255;
+        }
+    }
+}
+
+fn composite_xrgb_rounded(
+    bg: &mut image::RgbaImage,
+    fg: &[u32],
+    (fw, fh): (u32, u32),
+    (ox, oy): (u32, u32),
+    corner_radius: i32,
+) {
+    let (bw, bh) = bg.dimensions();
+    for y in 0..fh {
+        let dy = oy + y;
+        if dy >= bh {
+            continue;
+        }
+        for x in 0..fw {
+            let dx = ox + x;
+            if dx >= bw {
+                continue;
+            }
+            if corner_radius > 0
+                && !inside_rounded(x as i32, y as i32, fw as i32, fh as i32, corner_radius)
+            {
+                continue;
+            }
+            let px = fg[(y * fw + x) as usize];
+            let dst = bg.get_pixel_mut(dx, dy);
+            dst[0] = ((px >> 16) & 0xFF) as u8;
+            dst[1] = ((px >> 8) & 0xFF) as u8;
+            dst[2] = (px & 0xFF) as u8;
+            dst[3] = 255;
+        }
+    }
+}
+
+fn seeded_recent_entries(
+    dark: &image::RgbaImage,
+    light: &image::RgbaImage,
+) -> Vec<RecentEntry> {
+    let crops: [(bool, u32, u32, u32, u32, (u32, u32)); 10] = [
+        (false, 40, 30, 560, 350, (1920, 1080)),
+        (true, 60, 40, 540, 340, (1440, 900)),
+        (false, 220, 90, 580, 360, (1280, 720)),
+        (true, 120, 110, 520, 330, (1600, 900)),
+        (false, 320, 60, 600, 380, (960, 600)),
+        (true, 40, 180, 560, 350, (1280, 840)),
+        (false, 100, 140, 500, 320, (1024, 640)),
+        (true, 260, 50, 580, 360, (1920, 1200)),
+        (false, 80, 70, 640, 400, (1366, 768)),
+        (true, 180, 120, 520, 325, (1180, 740)),
+    ];
+    let base_ms: u64 = 1_765_350_000_000;
+    crops
+        .iter()
+        .enumerate()
+        .map(|(i, &(is_light, x, y, w, h, dims))| {
+            let src = if is_light { light } else { dark };
+            let cut = image::imageops::crop_imm(src, x, y, w, h).to_image();
+            let thumb = image::imageops::resize(
+                &cut,
+                THUMB.0,
+                THUMB.1,
+                image::imageops::FilterType::Triangle,
+            );
+            RecentEntry {
+                id: format!("{}-1-{i}", base_ms - (i as u64) * 420_000),
+                ms: base_ms - (i as u64) * 420_000,
+                size: dims,
+                thumb,
+            }
+        })
+        .collect()
+}
+
+fn tray_menu_shot(
+    dark: &image::RgbaImage,
+    light: &image::RgbaImage,
+    path: &Path,
+) -> Result<(), String> {
+    let state = tray_menu::MenuState {
+        capture_key: Some("Ctrl + Shift + 1".to_owned()),
+        full_key: Some("Ctrl + Shift + 2".to_owned()),
+        record_key: Some("Ctrl + Shift + R".to_owned()),
+        record: tray_menu::RecordRow::Idle,
+        capture_counting: false,
+        saving: false,
+        sound: Sound::Both,
+        last_region: true,
+        format: RecordFormat::Mp4,
+        update: None,
+        update_dot: false,
+        finishing: None,
+        attention: Vec::new(),
+        held_line: None,
+        asking: None,
+    };
+    let recent = Arc::new(seeded_recent_entries(dark, light));
+    let (mut model, _, (mw, mh)) = tray_menu::TrayMenuModel::new(
+        (1880, 1040),
+        (0, 0, 1920, 1040),
+        (0, 0, 1920, 1080),
+        1.0,
+        state,
+        Some(recent),
+        true,
+        0,
+    );
+    let _ = model.handle_input(tray_menu::TrayInput::KeyPressed(tray_menu::TrayKey::ArrowDown));
+    let _ = model.handle_input(tray_menu::TrayInput::KeyPressed(tray_menu::TrayKey::ArrowDown));
+    let mut menu_buf = vec![0u32; (mw * mh) as usize];
+    model.render_into(&mut menu_buf, mw, mh);
+
+    let pad = 28u32;
+    let mut canvas = striped_backdrop(mw + pad * 2, mh + pad * 2);
+    composite_premul_glass(&mut canvas, &menu_buf, (mw, mh), (pad, pad), 10);
+    std::fs::write(path, scene::png_of(&canvas))
+        .map_err(|e| format!("write {} failed: {e}", path.display()))
+}
+
+fn composite_scroll_hud(
+    bg: &mut image::RgbaImage,
+    place: scroll_hud::Place,
+    height: u32,
+    lost: bool,
+) {
+    let ((wx, wy, ww, wh), _, _, _) = scroll_hud::geometry(place);
+    if ww <= 0 || wh <= 0 {
+        return;
+    }
+    let (w, h) = (ww as usize, wh as usize);
+    let mut buf = vec![0u32; w * h];
+    scroll_hud::draw(&mut buf, w, h, place, height, lost, Some(0.45));
+    let kept = scroll_hud::shape(place, lost);
+    let (bw, bh) = (bg.width() as i32, bg.height() as i32);
+    for (x0, y0, x1, y1) in kept {
+        for y in y0.max(0)..y1.min(wh) {
+            let dy = wy + y;
+            if dy < 0 || dy >= bh {
+                continue;
+            }
+            for x in x0.max(0)..x1.min(ww) {
+                let dx = wx + x;
+                if dx < 0 || dx >= bw {
+                    continue;
+                }
+                let px = buf[y as usize * w + x as usize];
+                if px == 0 {
+                    continue;
+                }
+                let dst = bg.get_pixel_mut(dx as u32, dy as u32);
+                dst[0] = ((px >> 16) & 0xFF) as u8;
+                dst[1] = ((px >> 8) & 0xFF) as u8;
+                dst[2] = (px & 0xFF) as u8;
+                dst[3] = 255;
+            }
+        }
+    }
+}
+
+fn scroll_hud_shot(path: &Path) -> Result<(), String> {
+    let (cw, ch) = (1080u32, 440u32);
+    let mut canvas = scene::desktop(cw, ch, false);
+    let work = (0, 0, cw as i32, ch as i32);
+    let left_place = scroll_hud::Place {
+        area: (48, 74, 460, 290),
+        work,
+        s: 1.0,
+    };
+    let right_place = scroll_hud::Place {
+        area: (572, 74, 460, 290),
+        work,
+        s: 1.0,
+    };
+    composite_scroll_hud(&mut canvas, left_place, 4_210, false);
+    composite_scroll_hud(&mut canvas, right_place, 4_210, true);
+    std::fs::write(path, scene::png_of(&canvas))
+        .map_err(|e| format!("write {} failed: {e}", path.display()))
+}
+
+fn toast_shot(path: &Path) -> Result<(), String> {
+    let copy_notice = toast::Notice::copied((1280, 840));
+    let warn_notice = toast::Notice::notify(
+        "FlashRail: couldn't read it",
+        "No text found in selection",
+        true,
+    );
+    let (copy_buf, (cw, ch)) = toast::render(&copy_notice, 1.0);
+    let (warn_buf, (ww, wh)) = toast::render(&warn_notice, 1.0);
+
+    let pad = 28u32;
+    let gap = 16u32;
+    let canvas_w = cw.max(ww) + pad * 2;
+    let canvas_h = ch + wh + gap + pad * 2;
+    let mut canvas = striped_backdrop(canvas_w, canvas_h);
+    composite_xrgb_rounded(&mut canvas, &copy_buf, (cw, ch), (pad, pad), toast::RADIUS);
+    composite_xrgb_rounded(
+        &mut canvas,
+        &warn_buf,
+        (ww, wh),
+        (pad, pad + ch + gap),
+        toast::RADIUS,
+    );
+    std::fs::write(path, scene::png_of(&canvas))
+        .map_err(|e| format!("write {} failed: {e}", path.display()))
+}
+
+fn convert_image_shot(path: &Path) -> Result<(), String> {
+    let mut model = convert_image::ConvertImageModel::new(1.0, Some((0, 0, 1920, 1040)), true);
+    model.set_picked(Some(Ok(PathBuf::from(
+        r"C:\Users\Brandon\Pictures\FlashRail\dashboard-capture.png",
+    ))));
+    let (w, h) = model.device_size();
+    let mut buf = vec![0u32; (w * h) as usize];
+    model.render_into(&mut buf, w, h);
+
+    let pad = 28u32;
+    let mut canvas = striped_backdrop(w + pad * 2, h + pad * 2);
+    composite_premul_glass(&mut canvas, &buf, (w, h), (pad, pad), 10);
+    std::fs::write(path, scene::png_of(&canvas))
+        .map_err(|e| format!("write {} failed: {e}", path.display()))
+}
+
+fn convert_video_shot(path: &Path) -> Result<(), String> {
+    let mut model = convert_video::ConvertVideoModel::new(1.0, Some((0, 0, 1920, 1040)), true);
+    model.set_picked(Some(Ok(PathBuf::from(
+        r"C:\Users\Brandon\Videos\FlashRail\demo-recording.mp4",
+    ))));
+    let (w, h) = model.device_size();
+    let mut buf = vec![0u32; (w * h) as usize];
+    model.render_into(&mut buf, w, h);
+
+    let pad = 28u32;
+    let mut canvas = striped_backdrop(w + pad * 2, h + pad * 2);
+    composite_premul_glass(&mut canvas, &buf, (w, h), (pad, pad), 10);
+    std::fs::write(path, scene::png_of(&canvas))
+        .map_err(|e| format!("write {} failed: {e}", path.display()))
+}
+
+async fn editor_flyout_shot(
+    cx: &mut AsyncApp,
+    picture: &image::RgbaImage,
+    marks: Vec<Annotation>,
+    settings: Screenshot,
+    scale: f32,
+    path: &Path,
+) -> Result<(), String> {
+    let screen = MonitorRect::new(0, 0, 2880, 1620);
+    let (pw, ph) = (picture.width() as i32, picture.height() as i32);
+    let pic = ((2880 - pw) / 2, (1620 - ph) / 2, pw, ph);
+    let chosen = chosen_for(picture.clone(), pic, &[screen], scale)
+        .ok_or_else(|| format!("no editor window fits picture at {scale}x"))?;
+    let placement = chosen.placement;
+    let mut facts = HostFacts::headless(placement.pos, placement.size);
+    facts.scale = f64::from(scale);
+    facts.screen_scales = vec![(facts.monitor_rect, scale)];
+    let mut view = EditorView::new(Opening::Region(Box::new(chosen)), facts, None, settings);
+    view.overlay_mut().restore_ink(marks);
+    view.run(Vec::new());
+    view.run(drive::pick(Tool::Arrow));
+    settle(cx, 220).await;
+    view.run(vec![EdEvent::Redraw]);
+    let png = view
+        .frame_png()
+        .ok_or_else(|| format!("the editor drew no frame at {scale}x"))?;
+    std::fs::write(path, png).map_err(|e| format!("write {} failed: {e}", path.display()))
 }
 
 /// The rendered scene as the capture editor's picture; blank when it did not decode.

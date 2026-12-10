@@ -515,8 +515,8 @@ mod tests {
             tool_panel_origin(slots, desk, (100, 100, 900, 1000)).1 + column_h,
             1101
         );
-        // Near the top of the screen it is held on screen and runs down.
-        assert_eq!(tool_panel_origin(slots, desk, (100, 10, 400, 80)).1, 0);
+        // Near the top of the screen it keeps an 8 px edge inset and runs down.
+        assert_eq!(tool_panel_origin(slots, desk, (100, 10, 400, 80)).1, 8);
     }
 
     #[test]

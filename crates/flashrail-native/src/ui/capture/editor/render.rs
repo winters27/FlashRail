@@ -242,8 +242,15 @@ impl Overlay {
         // WM pushed past it) are black.
         let started = Instant::now();
         let shot = crate::ui::capture::backdrop::Shot { rgba: self.shot.as_raw(), width: self.shot.width() as usize, height: self.shot.height() as usize, offset };
+        let cropping_dim = picture_bounds
+            .zip(sel_corners)
+            .filter(|&((px, py, pw, ph), (sx0, sy0, sx1, sy1))| {
+                (sx0, sy0, sx1 - sx0, sy1 - sy0) != (px, py, pw, ph)
+            });
         let lit = if self.mode == Mode::ColorPick {
             Some((0, 0, win_w as i32, win_h as i32))
+        } else if let Some(((px, py, pw, ph), _)) = cropping_dim {
+            Some((px, py, px + pw, py + ph))
         } else {
             hover.as_ref().map(|((x, y, w, h), ..)| (*x, *y, x + w, y + h)).or(sel_corners)
         };
@@ -258,6 +265,31 @@ impl Overlay {
             let (x, y, w, h) = pass.bounds;
             let mut s = c.surface();
             painter::render_all(&mut painter::Clipped { inner: &mut s, rect: (x, y, x + w, y + h) }, ink, &pass);
+        }
+
+        if let Some(((px, py, pw, ph), (sx0, sy0, sx1, sy1))) = cropping_dim {
+            let x0 = px.max(0);
+            let y0 = py.max(0);
+            let x1 = (px + pw).min(win_w as i32);
+            let y1 = (py + ph).min(win_h as i32);
+            for y in y0..y1 {
+                let spans = if y >= sy0 && y < sy1 {
+                    [(x0, x1.min(sx0).max(x0)), (x0.max(sx1).min(x1), x1)]
+                } else {
+                    [(x0, x1), (x1, x1)]
+                };
+                for (a, b) in spans {
+                    for x in a..b {
+                        let p = c.read(x, y);
+                        let dimmed = crate::ui::capture::pixels::dim::dim_word(
+                            (p >> 16) & 0xFF,
+                            (p >> 8) & 0xFF,
+                            p & 0xFF,
+                        );
+                        c.put(x, y, dimmed);
+                    }
+                }
+            }
         }
 
         // Typing: a dashed frame around the text and a caret. Neither is
@@ -342,11 +374,11 @@ impl Overlay {
         if let Some((sel, bounds)) = panels {
             // Record mode is the selection alone: no column, just the bar.
             let lit = |b: PanelHot| super::hover::hover_level_of(hot, cooling, b);
+            if let Some(f) = &flyout { draw_flyout(&mut *ch, f); }
             if self.mode != Mode::Record {
                 draw_tool_panel_for(&mut *ch, slots, bounds, sel, actions, column_look, |i| lit(PanelHot::Slot(i)));
             }
             draw_action_panel(&mut *ch, bounds, sel, actions, !editor, |i| lit(PanelHot::Action(i)));
-            if let Some(f) = &flyout { draw_flyout(&mut *ch, f); }
         }
 
         // The dock. Before a region exists the overlay is a dimmed desktop

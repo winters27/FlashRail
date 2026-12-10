@@ -162,7 +162,7 @@ pub fn chosen(id: usize) -> Option<Command> {
             pressed_at: Instant::now(),
         })),
         SETTINGS => Some(Command::OpenSettings(None)),
-        QUIT_NATIVE_ID => Some(Command::Quit { restart: false }),
+        QUIT_NATIVE_ID => Some(Command::InteractiveQuit),
         _ => None,
     }
 }
@@ -252,6 +252,7 @@ const TILE_PAD: i32 = 4;
 const ROW_INSET: i32 = 3;
 const ROW_H: i32 = 32;
 const OPT_H: i32 = 28;
+const OPEN_SEP_H: i32 = 5;
 const SEP_H: i32 = 17;
 const CHIP_H: i32 = 22;
 /// Where captions, option captions, and icons start.
@@ -708,6 +709,8 @@ fn layout(s: &MenuState) -> Layout {
         Act::Run(TrayEvent::OpenFlashRail),
         true,
     );
+    l.seps.push(y + 3);
+    y += OPEN_SEP_H;
 
     if !s.attention.is_empty() {
         caption(&mut l, &mut y, &mut top, &attention_title(s.attention.len()));
@@ -1036,7 +1039,7 @@ fn layout(s: &MenuState) -> Layout {
 
 /// Top of the Recent pane's thumbnail grid (aligned with the first section panel).
 fn recent_grid_y() -> i32 {
-    HEADER_H + ROW_H + CAP_H
+    HEADER_H + ROW_H + OPEN_SEP_H + CAP_H
 }
 
 /// The first section title's top (the Recent pane's title sits level with it).
@@ -2089,7 +2092,7 @@ mod tests {
         ));
         assert!(matches!(
             chosen(QUIT_ID_FOR_TEST),
-            Some(Command::Quit { restart: false })
+            Some(Command::InteractiveQuit)
         ));
         assert!(
             chosen(0).is_none(),
@@ -2340,7 +2343,7 @@ mod tests {
             .collect();
         assert_eq!(
             got,
-            [18355182222506823855u64, 1980153342318995184, 5836711467405442392],
+            [13791237210021676277u64, 4923470528923534022, 12411704599661985056],
             "the tray menu's pixels changed"
         );
     }
@@ -2424,10 +2427,11 @@ mod tests {
                 + 3 * 2 * TILE_PAD
                 + 8 * ROW_H
                 + 7 * OPT_H
+                + OPEN_SEP_H
                 + SEP_H
                 + PAD
         );
-        assert_eq!(base, 647);
+        assert_eq!(base, 652);
     }
 
     #[test]

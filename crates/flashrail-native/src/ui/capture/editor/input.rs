@@ -22,6 +22,13 @@ use super::pick::PickMode;
 type Out = OverlayOutcome;
 
 impl Overlay {
+    pub fn clear_copying(&mut self) {
+        if self.copying {
+            self.copying = false;
+            self.repaint();
+        }
+    }
+
     pub fn handle_event(&mut self, event: EdEvent) -> OverlayOutcome {
         // What the window is, as the host last said.
         match &event {
@@ -375,7 +382,7 @@ impl Overlay {
                 // region it was drawn in, not this fresh one.
                 self.clear_ink_recoverably();
                 self.start_region();
-                self.next_step = 1;
+                self.next_step = self.settings.effective_step_start().max(1);
             }
             return;
         }
@@ -838,7 +845,8 @@ impl Overlay {
         if index >= self.ink.len() { return; }
         let annotation = self.ink.remove(index);
         self.history.record(EditOp::Delete { index, annotation });
-        self.next_step = edit::next_step_number(&self.ink);
+        self.next_step =
+            edit::next_step_number(&self.ink).max(self.settings.effective_step_start().max(1));
         self.repaint();
     }
 
@@ -883,7 +891,8 @@ impl Overlay {
     /// After any undo or redo: the Step numbers follow the markers left, and
     /// the select-mode pick goes, since indices shift.
     fn after_history(&mut self) {
-        self.next_step = edit::next_step_number(&self.ink);
+        self.next_step =
+            edit::next_step_number(&self.ink).max(self.settings.effective_step_start().max(1));
         self.select.picked = None;
         self.repaint();
     }
@@ -972,5 +981,41 @@ mod tests {
         assert_eq!(chrome_scale_after_move(1.0, 1.5), 1.0);
         assert_eq!(chrome_scale_after_move(2.0, f32::INFINITY), 2.0);
         assert_eq!(chrome_scale_after_move(f64::NAN, 1.5), 1.0);
+    }
+
+    #[test]
+    fn clear_copying_unfreezes_editor_input_after_copy_failure() {
+        let mut settings = Screenshot::default();
+        settings.step_start = 4;
+        let pic = ImageBuffer::from_pixel(200, 120, Rgba([40, 40, 44, 255]));
+        let mut overlay = Overlay::new(
+            HostFacts::headless((0, 0), (200, 120)),
+            None,
+            DesktopGeometry::bitmap(200, 120),
+            pic,
+            None,
+            settings,
+        );
+        assert_eq!(overlay.next_step, 4);
+        overlay.set_copying();
+        assert!(overlay.is_copying());
+        assert!(matches!(
+            overlay.handle_event(EdEvent::Key {
+                key: Key::Named(NamedKey::Escape),
+                text: None,
+                pressed: true,
+            }),
+            OverlayOutcome::Continue
+        ));
+        overlay.clear_copying();
+        assert!(!overlay.is_copying());
+        assert!(matches!(
+            overlay.handle_event(EdEvent::Key {
+                key: Key::Named(NamedKey::Escape),
+                text: None,
+                pressed: true,
+            }),
+            OverlayOutcome::Cancelled
+        ));
     }
 }

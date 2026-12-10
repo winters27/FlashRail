@@ -925,8 +925,19 @@ impl SettingsBrain for CoreSettingsBrain {
 
     fn probe_record_encoder(&self, retry: bool) -> Answer<ProbeResult> {
         let work = self.blocking(move |core| {
+            let state = flashrail_core::record::probe_worker::resolve_state_dir(None);
             if retry {
-                core.recording.probe_cache().clear();
+                let probe_sub = flashrail_core::record::contract::StateSub::Probe.folder();
+                if let Ok(ref s) = state {
+                    core.recording
+                        .probe_cache()
+                        .clear_and_delete(&s.path().join(probe_sub));
+                } else {
+                    core.recording.probe_cache().clear();
+                }
+                core.recording
+                    .probe_cache()
+                    .clear_and_delete(&core.paths.data_dir().join(probe_sub));
             }
             let data_dir = core.paths.data_dir().to_path_buf();
             let Ok(ff) = flashrail_core::ffmpeg::verify_in(
@@ -939,7 +950,7 @@ impl SettingsBrain for CoreSettingsBrain {
                     status: ProbeStatus::Failed,
                 };
             };
-            let Ok(state) = flashrail_core::record::probe_worker::resolve_state_dir(None) else {
+            let Ok(state) = state else {
                 return ProbeResult {
                     encoder: EncoderKind::Libx264,
                     status: ProbeStatus::Failed,

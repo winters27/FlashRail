@@ -13,7 +13,7 @@ use crate::ui::capture::text_ui::{self as ui, Style, Weight};
 
 use super::flyout::{
     label_style, sample_mark, shadow_switch, shifted, slider_track, spectrum_color,
-    step_tile_number, to_hsl, FlyoutLayout, SampleCard, Slider, CARD_PAD, FLYOUT_PAD,
+    step_tile_number, to_hsl, FlyoutLayout, SampleCard, Slider, CARD_PAD, FLYOUT_GAP, FLYOUT_PAD,
     FLYOUT_POINTER, FLYOUT_RADIUS, FLYOUT_W, PART_DOT, PART_DOT_GAP,
 };
 use super::geometry::Rect4;
@@ -366,11 +366,11 @@ pub(super) fn draw_flyout(out: &mut dyn PixelWriter, f: &FlyoutFrame) {
         return;
     }
     // Where the whole flyout is at this point of the slide, and the frame's
-    // columns that show it (the rest is still under the column).
+    // columns that show it (extending under the tool column so it emerges smoothly).
     let (left, cols) = if f.on_right {
-        (fx - (fw - shown), (fx, fx + shown))
+        (fx - (fw - shown), (fx - FLYOUT_GAP, fx + shown))
     } else {
-        (fx + fw - shown, (fx + fw - shown, fx + fw))
+        (fx + fw - shown, (fx + fw - shown, fx + fw + FLYOUT_GAP))
     };
     let size = PixelWriter::size(out);
     if f.shadow {
@@ -627,25 +627,21 @@ fn paint_flyout(s: &mut View, f: &FlyoutFrame) {
                 glass::blit_key(s, Key::Segment { w: r.2, h: r.3 }, r.0, r.1, 1.0);
             }
             let words = ui::width(p.label(), ls).ceil() as i32;
-            let x = r.0 + (r.2 - (PART_DOT + PART_DOT_GAP + words)) / 2;
-            if usable {
+            let text_x = if usable {
+                let x = r.0 + (r.2 - (PART_DOT + PART_DOT_GAP + words)) / 2;
                 glass::rimmed_dot(s, x + PART_DOT / 2, mid(r), PART_DOT, word(look.part(p)));
-            }
+                x + PART_DOT + PART_DOT_GAP
+            } else {
+                r.0 + (r.2 - words) / 2
+            };
             let color = if !usable {
-                text::DISABLED
+                0x686870
             } else if on {
                 text::PRIMARY
             } else {
                 text::NAV_IDLE
             };
-            glass::text_mid(
-                s,
-                (x + PART_DOT + PART_DOT_GAP) as f32,
-                mid(r),
-                p.label(),
-                ls,
-                color,
-            );
+            glass::text_mid(s, text_x as f32, mid(r), p.label(), ls, color);
         }
         let row = panel.shadow;
         glass::text_mid(s, row.0 as f32, mid(row), "Shadow", ls, CAPTION_ON_GLASS);
@@ -2287,14 +2283,17 @@ mod tests {
             draw_flyout(&mut Canvas::new(&mut px, w, h), f);
             (0..w).filter(|&x| px[10 * w + x] != 0).collect::<Vec<_>>()
         };
-        // Half out on the right of the column: the half nearest it shows.
+        // Half out on the right of the column: emerges from behind the column across the gap.
         let cols = drawn(&frame(0.5, true));
         assert_eq!(
             (cols[0], cols.len()),
-            (20, (lw as f32 * 0.5).round() as usize)
+            (
+                (20 - FLYOUT_GAP) as usize,
+                (lw as f32 * 0.5).round() as usize + FLYOUT_GAP as usize
+            )
         );
         let cols = drawn(&frame(0.5, false));
-        assert_eq!(*cols.last().unwrap(), (20 + lw - 1) as usize);
+        assert_eq!(*cols.last().unwrap(), (20 + lw - 1 + FLYOUT_GAP) as usize);
         assert!(drawn(&frame(0.0, true)).is_empty());
     }
 
@@ -2588,18 +2587,26 @@ mod tests {
     fn the_flyouts_pointer_reaches_across_the_gap_once_it_is_out() {
         let l = super::super::flyout::flyout_layout(Tool::Pen);
         let (w, h) = (l.w as usize + 40, l.h as usize);
-        let draw = |open: f32| {
+        let draw = |open: f32, y: usize| {
             let mut px = vec![0x00_80_80_80u32; w * h];
             let mut f = flyout_frame(Tool::Pen, (20, 0, l.w, l.h), Color::new_opaque(255, 0, 0));
             f.open = open;
             draw_flyout(&mut Canvas::new(&mut px, w, h), &f);
-            px[40 * w + 17]
+            px[y * w + 17]
         };
         assert!(
-            draw(1.0) >> 8 & 0xFF < 0x30,
+            draw(1.0, 40) >> 8 & 0xFF < 0x30,
             "glass across the gap, level with the button"
         );
-        assert_eq!(draw(0.9), 0x00_80_80_80, "not while it slides");
+        assert_eq!(
+            draw(1.0, 10),
+            0x00_80_80_80,
+            "gap stays open away from the pointer once settled"
+        );
+        assert!(
+            draw(0.5, 10) >> 8 & 0xFF < 0x30,
+            "flyout body slides across the gap from behind the column"
+        );
     }
 
     #[test]

@@ -784,10 +784,61 @@ impl Page {
         active_idx: Option<usize>,
         off: bool,
     ) -> Vec<Rect> {
+        const DIMMED_UNSELECTED_INK: u32 = 0x6E6E76;
         let (look, mut cache) = (self.look, std::mem::take(&mut self.cache));
-        let segs = widgets::segmented(
-            self, &mut cache, look, right, mid, words, picked, active_idx, off,
+        let fade = if off { widgets::DIM } else { 1.0 };
+        let (well, segs) = widgets::segment_rects(words, right, mid);
+        lp::blit(
+            self,
+            &widgets::sprite(
+                &mut cache,
+                WKey::Track {
+                    w: well.2,
+                    h: 34,
+                },
+                look,
+            ),
+            well.0,
+            well.1,
+            fade,
         );
+        let style = widgets::segment_style();
+        for (i, (r, word)) in segs.iter().zip(words).enumerate() {
+            let is_picked = i == picked;
+            if is_picked {
+                lp::blit(
+                    self,
+                    &widgets::sprite(
+                        &mut cache,
+                        WKey::Segment { w: r.2, h: r.3 },
+                        look,
+                    ),
+                    r.0,
+                    r.1,
+                    fade,
+                );
+            }
+            let color = if off && is_picked {
+                text::HINT
+            } else if off {
+                DIMMED_UNSELECTED_INK
+            } else if is_picked || active_idx == Some(i) {
+                text::PRIMARY
+            } else {
+                text::NAV_IDLE
+            };
+            let w = ui::width(word, style);
+            let top = r.1 + ((r.3 as f32 - ui::line_height(style)) / 2.0).round() as i32;
+            ui::draw_top(
+                self,
+                r.0 as f32 + ((r.2 as f32 - w) / 2.0).round(),
+                top,
+                word,
+                style,
+                color,
+                Curve::Light,
+            );
+        }
         self.cache = cache;
         if let Some(r) = segs.get(picked).filter(|_| !off) {
             self.opaque

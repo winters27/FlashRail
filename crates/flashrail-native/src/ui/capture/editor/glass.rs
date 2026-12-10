@@ -761,9 +761,12 @@ pub(super) fn draw_notice(
 /// shadow only over a full-screen capture.
 /// The size readout's box: the words alone, 24 px tall (Brandon
 /// 2026-11-21: free-floating white type with a slight glow, not a chip).
+const CHIP_PAD_X: i32 = 6;
+const CHIP_PAD_Y: i32 = 2;
+
 pub(crate) fn chip_size(w: u32, h: u32) -> (i32, i32) {
     let s = chip_style();
-    (ui::width(&chip_text(w, h), s).ceil() as i32, 24)
+    (ui::width(&chip_text(w, h), s).ceil() as i32 + 2 * CHIP_PAD_X, 24)
 }
 
 fn chip_style() -> Style {
@@ -779,47 +782,33 @@ fn chip_text(w: u32, h: u32) -> String {
 /// (Brandon's Spectral brief, section 6). The letters are hinted and drawn
 /// at their device size, the halo spread as far in device pixels.
 pub(crate) fn draw_chip_px(out: &mut dyn PixelWriter, at: (i32, i32), w: u32, h: u32, k: f32) {
-    const PAD: i32 = 12;
     let (cw, ch) = chip_size(w, h);
     let st = chip_style();
     let text = chip_text(w, h);
-    let top = ((ch as f32 - ui::line_height(st)) / 2.0).round() as i32;
-    // The letters' coverage, drawn white on black in a box with room for
-    // the glow.
-    let (mw, mh) = (td(cw + 2 * PAD, k) as usize, td(ch + 2 * PAD, k) as usize);
-    let mut buf = vec![0u32; mw * mh];
-    {
-        let mut px = crate::ui::capture::pixels::Pixels::new(&mut buf, mw, mh);
-        let mut letters = crate::ui::capture::pixels::Scaled::new(&mut px, k);
-        ui::draw_top(
-            &mut letters,
-            PAD as f32,
-            PAD + top,
-            &text,
-            st,
-            0xFFFFFF,
-            Curve::Linear,
-        );
-    }
-    let mut letters = lp::Mask::new(mw, mh);
-    for (a, p) in letters.a.iter_mut().zip(&buf) {
-        *a = (p & 0xFF) as f32 / 255.0;
-    }
-    // A blur spreads the letters thin; lift it back (capped at full).
-    let boost = |mut m: lp::Mask, k: f32| {
-        for a in &mut m.a {
-            *a = (*a * k).min(1.0);
-        }
-        m
-    };
-    let halo = boost(letters.blurred(1.5 * k), 1.6);
-    // Made in the device frame's own pixels.
-    let mut sp = lp::Sprite::new(mw, mh, td(PAD, k), td(PAD, k));
-    sp.paint(&halo, &|_, _| Rgba::black(0.5));
-    sp.paint(&letters, &|_, _| {
-        Rgba::hex(crate::ui::capture::backdrop::look::spectral::TEXT)
-    });
-    lp::blit(out, &sp.freeze(), at.0, at.1, 1.0);
+    let pill_h = (ch - 2 * CHIP_PAD_Y).max(16);
+    let pill_y = (ch - pill_h) / 2;
+    let fill = Rgba::hexa(
+        crate::ui::capture::backdrop::look::spectral::snap::OVERLAY_TINT,
+        0.78,
+    );
+    let mut box_spec = lp::BoxSpec::new(cw as f32, pill_h as f32, 4.0, fill, fill).at(k);
+    box_spec.border = Some((Rgba::white(0.08), Rgba::white(0.12)));
+    let pill = box_spec.render();
+
+    let text_w = ui::width(&text, st);
+    let text_x = ((cw as f32 - text_w) / 2.0).round();
+    let text_top = ((ch as f32 - ui::line_height(st)) / 2.0).round() as i32;
+    let mut scaled = crate::ui::capture::pixels::Scaled::at(out, k, at, (cw, ch));
+    lp::blit(&mut scaled, &pill, 0, pill_y, 1.0);
+    ui::draw_top(
+        &mut scaled,
+        text_x,
+        text_top,
+        &text,
+        st,
+        crate::ui::capture::backdrop::look::spectral::TEXT,
+        Curve::Light,
+    );
 }
 
 /// The selection: a 1 px dotted metal line one pixel outside the box

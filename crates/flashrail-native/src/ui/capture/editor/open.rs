@@ -290,7 +290,7 @@ impl Overlay {
             history: History::new(),
             draft: None,
             preedit: String::new(),
-            next_step: 1,
+            next_step: settings.effective_step_start().max(1),
             palette: (settings.capture.palette_index.max(0) as usize).min(Palettes::ALL.len() - 1),
             text_px: Slider::TextSize.usable(settings.capture.text_size_px),
             block_px: Slider::BlockSize.usable(settings.capture.pixelate_block as f32) as u32,
@@ -378,7 +378,9 @@ impl Overlay {
 
     /// A full-screen capture window that keeps the keyboard (`guard_focus`)
     /// and wants to hear the foreground change.
-    pub fn holds_focus(&self) -> bool { !self.is_editor() && self.queued.is_none() }
+    pub fn holds_focus(&self) -> bool {
+        !matches!(self.mode, Mode::Editor | Mode::Video) && self.queued.is_none()
+    }
 
     /// While this window is behind another in its first 2 s, when it next
     /// claims the foreground back (`guard_focus` does it).
@@ -392,7 +394,7 @@ impl Overlay {
     /// had arrived.
     pub fn outside_esc(&mut self) {
         use super::event::{EdKey as Key, NamedKey};
-        if self.is_editor() || self.queued.is_some() { return; }
+        if matches!(self.mode, Mode::Editor | Mode::Video) || self.queued.is_some() { return; }
         let answer = match self.reading {
             Some(_) => OverlayOutcome::Cancelled,
             None => self.handle_key(Key::Named(NamedKey::Escape)),

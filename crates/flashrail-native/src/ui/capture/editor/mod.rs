@@ -835,7 +835,7 @@ mod tests {
             px.iter().flat_map(|p| p.to_le_bytes()).fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
         }
 
-        const DRAG_FRAME: u64 = 14899192229224614703;
+        const DRAG_FRAME: u64 = 10439345221859081694;
 
         #[test]
         fn dragging_a_region_selects_it_and_draws_the_same_frame_every_time() {

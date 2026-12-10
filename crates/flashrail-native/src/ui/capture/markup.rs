@@ -941,12 +941,15 @@ pub mod win_input {
                     read.reply = Reply::Return(0);
                 }
                 WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
+                    const VK_PROCESSKEY: u32 = 0xE5;
                     let pressed = matches!(message.id, WM_KEYDOWN | WM_SYSKEYDOWN);
                     let vk = message.wparam as u32;
                     self.sync_mods(held, &mut read.events);
-                    self.space_typed = pressed && vk == VK_SPACE;
-                    if let Some((key, text)) = key_of(vk, held, pressed) {
-                        read.events.push(EdEvent::Key { key, text, pressed });
+                    if !self.composing && vk != VK_PROCESSKEY {
+                        self.space_typed = pressed && vk == VK_SPACE;
+                        if let Some((key, text)) = key_of(vk, held, pressed) {
+                            read.events.push(EdEvent::Key { key, text, pressed });
+                        }
                     }
                 }
                 WM_CHAR | WM_SYSCHAR => {

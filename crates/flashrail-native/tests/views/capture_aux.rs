@@ -476,11 +476,11 @@ fn convert_image_dialog_handles_formats_slider_dimming_render_and_actions() {
     );
     assert!(model.set_picked(Some(Ok(std::path::PathBuf::from(r"C:\shots\hero.png")))));
 
-    // Quality row is dimmed on PNG and rejects drags.
+    // Quality row is dimmed on PNG and WEBP (lossless) and rejects drags.
     let q_rect = model.form().rect_of(ImgCtl::Quality).unwrap();
     assert_eq!(
         conv_img::quality_helper(ImgFormat::Png),
-        "PNG and BMP keep every pixel"
+        "PNG, WEBP, and BMP keep every pixel"
     );
     let ignored = model.handle_event(
         DialogEvent::LeftDown(q_rect.0 + 4, q_rect.1 + DIALOG_H + 20),
@@ -489,7 +489,6 @@ fn convert_image_dialog_handles_formats_slider_dimming_render_and_actions() {
     assert!(!ignored.repaint);
     assert_eq!(model.quality(), 90);
 
-    // Switch to WEBP and 50% (/2); height stays fixed, Quality becomes active, and Convert emits job.
     let webp_r = model.form().rect_of(ImgCtl::Format(ImgFormat::Webp)).unwrap();
     let _ = model.handle_event(
         DialogEvent::LeftDown(webp_r.0 + 4, webp_r.1 + DIALOG_H + 4),
@@ -499,6 +498,19 @@ fn convert_image_dialog_handles_formats_slider_dimming_render_and_actions() {
     assert_eq!(model.device_size(), initial_size);
     assert_eq!(
         conv_img::quality_helper(ImgFormat::Webp),
+        "PNG, WEBP, and BMP keep every pixel"
+    );
+
+    // Switch to JPG and 50% (/2); height stays fixed, Quality becomes active, and Convert emits job.
+    let jpg_r = model.form().rect_of(ImgCtl::Format(ImgFormat::Jpg)).unwrap();
+    let _ = model.handle_event(
+        DialogEvent::LeftDown(jpg_r.0 + 4, jpg_r.1 + DIALOG_H + 4),
+        t0,
+    );
+    assert_eq!(model.format(), ImgFormat::Jpg);
+    assert_eq!(model.device_size(), initial_size);
+    assert_eq!(
+        conv_img::quality_helper(ImgFormat::Jpg),
         "Smaller file at lower values"
     );
 
@@ -524,21 +536,32 @@ fn convert_image_dialog_handles_formats_slider_dimming_render_and_actions() {
         start.action,
         Some(ConvertImageAction::StartConvert {
             src: std::path::PathBuf::from(r"C:\shots\hero.png"),
-            dst: std::path::PathBuf::from(r"C:\shots\hero.flashrail.webp"),
-            kind: PictureKind::Webp,
+            dst: std::path::PathBuf::from(r"C:\shots\hero.flashrail.jpg"),
+            kind: PictureKind::Jpg,
             quality: model.quality(),
             divisor: Some(2),
         })
     );
 
-    // Render frame on glass through Working and Saved states, then close via Escape.
+    // Render frame on glass through Working and Saved states; form locks while working and footer cancels.
     model.set_working(t0);
     assert!(model.converting());
+    let locked = model.handle_event(
+        DialogEvent::LeftDown(webp_r.0 + 4, webp_r.1 + DIALOG_H + 4),
+        t0,
+    );
+    assert_eq!(model.format(), ImgFormat::Jpg);
+    assert!(locked.action.is_none());
+    let cancel = model.handle_event(
+        DialogEvent::LeftDown(btn.0 + 10, btn.1 + DIALOG_H + 10),
+        t0,
+    );
+    assert_eq!(cancel.action, Some(ConvertImageAction::CancelConvert));
     let (w, h) = model.device_size();
     let mut buf = vec![0u32; (w * h) as usize];
     model.render_into(&mut buf, w, h);
     assert!(buf.iter().any(|&p| p != 0));
-    model.set_result(Ok(std::path::PathBuf::from(r"C:\shots\hero.flashrail.webp")));
+    model.set_result(Ok(std::path::PathBuf::from(r"C:\shots\hero.flashrail.jpg")));
     assert!(!model.converting());
     let esc = model.handle_event(DialogEvent::Escape, t0);
     assert!(esc.close);

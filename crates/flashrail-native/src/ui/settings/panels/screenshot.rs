@@ -14,8 +14,9 @@ use gpui_kit::{div, prelude::*, px, rgb, ClickEvent, Context, Div, Hsla, SharedS
 
 use crate::ui::guard::guard;
 use crate::ui::settings::controls::{
-    disclosure_row, key_recorder, notice_banner, section, segmented, select_trigger,
-    spectral_slider, text_field, toggle, SegmentedOption, SelectOption, CONTROL_RADIUS,
+    disclosure_group, disclosure_row, key_recorder, notice_banner, section, segmented,
+    select_trigger, spectral_slider, text_field, toggle, SegmentedOption, SelectOption,
+    CONTROL_RADIUS,
 };
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::tokens::CONTROL_HEIGHT;
@@ -471,7 +472,14 @@ pub fn render(
                 let next = chosen.to_string();
                 if let Some(v) = e_switch.upgrade() {
                     v.update(cx, |view, cx| {
-                        view.update_prefs(|p| p.screenshot.capture.switch_key = next, cx);
+                        view.update_prefs(
+                            |p| {
+                                p.screenshot.capture.switch_key = next.clone();
+                                p.screenshot.capture.scroll_switch_key = next.clone();
+                                p.screenshot.capture.qr_switch_key = next;
+                            },
+                            cx,
+                        );
                     });
                 }
             },
@@ -653,12 +661,16 @@ pub fn render(
     let rec_quality_row = view.row_anchor(
         RowAnchor::ScreenshotRecordQuality,
         "Quality",
-        Some("Visual detail versus file size.".into()),
+        Some(if is_gif {
+            "GIF sets its size by frame rate.".into()
+        } else {
+            "Visual detail versus file size.".into()
+        }),
         segmented(
             "screenshot-record-quality",
             &quality_opts,
             quality_val,
-            false,
+            is_gif,
             &t,
             move |chosen, _, cx| {
                 let next = chosen.to_string();
@@ -671,7 +683,7 @@ pub fn render(
         )
         .into_any_element(),
         narrow,
-        false,
+        is_gif,
     );
 
     let sound_val = match rec.sound.trim().to_ascii_lowercase().as_str() {
@@ -728,6 +740,7 @@ pub fn render(
     );
 
     let mics_looking = view.screenshot_mics_loading && view.screenshot_mics.is_none();
+    let mics_error = view.screenshot_mics_error.as_deref();
     let mics_devices = view
         .screenshot_mics
         .as_ref()
@@ -738,6 +751,8 @@ pub fn render(
         && !mics_devices.iter().any(|m| m.id == rec.mic_id);
     let mic_hint: SharedString = if is_gif {
         "GIF has no sound.".into()
+    } else if let Some(err) = mics_error.filter(|_| !mics_looking) {
+        format!("Couldn't check microphones: {err}").into()
     } else if mic_missing {
         "Not connected, so Windows default is used.".into()
     } else {
@@ -788,7 +803,7 @@ pub fn render(
             .is_some_and(|o| o.key.as_ref() == SELECT_RECORD_MIC);
         let selected: SharedString = rec.mic_id.clone().into();
         let e_mic = cx.entity().downgrade();
-        select_trigger(
+        let trigger = select_trigger(
             "screenshot-record-mic",
             SELECT_RECORD_MIC.into(),
             current_label,
@@ -805,8 +820,28 @@ pub fn render(
                     });
                 }
             },
-        )
-        .into_any_element()
+        );
+        if mics_error.is_some() && !is_gif {
+            let e_retry_mics = cx.entity().downgrade();
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .child(view.panel_button(
+                    "screenshot-mics-retry",
+                    "Try again",
+                    move |_, cx| {
+                        if let Some(v) = e_retry_mics.upgrade() {
+                            v.update(cx, |view, cx| view.retry_screenshot_mics(cx));
+                        }
+                    },
+                ))
+                .child(trigger)
+                .into_any_element()
+        } else {
+            trigger.into_any_element()
+        }
     };
     let rec_mic_row = view.row_anchor(
         RowAnchor::ScreenshotRecordMic,
@@ -1243,15 +1278,18 @@ pub fn render(
             !is_gif,
         );
 
-        recording_rows.push(rec_size_row.into_any_element());
-        recording_rows.push(rec_cd_row.into_any_element());
-        recording_rows.push(rec_clicks_row.into_any_element());
-        recording_rows.push(rec_area_row.into_any_element());
-        recording_rows.push(rec_encoder_row.into_any_element());
-        recording_rows.push(rec_kbps_row.into_any_element());
-        recording_rows.push(rec_tracks_row.into_any_element());
-        recording_rows.push(rec_cursor_row.into_any_element());
-        recording_rows.push(rec_gif_w_row.into_any_element());
+        let more_rows = vec![
+            rec_size_row.into_any_element(),
+            rec_cd_row.into_any_element(),
+            rec_clicks_row.into_any_element(),
+            rec_area_row.into_any_element(),
+            rec_encoder_row.into_any_element(),
+            rec_kbps_row.into_any_element(),
+            rec_tracks_row.into_any_element(),
+            rec_cursor_row.into_any_element(),
+            rec_gif_w_row.into_any_element(),
+        ];
+        recording_rows.push(disclosure_group(more_rows, &t).into_any_element());
     }
 
     let recording_section = section(
@@ -1637,7 +1675,16 @@ pub fn render(
                 if let Some(v) = e_tool.upgrade() {
                     let tool = chosen.to_string();
                     v.update(cx, |view, cx| {
-                        view.update_prefs(|p| p.screenshot.tool = tool, cx);
+                        view.update_prefs(
+                            |p| {
+                                p.screenshot.tool = tool.clone();
+                                p.screenshot.capture.last_tool =
+                                    flashrail_core::markup::Tool::from_pref(&tool)
+                                        .name()
+                                        .to_owned();
+                            },
+                            cx,
+                        );
                     });
                 }
             },
@@ -1682,7 +1729,20 @@ pub fn render(
                 }))
                 .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                     guard("settings screenshot colour pick", || {
-                        view.update_prefs(|p| p.screenshot.colour = hex_str.to_string(), cx);
+                        view.update_prefs(
+                            |p| {
+                                p.screenshot.colour = hex_str.to_string();
+                                if let Some(rgba) = flashrail_core::markup::Rgba::from_hex(hex_str) {
+                                    let argb = rgba.to_argb();
+                                    for (name, style) in &mut p.screenshot.capture.tool_styles {
+                                        if name != "Marker" {
+                                            style.color_argb = argb;
+                                        }
+                                    }
+                                }
+                            },
+                            cx,
+                        );
                     })
                 }))
                 .child(div().size_full().rounded(px(11.0)).bg(fill)),
@@ -1717,7 +1777,13 @@ pub fn render(
                 let n = next.round().clamp(1.0, 20.0) as u32;
                 if let Some(v) = e_step.upgrade() {
                     v.update(cx, |view, cx| {
-                        view.update_prefs(|p| p.screenshot.step_from = n, cx);
+                        view.update_prefs(
+                            |p| {
+                                p.screenshot.step_from = n;
+                                p.screenshot.step_start = n;
+                            },
+                            cx,
+                        );
                     });
                 }
             },
@@ -1746,7 +1812,17 @@ pub fn render(
                 let w = next.round().clamp(1.0, 12.0) as u32;
                 if let Some(v) = e_weight.upgrade() {
                     v.update(cx, |view, cx| {
-                        view.update_prefs(|p| p.screenshot.weight = w, cx);
+                        view.update_prefs(
+                            |p| {
+                                p.screenshot.weight = w;
+                                for (name, style) in &mut p.screenshot.capture.tool_styles {
+                                    if name != "Marker" {
+                                        style.thickness = w as f32;
+                                    }
+                                }
+                            },
+                            cx,
+                        );
                     });
                 }
             },
@@ -1754,35 +1830,6 @@ pub fn render(
         .into_any_element(),
         narrow,
         false,
-    );
-
-    let e_fill = cx.entity().downgrade();
-    let fill_row = crate::ui::settings::controls::row(
-        None,
-        None,
-        None,
-        None,
-        "Filled shapes",
-        Some("Start boxes and ellipses filled solid rather than outlined.".into()),
-        toggle(
-            "screenshot-filled-shapes",
-            shot.fill,
-            false,
-            &t,
-            move |next, _, cx| {
-                if let Some(v) = e_fill.upgrade() {
-                    v.update(cx, |view, cx| {
-                        view.update_prefs(|p| p.screenshot.fill = next, cx);
-                    });
-                }
-            },
-        )
-        .into_any_element(),
-        narrow,
-        false,
-        view.reduce_motion,
-        false,
-        &t,
     );
 
     let editor_section = section(
@@ -1793,7 +1840,6 @@ pub fn render(
             colour_row.into_any_element(),
             step_row.into_any_element(),
             weight_row.into_any_element(),
-            fill_row.into_any_element(),
         ],
         &t,
     );

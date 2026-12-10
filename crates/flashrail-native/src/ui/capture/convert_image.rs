@@ -31,7 +31,7 @@ pub const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "gi
 
 /// Helper copy for the Quality row when active vs dimmed.
 pub const QUALITY_HELPER_LIT: &str = "Smaller file at lower values";
-pub const QUALITY_HELPER_DIMMED: &str = "PNG and BMP keep every pixel";
+pub const QUALITY_HELPER_DIMMED: &str = "PNG, WEBP, and BMP keep every pixel";
 pub const SIZE_HELPER: &str = "Can only shrink";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -70,7 +70,7 @@ impl ImgFormat {
 
     /// Whether the Quality slider applies to this format.
     pub fn has_quality(self) -> bool {
-        matches!(self, ImgFormat::Jpg | ImgFormat::Webp)
+        matches!(self, ImgFormat::Jpg)
     }
 
     pub fn kind(self) -> PictureKind {
@@ -148,6 +148,7 @@ pub enum ConvertImageAction {
         quality: u8,
         divisor: Option<u32>,
     },
+    CancelConvert,
 }
 
 /// Result of feeding one event into [`ConvertImageModel`].
@@ -255,6 +256,7 @@ impl ConvertImageModel {
     }
 
     pub fn set_working(&mut self, now: Instant) {
+        self.dragging = false;
         self.status = Status::Working(now);
     }
 
@@ -295,7 +297,9 @@ impl ConvertImageModel {
             }
             ShellInput::Moved { strip_changed } => {
                 let mut changed = strip_changed;
-                if self.dragging {
+                if self.status.working() {
+                    self.dragging = false;
+                } else if self.dragging {
                     changed |= self.quality_follows_pointer();
                 }
                 let now_hot = self.control_at(self.shell.cursor);
@@ -353,13 +357,19 @@ impl ConvertImageModel {
     }
 
     fn control_at(&self, p: (i32, i32)) -> Option<Control> {
-        if !self.status.working() && inside(convert_button(CARD), p) {
+        if inside(convert_button(CARD), p) {
             return Some(Control::Convert);
+        }
+        if self.status.working() {
+            return None;
         }
         self.form.hit(p, |c| applies(self.format, c))
     }
 
     fn press(&mut self, control: Control) -> Option<ConvertImageAction> {
+        if self.status.working() {
+            return (control == Control::Convert).then_some(ConvertImageAction::CancelConvert);
+        }
         match control {
             Control::Source if !self.picking => {
                 self.picking = true;
@@ -431,6 +441,7 @@ pub struct Shown<'a> {
 
 pub fn paint_body(page: &mut Page, form: &Form<Control>, s: &Shown<'_>) {
     let right = form.right();
+    let working = s.status.working();
     form.paint(page, |page, row| match row.ctls.first().map(|&(c, _)| c) {
         Some(Control::Source) => {
             draw_file_row(
@@ -439,7 +450,8 @@ pub fn paint_body(page: &mut Page, form: &Form<Control>, s: &Shown<'_>) {
                 right,
                 s.source,
                 "No image chosen",
-                s.hot == Some(Control::Source),
+                !working && s.hot == Some(Control::Source),
+                working,
             );
         }
         Some(Control::Format(_)) => {
@@ -458,7 +470,7 @@ pub fn paint_body(page: &mut Page, form: &Form<Control>, s: &Shown<'_>) {
                 Control::Format(s.format),
                 s.hot,
                 None,
-                false,
+                working,
             );
         }
         Some(Control::Resize(_)) => {
@@ -477,11 +489,11 @@ pub fn paint_body(page: &mut Page, form: &Form<Control>, s: &Shown<'_>) {
                 Control::Resize(s.resize),
                 s.hot,
                 Some(SIZE_HELPER),
-                false,
+                working,
             );
         }
         Some(Control::Quality) => {
-            let lit = applies(s.format, Control::Quality);
+            let lit = !working && applies(s.format, Control::Quality);
             let grip = if !lit {
                 Grip::Rest
             } else if s.dragging {
@@ -499,7 +511,7 @@ pub fn paint_body(page: &mut Page, form: &Form<Control>, s: &Shown<'_>) {
         page,
         CARD,
         s.hot == Some(Control::Convert),
-        s.status.working(),
+        working,
     );
     s.status.paint(page, CARD);
 }
@@ -713,7 +725,7 @@ impl<C: Copy + PartialEq> Form<C> {
 
 pub fn convert_button(card: (u32, u32)) -> Rect {
     (
-        card.0 as i32 - EDGE - CONVERT_W,
+        card.0 as i32 - EDGE - CONVERT_W - 2,
         card.1 as i32 - EDGE - BTN_H,
         CONVERT_W,
         BTN_H,
@@ -721,14 +733,12 @@ pub fn convert_button(card: (u32, u32)) -> Rect {
 }
 
 pub fn convert_button_on(page: &mut Page, card: (u32, u32), hovered: bool, working: bool) {
-    let state = if working {
-        State::Disabled
-    } else if hovered {
-        State::Hover
+    let state = if hovered { State::Hover } else { State::Rest };
+    if working {
+        page.button(convert_button(card), "Cancel", false, state);
     } else {
-        State::Rest
-    };
-    page.button(convert_button(card), "Convert", true, state);
+        page.button(convert_button(card), "Convert", true, state);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -768,6 +778,7 @@ pub fn draw_file_row<C>(
     chosen: Option<&Path>,
     placeholder: &str,
     hovered: bool,
+    disabled: bool,
 ) {
     let mid = row.rect.1 + row.rect.3 / 2;
     let w = ghost_w("Browse...");
@@ -778,13 +789,15 @@ pub fn draw_file_row<C>(
         Some(path) => (path.as_str(), text::SUBLINE),
         None => (placeholder, text::HINT),
     };
-    page.row_words(row.rect, row.label, Some(helper), false);
-    page.button(
-        browse,
-        "Browse...",
-        false,
-        if hovered { State::Hover } else { State::Rest },
-    );
+    page.row_words(row.rect, row.label, Some(helper), disabled);
+    let state = if disabled {
+        State::Disabled
+    } else if hovered {
+        State::Hover
+    } else {
+        State::Rest
+    };
+    page.button(browse, "Browse...", false, state);
 }
 
 /// Outcome / progress status shown beside the Convert button.
@@ -959,10 +972,7 @@ mod tests {
             f.hit(p, |c| applies(ImgFormat::Jpg, c)),
             Some(Control::Quality)
         );
-        assert_eq!(
-            f.hit(p, |c| applies(ImgFormat::Webp, c)),
-            Some(Control::Quality)
-        );
+        assert!(f.hit(p, |c| applies(ImgFormat::Webp, c)).is_none());
         assert!(f.hit(p, |c| applies(ImgFormat::Png, c)).is_none());
         assert!(f.hit(p, |c| applies(ImgFormat::Bmp, c)).is_none());
         let png = f.rect_of(Control::Format(ImgFormat::Png)).unwrap();
@@ -970,18 +980,18 @@ mod tests {
 
         assert_eq!(
             quality_helper(ImgFormat::Png),
-            "PNG and BMP keep every pixel"
-        );
-        assert_eq!(
-            quality_helper(ImgFormat::Bmp),
-            "PNG and BMP keep every pixel"
-        );
-        assert_eq!(
-            quality_helper(ImgFormat::Jpg),
-            "Smaller file at lower values"
+            "PNG, WEBP, and BMP keep every pixel"
         );
         assert_eq!(
             quality_helper(ImgFormat::Webp),
+            "PNG, WEBP, and BMP keep every pixel"
+        );
+        assert_eq!(
+            quality_helper(ImgFormat::Bmp),
+            "PNG, WEBP, and BMP keep every pixel"
+        );
+        assert_eq!(
+            quality_helper(ImgFormat::Jpg),
             "Smaller file at lower values"
         );
     }
@@ -1018,8 +1028,12 @@ mod tests {
         assert_eq!(quality_at(left + span + 50, track), Some(100));
         assert_eq!(quality_at(left + (span - 1) / 2, track), Some(50));
         assert_eq!(quality_at(0, (0, 0, 1, 36)), None);
-        assert!(ImgFormat::Jpg.has_quality() && ImgFormat::Webp.has_quality());
-        assert!(!ImgFormat::Png.has_quality() && !ImgFormat::Bmp.has_quality());
+        assert!(ImgFormat::Jpg.has_quality());
+        assert!(
+            !ImgFormat::Png.has_quality()
+                && !ImgFormat::Webp.has_quality()
+                && !ImgFormat::Bmp.has_quality()
+        );
     }
 
     #[test]

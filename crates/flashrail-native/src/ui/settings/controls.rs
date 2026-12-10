@@ -311,6 +311,37 @@ pub fn disclosure_row(
         )
 }
 
+/// Nested container for rows expanded beneath a [`disclosure_row`]: subtle
+/// recessed fill, `2 px` left vertical rail, and `14 px` left inset so the
+/// collapsible hierarchy reads cleanly on every theme.
+pub fn disclosure_group(rows: Vec<AnyElement>, tokens: &SettingsTokens) -> Div {
+    let mut inner = div()
+        .w_full()
+        .border_l_2()
+        .border_color(tokens.control_border_lit)
+        .pl(px(14.0))
+        .flex()
+        .flex_col();
+    let count = rows.len();
+    for (idx, row) in rows.into_iter().enumerate() {
+        inner = inner.child(row);
+        if idx + 1 < count {
+            inner = inner.child(
+                div()
+                    .w_full()
+                    .px(px(ROW_PAD_X))
+                    .child(div().h(px(1.0)).w_full().bg(tokens.row_hairline)),
+            );
+        }
+    }
+    div()
+        .w_full()
+        .bg(tokens.disclosure_bg)
+        .pl(px(ROW_PAD_X))
+        .py(px(4.0))
+        .child(inner)
+}
+
 /// Crisp 13 px vector sidebar-toggle icon for the narrow drawer button (W9-m3).
 pub(crate) fn sidebar_glyph(colour: Hsla) -> impl IntoElement {
     canvas(
@@ -757,7 +788,7 @@ pub fn segmented(
         .gap(px(2.0))
         .p(px(2.0))
         .rounded(px(SECTION_RADIUS))
-        .bg(tokens.control_bg)
+        .bg(tokens.segmented_track)
         .border_1()
         .border_color(tokens.control_border)
         .when(kbd_focused, |this| this.shadow(focus_ring_shadows(tokens)));
@@ -781,9 +812,12 @@ pub fn segmented(
                 FontWeight::NORMAL
             })
             .bg(if active {
-                tokens.control_pressed
+                tokens.segmented_active_bg
             } else {
                 gpui_kit::transparent_black()
+            })
+            .when(active && tokens.segmented_active_border.a > 0.0, |this| {
+                this.border_1().border_color(tokens.segmented_active_border)
             })
             .when(active, |this| {
                 this.shadow(vec![top_bevel_shadow(tokens.top_bevel)])

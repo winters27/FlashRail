@@ -28,12 +28,15 @@ use flashrail_core::update::{Progress as UpdateProgress, UpdateState};
 use gpui_kit::{App, AsyncApp};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Gdi::{
+    RedrawWindow, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
+};
 use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
 use crate::ui::drain::{place_window_between_updates, show_window_between_updates};
 use crate::ui::guard::polled;
 use crate::ui::settings::brain::FakeSettingsBrain;
-use crate::ui::settings::search::PanelId;
+use crate::ui::settings::search::{PanelId, RowAnchor};
 use crate::ui::settings::{open_settings_window, FocusZone, SettingsView};
 use crate::ui::theme;
 
@@ -46,6 +49,8 @@ struct ShotSpec {
     drawer_open: bool,
     search_query: Option<&'static str>,
     focus_panel_control: Option<usize>,
+    anchor: Option<RowAnchor>,
+    screenshot_more_open: bool,
 }
 
 const SHOTS: &[ShotSpec] = &[
@@ -58,6 +63,8 @@ const SHOTS: &[ShotSpec] = &[
         drawer_open: false,
         search_query: None,
         focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
     },
     ShotSpec {
         name: "02_appearance_dark",
@@ -68,6 +75,8 @@ const SHOTS: &[ShotSpec] = &[
         drawer_open: false,
         search_query: None,
         focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
     },
     ShotSpec {
         name: "03_appearance_light",
@@ -78,6 +87,8 @@ const SHOTS: &[ShotSpec] = &[
         drawer_open: false,
         search_query: None,
         focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
     },
     ShotSpec {
         name: "04_shortcuts_keymap",
@@ -88,6 +99,8 @@ const SHOTS: &[ShotSpec] = &[
         drawer_open: false,
         search_query: None,
         focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
     },
     ShotSpec {
         name: "05_files_d332",
@@ -98,6 +111,8 @@ const SHOTS: &[ShotSpec] = &[
         drawer_open: false,
         search_query: None,
         focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
     },
     ShotSpec {
         name: "06_websearch",
@@ -108,6 +123,8 @@ const SHOTS: &[ShotSpec] = &[
         drawer_open: false,
         search_query: None,
         focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
     },
     ShotSpec {
         name: "07_ai_provider",
@@ -118,6 +135,8 @@ const SHOTS: &[ShotSpec] = &[
         drawer_open: false,
         search_query: None,
         focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
     },
     ShotSpec {
         name: "08_dictation",
@@ -128,6 +147,8 @@ const SHOTS: &[ShotSpec] = &[
         drawer_open: false,
         search_query: None,
         focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
     },
     ShotSpec {
         name: "09_about",
@@ -138,6 +159,8 @@ const SHOTS: &[ShotSpec] = &[
         drawer_open: false,
         search_query: None,
         focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
     },
     ShotSpec {
         name: "10_narrow_drawer_search",
@@ -148,6 +171,8 @@ const SHOTS: &[ShotSpec] = &[
         drawer_open: true,
         search_query: Some("theme"),
         focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
     },
     ShotSpec {
         name: "11_keyboard_focus_ring",
@@ -158,6 +183,56 @@ const SHOTS: &[ShotSpec] = &[
         drawer_open: false,
         search_query: None,
         focus_panel_control: Some(1),
+        anchor: None,
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "12_screenshot_dark",
+        panel: PanelId::Screenshot,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 760,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "13_screenshot_expanded_dark",
+        panel: PanelId::Screenshot,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 760,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: Some(RowAnchor::ScreenshotRecordFormat),
+        screenshot_more_open: true,
+    },
+    ShotSpec {
+        name: "14_screenshot_light",
+        panel: PanelId::Screenshot,
+        theme: Theme::FrostLight,
+        width: 1040,
+        height: 760,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "15_screenshot_expanded_light",
+        panel: PanelId::Screenshot,
+        theme: Theme::FrostLight,
+        width: 1040,
+        height: 760,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: Some(RowAnchor::ScreenshotRecordFormat),
+        screenshot_more_open: true,
     },
 ];
 
@@ -276,13 +351,16 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     let target_panel = spec.panel;
                     let want_drawer = spec.drawer_open;
                     let want_search = spec.search_query;
+                    let want_anchor = spec.anchor;
+                    let want_more = spec.screenshot_more_open;
                     let want_focus = spec
                         .focus_panel_control
                         .map(FocusZone::Panel)
                         .unwrap_or(FocusZone::None);
                     let _ = window_handle.update(cx, |_, window, cx| {
                         view_handle.update(cx, |view: &mut SettingsView, cx| {
-                            view.select_panel(target_panel, None, window, cx);
+                            view.select_panel(target_panel, want_anchor, window, cx);
+                            view.set_screenshot_more_recording_open(want_more, cx);
                             view.set_drawer_open_for_preview(want_drawer, cx);
                             view.set_search_query_for_preview(
                                 want_search.unwrap_or(""),
@@ -291,11 +369,44 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                             );
                             view.set_focus_zone_for_preview(want_focus, cx);
                         });
+                        window.refresh();
                     });
 
-                    // Allow GPUI layout, lazy FakeSettingsBrain hydration, and DWM composition to settle.
+                    // Pump Win32 WM_PAINT between GPUI updates so unchanged-size panels,
+                    // lazy FakeSettingsBrain hydration, and two-frame anchor scroll always
+                    // flush to the DXGI swapchain before PrintWindow captures.
                     cx.background_executor()
-                        .timer(Duration::from_millis(420))
+                        .timer(Duration::from_millis(120))
+                        .await;
+                    pump_window_paint(s_hwnd);
+                    let _ = window_handle.update(cx, |_, window, _| {
+                        window.refresh();
+                    });
+                    cx.background_executor()
+                        .timer(Duration::from_millis(120))
+                        .await;
+                    pump_window_paint(s_hwnd);
+                    if want_anchor.is_some() {
+                        let _ = window_handle.update(cx, |_, window, _| {
+                            window.refresh();
+                        });
+                        cx.background_executor()
+                            .timer(Duration::from_millis(120))
+                            .await;
+                        pump_window_paint(s_hwnd);
+                        cx.background_executor()
+                            .timer(Duration::from_millis(1500))
+                            .await;
+                        let _ = window_handle.update(cx, |_, window, _| {
+                            window.refresh();
+                        });
+                        cx.background_executor()
+                            .timer(Duration::from_millis(80))
+                            .await;
+                        pump_window_paint(s_hwnd);
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(180))
                         .await;
 
                     let dest = out_dir.join(format!("{}.png", spec.name));
@@ -336,6 +447,19 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+fn pump_window_paint(hwnd_raw: isize) {
+    let h = HWND(hwnd_raw as *mut core::ffi::c_void);
+    // SAFETY: invalidates and flushes paint on our own Settings window between GPUI updates.
+    unsafe {
+        let _ = RedrawWindow(
+            Some(h),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME,
+        );
+    }
 }
 
 fn capture_window_png(hwnd_raw: isize, dest: &Path) -> Result<(u32, u32), String> {

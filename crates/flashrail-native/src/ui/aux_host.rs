@@ -33,8 +33,9 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_DOWN,
-    VK_ESCAPE, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE,
+    VK_TAB, VK_UP,
 };
 use windows::Win32::UI::Input::{
     GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
@@ -49,12 +50,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IDC_ARROW, IDC_HAND, IDC_SIZEALL, LWA_ALPHA, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_SHOW, SW_SHOWNOACTIVATE, ULW_ALPHA,
     WA_INACTIVE, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT,
-    WM_ACTIVATE, WM_APP, WM_CANCELMODE, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_INPUT, WM_KEYDOWN,
-    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CLIPSIBLINGS,
-    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_POPUP, WS_SYSMENU,
+    WM_ACTIVATE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DPICHANGED,
+    WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSW, WNDPROC, WS_BORDER, WS_CAPTION,
+    WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_POPUP, WS_SYSMENU,
 };
 
 use crate::shell::{Command, NativeShell, Sender};
@@ -457,7 +458,9 @@ pub(crate) unsafe fn cut_to(window: HWND, rects: &[(i32, i32, i32, i32)]) {
         CombineRgn(Some(whole), Some(whole), Some(piece), RGN_OR);
         let _ = DeleteObject(piece.into());
     }
-    SetWindowRgn(window, Some(whole), true);
+    if SetWindowRgn(window, Some(whole), true) == 0 {
+        let _ = DeleteObject(whole.into());
+    }
 }
 
 /// Cuts `window` to `rects` formatted as `(x0, y0, x1, y1)` exclusive bounds in window pixels.
@@ -475,7 +478,9 @@ pub(crate) unsafe fn cut_to_bounds(window: HWND, rects: &[pixels::Rect], redraw:
         CombineRgn(Some(whole), Some(whole), Some(piece), RGN_OR);
         let _ = DeleteObject(piece.into());
     }
-    SetWindowRgn(window, Some(whole), redraw);
+    if SetWindowRgn(window, Some(whole), redraw) == 0 {
+        let _ = DeleteObject(whole.into());
+    }
 }
 
 /// Creates a hidden popup editor window at `origin` with `size`, with no frame, no corner
@@ -637,6 +642,11 @@ impl ForegroundHook {
             )
         };
         if hook.is_invalid() {
+            FOREGROUND_WAKE.with(|w| {
+                if let Ok(mut slot) = w.try_borrow_mut() {
+                    *slot = None;
+                }
+            });
             flashrail_core::say!(
                 "aux_host: no foreground hook; a window coming in front is seen at the next wake"
             );
@@ -648,6 +658,11 @@ impl ForegroundHook {
 
 impl Drop for ForegroundHook {
     fn drop(&mut self) {
+        FOREGROUND_WAKE.with(|w| {
+            if let Ok(mut slot) = w.try_borrow_mut() {
+                *slot = None;
+            }
+        });
         // SAFETY: removes the hook installed by `ForegroundHook::hold`.
         let _ = unsafe { UnhookWinEvent(self.0) };
     }
@@ -714,7 +729,12 @@ impl ToastHost {
             size,
             Some(toast_proc),
         )?;
-        let surface = Surface::new(size).ok_or_else(|| "toast DIB creation failed".to_string())?;
+        let Some(surface) = Surface::new(size) else {
+            unsafe {
+                let _ = DestroyWindow(hwnd(raw));
+            }
+            return Err("toast DIB creation failed".to_string());
+        };
         surface.write(&buf);
         shell.add_toast(raw);
         let _ = exclude_window_from_capture(raw, allow_capture);
@@ -813,7 +833,9 @@ impl ToastHost {
 
     fn step_fade(&self) {
         let now = Instant::now();
-        let Some(o) = toast::opacity(now.saturating_duration_since(self.opened)) else {
+        let Some(o) =
+            toast::opacity_for(now.saturating_duration_since(self.opened), self.notice.warn)
+        else {
             self.close();
             self.send.send(Command::Job(Box::new(|| {})));
             return;
@@ -823,7 +845,7 @@ impl ToastHost {
             self.alpha.set(a);
             set_click_through_opacity(self.raw, a);
         }
-        match toast::next_fade_step(self.opened, now) {
+        match toast::next_fade_step_for(self.opened, now, self.notice.warn) {
             Some(next) => {
                 let ms = timer_ms(now, next);
                 // SAFETY: sets or updates our toast timer on the UI thread.
@@ -864,7 +886,11 @@ unsafe extern "system" fn toast_proc(
             drop(host);
             return unsafe { DefWindowProcW(window, message, wparam, lparam) };
         }
-        let host = unsafe { &*(data as *const ToastHost) };
+        let ptr = data as *const ToastHost;
+        let host = unsafe {
+            Rc::increment_strong_count(ptr);
+            Rc::from_raw(ptr)
+        };
         match message {
             WM_TIMER if wparam.0 == TOAST_TIMER => {
                 host.disarm();
@@ -932,8 +958,12 @@ impl CountdownHost {
             size,
             Some(countdown_proc),
         )?;
-        let surface =
-            Surface::new(size).ok_or_else(|| "countdown DIB creation failed".to_string())?;
+        let Some(surface) = Surface::new(size) else {
+            unsafe {
+                let _ = DestroyWindow(hwnd(raw));
+            }
+            return Err("countdown DIB creation failed".to_string());
+        };
         surface.write(&buf);
         shell.set_countdown(raw);
         if !exclude_window_from_capture(raw, allow_capture) {
@@ -1038,7 +1068,11 @@ unsafe extern "system" fn countdown_proc(
             drop(host);
             return unsafe { DefWindowProcW(window, message, wparam, lparam) };
         }
-        let host = unsafe { &*(data as *const CountdownHost) };
+        let ptr = data as *const CountdownHost;
+        let host = unsafe {
+            Rc::increment_strong_count(ptr);
+            Rc::from_raw(ptr)
+        };
         match message {
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
@@ -1121,7 +1155,12 @@ impl PinHost {
         )?;
         let view = PinView::new(payload, scale);
         let frame = view.render(size.0 as usize, size.1 as usize);
-        let surface = Surface::new(size).ok_or_else(|| "pin DIB creation failed".to_string())?;
+        let Some(surface) = Surface::new(size) else {
+            unsafe {
+                let _ = DestroyWindow(hwnd(raw));
+            }
+            return Err("pin DIB creation failed".to_string());
+        };
         surface.write(&frame);
         shell.add_pin(raw);
         let host = Rc::new(PinHost {
@@ -1355,7 +1394,11 @@ unsafe extern "system" fn pin_proc(
             drop(host);
             return unsafe { DefWindowProcW(window, message, wparam, lparam) };
         }
-        let host = unsafe { &*(data as *const PinHost) };
+        let ptr = data as *const PinHost;
+        let host = unsafe {
+            Rc::increment_strong_count(ptr);
+            Rc::from_raw(ptr)
+        };
         match message {
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
@@ -1530,8 +1573,12 @@ impl ScrollHudHost {
             size,
             Some(scroll_hud_proc),
         )?;
-        let surface =
-            Surface::new(size).ok_or_else(|| "scroll hud DIB creation failed".to_string())?;
+        let Some(surface) = Surface::new(size) else {
+            unsafe {
+                let _ = DestroyWindow(hwnd(raw));
+            }
+            return Err("scroll hud DIB creation failed".to_string());
+        };
         let mut buf = vec![0u32; (size.0 * size.1) as usize];
         model.render_into(&mut buf, size.0 as usize, size.1 as usize, now, false);
         surface.write(&buf);
@@ -1712,7 +1759,11 @@ unsafe extern "system" fn scroll_hud_proc(
             drop(host);
             return unsafe { DefWindowProcW(window, message, wparam, lparam) };
         }
-        let host = unsafe { &*(data as *const ScrollHudHost) };
+        let ptr = data as *const ScrollHudHost;
+        let host = unsafe {
+            Rc::increment_strong_count(ptr);
+            Rc::from_raw(ptr)
+        };
         match message {
             WM_TIMER if wparam.0 == SCROLL_HUD_TIMER => {
                 host.disarm();
@@ -2139,7 +2190,11 @@ unsafe extern "system" fn click_rings_sink_proc(
             drop(host);
             return unsafe { DefWindowProcW(window, message, wparam, lparam) };
         }
-        let host = unsafe { &*(data as *const ClickRingsHost) };
+        let ptr = data as *const ClickRingsHost;
+        let host = unsafe {
+            Rc::increment_strong_count(ptr);
+            Rc::from_raw(ptr)
+        };
         match message {
             WM_INPUT => {
                 if unsafe { raw_mouse_button_down(lparam) } {
@@ -2519,7 +2574,11 @@ unsafe extern "system" fn indicator_proc(
             drop(host);
             return unsafe { DefWindowProcW(window, message, wparam, lparam) };
         }
-        let host = unsafe { &*(data as *const IndicatorHost) };
+        let ptr = data as *const IndicatorHost;
+        let host = unsafe {
+            Rc::increment_strong_count(ptr);
+            Rc::from_raw(ptr)
+        };
         match message {
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
@@ -2643,6 +2702,7 @@ pub(crate) enum GlassEvent {
     RightUp(i32, i32),
     Wheel(i16),
     CancelMode,
+    CaptureChanged,
     CloseRequested,
     DpiChanged(f32),
     Tick,
@@ -2683,6 +2743,7 @@ pub(crate) struct GlassHost<D: GlassDelegate> {
     delegate: RefCell<D>,
     cursor: Cell<GlassCursor>,
     tracking_leave: Cell<bool>,
+    captured: Cell<bool>,
     timer_armed: Cell<bool>,
     topmost: bool,
     shell: Arc<NativeShell>,
@@ -2738,6 +2799,7 @@ impl<D: GlassDelegate> GlassHost<D> {
             delegate: RefCell::new(delegate),
             cursor: Cell::new(GlassCursor::Default),
             tracking_leave: Cell::new(false),
+            captured: Cell::new(false),
             timer_armed: Cell::new(false),
             topmost: spec.topmost,
             shell,
@@ -2857,6 +2919,7 @@ impl<D: GlassDelegate> GlassHost<D> {
                 self.redraw();
             }
             if step.begin_drag {
+                self.captured.set(false);
                 begin_caption_drag(self.raw);
             }
             if step.minimize {
@@ -3027,6 +3090,12 @@ unsafe extern "system" fn glass_proc<D: GlassDelegate>(
                 unsafe { DefWindowProcW(window, message, wparam, lparam) }
             }
             WM_MOUSEMOVE => {
+                if (wparam.0 & 0x0001) == 0 && host.captured.replace(false) {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    host.push(GlassEvent::CaptureChanged);
+                }
                 if !host.tracking_leave.replace(true) {
                     let mut track = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -3048,11 +3117,20 @@ unsafe extern "system" fn glass_proc<D: GlassDelegate>(
                 LRESULT(0)
             }
             WM_LBUTTONDOWN => {
+                host.captured.set(true);
+                unsafe {
+                    SetCapture(window);
+                }
                 let (x, y) = point_from_lparam(lparam);
                 host.push(GlassEvent::LeftDown(x, y));
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
+                if host.captured.replace(false) {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                }
                 let (x, y) = point_from_lparam(lparam);
                 host.push(GlassEvent::LeftUp(x, y));
                 LRESULT(0)
@@ -3099,7 +3177,17 @@ unsafe extern "system" fn glass_proc<D: GlassDelegate>(
                 LRESULT(0)
             }
             WM_CANCELMODE => {
+                if host.captured.replace(false) {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                }
                 host.push(GlassEvent::CancelMode);
+                LRESULT(0)
+            }
+            WM_CAPTURECHANGED => {
+                host.captured.set(false);
+                host.push(GlassEvent::CaptureChanged);
                 LRESULT(0)
             }
             WM_CLOSE => {
@@ -3256,6 +3344,7 @@ impl GlassDelegate for TrayDelegate {
             | GlassEvent::RightUp(_, _)
             | GlassEvent::Wheel(_)
             | GlassEvent::Char(_)
+            | GlassEvent::CaptureChanged
             | GlassEvent::Timer(_) => GlassStep::default(),
         }
     }
@@ -3313,8 +3402,18 @@ impl TrayHost {
             shell.clone(),
             send,
         )?;
-        shell.set_tray(glass.hwnd());
+        if !glass.is_gone() {
+            shell.set_tray(glass.hwnd());
+        }
         Ok(Rc::new(TrayHost { glass }))
+    }
+
+    pub(crate) fn sound(&self) -> Option<Sound> {
+        self.glass.with_delegate(|d| d.model.sound())
+    }
+
+    pub(crate) fn format(&self) -> Option<RecordFormat> {
+        self.glass.with_delegate(|d| d.model.format())
     }
 
     pub(crate) fn hwnd(&self) -> isize {
@@ -3368,7 +3467,9 @@ fn map_glass_to_dialog_event(event: GlassEvent, self_hwnd: isize) -> Option<Dial
         GlassEvent::PointerMoved(x, y) => Some(DialogEvent::PointerMoved(x, y)),
         GlassEvent::PointerLeft => Some(DialogEvent::PointerLeft),
         GlassEvent::LeftDown(x, y) => Some(DialogEvent::LeftDown(x, y)),
-        GlassEvent::LeftUp(_, _) | GlassEvent::CancelMode => Some(DialogEvent::LeftUp),
+        GlassEvent::LeftUp(_, _) | GlassEvent::CancelMode | GlassEvent::CaptureChanged => {
+            Some(DialogEvent::LeftUp)
+        }
         GlassEvent::DpiChanged(scale) => Some(DialogEvent::DpiChanged {
             scale,
             work: chrome::work_area_of_hwnd(self_hwnd),
@@ -3477,7 +3578,9 @@ impl ConvertImageHost {
             shell.clone(),
             send,
         )?;
-        shell.set_convert_image(glass.hwnd());
+        if !glass.is_gone() {
+            shell.set_convert_image(glass.hwnd());
+        }
         Ok(Rc::new(ConvertImageHost { glass }))
     }
 
@@ -3621,7 +3724,9 @@ impl ConvertVideoHost {
             shell.clone(),
             send,
         )?;
-        shell.set_convert_video(glass.hwnd());
+        if !glass.is_gone() {
+            shell.set_convert_video(glass.hwnd());
+        }
         Ok(Rc::new(ConvertVideoHost { glass }))
     }
 
