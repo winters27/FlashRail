@@ -352,6 +352,12 @@ pub(crate) async fn change_preferences(
         crate::tray::apply(core, prefs.general.show_in_tray);
     }
 
+    if previous.screenshot.capture.keep_recent != prefs.screenshot.capture.keep_recent {
+        let _ = core
+            .recent
+            .set_enabled(core, prefs.screenshot.capture.keep_recent);
+    }
+
     // Unconditionally, unlike its neighbours. It is one relaxed store, and a
     // comparison to save it would be the more expensive of the two.
     crate::log::set_level(crate::log_level(prefs.general.detailed_log));
@@ -495,6 +501,31 @@ pub(crate) async fn change_preferences(
             &previous.hotkey.capture_screen,
             &prefs.hotkey.capture_screen,
             Target::CaptureScreen,
+        ),
+        (
+            &previous.screenshot.hotkeys.record,
+            &prefs.screenshot.hotkeys.record,
+            Target::Record,
+        ),
+        (
+            &previous.screenshot.hotkeys.last_region,
+            &prefs.screenshot.hotkeys.last_region,
+            Target::LastRegion,
+        ),
+        (
+            &previous.screenshot.hotkeys.text,
+            &prefs.screenshot.hotkeys.text,
+            Target::ReadText,
+        ),
+        (
+            &previous.screenshot.hotkeys.qr,
+            &prefs.screenshot.hotkeys.qr,
+            Target::ReadQr,
+        ),
+        (
+            &previous.screenshot.hotkeys.scroll,
+            &prefs.screenshot.hotkeys.scroll,
+            Target::ScrollCapture,
         ),
     ];
     for (before, now, target) in keys {
@@ -2145,5 +2176,82 @@ mod merge_tests {
         listed.sort();
         assert_eq!(found, listed);
         assert_eq!(skipped_defaults().len(), SKIPPED_WHEN_DEFAULT.len());
+    }
+
+    #[test]
+    fn toggling_keep_recent_off_calls_recent_set_enabled_and_wipes_disk() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shell = Arc::new(crate::presenter::FakeShell::new());
+        let platform = Arc::new(crate::platform::FakePlatform::new());
+        let startup = Arc::new(crate::startup::FakeStartup::new());
+        let paths = crate::paths::Paths::new(
+            dir.path().to_path_buf(),
+            crate::paths::Install::Development,
+            dir.path(),
+            &crate::paths::workspace_root(),
+        );
+        let core = crate::core::Core::build(
+            crate::core::Config { paths, startup },
+            shell,
+            platform,
+        )
+        .expect("core builds");
+        core.expander.forbid_real_hook(true);
+
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([20, 40, 60, 255]));
+        core.recent.write(core, 1, img).expect("recent write");
+        let before = core.recent.load_entries(core).expect("load before");
+        assert_eq!(before.len(), 1);
+        assert!(core.recent.is_enabled());
+        let recent_dir = dir.path().join("recent");
+        assert!(
+            std::fs::read_dir(&recent_dir)
+                .expect("recent dir exists")
+                .next()
+                .is_some(),
+            "recent capture files must exist before disabling"
+        );
+
+        let mut next = core
+            .threads
+            .handle()
+            .block_on(async { core.prefs.inner.lock().await.clone() });
+        next.hotkey.open.clear();
+        next.hotkey.switcher.clear();
+        next.hotkey.capture.clear();
+        next.hotkey.capture_screen.clear();
+        next.bindings.clear();
+        next.snippets.expand_keywords = false;
+        next.taps = preferences::Taps::default();
+        next.hyper.key = None;
+        next.screenshot.capture.keep_recent = false;
+
+        core.threads
+            .handle()
+            .block_on(set_preferences(core, next.clone()))
+            .expect("disable keep_recent");
+
+        let after = core.recent.load_entries(core).expect("load after");
+        assert!(!core.recent.is_enabled());
+        assert!(after.is_empty(), "disabling keep_recent wipes entries");
+        let remaining_pngs = std::fs::read_dir(&recent_dir)
+            .map(|rd| rd.filter_map(Result::ok).count())
+            .unwrap_or(0);
+        assert_eq!(remaining_pngs, 0, "disabling keep_recent wipes disk folder");
+
+        next.screenshot.capture.keep_recent = true;
+        core.threads
+            .handle()
+            .block_on(set_preferences(core, next))
+            .expect("re-enable keep_recent");
+        let _ = core.recent.load_entries(core).expect("sync re-enable");
+        assert!(core.recent.is_enabled());
+
+        core.workers.close_all();
+        let report = core.threads.stop_all(Instant::now() + Duration::from_secs(5));
+        assert!(report.not_stopped.is_empty(), "{report:?}");
     }
 }

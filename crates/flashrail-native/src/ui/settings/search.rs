@@ -167,7 +167,9 @@ impl PanelId {
             PanelId::Snippets => "Reusable text templates and keyword expansion",
             PanelId::Quicklinks => "Direct URL shortcuts with query placeholders",
             PanelId::Emoji => "Skin tone and default Enter action",
-            PanelId::Screenshot => "Capture hotkeys, editor defaults, and image sharing",
+            PanelId::Screenshot => {
+                "Capture, screen recording, folders, shortcuts, editor defaults, and sharing"
+            }
             PanelId::Ai => "Providers, models, web search, and Windows Hello approval",
             PanelId::Dictation => "Trigger, microphone priority, Whisper engine, and transcripts",
             PanelId::Tts => "System, cloud, and offline Piper voices",
@@ -343,8 +345,39 @@ pub enum RowAnchor {
     // Screenshot
     ScreenshotHotkey,
     ScreenshotScreenHotkey,
+    ScreenshotRecordHotkey,
+    ScreenshotLastRegionHotkey,
+    ScreenshotTextHotkey,
+    ScreenshotQrHotkey,
+    ScreenshotScrollHotkey,
     ScreenshotAfter,
+    ScreenshotCloseAfterCopy,
+    ScreenshotScrollAfter,
     ScreenshotClickWindow,
+    ScreenshotResizableSelection,
+    ScreenshotCaptureCursor,
+    ScreenshotOutputFrame,
+    ScreenshotConfirmOnClose,
+    ScreenshotQrLinks,
+    ScreenshotSwitchKey,
+    ScreenshotRecordFormat,
+    ScreenshotRecordFps,
+    ScreenshotRecordQuality,
+    ScreenshotRecordSound,
+    ScreenshotRecordMic,
+    ScreenshotRecordResolution,
+    ScreenshotRecordCountdown,
+    ScreenshotRecordShowClicks,
+    ScreenshotRecordArea,
+    ScreenshotRecordEncoder,
+    ScreenshotRecordAudioKbps,
+    ScreenshotRecordSeparateTracks,
+    ScreenshotRecordCursor,
+    ScreenshotRecordGifWidth,
+    ScreenshotFolder,
+    ScreenshotFileNames,
+    ScreenshotRecordingsFolder,
+    ScreenshotKeepRecent,
     ScreenshotTool,
     ScreenshotColour,
     ScreenshotStepFrom,
@@ -552,8 +585,39 @@ impl RowAnchor {
             // Screenshot
             ("screenshot", "Screenshot hotkey") => ScreenshotHotkey,
             ("screenshot", "Whole screen hotkey") => ScreenshotScreenHotkey,
+            ("screenshot", "Record screen hotkey") => ScreenshotRecordHotkey,
+            ("screenshot", "Capture last region hotkey") => ScreenshotLastRegionHotkey,
+            ("screenshot", "Extract text hotkey") => ScreenshotTextHotkey,
+            ("screenshot", "Read QR code hotkey") => ScreenshotQrHotkey,
+            ("screenshot", "Scrolling capture hotkey") => ScreenshotScrollHotkey,
             ("screenshot", "Open the editor after taking one") => ScreenshotAfter,
+            ("screenshot", "Close the editor after copying") => ScreenshotCloseAfterCopy,
+            ("screenshot", "After a scrolling capture") => ScreenshotScrollAfter,
             ("screenshot", "Click a window to take it") => ScreenshotClickWindow,
+            ("screenshot", "Resize selection before editing") => ScreenshotResizableSelection,
+            ("screenshot", "Include the mouse pointer") => ScreenshotCaptureCursor,
+            ("screenshot", "Frame") => ScreenshotOutputFrame,
+            ("screenshot", "Confirm before discarding") => ScreenshotConfirmOnClose,
+            ("screenshot", "Links in QR codes") => ScreenshotQrLinks,
+            ("screenshot", "Switch key") => ScreenshotSwitchKey,
+            ("screenshot", "Record as") => ScreenshotRecordFormat,
+            ("screenshot", "Frame rate") => ScreenshotRecordFps,
+            ("screenshot", "Quality") => ScreenshotRecordQuality,
+            ("screenshot", "Sound") => ScreenshotRecordSound,
+            ("screenshot", "Microphone") => ScreenshotRecordMic,
+            ("screenshot", "Resolution") => ScreenshotRecordResolution,
+            ("screenshot", "Countdown") => ScreenshotRecordCountdown,
+            ("screenshot", "Highlight clicks") => ScreenshotRecordShowClicks,
+            ("screenshot", "Capture area") => ScreenshotRecordArea,
+            ("screenshot", "Encoder") => ScreenshotRecordEncoder,
+            ("screenshot", "Sound quality") => ScreenshotRecordAudioKbps,
+            ("screenshot", "Separate tracks") => ScreenshotRecordSeparateTracks,
+            ("screenshot", "Include cursor in recording") => ScreenshotRecordCursor,
+            ("screenshot", "GIF width") => ScreenshotRecordGifWidth,
+            ("screenshot", "Screenshots folder") => ScreenshotFolder,
+            ("screenshot", "File names") => ScreenshotFileNames,
+            ("screenshot", "Recordings folder") => ScreenshotRecordingsFolder,
+            ("screenshot", "Keep the last 10 captures") => ScreenshotKeepRecent,
             ("screenshot", "Tool") => ScreenshotTool,
             ("screenshot", "Colour") => ScreenshotColour,
             ("screenshot", "Badges start at") => ScreenshotStepFrom,
@@ -744,8 +808,39 @@ impl RowAnchor {
 
             ScreenshotHotkey
             | ScreenshotScreenHotkey
+            | ScreenshotRecordHotkey
+            | ScreenshotLastRegionHotkey
+            | ScreenshotTextHotkey
+            | ScreenshotQrHotkey
+            | ScreenshotScrollHotkey
             | ScreenshotAfter
+            | ScreenshotCloseAfterCopy
+            | ScreenshotScrollAfter
             | ScreenshotClickWindow
+            | ScreenshotResizableSelection
+            | ScreenshotCaptureCursor
+            | ScreenshotOutputFrame
+            | ScreenshotConfirmOnClose
+            | ScreenshotQrLinks
+            | ScreenshotSwitchKey
+            | ScreenshotRecordFormat
+            | ScreenshotRecordFps
+            | ScreenshotRecordQuality
+            | ScreenshotRecordSound
+            | ScreenshotRecordMic
+            | ScreenshotRecordResolution
+            | ScreenshotRecordCountdown
+            | ScreenshotRecordShowClicks
+            | ScreenshotRecordArea
+            | ScreenshotRecordEncoder
+            | ScreenshotRecordAudioKbps
+            | ScreenshotRecordSeparateTracks
+            | ScreenshotRecordCursor
+            | ScreenshotRecordGifWidth
+            | ScreenshotFolder
+            | ScreenshotFileNames
+            | ScreenshotRecordingsFolder
+            | ScreenshotKeepRecent
             | ScreenshotTool
             | ScreenshotColour
             | ScreenshotStepFrom
@@ -810,6 +905,23 @@ impl RowAnchor {
 
             AboutVersion | AboutUpdates | AboutLicence => PanelId::About,
         }
+    }
+
+    /// Whether this anchor lives inside the Screenshot panel's "More recording options" disclosure.
+    pub const fn in_more_recording_options(self) -> bool {
+        use RowAnchor::*;
+        matches!(
+            self,
+            ScreenshotRecordResolution
+                | ScreenshotRecordCountdown
+                | ScreenshotRecordShowClicks
+                | ScreenshotRecordArea
+                | ScreenshotRecordEncoder
+                | ScreenshotRecordAudioKbps
+                | ScreenshotRecordSeparateTracks
+                | ScreenshotRecordCursor
+                | ScreenshotRecordGifWidth
+        )
     }
 }
 

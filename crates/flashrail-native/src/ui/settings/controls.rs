@@ -216,6 +216,101 @@ fn caret_glyph(up: bool, colour: Hsla) -> impl IntoElement {
     .flex_none()
 }
 
+/// Crisp 12 px vector disclosure chevron pointing right when collapsed and down when open.
+fn disclosure_chevron(open: bool, colour: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let unit = bounds.size.width / 12.0;
+            let at = |x: f32, y: f32| point(bounds.origin.x + unit * x, bounds.origin.y + unit * y);
+            let mut stroke = PathBuilder::stroke(unit * 1.45);
+            if open {
+                stroke.move_to(at(2.8, 4.4));
+                stroke.line_to(at(6.0, 7.6));
+                stroke.line_to(at(9.2, 4.4));
+            } else {
+                stroke.move_to(at(4.4, 2.8));
+                stroke.line_to(at(7.6, 6.0));
+                stroke.line_to(at(4.4, 9.2));
+            }
+            if let Ok(path) = stroke.build() {
+                window.paint_path(path, colour);
+            }
+        },
+    )
+    .size(px(12.0))
+    .flex_none()
+}
+
+/// Labeled expandable disclosure row for placing advanced options behind a clean toggle.
+pub fn disclosure_row(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    hint: Option<SharedString>,
+    open: bool,
+    tokens: &SettingsTokens,
+    on_toggle: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let cb = Rc::new(on_toggle);
+    let cb_kbd = cb.clone();
+    let kbd_focused =
+        register_kbd_control(Some(Rc::new(move |window, cx| cb_kbd(window, cx))), None);
+    let mut text_col = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            div()
+                .text_size(px(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(tokens.text_primary)
+                .child(label.into()),
+        );
+    if let Some(hint_text) = hint {
+        text_col = text_col.child(
+            div()
+                .text_size(px(11.5))
+                .line_height(px(16.0))
+                .text_color(tokens.text_secondary)
+                .child(hint_text),
+        );
+    }
+
+    div()
+        .id(id)
+        .w_full()
+        .min_h(px(40.0))
+        .px(px(ROW_PAD_X))
+        .py(px(9.0))
+        .cursor_pointer()
+        .when(kbd_focused, |this| this.shadow(focus_ring_shadows(tokens)))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .on_click(move |_: &ClickEvent, window, cx| {
+            guard("settings disclosure toggle", || cb(window, cx))
+        })
+        .child(text_col)
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tokens.text_muted)
+                        .child(if open { "Hide" } else { "Show" }),
+                )
+                .child(disclosure_chevron(open, tokens.text_secondary)),
+        )
+}
+
 /// Crisp 13 px vector sidebar-toggle icon for the narrow drawer button (W9-m3).
 pub(crate) fn sidebar_glyph(colour: Hsla) -> impl IntoElement {
     canvas(
@@ -1191,6 +1286,278 @@ pub fn slider(
         )
 }
 
+/// Non-round Spectral Monochrome precision slider (sharp 2 px radius bar and crisp
+/// vertical-bar thumb) so panels using Spectral sliders stay crisp without altering
+/// existing round-thumb sliders in unrelated Settings panels.
+#[allow(clippy::too_many_arguments)]
+pub fn spectral_slider(
+    id_prefix: &'static str,
+    value: f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    readout: impl Into<SharedString>,
+    disabled: bool,
+    focus_handle: Option<&FocusHandle>,
+    tokens: &SettingsTokens,
+    on_change: impl Fn(f32, &mut Window, &mut App) + Clone + 'static,
+) -> Div {
+    let span = (max - min).max(f32::EPSILON);
+    let ratio = ((value - min) / span).clamp(0.0, 1.0);
+    let track_width = 144.0f32;
+    let fill_width = (track_width * ratio).clamp(0.0, track_width);
+    let dec_val = (value - step).clamp(min, max);
+    let inc_val = (value + step).clamp(min, max);
+    let cb_dec = on_change.clone();
+    let cb_inc = on_change.clone();
+    let cb_down = on_change.clone();
+    let cb_drag = on_change.clone();
+    let cb_kbd = on_change.clone();
+    let cb_key = on_change;
+
+    let kbd_focused = if disabled {
+        false
+    } else {
+        register_kbd_control(
+            None,
+            Some(Rc::new(move |delta, window, cx| {
+                let target = (value + delta as f32 * step).clamp(min, max);
+                if (target - value).abs() > f32::EPSILON {
+                    cb_kbd(target, window, cx);
+                }
+            })),
+        )
+    };
+
+    let track_bounds = Rc::new(Cell::new((0.0f32, track_width)));
+    let capture_bounds = track_bounds.clone();
+    let down_bounds = track_bounds;
+
+    let step_btn =
+        |suffix: &'static str, glyph: &'static str, target: f32, cb: SliderStepCallback| {
+            div()
+                .id(SharedString::from(format!("{id_prefix}-{suffix}")))
+                .w(px(22.0))
+                .h(px(22.0))
+                .rounded(px(CONTROL_RADIUS))
+                .bg(tokens.control_bg)
+                .border_1()
+                .border_color(tokens.control_border)
+                .shadow(vec![top_bevel_shadow(tokens.top_bevel)])
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.0))
+                .text_color(if disabled {
+                    tokens.text_muted
+                } else {
+                    tokens.text_primary
+                })
+                .when(!disabled, |this| {
+                    this.cursor_pointer()
+                        .on_click(move |_: &ClickEvent, window, cx| {
+                            guard("settings spectral slider step", || {
+                                if (target - value).abs() > f32::EPSILON {
+                                    cb(target, window, cx);
+                                }
+                            })
+                        })
+                })
+                .child(glyph)
+        };
+
+    let track_tracker = canvas(
+        move |bounds, _, _| {
+            capture_bounds.set((f32::from(bounds.origin.x), f32::from(bounds.size.width)));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+
+    let well_inset = BoxShadow {
+        color: if tokens.light {
+            gpui_kit::hsla(0.0, 0.0, 0.0, 0.14)
+        } else {
+            gpui_kit::hsla(0.0, 0.0, 0.0, 0.42)
+        },
+        offset: point(px(0.0), px(1.0)),
+        blur_radius: px(2.0),
+        spread_radius: px(0.0),
+        inset: true,
+    };
+
+    let thumb_w = 8.0f32;
+    let thumb_left = (fill_width - thumb_w * 0.5).clamp(0.0, track_width - thumb_w);
+    let mut track = div()
+        .id(SharedString::from(format!("{id_prefix}-track")))
+        .relative()
+        .w(px(track_width))
+        .h(px(20.0))
+        .rounded(px(2.0))
+        .when(kbd_focused, |this| this.shadow(focus_ring_shadows(tokens)))
+        .flex()
+        .items_center()
+        .child(track_tracker)
+        .child(
+            div()
+                .w_full()
+                .h(px(4.0))
+                .rounded(px(2.0))
+                .bg(tokens.switch_off_track)
+                .border_1()
+                .border_color(tokens.control_border)
+                .shadow(vec![well_inset])
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(px(fill_width))
+                        .rounded(px(1.5))
+                        .bg(if disabled {
+                            tokens.text_muted
+                        } else {
+                            tokens.accent
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(thumb_left))
+                .w(px(thumb_w))
+                .h(px(16.0))
+                .rounded(px(2.0))
+                .bg(if disabled {
+                    tokens.text_muted
+                } else if tokens.light {
+                    gpui_kit::rgb(0xFFFFFF).into()
+                } else {
+                    tokens.text_primary
+                })
+                .border_1()
+                .border_color(if disabled {
+                    tokens.control_border
+                } else {
+                    tokens.control_border_lit
+                })
+                .shadow(vec![
+                    top_bevel_shadow(tokens.top_bevel),
+                    BoxShadow {
+                        color: tokens.popover_shadow.opacity(0.45),
+                        offset: point(px(0.0), px(1.0)),
+                        blur_radius: px(2.0),
+                        spread_radius: px(0.0),
+                        inset: false,
+                    },
+                ]),
+        );
+
+    if let Some(fh) = focus_handle {
+        track = track.track_focus(fh);
+    }
+
+    if !disabled {
+        let focus_on_click = focus_handle.cloned();
+        track = track
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                move |event: &MouseDownEvent, window, cx| {
+                    guard("settings spectral slider track down", || {
+                        if let Some(fh) = &focus_on_click {
+                            window.focus(fh, cx);
+                        }
+                        let (left, width) = down_bounds.get();
+                        let next = slider_value_from_x(
+                            f32::from(event.position.x),
+                            left,
+                            width,
+                            min,
+                            max,
+                            step,
+                        );
+                        if (next - value).abs() > f32::EPSILON {
+                            cb_down(next, window, cx);
+                        }
+                    })
+                },
+            )
+            .on_drag(SliderDrag(id_prefix), |_, _, _, cx| {
+                guard("settings spectral slider drag start", || {
+                    cx.new(|_| EmptyView)
+                })
+            })
+            .on_drag_move::<SliderDrag>(move |drag: &DragMoveEvent<SliderDrag>, window, cx| {
+                guard("settings spectral slider track drag", || {
+                    if drag.drag(cx).0 == id_prefix {
+                        let next = slider_value_from_x(
+                            f32::from(drag.event.position.x),
+                            f32::from(drag.bounds.origin.x),
+                            f32::from(drag.bounds.size.width),
+                            min,
+                            max,
+                            step,
+                        );
+                        if (next - value).abs() > f32::EPSILON {
+                            cb_drag(next, window, cx);
+                        }
+                    }
+                })
+            })
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                guard("settings spectral slider key", || {
+                    let next = match event.keystroke.key.to_ascii_lowercase().as_str() {
+                        "left" | "arrowleft" | "down" | "arrowdown" => {
+                            Some((value - step).clamp(min, max))
+                        }
+                        "right" | "arrowright" | "up" | "arrowup" => {
+                            Some((value + step).clamp(min, max))
+                        }
+                        "home" => Some(min),
+                        "end" => Some(max),
+                        "pageup" => Some((value + step * 5.0).clamp(min, max)),
+                        "pagedown" => Some((value - step * 5.0).clamp(min, max)),
+                        _ => None,
+                    };
+                    if let Some(target) = next {
+                        cx.stop_propagation();
+                        if (target - value).abs() > f32::EPSILON {
+                            cb_key(target, window, cx);
+                        }
+                    }
+                })
+            });
+    }
+
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(step_btn("dec", "\u{2212}", dec_val, Box::new(cb_dec)))
+        .child(track)
+        .child(step_btn("inc", "+", inc_val, Box::new(cb_inc)))
+        .child(
+            div()
+                .min_w(px(SLIDER_READOUT_WIDTH + 8.0))
+                .h(px(22.0))
+                .px(px(6.0))
+                .rounded(px(KEYCAP_RADIUS))
+                .bg(tokens.control_bg)
+                .border_1()
+                .border_color(tokens.control_border)
+                .flex()
+                .items_center()
+                .justify_end()
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(tokens.text_secondary)
+                .child(readout.into()),
+        )
+}
+
 /// `TextField` control: styled Spectral well wrapping
 /// `gpui_kit::base::input::Input`, supporting secret reveal toggle, monospace
 /// font, and inline error messaging.
@@ -1404,6 +1771,7 @@ pub fn validate_recorded_chord(key_id: &str, chord: &str) -> Result<(), String> 
     let is_fn_key = base.len() >= 2
         && (base.starts_with('F') || base.starts_with('f'))
         && base[1..].chars().all(|c| c.is_ascii_digit());
+    let is_print_screen = base.eq_ignore_ascii_case("printscreen");
     let is_bare_printable =
         mods.is_empty() && (base.len() == 1 || base.eq_ignore_ascii_case("space"));
 
@@ -1422,7 +1790,7 @@ pub fn validate_recorded_chord(key_id: &str, chord: &str) -> Result<(), String> 
                 "Add Ctrl or Alt so typing in the launcher search field still works.".to_string(),
             );
         }
-    } else if !is_dictation_finish_cancel && mods.is_empty() && !is_fn_key {
+    } else if !is_dictation_finish_cancel && mods.is_empty() && !is_fn_key && !is_print_screen {
         return Err("Include at least one modifier (Ctrl, Alt, Shift, or Win).".to_string());
     }
     Ok(())

@@ -275,3 +275,169 @@ fn w93_emoji_widgets_coordinate_validation_and_screenshot_deep_scroll(cx: &mut T
         "jumping to deep ScreenshotUploadJsonPath anchor must scroll viewport down (got {scroll_y})"
     );
 }
+
+#[gpui::test]
+fn card7f_screenshot_panel_disclosure_mics_probe_retry_hotkeys_and_search(
+    cx: &mut TestAppContext,
+) {
+    use flashrail_core::record::contract::{EncoderKind, Mic, MicList, ProbeResult, ProbeStatus};
+
+    let (mic_tx, mic_rx) = async_channel::bounded::<()>(1);
+    let brain = Arc::new(FakeSettingsBrain::new());
+    brain.with_state(|s| {
+        s.record_mics_gate = Some(mic_rx);
+        s.record_mics = MicList {
+            mics: vec![Mic {
+                id: "mic-1".into(),
+                name: "USB Studio Mic".into(),
+                is_default: true,
+            }],
+            default_id: Some("mic-1".into()),
+        };
+        s.record_probe = ProbeResult {
+            encoder: EncoderKind::Libx264,
+            status: ProbeStatus::Failed,
+        };
+        s.prefs.hotkey.capture = "PrintScreen".into();
+        s.recording_active = true;
+    });
+    let harness = open_productivity_harness(cx, brain);
+
+    // Open Screenshot panel: "More recording options" starts collapsed, mic probe is in flight.
+    harness.cx.update(|window, cx| {
+        harness
+            .view
+            .update(cx, |view, cx| view.select_panel(PanelId::Screenshot, None, window, cx));
+    });
+    harness.cx.run_until_parked();
+    harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert!(
+        !harness
+            .view
+            .read_with(harness.cx, |v, _| v.screenshot_more_recording_open()),
+        "More recording options must start collapsed"
+    );
+    assert!(
+        harness
+            .view
+            .read_with(harness.cx, |v, _| v.screenshot_mics_loading()),
+        "Mic dropdown must stay in 'Looking for microphones...' while async probe runs"
+    );
+
+    // Release mic probe and verify dropdown hydrates cleanly.
+    mic_tx.try_send(()).expect("release mic probe");
+    harness.cx.run_until_parked();
+    harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        !harness
+            .view
+            .read_with(harness.cx, |v, _| v.screenshot_mics_loading()),
+        "Mic probe completion clears loading state"
+    );
+    assert!(harness.brain.calls().contains(&SettingsCall::ListRecordMics));
+    assert!(harness
+        .brain
+        .calls()
+        .contains(&SettingsCall::ProbeRecordEncoder(false)));
+
+    // Toggle "More recording options" open, draw with ProbeRetry offered, retry probe, then close.
+    harness.cx.update(|_, cx| {
+        harness
+            .view
+            .update(cx, |view, cx| view.toggle_screenshot_more_recording(cx));
+    });
+    harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(harness
+        .view
+        .read_with(harness.cx, |v, _| v.screenshot_more_recording_open()));
+
+    harness.cx.update(|_, cx| {
+        harness
+            .view
+            .update(cx, |view, cx| view.retry_screenshot_encoder_probe(cx));
+    });
+    harness.cx.run_until_parked();
+    assert!(harness
+        .brain
+        .calls()
+        .contains(&SettingsCall::ProbeRecordEncoder(true)));
+
+    harness.cx.update(|_, cx| {
+        harness
+            .view
+            .update(cx, |view, cx| view.toggle_screenshot_more_recording(cx));
+    });
+    harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(!harness
+        .view
+        .read_with(harness.cx, |v, _| v.screenshot_more_recording_open()));
+
+    // Record all 5 extended ShotHotkeys through KeyRecorder Tier 1.
+    for (key_const, stroke, expected) in [
+        (panels::screenshot::KEY_RECORD, "ctrl-shift-r", "Ctrl+Shift+R"),
+        (
+            panels::screenshot::KEY_LAST_REGION,
+            "ctrl-shift-l",
+            "Ctrl+Shift+L",
+        ),
+        (panels::screenshot::KEY_TEXT, "ctrl-shift-t", "Ctrl+Shift+T"),
+        (panels::screenshot::KEY_QR, "ctrl-shift-q", "Ctrl+Shift+Q"),
+        (panels::screenshot::KEY_SCROLL, "ctrl-shift-x", "Ctrl+Shift+X"),
+    ] {
+        harness.cx.update(|_, cx| {
+            harness
+                .view
+                .update(cx, |view, cx| view.start_recording_key(key_const, cx));
+        });
+        harness.cx.simulate_keystrokes(stroke);
+        harness.cx.run_until_parked();
+        assert_eq!(
+            harness
+                .view
+                .read_with(harness.cx, |view, _| view.last_recorded_key().cloned()),
+            Some(RecorderOutcome::Recorded(expected.into()))
+        );
+    }
+    let hk = harness.brain.prefs().screenshot.hotkeys;
+    assert_eq!(hk.record, "Ctrl+Shift+R");
+    assert_eq!(hk.last_region, "Ctrl+Shift+L");
+    assert_eq!(hk.text, "Ctrl+Shift+T");
+    assert_eq!(hk.qr, "Ctrl+Shift+Q");
+    assert_eq!(hk.scroll, "Ctrl+Shift+X");
+
+    // Settings search lands on new Screenshot titles, including auto-opening More recording options.
+    for (query, expected_anchor, expects_disclosure) in [
+        ("Keep the last 10 captures", RowAnchor::ScreenshotKeepRecent, false),
+        ("Highlight clicks", RowAnchor::ScreenshotRecordShowClicks, true),
+        ("Record screen hotkey", RowAnchor::ScreenshotRecordHotkey, false),
+    ] {
+        harness.cx.update(|window, cx| {
+            harness.view.update(cx, |view, cx| {
+                view.set_screenshot_more_recording_open(false, cx);
+                view.select_panel(PanelId::General, None, window, cx);
+            });
+        });
+        harness.cx.simulate_keystrokes("ctrl-f");
+        harness.cx.run_until_parked();
+        harness.cx.simulate_input(query);
+        harness.cx.run_until_parked();
+        harness.cx.simulate_keystrokes("enter");
+        harness.cx.run_until_parked();
+        harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+        harness.cx.update(|window, cx| window.simulate_next_frame(cx));
+        harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+        harness.cx.run_until_parked();
+
+        let (active, highlighted, disclosure) = harness.view.read_with(harness.cx, |v, _| {
+            (
+                v.active_panel(),
+                v.highlighted_anchor(),
+                v.screenshot_more_recording_open(),
+            )
+        });
+        assert_eq!(active, PanelId::Screenshot, "query={query}");
+        assert_eq!(highlighted, Some(expected_anchor), "query={query}");
+        assert_eq!(disclosure, expects_disclosure, "query={query}");
+    }
+}

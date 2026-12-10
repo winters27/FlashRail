@@ -36,6 +36,7 @@ use flashrail_core::keysheet::{KeyOwner, KeySection};
 use flashrail_core::preferences::Preferences;
 use flashrail_core::quicklinks::store::Quicklink;
 use flashrail_core::quicklinks::transfer::Summary as QuicklinkImportSummary;
+use flashrail_core::record::contract::{EncoderKind, MicList, ProbeResult, ProbeStatus};
 use flashrail_core::settings_index::Setting;
 use flashrail_core::snippets::store::Snippet;
 use flashrail_core::snippets::transfer::Summary as SnippetImportSummary;
@@ -116,6 +117,12 @@ pub trait SettingsBrain: Send + Sync + 'static {
 
     fn emoji_tones(&self) -> Answer<Vec<ToneChoice>>;
     fn find_place(&self, name: String) -> Answer<Result<Place, String>>;
+
+    // --------------------------------------------------- Screenshot & Recording
+    fn list_record_mics(&self) -> Answer<Result<MicList, String>>;
+    fn probe_record_encoder(&self, retry: bool) -> Answer<ProbeResult>;
+    fn screenshot_folders(&self) -> Answer<(String, String)>;
+    fn is_recording_active(&self) -> Answer<bool>;
 
     // ---------------------------------------------------- AI, Dictation & TTS
     fn ai_known(&self) -> Vec<AiOffer>;
@@ -910,6 +917,80 @@ impl SettingsBrain for CoreSettingsBrain {
             let _ = work.await;
         })
     }
+
+    fn list_record_mics(&self) -> Answer<Result<MicList, String>> {
+        let work = self.blocking(|core| core.recording.probe_mics());
+        Box::pin(async move { work.await.unwrap_or(Err(STOPPING.into())) })
+    }
+
+    fn probe_record_encoder(&self, retry: bool) -> Answer<ProbeResult> {
+        let work = self.blocking(move |core| {
+            if retry {
+                core.recording.probe_cache().clear();
+            }
+            let data_dir = core.paths.data_dir().to_path_buf();
+            let Ok(ff) = flashrail_core::ffmpeg::verify_in(
+                &data_dir,
+                core.recording.ffmpeg_seen(),
+                core.recording.tickets().as_atomic(),
+            ) else {
+                return ProbeResult {
+                    encoder: EncoderKind::Libx264,
+                    status: ProbeStatus::Failed,
+                };
+            };
+            let Ok(state) = flashrail_core::record::probe_worker::resolve_state_dir(None) else {
+                return ProbeResult {
+                    encoder: EncoderKind::Libx264,
+                    status: ProbeStatus::Failed,
+                };
+            };
+            let map = flashrail_core::record::capture::read_display_map();
+            let size = flashrail_core::record::capture::plan(
+                &map,
+                flashrail_core::record::capture::Target::Monitor {
+                    at: flashrail_core::record::capture::cursor_position(),
+                },
+                (0, 0),
+            )
+            .first
+            .size();
+            flashrail_core::record::probe_worker::pick_encoder(
+                &ff,
+                core.recording.probe_cache(),
+                state.path(),
+                flashrail_core::record::RecordArea::Monitor,
+                size,
+                false,
+                &core.recording.exit_flag(),
+            )
+        });
+        Box::pin(async move {
+            work.await.unwrap_or(ProbeResult {
+                encoder: EncoderKind::Libx264,
+                status: ProbeStatus::Failed,
+            })
+        })
+    }
+
+    fn screenshot_folders(&self) -> Answer<(String, String)> {
+        let work = self.blocking(|core| {
+            let data_dir = core.paths.data_dir();
+            let shots = flashrail_core::commands::system::screenshots_dir(data_dir)
+                .to_string_lossy()
+                .to_string();
+            let recs = flashrail_core::record::recordings_dir(data_dir)
+                .to_string_lossy()
+                .to_string();
+            (shots, recs)
+        });
+        Box::pin(async move { work.await.unwrap_or_default() })
+    }
+
+    fn is_recording_active(&self) -> Answer<bool> {
+        let work = self.blocking(flashrail_core::commands::system::is_recording_active);
+        Box::pin(async move { work.await.unwrap_or(false) })
+    }
 }
 
 fn default_local_dictation_status() -> LocalSetupStatus {
@@ -972,6 +1053,8 @@ pub enum SettingsCall {
     CheckForUpdate(bool),
     InstallUpdate,
     RestartForUpdate,
+    ListRecordMics,
+    ProbeRecordEncoder(bool),
 }
 
 /// Mutable in-memory state behind [`FakeSettingsBrain`].
@@ -1009,6 +1092,12 @@ pub struct FakeSettingsState {
     pub save_error: Option<String>,
     pub get_prefs_gate: Option<async_channel::Receiver<()>>,
     pub save_gate: Option<async_channel::Receiver<()>>,
+    pub record_mics: MicList,
+    pub record_mics_gate: Option<async_channel::Receiver<()>>,
+    pub record_probe: ProbeResult,
+    pub screenshot_default_folder: String,
+    pub recordings_default_folder: String,
+    pub recording_active: bool,
     pub calls: Vec<SettingsCall>,
 }
 
@@ -1051,6 +1140,15 @@ impl Default for FakeSettingsState {
             save_error: None,
             get_prefs_gate: None,
             save_gate: None,
+            record_mics: MicList::default(),
+            record_mics_gate: None,
+            record_probe: ProbeResult {
+                encoder: EncoderKind::H264Nvenc,
+                status: ProbeStatus::Cached,
+            },
+            screenshot_default_folder: r"C:\Users\test\Pictures\FlashRail".to_string(),
+            recordings_default_folder: r"C:\Users\test\Videos\FlashRail".to_string(),
+            recording_active: false,
             calls: Vec::new(),
         }
     }
@@ -1731,5 +1829,46 @@ impl SettingsBrain for FakeSettingsBrain {
     fn restart_for_update(&self) -> Answer<()> {
         self.with_state(|s| s.calls.push(SettingsCall::RestartForUpdate));
         Box::pin(std::future::ready(()))
+    }
+
+    fn list_record_mics(&self) -> Answer<Result<MicList, String>> {
+        let gate = self.with_state(|s| s.record_mics_gate.take());
+        let state = self.state.clone();
+        if let Some(rx) = gate {
+            return Box::pin(async move {
+                let _ = rx.recv().await;
+                let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
+                guard.calls.push(SettingsCall::ListRecordMics);
+                Ok(guard.record_mics.clone())
+            });
+        }
+        let mics = self.with_state(|s| {
+            s.calls.push(SettingsCall::ListRecordMics);
+            s.record_mics.clone()
+        });
+        Box::pin(std::future::ready(Ok(mics)))
+    }
+
+    fn probe_record_encoder(&self, retry: bool) -> Answer<ProbeResult> {
+        let res = self.with_state(|s| {
+            s.calls.push(SettingsCall::ProbeRecordEncoder(retry));
+            s.record_probe.clone()
+        });
+        Box::pin(std::future::ready(res))
+    }
+
+    fn screenshot_folders(&self) -> Answer<(String, String)> {
+        let pair = self.with_state(|s| {
+            (
+                s.screenshot_default_folder.clone(),
+                s.recordings_default_folder.clone(),
+            )
+        });
+        Box::pin(std::future::ready(pair))
+    }
+
+    fn is_recording_active(&self) -> Answer<bool> {
+        let active = self.with_state(|s| s.recording_active);
+        Box::pin(std::future::ready(active))
     }
 }

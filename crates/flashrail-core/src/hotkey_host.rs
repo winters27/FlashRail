@@ -81,6 +81,19 @@ pub fn start(core: &'static Core, prefs: &crate::preferences::Preferences) {
     register(core, &prefs.hotkey.switcher, Target::Switcher);
     register(core, &prefs.hotkey.capture, Target::Capture);
     register(core, &prefs.hotkey.capture_screen, Target::CaptureScreen);
+    register(core, &prefs.screenshot.hotkeys.record, Target::Record);
+    register(
+        core,
+        &prefs.screenshot.hotkeys.last_region,
+        Target::LastRegion,
+    );
+    register(core, &prefs.screenshot.hotkeys.text, Target::ReadText);
+    register(core, &prefs.screenshot.hotkeys.qr, Target::ReadQr);
+    register(
+        core,
+        &prefs.screenshot.hotkeys.scroll,
+        Target::ScrollCapture,
+    );
     for binding in &prefs.bindings {
         register(core, &binding.accelerator, Target::Binding(binding.clone()));
     }

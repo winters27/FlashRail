@@ -557,6 +557,73 @@ pub async fn capture_area_and_pin(core: &'static Core, region: Region) -> Result
     Ok(format!("Pinned a {size} picture"))
 }
 
+/// Captures a rectangle of the screen and reads text (OCR) or QR codes inside it,
+/// copying the result to the clipboard (or opening a QR link when enabled) and posting
+/// a passive capture notice.
+pub async fn read_region(
+    core: &'static Core,
+    kind: crate::read::ReadKind,
+) -> Result<String, String> {
+    let purpose = match kind {
+        crate::read::ReadKind::Text => Purpose::Text,
+        crate::read::ReadKind::Qr => Purpose::Qr,
+    };
+    let region = choose_region(core, purpose).await?;
+    take_overlay_down(core).await;
+    let allowed = crate::privacy::allow(&core.privacy)?;
+    let platform = core.platform.clone();
+    let answer = tokio::task::spawn_blocking(move || {
+        let shot = platform.capture_region(
+            &allowed,
+            (region.left, region.top, region.width, region.height),
+        )?;
+        let rgba = shot_to_rgba(&shot)
+            .ok_or_else(|| "the captured picture could not be read".to_string())?;
+        Ok::<_, String>(read_rgba(&rgba, kind))
+    })
+    .await
+    .map_err(|err| format!("reading failed: {err}"))??;
+
+    let open_links = core
+        .prefs
+        .inner
+        .lock()
+        .await
+        .screenshot
+        .capture
+        .open_qr_links;
+    let link = answer.link_to_open(open_links);
+    let text = match &link {
+        Some((_, host)) => crate::read::opened_notice(host),
+        None => answer.notice(kind),
+    };
+    let warn = matches!(
+        answer,
+        crate::read::ReadAnswer::Nothing | crate::read::ReadAnswer::Failed(_)
+    );
+    if let Some((url, _)) = link {
+        let copy_instead = answer.clipboard_text().unwrap_or_else(|| url.clone());
+        if crate::opener::open(&url, None).is_err() {
+            let _ = crate::selection::traced("copy read link", || {
+                core.platform.set_clipboard_text(&copy_instead)
+            });
+        }
+    } else if let Some(copied) = answer.clipboard_text() {
+        let _ = crate::selection::traced("copy read region", || {
+            core.platform.set_clipboard_text(&copied)
+        });
+    }
+    core.capture_notices.push(CaptureNotice {
+        title: text.clone(),
+        detail: None,
+        warn,
+    });
+    match answer {
+        crate::read::ReadAnswer::Failed(why) => Err(why),
+        _ => Ok(text),
+    }
+}
+
 /// Captures a rectangle of the frozen screen and decodes any QR codes inside it,
 /// copying the first decoded payload to the clipboard.
 pub async fn scan_qr_region(core: &'static Core, region: Region) -> Result<Vec<String>, String> {
@@ -748,6 +815,40 @@ pub async fn stop_recording(core: &'static Core) -> Result<String, String> {
     Ok(format!("Saved recording to {}", path.display()))
 }
 
+/// Stops or cancels an active recording, or starts a new recording using the configured format.
+pub async fn toggle_recording(core: &'static Core) -> Result<String, String> {
+    let phase = core.recording.snapshot(core.paths.data_dir()).phase;
+    if recording_busy(&phase) {
+        match phase {
+            crate::record::RecordPhase::Countdown { .. }
+            | crate::record::RecordPhase::Starting => {
+                discard_recording(core);
+                Ok("Recording cancelled".to_string())
+            }
+            crate::record::RecordPhase::Finalizing => {
+                Ok("Recording is still finishing.".to_string())
+            }
+            _ => stop_recording(core).await,
+        }
+    } else {
+        let format = core
+            .prefs
+            .inner
+            .lock()
+            .await
+            .screenshot
+            .record
+            .resolved_format();
+        begin_recording(core, format).await
+    }
+}
+
+/// Whether a screen recording is currently counting down, starting, recording, paused, or finalizing.
+pub fn is_recording_active(core: &'static Core) -> bool {
+    let phase = core.recording.snapshot(core.paths.data_dir()).phase;
+    recording_busy(&phase)
+}
+
 /// Discards the active recording or countdown and closes `Window::Record`.
 pub fn discard_recording(core: &'static Core) {
     core.recording.discard();
@@ -901,6 +1002,7 @@ pub enum Purpose {
     Copy,
     Choose,
     Colour,
+    Text,
     Qr,
     Scroll,
     RecordVideo,

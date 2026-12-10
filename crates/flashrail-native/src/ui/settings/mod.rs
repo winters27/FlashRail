@@ -372,6 +372,17 @@ pub struct SettingsView {
     pub(crate) panels: panels::PanelsState,
     post_save_refresh: Vec<PostSaveRefresh>,
 
+    // Screenshot / Recording panel state
+    pub(crate) screenshot_more_recording_open: bool,
+    pub(crate) screenshot_mics: Option<flashrail_core::record::contract::MicList>,
+    pub(crate) screenshot_mics_loading: bool,
+    pub(crate) screenshot_probe_result: Option<flashrail_core::record::contract::ProbeResult>,
+    pub(crate) screenshot_probing: bool,
+    screenshot_probe_loaded: bool,
+    pub(crate) screenshot_recording_active: bool,
+    pub(crate) screenshot_default_folder: String,
+    pub(crate) screenshot_recordings_default_folder: String,
+
     // Row scroll & highlight tracking (C1, M5, M6)
     scroll_handle: ScrollHandle,
     sidebar_scroll_handle: ScrollHandle,
@@ -496,6 +507,15 @@ impl SettingsView {
             pending_scroll: None,
             pending_scroll_scheduled: false,
             highlight_anchor: None,
+            screenshot_more_recording_open: false,
+            screenshot_mics: None,
+            screenshot_mics_loading: false,
+            screenshot_probe_result: None,
+            screenshot_probing: false,
+            screenshot_probe_loaded: false,
+            screenshot_recording_active: false,
+            screenshot_default_folder: String::new(),
+            screenshot_recordings_default_folder: String::new(),
             icons: Icons::default(),
             grain: None,
             key_reader: crate::ui::launcher::key_input,
@@ -742,6 +762,25 @@ impl SettingsView {
             panels::websearch::SELECT_ENGINE => {
                 let engine = value.to_string();
                 self.update_prefs(|p| p.web_search.engine = engine, cx);
+            }
+            panels::screenshot::SELECT_RECORD_MIC => {
+                let id = value.to_string();
+                let name = if id.is_empty() {
+                    String::new()
+                } else {
+                    self.screenshot_mics
+                        .as_ref()
+                        .and_then(|list| list.mics.iter().find(|m| m.id == id))
+                        .map(|m| m.name.clone())
+                        .unwrap_or_default()
+                };
+                self.update_prefs(
+                    |p| {
+                        p.screenshot.record.mic_id = id;
+                        p.screenshot.record.mic_name = name;
+                    },
+                    cx,
+                );
             }
             panels::websearch::SELECT_ADD_FALLBACK if !value.is_empty() => {
                 let id = value.to_string();
@@ -1009,6 +1048,101 @@ impl SettingsView {
                 RecorderOutcome::Reset | RecorderOutcome::Clear => {
                     self.update_prefs_and_refresh(
                         |p| p.hotkey.capture_screen.clear(),
+                        PostSaveRefresh::Shortcuts,
+                        cx,
+                    );
+                }
+                _ => {}
+            }
+        } else if key == panels::screenshot::KEY_RECORD {
+            match outcome {
+                RecorderOutcome::Recorded(chord) => {
+                    let chord = chord.clone();
+                    self.update_prefs_and_refresh(
+                        |p| p.screenshot.hotkeys.record = chord,
+                        PostSaveRefresh::Shortcuts,
+                        cx,
+                    );
+                }
+                RecorderOutcome::Reset | RecorderOutcome::Clear => {
+                    self.update_prefs_and_refresh(
+                        |p| p.screenshot.hotkeys.record.clear(),
+                        PostSaveRefresh::Shortcuts,
+                        cx,
+                    );
+                }
+                _ => {}
+            }
+        } else if key == panels::screenshot::KEY_LAST_REGION {
+            match outcome {
+                RecorderOutcome::Recorded(chord) => {
+                    let chord = chord.clone();
+                    self.update_prefs_and_refresh(
+                        |p| p.screenshot.hotkeys.last_region = chord,
+                        PostSaveRefresh::Shortcuts,
+                        cx,
+                    );
+                }
+                RecorderOutcome::Reset | RecorderOutcome::Clear => {
+                    self.update_prefs_and_refresh(
+                        |p| p.screenshot.hotkeys.last_region.clear(),
+                        PostSaveRefresh::Shortcuts,
+                        cx,
+                    );
+                }
+                _ => {}
+            }
+        } else if key == panels::screenshot::KEY_TEXT {
+            match outcome {
+                RecorderOutcome::Recorded(chord) => {
+                    let chord = chord.clone();
+                    self.update_prefs_and_refresh(
+                        |p| p.screenshot.hotkeys.text = chord,
+                        PostSaveRefresh::Shortcuts,
+                        cx,
+                    );
+                }
+                RecorderOutcome::Reset | RecorderOutcome::Clear => {
+                    self.update_prefs_and_refresh(
+                        |p| p.screenshot.hotkeys.text.clear(),
+                        PostSaveRefresh::Shortcuts,
+                        cx,
+                    );
+                }
+                _ => {}
+            }
+        } else if key == panels::screenshot::KEY_QR {
+            match outcome {
+                RecorderOutcome::Recorded(chord) => {
+                    let chord = chord.clone();
+                    self.update_prefs_and_refresh(
+                        |p| p.screenshot.hotkeys.qr = chord,
+                        PostSaveRefresh::Shortcuts,
+                        cx,
+                    );
+                }
+                RecorderOutcome::Reset | RecorderOutcome::Clear => {
+                    self.update_prefs_and_refresh(
+                        |p| p.screenshot.hotkeys.qr.clear(),
+                        PostSaveRefresh::Shortcuts,
+                        cx,
+                    );
+                }
+                _ => {}
+            }
+        } else if key == panels::screenshot::KEY_SCROLL {
+            match outcome {
+                RecorderOutcome::Recorded(chord) => {
+                    let chord = chord.clone();
+                    self.update_prefs_and_refresh(
+                        |p| p.screenshot.hotkeys.scroll = chord,
+                        PostSaveRefresh::Shortcuts,
+                        cx,
+                    );
+                }
+                RecorderOutcome::Reset | RecorderOutcome::Clear => {
+                    self.update_prefs_and_refresh(
+                        |p| p.screenshot.hotkeys.scroll.clear(),
                         PostSaveRefresh::Shortcuts,
                         cx,
                     );
@@ -1563,6 +1697,158 @@ impl SettingsView {
             self.schedule_save(cx);
             cx.notify();
         }
+    }
+
+    /// Whether the Screenshot panel's "More recording options" disclosure is currently expanded.
+    pub fn screenshot_more_recording_open(&self) -> bool {
+        self.screenshot_more_recording_open
+    }
+
+    /// Whether the Screenshot panel is currently awaiting the async microphone probe.
+    pub fn screenshot_mics_loading(&self) -> bool {
+        self.screenshot_mics_loading
+    }
+
+    /// Sets the "More recording options" disclosure state cleanly.
+    pub fn set_screenshot_more_recording_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.screenshot_more_recording_open != open {
+            self.screenshot_more_recording_open = open;
+            cx.notify();
+        }
+    }
+
+    /// Toggles the "More recording options" disclosure open/closed.
+    pub fn toggle_screenshot_more_recording(&mut self, cx: &mut Context<Self>) {
+        self.screenshot_more_recording_open = !self.screenshot_more_recording_open;
+        cx.notify();
+    }
+
+    /// Hydrates Screenshot panel recording state (microphones, encoder probe, default folders,
+    /// active recording notice) asynchronously without blocking the UI thread.
+    pub fn ensure_screenshot_loaded(&mut self, cx: &mut Context<Self>) {
+        let brain = self.brain.clone();
+        if self.screenshot_default_folder.is_empty()
+            || self.screenshot_recordings_default_folder.is_empty()
+        {
+            let fut = brain.screenshot_folders();
+            cx.spawn(async move |weak, cx| {
+                polled("settings screenshot folders", async move {
+                    let (shots, recs) = fut.await;
+                    let _ = weak.update(cx, |view, cx| {
+                        view.screenshot_default_folder = shots;
+                        view.screenshot_recordings_default_folder = recs;
+                        cx.notify();
+                    });
+                })
+                .await
+            })
+            .detach();
+        }
+
+        let active_fut = brain.is_recording_active();
+        cx.spawn(async move |weak, cx| {
+            polled("settings screenshot active rec", async move {
+                let active = active_fut.await;
+                let _ = weak.update(cx, |view, cx| {
+                    if view.screenshot_recording_active != active {
+                        view.screenshot_recording_active = active;
+                        cx.notify();
+                    }
+                });
+            })
+            .await
+        })
+        .detach();
+
+        if !self.screenshot_mics_loading && self.screenshot_mics.is_none() {
+            self.screenshot_mics_loading = true;
+            let mics_fut = brain.list_record_mics();
+            cx.spawn(async move |weak, cx| {
+                polled("settings screenshot mics", async move {
+                    let res = mics_fut.await;
+                    let _ = weak.update(cx, |view, cx| {
+                        view.screenshot_mics_loading = false;
+                        if let Ok(list) = res {
+                            view.screenshot_mics = Some(list);
+                        }
+                        cx.notify();
+                    });
+                })
+                .await
+            })
+            .detach();
+        }
+
+        if !self.screenshot_probing && !self.screenshot_probe_loaded {
+            self.screenshot_probing = true;
+            let probe_fut = brain.probe_record_encoder(false);
+            cx.spawn(async move |weak, cx| {
+                polled("settings screenshot encoder probe", async move {
+                    let result = probe_fut.await;
+                    let _ = weak.update(cx, |view, cx| {
+                        view.screenshot_probing = false;
+                        view.screenshot_probe_loaded = true;
+                        view.screenshot_probe_result = Some(result);
+                        cx.notify();
+                    });
+                })
+                .await
+            })
+            .detach();
+        }
+    }
+
+    /// Re-runs the hardware encoder probe after clearing its cache (`ProbeRetry` "Try again").
+    pub fn retry_screenshot_encoder_probe(&mut self, cx: &mut Context<Self>) {
+        if self.screenshot_probing {
+            return;
+        }
+        self.screenshot_probing = true;
+        cx.notify();
+        let probe_fut = self.brain.probe_record_encoder(true);
+        cx.spawn(async move |weak, cx| {
+            polled("settings screenshot encoder retry", async move {
+                let result = probe_fut.await;
+                let _ = weak.update(cx, |view, cx| {
+                    view.screenshot_probing = false;
+                    view.screenshot_probe_loaded = true;
+                    view.screenshot_probe_result = Some(result);
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// Opens a native folder picker for Screenshots or Recordings output folder.
+    pub fn browse_screenshot_folder(&mut self, recordings: bool, cx: &mut Context<Self>) {
+        let title = if recordings {
+            "Choose recordings folder".to_string()
+        } else {
+            "Choose screenshots folder".to_string()
+        };
+        let fut = self.brain.pick_folder(title);
+        cx.spawn(async move |weak, cx| {
+            polled("settings screenshot browse folder", async move {
+                if let Some(path) = fut.await {
+                    let _ = weak.update(cx, |view, cx| {
+                        view.update_prefs(
+                            |p| {
+                                if recordings {
+                                    p.screenshot.folders.recordings_directory = path;
+                                } else {
+                                    p.screenshot.folders.save_directory = path;
+                                }
+                            },
+                            cx,
+                        );
+                    });
+                }
+            })
+            .await
+        })
+        .detach();
     }
 
     /// Switches the active AI provider and re-syncs the AI text inputs.
@@ -2164,6 +2450,12 @@ impl SettingsView {
         self.scroll_sidebar_to_active(panel);
         self.pending_scroll_scheduled = false;
         panels::ensure_loaded(self, panel, cx);
+        if panel == PanelId::Screenshot {
+            if anchor.is_some_and(RowAnchor::in_more_recording_options) {
+                self.screenshot_more_recording_open = true;
+            }
+            self.ensure_screenshot_loaded(cx);
+        }
         self.panels.sync_from_prefs(&self.prefs, window, cx);
 
         if let Some(target) = anchor {

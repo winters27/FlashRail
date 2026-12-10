@@ -48,6 +48,11 @@ pub enum Target {
     Switcher,
     Capture,
     CaptureScreen,
+    Record,
+    LastRegion,
+    ReadText,
+    ReadQr,
+    ScrollCapture,
     Binding(crate::bindings::Binding),
 }
 
@@ -59,6 +64,11 @@ impl Target {
             Target::Switcher => "the switcher key",
             Target::Capture => "the capture key",
             Target::CaptureScreen => "the whole-screen capture key",
+            Target::Record => "the recording key",
+            Target::LastRegion => "the capture last region key",
+            Target::ReadText => "the extract text key",
+            Target::ReadQr => "the read QR code key",
+            Target::ScrollCapture => "the scrolling capture key",
             Target::Binding(binding) => &binding.action,
         }
     }
@@ -115,6 +125,19 @@ pub fn from_prefs(prefs: &crate::preferences::Preferences) -> Vec<Hotkey> {
     push(&mut out, &prefs.hotkey.switcher, Target::Switcher);
     push(&mut out, &prefs.hotkey.capture, Target::Capture);
     push(&mut out, &prefs.hotkey.capture_screen, Target::CaptureScreen);
+    push(&mut out, &prefs.screenshot.hotkeys.record, Target::Record);
+    push(
+        &mut out,
+        &prefs.screenshot.hotkeys.last_region,
+        Target::LastRegion,
+    );
+    push(&mut out, &prefs.screenshot.hotkeys.text, Target::ReadText);
+    push(&mut out, &prefs.screenshot.hotkeys.qr, Target::ReadQr);
+    push(
+        &mut out,
+        &prefs.screenshot.hotkeys.scroll,
+        Target::ScrollCapture,
+    );
     for binding in &prefs.bindings {
         push(&mut out, &binding.accelerator, Target::Binding(binding.clone()));
     }
@@ -238,6 +261,68 @@ pub fn dispatch(core: &'static Core, target: Target, heard: Heard, pressed_at: s
             runtime.spawn(async move {
                 if let Err(reason) = crate::commands::system::copy_every_screen(core).await {
                     crate::say!("capture key: {reason}");
+                }
+                check();
+            });
+        }
+        Target::Record => {
+            runtime.spawn(async move {
+                if let Err(reason) = crate::commands::system::toggle_recording(core).await {
+                    crate::say!("recording key: {reason}");
+                }
+                check();
+            });
+        }
+        Target::LastRegion => {
+            runtime.spawn(async move {
+                if let Err(reason) = crate::commands::system::run_last_region(core).await {
+                    crate::say!("last region key: {reason}");
+                    core.capture_notices
+                        .push(crate::commands::system::CaptureNotice {
+                            title: reason,
+                            detail: None,
+                            warn: true,
+                        });
+                }
+                check();
+            });
+        }
+        Target::ReadText => {
+            runtime.spawn(async move {
+                if let Err(reason) =
+                    crate::commands::system::read_region(core, crate::read::ReadKind::Text).await
+                {
+                    crate::say!("extract text key: {reason}");
+                }
+                check();
+            });
+        }
+        Target::ReadQr => {
+            runtime.spawn(async move {
+                if let Err(reason) =
+                    crate::commands::system::read_region(core, crate::read::ReadKind::Qr).await
+                {
+                    crate::say!("read QR key: {reason}");
+                }
+                check();
+            });
+        }
+        Target::ScrollCapture => {
+            runtime.spawn(async move {
+                match crate::commands::system::choose_region(
+                    core,
+                    crate::commands::system::Purpose::Scroll,
+                )
+                .await
+                {
+                    Ok(region) => {
+                        if let Err(reason) =
+                            crate::commands::system::capture_scrolling_region(core, region).await
+                        {
+                            crate::say!("scrolling capture key: {reason}");
+                        }
+                    }
+                    Err(reason) => crate::say!("scrolling capture key: {reason}"),
                 }
                 check();
             });
@@ -638,5 +723,61 @@ mod tests {
                  never clear a stuck latch is a key that stays dead"
             );
         }
+    }
+
+    #[test]
+    fn shot_hotkeys_register_all_five_targets_and_skip_empty_chords() {
+        let mut prefs = crate::preferences::Preferences::default();
+        prefs.hotkey.open.clear();
+        prefs.hotkey.switcher.clear();
+        prefs.hotkey.capture.clear();
+        prefs.hotkey.capture_screen.clear();
+        assert!(
+            from_prefs(&prefs).is_empty(),
+            "empty ShotHotkeys must not produce any hook entries"
+        );
+
+        prefs.screenshot.hotkeys.record = "Ctrl+Shift+R".into();
+        prefs.screenshot.hotkeys.last_region = "Ctrl+Shift+L".into();
+        prefs.screenshot.hotkeys.text = "Ctrl+Shift+T".into();
+        prefs.screenshot.hotkeys.qr = "Ctrl+Shift+Q".into();
+        prefs.screenshot.hotkeys.scroll = "Ctrl+Shift+S".into();
+
+        let keys = from_prefs(&prefs);
+        assert_eq!(keys.len(), 5);
+        assert!(matches!(keys[0].target, Target::Record));
+        assert!(matches!(keys[1].target, Target::LastRegion));
+        assert!(matches!(keys[2].target, Target::ReadText));
+        assert!(matches!(keys[3].target, Target::ReadQr));
+        assert!(matches!(keys[4].target, Target::ScrollCapture));
+        for k in &keys {
+            assert!(!k.target.name().is_empty());
+        }
+        let held = Held {
+            ctrl: true,
+            alt: false,
+            shift: true,
+            win: false,
+        };
+        assert!(matches!(
+            hit(&keys, b'R' as u32, held).map(|h| &h.target),
+            Some(Target::Record)
+        ));
+        assert!(matches!(
+            hit(&keys, b'L' as u32, held).map(|h| &h.target),
+            Some(Target::LastRegion)
+        ));
+        assert!(matches!(
+            hit(&keys, b'T' as u32, held).map(|h| &h.target),
+            Some(Target::ReadText)
+        ));
+        assert!(matches!(
+            hit(&keys, b'Q' as u32, held).map(|h| &h.target),
+            Some(Target::ReadQr)
+        ));
+        assert!(matches!(
+            hit(&keys, b'S' as u32, held).map(|h| &h.target),
+            Some(Target::ScrollCapture)
+        ));
     }
 }

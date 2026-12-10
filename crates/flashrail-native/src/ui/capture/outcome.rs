@@ -385,6 +385,7 @@ pub fn chooser_session(purpose: Purpose) -> Option<ChooserSession> {
     match purpose {
         Purpose::Copy => None,
         Purpose::Choose => Some(ChooserSession::Picker),
+        Purpose::Text => Some(ChooserSession::Reading(ReadKind::Text)),
         Purpose::Qr => Some(ChooserSession::Reading(ReadKind::Qr)),
         Purpose::Scroll => Some(ChooserSession::Scroll),
         Purpose::RecordVideo | Purpose::RecordGif => Some(ChooserSession::RegionRecord),
@@ -451,7 +452,8 @@ pub fn chooser_region(
                 chosen.picture.height() as i32,
             )))
         }
-        (Purpose::Qr, OverlayOutcome::ReadText(_, ReadKind::Qr, _)) => {
+        (Purpose::Text, OverlayOutcome::ReadText(_, ReadKind::Text, _))
+        | (Purpose::Qr, OverlayOutcome::ReadText(_, ReadKind::Qr, _)) => {
             facts.picker_rect.map(region_of)
         }
         (Purpose::Scroll, OverlayOutcome::Scroll(rect, _)) => Some(region_of(*rect)),
@@ -1045,6 +1047,10 @@ mod tests {
         assert_eq!(chooser_session(Purpose::Copy), None);
         assert_eq!(chooser_session(Purpose::Choose), Some(ChooserSession::Picker));
         assert_eq!(
+            chooser_session(Purpose::Text),
+            Some(ChooserSession::Reading(ReadKind::Text))
+        );
+        assert_eq!(
             chooser_session(Purpose::Qr),
             Some(ChooserSession::Reading(ReadKind::Qr))
         );
@@ -1113,6 +1119,22 @@ mod tests {
         let text = OverlayOutcome::ReadText(picture(), ReadKind::Text, false);
         assert_eq!(chooser_region(Purpose::Qr, &text, &facts), None);
         assert_eq!(chooser_region(Purpose::Qr, &OverlayOutcome::Cancelled, &facts), None);
+    }
+
+    #[test]
+    fn a_text_purpose_is_answered_by_its_text_read_with_the_pickers_rectangle() {
+        let facts = desk(&SCREENS);
+        let text = OverlayOutcome::ReadText(picture(), ReadKind::Text, false);
+        assert_eq!(
+            chooser_region(Purpose::Text, &text, &facts),
+            Some(region(10, 20, 30, 40))
+        );
+        let qr = OverlayOutcome::ReadText(picture(), ReadKind::Qr, false);
+        assert_eq!(chooser_region(Purpose::Text, &qr, &facts), None);
+        assert_eq!(
+            chooser_region(Purpose::Text, &OverlayOutcome::Cancelled, &facts),
+            None
+        );
     }
 
     #[test]
