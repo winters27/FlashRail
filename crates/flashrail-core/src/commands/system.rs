@@ -99,8 +99,53 @@ pub fn dismiss(core: &'static Core) {
     drop(summon::dismiss(core, crate::presenter::Dismiss::Restore));
 }
 
+/// Capture overlay mode requested by a global hotkey (`Scroll`, `Text`, `Qr`, or `Record`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HotkeyCaptureMode {
+    Scroll,
+    Text,
+    Qr,
+    Record,
+}
+
+/// Takes any pending hotkey capture mode queued for the next capture overlay session.
+pub fn take_pending_hotkey_mode(core: &'static Core) -> Option<HotkeyCaptureMode> {
+    core.pending_hotkey_mode
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take())
+}
+
+/// Clears any unconsumed hotkey capture mode before opening a plain capture overlay.
+pub fn clear_pending_hotkey_mode(core: &'static Core) {
+    if let Ok(mut slot) = core.pending_hotkey_mode.lock() {
+        *slot = None;
+    }
+}
+
+/// Queues `mode` for the native capture overlay and brings the overlay up.
+/// Clears the pending mode if opening the overlay is refused.
+pub async fn open_overlay_for_hotkey(
+    core: &'static Core,
+    mode: HotkeyCaptureMode,
+) -> Result<(), String> {
+    if let Ok(mut slot) = core.pending_hotkey_mode.lock() {
+        *slot = Some(mode);
+    }
+    let res = put_overlay_up(core).await;
+    if res.is_err() {
+        if let Ok(mut slot) = core.pending_hotkey_mode.lock() {
+            if *slot == Some(mode) {
+                *slot = None;
+            }
+        }
+    }
+    res
+}
+
 /// Puts the picking overlay over every screen.
 pub async fn begin_capture(core: &'static Core) -> Result<(), String> {
+    clear_pending_hotkey_mode(core);
     put_overlay_up(core).await
 }
 
@@ -753,11 +798,33 @@ pub async fn start_recording_covering(
 ) -> Result<String, String> {
     crate::privacy::allow(&core.privacy)?;
     refuse_when_busy(core)?;
+    let (rec, pattern) = {
+        let prefs = core.prefs.inner.lock().await;
+        (
+            prefs.screenshot.record.clone(),
+            prefs.screenshot.capture.file_name_pattern.clone(),
+        )
+    };
+    let enc_pref = rec.resolved_encoder();
+    core.recording.set_encoder_pref(enc_pref);
     let cfg = crate::record::RecordConfig {
         region,
         area,
         format,
-        ..crate::record::RecordConfig::default()
+        size: rec.resolved_size(),
+        quality: rec.resolved_quality(),
+        encoder: crate::record::EncoderKind::Libx264,
+        fps: rec.fps.clamp(15, 60),
+        gif_fps: rec.gif_fps.clamp(5, 30),
+        gif_width: rec.gif_width,
+        include_cursor: rec.show_cursor,
+        countdown_seconds: rec.countdown_seconds.min(10),
+        sound: crate::record::Sound::parse(&rec.sound),
+        mic_id: (!rec.mic_id.trim().is_empty()).then(|| rec.mic_id.clone()),
+        separate_tracks: rec.separate_tracks,
+        audio_kbps: rec.audio_kbps.clamp(96, 320),
+        file_name_pattern: pattern,
+        destination: None,
     };
     let (gen, secs) = core
         .recording
@@ -1217,10 +1284,9 @@ pub async fn capture_screen(core: &'static Core) -> Result<String, String> {
     copy_every_screen(core).await
 }
 
-/// Copies the whole of every screen at once, and says how big the picture was.
+/// Copies the whole of every screen at once, honoring `after_plan`, `output_frame`, `keep_recent`,
+/// and passive capture toast notifications.
 pub async fn copy_every_screen(core: &'static crate::core::Core) -> Result<String, String> {
-    // Nothing is hidden first. If the launcher is up, it is part of the
-    // screen being copied, which is what "every screen" means.
     let (left, top, width, height) = core.platform.virtual_screen();
 
     let allowed = crate::privacy::allow(&core.privacy)?;
@@ -1231,10 +1297,89 @@ pub async fn copy_every_screen(core: &'static crate::core::Core) -> Result<Strin
     .await
     .map_err(|err| format!("the capture failed: {err}"))??;
 
-    let size = format!("{}x{}", shot.width, shot.height);
-    after_capture(core, shot).await?;
+    finish_direct_capture(core, shot, true).await
+}
 
-    Ok(format!("Copied a {size} picture"))
+fn copy_framed_shot(
+    core: &'static Core,
+    shot: &crate::capture::Shot,
+    frame: crate::preferences::OutputFrame,
+    keep_recent: bool,
+) -> Result<(u32, u32), String> {
+    if keep_recent {
+        if let Some(rgba) = shot_to_rgba(shot) {
+            let session = core.recent.new_session();
+            let _ = core.recent.write(core, session, rgba);
+        }
+    }
+    let src = crate::frame::RgbaImage::from_shot(shot);
+    let prepared = crate::copy::prepare_clipboard_image(&src, frame);
+    let dims = (prepared.width as u32, prepared.height as u32);
+    crate::selection::traced("capture image", || core.platform.set_clipboard_image(&prepared))
+        .map_err(|err| format!("could not put that picture on the clipboard: {err}"))?;
+    Ok(dims)
+}
+
+fn push_copied_notice(core: &'static Core, dims: (u32, u32)) {
+    core.capture_notices.push(CaptureNotice {
+        title: "Copied to clipboard".to_string(),
+        detail: Some(format!("{} \u{00D7} {} PNG", dims.0, dims.1)),
+        warn: false,
+    });
+}
+
+async fn finish_direct_capture(
+    core: &'static Core,
+    shot: crate::capture::Shot,
+    fallback_copy_on_refused_editor: bool,
+) -> Result<String, String> {
+    let shot_prefs = core.prefs.inner.lock().await.screenshot.clone();
+    let plan = after_plan(&shot_prefs, false);
+    let frame = shot_prefs.output_frame();
+    let keep_recent = shot_prefs.capture.keep_recent;
+    let raw_size = format!("{}x{}", shot.width, shot.height);
+    let png = if plan.opens_editor {
+        Some(shot.to_png()?)
+    } else {
+        None
+    };
+
+    let mut copied_dims = if plan.copy_first {
+        Some(copy_framed_shot(core, &shot, frame, keep_recent)?)
+    } else {
+        None
+    };
+
+    if let Some(png) = png {
+        *core
+            .marking
+            .0
+            .lock()
+            .map_err(|_| "markup slot poisoned".to_string())? = Some(png);
+        if let Ok(mut ed) = core.editable_markup.markup.lock() {
+            *ed = None;
+        }
+        if let Err(refused) = core.shell.open(crate::presenter::Window::Markup, "markup") {
+            forget_marking(core);
+            if copied_dims.is_none() {
+                if fallback_copy_on_refused_editor {
+                    let dims = copy_framed_shot(core, &shot, frame, keep_recent)?;
+                    push_copied_notice(core, dims);
+                    copied_dims = Some(dims);
+                } else {
+                    return Err(format!("could not open the editor: {refused}"));
+                }
+            }
+            crate::say!("the picture was copied, and not opened for marking up: {refused}");
+        } else if copied_dims.is_none() {
+            return Ok(format!("Opened a {raw_size} picture"));
+        }
+    } else if let Some(dims) = copied_dims {
+        push_copied_notice(core, dims);
+    }
+
+    let dims = copied_dims.unwrap_or((shot.width.max(0) as u32, shot.height.max(0) as u32));
+    Ok(format!("Copied a {}x{} picture", dims.0, dims.1))
 }
 
 /// What happens to a picture once it has been taken.
@@ -1700,63 +1845,15 @@ pub async fn capture_last_region(core: &'static Core) -> Result<LastRegionShot, 
     })
 }
 
-/// End-to-end "Capture last region": grabs the last saved region, applies [`after_plan`],
-/// copies to the clipboard and records into `core.recent` when configured, opens the editor
-/// when `opens_editor`, and publishes a [`CaptureToast`] when copied without an editor.
+/// End-to-end "Capture last region": grabs the last saved region, applies [`after_plan`] and
+/// `output_frame()`, copies to the clipboard and records into `core.recent` when configured,
+/// opens the editor when `opens_editor`, and publishes a capture toast when copied without an editor.
 pub async fn run_last_region(core: &'static Core) -> Result<String, String> {
     let grabbed = capture_last_region(core).await?;
     let Some((_rect, shot)) = grabbed.cut() else {
         return Err(LAST_REGION_OFF_SCREEN.to_string());
     };
-    let shot_prefs = core.prefs.inner.lock().await.screenshot.clone();
-    let plan = after_plan(&shot_prefs, false);
-    let width = shot.width;
-    let height = shot.height;
-    let size = format!("{width}x{height}");
-    let png = if plan.opens_editor {
-        Some(shot.to_png()?)
-    } else {
-        None
-    };
-
-    if plan.copy_first {
-        if shot_prefs.capture.keep_recent {
-            if let Some(rgba) = shot_to_rgba(&shot) {
-                let session = core.recent.new_session();
-                let _ = core.recent.write(core, session, rgba);
-            }
-        }
-        put_image_on_clipboard(core, shot)?;
-    }
-
-    if let Some(png) = png {
-        *core
-            .marking
-            .0
-            .lock()
-            .map_err(|_| "markup slot poisoned".to_string())? = Some(png);
-        if let Ok(mut ed) = core.editable_markup.markup.lock() {
-            *ed = None;
-        }
-        if let Err(refused) = core.shell.open(crate::presenter::Window::Markup, "markup") {
-            forget_marking(core);
-            if !plan.copy_first {
-                return Err(format!("could not open the editor: {refused}"));
-            }
-            crate::say!("the picture was copied, and not opened for marking up: {refused}");
-        }
-        if !plan.copy_first {
-            return Ok(format!("Opened a {size} picture"));
-        }
-    } else {
-        core.capture_notices.push(CaptureNotice {
-            title: "Copied".to_string(),
-            detail: Some(format!("{width} x {height}")),
-            warn: false,
-        });
-    }
-
-    Ok(format!("Copied a {size} picture"))
+    finish_direct_capture(core, shot, false).await
 }
 
 /// What follows a region once it is taken.

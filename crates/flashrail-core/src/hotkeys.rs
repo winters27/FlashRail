@@ -251,8 +251,9 @@ pub fn dispatch(core: &'static Core, target: Target, heard: Heard, pressed_at: s
         }
         Target::Capture => {
             runtime.spawn(async move {
+                crate::commands::system::clear_pending_hotkey_mode(core);
                 if let Err(reason) = crate::commands::system::put_overlay_up(core).await {
-                    crate::say!("capture key: {reason}");
+                    notify_hotkey_error(core, "capture key", reason);
                 }
                 check();
             });
@@ -260,15 +261,26 @@ pub fn dispatch(core: &'static Core, target: Target, heard: Heard, pressed_at: s
         Target::CaptureScreen => {
             runtime.spawn(async move {
                 if let Err(reason) = crate::commands::system::copy_every_screen(core).await {
-                    crate::say!("capture key: {reason}");
+                    notify_hotkey_error(core, "capture key", reason);
                 }
                 check();
             });
         }
         Target::Record => {
             runtime.spawn(async move {
-                if let Err(reason) = crate::commands::system::toggle_recording(core).await {
-                    crate::say!("recording key: {reason}");
+                let res = if crate::commands::system::is_recording_active(core) {
+                    crate::commands::system::toggle_recording(core)
+                        .await
+                        .map(|_| ())
+                } else {
+                    crate::commands::system::open_overlay_for_hotkey(
+                        core,
+                        crate::commands::system::HotkeyCaptureMode::Record,
+                    )
+                    .await
+                };
+                if let Err(reason) = res {
+                    notify_hotkey_error(core, "recording key", reason);
                 }
                 check();
             });
@@ -276,53 +288,46 @@ pub fn dispatch(core: &'static Core, target: Target, heard: Heard, pressed_at: s
         Target::LastRegion => {
             runtime.spawn(async move {
                 if let Err(reason) = crate::commands::system::run_last_region(core).await {
-                    crate::say!("last region key: {reason}");
-                    core.capture_notices
-                        .push(crate::commands::system::CaptureNotice {
-                            title: reason,
-                            detail: None,
-                            warn: true,
-                        });
+                    notify_hotkey_error(core, "last region key", reason);
                 }
                 check();
             });
         }
         Target::ReadText => {
             runtime.spawn(async move {
-                if let Err(reason) =
-                    crate::commands::system::read_region(core, crate::read::ReadKind::Text).await
+                if let Err(reason) = crate::commands::system::open_overlay_for_hotkey(
+                    core,
+                    crate::commands::system::HotkeyCaptureMode::Text,
+                )
+                .await
                 {
-                    crate::say!("extract text key: {reason}");
+                    notify_hotkey_error(core, "extract text key", reason);
                 }
                 check();
             });
         }
         Target::ReadQr => {
             runtime.spawn(async move {
-                if let Err(reason) =
-                    crate::commands::system::read_region(core, crate::read::ReadKind::Qr).await
+                if let Err(reason) = crate::commands::system::open_overlay_for_hotkey(
+                    core,
+                    crate::commands::system::HotkeyCaptureMode::Qr,
+                )
+                .await
                 {
-                    crate::say!("read QR key: {reason}");
+                    notify_hotkey_error(core, "read QR key", reason);
                 }
                 check();
             });
         }
         Target::ScrollCapture => {
             runtime.spawn(async move {
-                match crate::commands::system::choose_region(
+                if let Err(reason) = crate::commands::system::open_overlay_for_hotkey(
                     core,
-                    crate::commands::system::Purpose::Scroll,
+                    crate::commands::system::HotkeyCaptureMode::Scroll,
                 )
                 .await
                 {
-                    Ok(region) => {
-                        if let Err(reason) =
-                            crate::commands::system::capture_scrolling_region(core, region).await
-                        {
-                            crate::say!("scrolling capture key: {reason}");
-                        }
-                    }
-                    Err(reason) => crate::say!("scrolling capture key: {reason}"),
+                    notify_hotkey_error(core, "scrolling capture key", reason);
                 }
                 check();
             });
@@ -331,6 +336,16 @@ pub fn dispatch(core: &'static Core, target: Target, heard: Heard, pressed_at: s
             runtime.spawn(async move { crate::bindings::fire(core, &binding).await });
         }
     }
+}
+
+fn notify_hotkey_error(core: &'static Core, label: &str, reason: String) {
+    crate::say!("{label}: {reason}");
+    core.capture_notices
+        .push(crate::commands::system::CaptureNotice {
+            title: reason,
+            detail: None,
+            warn: true,
+        });
 }
 
 /// An accelerator, as the settings recorder writes it, as a chord.

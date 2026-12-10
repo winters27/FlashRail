@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crate::core::Core;
 use crate::ffmpeg::{stderr_tail, FfmpegSeen, VerifiedFfmpeg};
 use crate::file_name::{self, NameFacts};
-use crate::helper::{Helper, Io, Spec, CREATE_NO_WINDOW};
+use crate::helper::{drain_available, Helper, Io, Spec, CREATE_NO_WINDOW};
 use crate::job::Job;
 use crate::record::args::{Profile, RecordArgs, Run, Sources};
 use crate::record::awake::{Awake, PartsLive};
@@ -34,6 +34,8 @@ use crate::record::probe_worker::{resolve_state_dir, pick_encoder, ProbeCacheSta
 use crate::record::session::{Action, PartSpec, Session};
 use crate::save::WriteFolder;
 
+const STDERR_TAIL_CAP: usize = 16 * 1024;
+
 /// Tracks a live FFmpeg child process and its associated scratch graph files.
 pub struct LiveFfmpeg {
     pub helper: Helper,
@@ -41,9 +43,33 @@ pub struct LiveFfmpeg {
     pub graph: PathBuf,
     pub sound_graph: PathBuf,
     pub started_at: Instant,
+    pub stderr_tail_buf: Vec<u8>,
 }
 
 impl LiveFfmpeg {
+    pub fn drain_stderr(&mut self) {
+        let _ = drain_available(self.helper.stderr.as_ref(), &mut self.stderr_tail_buf);
+        if self.stderr_tail_buf.len() > STDERR_TAIL_CAP {
+            let drop_n = self.stderr_tail_buf.len() - STDERR_TAIL_CAP;
+            self.stderr_tail_buf.drain(..drop_n);
+        }
+    }
+
+    pub fn stderr_summary(&mut self) -> String {
+        self.drain_stderr();
+        if let Some(mut se) = self.helper.stderr.take() {
+            use std::io::Read as _;
+            let mut rest = Vec::new();
+            let _ = se.read_to_end(&mut rest);
+            self.stderr_tail_buf.extend_from_slice(&rest);
+            if self.stderr_tail_buf.len() > STDERR_TAIL_CAP {
+                let drop_n = self.stderr_tail_buf.len() - STDERR_TAIL_CAP;
+                self.stderr_tail_buf.drain(..drop_n);
+            }
+        }
+        stderr_tail(&String::from_utf8_lossy(&self.stderr_tail_buf))
+    }
+
     pub fn graceful_stop(&mut self, grace: Duration) -> Result<(), String> {
         if let Some(stdin) = self.helper.stdin.as_mut() {
             let _ = stdin.write_all(b"q\n");
@@ -51,13 +77,19 @@ impl LiveFfmpeg {
         }
         let deadline = Instant::now() + grace;
         while Instant::now() < deadline {
+            self.drain_stderr();
             match self.helper.try_wait() {
                 Ok(Some(status)) => {
+                    self.drain_stderr();
                     self.cleanup_graphs();
                     if status.success() || self.work.is_file() {
                         return Ok(());
                     }
-                    return Err(format!("ffmpeg exited {}", status.0));
+                    let tail = self.stderr_summary();
+                    if tail.is_empty() {
+                        return Err(format!("ffmpeg exited {}", status.0));
+                    }
+                    return Err(format!("ffmpeg exited {}: {tail}", status.0));
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(20)),
                 Err(e) => {
@@ -68,6 +100,7 @@ impl LiveFfmpeg {
         }
         let _ = self.helper.kill();
         let _ = self.helper.wait();
+        self.drain_stderr();
         self.cleanup_graphs();
         Ok(())
     }
@@ -171,6 +204,7 @@ impl ActiveDriver {
         id: RecId,
         run: RunToken,
         config: RecordConfig,
+        prefer_cpu: bool,
         write_folder: WriteFolder,
         seen: &FfmpegSeen,
         tickets: &AtomicU64,
@@ -220,7 +254,6 @@ impl ActiveDriver {
         };
         let capture_plan = plan(&map, target, cursor_position());
 
-        let prefer_cpu = config.encoder == EncoderKind::Libx264;
         let probed = pick_encoder(
             &ffmpeg,
             probe_cache,
@@ -230,7 +263,9 @@ impl ActiveDriver {
             prefer_cpu,
             &ExitFlag::new(),
         );
-        let chosen_encoder = if config.encoder.hardware()
+        let chosen_encoder = if prefer_cpu {
+            EncoderKind::Libx264
+        } else if config.encoder.hardware()
             && ffmpeg.has_encoder(config.encoder.ffmpeg_name())
         {
             config.encoder
@@ -446,6 +481,7 @@ impl ActiveDriver {
                 graph: spec.graph.clone(),
                 sound_graph: run.sound_graph(),
                 started_at: Instant::now(),
+                stderr_tail_buf: Vec::new(),
             });
         }
         self.segment_started_at = Some(Instant::now());
@@ -460,13 +496,9 @@ impl ActiveDriver {
 
         let mut ch = self.guard.child_exit.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(live) = ch.as_mut() {
+            live.drain_stderr();
             if let Ok(Some(status)) = live.helper.try_wait() {
-                let mut err_buf = String::new();
-                if let Some(mut se) = live.helper.stderr.take() {
-                    use std::io::Read as _;
-                    let _ = se.read_to_string(&mut err_buf);
-                }
-                let tail = stderr_tail(&err_buf);
+                let tail = live.stderr_summary();
                 let msg = if tail.is_empty() {
                     format!("ffmpeg exited early ({})", status.0)
                 } else {

@@ -22,6 +22,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::bus::Bus;
+pub use crate::commands::system::HotkeyCaptureMode;
 use crate::com::ON_UI_THREAD;
 use crate::helper::{AsyncHelper, Helper, SpawnError, Spec};
 use crate::job::{Job, SessionJob};
@@ -204,6 +205,8 @@ pub struct Core {
     pub video_annotating: crate::commands::system::VideoAnnotating,
     /// Passive capture toast notices queued by core capture commands for the presenter.
     pub capture_notices: crate::commands::system::CaptureNotices,
+    /// Pending capture overlay mode queued by a global hotkey (`Scroll`, `Text`, `Qr`, `Record`).
+    pub pending_hotkey_mode: std::sync::Mutex<Option<HotkeyCaptureMode>>,
     /// Pending pictures queued for floating pin windows.
     pub pinning: crate::commands::system::Pinning,
     /// Persistent recent captures store (`<data_dir>/recent`), lazily dispatched on `WorkerKind::Recent`.
@@ -446,6 +449,7 @@ impl Core {
             editable_markup: crate::commands::system::EditableMarking::default(),
             video_annotating: crate::commands::system::VideoAnnotating::default(),
             capture_notices: crate::commands::system::CaptureNotices::default(),
+            pending_hotkey_mode: std::sync::Mutex::new(None),
             pinning: crate::commands::system::Pinning::default(),
             recent,
             recording: crate::record::RecordingService::new(),

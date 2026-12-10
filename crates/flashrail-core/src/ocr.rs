@@ -432,6 +432,9 @@ fn words_here(img: &image::RgbaImage) -> Result<Vec<WordBox>, OcrError> {
 
 #[cfg(windows)]
 pub fn read_text_rgba(img: &image::RgbaImage) -> Result<String, OcrError> {
+    if let Err(why) = crate::com::winrt("text recognition") {
+        return Err(OcrError::Failed(why));
+    }
     winrt_imp::read_text(img)
 }
 
@@ -757,7 +760,13 @@ pub fn run_ocr_worker() -> i32 {
         #[cfg(windows)]
         let reply = match frame.op {
             wire::OcrOp::Text => read_text_rgba(&frame.img).map(wire::OcrGot::Text),
-            wire::OcrOp::Words => words_here(&frame.img).map(wire::OcrGot::Words),
+            wire::OcrOp::Words => {
+                if let Err(why) = crate::com::winrt("text recognition") {
+                    Err(OcrError::Failed(why))
+                } else {
+                    words_here(&frame.img).map(wire::OcrGot::Words)
+                }
+            }
         };
         #[cfg(not(windows))]
         let reply: wire::OcrReply = match frame.op {

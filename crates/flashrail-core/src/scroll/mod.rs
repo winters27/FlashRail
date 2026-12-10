@@ -490,7 +490,7 @@ fn mostly_still(a: &RgbaImage, b: &RgbaImage) -> bool {
     total == 0 || diff * 20 < total
 }
 
-/// Diagnostic trail written immediately to `%TEMP%\snapflare-scroll.log` so
+/// Diagnostic trail written immediately to `%TEMP%\flashrail-scroll.log` so
 /// captures that fail or are killed retain per-frame match telemetry.
 struct Trail {
     out: Option<std::io::BufWriter<std::fs::File>>,
@@ -506,7 +506,7 @@ impl Trail {
 
     fn start(allowed: &Allowed, area: (i32, i32, i32, i32)) -> Trail {
         Trail::start_at(
-            &std::env::temp_dir().join("snapflare-scroll.log"),
+            &std::env::temp_dir().join("flashrail-scroll.log"),
             area,
             &monitor_named_at(allowed, area),
         )
@@ -883,7 +883,7 @@ mod tests {
         let _guard = SCROLL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("fr-scroll-trail-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("snapflare-scroll.log");
+        let path = dir.join("flashrail-scroll.log");
         {
             let mut trail = Trail::start_at(
                 &path,

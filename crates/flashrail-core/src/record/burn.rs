@@ -14,7 +14,7 @@ use image::RgbaImage;
 use crate::core::Core;
 use crate::file_name::{self, NameFacts};
 use crate::ffmpeg::{stderr_tail, temp_file, VerifiedFfmpeg};
-use crate::helper::{spawn_person, Io, Spec, CREATE_NO_WINDOW};
+use crate::helper::{spawn_helper, Io, Spec, CREATE_NO_WINDOW};
 use crate::markup::Annotation;
 use crate::record::args::{BurnArgs, OverlayWindow};
 use crate::record::contract::CancelFlag;
@@ -122,32 +122,24 @@ pub fn burn_with(
         .stderr(Io::Piped)
         .creation_flags(CREATE_NO_WINDOW);
 
-    let spawned = spawn_person(&spec).map_err(|e| {
+    let helper = spawn_helper(None, None, &spec).map_err(|e| {
         cleanup_temps(&overlay_files, &graph_file);
         format!("could not start ffmpeg for burn: {e}")
-    });
-    let mut child = spawned?;
+    })?;
 
-    loop {
-        if job.stop.is_cancelled() {
-            let _ = child.kill();
-            let _ = child.wait();
+    let out = match helper.wait_with_output_while(
+        std::time::Duration::from_secs(60 * 60),
+        &|| !job.stop.is_cancelled(),
+    ) {
+        Ok(out) => out,
+        Err(e) => {
             cleanup_temps(&overlay_files, &graph_file);
-            return Err(String::from("cancelled"));
-        }
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
-            Err(e) => {
-                cleanup_temps(&overlay_files, &graph_file);
-                return Err(format!("burn wait failed: {e}"));
+            if e.kind() == std::io::ErrorKind::Interrupted || job.stop.is_cancelled() {
+                return Err(String::from("cancelled"));
             }
+            return Err(format!("burn wait failed: {e}"));
         }
-    }
-
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("burn output failed: {e}"))?;
+    };
     cleanup_temps(&overlay_files, &graph_file);
     if !out.status.success() {
         let why = stderr_tail(&String::from_utf8_lossy(&out.stderr));
@@ -256,6 +248,7 @@ fn dispatch_burn_on(
 mod tests {
     use super::*;
     use crate::ffmpeg::{verify_in, FfmpegSeen, TicketCounter};
+    use crate::helper::spawn_person;
     use crate::record::args::ScanArgs;
     use crate::record::timeline::Scan;
     use image::Rgba;

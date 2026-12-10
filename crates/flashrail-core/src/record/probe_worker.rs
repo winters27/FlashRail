@@ -2,7 +2,7 @@
 //! resolution. Zero module-global statics (Rule 2): state is held by [`ProbeCacheState`] on `Core`.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -29,6 +29,7 @@ const MFT_VIDEO_ENCODER_KEY: &str =
 #[derive(Debug, Default)]
 pub struct ProbeCacheState {
     in_memory: Mutex<Option<CacheFile>>,
+    force_next: AtomicBool,
 }
 
 impl ProbeCacheState {
@@ -68,6 +69,16 @@ impl ProbeCacheState {
         if let Ok(mut guard) = self.in_memory.lock() {
             *guard = None;
         }
+        self.force_next.store(true, Ordering::SeqCst);
+    }
+
+    pub fn clear_and_delete(&self, probe_dir: &Path) {
+        self.clear();
+        let _ = std::fs::remove_file(cache_path(probe_dir));
+    }
+
+    fn take_force_reprobe(&self) -> bool {
+        self.force_next.swap(false, Ordering::SeqCst)
     }
 }
 
@@ -347,22 +358,27 @@ pub fn pick_encoder(
         prefer_cpu
     );
 
-    if let Some(cached) = cache_state.cached(&key, &hw.hash_hex) {
-        if ffmpeg.has_encoder(cached.ffmpeg_name()) {
-            return ProbeResult {
-                encoder: cached,
-                status: ProbeStatus::Cached,
-            };
-        }
-    }
-    if let Some(disk_cache) = load_cache_file(&probe_dir) {
-        if let Some(cached) = disk_cache.cached_encoder(&key, &hw.hash_hex) {
+    let forced = cache_state.take_force_reprobe();
+    if forced {
+        let _ = std::fs::remove_file(cache_path(&probe_dir));
+    } else {
+        if let Some(cached) = cache_state.cached(&key, &hw.hash_hex) {
             if ffmpeg.has_encoder(cached.ffmpeg_name()) {
-                cache_state.store(&probe_dir, &key, &hw.hash_hex, cached);
                 return ProbeResult {
                     encoder: cached,
                     status: ProbeStatus::Cached,
                 };
+            }
+        }
+        if let Some(disk_cache) = load_cache_file(&probe_dir) {
+            if let Some(cached) = disk_cache.cached_encoder(&key, &hw.hash_hex) {
+                if ffmpeg.has_encoder(cached.ffmpeg_name()) {
+                    cache_state.store(&probe_dir, &key, &hw.hash_hex, cached);
+                    return ProbeResult {
+                        encoder: cached,
+                        status: ProbeStatus::Cached,
+                    };
+                }
             }
         }
     }
@@ -466,5 +482,57 @@ mod tests {
             Some(EncoderKind::H264Nvenc)
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_forces_fresh_probe_ignoring_stale_on_disk_cache() {
+        let root = std::env::temp_dir().join(format!("fr-probe-reprobe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let probe_dir = root.join(StateSub::Probe.folder());
+        let hw = read_hw_fingerprint();
+        let key = "Monitor:256x256:cpu=true";
+
+        let seed = ProbeCacheState::new();
+        seed.store(&probe_dir, key, &hw.hash_hex, EncoderKind::H264Nvenc);
+        assert!(cache_path(&probe_dir).is_file());
+
+        let ffmpeg = VerifiedFfmpeg::with_encoders(
+            PathBuf::from("ffmpeg.exe"),
+            vec!["h264_nvenc".to_owned(), "libx264".to_owned()],
+        );
+        let exit = ExitFlag::new();
+
+        let state = ProbeCacheState::new();
+        let from_disk = pick_encoder(
+            &ffmpeg,
+            &state,
+            &root,
+            RecordArea::Monitor,
+            (256, 256),
+            true,
+            &exit,
+        );
+        assert_eq!(from_disk.status, ProbeStatus::Cached);
+        assert_eq!(from_disk.encoder, EncoderKind::H264Nvenc);
+
+        state.clear();
+        let fresh = pick_encoder(
+            &ffmpeg,
+            &state,
+            &root,
+            RecordArea::Monitor,
+            (256, 256),
+            true,
+            &exit,
+        );
+        assert_eq!(fresh.status, ProbeStatus::Fresh);
+        assert_eq!(fresh.encoder, EncoderKind::Libx264);
+
+        let rewritten = load_cache_file(&probe_dir).expect("rewritten disk cache");
+        assert_eq!(
+            rewritten.cached_encoder(key, &hw.hash_hex),
+            Some(EncoderKind::Libx264)
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

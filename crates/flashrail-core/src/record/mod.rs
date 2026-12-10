@@ -77,11 +77,11 @@ pub fn gif_work_dir(data_dir: &Path) -> PathBuf {
     gif_work::gif_work_dir(data_dir)
 }
 
-#[derive(Default)]
 struct InnerState {
     phase: RecordPhase,
     pause_reason: Option<PauseReason>,
     config: RecordConfig,
+    encoder_pref: RecordEncoder,
     countdown_gen: u64,
     elapsed_ms: u64,
     bytes_written: u64,
@@ -89,6 +89,24 @@ struct InnerState {
     active: Option<ActiveDriver>,
     quitting: bool,
     last_mics: Option<MicList>,
+}
+
+impl Default for InnerState {
+    fn default() -> Self {
+        Self {
+            phase: RecordPhase::default(),
+            pause_reason: None,
+            config: RecordConfig::default(),
+            encoder_pref: RecordEncoder::Auto,
+            countdown_gen: 0,
+            elapsed_ms: 0,
+            bytes_written: 0,
+            probed_encoder: None,
+            active: None,
+            quitting: false,
+            last_mics: None,
+        }
+    }
 }
 
 /// Service owning all recording runtime state, child handles, probe caches, and recovery tokens.
@@ -167,6 +185,18 @@ impl RecordingService {
         self.exit_flag.clone()
     }
 
+    pub fn set_encoder_pref(&self, pref: RecordEncoder) {
+        let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        g.encoder_pref = pref;
+    }
+
+    pub fn encoder_pref(&self) -> RecordEncoder {
+        self.state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .encoder_pref
+    }
+
     pub fn is_quitting(&self) -> bool {
         self.state
             .lock()
@@ -196,67 +226,77 @@ impl RecordingService {
     /// Returns a point-in-time snapshot of recording progress and polls any live child status.
     pub fn snapshot(&self, data_dir: &Path) -> RecordSnapshot {
         let ffmpeg_found = !discover_candidates(data_dir).is_empty();
-        let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        match &g.phase {
-            RecordPhase::Recording | RecordPhase::Paused => {
-                let poll = g.active.as_mut().map(ActiveDriver::poll_status);
-                match poll {
-                    Some(Ok((ms, bytes))) => {
-                        g.elapsed_ms = ms;
-                        g.bytes_written = bytes;
-                    }
-                    Some(Err(err)) => {
-                        if let Some(driver) = g.active.take() {
-                            driver.discard();
+        let (snap, failed_driver) = {
+            let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut failed_driver = None;
+            match &g.phase {
+                RecordPhase::Recording | RecordPhase::Paused => {
+                    let poll = g.active.as_mut().map(ActiveDriver::poll_status);
+                    match poll {
+                        Some(Ok((ms, bytes))) => {
+                            g.elapsed_ms = ms;
+                            g.bytes_written = bytes;
                         }
-                        g.pause_reason = None;
-                        g.phase = RecordPhase::Failed(err);
+                        Some(Err(err)) => {
+                            failed_driver = g.active.take();
+                            g.pause_reason = None;
+                            g.phase = RecordPhase::Failed(err);
+                        }
+                        None => {}
                     }
-                    None => {}
                 }
+                RecordPhase::Idle
+                | RecordPhase::Countdown { .. }
+                | RecordPhase::Starting
+                | RecordPhase::Finalizing
+                | RecordPhase::Done { .. }
+                | RecordPhase::Failed(_) => {}
             }
-            RecordPhase::Idle
-            | RecordPhase::Countdown { .. }
-            | RecordPhase::Starting
-            | RecordPhase::Finalizing
-            | RecordPhase::Done { .. }
-            | RecordPhase::Failed(_) => {}
-        }
-        let encoder = g.probed_encoder.unwrap_or(g.config.encoder);
-        let output_path = match &g.phase {
-            RecordPhase::Done { path } => Some(path.clone()),
-            RecordPhase::Idle
-            | RecordPhase::Countdown { .. }
-            | RecordPhase::Starting
-            | RecordPhase::Recording
-            | RecordPhase::Paused
-            | RecordPhase::Finalizing
-            | RecordPhase::Failed(_) => None,
+            let encoder = if g.encoder_pref == RecordEncoder::Cpu {
+                EncoderKind::Libx264
+            } else {
+                g.probed_encoder.unwrap_or(g.config.encoder)
+            };
+            let output_path = match &g.phase {
+                RecordPhase::Done { path } => Some(path.clone()),
+                RecordPhase::Idle
+                | RecordPhase::Countdown { .. }
+                | RecordPhase::Starting
+                | RecordPhase::Recording
+                | RecordPhase::Paused
+                | RecordPhase::Finalizing
+                | RecordPhase::Failed(_) => None,
+            };
+            let pause_reason = match &g.phase {
+                RecordPhase::Paused => g
+                    .active
+                    .as_ref()
+                    .and_then(|driver| driver.session.pause_reason())
+                    .or(g.pause_reason),
+                RecordPhase::Idle
+                | RecordPhase::Countdown { .. }
+                | RecordPhase::Starting
+                | RecordPhase::Recording
+                | RecordPhase::Finalizing
+                | RecordPhase::Done { .. }
+                | RecordPhase::Failed(_) => None,
+            };
+            let snap = RecordSnapshot {
+                phase: g.phase.clone(),
+                pause_reason,
+                config: g.config.clone(),
+                elapsed_ms: g.elapsed_ms,
+                bytes_written: g.bytes_written,
+                encoder_badge: encoder.badge(),
+                ffmpeg_found,
+                output_path,
+            };
+            (snap, failed_driver)
         };
-        let pause_reason = match &g.phase {
-            RecordPhase::Paused => g
-                .active
-                .as_ref()
-                .and_then(|driver| driver.session.pause_reason())
-                .or(g.pause_reason),
-            RecordPhase::Idle
-            | RecordPhase::Countdown { .. }
-            | RecordPhase::Starting
-            | RecordPhase::Recording
-            | RecordPhase::Finalizing
-            | RecordPhase::Done { .. }
-            | RecordPhase::Failed(_) => None,
-        };
-        RecordSnapshot {
-            phase: g.phase.clone(),
-            pause_reason,
-            config: g.config.clone(),
-            elapsed_ms: g.elapsed_ms,
-            bytes_written: g.bytes_written,
-            encoder_badge: encoder.badge(),
-            ffmpeg_found,
-            output_path,
+        if let Some(driver) = failed_driver {
+            driver.discard();
         }
+        snap
     }
 
     /// Prepares a new recording countdown, rejecting overlapping sessions cleanly.
@@ -279,7 +319,9 @@ impl RecordingService {
         if discover_candidates(data_dir).is_empty() {
             return Err(crate::ffmpeg::FfmpegFault::NotFound.words());
         }
-        if let Some(probed) = g.probed_encoder {
+        if g.encoder_pref == RecordEncoder::Cpu {
+            config.encoder = EncoderKind::Libx264;
+        } else if let Some(probed) = g.probed_encoder {
             if config.encoder == EncoderKind::Libx264 {
                 config.encoder = probed;
             }
@@ -350,6 +392,12 @@ impl RecordingService {
         let Ok(state) = resolve_state_dir(None) else {
             return;
         };
+        let pref_from_core = core
+            .prefs
+            .inner
+            .try_lock()
+            .ok()
+            .map(|p| p.screenshot.record.resolved_encoder());
         let (area, prefer_cpu, box_size) = {
             let g = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let map = read_display_map();
@@ -363,7 +411,8 @@ impl RecordingService {
                     )
                 })
                 .unwrap_or_else(|| plan(&map, Target::Monitor { at: cursor_position() }, (0, 0)).first.size());
-            (g.config.area, g.config.encoder == EncoderKind::Libx264, size)
+            let enc_pref = pref_from_core.unwrap_or(g.encoder_pref);
+            (g.config.area, enc_pref == RecordEncoder::Cpu, size)
         };
         let probed = pick_encoder(
             &ff,
@@ -375,10 +424,16 @@ impl RecordingService {
             &self.exit_flag,
         );
         let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        g.probed_encoder = Some(probed.encoder);
+        if !prefer_cpu {
+            g.probed_encoder = Some(probed.encoder);
+        }
         match &g.phase {
             RecordPhase::Countdown { .. } => {
-                g.config.encoder = probed.encoder;
+                g.config.encoder = if prefer_cpu {
+                    EncoderKind::Libx264
+                } else {
+                    probed.encoder
+                };
             }
             RecordPhase::Idle
             | RecordPhase::Starting
@@ -392,7 +447,16 @@ impl RecordingService {
 
     /// Transitions countdown generation `gen` into live FFmpeg/audio capture.
     pub fn begin_capture(&self, core: &'static Core, gen: u64) -> Result<(), String> {
-        let config = {
+        if let Err(refused) = crate::privacy::allow(&core.privacy) {
+            let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if g.countdown_gen == gen {
+                g.pause_reason = None;
+                g.phase = RecordPhase::Idle;
+            }
+            return Err(refused);
+        }
+
+        let (config, prefer_cpu) = {
             let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
             if g.countdown_gen != gen {
                 return Err(String::from("recording countdown was cancelled"));
@@ -412,22 +476,31 @@ impl RecordingService {
             g.phase = RecordPhase::Starting;
             g.pause_reason = None;
             let mut cfg = g.config.clone();
+            let mut prefer_cpu = g.encoder_pref == RecordEncoder::Cpu;
             if let Ok(prefs) = core.prefs.inner.try_lock() {
                 let rec = &prefs.screenshot.record;
                 cfg.sound = Sound::parse(&rec.sound);
-                if !rec.mic_id.trim().is_empty() {
-                    cfg.mic_id = Some(rec.mic_id.clone());
-                }
+                cfg.mic_id = (!rec.mic_id.trim().is_empty()).then(|| rec.mic_id.clone());
                 cfg.separate_tracks = rec.separate_tracks;
                 cfg.audio_kbps = rec.audio_kbps.clamp(96, 320);
                 cfg.include_cursor = rec.show_cursor;
                 cfg.fps = rec.fps.clamp(15, 60);
+                cfg.gif_fps = rec.gif_fps.clamp(5, 30);
+                cfg.gif_width = rec.gif_width;
                 cfg.size = rec.resolved_size();
                 cfg.quality = rec.resolved_quality();
-                cfg.area = rec.resolved_area();
+                let enc_pref = rec.resolved_encoder();
+                g.encoder_pref = enc_pref;
+                prefer_cpu = enc_pref == RecordEncoder::Cpu;
+                if prefer_cpu {
+                    cfg.encoder = EncoderKind::Libx264;
+                } else if let Some(probed) = g.probed_encoder {
+                    cfg.encoder = probed;
+                }
                 cfg.file_name_pattern = prefs.screenshot.capture.file_name_pattern.clone();
             }
-            cfg
+            g.config = cfg.clone();
+            (cfg, prefer_cpu)
         };
 
         if core.shell.can_open(crate::presenter::Window::Record) {
@@ -467,6 +540,7 @@ impl RecordingService {
             rec_id,
             self.run_token,
             config.clone(),
+            prefer_cpu,
             write_folder,
             &self.seen,
             self.tickets.as_atomic(),
@@ -475,15 +549,24 @@ impl RecordingService {
             self.part_serial.clone(),
         ) {
             Ok(driver) => {
-                let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                if g.countdown_gen != gen || self.exit_flag.is_set() {
+                let cancelled = {
+                    let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                    if g.countdown_gen != gen || self.exit_flag.is_set() {
+                        true
+                    } else {
+                        if !prefer_cpu {
+                            g.probed_encoder = Some(driver.profile.encoder);
+                        }
+                        g.config.encoder = driver.profile.encoder;
+                        g.active = Some(driver);
+                        g.phase = RecordPhase::Recording;
+                        return Ok(());
+                    }
+                };
+                if cancelled {
                     driver.discard();
                     return Err(String::from("recording countdown was cancelled"));
                 }
-                g.probed_encoder = Some(driver.profile.encoder);
-                g.config.encoder = driver.profile.encoder;
-                g.active = Some(driver);
-                g.phase = RecordPhase::Recording;
                 Ok(())
             }
             Err(err) => {
@@ -497,24 +580,36 @@ impl RecordingService {
     }
 
     pub fn mark_failed(&self, err: &str) {
-        let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        g.active = None;
-        g.pause_reason = None;
-        g.phase = RecordPhase::Failed(err.to_owned());
+        let stale = {
+            let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let stale = g.active.take();
+            g.pause_reason = None;
+            g.phase = RecordPhase::Failed(err.to_owned());
+            stale
+        };
+        if let Some(driver) = stale {
+            driver.discard();
+        }
     }
 
     /// Toggles pause/resume cleanly via segment closing and fresh segment launch.
     pub fn toggle_pause(&self, core: &'static Core) -> RecordPhase {
         enum Op {
-            Pause,
-            Resume,
+            Pause(ActiveDriver),
+            Resume(ActiveDriver),
             None(RecordPhase),
         }
         let op = {
-            let g = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
             match &g.phase {
-                RecordPhase::Recording => Op::Pause,
-                RecordPhase::Paused => Op::Resume,
+                RecordPhase::Recording => match g.active.take() {
+                    Some(driver) => Op::Pause(driver),
+                    None => Op::None(g.phase.clone()),
+                },
+                RecordPhase::Paused => match g.active.take() {
+                    Some(driver) => Op::Resume(driver),
+                    None => Op::None(g.phase.clone()),
+                },
                 RecordPhase::Idle
                 | RecordPhase::Countdown { .. }
                 | RecordPhase::Starting
@@ -525,51 +620,53 @@ impl RecordingService {
         };
         match op {
             Op::None(p) => p,
-            Op::Pause => {
-                let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                if let Some(driver) = g.active.as_mut() {
-                    match driver.pause() {
-                        Ok(()) => {
-                            let reason = driver.session.pause_reason().unwrap_or(PauseReason::User);
-                            g.pause_reason = Some(reason);
-                            g.phase = RecordPhase::Paused;
-                            RecordPhase::Paused
-                        }
-                        Err(e) => {
-                            if let Some(d) = g.active.take() {
-                                d.discard();
-                            }
-                            g.pause_reason = None;
-                            g.phase = RecordPhase::Failed(e.clone());
-                            RecordPhase::Failed(e)
-                        }
+            Op::Pause(mut driver) => match driver.pause() {
+                Ok(()) => {
+                    let reason = driver.session.pause_reason().unwrap_or(PauseReason::User);
+                    let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                    if matches!(g.phase, RecordPhase::Recording) && !self.exit_flag.is_set() {
+                        g.active = Some(driver);
+                        g.pause_reason = Some(reason);
+                        g.phase = RecordPhase::Paused;
+                        RecordPhase::Paused
+                    } else {
+                        let phase = g.phase.clone();
+                        drop(g);
+                        driver.discard();
+                        phase
                     }
-                } else {
-                    g.phase.clone()
                 }
-            }
-            Op::Resume => {
-                let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                if let Some(driver) = g.active.as_mut() {
-                    match driver.resume(core) {
-                        Ok(()) => {
-                            g.pause_reason = None;
-                            g.phase = RecordPhase::Recording;
-                            RecordPhase::Recording
-                        }
-                        Err(e) => {
-                            if let Some(d) = g.active.take() {
-                                d.discard();
-                            }
-                            g.pause_reason = None;
-                            g.phase = RecordPhase::Failed(e.clone());
-                            RecordPhase::Failed(e)
-                        }
+                Err(e) => {
+                    driver.discard();
+                    let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                    g.pause_reason = None;
+                    g.phase = RecordPhase::Failed(e.clone());
+                    RecordPhase::Failed(e)
+                }
+            },
+            Op::Resume(mut driver) => match driver.resume(core) {
+                Ok(()) => {
+                    let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                    if matches!(g.phase, RecordPhase::Paused) && !self.exit_flag.is_set() {
+                        g.active = Some(driver);
+                        g.pause_reason = None;
+                        g.phase = RecordPhase::Recording;
+                        RecordPhase::Recording
+                    } else {
+                        let phase = g.phase.clone();
+                        drop(g);
+                        driver.discard();
+                        phase
                     }
-                } else {
-                    g.phase.clone()
                 }
-            }
+                Err(e) => {
+                    driver.discard();
+                    let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                    g.pause_reason = None;
+                    g.phase = RecordPhase::Failed(e.clone());
+                    RecordPhase::Failed(e)
+                }
+            },
         }
     }
 

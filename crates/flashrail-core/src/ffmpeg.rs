@@ -8,12 +8,11 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Output;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
-use crate::helper::{spawn_person, Io, Spec, CREATE_NO_WINDOW};
+use crate::helper::{spawn_helper, Io, Output, Spec, CREATE_NO_WINDOW};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 
@@ -276,32 +275,23 @@ pub fn verify_in(
     Err(first_fault.unwrap_or(FfmpegFault::NotFound))
 }
 
-/// Runs a headless FFmpeg spec via [`spawn_person`], capturing stdout and stderr.
+/// Runs a headless FFmpeg spec via [`spawn_helper`], continuously draining stdout and stderr.
 pub fn run_spec_quiet(mut spec: Spec, timeout: Duration) -> Result<Output, String> {
     spec.stdin(Io::Null)
         .stdout(Io::Piped)
         .stderr(Io::Piped)
         .creation_flags(CREATE_NO_WINDOW);
-    let mut child = spawn_person(&spec).map_err(|e| format!("could not start ffmpeg: {e}"))?;
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_status)) => {
-                return child
-                    .wait_with_output()
-                    .map_err(|e| format!("ffmpeg output failed: {e}"));
+    let helper = spawn_helper(None, None, &spec)
+        .map_err(|e| format!("could not start ffmpeg: {e}"))?;
+    helper
+        .wait_with_output_while(timeout, &|| true)
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::TimedOut {
+                "ffmpeg capability probe timed out".to_owned()
+            } else {
+                format!("ffmpeg wait failed: {e}")
             }
-            Ok(None) => {
-                if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err("ffmpeg capability probe timed out".to_owned());
-                }
-                std::thread::sleep(Duration::from_millis(15));
-            }
-            Err(e) => return Err(format!("ffmpeg wait failed: {e}")),
-        }
-    }
+        })
 }
 
 /// Base headless `Spec` pointing at `ffmpeg`.

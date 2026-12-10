@@ -195,7 +195,7 @@ fn probe_fs_properties(path: &Path) -> (DestKind, bool, Option<u64>) {
 
 /// Destination placement log persisted on each entry while copying/renaming/verifying.
 pub trait PlaceLog {
-    fn state(&self) -> StagedState;
+    fn staged_state(&self) -> StagedState;
     fn named(&mut self, named: &Named) -> io::Result<()>;
     fn target_id(&mut self, id: FileIdentity) -> io::Result<()>;
     fn renaming(
@@ -292,7 +292,7 @@ pub fn place_staged_file(
         return PlaceAnswer::TooLarge;
     }
 
-    let mut cur_state = log.state();
+    let mut cur_state = log.staged_state();
     let nonce = cur_state
         .named
         .as_ref()
@@ -371,7 +371,7 @@ pub fn place_staged_file(
                 verified: false,
             };
             let _ = log.placed(&placed);
-            cur_state = log.state();
+            cur_state = log.staged_state();
             let _ = &cur_state;
             finish_verification(state, exit, src, target, &placed, len, sha256, log)
         }
@@ -453,7 +453,7 @@ fn finish_verification(
         return PlaceAnswer::Stopped;
     }
     if !equal {
-        let fails = log.state().read_back_failed.saturating_add(1);
+        let fails = log.staged_state().read_back_failed.saturating_add(1);
         let _ = log.read_back_failed(fails);
         return PlaceAnswer::Parked {
             why: crate::record::journal::Parked::NotConfirmed,

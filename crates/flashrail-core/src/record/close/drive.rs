@@ -423,7 +423,7 @@ impl<'a> Close<'a> {
                 let mut tgt = (**target).clone();
                 tgt.final_path = dest.clone();
                 let ans = self.placer.place(&part.path, &tgt, &mut log);
-                let updated_staged = log.state();
+                let updated_staged = log.staged_state();
                 match ans {
                     PlaceAnswer::Placed { placed, .. } => {
                         self.jw(Step::RecordRenamed, |x| {
@@ -536,7 +536,7 @@ impl<'a> Close<'a> {
                             self.jw(Step::RecordRenamed, |x| {
                                 x.phase = JournalPhase::Parked;
                                 x.parked = Some(why);
-                                x.staged = Some(log.state());
+                                x.staged = Some(log.staged_state());
                                 false
                             })?;
                             Ok(Go::Stop)
@@ -705,7 +705,7 @@ struct EntryPlaceLog {
 }
 
 impl PlaceLog for EntryPlaceLog {
-    fn state(&self) -> StagedState {
+    fn staged_state(&self) -> StagedState {
         self.staged.clone()
     }
 

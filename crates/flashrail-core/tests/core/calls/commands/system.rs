@@ -1634,8 +1634,8 @@ fn run_last_region_applies_after_plan_records_recent_and_emits_toast() {
     assert_eq!(
         take_capture_notices(core),
         vec![CaptureNotice {
-            title: "Copied".to_string(),
-            detail: Some("4 x 3".to_string()),
+            title: "Copied to clipboard".to_string(),
+            detail: Some("4 \u{00D7} 3 PNG".to_string()),
             warn: false,
         }]
     );
@@ -1735,4 +1735,201 @@ fn core_recent_store_spawns_zero_threads_on_build_persists_and_wipes_on_disable(
             .unwrap_or(0),
         0
     );
+}
+
+#[test]
+fn start_recording_covering_honors_record_prefs_and_preserves_explicit_area() {
+    use flashrail_core::commands::system::start_recording_covering;
+    use flashrail_core::record::{
+        EncoderKind, RecordArea, RecordEncoder, RecordFormat, RecordQuality, RecordSize, Sound,
+    };
+
+    let temp = crate::support::data_dir();
+    let bin = temp.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("ffmpeg.exe"), b"stub").unwrap();
+    std::fs::write(
+        temp.path().join("preferences.json"),
+        r#"{
+            "screenshot": {
+                "record": {
+                    "area": "Monitor",
+                    "countdownSeconds": 0,
+                    "sound": "Both",
+                    "micId": "mic-42",
+                    "separateTracks": true,
+                    "audioKbps": 256,
+                    "showCursor": false,
+                    "fps": 30,
+                    "size": "1080",
+                    "quality": "High",
+                    "gifFps": 20,
+                    "gifWidth": 960,
+                    "encoder": "Cpu"
+                }
+            }
+        }"#,
+    )
+    .expect("prefs");
+    let built = core_in(temp.path());
+    let core = built.core;
+
+    let started = block(
+        core,
+        start_recording_covering(core, None, RecordArea::All, RecordFormat::Gif),
+    )
+    .expect("start_recording_covering succeeds");
+    assert_eq!(started, "Recording GIF started");
+
+    let snap = core.recording.snapshot(core.paths.data_dir());
+    assert_eq!(snap.config.countdown_seconds, 0);
+    assert_eq!(snap.config.sound, Sound::Both);
+    assert_eq!(snap.config.mic_id.as_deref(), Some("mic-42"));
+    assert!(snap.config.separate_tracks);
+    assert_eq!(snap.config.audio_kbps, 256);
+    assert!(!snap.config.include_cursor);
+    assert_eq!(snap.config.fps, 30);
+    assert_eq!(snap.config.size, RecordSize::P1080);
+    assert_eq!(snap.config.quality, RecordQuality::High);
+    assert_eq!(snap.config.gif_fps, 20);
+    assert_eq!(snap.config.gif_width, 960);
+    assert_eq!(snap.config.encoder, EncoderKind::Libx264);
+    assert_eq!(snap.encoder_badge, "CPU");
+    assert_eq!(core.recording.encoder_pref(), RecordEncoder::Cpu);
+    assert_eq!(
+        snap.config.area,
+        RecordArea::All,
+        "explicit caller RecordArea::All must not be overwritten by Monitor pref"
+    );
+    assert_eq!(snap.config.format, RecordFormat::Gif);
+    core.recording.discard();
+}
+
+#[test]
+fn private_mode_enabled_mid_countdown_blocks_begin_capture() {
+    use flashrail_core::record::{RecordConfig, RecordPhase};
+
+    let temp = crate::support::data_dir();
+    let bin = temp.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("ffmpeg.exe"), b"stub").unwrap();
+    let built = core_in(temp.path());
+    let core = built.core;
+
+    let (gen, secs) = core
+        .recording
+        .prepare_countdown(core.paths.data_dir(), RecordConfig::default())
+        .expect("prepare countdown");
+    assert_eq!(secs, 3);
+
+    core.privacy.set(true);
+    let err = core
+        .recording
+        .begin_capture(core, gen)
+        .expect_err("private mode must refuse begin_capture");
+    assert!(
+        err.contains("Private mode"),
+        "expected private mode refusal, got: {err}"
+    );
+    assert_eq!(
+        core.recording.snapshot(core.paths.data_dir()).phase,
+        RecordPhase::Idle
+    );
+}
+
+#[test]
+fn copy_every_screen_honors_after_plan_output_frame_recent_and_toast() {
+    use flashrail_core::commands::system::{
+        copy_every_screen, take_capture_notices, CaptureNotice,
+    };
+    use flashrail_core::platform::PlatformCall;
+
+    let temp = crate::support::data_dir();
+    std::fs::write(
+        temp.path().join("preferences.json"),
+        r#"{
+            "screenshot": {
+                "after": "copy",
+                "capture": {
+                    "outputFrame": "Border",
+                    "keepRecent": true
+                }
+            }
+        }"#,
+    )
+    .expect("prefs");
+    let built = core_in(temp.path());
+    let core = built.core;
+    built.shell.draws(Window::Markup);
+    built.platform.set_screen(FakeScreen {
+        area: (0, 0, 10, 6),
+        bgra: [5, 10, 15, 255],
+    });
+
+    let msg = block(core, copy_every_screen(core)).expect("copy_every_screen succeeds");
+    assert_eq!(msg, "Copied a 14x10 picture");
+    assert!(
+        built
+            .platform
+            .calls()
+            .iter()
+            .any(|c| matches!(c, PlatformCall::SetClipboardImage(img) if img.width == 14 && img.height == 10)),
+        "Border output frame must expand 10x6 to 14x10 on clipboard"
+    );
+    assert!(built.shell.calls().is_empty(), "CopyOnly must not open Markup");
+    assert_eq!(
+        take_capture_notices(core),
+        vec![CaptureNotice {
+            title: "Copied to clipboard".to_string(),
+            detail: Some("14 \u{00D7} 10 PNG".to_string()),
+            warn: false,
+        }]
+    );
+    let recent = core.recent.load_entries(core).expect("recent entries");
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].size, (10, 6));
+}
+
+#[test]
+fn hotkey_capture_modes_route_through_overlay_and_push_notices_on_error() {
+    use flashrail_core::commands::system::{
+        forget_frozen, open_overlay_for_hotkey, take_capture_notices, take_pending_hotkey_mode,
+        HotkeyCaptureMode,
+    };
+    use flashrail_core::hotkeys::{dispatch, Heard, Target};
+
+    let (_temp, built) = drawn();
+    let core = built.core;
+
+    block(core, open_overlay_for_hotkey(core, HotkeyCaptureMode::Scroll))
+        .expect("scroll overlay opens");
+    assert_eq!(
+        take_pending_hotkey_mode(core),
+        Some(HotkeyCaptureMode::Scroll)
+    );
+    assert_eq!(take_pending_hotkey_mode(core), None);
+    let _ = forget_frozen(core);
+
+    core.privacy.set(true);
+    let refused = block(core, open_overlay_for_hotkey(core, HotkeyCaptureMode::Text));
+    assert!(refused.is_err());
+    assert_eq!(
+        take_pending_hotkey_mode(core),
+        None,
+        "refused open must clear pending_hotkey_mode"
+    );
+
+    dispatch(core, Target::ReadQr, Heard::ByRegistration, std::time::Instant::now());
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let mut notices = Vec::new();
+    while std::time::Instant::now() < deadline {
+        notices = take_capture_notices(core);
+        if !notices.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].warn);
+    assert!(notices[0].title.contains("Private mode"));
 }

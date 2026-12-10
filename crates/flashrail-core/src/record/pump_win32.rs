@@ -45,7 +45,7 @@ mod win {
     use windows::Win32::System::Com::{
         CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ,
     };
-    use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+    use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
     use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
     use windows::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
@@ -539,6 +539,11 @@ mod win {
                 }
             }
         } else {
+            unsafe {
+                let _ = CancelIoEx(pipe, Some(&ov));
+                let mut dummy = 0u32;
+                let _ = GetOverlappedResult(pipe, &ov, &mut dummy, true);
+            }
             Ok(false)
         }
     }
