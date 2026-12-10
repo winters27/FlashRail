@@ -361,13 +361,32 @@ fn inner_edges(bounds: Rect4, sel: Rect4) -> (i32, i32) {
 /// what keeps it from drifting onto the screen next door instead of
 /// flipping sides.
 pub(super) fn tool_panel_origin(slots: &[ToolSlot], bounds: Rect4, sel: Rect4) -> (i32, i32) {
+    tool_panel_origin_for(slots, bounds, sel, &[])
+}
+
+/// `tool_panel_origin` for a session whose action row is `session_actions`:
+/// the row (and the widest row beside a short selection) carries Upload's
+/// slot when that row does, so the column clears the row actually drawn.
+pub(super) fn tool_panel_origin_for(
+    slots: &[ToolSlot],
+    bounds: Rect4,
+    sel: Rect4,
+    session_actions: &[Action],
+) -> (i32, i32) {
     let (bx, by, bw, bh) = bounds;
     let (w, h) = tool_panel_dims(slots);
-    // The widest row this column stands with, Upload's slot included.
-    let actions: &[Action] = if slots.contains(&ToolSlot::Tool(Tool::Crop)) {
-        &LOCKED_ACTIONS_UPLOAD
-    } else {
+    let upload = session_actions.contains(&Action::Upload);
+    // The widest row this column stands with.
+    let actions: &[Action] = match (slots.contains(&ToolSlot::Tool(Tool::Crop)), upload) {
+        (true, true) => &LOCKED_ACTIONS_UPLOAD,
+        (true, false) => &LOCKED_ACTIONS,
+        (false, true) => &CAPTURE_ACTIONS_UPLOAD,
+        (false, false) => &CAPTURE_ACTIONS,
+    };
+    let widest: &[Action] = if upload {
         &CAPTURE_ACTIONS_UPLOAD
+    } else {
+        &CAPTURE_ACTIONS
     };
     let (rx, ry, rw, rh) = row_alone(bounds, sel, actions);
     if column_inside(bounds, sel, w) {
@@ -405,7 +424,7 @@ pub(super) fn tool_panel_origin(slots: &[ToolSlot], bounds: Rect4, sel: Rect4) -
     if y < ry + rh && ry < y + h {
         if x < sel.0 {
             x = x.min(
-                rx.min(sel.0 + sel.2 + 1 - action_panel_dims(&CAPTURE_ACTIONS_UPLOAD).0)
+                rx.min(sel.0 + sel.2 + 1 - action_panel_dims(widest).0)
                     - PANEL_OFFSET
                     - w,
             );
@@ -458,7 +477,7 @@ pub(super) fn action_panel_origin(bounds: Rect4, sel: Rect4, actions: &[Action])
     };
     let (cw, ch) = tool_panel_dims(slots);
     if actions != RECORD_ACTIONS && column_inside(bounds, sel, cw) {
-        let (cx, cy) = tool_panel_origin(slots, bounds, sel);
+        let (cx, cy) = tool_panel_origin_for(slots, bounds, sel, actions);
         if y < cy + ch && cy < y + h {
             x = x.min(cx - PANEL_OFFSET - w);
         }
@@ -980,7 +999,7 @@ mod tests {
                         .filter(|(a, b)| b - a >= 40)
                     {
                         let sel = (sx + x0, sy + y0, x1 - x0, y1 - y0);
-                        let (cx, cy) = tool_panel_origin(slots, screen, sel);
+                        let (cx, cy) = tool_panel_origin_for(slots, screen, sel, actions);
                         let (rx, ry) = action_panel_origin(screen, sel, actions);
                         for (x, y, w, h) in [(cx, cy, cw, ch), (rx, ry, rw, rh)] {
                             assert!(

@@ -105,7 +105,21 @@ pub(super) fn draw_tool_panel(
     look: ColumnLook,
     lit: impl Fn(usize) -> f32,
 ) {
-    let origin = tool_panel_origin(slots, bounds, sel);
+    draw_tool_panel_for(c, slots, bounds, sel, &[], look, lit);
+}
+
+/// `draw_tool_panel` for a session whose action row is `actions`, so the
+/// column stands where that row's hit testing finds it.
+pub(super) fn draw_tool_panel_for(
+    c: &mut dyn PixelWriter,
+    slots: &[ToolSlot],
+    bounds: Rect4,
+    sel: Rect4,
+    actions: &[Action],
+    look: ColumnLook,
+    lit: impl Fn(usize) -> f32,
+) {
+    let origin = tool_panel_origin_for(slots, bounds, sel, actions);
     let (w, h) = tool_panel_dims(slots);
     glass::glass(
         c,

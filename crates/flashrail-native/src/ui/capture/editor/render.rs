@@ -191,7 +191,7 @@ impl Overlay {
         let pointer_space_c = to_c(pointer_space);
         // The column, which a notice must not cover.
         let notice_column = panel_space.filter(|_| self.mode != Mode::Record).map(|(sel, bounds)| {
-            let o = super::panels::tool_panel_origin(slots, bounds, sel);
+            let o = super::panels::tool_panel_origin_for(slots, bounds, sel, self.actions());
             let (cw, ch) = super::panels::tool_panel_dims(slots);
             (o.0, o.1, cw, ch)
         });
@@ -343,7 +343,7 @@ impl Overlay {
             // Record mode is the selection alone: no column, just the bar.
             let lit = |b: PanelHot| super::hover::hover_level_of(hot, cooling, b);
             if self.mode != Mode::Record {
-                draw_tool_panel(&mut *ch, slots, bounds, sel, column_look, |i| lit(PanelHot::Slot(i)));
+                draw_tool_panel_for(&mut *ch, slots, bounds, sel, actions, column_look, |i| lit(PanelHot::Slot(i)));
             }
             draw_action_panel(&mut *ch, bounds, sel, actions, !editor, |i| lit(PanelHot::Action(i)));
             if let Some(f) = &flyout { draw_flyout(&mut *ch, f); }

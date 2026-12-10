@@ -14,7 +14,7 @@ use flashrail_core::preferences::SwitchKey;
 use super::cursor::EdCursor as CursorIcon;
 use super::event::{EdButton, EdEvent, EdIme as Ime, EdKey as Key, NamedKey};
 use super::geometry::{crop_rect, rect_contains, rect_from, resized, CropDrag, CropGrab, Rect4};
-use super::panels::{action_at, action_panel_origin, slot_at, tool_panel_origin, Action, ToolSlot};
+use super::panels::{action_at, action_panel_origin, slot_at, tool_panel_origin_for, Action, ToolSlot};
 use super::video::{timeline_bar_rect, timeline_chip_rect, visible_at, DURATIONS};
 use super::*;
 use super::pick::PickMode;
@@ -278,7 +278,7 @@ impl Overlay {
         let p = self.cp();
         let slots = self.tool_set().slots();
         // Record mode shows no column, so its buttons take no clicks there.
-        let slot = slot_at(slots, tool_panel_origin(slots, bounds, sel), p).filter(|_| self.mode != Mode::Record);
+        let slot = slot_at(slots, tool_panel_origin_for(slots, bounds, sel, self.actions()), p).filter(|_| self.mode != Mode::Record);
         if let Some((_, slot)) = slot {
             match slot {
                 ToolSlot::Move => self.toggle_select_mode(),

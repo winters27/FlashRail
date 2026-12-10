@@ -340,7 +340,7 @@ impl Overlay {
         let (sel, bounds) = self.panel_space()?;
         let p = self.cp();
         let slots = self.tool_set().slots();
-        let column = tool_panel_origin(slots, bounds, sel);
+        let column = tool_panel_origin_for(slots, bounds, sel, self.actions());
         if let Some((i, _)) = slot_at(slots, column, p).filter(|_| self.mode != Mode::Record) {
             return Some(PanelHot::Slot(i));
         }
@@ -403,7 +403,7 @@ impl Overlay {
         let p = self.cp();
         // The column isn't drawn in record mode, so nothing there to name.
         let slots = self.tool_set().slots();
-        let column = tool_panel_origin(slots, bounds, sel);
+        let column = tool_panel_origin_for(slots, bounds, sel, self.actions());
         if let Some((i, slot)) = slot_at(slots, column, p).filter(|_| self.mode != Mode::Record) {
             // The tool whose flyout is out needs no tip; it would cover it.
             if matches!(slot, ToolSlot::Tool(t) if self.flyout == Some(t)) { return None; }
@@ -448,7 +448,7 @@ impl Overlay {
         let p = self.cp();
         let slots = self.tool_set().slots();
         let actions = self.actions();
-        let on_button = slot_at(slots, tool_panel_origin(slots, bounds, sel), p).is_some()
+        let on_button = slot_at(slots, tool_panel_origin_for(slots, bounds, sel, actions), p).is_some()
             || action_at(action_panel_origin(bounds, sel, actions), p, actions).is_some();
         if on_button { return Some(CursorIcon::Pointer); }
         if self.flyout_rect().is_some_and(|(r, ..)| rect_contains(r, p)) { return Some(CursorIcon::Default); }

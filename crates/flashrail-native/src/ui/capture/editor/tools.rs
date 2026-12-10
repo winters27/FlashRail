@@ -20,7 +20,7 @@ use super::flyout::{
 };
 use super::paint::word;
 use super::geometry::{crop, rect_contains, Rect4};
-use super::panels::{flyout_foot, slot_rect, tool_panel_dims, tool_panel_origin, ToolSlot};
+use super::panels::{flyout_foot, slot_rect, tool_panel_dims, tool_panel_origin_for, ToolSlot};
 use super::*;
 
 /// How far beside a word a Highlight press still takes it.
@@ -195,7 +195,7 @@ impl Overlay {
         if self.mode == Mode::Record { return None; }
         let (sel, bounds) = self.panel_space()?;
         let slots = self.tool_set().slots();
-        let origin = tool_panel_origin(slots, bounds, sel);
+        let origin = tool_panel_origin_for(slots, bounds, sel, self.actions());
         let index = slots.iter().position(|s| *s == ToolSlot::Tool(tool))?;
         let (_, button_y, _, button_h) = slot_rect(slots, origin, index);
         let layout = flyout_layout(tool);
@@ -227,7 +227,7 @@ impl Overlay {
         let (flyout, on_right, _) = self.flyout_rect()?;
         let (sel, bounds) = self.panel_space()?;
         let slots = self.tool_set().slots();
-        let origin = tool_panel_origin(slots, bounds, sel);
+        let origin = tool_panel_origin_for(slots, bounds, sel, self.actions());
         let (cw, ch) = tool_panel_dims(slots);
         let row = flyout_layout(tool).sliders.into_iter().find(|(s, _)| *s == slider)?.1;
         let stroke = self.stroke;

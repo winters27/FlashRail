@@ -308,7 +308,7 @@ impl Overlay {
         // Clear of the tool column too (record mode shows none).
         let slots = self.tool_set().slots();
         let column = (self.mode != Mode::Record).then(|| {
-            let o = super::panels::tool_panel_origin(slots, bounds, sel);
+            let o = super::panels::tool_panel_origin_for(slots, bounds, sel, self.actions());
             let (cw, ch) = super::panels::tool_panel_dims(slots);
             back((o.0, o.1, cw, ch))
         });
@@ -743,7 +743,9 @@ mod record_pick_tests {
 #[cfg(test)]
 mod upload_tests {
     use super::super::event::{EdButton, EdEvent};
-    use super::super::panels::{action_panel_origin, action_rects};
+    use super::super::panels::{
+        action_panel_origin, action_rects, slot_rect, tool_panel_origin, tool_panel_origin_for, PanelHot,
+    };
     use super::*;
 
     fn with_provider(provider: &str) -> Screenshot {
@@ -805,6 +807,35 @@ mod upload_tests {
         me.adopt_settings(&Screenshot::default());
         assert!(!me.actions().contains(&Action::Upload), "removed");
         assert!(me.take_asks().contains(&HostAsk::Redraw), "the bar is drawn again");
+    }
+
+    #[test]
+    fn the_column_stands_where_snapflare_puts_it_with_upload_off_and_clear_of_the_wider_row_with_it_on() {
+        let sel = (540, 0, 100, 30);
+        let place = |settings: Screenshot| {
+            let mut me = picker(settings);
+            me.selection = Some(sel);
+            me.state = State::Ready;
+            me
+        };
+        let off = place(Screenshot::default());
+        let (sel_c, bounds) = off.panel_space().unwrap();
+        let slots = off.tool_set().slots();
+        let snapflare = tool_panel_origin(slots, bounds, sel_c);
+        assert_eq!(tool_panel_origin_for(slots, bounds, sel_c, off.actions()), snapflare);
+
+        let mut on = place(with_provider("imgur"));
+        let widened = tool_panel_origin_for(slots, bounds, sel_c, on.actions());
+        assert!(widened.0 < snapflare.0, "the wider row pushes the column further left");
+        let row = action_panel_origin(bounds, sel_c, on.actions());
+        let (cw, _) = super::super::panels::tool_panel_dims(slots);
+        assert!(widened.0 + cw <= row.0, "the column clears the row with Upload");
+
+        for i in 0..slots.len() {
+            let (x, y, w, h) = slot_rect(slots, widened, i);
+            on.pointer = (x + w / 2, y + h / 2);
+            assert!(matches!(on.hot_button(), Some(PanelHot::Slot(n)) if n == i), "slot {i} is hit where it is drawn");
+        }
     }
 
     #[test]
