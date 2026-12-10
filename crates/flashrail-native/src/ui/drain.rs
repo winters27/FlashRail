@@ -69,6 +69,14 @@ use crate::ui::aux_host::{
     IndicatorHost, OpenedPin, ScrollHudHost, ToastHost, TrayHost,
 };
 use crate::ui::brain::Brain;
+use crate::ui::dictation::{
+    dictation_window_options, DictationEvents, DictationView, BOTTOM_MARGIN_PX,
+    WINDOW_HEIGHT as DICTATION_WINDOW_HEIGHT, WINDOW_WIDTH as DICTATION_WINDOW_WIDTH,
+};
+use crate::ui::note::{
+    note_window_options, CoreNoteBrain, NoteBrain, NoteView, NOTE_LEAST, NOTE_SIZE,
+    WORK_ROOM as NOTE_WORK_ROOM,
+};
 use crate::ui::capture::chrome;
 use crate::ui::capture::convert_image::ConvertImageAction;
 use crate::ui::capture::convert_video::ConvertVideoAction;
@@ -158,6 +166,10 @@ pub struct Presenter {
     ask: Option<OpenedAsk>,
     /// Transient transparent click-through Confetti overlay window.
     confetti: Option<OpenedConfetti>,
+    /// Floating non-activating Dictation pill window (`Window::Dictation`).
+    dictation: Option<OpenedDictation>,
+    /// Standalone Notes / Scratchpad window (`Window::Note`).
+    note: Option<OpenedNote>,
     /// Native borderless virtual-screen Capture overlay (`Window::Capture`).
     capture: Option<OpenedCapture>,
     /// The eyedropper's screen pick, a second capture window beside the editor that asked.
@@ -248,6 +260,21 @@ enum TrayCaptureMode {
 /// Minimum delay after closing the tray menu before a tray icon click reopens it.
 const MENU_REOPEN_GUARD: Duration = Duration::from_millis(250);
 
+struct OpenedDictation {
+    window: AnyWindowHandle,
+    view: Entity<DictationView>,
+    hwnd: isize,
+    events: Arc<DictationEvents>,
+}
+
+struct OpenedNote {
+    window: AnyWindowHandle,
+    view: Entity<NoteView>,
+    hwnd: isize,
+    backdrop_shown: bool,
+    _appearance_sub: Option<Subscription>,
+}
+
 /// The detached editor window, and the settings it runs on.
 struct OpenedDetached {
     host: Rc<detached_host::Host>,
@@ -292,6 +319,8 @@ impl Presenter {
             settings: None,
             ask: None,
             confetti: None,
+            dictation: None,
+            note: None,
             capture: None,
             color_pick: None,
             color_pick_wanted: false,
@@ -401,6 +430,7 @@ pub fn spawn(
                 reap_dead_ask(&mut presenter);
                 reap_dead_confetti(&mut presenter);
                 reap_dead_wave3(&mut presenter);
+                reap_dead_wave4a(&mut presenter);
                 let command = match head.pop_front() {
                     Some(command) => command,
                     None => match receive.recv().await {
@@ -412,6 +442,7 @@ pub fn spawn(
                 reap_dead_ask(&mut presenter);
                 reap_dead_confetti(&mut presenter);
                 reap_dead_wave3(&mut presenter);
+                reap_dead_wave4a(&mut presenter);
                 match readiness(&presenter, &command, cx) {
                     Ready::Now => {}
                     Ready::Gone => {
@@ -433,9 +464,15 @@ pub fn spawn(
                 }
                 pause = Duration::from_millis(1);
                 if matches!(command, Command::Quit { .. }) {
-                    // Wait up to a bounded limit for any final Settings save on Quit
-                    // before shutting down GPUI (m6).
                     close_settings_and_flush(&mut presenter, cx).await;
+                    close_note_and_flush(&mut presenter, cx).await;
+                }
+                if let Command::CloseNote(close_done) = command {
+                    let before = driver.state();
+                    close_note_and_flush(&mut presenter, cx).await;
+                    let _ = close_done.try_send(());
+                    noted(&presenter, &mut driver, &mut done, "close note", before);
+                    continue;
                 }
                 let (name, before) = (command.name(), driver.state());
                 guard("the drain", || {
@@ -516,6 +553,13 @@ fn readiness(presenter: &Presenter, command: &Command, cx: &mut AsyncApp) -> Rea
             | Command::CloseRecord(_)
             | Command::InteractiveQuit
             | Command::OpenConvert(_)
+            | Command::OpenDictation
+            | Command::HideDictation
+            | Command::CloseDictation(_)
+            | Command::DictationClosed { .. }
+            | Command::OpenNote(_)
+            | Command::CloseNote(_)
+            | Command::NoteClosed { .. }
     ) {
         return Ready::Now;
     }
@@ -772,6 +816,46 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
         Command::OpenConvert(kind) => {
             open_convert_dialog(presenter, kind);
         }
+        Command::OpenDictation => {
+            open_or_update_dictation(presenter, cx);
+        }
+        Command::HideDictation => {
+            hide_dictation_if_idle(presenter);
+        }
+        Command::CloseDictation(done) => {
+            close_dictation(presenter, cx);
+            let _ = done.try_send(());
+        }
+        Command::DictationClosed { hwnd: closed_hwnd } => {
+            if presenter
+                .dictation
+                .as_ref()
+                .is_some_and(|d| d.hwnd == closed_hwnd)
+            {
+                close_dictation(presenter, cx);
+            }
+        }
+        Command::OpenNote(id) => {
+            open_or_focus_note(presenter, id, cx);
+            if presenter.note.is_some() && presenter.hwnd != 0 && is_visible(presenter.hwnd) {
+                flashrail_core::summon::forget_foreground();
+                feed(driver, presenter, Input::Hide, cx);
+            }
+        }
+        Command::CloseNote(done) => {
+            close_note(presenter, cx);
+            let _ = done.try_send(());
+        }
+        Command::NoteClosed { hwnd: closed_hwnd } => {
+            if presenter
+                .note
+                .as_ref()
+                .is_some_and(|n| n.hwnd == closed_hwnd)
+            {
+                presenter.note = None;
+                presenter.shell.clear_note(closed_hwnd);
+            }
+        }
         Command::Quit { restart } => {
             presenter.interactive_quitting = false;
             close_tray_menu(presenter, false);
@@ -795,6 +879,8 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
             end_scroll(presenter);
             close_color_pick(presenter, cx);
             close_capture(presenter, cx);
+            close_dictation(presenter, cx);
+            close_note(presenter, cx);
             close_confetti(presenter, cx);
             close_ask(presenter, cx);
             close_settings(presenter, cx);
@@ -946,6 +1032,48 @@ fn restyle(presenter: &mut Presenter, before: &Look, cx: &mut AsyncApp) {
                 s_view.update(cx, |view, cx| {
                     view.set_frosted(s_shown, cx);
                     view.set_look(look, theme::typeface(look.font, loaded), cx);
+                });
+            });
+        }
+    }
+    if let Some(note) = presenter.note.as_mut() {
+        let alive = note.hwnd != 0 && unsafe { IsWindow(Some(hwnd(note.hwnd))) }.as_bool();
+        if !alive {
+            let dead = note.hwnd;
+            presenter.note = None;
+            presenter.shell.clear_note(dead);
+        } else {
+            if let Some(shown) = backdrop_restyled(
+                note.hwnd,
+                before,
+                &look,
+                &mut flashrail_core::summon::apply_backdrop,
+            ) {
+                note.backdrop_shown = shown;
+            }
+            let n_shown = note.backdrop_shown;
+            let n_view = note.view.clone();
+            let face = theme::typeface(look.font, loaded);
+            let _ = note.window.update(cx, |_, _, cx| {
+                n_view.update(cx, |view, cx| view.apply_look(look, face, n_shown, cx));
+            });
+        }
+    }
+    if let Some(dict) = presenter.dictation.as_mut() {
+        let alive = dict.hwnd != 0 && unsafe { IsWindow(Some(hwnd(dict.hwnd))) }.as_bool();
+        if !alive {
+            let dead = dict.hwnd;
+            dict.events.unsubscribe();
+            presenter.dictation = None;
+            presenter.shell.clear_dictation(dead);
+        } else {
+            let reduce_motion = presenter.brain.system_settings().reduce_motion;
+            let cancel_key = dictation_cancel_key(presenter.core);
+            let face = theme::typeface(look.font, loaded);
+            let d_view = dict.view.clone();
+            let _ = dict.window.update(cx, |_, _, cx| {
+                d_view.update(cx, |view, cx| {
+                    view.apply_look(look, face, reduce_motion, cancel_key, cx)
                 });
             });
         }
@@ -1542,6 +1670,438 @@ fn close_confetti(presenter: &mut Presenter, cx: &mut AsyncApp) {
     });
     drop(opened);
     presenter.shell.clear_confetti(c_hwnd);
+}
+
+fn dictation_cancel_key(core: Option<&'static flashrail_core::core::Core>) -> String {
+    core.and_then(|c| c.prefs.inner.try_lock().ok().map(|p| p.dictation.cancel_key.clone()))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Escape".to_string())
+}
+
+fn dictation_rect(
+    presenter: &Presenter,
+) -> (flashrail_core::placement::Area, i32, i32, i32, i32) {
+    let area = flashrail_core::placement::area_for(presenter.brain.summon_on())
+        .or_else(|| {
+            (presenter.hwnd != 0)
+                .then(|| flashrail_core::placement::own_area(presenter.hwnd))
+                .flatten()
+        })
+        .unwrap_or(flashrail_core::placement::Area {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        });
+    let scale = monitor_dpi_scale(area);
+    let w = (f64::from(DICTATION_WINDOW_WIDTH) * scale).round() as i32;
+    let h = (f64::from(DICTATION_WINDOW_HEIGHT) * scale).round() as i32;
+    let margin = (f64::from(BOTTOM_MARGIN_PX) * scale).round() as i32;
+    let x = area.left + (area.width() - w) / 2;
+    let y = (area.bottom - h - margin).max(area.top);
+    (area, x, y, w, h)
+}
+
+fn hide_dictation_if_idle(presenter: &Presenter) {
+    let Some(core) = presenter.core else {
+        return;
+    };
+    let still_active = core
+        .dictation_panel
+        .0
+        .lock()
+        .ok()
+        .is_some_and(|g| g.is_some());
+    if still_active {
+        return;
+    }
+    if let Some(d) = presenter.dictation.as_ref() {
+        if d.hwnd != 0 {
+            let _ = unsafe { ShowWindow(hwnd(d.hwnd), SW_HIDE) };
+        }
+    }
+}
+
+fn open_or_update_dictation(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(core) = presenter.core else {
+        return;
+    };
+    let Some(initial) = core.dictation_panel.0.lock().ok().and_then(|g| *g) else {
+        if let Some(d) = presenter.dictation.as_ref() {
+            if d.hwnd != 0 {
+                let _ = unsafe { ShowWindow(hwnd(d.hwnd), SW_HIDE) };
+            }
+        }
+        return;
+    };
+    let reduce_motion = presenter.brain.system_settings().reduce_motion;
+    let cancel_key = dictation_cancel_key(Some(core));
+    let (area, x, y, w, h) = dictation_rect(presenter);
+
+    if let Some(existing) = presenter.dictation.as_ref() {
+        let alive = existing.hwnd != 0 && unsafe { IsWindow(Some(hwnd(existing.hwnd))) }.as_bool();
+        if alive {
+            existing.events.clear_hidden();
+            let d_view = existing.view.clone();
+            let d_hwnd = existing.hwnd;
+            let look = presenter.look;
+            let face = theme::typeface(look.font, presenter.loaded);
+            let ok = existing
+                .window
+                .update(cx, |_, _, cx| {
+                    d_view.update(cx, |view, cx| {
+                        view.apply_look(look, face, reduce_motion, cancel_key.clone(), cx);
+                        view.set_status(initial, cx);
+                    });
+                })
+                .is_ok();
+            if ok {
+                place_and_show_confetti(d_hwnd, x, y, w, h);
+                return;
+            }
+        }
+        close_dictation(presenter, cx);
+    }
+
+    let events = DictationEvents::subscribe(&core.bus);
+    let look = presenter.look;
+    let face = theme::typeface(look.font, presenter.loaded);
+    let events_for_view = Arc::clone(&events);
+    let send_hide = presenter.send.clone();
+    let on_hide: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        send_hide.send(Command::HideDictation);
+    });
+
+    let opened = cx.update(|cx| {
+        let mut raw_hwnd = 0isize;
+        let display_id = display_id_for_area(area, cx);
+        let result = gpui_kit::open_window(
+            dictation_window_options(display_id, cx),
+            cx,
+            |window, cx| {
+                raw_hwnd = crate::ui::hwnd_of(window).unwrap_or(0);
+                cx.new(|cx| {
+                    let mut view = DictationView::new(
+                        initial,
+                        look,
+                        face,
+                        reduce_motion,
+                        cancel_key,
+                        Some(on_hide),
+                        cx,
+                    );
+                    view.attach_events(events_for_view, cx);
+                    view
+                })
+            },
+        );
+        result.map(|(window, view)| (window, view, raw_hwnd))
+    });
+
+    match opened {
+        Ok((window, view, d_hwnd)) if d_hwnd != 0 => {
+            configure_confetti_overlay_style(d_hwnd);
+            place_and_show_confetti(d_hwnd, x, y, w, h);
+            presenter.shell.set_dictation(d_hwnd);
+            presenter.dictation = Some(OpenedDictation {
+                window,
+                view,
+                hwnd: d_hwnd,
+                events,
+            });
+        }
+        Ok((window, _, _)) => {
+            events.unsubscribe();
+            let _ = window.update(cx, |_, window, _| {
+                window.remove_window();
+            });
+            flashrail_core::say!("dictation pill window has no Win32 handle");
+        }
+        Err(why) => {
+            events.unsubscribe();
+            flashrail_core::say!("could not open the dictation pill: {why}");
+        }
+    }
+}
+
+fn close_dictation(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(opened) = presenter.dictation.take() else {
+        return;
+    };
+    let d_hwnd = opened.hwnd;
+    opened.events.unsubscribe();
+    let _ = opened.window.update(cx, |_, window, _| {
+        window.remove_window();
+    });
+    drop(opened);
+    presenter.shell.clear_dictation(d_hwnd);
+}
+
+fn open_or_focus_note(presenter: &mut Presenter, id: String, cx: &mut AsyncApp) {
+    if let Some(existing) = presenter.note.as_ref() {
+        let alive = existing.hwnd != 0 && unsafe { IsWindow(Some(hwnd(existing.hwnd))) }.as_bool();
+        if alive {
+            let n_view = existing.view.clone();
+            let n_hwnd = existing.hwnd;
+            let ok = existing
+                .window
+                .update(cx, |_, window, cx| {
+                    n_view.update(cx, |view, cx| view.open_note(id.clone(), window, cx));
+                })
+                .is_ok();
+            if ok {
+                if unsafe { IsIconic(hwnd(n_hwnd)) }.as_bool() {
+                    let _ = unsafe { ShowWindow(hwnd(n_hwnd), SW_RESTORE) };
+                } else {
+                    let _ = unsafe { ShowWindow(hwnd(n_hwnd), SW_SHOW) };
+                }
+                let _ = flashrail_core::summon::force_foreground(hwnd(n_hwnd));
+                return;
+            }
+        }
+        let dead = existing.hwnd;
+        presenter.note = None;
+        presenter.shell.clear_note(dead);
+    }
+
+    let Some(core) = presenter.core else {
+        flashrail_core::say!("Note window requested with no core attached");
+        return;
+    };
+
+    let area = flashrail_core::placement::area_for(flashrail_core::preferences::SummonOn::Cursor)
+        .or_else(|| {
+            (presenter.hwnd != 0)
+                .then(|| flashrail_core::placement::own_area(presenter.hwnd))
+                .flatten()
+        });
+    let scale = area.map(monitor_dpi_scale).unwrap_or(1.0);
+    let work_logical = area
+        .map(|a| (f64::from(a.width()) / scale, f64::from(a.height()) / scale))
+        .unwrap_or((1920.0, 1080.0));
+
+    let look = presenter.look;
+    let face = theme::typeface(look.font, presenter.loaded);
+    let face_for_backdrop = face.clone();
+    let brain: Arc<dyn NoteBrain> = Arc::new(CoreNoteBrain(core));
+    let hwnd_slot = Arc::new(std::sync::atomic::AtomicIsize::new(0));
+    let shell_on_closed = presenter.shell.clone();
+    let send_on_closed = presenter.send.clone();
+    let hwnd_on_closed = Arc::clone(&hwnd_slot);
+    let on_closed: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let h = hwnd_on_closed.load(std::sync::atomic::Ordering::SeqCst);
+        if h != 0 {
+            shell_on_closed.clear_note(h);
+            send_on_closed.send(Command::NoteClosed { hwnd: h });
+        }
+    });
+
+    let opened = cx.update(|cx| {
+        let mut raw_hwnd = 0isize;
+        let mut appearance_sub: Option<Subscription> = None;
+        let display_id = area.and_then(|a| display_id_for_area(a, cx));
+        let opts = note_window_options(Some(work_logical), display_id, cx);
+        let result = gpui_kit::open_window(opts, cx, |window, cx| {
+            raw_hwnd = crate::ui::hwnd_of(window).unwrap_or(0);
+            hwnd_slot.store(raw_hwnd, std::sync::atomic::Ordering::SeqCst);
+            let view = cx.new(|cx| {
+                let mut v = NoteView::new(
+                    brain,
+                    id,
+                    look,
+                    face,
+                    false,
+                    Some(on_closed),
+                    window,
+                    cx,
+                );
+                v.install_key_interceptor(raw_hwnd, cx);
+                v
+            });
+            let weak_close = view.downgrade();
+            window.on_window_should_close(cx, move |_, cx| {
+                crate::ui::guard::guard("note close", || {
+                    if let Some(v) = weak_close.upgrade() {
+                        if let Some(deferred) = v.update(cx, |v, cx| v.will_close_with_save(cx)) {
+                            cx.background_executor()
+                                .spawn(async move {
+                                    deferred.run().await;
+                                })
+                                .detach();
+                        }
+                    }
+                    true
+                })
+            });
+            if raw_hwnd != 0 {
+                let weak_app = view.downgrade();
+                let mine = raw_hwnd;
+                appearance_sub = Some(window.observe_window_appearance(move |_, cx| {
+                    crate::ui::guard::guard("note window appearance", || {
+                        let Some(v) = weak_app.upgrade() else {
+                            return;
+                        };
+                        let theme_choice = v.read(cx).theme();
+                        cx.spawn(async move |_: &mut AsyncApp| {
+                            crate::ui::guard::polled("note dark sheet", async move {
+                                flashrail_core::summon::dark_sheet(mine, theme_choice);
+                            })
+                            .await
+                        })
+                        .detach();
+                    })
+                }));
+            }
+            view
+        });
+        result.map(|(window, view)| (window, view, raw_hwnd, appearance_sub))
+    });
+
+    match opened {
+        Ok((window, view, n_hwnd, appearance_sub)) if n_hwnd != 0 => {
+            flashrail_core::summon::dark_sheet(n_hwnd, look.theme);
+            let backdrop_shown = flashrail_core::summon::apply_backdrop(
+                n_hwnd,
+                look.backdrop,
+                look.tint_alpha,
+                look.theme,
+            );
+            if backdrop_shown {
+                let n_view = view.clone();
+                let _ = window.update(cx, |_, _, cx| {
+                    n_view.update(cx, |v, cx| {
+                        v.apply_look(look, face_for_backdrop, true, cx)
+                    });
+                });
+            }
+            if let Some(a) = area {
+                let (log_w, log_h) = flashrail_core::commands::settings::fit(
+                    NOTE_SIZE,
+                    (work_logical.0 * NOTE_WORK_ROOM, work_logical.1 * NOTE_WORK_ROOM),
+                    NOTE_LEAST,
+                );
+                let w_phys = (log_w * scale).round() as i32;
+                let h_phys = (log_h * scale).round() as i32;
+                let (x, y) = flashrail_core::placement::centred_in(a, w_phys, h_phys);
+                let _ = unsafe {
+                    SetWindowPos(
+                        hwnd(n_hwnd),
+                        None,
+                        x,
+                        y,
+                        w_phys,
+                        h_phys,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    )
+                };
+            }
+            presenter.shell.set_note(n_hwnd);
+            presenter.note = Some(OpenedNote {
+                window,
+                view,
+                hwnd: n_hwnd,
+                backdrop_shown,
+                _appearance_sub: appearance_sub,
+            });
+            let _ = unsafe { ShowWindow(hwnd(n_hwnd), SW_SHOW) };
+            let _ = flashrail_core::summon::force_foreground(hwnd(n_hwnd));
+        }
+        Ok((window, _, _, _)) => {
+            let _ = window.update(cx, |_, window, _| {
+                window.remove_window();
+            });
+            flashrail_core::say!("Note window has no Win32 handle");
+        }
+        Err(why) => {
+            flashrail_core::say!("could not open the Note window: {why}");
+        }
+    }
+}
+
+async fn close_note_and_flush(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(opened) = presenter.note.take() else {
+        return;
+    };
+    let n_hwnd = opened.hwnd;
+    let n_view = opened.view.clone();
+    let deferred = opened
+        .window
+        .update(cx, |_, window, cx| {
+            let pending = n_view.update(cx, |view, cx| view.will_close_with_save(cx));
+            window.remove_window();
+            pending
+        })
+        .ok()
+        .flatten();
+    drop(opened);
+    presenter.shell.clear_note(n_hwnd);
+
+    let Some(deferred) = deferred else {
+        return;
+    };
+
+    let (done_tx, done_rx) = async_channel::bounded::<()>(1);
+    let done_save = done_tx.clone();
+    cx.background_executor()
+        .spawn(async move {
+            deferred.run().await;
+            let _ = done_save.try_send(());
+        })
+        .detach();
+    let timer = cx.background_executor().timer(Duration::from_millis(500));
+    cx.background_executor()
+        .spawn(async move {
+            timer.await;
+            let _ = done_tx.try_send(());
+        })
+        .detach();
+    let _ = done_rx.recv().await;
+}
+
+fn close_note(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(opened) = presenter.note.take() else {
+        return;
+    };
+    let n_hwnd = opened.hwnd;
+    let n_view = opened.view.clone();
+    let deferred = opened
+        .window
+        .update(cx, |_, window, cx| {
+            let pending = n_view.update(cx, |view, cx| view.will_close_with_save(cx));
+            window.remove_window();
+            pending
+        })
+        .ok()
+        .flatten();
+    drop(opened);
+    presenter.shell.clear_note(n_hwnd);
+    if let Some(deferred) = deferred {
+        cx.background_executor()
+            .spawn(async move {
+                deferred.run().await;
+            })
+            .detach();
+    }
+}
+
+fn reap_dead_wave4a(presenter: &mut Presenter) {
+    if let Some(n) = presenter.note.as_ref() {
+        let alive = n.hwnd != 0 && unsafe { IsWindow(Some(hwnd(n.hwnd))) }.as_bool();
+        if !alive {
+            let dead = n.hwnd;
+            presenter.note = None;
+            presenter.shell.clear_note(dead);
+        }
+    }
+    if let Some(d) = presenter.dictation.as_ref() {
+        let alive = d.hwnd != 0 && unsafe { IsWindow(Some(hwnd(d.hwnd))) }.as_bool();
+        if !alive {
+            let dead = d.hwnd;
+            d.events.unsubscribe();
+            presenter.dictation = None;
+            presenter.shell.clear_dictation(dead);
+        }
+    }
 }
 
 fn reap_dead_wave3(presenter: &mut Presenter) {

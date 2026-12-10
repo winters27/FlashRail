@@ -1274,8 +1274,13 @@ pub async fn reference_sections(
     // The reference leads with the first chord that opens Flashrail; the others are listed with
     // the keys that work anywhere.
     let mut chords = hotkey.open_chords().map(str::to_string);
-    let summon = chords.next().unwrap_or_default();
-    let summon_refused = refused.contains(&summon);
+    let (summon, summon_refused) = if hotkey.windows_key() {
+        ("Win".to_string(), false)
+    } else {
+        let first = chords.next().unwrap_or_default();
+        let taken = refused.contains(&first);
+        (first, taken)
+    };
     for (at, chord) in chords.enumerate() {
         let taken = refused.contains(&chord);
         anywhere.insert(at, (chord, "Open FlashRail".to_string(), taken));

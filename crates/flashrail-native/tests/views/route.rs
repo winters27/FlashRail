@@ -22,13 +22,19 @@ fn summoned_for(launcher: &mut Launcher, request: Summon) {
     launcher.cx.run_until_parked();
 }
 
-/// The switcher and the welcome page are named in place of the list; a native embedded command
-/// switches launcher mode directly; a command that is launched is launched, with nothing named.
+/// An unported summon is named in place of the list; native embedded views switch launcher
+/// mode directly; a command that is launched is launched, with nothing named.
 #[gpui::test]
 fn a_summon_names_what_is_not_drawn_and_launches_the_rest(cx: &mut TestAppContext) {
     let mut launcher = open_over(cx, std::sync::Arc::new(FakeBrain::new()));
+    summoned_for(&mut launcher, Summon::ActOn(Vec::new()));
+    assert_eq!(named(&mut launcher), Some(not_drawn("Acting on a selection")));
     summoned_for(&mut launcher, Summon::Switcher);
-    assert_eq!(named(&mut launcher), Some(not_drawn("The window switcher")));
+    assert_eq!(named(&mut launcher), None);
+    assert!(launcher.view.read_with(launcher.cx, |v, _| matches!(
+        v.mode(),
+        flashrail_native::ui::launcher::LauncherMode::Switcher(_)
+    )));
     summoned_for(&mut launcher, Summon::Run("flashrail:appVolume".into()));
     assert_eq!(named(&mut launcher), None);
     assert!(launcher.view.read_with(launcher.cx, |v, _| matches!(

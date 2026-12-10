@@ -118,6 +118,20 @@ pub enum Command {
     InteractiveQuit,
     /// Open the image or video conversion dialog.
     OpenConvert(ConvertKind),
+    /// Open or refresh the floating Dictation pill (`Window::Dictation`).
+    OpenDictation,
+    /// Hide the floating Dictation pill safely between GPUI updates if no session is active.
+    HideDictation,
+    /// Close the floating Dictation pill cleanly if open and answer once closed.
+    CloseDictation(Done),
+    /// The Dictation pill was closed: release its handle if `hwnd` still matches.
+    DictationClosed { hwnd: isize },
+    /// Open or focus the Notes scratchpad window (`Window::Note`) on `id`.
+    OpenNote(String),
+    /// Close the Notes scratchpad window cleanly if open and answer once closed.
+    CloseNote(Done),
+    /// The Notes window was closed: release its handle if `hwnd` still matches.
+    NoteClosed { hwnd: isize },
 }
 
 impl Command {
@@ -168,6 +182,13 @@ impl Command {
             Command::InteractiveQuit => "interactive quit",
             Command::OpenConvert(ConvertKind::Image) => "open convert image",
             Command::OpenConvert(ConvertKind::Video) => "open convert video",
+            Command::OpenDictation => "open dictation",
+            Command::HideDictation => "hide dictation",
+            Command::CloseDictation(_) => "close dictation",
+            Command::DictationClosed { .. } => "dictation closed",
+            Command::OpenNote(_) => "open note",
+            Command::CloseNote(_) => "close note",
+            Command::NoteClosed { .. } => "note closed",
         }
     }
 }
@@ -215,6 +236,13 @@ impl std::fmt::Debug for Command {
             Command::CloseRecord(_) => f.write_str("CloseRecord"),
             Command::InteractiveQuit => f.write_str("InteractiveQuit"),
             Command::OpenConvert(kind) => write!(f, "OpenConvert({kind:?})"),
+            Command::OpenDictation => f.write_str("OpenDictation"),
+            Command::HideDictation => f.write_str("HideDictation"),
+            Command::CloseDictation(_) => f.write_str("CloseDictation"),
+            Command::DictationClosed { hwnd } => write!(f, "DictationClosed {{ hwnd: {hwnd:#x} }}"),
+            Command::OpenNote(id) => write!(f, "OpenNote({id:?})"),
+            Command::CloseNote(_) => f.write_str("CloseNote"),
+            Command::NoteClosed { hwnd } => write!(f, "NoteClosed {{ hwnd: {hwnd:#x} }}"),
         }
     }
 }
@@ -330,6 +358,10 @@ pub struct NativeShell {
     countdown: AtomicIsize,
     /// The floating recording indicator window's HWND, 0 while closed.
     indicator: AtomicIsize,
+    /// The floating dictation pill window's HWND, 0 while closed.
+    dictation: AtomicIsize,
+    /// The notes scratchpad window's HWND, 0 while closed.
+    note: AtomicIsize,
     /// The last commands the drain applied, newest last, so a real-window case that waits in
     /// vain can say how the driver got where it is (CB2 M5). A few bytes a command, no
     /// allocation once full; nothing runs to keep it.
@@ -356,6 +388,8 @@ impl NativeShell {
             click_rings: AtomicIsize::new(0),
             countdown: AtomicIsize::new(0),
             indicator: AtomicIsize::new(0),
+            dictation: AtomicIsize::new(0),
+            note: AtomicIsize::new(0),
             applied: std::sync::Mutex::new(std::collections::VecDeque::with_capacity(APPLIED_KEPT)),
         }
     }
@@ -446,6 +480,36 @@ impl NativeShell {
 
     fn confetti(&self) -> Option<isize> {
         let hwnd = self.confetti.load(Ordering::SeqCst);
+        (hwnd != 0).then_some(hwnd)
+    }
+
+    pub fn set_dictation(&self, hwnd: isize) {
+        self.dictation.store(hwnd, Ordering::SeqCst);
+    }
+
+    pub fn clear_dictation(&self, hwnd: isize) {
+        let _ = self
+            .dictation
+            .compare_exchange(hwnd, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    fn dictation(&self) -> Option<isize> {
+        let hwnd = self.dictation.load(Ordering::SeqCst);
+        (hwnd != 0).then_some(hwnd)
+    }
+
+    pub fn set_note(&self, hwnd: isize) {
+        self.note.store(hwnd, Ordering::SeqCst);
+    }
+
+    pub fn clear_note(&self, hwnd: isize) {
+        let _ = self
+            .note
+            .compare_exchange(hwnd, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    fn note(&self) -> Option<isize> {
+        let hwnd = self.note.load(Ordering::SeqCst);
         (hwnd != 0).then_some(hwnd)
     }
 
@@ -679,6 +743,18 @@ pub fn parse_settings_route(route: &str) -> Option<String> {
     None
 }
 
+pub fn parse_note_route(route: &str) -> String {
+    let Some((_, query)) = route.split_once('?') else {
+        return String::new();
+    };
+    for pair in query.split('&') {
+        if let Some(value) = pair.strip_prefix("id=") {
+            return value.trim().to_string();
+        }
+    }
+    String::new()
+}
+
 /// Whether the window `hwnd` is on the screen.
 pub fn is_visible(hwnd: isize) -> bool {
     use windows::Win32::Foundation::HWND;
@@ -715,7 +791,9 @@ impl Shell for NativeShell {
                     || self.indicator().is_some_and(is_visible)
                     || self.countdown().is_some_and(is_visible)
             }
-            _ => false,
+            Window::Dictation => self.dictation().is_some_and(is_visible),
+            Window::Note => self.note().is_some_and(is_visible),
+            Window::TrayMenu => self.tray().is_some_and(is_visible),
         }
     }
 
@@ -727,6 +805,8 @@ impl Shell for NativeShell {
             || self.visible(Window::Capture)
             || self.visible(Window::Pin)
             || self.visible(Window::Record)
+            || self.visible(Window::Note)
+            || self.visible(Window::Dictation)
     }
 
     fn launcher_hwnd(&self) -> Option<isize> {
@@ -743,6 +823,7 @@ impl Shell for NativeShell {
             .chain(self.markup())
             .chain(self.pins_list())
             .chain(self.record())
+            .chain(self.note())
             .chain(self.convert_image())
             .chain(self.convert_video())
             .chain(self.tray())
@@ -751,6 +832,7 @@ impl Shell for NativeShell {
             .chain(self.click_rings())
             .chain(self.countdown())
             .chain(self.indicator())
+            .chain(self.dictation())
             .collect()
     }
 
@@ -784,6 +866,8 @@ impl Shell for NativeShell {
                 | Window::Markup
                 | Window::Pin
                 | Window::Record
+                | Window::Dictation
+                | Window::Note
         )
     }
 
@@ -821,6 +905,14 @@ impl Shell for NativeShell {
             }
             Window::Record => {
                 self.send.send(Command::OpenRecord);
+                Ok(())
+            }
+            Window::Dictation => {
+                self.send.send(Command::OpenDictation);
+                Ok(())
+            }
+            Window::Note => {
+                self.send.send(Command::OpenNote(parse_note_route(route)));
                 Ok(())
             }
             other => Err(NotNative(other)),
@@ -874,6 +966,20 @@ impl Shell for NativeShell {
             Window::Record => {
                 let (done, closed) = async_channel::bounded(1);
                 self.send.send(Command::CloseRecord(done));
+                Box::pin(async move {
+                    let _ = closed.recv().await;
+                })
+            }
+            Window::Dictation => {
+                let (done, closed) = async_channel::bounded(1);
+                self.send.send(Command::CloseDictation(done));
+                Box::pin(async move {
+                    let _ = closed.recv().await;
+                })
+            }
+            Window::Note => {
+                let (done, closed) = async_channel::bounded(1);
+                self.send.send(Command::CloseNote(done));
                 Box::pin(async move {
                     let _ = closed.recv().await;
                 })
@@ -1110,6 +1216,29 @@ mod tests {
         shell.clear_markup(0x50);
         shell.remove_pin(0x60);
         shell.clear_record(0x70);
+        assert!(shell.own_windows().is_empty());
+    }
+
+    #[test]
+    fn wave4a_dictation_and_note_windows_are_native() {
+        let (send, receive) = queue();
+        let shell = NativeShell::new(send);
+        assert!(shell.can_open(Window::Dictation));
+        assert!(shell.can_open(Window::Note));
+        assert!(shell.open(Window::Dictation, "dictation").is_ok());
+        assert!(shell.open(Window::Note, "note?id=n-42").is_ok());
+        assert!(shell.open(Window::Note, "note?id=").is_ok());
+
+        let read: Vec<String> = std::iter::from_fn(|| receive.try_recv().ok())
+            .map(|c| format!("{c:?}"))
+            .collect();
+        assert_eq!(read, ["OpenDictation", "OpenNote(\"n-42\")", "OpenNote(\"\")"]);
+
+        shell.set_note(0x88);
+        shell.set_dictation(0x99);
+        assert_eq!(shell.own_windows(), vec![0x88, 0x99]);
+        shell.clear_note(0x88);
+        shell.clear_dictation(0x99);
         assert!(shell.own_windows().is_empty());
     }
 

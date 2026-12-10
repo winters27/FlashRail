@@ -79,9 +79,10 @@ pub fn summoned(summon: &crate::presenter::Summon) -> Option<String> {
     use crate::presenter::Summon;
     let view = match summon {
         Summon::Run(id) => crate::launcher::rows::view_of_id(id)?,
-        Summon::Switcher => "the window switcher",
         Summon::ActOn(_) => "acting on a selection",
-        Summon::Welcome | Summon::Toggle { .. } | Summon::Show { .. } => return None,
+        Summon::Switcher | Summon::Welcome | Summon::Toggle { .. } | Summon::Show { .. } => {
+            return None;
+        }
     };
     Some(not_drawn(&capitalised(view)))
 }
@@ -392,10 +393,7 @@ mod tests {
     /// view names the view, one that is launched names nothing; a plain summon names nothing.
     #[test]
     fn a_summon_names_what_the_native_launcher_does_not_draw() {
-        assert_eq!(
-            summoned(&Summon::Switcher).as_deref(),
-            Some("The window switcher is not in FlashRail yet")
-        );
+        assert_eq!(summoned(&Summon::Switcher), None);
         assert_eq!(summoned(&Summon::Welcome), None);
         assert!(summoned(&Summon::ActOn(Vec::new())).is_some());
         assert_eq!(summoned(&Summon::Run("flashrail:appVolume".into())), None);

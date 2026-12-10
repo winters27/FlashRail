@@ -314,6 +314,21 @@ pub trait Brain: Send + Sync + 'static {
     fn store_ready(&self) -> Answer<Result<bool, String>>;
     /// Whether the user's `store.windows_only` preference hides blocked extensions.
     fn store_windows_only(&self) -> Answer<bool>;
+
+    /// Open desktop windows matching `query`, preserving Z-order when `query` is empty.
+    fn search_windows(&self, query: String) -> Answer<Result<Vec<Row>, String>>;
+    /// Raw PNG thumbnail bytes for the selected switcher window handle `id`.
+    fn window_preview_raw(&self, id: String) -> Answer<Result<Option<Vec<u8>>, String>>;
+    /// Drops cached switcher window thumbnails.
+    fn forget_window_previews(&self);
+
+    /// First-run welcome prose built from real hotkey registration facts.
+    fn welcome(
+        &self,
+        again: bool,
+    ) -> Answer<Result<Option<flashrail_core::welcome::Welcome>, String>>;
+    /// Live keyboard shortcut reference assembled from registered bindings.
+    fn key_sheet(&self) -> Answer<Result<Vec<flashrail_core::keysheet::KeySection>, String>>;
 }
 
 /// The search outside the index under way: its files as soon as they are found, ahead of the
@@ -1544,6 +1559,61 @@ impl Brain for CoreBrain {
         let work = core.run(async move { core.prefs.inner.lock().await.store.windows_only });
         Box::pin(async move { work.await.ok().flatten().unwrap_or(true) })
     }
+
+    fn search_windows(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            flashrail_core::commands::search::search_windows(core, query)
+                .await
+                .map(|results| results.iter().map(row).collect())
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn window_preview_raw(&self, id: String) -> Answer<Result<Option<Vec<u8>>, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::search::window_preview_raw(core, id));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn forget_window_previews(&self) {
+        flashrail_core::commands::search::forget_previews(self.0);
+    }
+
+    fn welcome(
+        &self,
+        again: bool,
+    ) -> Answer<Result<Option<flashrail_core::welcome::Welcome>, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::settings::welcome(core, again));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn key_sheet(&self) -> Answer<Result<Vec<flashrail_core::keysheet::KeySection>, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::settings::keyboard_reference(core));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
 }
 
 /// Whether a forwarded command line asks for the memory readout rather than a summon.
@@ -1620,6 +1690,11 @@ pub enum BrainCall {
     StorePrepare(String),
     StoreInstall(String),
     StoreDiscard,
+    SearchWindows(String),
+    WindowPreview(String),
+    ForgetWindowPreviews,
+    Welcome(bool),
+    KeySheet,
 }
 
 /// The asks a [`FakeBrain`] holds until they are let go, as a share that does not answer holds
@@ -1696,6 +1771,10 @@ pub struct FakeBrain {
     store_preparation: Mutex<Option<flashrail_core::store::install::Preparation>>,
     store_ready: Mutex<bool>,
     store_windows_only: Mutex<bool>,
+    switcher_windows: Mutex<Vec<Row>>,
+    window_previews: Mutex<std::collections::HashMap<String, Vec<u8>>>,
+    welcome_data: Mutex<Option<flashrail_core::welcome::Welcome>>,
+    key_sheet_data: Mutex<Vec<flashrail_core::keysheet::KeySection>>,
     question: Mutex<Option<flashrail_core::questions::FrontQuestion>>,
     settings_brain: std::sync::Arc<crate::ui::settings::brain::FakeSettingsBrain>,
 }
@@ -1763,6 +1842,10 @@ impl Default for FakeBrain {
             store_preparation: Mutex::new(None),
             store_ready: Mutex::new(true),
             store_windows_only: Mutex::new(true),
+            switcher_windows: Mutex::new(Vec::new()),
+            window_previews: Mutex::new(std::collections::HashMap::new()),
+            welcome_data: Mutex::new(None),
+            key_sheet_data: Mutex::new(Vec::new()),
             question: Mutex::new(None),
             settings_brain: std::sync::Arc::new(
                 crate::ui::settings::brain::FakeSettingsBrain::new(),
@@ -1775,6 +1858,35 @@ impl FakeBrain {
     /// The question in front from now on, as `question` answers it; an answer takes it away.
     pub fn set_question(&self, front: Option<flashrail_core::questions::FrontQuestion>) {
         *self.question.lock().unwrap_or_else(|p| p.into_inner()) = front;
+    }
+
+    /// Sets the open windows returned by [`FakeBrain::search_windows`].
+    pub fn set_switcher_windows(&self, rows: Vec<Row>) {
+        *self
+            .switcher_windows
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = rows;
+    }
+
+    /// Sets a PNG preview returned by [`FakeBrain::window_preview_raw`] for window handle `id`.
+    pub fn set_window_preview(&self, id: impl Into<String>, png: Vec<u8>) {
+        self.window_previews
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(id.into(), png);
+    }
+
+    /// Sets the first-run welcome returned by [`FakeBrain::welcome`].
+    pub fn set_welcome(&self, welcome: Option<flashrail_core::welcome::Welcome>) {
+        *self.welcome_data.lock().unwrap_or_else(|p| p.into_inner()) = welcome;
+    }
+
+    /// Sets the keyboard reference sections returned by [`FakeBrain::key_sheet`].
+    pub fn set_key_sheet(&self, sections: Vec<flashrail_core::keysheet::KeySection>) {
+        *self
+            .key_sheet_data
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = sections;
     }
 
     /// Sets the emoji ids returned as recently used by [`FakeBrain::emoji_recent`].
@@ -3095,6 +3207,62 @@ impl Brain for FakeBrain {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         Box::pin(std::future::ready(only))
+    }
+
+    fn search_windows(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        self.record(BrainCall::SearchWindows(query.clone()));
+        let needle = query.trim().to_ascii_lowercase();
+        let rows = self
+            .switcher_windows
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|r| {
+                needle.is_empty()
+                    || r.title.to_ascii_lowercase().contains(&needle)
+                    || r.subtitle.to_ascii_lowercase().contains(&needle)
+            })
+            .cloned()
+            .collect();
+        Box::pin(std::future::ready(Ok(rows)))
+    }
+
+    fn window_preview_raw(&self, id: String) -> Answer<Result<Option<Vec<u8>>, String>> {
+        self.record(BrainCall::WindowPreview(id.clone()));
+        let bytes = self
+            .window_previews
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&id)
+            .cloned();
+        Box::pin(std::future::ready(Ok(bytes)))
+    }
+
+    fn forget_window_previews(&self) {
+        self.record(BrainCall::ForgetWindowPreviews);
+    }
+
+    fn welcome(
+        &self,
+        again: bool,
+    ) -> Answer<Result<Option<flashrail_core::welcome::Welcome>, String>> {
+        self.record(BrainCall::Welcome(again));
+        let data = self
+            .welcome_data
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(Ok(data)))
+    }
+
+    fn key_sheet(&self) -> Answer<Result<Vec<flashrail_core::keysheet::KeySection>, String>> {
+        self.record(BrainCall::KeySheet);
+        let sections = self
+            .key_sheet_data
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(Ok(sections)))
     }
 }
 

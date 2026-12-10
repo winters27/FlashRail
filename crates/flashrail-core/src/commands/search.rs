@@ -764,6 +764,22 @@ pub async fn window_preview(
         .map_err(|err| format!("could not photograph that window: {err}"))
 }
 
+/// Raw PNG thumbnail bytes of one open window for the native GPUI switcher.
+pub async fn window_preview_raw(
+    core: &'static crate::core::Core,
+    id: String,
+) -> Result<Option<Vec<u8>>, String> {
+    let Ok(handle) = id.parse::<isize>() else {
+        return Ok(None);
+    };
+    let Ok(allowed) = crate::privacy::allow(&core.privacy) else {
+        return Ok(None);
+    };
+    tokio::task::spawn_blocking(move || core.previews.of_raw(&allowed, handle))
+        .await
+        .map_err(|err| format!("could not photograph that window: {err}"))
+}
+
 /// Drops every window picture.
 ///
 /// Called when the switcher closes. A preview is a picture of a moment, and

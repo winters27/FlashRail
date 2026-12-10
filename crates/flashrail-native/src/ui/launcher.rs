@@ -530,6 +530,9 @@ pub enum LauncherMode {
     NamingWorkspace(crate::ui::workspace::WorkspaceState),
     Widgets(crate::ui::widgets::WidgetsBoardState),
     Store(crate::ui::store::StoreState),
+    Switcher(crate::ui::switcher::SwitcherState),
+    Welcome(crate::ui::welcome::WelcomeState),
+    KeySheet(crate::ui::welcome::KeySheetState),
 }
 
 pub struct LauncherView {
@@ -589,7 +592,7 @@ pub struct LauncherView {
     pointer_selected: bool,
     /// The person explicitly moved or clicked a row under the current query.
     selection_moved: bool,
-    icons: Icons,
+    pub(crate) icons: Icons,
     /// The window's device pixels per point at the last draw: what a file icon's picture is
     /// made at.
     scale: f32,
@@ -1004,6 +1007,8 @@ impl LauncherView {
                             }
                             LauncherMode::Widgets(_) => {}
                             LauncherMode::Store(_) => view.store_query_changed(cx),
+                            LauncherMode::Switcher(_) => view.switcher_query_changed(cx),
+                            LauncherMode::Welcome(_) | LauncherMode::KeySheet(_) => {}
                         }
                     }
                 })
@@ -1308,7 +1313,7 @@ impl LauncherView {
     }
 
     /// The view's name gives way to the list again.
-    fn clear_not_drawn(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn clear_not_drawn(&mut self, cx: &mut Context<Self>) {
         if self.not_drawn.take().is_some() {
             cx.notify();
         }
@@ -1786,6 +1791,11 @@ impl LauncherView {
             state.stash_images();
             state.flush_stale_images(window, cx);
         }
+        if let LauncherMode::Switcher(state) = &mut self.mode {
+            state.drop_preview_state();
+            state.flush_stale_images(window, cx);
+            self.brain.forget_window_previews();
+        }
     }
 
     /// Asks the presenter shell to hide the launcher window and restore foreground focus.
@@ -1842,6 +1852,9 @@ impl LauncherView {
             if s.saving {
                 return;
             }
+        }
+        if self.key_sheet_return_to_welcome(cx) {
+            return;
         }
         self.exit_subview_to_root(window, cx);
     }
@@ -1958,6 +1971,9 @@ impl LauncherView {
                     self.store_browse_now(false, cx);
                 }
             }
+            LauncherMode::Welcome(_) => {
+                self.welcome_refresh(cx);
+            }
             _ => {}
         }
         cx.notify();
@@ -1975,6 +1991,18 @@ impl LauncherView {
         if let Some(headline) = flashrail_core::launcher::enter::summoned(request) {
             self.refused(headline, cx);
             return;
+        }
+        match request {
+            flashrail_core::presenter::Summon::Switcher => {
+                self.open_switcher(window, cx);
+                return;
+            }
+            flashrail_core::presenter::Summon::Welcome => {
+                self.open_welcome(window, cx);
+                return;
+            }
+            flashrail_core::presenter::Summon::Run(_) => {}
+            _ => return,
         }
         let flashrail_core::presenter::Summon::Run(id) = request else {
             return;
@@ -2150,12 +2178,18 @@ impl LauncherView {
         // (unless `reset_on_summon` clears them next summon) while closing overlays/popovers.
         let reset_transient = matches!(
             &self.mode,
-            LauncherMode::Emoji(_) | LauncherMode::NamingWorkspace(_)
+            LauncherMode::Emoji(_)
+                | LauncherMode::NamingWorkspace(_)
+                | LauncherMode::Switcher(_)
+                | LauncherMode::KeySheet(_)
         ) || matches!(
             &self.mode,
             LauncherMode::ListSubview(s) if !s.kind.resumes_on_summon()
         );
         if reset_transient {
+            if matches!(&self.mode, LauncherMode::Switcher(_)) {
+                self.switcher_leave(window, cx);
+            }
             self.mode = LauncherMode::Root;
             self.field.update(cx, |field, cx| {
                 field.set_value("", window, cx);
@@ -2215,7 +2249,14 @@ impl LauncherView {
                     state.hovered_pin = None;
                     state.hovered_settings = false;
                 }
-                LauncherMode::Root | LauncherMode::Emoji(_) | LauncherMode::NamingWorkspace(_) => {}
+                LauncherMode::Welcome(state) => {
+                    state.hovered = None;
+                }
+                LauncherMode::Root
+                | LauncherMode::Emoji(_)
+                | LauncherMode::NamingWorkspace(_)
+                | LauncherMode::Switcher(_)
+                | LauncherMode::KeySheet(_) => {}
             }
         }
         self.pointer_row = None;
@@ -2363,7 +2404,7 @@ impl LauncherView {
 
     /// The first ask for `path`'s icon: what the brain already holds in memory is kept at once,
     /// so this frame draws it, and the ask still goes (it checks the file, off this thread).
-    fn first_ask(&mut self, path: &str, cx: &mut Context<Self>) {
+    pub(crate) fn first_ask(&mut self, path: &str, cx: &mut Context<Self>) {
         if let Some(png) = self.brain.held_icon(path) {
             let forgotten = self.icons.answered(path.to_string(), Ok(Some(png)));
             self.icons_to_drop.extend(forgotten);
@@ -4994,6 +5035,9 @@ impl LauncherView {
             LauncherMode::NamingWorkspace(_) => return self.workspace_key(&input, window, cx),
             LauncherMode::Widgets(_) => return self.widgets_key(&input, window, cx),
             LauncherMode::Store(_) => return self.store_key(&input, window, cx),
+            LauncherMode::Switcher(_) => return self.switcher_key(&input, window, cx),
+            LauncherMode::Welcome(_) => return self.welcome_key(&input, window, cx),
+            LauncherMode::KeySheet(_) => return self.key_sheet_key(&input, window, cx),
             LauncherMode::Root => {}
         }
         // The keyboard on the bar's favorites: the arrows walk them, Enter opens, Escape goes
@@ -5081,10 +5125,7 @@ impl LauncherView {
             KeyAction::OpenSettings => self.settings(None, cx),
             KeyAction::Tab => self.tab_pressed(cx),
             KeyAction::KeySheet => {
-                self.refused(
-                    flashrail_core::launcher::enter::not_drawn("The keyboard reference"),
-                    cx,
-                );
+                self.open_key_sheet(false, window, cx);
             }
             KeyAction::PressHotkey(accelerator) => self.brain.press_hotkey(accelerator),
         }
@@ -7218,6 +7259,10 @@ impl LauncherView {
             LauncherMode::NamingWorkspace(_) => Some("Save Workspace"),
             LauncherMode::Widgets(_) => Some("Widgets"),
             LauncherMode::Store(_) => Some("Store"),
+            LauncherMode::Switcher(_) => Some("Windows"),
+            LauncherMode::Welcome(_) => Some("Search"),
+            LauncherMode::KeySheet(s) if s.return_to_welcome.is_some() => Some("Welcome"),
+            LauncherMode::KeySheet(_) => Some("Search"),
         };
         let subview_header_right: Option<AnyElement> = match &self.mode {
             LauncherMode::Root => None,
@@ -7227,6 +7272,8 @@ impl LauncherView {
             LauncherMode::NamingWorkspace(_) => None,
             LauncherMode::Widgets(_) => None,
             LauncherMode::Store(_) => Some(self.render_store_header_right(colours, cx)),
+            LauncherMode::Switcher(_) => Some(self.render_switcher_header_right(&colours, cx)),
+            LauncherMode::Welcome(_) | LauncherMode::KeySheet(_) => None,
         };
         let subview_body: Option<AnyElement> = match &self.mode {
             LauncherMode::Root => None,
@@ -7236,11 +7283,17 @@ impl LauncherView {
             LauncherMode::NamingWorkspace(_) => Some(self.render_workspace(colours, cx)),
             LauncherMode::Widgets(_) => Some(self.render_widgets_board(colours, cx)),
             LauncherMode::Store(_) => Some(self.render_store(viewport, colours, cx)),
+            LauncherMode::Switcher(_) => Some(self.render_switcher(viewport, &colours, window, cx)),
+            LauncherMode::Welcome(_) => Some(self.render_welcome(viewport, &colours, cx)),
+            LauncherMode::KeySheet(_) => Some(self.render_key_sheet(viewport, &colours, cx)),
         };
         let subview_chin: Option<AnyElement> = match &self.mode {
             LauncherMode::Root => None,
             LauncherMode::Emoji(_) => Some(self.draw_emoji_chin(cx)),
             LauncherMode::Clipboard(_) => Some(self.draw_clipboard_chin(cx)),
+            LauncherMode::Switcher(_) => Some(self.render_switcher_chin(&colours, cx)),
+            LauncherMode::Welcome(_) => Some(self.render_welcome_chin(&colours, cx)),
+            LauncherMode::KeySheet(_) => Some(self.render_key_sheet_chin(&colours, cx)),
             LauncherMode::ListSubview(_)
             | LauncherMode::NamingWorkspace(_)
             | LauncherMode::Widgets(_)
@@ -7366,7 +7419,11 @@ impl LauncherView {
                                     div()
                                         .text_size(px(11.5))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(colours.text)
+                                        .text_color(if back_hover {
+                                            colours.text
+                                        } else {
+                                            colours.meta
+                                        })
                                         .child(label),
                                 ),
                         )
@@ -7380,6 +7437,8 @@ impl LauncherView {
                             LauncherMode::Store(s) if s.deciding.is_some() => {
                                 Some("Capability review")
                             }
+                            LauncherMode::Welcome(_) => Some("Welcome to FlashRail"),
+                            LauncherMode::KeySheet(_) => Some("Keyboard shortcuts"),
                             _ => None,
                         };
                         if let Some(title) = static_header {
@@ -7390,7 +7449,7 @@ impl LauncherView {
                                 .font_features(crate::ui::theme::tracked(&face, TRACK_TIGHT))
                                 .text_size(px(QUERY_SIZE - 2.0))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(colours.meta)
+                                .text_color(colours.text)
                                 .child(title)
                                 .into_any_element()
                         } else {

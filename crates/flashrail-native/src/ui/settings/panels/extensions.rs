@@ -872,7 +872,7 @@ pub fn render(
         .flex()
         .flex_col()
         .child(div().w_full().pb(px(14.0)).child(notice_banner(
-            "No-view extension commands run natively. The Extension Store browser and custom extension views are not in the native app yet.",
+            "No-view extension commands and the Extension Store run natively. Custom interactive extension views are not in the native app yet.",
             false,
             &t,
         )))

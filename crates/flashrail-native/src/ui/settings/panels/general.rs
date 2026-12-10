@@ -84,16 +84,12 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     // ----------------------------------------------------------------- Opening
     let win_key_on = prefs.hotkey.windows_key();
     let current_chord = prefs.hotkey.open_chords().next().unwrap_or("").to_string();
-    let summon_conflict = view
-        .conflicts
-        .iter()
-        .find(|c| {
-            !current_chord.is_empty()
-                && c.to_ascii_lowercase()
-                    .contains(&current_chord.to_ascii_lowercase())
-        })
-        .cloned()
-        .map(SharedString::from);
+    let summon_conflict = (!current_chord.is_empty()
+        && view
+            .conflicts
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(&current_chord)))
+    .then(|| SharedString::from("Already used by another app"));
 
     let e_winkey = cx.entity().downgrade();
     let windows_key_row = view.row_anchor(
@@ -218,23 +214,19 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         .recording_key()
         .is_some_and(|r| r.key.as_ref() == KEY_SWITCHER);
     let switcher_chord = prefs.hotkey.switcher.clone();
-    let switcher_conflict = view
-        .conflicts
-        .iter()
-        .find(|c| {
-            !switcher_chord.is_empty()
-                && c.to_ascii_lowercase()
-                    .contains(&switcher_chord.to_ascii_lowercase())
-        })
-        .cloned()
-        .map(SharedString::from);
+    let switcher_conflict = (!switcher_chord.is_empty()
+        && view
+            .conflicts
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(&switcher_chord)))
+    .then(|| SharedString::from("Already used by another app"));
     let e_sw_start = cx.entity().downgrade();
     let e_sw_cancel = cx.entity().downgrade();
     let e_sw_clear = cx.entity().downgrade();
     let switcher_row = view.row_anchor(
         RowAnchor::GeneralSwitcherHotkey,
         "Window switcher hotkey",
-        Some("Open FlashRail straight into the open-window switcher in one press. Not in the native app yet.".into()),
+        Some("Open FlashRail straight into the open-window switcher in one press.".into()),
         key_recorder(
             "general-switcher",
             &switcher_chord,
@@ -580,7 +572,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         RowAnchor::GeneralNotes,
         "Notes",
         Some(
-            "Prototype scratchpad command. Single plain-text note; not in the native app yet."
+            "Quick plain-text scratchpad notes opened directly from the launcher."
                 .into(),
         ),
         toggle(

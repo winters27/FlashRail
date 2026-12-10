@@ -29,6 +29,8 @@ pub enum PanelStatus {
     Transcribing,
     /// The transcript went to the clipboard rather than being pasted.
     Copied,
+    /// The transcript was saved to history without modifying the clipboard.
+    Saved,
     /// Cancel was pressed once and is waiting to be confirmed.
     Confirming,
 }
@@ -45,20 +47,23 @@ pub struct PanelState(pub Mutex<Option<PanelStatus>>);
 
 /// Shows the panel, or updates it if it is already up.
 pub fn show(core: &'static Core, status: PanelStatus) -> Result<()> {
-    // Built on the first dictation rather than at start, by whatever draws it:
-    // most sessions never dictate. The request is queued, so the status below
-    // is recorded before the panel can be drawn and ask for it.
-    core.shell
-        .open(crate::presenter::Window::Dictation, "dictation")
-        .map_err(|err| {
-            crate::say!("{err}");
-            DictationError::NotFound("dictation panel window".to_string())
-        })?;
+    let previous = core
+        .dictation_panel
+        .0
+        .lock()
+        .ok()
+        .map(|mut current| current.replace(status))
+        .flatten();
 
-    // Recorded so a panel drawn late can ask for the current status instead
-    // of waiting for the next one.
-    if let Ok(mut current) = core.dictation_panel.0.lock() {
-        *current = Some(status);
+    if let Err(err) = core
+        .shell
+        .open(crate::presenter::Window::Dictation, "dictation")
+    {
+        if let Ok(mut current) = core.dictation_panel.0.lock() {
+            *current = previous;
+        }
+        crate::say!("{err}");
+        return Err(DictationError::NotFound("dictation panel window".to_string()));
     }
 
     core.bus.publish::<DictationStatus>(status);
@@ -137,6 +142,10 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&PanelStatus::Copied).unwrap(),
             "\"copied\""
+        );
+        assert_eq!(
+            serde_json::to_string(&PanelStatus::Saved).unwrap(),
+            "\"saved\""
         );
         assert_eq!(
             serde_json::to_string(&PanelStatus::Confirming).unwrap(),

@@ -5,7 +5,7 @@ use flashrail_core::emoji::{Primary as EmojiPrimary, Tone};
 use gpui_kit::{div, prelude::*, px, ClickEvent, Context, Div, SharedString};
 
 use crate::ui::guard::guard;
-use crate::ui::settings::controls::{notice_banner, section, segmented, SegmentedOption};
+use crate::ui::settings::controls::{section, segmented, SegmentedOption};
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::tokens::CONTROL_RADIUS;
 use crate::ui::settings::SettingsView;
@@ -148,10 +148,5 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         .w_full()
         .flex()
         .flex_col()
-        .child(div().w_full().pb(px(14.0)).child(notice_banner(
-            "Inline emoji search and Enter paste/copy run natively. The dedicated Emoji picker window is not in the native app yet.",
-            false,
-            &t,
-        )))
         .child(emoji_section)
 }

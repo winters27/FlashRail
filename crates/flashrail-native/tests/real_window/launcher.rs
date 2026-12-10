@@ -1610,6 +1610,24 @@ impl Brain for Counting {
     fn store_windows_only(&self) -> Answer<bool> {
         self.inner.store_windows_only()
     }
+    fn search_windows(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        self.inner.search_windows(query)
+    }
+    fn window_preview_raw(&self, id: String) -> Answer<Result<Option<Vec<u8>>, String>> {
+        self.inner.window_preview_raw(id)
+    }
+    fn forget_window_previews(&self) {
+        self.inner.forget_window_previews()
+    }
+    fn welcome(
+        &self,
+        again: bool,
+    ) -> Answer<Result<Option<flashrail_core::welcome::Welcome>, String>> {
+        self.inner.welcome(again)
+    }
+    fn key_sheet(&self) -> Answer<Result<Vec<flashrail_core::keysheet::KeySection>, String>> {
+        self.inner.key_sheet()
+    }
 }
 
 /// Where the shots' found file and folder are made: in the build's own scratch folder.
@@ -7375,7 +7393,7 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
         })
         .await;
         on_view(cx, |view, window, cx| {
-            view.summoned_for(&flashrail_core::presenter::Summon::Switcher, window, cx)
+            view.summoned_for(&flashrail_core::presenter::Summon::ActOn(Vec::new()), window, cx)
         });
         until(cx, "the view's name opens the results", |_| {
             client_size(launcher(test)).1 == open

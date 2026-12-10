@@ -679,7 +679,7 @@ pub fn render(
     let confirm_cancel_row = view.row_anchor(
         RowAnchor::DictationConfirmCancel,
         "Ask before discarding",
-        Some("Prompt for confirmation before throwing away a longer dictation.".into()),
+        Some("Require a second press of the cancel key before discarding a dictation.".into()),
         toggle(
             "dictation-confirm-cancel",
             d.confirm_cancel,
@@ -1696,11 +1696,6 @@ pub fn render(
         .w_full()
         .flex()
         .flex_col()
-        .child(div().w_full().pb(px(14.0)).child(notice_banner(
-            "Voice dictation, local Whisper, and transcript history run natively. The floating visual dictation pill is not in the native app yet.",
-            false,
-            &t,
-        )))
         .child(trigger_section);
     if d.enabled {
         root = root.child(mic_section).child(listening_section);

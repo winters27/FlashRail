@@ -101,6 +101,7 @@ pub fn get_dictation_panel_status(core: &'static Core) -> Option<String> {
             crate::dictation::panel::PanelStatus::Listening => "listening".to_string(),
             crate::dictation::panel::PanelStatus::Transcribing => "transcribing".to_string(),
             crate::dictation::panel::PanelStatus::Copied => "copied".to_string(),
+            crate::dictation::panel::PanelStatus::Saved => "saved".to_string(),
             crate::dictation::panel::PanelStatus::Confirming => "confirming".to_string(),
         })
 }

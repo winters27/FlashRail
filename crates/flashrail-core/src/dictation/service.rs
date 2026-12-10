@@ -655,7 +655,7 @@ fn deliver(
         }
         OutputMode::None => {
             crate::say!("kept in history only");
-            let _ = panel::show(core, PanelStatus::Copied);
+            let _ = panel::show(core, PanelStatus::Saved);
             std::thread::sleep(COPIED_DWELL);
             let _ = panel::hide(core);
         }

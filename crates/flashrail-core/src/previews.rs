@@ -121,7 +121,8 @@ pub struct Look {
 /// files, for as long as the list showing them is.
 #[derive(Default)]
 pub struct Previews {
-    inner: Mutex<HashMap<isize, String>>,
+    inner: Mutex<HashMap<isize, Vec<u8>>>,
+    window_gen: std::sync::atomic::AtomicU64,
     /// What was found inside a file, by its path.
     ///
     /// `None` is remembered as well as a look, so a file that has nothing to
@@ -205,33 +206,34 @@ impl Previews {
         }
     }
 
-    /// A picture of one window, as a data URI, taking one if there is none.
-    ///
-    /// `None` when the window has closed or refuses to be photographed, which
-    /// is not an error: a switcher with no picture is a switcher, and a
-    /// message about it would be about Flashrail rather than about the window.
-    pub fn of(&self, allowed: &crate::privacy::Allowed, id: isize) -> Option<String> {
+    /// A picture of one window as raw PNG bytes, taking one if there is none.
+    pub fn of_raw(&self, allowed: &crate::privacy::Allowed, id: isize) -> Option<Vec<u8>> {
+        let gen = self.window_gen.load(std::sync::atomic::Ordering::SeqCst);
         if let Ok(kept) = self.inner.lock() {
             if let Some(already) = kept.get(&id) {
                 return Some(already.clone());
             }
         }
 
-        let taken = take(allowed, id)?;
+        let taken = take_raw(allowed, id)?;
 
-        if let Ok(mut kept) = self.inner.lock() {
-            // Bounded, and crudely. There is no order worth keeping here: the
-            // switcher closes in seconds and takes the whole lot with it, so
-            // an eviction policy would be machinery for a case that does not
-            // arise.
-            if kept.len() >= KEPT {
-                kept.clear();
+        if self.window_gen.load(std::sync::atomic::Ordering::SeqCst) == gen {
+            if let Ok(mut kept) = self.inner.lock() {
+                if kept.len() >= KEPT {
+                    kept.clear();
+                }
+
+                kept.insert(id, taken.clone());
             }
-
-            kept.insert(id, taken.clone());
         }
 
         Some(taken)
+    }
+
+    /// A picture of one window, as a data URI, taking one if there is none.
+    pub fn of(&self, allowed: &crate::privacy::Allowed, id: isize) -> Option<String> {
+        let png = self.of_raw(allowed, id)?;
+        Some(format!("data:image/png;base64,{}", base64_of(&png)))
     }
 
     /// Drops every picture.
@@ -240,6 +242,8 @@ impl Previews {
     /// and keeping them would mean showing somebody a window as it was the
     /// last time they looked rather than as it is.
     pub fn forget(&self) {
+        self.window_gen
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Ok(mut kept) = self.inner.lock() {
             kept.clear();
         }
@@ -384,15 +388,8 @@ fn is_elsewhere(_about: &std::fs::Metadata) -> bool {
 /// `preview`, once, which is also where it belongs: a switcher in private mode
 /// should show no pictures at all rather than one per arrow key that each
 /// separately fails.
-fn take(allowed: &crate::privacy::Allowed, id: isize) -> Option<String> {
-    // Revalidated rather than trusted. A handle can be reused by a different
-    // window once the first one closes, and photographing a stranger is worse
-    // than showing nothing.
+fn take_raw(allowed: &crate::privacy::Allowed, id: isize) -> Option<Vec<u8>> {
     let window = crate::windowing::find(id)?;
-
-    // A minimized window has nothing on screen to photograph and `PrintWindow`
-    // on one gives back an empty rectangle or the desktop behind it. Saying
-    // there is no picture is honest; showing a grey box is not.
     if window.minimized {
         return None;
     }
@@ -409,11 +406,7 @@ fn take(allowed: &crate::privacy::Allowed, id: isize) -> Option<String> {
     )
     .ok()?;
 
-    let png = crate::capture::thumbnail(&shot, LONGEST_SIDE)
-        .to_png()
-        .ok()?;
-
-    Some(format!("data:image/png;base64,{}", base64_of(&png),))
+    crate::capture::thumbnail(&shot, LONGEST_SIDE).to_png().ok()
 }
 
 fn base64_of(bytes: &[u8]) -> String {

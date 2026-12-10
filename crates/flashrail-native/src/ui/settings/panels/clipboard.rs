@@ -410,11 +410,6 @@ pub fn render(
         .w_full()
         .flex()
         .flex_col()
-        .child(div().w_full().pb(px(14.0)).child(notice_banner(
-            "Background clipboard recording and retention run natively. The Clipboard History viewer window is not in the native app yet.",
-            false,
-            &t,
-        )))
         .child(recording_section)
         .child(retention_section)
         .child(storage_section)
@@ -432,8 +427,9 @@ fn run_clipboard_clear(view: &mut SettingsView, everything: bool, cx: &mut Conte
                 }
                 match res {
                     Ok(removed) => {
+                        let noun = if removed == 1 { "entry" } else { "entries" };
                         view.panels.clipboard_note =
-                            Some(format!("Removed {removed} clipboard entry(ies).").into());
+                            Some(format!("Removed {removed} clipboard {noun}.").into());
                     }
                     Err(err) => {
                         view.panels.clipboard_note =

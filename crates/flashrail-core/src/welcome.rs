@@ -250,11 +250,12 @@ fn folders(roots: &[String]) -> Step {
         };
     }
 
+    let verb = if roots.len() == 1 { "is" } else { "are" };
     Step {
         id: "folders",
         title: "Choose which folders Flashrail searches".to_string(),
         subtitle: format!(
-            "{} is indexed to start with. Add more, or point Flashrail somewhere else, in Settings.",
+            "{} {verb} indexed to start with. Add more, or point Flashrail somewhere else, in Settings.",
             listed(roots)
         ),
         does: Does::ChooseFolders,
