@@ -224,6 +224,8 @@ pub struct Core {
     pub workers: crate::workers::Workers,
     /// Re-entrancy flag for screenshot/region capture flights.
     pub capturing: crate::workers::CapturingFlag,
+    /// Delayed-capture countdown holding `capturing` until the countdown fires or is cancelled.
+    pub countdown: std::sync::Mutex<Option<crate::commands::system::PendingCountdown>>,
     /// Held while an editor exists, inline or detached; a capture, recording or mark-up start
     /// checks it together with `capturing`.
     pub editor_open: crate::workers::CapturingFlag,
@@ -444,6 +446,7 @@ impl Core {
             installs: OnceLock::new(),
             workers: crate::workers::Workers::new(),
             capturing: crate::workers::CapturingFlag::new(),
+            countdown: std::sync::Mutex::new(None),
             editor_open: crate::workers::CapturingFlag::new(),
             glyph_cache: std::sync::Mutex::new(crate::markup::text::GlyphCache::new()),
             atomic_files: crate::atomic_file::AtomicFiles::new(),

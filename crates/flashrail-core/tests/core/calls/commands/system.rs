@@ -1528,3 +1528,52 @@ fn app_icon_png_reads_a_program_while_pictures_hold_the_share() {
         assert_eq!(runtime.block_on(ask).expect("joined"), Ok(None), "a share that is not there");
     }
 }
+
+#[test]
+fn capture_after_parks_countdown_refuses_duplicates_and_clears_on_cancel_or_error() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+
+    // Shell cannot draw Capture yet -> open fails, guard must roll back cleanly.
+    let err = flashrail_core::commands::system::capture_after(core, 3)
+        .expect_err("refused when Capture is not native");
+    assert!(err.contains("Capture"), "{err}");
+    assert!(!core.capturing.is_capturing(), "guard rolled back on open error");
+    assert!(core.countdown.lock().unwrap().is_none());
+
+    // Now Capture is native -> countdown parks guard and opens countdown:3.
+    built.shell.draws(Window::Capture);
+    flashrail_core::commands::system::capture_after(core, 3).expect("countdown starts");
+    assert!(core.capturing.is_capturing());
+    assert_eq!(
+        built.shell.calls().last(),
+        Some(&Call::Open(Window::Capture, "countdown:3".to_string()))
+    );
+
+    // A second delayed capture is refused with Snapflare's words.
+    let dup = flashrail_core::commands::system::capture_after(core, 5)
+        .expect_err("second countdown refused");
+    assert_eq!(dup, flashrail_core::commands::system::COUNTDOWN_RUNNING);
+
+    // Other busy-checked starts are refused while the countdown holds capturing.
+    assert_eq!(
+        flashrail_core::commands::system::refuse_when_busy(core),
+        Err(flashrail_core::commands::system::BUSY.to_string())
+    );
+
+    // Cancelling releases the countdown and capturing flag.
+    assert!(flashrail_core::commands::system::cancel_countdown(core));
+    assert!(!flashrail_core::commands::system::cancel_countdown(core));
+    assert!(!core.capturing.is_capturing());
+
+    // Private Mode refuses a new countdown, and cancel_overlay clears a running one.
+    flashrail_core::commands::system::capture_after(core, 5).expect("second countdown after cancel");
+    flashrail_core::commands::system::cancel_overlay(core);
+    assert!(!core.capturing.is_capturing());
+    assert!(core.countdown.lock().unwrap().is_none());
+
+    core.privacy.set(true);
+    assert!(flashrail_core::commands::system::capture_after(core, 3).is_err());
+    assert!(!core.capturing.is_capturing());
+}

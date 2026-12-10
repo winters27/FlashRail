@@ -102,6 +102,22 @@ pub struct Parts {
     /// Closed once the brain has run its start duties: no launch reaches the brain before.
     /// `None` hands launches on at once.
     pub started: Option<async_channel::Receiver<()>>,
+    /// When `true` (only in test instances with `FLASHRAIL_ALLOW_CAPTURE`), auxiliary windows skip
+    /// `WDA_EXCLUDEFROMCAPTURE` so real-window screenshot tests can observe them.
+    pub allow_capture: bool,
+}
+
+/// Pure gate for [`Parts::allow_capture`]: enabled only in a test instance when
+/// `FLASHRAIL_ALLOW_CAPTURE` is set.
+pub fn resolve_allow_capture(test_instance: bool, env_set: bool) -> bool {
+    test_instance && env_set
+}
+
+fn allow_capture_for(identity: &flashrail_supervisor::Identity) -> bool {
+    resolve_allow_capture(
+        identity.test_instance,
+        std::env::var_os("FLASHRAIL_ALLOW_CAPTURE").is_some(),
+    )
 }
 
 /// What every end of the app reaches: kept where the end-session fallback,
@@ -179,6 +195,7 @@ pub fn run(args: &[OsString]) -> Result<(), StartError> {
         core: Some(core),
         link: Some((Arc::new(link), from_link)),
         started: Some(launches_wait),
+        allow_capture: allow_capture_for(&identity),
     };
     gpui_kit::application().run(move |cx: &mut App| {
         let brain = parts.brain.clone();
@@ -225,12 +242,14 @@ pub fn start(parts: Parts, cx: &mut App) {
         core,
         link,
         started,
+        allow_capture,
     } = parts;
     let (link, from_link) = match link {
         Some((link, from_link)) => (Some(link), Some(from_link)),
         None => (None, None),
     };
     let mut presenter = ui::drain::Presenter::new(brain.clone(), shell, send.clone(), core, loaded);
+    presenter.allow_capture = allow_capture;
     if let Some(link) = &link {
         let link = link.clone();
         presenter.quitting = Some(Arc::new(move |restart| {
@@ -469,5 +488,18 @@ mod tests {
             "the quit bound {:?} leaves less than 2 s over the body's {body:?}",
             flashrail_supervisor::QUIT_BOUND
         );
+    }
+}
+
+#[cfg(test)]
+mod allow_capture {
+    use super::resolve_allow_capture;
+
+    #[test]
+    fn allow_capture_stays_false_for_production_instances_even_with_env_set() {
+        assert!(!resolve_allow_capture(false, true));
+        assert!(!resolve_allow_capture(false, false));
+        assert!(!resolve_allow_capture(true, false));
+        assert!(resolve_allow_capture(true, true));
     }
 }

@@ -9,14 +9,18 @@
 //! wrapping, and explicit GPU texture cleanup via `cx.drop_image`.
 
 pub mod backdrop;
+pub mod chrome;
+pub mod countdown;
 pub mod editor;
 pub mod geist_tables;
 pub mod icons;
+pub mod mark;
 pub mod page_map;
 pub mod painter;
 pub mod pixels;
 pub mod schedule;
 pub mod text_ui;
+pub mod toast;
 
 pub mod markup;
 pub mod outcome;

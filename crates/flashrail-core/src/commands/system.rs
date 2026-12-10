@@ -129,6 +129,63 @@ pub async fn put_overlay_up(core: &'static crate::core::Core) -> Result<(), Stri
 /// The words a start is refused with while a capture or an editor is open.
 pub const BUSY: &str = "Finish what is open first, then try again.";
 
+/// The words a second delayed capture is refused with while a countdown runs.
+pub const COUNTDOWN_RUNNING: &str = "A countdown is already running.";
+
+/// A delayed capture waiting out its countdown while holding `core.capturing`.
+pub struct PendingCountdown {
+    pub guard: crate::workers::CaptureFlightGuard<'static>,
+    pub secs: u32,
+}
+
+/// Starts a delayed capture after `secs` seconds by holding `core.capturing` in
+/// `core.countdown` and asking the presenter for `countdown:{secs}`.
+pub fn capture_after(core: &'static Core, secs: u32) -> Result<(), String> {
+    crate::privacy::allow(&core.privacy)?;
+    {
+        let slot = core
+            .countdown
+            .lock()
+            .map_err(|_| "countdown slot poisoned".to_string())?;
+        if slot.is_some() {
+            return Err(COUNTDOWN_RUNNING.to_string());
+        }
+    }
+    refuse_when_busy(core)?;
+    let guard = core
+        .capturing
+        .try_acquire()
+        .ok_or_else(|| BUSY.to_string())?;
+    let secs = secs.max(1);
+    {
+        let mut slot = core
+            .countdown
+            .lock()
+            .map_err(|_| "countdown slot poisoned".to_string())?;
+        if slot.is_some() {
+            return Err(COUNTDOWN_RUNNING.to_string());
+        }
+        *slot = Some(PendingCountdown { guard, secs });
+    }
+    if let Err(refused) = core
+        .shell
+        .open(crate::presenter::Window::Capture, &format!("countdown:{secs}"))
+    {
+        cancel_countdown(core);
+        return Err(refused.to_string());
+    }
+    Ok(())
+}
+
+/// Drops any pending delayed-capture countdown, releasing its `core.capturing` guard.
+pub fn cancel_countdown(core: &'static Core) -> bool {
+    core.countdown
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take())
+        .is_some()
+}
+
 /// What an open editor holds, inline or in a window of its own. Released when it drops.
 pub type EditorHeld = crate::workers::CaptureFlightGuard<'static>;
 
@@ -755,6 +812,7 @@ pub async fn take_overlay_down(core: &'static crate::core::Core) {
 /// dropping their sender is what their receiver reads as cancelled. Nothing
 /// is read afterwards, so nothing waits for the screen to clear.
 pub fn cancel_overlay(core: &'static crate::core::Core) {
+    cancel_countdown(core);
     forget_choice(core);
     forget_frozen(core);
     drop(core.shell.put_away(crate::presenter::Window::Capture));

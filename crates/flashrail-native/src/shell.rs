@@ -82,6 +82,10 @@ pub enum Command {
     ConfettiClosed { hwnd: isize },
     /// Open or refresh the native Capture overlay (`Window::Capture`).
     OpenCapture,
+    /// Start a delayed capture countdown for this many seconds.
+    StartCountdown(u32),
+    /// Escape pressed while another window held the keyboard (countdown, capture, or color pick).
+    OutsideEsc,
     /// Close the Capture overlay cleanly if open and answer once closed.
     CloseCapture(Done),
     /// The Capture overlay was closed: release its handle if `hwnd` still matches.
@@ -145,6 +149,8 @@ impl Command {
             Command::CloseConfetti(_) => "close confetti",
             Command::ConfettiClosed { .. } => "confetti closed",
             Command::OpenCapture => "open capture",
+            Command::StartCountdown(_) => "start countdown",
+            Command::OutsideEsc => "outside esc",
             Command::CloseCapture(_) => "close capture",
             Command::CaptureClosed { .. } => "capture closed",
             Command::OpenMarkup => "open markup",
@@ -192,6 +198,8 @@ impl std::fmt::Debug for Command {
             Command::CloseConfetti(_) => f.write_str("CloseConfetti"),
             Command::ConfettiClosed { hwnd } => write!(f, "ConfettiClosed {{ hwnd: {hwnd:#x} }}"),
             Command::OpenCapture => f.write_str("OpenCapture"),
+            Command::StartCountdown(secs) => write!(f, "StartCountdown({secs})"),
+            Command::OutsideEsc => f.write_str("OutsideEsc"),
             Command::CloseCapture(_) => f.write_str("CloseCapture"),
             Command::CaptureClosed { hwnd } => write!(f, "CaptureClosed {{ hwnd: {hwnd:#x} }}"),
             Command::OpenMarkup => f.write_str("OpenMarkup"),
@@ -305,10 +313,22 @@ pub struct NativeShell {
     capture: AtomicIsize,
     /// The Markup studio window's HWND, 0 while closed.
     markup: AtomicIsize,
-    /// The Pin window's HWND, 0 while closed.
-    pin: AtomicIsize,
+    /// All open Pin window HWNDs.
+    pins: std::sync::Mutex<Vec<isize>>,
     /// The Recording HUD window's HWND, 0 while closed.
     record: AtomicIsize,
+    /// The custom glass tray menu window's HWND, 0 while closed.
+    tray: AtomicIsize,
+    /// The scrolling capture HUD window's HWND, 0 while closed.
+    scroll_hud: AtomicIsize,
+    /// Active passive toast window HWNDs.
+    toasts: std::sync::Mutex<Vec<isize>>,
+    /// The click-rings overlay window's HWND, 0 while closed.
+    click_rings: AtomicIsize,
+    /// The delayed/recording countdown overlay window's HWND, 0 while closed.
+    countdown: AtomicIsize,
+    /// The floating recording indicator window's HWND, 0 while closed.
+    indicator: AtomicIsize,
     /// The last commands the drain applied, newest last, so a real-window case that waits in
     /// vain can say how the driver got where it is (CB2 M5). A few bytes a command, no
     /// allocation once full; nothing runs to keep it.
@@ -325,8 +345,14 @@ impl NativeShell {
             confetti: AtomicIsize::new(0),
             capture: AtomicIsize::new(0),
             markup: AtomicIsize::new(0),
-            pin: AtomicIsize::new(0),
+            pins: std::sync::Mutex::new(Vec::new()),
             record: AtomicIsize::new(0),
+            tray: AtomicIsize::new(0),
+            scroll_hud: AtomicIsize::new(0),
+            toasts: std::sync::Mutex::new(Vec::new()),
+            click_rings: AtomicIsize::new(0),
+            countdown: AtomicIsize::new(0),
+            indicator: AtomicIsize::new(0),
             applied: std::sync::Mutex::new(std::collections::VecDeque::with_capacity(APPLIED_KEPT)),
         }
     }
@@ -451,18 +477,37 @@ impl NativeShell {
     }
 
     pub fn set_pin(&self, hwnd: isize) {
-        self.pin.store(hwnd, Ordering::SeqCst);
+        let mut pins = self.pins.lock().unwrap_or_else(|p| p.into_inner());
+        pins.clear();
+        if hwnd != 0 {
+            pins.push(hwnd);
+        }
     }
 
     pub fn clear_pin(&self, hwnd: isize) {
-        let _ = self
-            .pin
-            .compare_exchange(hwnd, 0, Ordering::SeqCst, Ordering::SeqCst);
+        self.remove_pin(hwnd);
     }
 
-    fn pin(&self) -> Option<isize> {
-        let hwnd = self.pin.load(Ordering::SeqCst);
-        (hwnd != 0).then_some(hwnd)
+    pub fn add_pin(&self, hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        let mut pins = self.pins.lock().unwrap_or_else(|p| p.into_inner());
+        if !pins.contains(&hwnd) {
+            pins.push(hwnd);
+        }
+    }
+
+    pub fn remove_pin(&self, hwnd: isize) {
+        let mut pins = self.pins.lock().unwrap_or_else(|p| p.into_inner());
+        pins.retain(|&h| h != hwnd);
+    }
+
+    pub fn pins_list(&self) -> Vec<isize> {
+        self.pins
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     pub fn set_record(&self, hwnd: isize) {
@@ -479,6 +524,122 @@ impl NativeShell {
         let hwnd = self.record.load(Ordering::SeqCst);
         (hwnd != 0).then_some(hwnd)
     }
+
+    pub fn set_tray(&self, hwnd: isize) {
+        self.tray.store(hwnd, Ordering::SeqCst);
+    }
+
+    pub fn clear_tray(&self, hwnd: isize) {
+        let _ = self
+            .tray
+            .compare_exchange(hwnd, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    fn tray(&self) -> Option<isize> {
+        let hwnd = self.tray.load(Ordering::SeqCst);
+        (hwnd != 0).then_some(hwnd)
+    }
+
+    pub fn set_scroll_hud(&self, hwnd: isize) {
+        self.scroll_hud.store(hwnd, Ordering::SeqCst);
+    }
+
+    pub fn clear_scroll_hud(&self, hwnd: isize) {
+        let _ = self
+            .scroll_hud
+            .compare_exchange(hwnd, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    fn scroll_hud(&self) -> Option<isize> {
+        let hwnd = self.scroll_hud.load(Ordering::SeqCst);
+        (hwnd != 0).then_some(hwnd)
+    }
+
+    pub fn add_toast(&self, hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        let mut toasts = self.toasts.lock().unwrap_or_else(|p| p.into_inner());
+        if !toasts.contains(&hwnd) {
+            toasts.push(hwnd);
+        }
+    }
+
+    pub fn remove_toast(&self, hwnd: isize) {
+        let mut toasts = self.toasts.lock().unwrap_or_else(|p| p.into_inner());
+        toasts.retain(|&h| h != hwnd);
+    }
+
+    fn toasts_list(&self) -> Vec<isize> {
+        self.toasts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    pub fn set_click_rings(&self, hwnd: isize) {
+        self.click_rings.store(hwnd, Ordering::SeqCst);
+    }
+
+    pub fn clear_click_rings(&self, hwnd: isize) {
+        let _ = self
+            .click_rings
+            .compare_exchange(hwnd, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    fn click_rings(&self) -> Option<isize> {
+        let hwnd = self.click_rings.load(Ordering::SeqCst);
+        (hwnd != 0).then_some(hwnd)
+    }
+
+    pub fn set_countdown(&self, hwnd: isize) {
+        self.countdown.store(hwnd, Ordering::SeqCst);
+    }
+
+    pub fn clear_countdown(&self, hwnd: isize) {
+        let _ = self
+            .countdown
+            .compare_exchange(hwnd, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    fn countdown(&self) -> Option<isize> {
+        let hwnd = self.countdown.load(Ordering::SeqCst);
+        (hwnd != 0).then_some(hwnd)
+    }
+
+    pub fn set_indicator(&self, hwnd: isize) {
+        self.indicator.store(hwnd, Ordering::SeqCst);
+    }
+
+    pub fn clear_indicator(&self, hwnd: isize) {
+        let _ = self
+            .indicator
+            .compare_exchange(hwnd, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    fn indicator(&self) -> Option<isize> {
+        let hwnd = self.indicator.load(Ordering::SeqCst);
+        (hwnd != 0).then_some(hwnd)
+    }
+
+    /// Removes `hwnd` from whichever auxiliary or pin slot holds it (called on `WM_NCDESTROY`).
+    pub fn unregister_window(&self, hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        self.remove_pin(hwnd);
+        self.clear_tray(hwnd);
+        self.clear_scroll_hud(hwnd);
+        self.remove_toast(hwnd);
+        self.clear_click_rings(hwnd);
+        self.clear_countdown(hwnd);
+        self.clear_indicator(hwnd);
+    }
+}
+
+/// Parses a `countdown:<secs>` route for `Window::Capture`.
+pub fn parse_countdown_route(route: &str) -> Option<u32> {
+    route.strip_prefix("countdown:")?.trim().parse::<u32>().ok()
 }
 
 /// Parses an optional `section=<id>` query parameter from a Settings route.
@@ -525,7 +686,7 @@ impl Shell for NativeShell {
             Window::Confetti => self.confetti().is_some_and(is_visible),
             Window::Capture => self.capture().is_some_and(is_visible),
             Window::Markup => self.markup().is_some_and(is_visible),
-            Window::Pin => self.pin().is_some_and(is_visible),
+            Window::Pin => self.pins_list().into_iter().any(is_visible),
             Window::Record => self.record().is_some_and(is_visible),
             _ => false,
         }
@@ -553,8 +714,14 @@ impl Shell for NativeShell {
             .chain(self.confetti())
             .chain(self.capture())
             .chain(self.markup())
-            .chain(self.pin())
+            .chain(self.pins_list())
             .chain(self.record())
+            .chain(self.tray())
+            .chain(self.scroll_hud())
+            .chain(self.toasts_list())
+            .chain(self.click_rings())
+            .chain(self.countdown())
+            .chain(self.indicator())
             .collect()
     }
 
@@ -608,7 +775,11 @@ impl Shell for NativeShell {
                 Ok(())
             }
             Window::Capture => {
-                self.send.send(Command::OpenCapture);
+                if let Some(secs) = parse_countdown_route(route) {
+                    self.send.send(Command::StartCountdown(secs));
+                } else {
+                    self.send.send(Command::OpenCapture);
+                }
                 Ok(())
             }
             Window::Markup => {
@@ -911,5 +1082,57 @@ mod tests {
         shell.clear_pin(0x60);
         shell.clear_record(0x70);
         assert!(shell.own_windows().is_empty());
+    }
+
+    #[test]
+    fn capture_countdown_route_dispatches_start_countdown() {
+        let (send, receive) = queue();
+        let shell = NativeShell::new(send);
+        assert!(shell.open(Window::Capture, "countdown:5").is_ok());
+        assert!(shell.open(Window::Capture, "capture").is_ok());
+        let read: Vec<String> = std::iter::from_fn(|| receive.try_recv().ok())
+            .map(|c| format!("{c:?}"))
+            .collect();
+        assert_eq!(read, ["StartCountdown(5)", "OpenCapture"]);
+    }
+
+    #[test]
+    fn own_windows_returns_interactive_first_then_transient_and_clears_on_unregister() {
+        let (send, _receive) = queue();
+        let shell = NativeShell::new(send);
+        // Register transient slots first, then interactive slots, to prove ordering is fixed.
+        shell.set_indicator(0x140);
+        shell.set_countdown(0x130);
+        shell.set_click_rings(0x120);
+        shell.add_toast(0x110);
+        shell.add_toast(0x111);
+        shell.set_scroll_hud(0x100);
+        shell.set_tray(0x90);
+
+        shell.set_record(0x80);
+        shell.add_pin(0x60);
+        shell.add_pin(0x61);
+        shell.set_markup(0x50);
+        shell.set_capture(0x40);
+        shell.set_confetti(0x30);
+        shell.set_ask(0x20);
+        shell.set_settings(0x15);
+        shell.set_launcher(0x10);
+
+        assert_eq!(
+            shell.own_windows(),
+            vec![
+                0x10, 0x15, 0x20, 0x30, 0x40, 0x50, 0x60, 0x61, 0x80, 0x90, 0x100, 0x110, 0x111,
+                0x120, 0x130, 0x140,
+            ]
+        );
+
+        for h in [0x60, 0x61, 0x90, 0x100, 0x110, 0x111, 0x120, 0x130, 0x140] {
+            shell.unregister_window(h);
+        }
+        assert_eq!(
+            shell.own_windows(),
+            vec![0x10, 0x15, 0x20, 0x30, 0x40, 0x50, 0x80]
+        );
     }
 }

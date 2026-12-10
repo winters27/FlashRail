@@ -1,6 +1,7 @@
 //! Everything Flashrail draws, and the UI thread's side of every request the brain makes.
 
 pub mod ask;
+pub mod aux_host;
 pub mod brain;
 pub mod capture;
 pub mod clipboard;

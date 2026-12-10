@@ -5825,6 +5825,8 @@ if (tracked.status !== 0) {
     pin(`${NATIVE_SRC}/ui/drain.rs`),
     pin(`${NATIVE_SRC}/ui/fold.rs`),
     pin(`${NATIVE_SRC}/ui/tray_menu.rs`),
+    // Raw Win32 auxiliary windows: called only from drain.rs's serve pass or its own guarded WndProcs, never inside GPUI update closures.
+    pin(`${NATIVE_SRC}/ui/aux_host.rs`),
   ];
   const REENTRANT = /\b(ShowWindow|SetWindowPos|SetForegroundWindow|force_foreground|restore_foreground|TrackPopupMenu|WM_DPICHANGED)\b/g;
   const NEVER = /\b(set_background_appearance|sync_system_appearance|activate_window)\b|Theme::change\b|Theme::global_mut\b/g;
@@ -6049,7 +6051,7 @@ if (tracked.status !== 0) {
  * went.
  */
 {
-  const PINS_EXPECTED = 49;
+  const PINS_EXPECTED = 50;
   const RETIRED = [
     "the renderer-exemption rule (`suspend` asks `may_suspend`): the renderer timer it guarded " +
       "left sleep.rs with the webview, and whatever draws the dictation panel keeps it painted",

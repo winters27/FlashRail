@@ -367,6 +367,12 @@ struct Inner {
     hotkey_held: std::sync::atomic::AtomicU32,
     /// Whether a lone Windows-key tap is one of the open bindings (`crate::win_tap`).
     windows_key: AtomicBool,
+    /// Whether Escape is transiently held for an active countdown or unfocused capture overlay.
+    esc_hold: AtomicBool,
+    /// Latched once Escape down is swallowed so auto-repeat and release stay swallowed.
+    esc_held: AtomicBool,
+    /// Callback invoked on the first Escape down while `esc_hold` is armed.
+    outside_esc: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Set for a test core: [`arm`] then panics instead of putting a hook on the machine.
     real_hook_forbidden: AtomicBool,
 }
@@ -420,6 +426,48 @@ impl Expander {
             || self.hyper_on()
             || !self.inner.hotkeys.load().is_empty()
             || self.windows_key()
+            || self.inner.esc_hold.load(Ordering::Relaxed)
+    }
+
+    /// Sets or clears the transient Escape hold callback.
+    pub fn set_esc_hold(&self, cb: Option<Arc<dyn Fn() + Send + Sync>>) {
+        let active = cb.is_some();
+        if !active {
+            self.inner.esc_hold.store(false, Ordering::Release);
+        }
+        if let Ok(mut slot) = self.inner.outside_esc.lock() {
+            *slot = cb;
+        }
+        if active {
+            self.inner.esc_hold.store(true, Ordering::Release);
+        }
+    }
+
+    /// Evaluates one key event against the transient Escape hold, returning `true` when the key
+    /// must be swallowed (`LRESULT(1)`).
+    pub fn handle_esc(&self, vk: u32, down: bool, up: bool) -> bool {
+        const VK_ESCAPE: u32 = 0x1B;
+        if up && vk == VK_ESCAPE && self.inner.esc_held.swap(false, Ordering::Relaxed) {
+            return true;
+        }
+        if down && vk != VK_ESCAPE && !crate::hotkeys::is_modifier(vk) {
+            self.inner.esc_held.store(false, Ordering::Relaxed);
+        }
+        if vk == VK_ESCAPE && self.inner.esc_hold.load(Ordering::Acquire) {
+            if down && !self.inner.esc_held.swap(true, Ordering::Relaxed) {
+                let cb = self
+                    .inner
+                    .outside_esc
+                    .lock()
+                    .ok()
+                    .and_then(|slot| slot.clone());
+                if let Some(cb) = cb {
+                    cb();
+                }
+            }
+            return true;
+        }
+        false
     }
 
     /// Whether a lone tap of the Windows key opens Flashrail. Read at each Windows-key press's
@@ -1097,6 +1145,10 @@ mod windows_impl {
             }
         }
 
+        if expander.handle_esc(vk, down, up) {
+            return LRESULT(1);
+        }
+
         /*
          * The global hotkeys, ahead of every registration on the machine.
          *
@@ -1587,6 +1639,23 @@ pub fn arm(_core: &'static crate::core::Core) {}
 #[cfg(not(windows))]
 pub fn stop(_expander: &Expander) {}
 
+/// Updates the transient Escape hold and installs or removes the keyboard hook as needed.
+pub fn sync_esc_hold(
+    core: &'static crate::core::Core,
+    cb: Option<Arc<dyn Fn() + Send + Sync>>,
+) {
+    let want = cb.is_some();
+    core.expander.set_esc_hold(cb);
+    #[cfg(windows)]
+    {
+        if want && !armed(&core.expander) && !core.expander.real_hook_forbidden() {
+            arm(core);
+        } else if !want && !core.expander.wanted() && armed(&core.expander) {
+            stop(&core.expander);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1941,5 +2010,37 @@ mod tests {
         for key in [vk::VK_A, vk::VK_SPACE, vk::VK_OEM_1] {
             assert!(!resets_context(key.0 as u32), "{key:?} should not reset");
         }
+    }
+
+    #[test]
+    fn esc_hold_swallows_down_repeat_and_up_and_fires_once() {
+        use std::sync::atomic::AtomicUsize;
+
+        let expander = Expander::new();
+        assert!(!expander.wanted());
+        assert!(!expander.handle_esc(0x1B, true, false));
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_cb = hits.clone();
+        expander.set_esc_hold(Some(Arc::new(move || {
+            hits_cb.fetch_add(1, Ordering::SeqCst);
+        })));
+        assert!(expander.wanted());
+
+        assert!(expander.handle_esc(0x1B, true, false), "first down swallowed");
+        assert!(expander.handle_esc(0x1B, true, false), "repeat down swallowed");
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "callback runs once per press");
+        assert!(expander.handle_esc(0x1B, false, true), "key up swallowed");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        assert!(expander.handle_esc(0x1B, true, false), "second press down");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        expander.set_esc_hold(None);
+        assert!(!expander.wanted());
+        assert!(
+            expander.handle_esc(0x1B, false, true),
+            "key up after hold clears still swallowed so release never leaks"
+        );
+        assert!(!expander.handle_esc(0x1B, true, false));
     }
 }

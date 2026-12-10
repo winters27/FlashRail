@@ -1959,6 +1959,7 @@ pub fn child(case: &str) {
         core: Some(core),
         link,
         started: None,
+        allow_capture: false,
     };
     let case_name = case.to_string();
     let _ = SHELL.set(shell.clone());

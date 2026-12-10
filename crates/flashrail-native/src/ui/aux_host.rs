@@ -1,0 +1,1128 @@
+//! Shared raw Win32 auxiliary window host and foreground hook.
+//!
+//! Functions in this module run only from `ui::drain`'s serve pass or from this
+//! module's own `guard(`-wrapped WndProcs (raw Win32 windows, never inside GPUI
+//! `window.update` / `cx.update` closures).
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+
+use flashrail_core::display_map::to_device;
+use windows::core::{w, BOOL, PCWSTR};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmEnableBlurBehindWindow, DwmSetWindowAttribute, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW,
+    DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_DONOTROUND, DWMWCP_ROUND, DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND,
+};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, BitBlt, CombineRgn, CreateCompatibleDC, CreateDIBSection, CreateRectRgn, DeleteDC,
+    DeleteObject, EndPaint, GetDC, GetMonitorInfoW, MonitorFromRect, ReleaseDC, SelectObject,
+    SetWindowRgn, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+    MONITORINFO, MONITOR_DEFAULTTONULL, PAINTSTRUCT, RGN_OR, SRCCOPY,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, IsWindow, IsZoomed,
+    KillTimer, PostMessageW, RegisterClassW, SetLayeredWindowAttributes, SetTimer,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, EVENT_SYSTEM_FOREGROUND,
+    GWLP_USERDATA, GWL_EXSTYLE, HTCAPTION, HTCLIENT, HWND_TOPMOST, LWA_ALPHA, NCCALCSIZE_PARAMS,
+    SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WM_APP, WM_DPICHANGED, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_NCLBUTTONDOWN, WM_PAINT, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WNDPROC, WS_BORDER, WS_CAPTION,
+    WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_POPUP, WS_SYSMENU,
+};
+
+use crate::shell::{Command, NativeShell, Sender};
+use crate::ui::capture::{backdrop, chrome, countdown, pixels, toast};
+use crate::ui::guard::guard;
+
+/// The shortest and longest a clock timer is set for, in milliseconds.
+const LEAST_MS: u32 = 1;
+const MOST_MS: u32 = 60_000;
+
+/// Timer identifier for passive toast fade frames.
+const TOAST_TIMER: usize = 1;
+
+/// Custom wake message posted to auxiliary windows.
+pub(crate) const AUX_WAKE: u32 = WM_APP + 1;
+
+/// Converts a stored raw handle integer to a Win32 `HWND`.
+#[inline]
+pub(crate) fn hwnd(raw: isize) -> HWND {
+    HWND(raw as *mut core::ffi::c_void)
+}
+
+/// How long a Win32 timer should wait to reach `at` from `now`.
+pub(crate) fn timer_ms(now: Instant, at: Instant) -> u32 {
+    let wait = at.saturating_duration_since(now).as_millis();
+    wait.clamp(u128::from(LEAST_MS), u128::from(MOST_MS)) as u32
+}
+
+/// Clears a per-host re-entrancy running flag however a pass ends.
+pub(crate) struct Running<'a>(pub(crate) &'a Cell<bool>);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
+/// A top-down 32-bit DIB section in a memory device context, shared by all raw Win32 surfaces.
+pub(crate) struct Surface {
+    pub(crate) dc: HDC,
+    bitmap: HBITMAP,
+    before: HGDIOBJ,
+    pub(crate) bits: *mut u32,
+    pub(crate) size: (u32, u32),
+}
+
+impl Surface {
+    pub(crate) fn new(size: (u32, u32)) -> Option<Surface> {
+        if size.0 == 0 || size.1 == 0 {
+            return None;
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: size.0 as i32,
+                biHeight: -(size.1 as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // SAFETY: creates a memory context and DIB section owned by this `Surface`, releasing both
+        // on failure.
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            if dc.is_invalid() {
+                return None;
+            }
+            let mut bits = std::ptr::null_mut();
+            let bitmap = match CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+            {
+                Ok(bitmap) if !bits.is_null() => bitmap,
+                made => {
+                    if let Ok(bitmap) = made {
+                        let _ = DeleteObject(bitmap.into());
+                    }
+                    let _ = DeleteDC(dc);
+                    return None;
+                }
+            };
+            let before = SelectObject(dc, bitmap.into());
+            Some(Surface {
+                dc,
+                bitmap,
+                before,
+                bits: bits.cast(),
+                size,
+            })
+        }
+    }
+
+    /// Copies `pixels` (`0x00RRGGBB` or premultiplied `0xAARRGGBB`) into the DIB.
+    pub(crate) fn write(&self, pixels: &[u32]) {
+        let words = (self.size.0 as usize * self.size.1 as usize).min(pixels.len());
+        // SAFETY: `self.bits` holds `size.0 * size.1` words and `words` is no more.
+        unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), self.bits, words) };
+    }
+
+    /// Blits this surface onto `target` at `(0, 0)`.
+    pub(crate) fn blit(&self, target: HDC) {
+        // SAFETY: both contexts are live for the call.
+        let _ = unsafe {
+            BitBlt(
+                target,
+                0,
+                0,
+                self.size.0 as i32,
+                self.size.1 as i32,
+                Some(self.dc),
+                0,
+                0,
+                SRCCOPY,
+            )
+        };
+    }
+
+    /// Blits this surface immediately onto `window`'s client area.
+    pub(crate) fn blit_now(&self, window: HWND) {
+        // SAFETY: acquires and releases the window's device context on the UI thread.
+        unsafe {
+            let target = GetDC(Some(window));
+            if target.is_invalid() {
+                return;
+            }
+            self.blit(target);
+            ReleaseDC(Some(window), target);
+        }
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        // SAFETY: restores the prior bitmap and frees our DIB and memory DC.
+        unsafe {
+            SelectObject(self.dc, self.before);
+            let _ = DeleteObject(self.bitmap.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
+/// Window style presets matching winit-0.30.13's Win32 attributes (`window_state.rs:256-259`,
+/// `event_loop.rs:1161-1197`) and Snapflare's per-surface presenter rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AuxStyle {
+    /// Redirected click-through popup (Toast, Countdown, ScrollHud): `WS_POPUP` + layered/transparent/noactivate.
+    PopupClickThrough,
+    /// Winit-matching frameless window with undecorated shadow (`WS_CAPTION | WS_BORDER | WS_CLIPSIBLINGS | WS_SYSMENU` + `WS_EX_WINDOWEDGE`).
+    FramelessShadow { topmost: bool, skip_taskbar: bool },
+    /// Winit-matching transparent glass window (TrayMenu, Convert): frameless-shadow styles plus DWM blur-behind + transient acrylic backdrop.
+    Glass { topmost: bool, skip_taskbar: bool },
+    /// Winit-matching plain floating window without undecorated shadow (Pin): frameless winit styles without the +1 top/bottom shadow tweak.
+    PlainFloating { topmost: bool, skip_taskbar: bool },
+}
+
+impl AuxStyle {
+    pub(crate) fn undecorated_shadow(self) -> bool {
+        matches!(
+            self,
+            AuxStyle::FramelessShadow { .. } | AuxStyle::Glass { .. }
+        )
+    }
+
+    pub(crate) fn is_glass(self) -> bool {
+        matches!(self, AuxStyle::Glass { .. })
+    }
+}
+
+/// Computes the exact `(WINDOW_STYLE, WINDOW_EX_STYLE)` pair for `spec`.
+pub(crate) fn winit_window_styles(spec: AuxStyle) -> (WINDOW_STYLE, WINDOW_EX_STYLE) {
+    match spec {
+        AuxStyle::PopupClickThrough => (
+            WS_POPUP,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+        ),
+        AuxStyle::FramelessShadow {
+            topmost,
+            skip_taskbar,
+        }
+        | AuxStyle::Glass {
+            topmost,
+            skip_taskbar,
+        }
+        | AuxStyle::PlainFloating {
+            topmost,
+            skip_taskbar,
+        } => {
+            let style = WS_CAPTION | WS_BORDER | WS_CLIPSIBLINGS | WS_SYSMENU;
+            let mut ex = WS_EX_WINDOWEDGE;
+            if topmost {
+                ex |= WS_EX_TOPMOST;
+            }
+            if skip_taskbar {
+                ex |= WS_EX_TOOLWINDOW;
+            } else {
+                ex |= WS_EX_APPWINDOW;
+            }
+            (style, ex)
+        }
+    }
+}
+
+/// Applies winit-0.30.13's `WM_NCCALCSIZE` behavior (`event_loop.rs:1162-1199`) to a frameless
+/// window: returns `Some(LRESULT(0))` when handled, or `None` to defer to `DefWindowProcW`.
+///
+/// # Safety
+/// When `wparam.0 != 0`, `lparam.0` must point to a valid `NCCALCSIZE_PARAMS`.
+pub(crate) unsafe fn apply_nccalcsize(
+    window: HWND,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    undecorated_shadow: bool,
+) -> Option<LRESULT> {
+    if wparam.0 == 0 || lparam.0 == 0 {
+        return None;
+    }
+    let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+    if !window.0.is_null() && IsZoomed(window).as_bool() {
+        let monitor = MonitorFromRect(&params.rgrc[0], MONITOR_DEFAULTTONULL);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            params.rgrc[0] = info.rcWork;
+        }
+    } else if undecorated_shadow {
+        // Winit's 1 px top/bottom adjustment preserves DWM's drop shadow on undecorated windows
+        // without causing DWM to draw the caption bar.
+        params.rgrc[0].top += 1;
+        params.rgrc[0].bottom += 1;
+    }
+    Some(LRESULT(0))
+}
+
+/// Applies Windows 11 rounded corners and the look's quiet border ring (`chrome::finish`).
+pub(crate) fn apply_dwm_chrome(window: HWND) {
+    let corners = DWMWCP_ROUND;
+    let rule = backdrop::look::current().border();
+    let border = COLORREF(((rule & 0xFF) << 16) | (rule & 0xFF00) | ((rule >> 16) & 0xFF));
+    // SAFETY: local attributes sized for `DwmSetWindowAttribute` on our own window.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            window,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            std::ptr::from_ref(&corners).cast(),
+            std::mem::size_of_val(&corners) as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            window,
+            DWMWA_BORDER_COLOR,
+            std::ptr::from_ref(&border).cast(),
+            std::mem::size_of_val(&border) as u32,
+        );
+    }
+}
+
+/// Enables DWM per-pixel alpha blur-behind and Windows 11 transient acrylic backdrop for glass
+/// windows (matching winit's `with_transparent(true)` + Snapflare's `look::glass::apply`).
+pub(crate) fn apply_glass_backdrop(window: HWND, enable_acrylic: bool) {
+    // SAFETY: DWM attributes and temporary empty HRGN freed immediately after the call.
+    unsafe {
+        if enable_acrylic {
+            let region = CreateRectRgn(0, 0, -1, -1);
+            let bb = DWM_BLURBEHIND {
+                dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
+                fEnable: BOOL(1),
+                hRgnBlur: region,
+                fTransitionOnMaximized: BOOL(0),
+            };
+            let _ = DwmEnableBlurBehindWindow(window, &bb);
+            let _ = DeleteObject(region.into());
+        }
+        let dark: u32 = 1;
+        let kind = if enable_acrylic {
+            DWMSBT_TRANSIENTWINDOW
+        } else {
+            DWMSBT_NONE
+        };
+        let _ = DwmSetWindowAttribute(
+            window,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            std::ptr::from_ref(&dark).cast(),
+            std::mem::size_of_val(&dark) as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            window,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            std::ptr::from_ref(&kind).cast(),
+            std::mem::size_of_val(&kind) as u32,
+        );
+    }
+    apply_dwm_chrome(window);
+}
+
+/// Hides `raw` from the compositor while it is still painted, or reveals it.
+pub(crate) fn cloak(raw: isize, on: bool) {
+    let flag = BOOL(i32::from(on));
+    // SAFETY: sets one DWM attribute on our own window between GPUI updates.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd(raw),
+            DWMWA_CLOAK,
+            &flag as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&flag) as u32,
+        );
+    }
+}
+
+/// Excludes `raw` from screen-capture APIs unless `allow_capture` is true (test instances with
+/// `FLASHRAIL_ALLOW_CAPTURE`). Returns `true` if skipped or exclusion succeeded.
+pub(crate) fn exclude_window_from_capture(raw: isize, allow_capture: bool) -> bool {
+    if allow_capture {
+        return true;
+    }
+    if raw == 0 {
+        return false;
+    }
+    // SAFETY: sets display affinity on our own window between GPUI updates.
+    unsafe { SetWindowDisplayAffinity(hwnd(raw), WDA_EXCLUDEFROMCAPTURE) }.is_ok()
+}
+
+/// Makes `raw` layered, click-through, and non-activating at `alpha` (0..=255).
+pub(crate) fn set_click_through_opacity(raw: isize, alpha: u8) {
+    if raw == 0 {
+        return;
+    }
+    let window = hwnd(raw);
+    // SAFETY: updates extended style and layered alpha on our own window.
+    unsafe {
+        let ex = GetWindowLongPtrW(window, GWL_EXSTYLE);
+        let want = ex | (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) as isize;
+        if want != ex {
+            SetWindowLongPtrW(window, GWL_EXSTYLE, want);
+        }
+        let _ = SetLayeredWindowAttributes(window, COLORREF(0), alpha, LWA_ALPHA);
+    }
+}
+
+/// Starts a native OS window drag on `raw` via `ReleaseCapture` + `PostMessageW(WM_NCLBUTTONDOWN, HTCAPTION)`.
+pub(crate) fn begin_caption_drag(raw: isize) {
+    if raw == 0 {
+        return;
+    }
+    // SAFETY: releases capture and posts a caption drag to our own window.
+    unsafe {
+        let _ = ReleaseCapture();
+        let _ = PostMessageW(
+            Some(hwnd(raw)),
+            WM_NCLBUTTONDOWN,
+            WPARAM(HTCAPTION as usize),
+            LPARAM(0),
+        );
+    }
+}
+
+/// Cuts `window` to `rects` formatted as `(x, y, width, height)` in window pixels.
+///
+/// # Safety
+/// `window` must be a live window of this thread.
+pub(crate) unsafe fn cut_to(window: HWND, rects: &[(i32, i32, i32, i32)]) {
+    if rects.is_empty() {
+        SetWindowRgn(window, None, true);
+        return;
+    }
+    let whole = CreateRectRgn(0, 0, 0, 0);
+    for &(x, y, width, height) in rects {
+        let piece = CreateRectRgn(x, y, x + width, y + height);
+        CombineRgn(Some(whole), Some(whole), Some(piece), RGN_OR);
+        let _ = DeleteObject(piece.into());
+    }
+    SetWindowRgn(window, Some(whole), true);
+}
+
+/// Cuts `window` to `rects` formatted as `(x0, y0, x1, y1)` exclusive bounds in window pixels.
+///
+/// # Safety
+/// `window` must be a live window of this thread.
+pub(crate) unsafe fn cut_to_bounds(window: HWND, rects: &[pixels::Rect], redraw: bool) {
+    if rects.is_empty() {
+        SetWindowRgn(window, None, redraw);
+        return;
+    }
+    let whole = CreateRectRgn(0, 0, 0, 0);
+    for &(x0, y0, x1, y1) in rects {
+        let piece = CreateRectRgn(x0, y0, x1, y1);
+        CombineRgn(Some(whole), Some(whole), Some(piece), RGN_OR);
+        let _ = DeleteObject(piece.into());
+    }
+    SetWindowRgn(window, Some(whole), redraw);
+}
+
+/// Creates a hidden popup editor window at `origin` with `size`, with no frame, no corner
+/// rounding, no border, and no DWM transition fade.
+pub(crate) fn create_editor_window(
+    origin: (i32, i32),
+    size: (u32, u32),
+    wnd_proc: WNDPROC,
+) -> Result<isize, String> {
+    // SAFETY: plain Win32 calls with values owned by this frame.
+    unsafe {
+        let instance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
+        let class = w!("FlashrailEditorWindow");
+        let description = WNDCLASSW {
+            lpfnWndProc: wnd_proc,
+            hInstance: instance.into(),
+            lpszClassName: class,
+            ..Default::default()
+        };
+        RegisterClassW(&description);
+        let window = CreateWindowExW(
+            WINDOW_EX_STYLE(WS_EX_APPWINDOW.0),
+            class,
+            PCWSTR::null(),
+            WS_POPUP,
+            origin.0,
+            origin.1,
+            size.0 as i32,
+            size.1 as i32,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+        disable_dwm_chrome_and_fade(window);
+        Ok(window.0 as isize)
+    }
+}
+
+/// Creates a hidden auxiliary Win32 window with `class_name`, `title`, `spec`, `origin`, and `size`.
+pub(crate) fn create_aux_window(
+    class_name: PCWSTR,
+    title: PCWSTR,
+    spec: AuxStyle,
+    origin: (i32, i32),
+    size: (u32, u32),
+    wnd_proc: WNDPROC,
+) -> Result<isize, String> {
+    let (style, ex) = winit_window_styles(spec);
+    // SAFETY: registers class if needed and creates a hidden Win32 window on the UI thread.
+    unsafe {
+        let instance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
+        let description = WNDCLASSW {
+            lpfnWndProc: wnd_proc,
+            hInstance: instance.into(),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        RegisterClassW(&description);
+        let window = CreateWindowExW(
+            ex,
+            class_name,
+            title,
+            style,
+            origin.0,
+            origin.1,
+            size.0 as i32,
+            size.1 as i32,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+        let no_fade = BOOL(1);
+        let _ = DwmSetWindowAttribute(
+            window,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            &no_fade as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&no_fade) as u32,
+        );
+        if matches!(spec, AuxStyle::PopupClickThrough) {
+            disable_dwm_chrome_and_fade(window);
+        } else if spec.is_glass() {
+            apply_glass_backdrop(window, backdrop::look::glass::translucency_available());
+        } else if spec.undecorated_shadow() {
+            apply_dwm_chrome(window);
+        }
+        // Re-assert exact physical size on mixed-DPI displays.
+        let _ = SetWindowPos(
+            window,
+            if ex.contains(WS_EX_TOPMOST) {
+                Some(HWND_TOPMOST)
+            } else {
+                None
+            },
+            origin.0,
+            origin.1,
+            size.0 as i32,
+            size.1 as i32,
+            SWP_NOACTIVATE
+                | if ex.contains(WS_EX_TOPMOST) {
+                    Default::default()
+                } else {
+                    SWP_NOZORDER
+                },
+        );
+        Ok(window.0 as isize)
+    }
+}
+
+unsafe fn disable_dwm_chrome_and_fade(window: HWND) {
+    let none = DWMWA_COLOR_NONE;
+    let _ = DwmSetWindowAttribute(
+        window,
+        DWMWA_BORDER_COLOR,
+        &none as *const _ as *const core::ffi::c_void,
+        std::mem::size_of_val(&none) as u32,
+    );
+    let square = DWMWCP_DONOTROUND;
+    let _ = DwmSetWindowAttribute(
+        window,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+        &square as *const _ as *const core::ffi::c_void,
+        std::mem::size_of_val(&square) as u32,
+    );
+    let no_fade = BOOL(1);
+    let _ = DwmSetWindowAttribute(
+        window,
+        DWMWA_TRANSITIONS_FORCEDISABLED,
+        &no_fade as *const _ as *const core::ffi::c_void,
+        std::mem::size_of_val(&no_fade) as u32,
+    );
+}
+
+thread_local! {
+    /// Drain sender used by the UI-thread foreground WinEvent hook.
+    static FOREGROUND_WAKE: RefCell<Option<Sender>> = const { RefCell::new(None) };
+}
+
+/// Out-of-context WinEvent hook on `EVENT_SYSTEM_FOREGROUND` held on the UI thread while a tray
+/// menu, colour pick, or capture overlay with `holds_focus()` is open.
+pub(crate) struct ForegroundHook(HWINEVENTHOOK);
+
+impl ForegroundHook {
+    pub(crate) fn hold(send: &Sender) -> Option<ForegroundHook> {
+        FOREGROUND_WAKE.with(|w| *w.borrow_mut() = Some(send.clone()));
+        // SAFETY: out-of-context WinEvent hook installed on the UI thread; removed on Drop.
+        let hook = unsafe {
+            SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                None,
+                Some(foreground_changed),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            )
+        };
+        if hook.is_invalid() {
+            flashrail_core::say!(
+                "aux_host: no foreground hook; a window coming in front is seen at the next wake"
+            );
+            return None;
+        }
+        Some(ForegroundHook(hook))
+    }
+}
+
+impl Drop for ForegroundHook {
+    fn drop(&mut self) {
+        // SAFETY: removes the hook installed by `ForegroundHook::hold`.
+        let _ = unsafe { UnhookWinEvent(self.0) };
+    }
+}
+
+unsafe extern "system" fn foreground_changed(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    _hwnd: HWND,
+    _object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    guard("the foreground hook", || {
+        FOREGROUND_WAKE.with(|w| {
+            if let Ok(slot) = w.try_borrow() {
+                if let Some(send) = slot.as_ref() {
+                    send.send(Command::Job(Box::new(|| {})));
+                }
+            }
+        });
+    });
+}
+
+/// Passive click-through toast window (`LWA_ALPHA` fade, rounded region, excluded from capture
+/// unless `allow_capture` is true).
+pub(crate) struct ToastHost {
+    raw: isize,
+    surface: RefCell<Option<Surface>>,
+    opened: Instant,
+    alpha: Cell<u8>,
+    scale: f32,
+    notice: toast::Notice,
+    shell: Arc<NativeShell>,
+    send: Sender,
+    armed: Cell<bool>,
+    running: Cell<bool>,
+    deferred: RefCell<VecDeque<ToastEvent>>,
+    gone: AtomicBool,
+}
+
+#[derive(Clone, Copy)]
+enum ToastEvent {
+    Tick,
+    DpiChanged(u32),
+}
+
+impl ToastHost {
+    pub(crate) fn open(
+        pos: (i32, i32),
+        notice: toast::Notice,
+        allow_capture: bool,
+        shell: Arc<NativeShell>,
+        send: Sender,
+    ) -> Result<Rc<ToastHost>, String> {
+        let scale = toast::scale_for(pos);
+        let (buf, size) = toast::render(&notice, scale);
+        let raw = create_aux_window(
+            w!("FlashrailToastWindow"),
+            w!("FlashRail"),
+            AuxStyle::PopupClickThrough,
+            pos,
+            size,
+            Some(toast_proc),
+        )?;
+        let surface = Surface::new(size).ok_or_else(|| "toast DIB creation failed".to_string())?;
+        surface.write(&buf);
+        shell.add_toast(raw);
+        let _ = exclude_window_from_capture(raw, allow_capture);
+        set_click_through_opacity(raw, 0);
+        let radius = to_device(toast::RADIUS as f32, scale);
+        // SAFETY: cuts the newly created toast window to its rounded corners.
+        unsafe {
+            cut_to_bounds(
+                hwnd(raw),
+                &pixels::rounded(size.0 as i32, size.1 as i32, radius),
+                false,
+            );
+        }
+        let host = Rc::new(ToastHost {
+            raw,
+            surface: RefCell::new(Some(surface)),
+            opened: Instant::now(),
+            alpha: Cell::new(0),
+            scale,
+            notice,
+            shell,
+            send,
+            armed: Cell::new(false),
+            running: Cell::new(false),
+            deferred: RefCell::new(VecDeque::new()),
+            gone: AtomicBool::new(false),
+        });
+        // SAFETY: associates a counted reference with our window; `WM_NCDESTROY` reclaims it.
+        unsafe {
+            SetWindowLongPtrW(
+                hwnd(raw),
+                GWLP_USERDATA,
+                Rc::into_raw(host.clone()) as isize,
+            );
+        }
+        cloak(raw, true);
+        // SAFETY: reveals our cloaked toast without taking focus, paints, then uncloaks.
+        unsafe {
+            let _ = ShowWindow(hwnd(raw), SW_SHOWNOACTIVATE);
+        }
+        if let Some(surf) = host.surface.borrow().as_ref() {
+            surf.blit_now(hwnd(raw));
+        }
+        cloak(raw, false);
+        host.push(ToastEvent::Tick);
+        Ok(host)
+    }
+
+    pub(crate) fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn close(&self) {
+        self.disarm();
+        // SAFETY: destroys our own window if still alive.
+        unsafe {
+            if IsWindow(Some(hwnd(self.raw))).as_bool() {
+                let _ = DestroyWindow(hwnd(self.raw));
+            }
+        }
+    }
+
+    pub(crate) fn tick(&self) -> bool {
+        if self.is_gone() {
+            return false;
+        }
+        self.push(ToastEvent::Tick);
+        !self.is_gone()
+    }
+
+    fn push(&self, event: ToastEvent) {
+        self.deferred.borrow_mut().push_back(event);
+        if self.running.replace(true) {
+            return;
+        }
+        let _running = Running(&self.running);
+        while let Some(ev) = self.deferred.borrow_mut().pop_front() {
+            if self.is_gone() {
+                break;
+            }
+            match ev {
+                ToastEvent::Tick => self.step_fade(),
+                ToastEvent::DpiChanged(dpi) => {
+                    let scale = (dpi as f32 / 96.0).max(1.0);
+                    if (scale - self.scale).abs() > 1e-3 {
+                        let (buf, size) = toast::render(&self.notice, scale);
+                        if let Some(surf) = Surface::new(size) {
+                            surf.write(&buf);
+                            *self.surface.borrow_mut() = Some(surf);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn step_fade(&self) {
+        let now = Instant::now();
+        let Some(o) = toast::opacity(now.saturating_duration_since(self.opened)) else {
+            self.close();
+            self.send.send(Command::Job(Box::new(|| {})));
+            return;
+        };
+        let a = (o * 255.0).round() as u8;
+        if a != self.alpha.get() {
+            self.alpha.set(a);
+            set_click_through_opacity(self.raw, a);
+        }
+        match toast::next_fade_step(self.opened, now) {
+            Some(next) => {
+                let ms = timer_ms(now, next);
+                // SAFETY: sets or updates our toast timer on the UI thread.
+                let set = unsafe { SetTimer(Some(hwnd(self.raw)), TOAST_TIMER, ms, None) };
+                self.armed.set(set != 0);
+            }
+            None => self.disarm(),
+        }
+    }
+
+    fn disarm(&self) {
+        if self.armed.replace(false) {
+            // SAFETY: kills our toast timer on the UI thread.
+            let _ = unsafe { KillTimer(Some(hwnd(self.raw)), TOAST_TIMER) };
+        }
+    }
+}
+
+unsafe extern "system" fn toast_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    guard("the toast window", || {
+        let data = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) };
+        if data == 0 {
+            return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+        }
+        if message == WM_NCDESTROY {
+            let host = unsafe {
+                SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+                Rc::from_raw(data as *const ToastHost)
+            };
+            host.disarm();
+            host.gone.store(true, Ordering::SeqCst);
+            host.shell.unregister_window(host.raw);
+            drop(host);
+            return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+        }
+        let host = unsafe { &*(data as *const ToastHost) };
+        match message {
+            WM_TIMER if wparam.0 == TOAST_TIMER => {
+                host.disarm();
+                host.push(ToastEvent::Tick);
+                LRESULT(0)
+            }
+            AUX_WAKE => {
+                host.push(ToastEvent::Tick);
+                LRESULT(0)
+            }
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                unsafe {
+                    let target = BeginPaint(window, &mut ps);
+                    if let Some(surf) = host.surface.borrow().as_ref() {
+                        surf.blit(target);
+                    }
+                    let _ = EndPaint(window, &ps);
+                }
+                LRESULT(0)
+            }
+            WM_DPICHANGED => {
+                let dpi = (wparam.0 & 0xFFFF) as u32;
+                host.push(ToastEvent::DpiChanged(dpi));
+                LRESULT(0)
+            }
+            WM_SETCURSOR if (lparam.0 & 0xFFFF) as u32 == HTCLIENT => LRESULT(0),
+            _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+        }
+    })
+}
+
+/// Passive click-through countdown overlay window (`LWA_ALPHA(255)`, rounded region, excluded
+/// from capture unless `allow_capture` is true).
+pub(crate) struct CountdownHost {
+    raw: isize,
+    surface: RefCell<Option<Surface>>,
+    scale: f32,
+    shown: RefCell<countdown::Shown>,
+    shell: Arc<NativeShell>,
+    running: Cell<bool>,
+    deferred: RefCell<VecDeque<countdown::Shown>>,
+    gone: AtomicBool,
+}
+
+impl CountdownHost {
+    pub(crate) fn open(
+        at: Option<(i32, i32)>,
+        shown: countdown::Shown,
+        allow_capture: bool,
+        shell: Arc<NativeShell>,
+    ) -> Result<Rc<CountdownHost>, String> {
+        let anchor = at.unwrap_or((0, 0));
+        let monitor = chrome::monitor_rect_at(anchor)
+            .or_else(|| chrome::monitor_rect_at((0, 0)))
+            .ok_or_else(|| "no monitor to show the countdown on".to_string())?;
+        let scale = flashrail_core::display_map::sanitize_scale(chrome::scale_at(anchor) as f32);
+        let (buf, size) = countdown::render(&shown, scale);
+        let pos = countdown::centred(monitor, size);
+        let raw = create_aux_window(
+            w!("FlashrailCountdownWindow"),
+            w!("FlashRail: countdown"),
+            AuxStyle::PopupClickThrough,
+            pos,
+            size,
+            Some(countdown_proc),
+        )?;
+        let surface =
+            Surface::new(size).ok_or_else(|| "countdown DIB creation failed".to_string())?;
+        surface.write(&buf);
+        shell.set_countdown(raw);
+        if !exclude_window_from_capture(raw, allow_capture) {
+            flashrail_core::say!("countdown: could not exclude overlay from capture");
+        }
+        set_click_through_opacity(raw, 255);
+        // SAFETY: cuts the newly created countdown window to its rounded corners.
+        unsafe {
+            cut_to_bounds(
+                hwnd(raw),
+                &pixels::rounded(size.0 as i32, size.1 as i32, countdown::corners(scale)),
+                false,
+            );
+        }
+        let host = Rc::new(CountdownHost {
+            raw,
+            surface: RefCell::new(Some(surface)),
+            scale,
+            shown: RefCell::new(shown),
+            shell,
+            running: Cell::new(false),
+            deferred: RefCell::new(VecDeque::new()),
+            gone: AtomicBool::new(false),
+        });
+        // SAFETY: associates a counted reference with our window; `WM_NCDESTROY` reclaims it.
+        unsafe {
+            SetWindowLongPtrW(
+                hwnd(raw),
+                GWLP_USERDATA,
+                Rc::into_raw(host.clone()) as isize,
+            );
+        }
+        cloak(raw, true);
+        // SAFETY: reveals cloaked countdown without taking focus, paints, then uncloaks.
+        unsafe {
+            let _ = ShowWindow(hwnd(raw), SW_SHOWNOACTIVATE);
+        }
+        if let Some(surf) = host.surface.borrow().as_ref() {
+            surf.blit_now(hwnd(raw));
+        }
+        cloak(raw, false);
+        Ok(host)
+    }
+
+    pub(crate) fn show(&self, shown: countdown::Shown) {
+        if self.gone.load(Ordering::SeqCst) {
+            return;
+        }
+        self.deferred.borrow_mut().push_back(shown);
+        if self.running.replace(true) {
+            return;
+        }
+        let _running = Running(&self.running);
+        while let Some(next) = self.deferred.borrow_mut().pop_front() {
+            if self.gone.load(Ordering::SeqCst) {
+                break;
+            }
+            if *self.shown.borrow() == next {
+                continue;
+            }
+            *self.shown.borrow_mut() = next.clone();
+            let (buf, size) = countdown::render(&next, self.scale);
+            let mut held = self.surface.borrow_mut();
+            if held.as_ref().is_none_or(|s| s.size != size) {
+                *held = Surface::new(size);
+            }
+            if let Some(surf) = held.as_ref() {
+                surf.write(&buf);
+                surf.blit_now(hwnd(self.raw));
+            }
+        }
+    }
+
+    pub(crate) fn close(&self) {
+        // SAFETY: destroys our own window if still alive.
+        unsafe {
+            if IsWindow(Some(hwnd(self.raw))).as_bool() {
+                let _ = DestroyWindow(hwnd(self.raw));
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn countdown_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    guard("the countdown window", || {
+        let data = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) };
+        if data == 0 {
+            return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+        }
+        if message == WM_NCDESTROY {
+            let host = unsafe {
+                SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+                Rc::from_raw(data as *const CountdownHost)
+            };
+            host.gone.store(true, Ordering::SeqCst);
+            host.shell.unregister_window(host.raw);
+            drop(host);
+            return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+        }
+        let host = unsafe { &*(data as *const CountdownHost) };
+        match message {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                unsafe {
+                    let target = BeginPaint(window, &mut ps);
+                    if let Some(surf) = host.surface.borrow().as_ref() {
+                        surf.blit(target);
+                    }
+                    let _ = EndPaint(window, &ps);
+                }
+                LRESULT(0)
+            }
+            WM_NCCALCSIZE => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+            _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use windows::Win32::Foundation::RECT;
+
+    #[test]
+    fn winit_styles_match_frameless_shadow_glass_plain_and_click_through() {
+        let (s, ex) = winit_window_styles(AuxStyle::Glass {
+            topmost: true,
+            skip_taskbar: true,
+        });
+        assert_eq!(s, WS_CAPTION | WS_BORDER | WS_CLIPSIBLINGS | WS_SYSMENU);
+        assert!(ex.contains(WS_EX_WINDOWEDGE));
+        assert!(ex.contains(WS_EX_TOPMOST));
+        assert!(ex.contains(WS_EX_TOOLWINDOW));
+        assert!(!ex.contains(WS_EX_APPWINDOW));
+
+        let (fs, fex) = winit_window_styles(AuxStyle::FramelessShadow {
+            topmost: false,
+            skip_taskbar: false,
+        });
+        assert_eq!(fs, WS_CAPTION | WS_BORDER | WS_CLIPSIBLINGS | WS_SYSMENU);
+        assert!(fex.contains(WS_EX_WINDOWEDGE));
+        assert!(!fex.contains(WS_EX_TOPMOST));
+        assert!(fex.contains(WS_EX_APPWINDOW));
+        assert!(AuxStyle::FramelessShadow {
+            topmost: false,
+            skip_taskbar: false,
+        }
+        .undecorated_shadow());
+
+        let (ps, pex) = winit_window_styles(AuxStyle::PlainFloating {
+            topmost: true,
+            skip_taskbar: false,
+        });
+        assert_eq!(ps, WS_CAPTION | WS_BORDER | WS_CLIPSIBLINGS | WS_SYSMENU);
+        assert!(pex.contains(WS_EX_WINDOWEDGE));
+        assert!(pex.contains(WS_EX_TOPMOST));
+        assert!(pex.contains(WS_EX_APPWINDOW));
+
+        let (cs, cex) = winit_window_styles(AuxStyle::PopupClickThrough);
+        assert_eq!(cs, WS_POPUP);
+        assert!(cex.contains(WS_EX_LAYERED));
+        assert!(cex.contains(WS_EX_TRANSPARENT));
+        assert!(cex.contains(WS_EX_NOACTIVATE));
+        assert!(cex.contains(WS_EX_TOPMOST));
+        assert!(cex.contains(WS_EX_TOOLWINDOW));
+    }
+
+    #[test]
+    fn nccalcsize_applies_winit_one_pixel_shadow_hack_only_for_undecorated_shadow() {
+        let mut params = NCCALCSIZE_PARAMS {
+            rgrc: [
+                RECT {
+                    left: 100,
+                    top: 200,
+                    right: 400,
+                    bottom: 500,
+                },
+                RECT::default(),
+                RECT::default(),
+            ],
+            lppos: std::ptr::null_mut(),
+        };
+        // SAFETY: `params` is a stack local valid for the call; null HWND skips `IsZoomed`.
+        unsafe {
+            assert_eq!(
+                apply_nccalcsize(
+                    HWND(std::ptr::null_mut()),
+                    WPARAM(0),
+                    LPARAM(&mut params as *mut _ as isize),
+                    true,
+                ),
+                None
+            );
+            assert_eq!(
+                apply_nccalcsize(
+                    HWND(std::ptr::null_mut()),
+                    WPARAM(1),
+                    LPARAM(&mut params as *mut _ as isize),
+                    false,
+                ),
+                Some(LRESULT(0))
+            );
+            assert_eq!((params.rgrc[0].top, params.rgrc[0].bottom), (200, 500));
+
+            assert_eq!(
+                apply_nccalcsize(
+                    HWND(std::ptr::null_mut()),
+                    WPARAM(1),
+                    LPARAM(&mut params as *mut _ as isize),
+                    true,
+                ),
+                Some(LRESULT(0))
+            );
+            assert_eq!((params.rgrc[0].top, params.rgrc[0].bottom), (201, 501));
+        }
+    }
+
+    #[test]
+    fn aux_timer_ms_clamps_to_valid_bounds() {
+        let now = Instant::now();
+        assert_eq!(timer_ms(now, now), 1);
+        assert_eq!(timer_ms(now, now + Duration::from_millis(33)), 33);
+        assert_eq!(timer_ms(now, now + Duration::from_secs(999)), 60_000);
+    }
+
+    #[test]
+    fn exclude_window_skips_display_affinity_when_allow_capture_is_true() {
+        assert!(exclude_window_from_capture(0, true));
+        assert!(!exclude_window_from_capture(0, false));
+    }
+}

@@ -393,6 +393,7 @@ pub(crate) async fn change_preferences(
     crate::privacy::report(core, prefs.privacy.paused);
     if prefs.privacy.paused {
         crate::commands::system::discard_recording(core);
+        crate::commands::system::cancel_countdown(core);
         crate::commands::system::cancel_overlay(core);
     }
 

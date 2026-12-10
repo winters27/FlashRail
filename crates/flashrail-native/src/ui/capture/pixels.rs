@@ -623,6 +623,56 @@ pub fn bounded_rects(rects: Vec<Rect>) -> Vec<Rect> {
     vec![around]
 }
 
+/// Whether pixel `(x, y)` is inside a `w` x `h` rectangle with corners of
+/// radius `r` (pixel centers tested, so the edge is symmetric).
+pub fn inside_rounded(x: i32, y: i32, w: i32, h: i32, r: i32) -> bool {
+    if x < 0 || y < 0 || x >= w || y >= h {
+        return false;
+    }
+    let r = r.min(w / 2).min(h / 2).max(0);
+    if r == 0 {
+        return true;
+    }
+    let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+    let ox = if cx < r as f32 {
+        r as f32
+    } else if cx > (w - r) as f32 {
+        (w - r) as f32
+    } else {
+        return true;
+    };
+    let oy = if cy < r as f32 {
+        r as f32
+    } else if cy > (h - r) as f32 {
+        (h - r) as f32
+    } else {
+        return true;
+    };
+    let (dx, dy) = (cx - ox, cy - oy);
+    dx * dx + dy * dy <= (r * r) as f32
+}
+
+/// A `w` x `h` rounded rectangle as window-shape rectangles (`(x0, y0, x1, y1)`):
+/// one per corner row, one for the straight middle.
+pub fn rounded(w: i32, h: i32, r: i32) -> Vec<Rect> {
+    let mut out: Vec<Rect> = Vec::new();
+    for y in 0..h {
+        let x0 = (0..w).find(|&x| inside_rounded(x, y, w, h, r)).unwrap_or(w);
+        let x1 = (0..w)
+            .rev()
+            .find(|&x| inside_rounded(x, y, w, h, r))
+            .map_or(0, |x| x + 1);
+        if x0 >= x1 {
+            continue;
+        }
+        match out.last_mut() {
+            Some(last) if last.0 == x0 && last.2 == x1 && last.3 == y => last.3 = y + 1,
+            _ => out.push((x0, y, x1, y + 1)),
+        }
+    }
+    out
+}
+
 /// Converts overlay/cutout pixels into straight BGRA8 bytes for GPUI:
 /// - `0` (transparent cutout) -> `[0, 0, 0, 0]`
 /// - opaque `0x00RRGGBB` (`word != 0`, `a == 0`) or `0xFFRRGGBB` -> `[B, G, R, 255]`
@@ -857,5 +907,36 @@ mod tests {
         assert_eq!(opaque, vec![0, 0, 0, 255, 0x56, 0x34, 0x12, 255]);
         let img = bgra_to_render_image(2, 2, bgra.clone());
         assert_eq!(img.as_bytes(0), Some(bgra.as_slice()));
+    }
+
+    #[test]
+    fn a_rounded_rectangle_cuts_only_its_corners() {
+        let (w, h, r) = (60, 40, 8);
+        let rects = rounded(w, h, r);
+        let covered = |x: i32, y: i32| {
+            rects
+                .iter()
+                .any(|&(x0, y0, x1, y1)| x >= x0 && x < x1 && y >= y0 && y < y1)
+        };
+        assert!(
+            !covered(0, 0)
+                && !covered(w - 1, 0)
+                && !covered(0, h - 1)
+                && !covered(w - 1, h - 1)
+        );
+        assert!(
+            covered(w / 2, 0)
+                && covered(0, h / 2)
+                && covered(w - 1, h / 2)
+                && covered(w / 2, h - 1)
+        );
+        for y in 0..h {
+            for x in 0..w {
+                assert_eq!(covered(x, y), inside_rounded(x, y, w, h, r), "({x}, {y})");
+            }
+        }
+        assert!(rects.iter().any(|&(x0, _, x1, _)| x0 == 0 && x1 == w));
+        assert!(rects.len() < 2 * r as usize + 2);
+        assert_eq!(rounded(10, 5, 0), vec![(0, 0, 10, 5)]);
     }
 }
