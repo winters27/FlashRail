@@ -164,6 +164,15 @@ pub struct Presenter {
     pin: Option<OpenedPin>,
     /// Native Recording Countdown / floating REC HUD (`Window::Record`).
     record: Option<OpenedRecord>,
+    /// The detached editor window a picked region is open in.
+    detached: Option<OpenedDetached>,
+}
+
+/// The detached editor window, and the settings it runs on.
+struct OpenedDetached {
+    host: Rc<detached_host::Host>,
+    hwnd: isize,
+    settings: Screenshot,
 }
 
 impl Presenter {
@@ -210,6 +219,7 @@ impl Presenter {
             markup: None,
             pin: None,
             record: None,
+            detached: None,
         }
     }
 
@@ -709,6 +719,7 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
             close_record(presenter, cx);
             close_pin(presenter, cx);
             close_markup(presenter, cx);
+            close_detached(presenter);
             end_scroll(presenter);
             close_color_pick(presenter, cx);
             close_capture(presenter, cx);
@@ -1994,7 +2005,8 @@ fn open_or_refresh_capture(presenter: &mut Presenter, cx: &mut AsyncApp) {
         return;
     };
     // An editor asked for the eyedropper: its screen opens beside it.
-    let picking = std::mem::take(&mut presenter.color_pick_wanted) && presenter.capture.is_some();
+    let picking = std::mem::take(&mut presenter.color_pick_wanted)
+        && (presenter.capture.is_some() || presenter.detached.is_some());
     if !picking {
         // Always reopen cleanly with the latest frozen desktop snapshot.
         close_capture(presenter, cx);
@@ -2172,10 +2184,29 @@ fn close_color_pick(presenter: &mut Presenter, cx: &mut AsyncApp) {
 /// The eyedropper could not open: the editor is told the pick is off.
 fn refuse_color_pick(presenter: &mut Presenter, cx: &mut AsyncApp) {
     presenter.color_pick_wanted = false;
-    editor_view(presenter, cx, |view, cx| {
-        view.overlay_mut().screen_color_cancelled();
-        view.send(EdEvent::Redraw, cx);
-    });
+    with_editor(presenter, cx, |overlay| overlay.screen_color_cancelled());
+    redraw_editor(presenter, cx);
+}
+
+/// The open editor, whichever window it is in, changed by `f`.
+fn with_editor<R>(
+    presenter: &Presenter,
+    cx: &mut AsyncApp,
+    f: impl FnOnce(&mut Overlay) -> R,
+) -> Option<R> {
+    if let Some(opened) = presenter.detached.as_ref() {
+        return opened.host.with_overlay(f);
+    }
+    editor_view(presenter, cx, |view, _| f(view.overlay_mut()))
+}
+
+/// The open editor draws its next frame.
+fn redraw_editor(presenter: &Presenter, cx: &mut AsyncApp) {
+    if let Some(opened) = presenter.detached.as_ref() {
+        opened.host.send_events(vec![EdEvent::Redraw]);
+        return;
+    }
+    editor_view(presenter, cx, |view, cx| view.send(EdEvent::Redraw, cx));
 }
 
 /// The open editor's view, updated.
@@ -2204,6 +2235,10 @@ struct HostJobs {
     burns: Vec<mpsc::Receiver<Result<std::path::PathBuf, String>>>,
     patch: Arc<Mutex<PatchSlot>>,
     gate: Arc<ScrollGate>,
+    /// The screenshot settings as last saved, for the open editor window to take in.
+    adopt: Arc<Mutex<Option<Screenshot>>>,
+    /// Hears the preferences change while an editor window is open.
+    follow: Option<flashrail_core::bus::Subscription>,
     /// The last pictures captured, newest first, while the setting keeps them.
     recent: VecDeque<image::RgbaImage>,
 }
@@ -2292,8 +2327,10 @@ impl Toasts for HostToasts {
 /// The capture host's pass, after every command: what the windows asked, what they answered,
 /// and what the jobs finished.
 fn serve(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    open_pending_detached(presenter, cx);
     if presenter.capture.is_none()
         && presenter.color_pick.is_none()
+        && presenter.detached.is_none()
         && !presenter.color_pick_wanted
         && !presenter.jobs.busy()
     {
@@ -2307,7 +2344,9 @@ fn serve(presenter: &mut Presenter, cx: &mut AsyncApp) {
     }
     serve_color_pick(presenter, cx);
     serve_capture(presenter, cx);
+    serve_detached(presenter, cx);
     poll_jobs(presenter, cx);
+    open_pending_detached(presenter, cx);
 }
 
 impl HostJobs {
@@ -2482,13 +2521,11 @@ fn serve_color_pick(presenter: &mut Presenter, cx: &mut AsyncApp) {
             return;
         }
         close_color_pick(presenter, cx);
-        editor_view(presenter, cx, |view, cx| {
-            match answer {
-                ColorAnswer::Picked(color) => view.overlay_mut().take_screen_color(color),
-                ColorAnswer::Cancelled => view.overlay_mut().screen_color_cancelled(),
-            }
-            view.send(EdEvent::Redraw, cx);
+        with_editor(presenter, cx, |overlay| match answer {
+            ColorAnswer::Picked(color) => overlay.take_screen_color(color),
+            ColorAnswer::Cancelled => overlay.screen_color_cancelled(),
         });
+        redraw_editor(presenter, cx);
         return;
     }
 }
@@ -2547,6 +2584,144 @@ fn answer_capture(presenter: &mut Presenter, out: OverlayOutcome, cx: &mut Async
             return;
         };
         commands
+    };
+    run_commands(presenter, core, commands, cx);
+}
+
+/// Opens the picked region parked for the detached editor window, if one waits and none is up.
+fn open_pending_detached(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    if presenter.detached.is_some() {
+        return;
+    }
+    let Some(core) = presenter.core else {
+        return;
+    };
+    let Some(pending) = presenter.pending_chosen.borrow_mut().take() else {
+        return;
+    };
+    let PendingChosen {
+        opening,
+        copy_first,
+        held,
+    } = pending;
+    if copy_first {
+        let picture = match &opening {
+            Opening::Region(chosen) => chosen.picture.clone(),
+            Opening::Tall(tall) => tall.picture.clone(),
+        };
+        keep_recent(presenter, core, &picture);
+        copy(presenter, core, picture, CopyThen::Nothing, cx);
+    }
+    let settings = shot_of(core);
+    match detached_host::Host::open(opening, settings.clone(), Some(core), presenter.send.clone()) {
+        Ok(host) => {
+            let raw = host.hwnd();
+            presenter.session.hold(held);
+            if presenter.markup.is_none() {
+                presenter.shell.set_markup(raw);
+            }
+            follow_preferences(presenter, core);
+            presenter.detached = Some(OpenedDetached {
+                host: host.clone(),
+                hwnd: raw,
+                settings,
+            });
+            host.send_events(Vec::new());
+        }
+        Err(why) => said(&format!("the editor window could not be opened: {why}")),
+    }
+}
+
+/// Starts hearing the preferences change, so the open editor window takes in what was saved.
+fn follow_preferences(presenter: &mut Presenter, core: &'static flashrail_core::core::Core) {
+    let slot = presenter.jobs.adopt.clone();
+    *slot.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    let send = presenter.send.clone();
+    presenter.jobs.follow = Some(core.bus.subscribe::<flashrail_core::commands::settings::PreferencesChanged>(
+        move |prefs| {
+            guard("the editor follows the preferences", || {
+                *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(prefs.screenshot.clone());
+                nudge(&send);
+            })
+        },
+    ));
+}
+
+/// Closes the detached editor window, if it is up, and lets go of the editor flag it held.
+fn close_detached(presenter: &mut Presenter) {
+    let Some(opened) = presenter.detached.take() else {
+        return;
+    };
+    presenter.jobs.follow = None;
+    opened.host.close();
+    presenter.session.hold(None);
+    presenter.shell.clear_markup(opened.hwnd);
+}
+
+/// Takes in the settings saved since, in the open editor window.
+fn adopt_saved(presenter: &mut Presenter) {
+    let saved = presenter
+        .jobs
+        .adopt
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take();
+    let (Some(saved), Some(opened)) = (saved, presenter.detached.as_mut()) else {
+        return;
+    };
+    if opened
+        .host
+        .with_overlay(|overlay| overlay.adopt_settings(&saved))
+        .is_some()
+    {
+        opened.settings = saved;
+        opened.host.send_events(vec![EdEvent::Redraw]);
+    }
+}
+
+/// What the detached editor window answered since the host last looked.
+fn serve_detached(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let Some(opened) = presenter.detached.as_ref() else {
+        return;
+    };
+    let (host, serving) = (opened.host.clone(), opened.hwnd);
+    adopt_saved(presenter);
+    drain_patch(presenter, cx);
+    if host.is_gone() {
+        presenter.session.close_editor(&OverlayOutcome::Cancelled);
+        if let Some(core) = presenter.core {
+            close_session(presenter, core, cx);
+        }
+        return;
+    }
+    for out in host.take_answered() {
+        if presenter.detached.as_ref().is_none_or(|d| d.hwnd != serving) {
+            return;
+        }
+        answer_detached(presenter, out, cx);
+    }
+}
+
+/// What the detached editor window answered, followed through.
+fn answer_detached(presenter: &mut Presenter, out: OverlayOutcome, cx: &mut AsyncApp) {
+    let Some(core) = presenter.core else {
+        return;
+    };
+    let Some(opened) = presenter.detached.as_ref() else {
+        return;
+    };
+    let host = opened.host.clone();
+    let shot = opened.settings.clone();
+    let plan = system::after_plan(&shot, false);
+    let args = Args {
+        copy_first: plan.copy_first,
+        auto_copy: shot.after_mode() == AfterCapture3::CopyAndEdit,
+    };
+    let session = &mut presenter.session;
+    let Some(commands) = host.with_overlay(|overlay| {
+        session.answered(overlay as &mut dyn Seat, &HostToasts, out, args)
+    }) else {
+        return;
     };
     run_commands(presenter, core, commands, cx);
 }
@@ -2633,7 +2808,7 @@ fn run_commands(
             cap::Command::CopyFinal(picture) => copy(presenter, core, picture, CopyThen::Nothing, cx),
             cap::Command::SaveFinal(picture) => save(presenter, core, picture, cx),
             cap::Command::MarkCopying => {
-                editor_view(presenter, cx, |view, _| view.overlay_mut().set_copying());
+                with_editor(presenter, cx, |overlay| overlay.set_copying());
             }
             cap::Command::CopyThenClose { image, .. } => {
                 keep_recent(presenter, core, &image);
@@ -2666,6 +2841,7 @@ fn close_session(
 ) {
     drain_patch(presenter, cx);
     close_capture(presenter, cx);
+    close_detached(presenter);
     system::cancel_overlay(core);
     presenter.jobs.read = None;
     presenter.jobs.save_as = None;
@@ -2677,11 +2853,13 @@ fn drain_patch(presenter: &mut Presenter, cx: &mut AsyncApp) {
     let Some(core) = presenter.core else {
         return;
     };
-    let taken = editor_view(presenter, cx, |view, _| view.overlay_mut().take_patch()).flatten();
+    let taken = with_editor(presenter, cx, |overlay| overlay.take_patch()).flatten();
     let Some((base, next)) = taken else {
         return;
     };
     let slot = presenter.jobs.patch.clone();
+    let adopt = presenter.jobs.adopt.clone();
+    let send = presenter.send.clone();
     {
         let mut held = slot.lock().unwrap_or_else(|p| p.into_inner());
         held.waiting = Some(match held.waiting.take() {
@@ -2705,11 +2883,14 @@ fn drain_patch(presenter: &mut Presenter, cx: &mut AsyncApp) {
                     }
                 }
             };
-            if let Err(why) =
-                flashrail_core::commands::settings::patch_editor_preferences(core, job.0, job.1)
-                    .await
+            match flashrail_core::commands::settings::patch_editor_preferences(core, job.0, job.1)
+                .await
             {
-                said(&format!("the editor's settings were not saved: {why}"));
+                Ok(saved) => {
+                    *adopt.lock().unwrap_or_else(|p| p.into_inner()) = Some(saved);
+                    nudge(&send);
+                }
+                Err(why) => said(&format!("the editor's settings were not saved: {why}")),
             }
         }
     });
@@ -2767,10 +2948,8 @@ fn save_as(
             nudge(&send);
         })
         .detach();
-    editor_view(presenter, cx, |view, cx| {
-        view.overlay_mut().set_hidden(true);
-        view.send(EdEvent::Redraw, cx);
-    });
+    with_editor(presenter, cx, |overlay| overlay.set_hidden(true));
+    redraw_editor(presenter, cx);
     presenter.jobs.save_as = Some(SaveAsPending {
         picture,
         stage: SaveAsStage::Asking(asking),
@@ -3135,10 +3314,8 @@ fn poll_save_as(presenter: &mut Presenter, cx: &mut AsyncApp) {
         return;
     };
     let restore = |presenter: &mut Presenter, cx: &mut AsyncApp| {
-        editor_view(presenter, cx, |view, cx| {
-            view.overlay_mut().set_hidden(false);
-            view.send(EdEvent::Redraw, cx);
-        });
+        with_editor(presenter, cx, |overlay| overlay.set_hidden(false));
+        redraw_editor(presenter, cx);
     };
     match &pending.stage {
         SaveAsStage::Asking(rx) => match rx.try_recv() {
@@ -4020,5 +4197,886 @@ mod tests {
             0,
             "no window to apply to"
         );
+    }
+}
+
+/// The detached editor window: a plain Win32 popup that shows the editor's finished frame, cut
+/// to the shape the editor asks for, and turns its messages into the editor's events. Messages
+/// that arrive while the editor is running are queued, already translated, and run afterward,
+/// so the editor is never entered twice.
+mod detached_host {
+    use super::*;
+    use crate::ui::capture::editor::wake::{Jobs, Waker};
+    use crate::ui::capture::markup::detached::{placement_of, DetachedMarkup};
+    use crate::ui::capture::markup::win_input::{
+        Grab, Held, ImeText, Message, Reply, Win32Input,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Graphics::Gdi::{
+        BeginPaint, BitBlt, CombineRgn, CreateCompatibleDC, CreateDIBSection, CreateRectRgn,
+        DeleteDC, DeleteObject, EndPaint, GetDC, ReleaseDC, SelectObject, SetWindowRgn, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, PAINTSTRUCT, RGN_OR,
+        SRCCOPY,
+    };
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::Input::Ime::{
+        ImmAssociateContextEx, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext,
+        ImmSetCompositionWindow, CFS_POINT, COMPOSITIONFORM, GCS_COMPSTR, GCS_RESULTSTR, HIMC,
+        IACE_DEFAULT,
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+        VK_CONTROL, VK_MENU, VK_SHIFT,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowRect, KillTimer, PostMessageW,
+        RegisterClassW, SetTimer, GWLP_USERDATA, HTCAPTION, SWP_NOSIZE, WINDOW_EX_STYLE, WM_APP,
+        WM_DISPLAYCHANGE, WM_EXITSIZEMOVE, WM_NCLBUTTONDOWN, WM_PAINT, WM_TIMER, WNDCLASSW,
+        WS_CAPTION, WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME, WS_EX_WINDOWEDGE, WS_THICKFRAME,
+    };
+
+    /// The message that wakes the window when a job of the editor has finished.
+    const WAKE: u32 = WM_APP + 1;
+
+    /// The timer that runs the editor's clock.
+    const CLOCK: usize = 1;
+
+    /// The longest and shortest a clock timer is set for, in milliseconds.
+    const LEAST_MS: u32 = 1;
+    const MOST_MS: u32 = 60_000;
+
+    /// How long the timer waits to reach `at` from `now`.
+    pub(super) fn timer_ms(now: Instant, at: Instant) -> u32 {
+        let wait = at.saturating_duration_since(now).as_millis();
+        wait.clamp(u128::from(LEAST_MS), u128::from(MOST_MS)) as u32
+    }
+
+    /// The editor's frame as the window holds it: a top-down 32-bit bitmap in a memory context.
+    struct Surface {
+        dc: HDC,
+        bitmap: HBITMAP,
+        before: HGDIOBJ,
+        bits: *mut u32,
+        size: (u32, u32),
+    }
+
+    impl Surface {
+        fn new(size: (u32, u32)) -> Option<Surface> {
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: size.0 as i32,
+                    biHeight: -(size.1 as i32),
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            // SAFETY: creates a memory context and a bitmap section this surface then owns, and
+            // gives both back if the section cannot be had.
+            unsafe {
+                let dc = CreateCompatibleDC(None);
+                if dc.is_invalid() {
+                    return None;
+                }
+                let mut bits = std::ptr::null_mut();
+                let bitmap =
+                    match CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0) {
+                        Ok(bitmap) if !bits.is_null() => bitmap,
+                        made => {
+                            if let Ok(bitmap) = made {
+                                let _ = DeleteObject(bitmap.into());
+                            }
+                            let _ = DeleteDC(dc);
+                            return None;
+                        }
+                    };
+                let before = SelectObject(dc, bitmap.into());
+                Some(Surface {
+                    dc,
+                    bitmap,
+                    before,
+                    bits: bits.cast(),
+                    size,
+                })
+            }
+        }
+    }
+
+    impl Drop for Surface {
+        fn drop(&mut self) {
+            // SAFETY: the context, its bitmap and the object it held before are this surface's.
+            unsafe {
+                SelectObject(self.dc, self.before);
+                let _ = DeleteObject(self.bitmap.into());
+                let _ = DeleteDC(self.dc);
+            }
+        }
+    }
+
+    /// Clears the running flag however the pass ends.
+    struct Running<'a>(&'a Cell<bool>);
+
+    impl Drop for Running<'_> {
+        fn drop(&mut self) {
+            self.0.set(false);
+        }
+    }
+
+    /// What the window procedure reaches.
+    pub struct Host {
+        raw: isize,
+        editor: RefCell<DetachedMarkup>,
+        input: RefCell<Win32Input>,
+        deferred: RefCell<VecDeque<EdEvent>>,
+        running: Cell<bool>,
+        surface: RefCell<Option<Surface>>,
+        cursor: Cell<EdCursor>,
+        hovered: Cell<bool>,
+        revealed: Cell<bool>,
+        armed: Cell<bool>,
+        waker: Waker,
+        send: Sender,
+        answered: RefCell<Vec<OverlayOutcome>>,
+        gone: AtomicBool,
+    }
+
+    impl Host {
+        /// The window for `opening`, hidden, with its editor built and handed its first events
+        /// by [`Host::send_events`].
+        pub fn open(
+            opening: Opening,
+            settings: Screenshot,
+            core: Option<&'static flashrail_core::core::Core>,
+            send: Sender,
+        ) -> Result<Rc<Host>, String> {
+            let placement = placement_of(&opening);
+            let raw = create_window(placement.origin, placement.size)?;
+            let facts = facts_for(raw, placement.origin, placement.size);
+            cursor::prepare(facts.scale);
+            let waker = Waker::new(Arc::new(move || {
+                guard("the editor window's wake", || {
+                    // SAFETY: posts to a window of this process; one that has gone refuses.
+                    let _ = unsafe {
+                        PostMessageW(Some(hwnd(raw)), WAKE, WPARAM(0), LPARAM(0))
+                    };
+                })
+            }));
+            let jobs: Option<Rc<dyn Jobs>> =
+                core.map(|core| Rc::new(CoreJobs::new(core, waker.clone(), None)) as Rc<dyn Jobs>);
+            let editor = DetachedMarkup::open(opening, facts, jobs, settings);
+            let host = Rc::new(Host {
+                raw,
+                editor: RefCell::new(editor),
+                input: RefCell::new(Win32Input::default()),
+                deferred: RefCell::new(VecDeque::new()),
+                running: Cell::new(false),
+                surface: RefCell::new(None),
+                cursor: Cell::new(EdCursor::Default),
+                hovered: Cell::new(false),
+                revealed: Cell::new(false),
+                armed: Cell::new(false),
+                waker,
+                send,
+                answered: RefCell::new(Vec::new()),
+                gone: AtomicBool::new(false),
+            });
+            // SAFETY: the window is this thread's; the data is a counted reference to the host
+            // that WM_NCDESTROY gives back.
+            unsafe {
+                SetWindowLongPtrW(
+                    hwnd(raw),
+                    GWLP_USERDATA,
+                    Rc::into_raw(host.clone()) as isize,
+                );
+            }
+            Ok(host)
+        }
+
+        pub fn hwnd(&self) -> isize {
+            self.raw
+        }
+
+        /// The window has been destroyed.
+        pub fn is_gone(&self) -> bool {
+            self.gone.load(Ordering::SeqCst)
+        }
+
+        /// Destroys the window.
+        pub fn close(&self) {
+            // SAFETY: destroys a window of this thread, if it is still there.
+            unsafe {
+                if IsWindow(Some(hwnd(self.raw))).as_bool() {
+                    let _ = DestroyWindow(hwnd(self.raw));
+                }
+            }
+        }
+
+        /// What the editor answered since the last call, in order.
+        pub fn take_answered(&self) -> Vec<OverlayOutcome> {
+            std::mem::take(&mut *self.answered.borrow_mut())
+        }
+
+        /// The editor, changed by `f`; nothing when it is running.
+        pub fn with_overlay<R>(&self, f: impl FnOnce(&mut Overlay) -> R) -> Option<R> {
+            let mut editor = self.editor.try_borrow_mut().ok()?;
+            Some(f(editor.overlay_mut()))
+        }
+
+        /// Runs `events` through the editor, after any that are already waiting.
+        pub fn send_events(&self, events: Vec<EdEvent>) {
+            self.deferred.borrow_mut().extend(events);
+            if self.running.replace(true) {
+                return;
+            }
+            let _running = Running(&self.running);
+            loop {
+                let batch: Vec<EdEvent> = self.deferred.borrow_mut().drain(..).collect();
+                self.step(batch);
+                if self.deferred.borrow().is_empty() || self.is_gone() {
+                    break;
+                }
+            }
+        }
+
+        /// One pass of the editor over `events`, then what it asked of the window.
+        fn step(&self, events: Vec<EdEvent>) {
+            let (asks, fresh, outcomes, next) = {
+                let Ok(mut editor) = self.editor.try_borrow_mut() else {
+                    return;
+                };
+                let asks = editor.run(events);
+                let fresh = match editor.fresh_frame() {
+                    Some((pixels, size)) => {
+                        self.store(pixels, size);
+                        true
+                    }
+                    None => false,
+                };
+                let outcomes = editor.take_outcomes();
+                (asks, fresh, outcomes, editor.next_change(Instant::now()))
+            };
+            self.arm(next);
+            if !outcomes.is_empty() {
+                self.answered.borrow_mut().extend(outcomes);
+                nudge(&self.send);
+            }
+            for ask in asks {
+                self.execute(ask);
+            }
+            if fresh {
+                self.blit_now();
+            }
+        }
+
+        /// Keeps `pixels` as the frame the window shows.
+        fn store(&self, pixels: &[u32], size: (u32, u32)) {
+            let mut held = self.surface.borrow_mut();
+            if held.as_ref().is_none_or(|s| s.size != size) {
+                *held = Surface::new(size);
+            }
+            if let Some(surface) = held.as_ref() {
+                let words = (size.0 as usize * size.1 as usize).min(pixels.len());
+                // SAFETY: the section holds `size.0 * size.1` words and `words` is no more.
+                unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), surface.bits, words) };
+            }
+        }
+
+        /// Sets the clock timer for the editor's next change, or stops it when there is none.
+        fn arm(&self, next: Option<Instant>) {
+            let window = hwnd(self.raw);
+            match next {
+                Some(at) => {
+                    let ms = timer_ms(Instant::now(), at);
+                    // SAFETY: sets or replaces one timer of this thread's window.
+                    let set = unsafe { SetTimer(Some(window), CLOCK, ms, None) };
+                    self.armed.set(set != 0);
+                }
+                None => {
+                    if self.armed.replace(false) {
+                        // SAFETY: stops the timer this window set.
+                        let _ = unsafe { KillTimer(Some(window), CLOCK) };
+                    }
+                }
+            }
+        }
+
+        /// Draws the held frame on the window now, once the window is shown.
+        fn blit_now(&self) {
+            if !self.revealed.get() {
+                return;
+            }
+            // SAFETY: draws on the window's own context and gives it back.
+            unsafe {
+                let target = GetDC(Some(hwnd(self.raw)));
+                if target.is_invalid() {
+                    return;
+                }
+                self.blit(target);
+                ReleaseDC(Some(hwnd(self.raw)), target);
+            }
+        }
+
+        /// Copies the held frame onto `target`.
+        fn blit(&self, target: HDC) {
+            let held = self.surface.borrow();
+            let Some(surface) = held.as_ref() else {
+                return;
+            };
+            // SAFETY: both contexts are live for the call.
+            let _ = unsafe {
+                BitBlt(
+                    target,
+                    0,
+                    0,
+                    surface.size.0 as i32,
+                    surface.size.1 as i32,
+                    Some(surface.dc),
+                    0,
+                    0,
+                    SRCCOPY,
+                )
+            };
+        }
+
+        /// Does what the editor asked of its window.
+        fn execute(&self, ask: HostAsk) {
+            let window = hwnd(self.raw);
+            // SAFETY: each arm calls the system on this thread's own window.
+            unsafe {
+                match ask {
+                    HostAsk::FirstFrame => {
+                        self.revealed.set(true);
+                        let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+                        let _ = flashrail_core::summon::force_foreground(window);
+                    }
+                    HostAsk::ClaimFocus => {
+                        if self.revealed.get() {
+                            let _ = flashrail_core::summon::force_foreground(window);
+                        }
+                    }
+                    HostAsk::Region(rects) => cut_to(window, &rects),
+                    HostAsk::StripFrame => {
+                        let style = GetWindowLongPtrW(window, GWL_STYLE);
+                        SetWindowLongPtrW(
+                            window,
+                            GWL_STYLE,
+                            style & !((WS_CAPTION.0 | WS_THICKFRAME.0) as isize),
+                        );
+                        let extended = GetWindowLongPtrW(window, GWL_EXSTYLE);
+                        SetWindowLongPtrW(
+                            window,
+                            GWL_EXSTYLE,
+                            extended & !((WS_EX_WINDOWEDGE.0 | WS_EX_DLGMODALFRAME.0) as isize),
+                        );
+                        let _ = SetWindowPos(
+                            window,
+                            None,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE
+                                | SWP_NOSIZE
+                                | SWP_NOZORDER
+                                | SWP_NOACTIVATE
+                                | SWP_FRAMECHANGED,
+                        );
+                    }
+                    HostAsk::KeepSize(width, height) => {
+                        let _ = SetWindowPos(
+                            window,
+                            None,
+                            0,
+                            0,
+                            width as i32,
+                            height as i32,
+                            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
+                    HostAsk::MoveTo(x, y) => {
+                        let _ = SetWindowPos(
+                            window,
+                            None,
+                            x,
+                            y,
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
+                    HostAsk::SkipTaskbar(skip) => {
+                        let extended = GetWindowLongPtrW(window, GWL_EXSTYLE);
+                        let app = WS_EX_APPWINDOW.0 as isize;
+                        let tool = WS_EX_TOOLWINDOW.0 as isize;
+                        let next = if skip {
+                            (extended & !app) | tool
+                        } else {
+                            (extended & !tool) | app
+                        };
+                        SetWindowLongPtrW(window, GWL_EXSTYLE, next);
+                    }
+                    HostAsk::DragWindow => {
+                        let _ = ReleaseCapture();
+                        let _ = PostMessageW(
+                            Some(window),
+                            WM_NCLBUTTONDOWN,
+                            WPARAM(HTCAPTION as usize),
+                            LPARAM(0),
+                        );
+                    }
+                    HostAsk::Hide(hidden) => {
+                        let _ = ShowWindow(
+                            window,
+                            if hidden { SW_HIDE } else { SW_SHOWNOACTIVATE },
+                        );
+                    }
+                    HostAsk::Cursor(wanted) => {
+                        self.cursor.set(wanted);
+                        if self.hovered.get() {
+                            show_cursor(wanted);
+                        }
+                    }
+                    HostAsk::ImeArea((x, y, _, height)) => {
+                        let context = ImmGetContext(window);
+                        if !context.0.is_null() {
+                            let form = COMPOSITIONFORM {
+                                dwStyle: CFS_POINT,
+                                ptCurrentPos: POINT { x, y: y + height },
+                                rcArea: RECT::default(),
+                            };
+                            let _ = ImmSetCompositionWindow(context, &form);
+                            let _ = ImmReleaseContext(window, context);
+                        }
+                    }
+                    HostAsk::ImeAllowed(on) => {
+                        let _ = if on {
+                            ImmAssociateContextEx(window, HIMC(std::ptr::null_mut()), IACE_DEFAULT)
+                        } else {
+                            ImmAssociateContextEx(window, HIMC(std::ptr::null_mut()), 0)
+                        };
+                    }
+                    HostAsk::Redraw => {}
+                }
+            }
+        }
+    }
+
+    /// Cuts the window to `rects`, in window pixels; no rectangles leave it whole.
+    ///
+    /// # Safety
+    /// `window` is a window of this thread.
+    unsafe fn cut_to(window: HWND, rects: &[(i32, i32, i32, i32)]) {
+        if rects.is_empty() {
+            SetWindowRgn(window, None, true);
+            return;
+        }
+        let whole = CreateRectRgn(0, 0, 0, 0);
+        for &(x, y, width, height) in rects {
+            let piece = CreateRectRgn(x, y, x + width, y + height);
+            CombineRgn(Some(whole), Some(whole), Some(piece), RGN_OR);
+            let _ = DeleteObject(piece.into());
+        }
+        SetWindowRgn(window, Some(whole), true);
+    }
+
+    /// The facts of a window at `origin` with `size`: the screen under its centre, and the
+    /// scale of every screen.
+    pub(super) fn facts_for(raw: isize, origin: (i32, i32), size: (u32, u32)) -> HostFacts {
+        let mut facts = screens_of(origin.0, origin.1, size.0 as i32, size.1 as i32).facts;
+        let centre = (
+            origin.0 + (size.0 / 2) as i32,
+            origin.1 + (size.1 / 2) as i32,
+        );
+        let holds = |r: &(i32, i32, i32, i32)| {
+            centre.0 >= r.0 && centre.0 < r.0 + r.2 && centre.1 >= r.1 && centre.1 < r.1 + r.3
+        };
+        if let Some((rect, scale)) = facts.screen_scales.iter().find(|(r, _)| holds(r)).copied() {
+            facts.monitor_rect = rect;
+            facts.scale = f64::from(scale);
+        }
+        if let Some(monitor) = flashrail_core::windowing::monitors()
+            .iter()
+            .find(|m| holds(&(m.full.x, m.full.y, m.full.width, m.full.height)))
+        {
+            facts.work_rect = (
+                monitor.work.x,
+                monitor.work.y,
+                monitor.work.width,
+                monitor.work.height,
+            );
+        }
+        facts.hwnd = raw;
+        facts
+    }
+
+    /// Makes the hidden popup at `origin` with `size`, with no frame, no corner rounding, no
+    /// border and no fade, and returns its handle.
+    pub(super) fn create_window(origin: (i32, i32), size: (u32, u32)) -> Result<isize, String> {
+        // SAFETY: plain Win32 calls with values owned by this frame; the class is this
+        // module's and its procedure defers everything it does not own.
+        unsafe {
+            let instance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
+            let class = w!("FlashrailEditorWindow");
+            let description = WNDCLASSW {
+                lpfnWndProc: Some(procedure),
+                hInstance: instance.into(),
+                lpszClassName: class,
+                ..Default::default()
+            };
+            // A second registration in one process fails; the class is already there.
+            RegisterClassW(&description);
+            let window = CreateWindowExW(
+                WINDOW_EX_STYLE(WS_EX_APPWINDOW.0),
+                class,
+                PCWSTR::null(),
+                WS_POPUP,
+                origin.0,
+                origin.1,
+                size.0 as i32,
+                size.1 as i32,
+                None,
+                None,
+                Some(instance.into()),
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+            let none = DWMWA_COLOR_NONE;
+            let _ = DwmSetWindowAttribute(
+                window,
+                DWMWA_BORDER_COLOR,
+                &none as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&none) as u32,
+            );
+            let square = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(
+                window,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &square as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&square) as u32,
+            );
+            let no_fade = BOOL(1);
+            let _ = DwmSetWindowAttribute(
+                window,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                &no_fade as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&no_fade) as u32,
+            );
+            Ok(window.0 as isize)
+        }
+    }
+
+    /// The modifier keys as the system has them for the message being handled.
+    fn held_now() -> Held {
+        let down = |key: i32| {
+            // SAFETY: a read of the key state of this thread's message being handled.
+            let state = unsafe { GetKeyState(key) };
+            state < 0
+        };
+        Held {
+            shift: down(i32::from(VK_SHIFT.0)),
+            control: down(i32::from(VK_CONTROL.0)),
+            alt: down(i32::from(VK_MENU.0)),
+        }
+    }
+
+    /// The text an input method holds for `window`.
+    fn ime_text(window: HWND, what: ImeText) -> Option<String> {
+        // SAFETY: reads the input method's string into a buffer of the size it reported, and
+        // gives the context back.
+        unsafe {
+            let context = ImmGetContext(window);
+            if context.0.is_null() {
+                return None;
+            }
+            let part = match what {
+                ImeText::Result => GCS_RESULTSTR,
+                ImeText::Composition => GCS_COMPSTR,
+            };
+            let bytes = ImmGetCompositionStringW(context, part, None, 0);
+            let mut text = String::new();
+            if bytes > 0 {
+                let mut units = vec![0u16; bytes as usize / 2];
+                let read = ImmGetCompositionStringW(
+                    context,
+                    part,
+                    Some(units.as_mut_ptr().cast()),
+                    bytes as u32,
+                );
+                if read > 0 {
+                    text = String::from_utf16_lossy(&units);
+                }
+            }
+            let _ = ImmReleaseContext(window, context);
+            Some(text)
+        }
+    }
+
+    unsafe extern "system" fn procedure(
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        guard("the detached editor window", || {
+            // SAFETY: the data is zero or the counted reference `Host::open` set, which only
+            // WM_NCDESTROY below gives back, after its last use.
+            let data = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) };
+            if data == 0 {
+                // SAFETY: the arguments are the ones Windows handed in, unchanged.
+                return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+            }
+            if message == WM_NCDESTROY {
+                // SAFETY: the data is cleared first, so nothing reaches the host through the
+                // window again; the reference it held is given back.
+                let host = unsafe {
+                    SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+                    Rc::from_raw(data as *const Host)
+                };
+                host.gone.store(true, Ordering::SeqCst);
+                drop(host);
+                // SAFETY: the arguments are the ones Windows handed in, unchanged.
+                return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+            }
+            // SAFETY: see above; the host outlives this call.
+            let host = unsafe { &*(data as *const Host) };
+            route(host, window, message, wparam, lparam)
+        })
+    }
+
+    /// Answers one message for `host`.
+    fn route(host: &Host, window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        match message {
+            WAKE => {
+                host.waker.begin_drain();
+                host.send_events(Vec::new());
+                return LRESULT(0);
+            }
+            WM_TIMER if wparam.0 == CLOCK => {
+                // SAFETY: stops the timer that fired; the editor sets the next.
+                let _ = unsafe { KillTimer(Some(window), CLOCK) };
+                host.armed.set(false);
+                host.send_events(Vec::new());
+                return LRESULT(0);
+            }
+            WM_PAINT => {
+                let mut paint = PAINTSTRUCT::default();
+                // SAFETY: paints this window from the held frame between BeginPaint and
+                // EndPaint.
+                unsafe {
+                    let target = BeginPaint(window, &mut paint);
+                    if host.revealed.get() {
+                        host.blit(target);
+                    }
+                    let _ = EndPaint(window, &paint);
+                }
+                return LRESULT(0);
+            }
+            WM_SETCURSOR if (lparam.0 & 0xFFFF) as u32 == HTCLIENT => {
+                show_cursor(host.cursor.get());
+                return LRESULT(1);
+            }
+            WM_DPICHANGED => {
+                let dpi = (wparam.0 & 0xFFFF) as f64;
+                host.send_events(vec![EdEvent::ScaleChanged(dpi / 96.0)]);
+                return LRESULT(0);
+            }
+            WM_EXITSIZEMOVE | WM_DISPLAYCHANGE => {
+                let mut at = RECT::default();
+                // SAFETY: reads this window's rectangle into a local.
+                if unsafe { GetWindowRect(window, &mut at) }.is_ok() {
+                    let facts = facts_for(
+                        host.raw,
+                        (at.left, at.top),
+                        ((at.right - at.left).max(1) as u32, (at.bottom - at.top).max(1) as u32),
+                    );
+                    host.with_overlay(|overlay| overlay.set_host_facts(facts));
+                }
+                host.send_events(Vec::new());
+            }
+            _ => {}
+        }
+        let read = {
+            let Ok(mut input) = host.input.try_borrow_mut() else {
+                // SAFETY: the arguments are the ones Windows handed in, unchanged.
+                return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+            };
+            input.read(
+                Message {
+                    id: message,
+                    wparam: wparam.0,
+                    lparam: lparam.0,
+                },
+                held_now(),
+                &mut |what| ime_text(window, what),
+            )
+        };
+        match message {
+            crate::ui::capture::markup::win_input::WM_MOUSEMOVE => host.hovered.set(true),
+            WM_MOUSELEAVE => host.hovered.set(false),
+            _ => {}
+        }
+        // SAFETY: capture and tracking calls on this thread's own window.
+        unsafe {
+            match read.grab {
+                Grab::Take => {
+                    SetCapture(window);
+                }
+                Grab::Release => {
+                    let _ = ReleaseCapture();
+                }
+                Grab::Keep => {}
+            }
+            if read.track_leave {
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: window,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut track);
+            }
+        }
+        if !read.events.is_empty() {
+            host.send_events(read.events);
+        }
+        match read.reply {
+            Reply::Return(value) => LRESULT(value),
+            // SAFETY: the arguments are the ones Windows handed in, unchanged.
+            Reply::Default => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::ui::capture::editor::{ChosenRegion, EditorPlacement};
+        use std::sync::atomic::AtomicU32;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+            MOUSEINPUT,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, PeekMessageW, SetCursorPos, TranslateMessage, WindowFromPoint, MSG,
+            PM_REMOVE, WM_LBUTTONDOWN,
+        };
+
+        #[test]
+        fn the_clock_waits_at_least_a_millisecond_and_at_most_a_minute() {
+            let now = Instant::now();
+            assert_eq!(timer_ms(now, now), 1);
+            assert_eq!(timer_ms(now, now + Duration::from_millis(40)), 40);
+            assert_eq!(timer_ms(now, now + Duration::from_secs(3600)), 60_000);
+            assert_eq!(timer_ms(now + Duration::from_secs(1), now), 1, "a time past is now");
+        }
+
+        static BEHIND_PRESSES: AtomicU32 = AtomicU32::new(0);
+
+        unsafe extern "system" fn behind(
+            window: HWND,
+            message: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            guard("the probe window behind the editor", || {
+                if message == WM_LBUTTONDOWN {
+                    BEHIND_PRESSES.fetch_add(1, Ordering::SeqCst);
+                }
+                // SAFETY: the arguments are the ones Windows handed in, unchanged.
+                unsafe { DefWindowProcW(window, message, wparam, lparam) }
+            })
+        }
+
+        fn pump(window: Duration) {
+            let until = Instant::now() + window;
+            while Instant::now() < until {
+                let mut message = MSG::default();
+                // SAFETY: the ordinary message loop of this thread.
+                unsafe {
+                    while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                        let _ = TranslateMessage(&message);
+                        DispatchMessageW(&message);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        #[test]
+        #[ignore = "needs an unlocked desktop and takes the pointer; run with --ignored"]
+        fn a_click_in_a_cut_away_gap_lands_on_the_window_behind() {
+            // SAFETY: a probe window of this thread behind the editor, a pointer move and one
+            // click; both windows are destroyed before the test ends.
+            unsafe {
+                let instance = GetModuleHandleW(None).expect("the module");
+                let class = w!("FlashrailEditorProbeBehind");
+                RegisterClassW(&WNDCLASSW {
+                    lpfnWndProc: Some(behind),
+                    hInstance: instance.into(),
+                    lpszClassName: class,
+                    ..Default::default()
+                });
+                let back = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    class,
+                    PCWSTR::null(),
+                    WS_POPUP | windows::Win32::UI::WindowsAndMessaging::WS_VISIBLE,
+                    40,
+                    30,
+                    1300,
+                    1000,
+                    None,
+                    None,
+                    Some(instance.into()),
+                    None,
+                )
+                .expect("the window behind");
+                let picture = image::RgbaImage::from_pixel(400, 300, image::Rgba([200, 120, 40, 255]));
+                let opening = Opening::Region(Box::new(ChosenRegion {
+                    picture,
+                    placement: EditorPlacement {
+                        pos: (100, 80),
+                        size: (900, 700),
+                        picture_at: (250, 200),
+                        scale: 1.0,
+                    },
+                }));
+                let (send, _receive) = crate::shell::queue();
+                let host = Host::open(opening, Screenshot::default(), None, send).expect("the editor window");
+                host.send_events(Vec::new());
+                pump(Duration::from_millis(200));
+                let gap = POINT { x: 100 + 4, y: 80 + 4 };
+                let drawn = POINT { x: 100 + 450, y: 80 + 350 };
+                let at_gap = WindowFromPoint(gap);
+                let at_drawn = WindowFromPoint(drawn);
+                BEHIND_PRESSES.store(0, Ordering::SeqCst);
+                let _ = SetCursorPos(gap.x, gap.y);
+                pump(Duration::from_millis(100));
+                let press = |flag| INPUT {
+                    r#type: INPUT_MOUSE,
+                    Anonymous: INPUT_0 {
+                        mi: MOUSEINPUT {
+                            dwFlags: flag,
+                            ..Default::default()
+                        },
+                    },
+                };
+                SendInput(
+                    &[press(MOUSEEVENTF_LEFTDOWN), press(MOUSEEVENTF_LEFTUP)],
+                    std::mem::size_of::<INPUT>() as i32,
+                );
+                pump(Duration::from_millis(400));
+                let presses = BEHIND_PRESSES.load(Ordering::SeqCst);
+                let editor_at = hwnd(host.hwnd());
+                host.close();
+                let _ = DestroyWindow(back);
+                assert_eq!(at_drawn, editor_at, "a drawn point is the editor's");
+                assert_eq!(at_gap, back, "a gap is the window behind");
+                assert!(presses >= 1, "the click went through the gap");
+            }
+        }
     }
 }
