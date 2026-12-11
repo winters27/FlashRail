@@ -380,6 +380,18 @@ pub fn time_of(value: Option<&Value>) -> Option<f64> {
     }
 }
 
+/// The line under a gauge's reading. A ring with an icon shows its subtitle there (its title is
+/// the icon's tooltip), unless it has neither a reading nor a subtitle; every other gauge shows
+/// its title.
+pub fn gauge_label(gauge: &Gauge, dial: bool) -> &str {
+    let iconed_ring = !dial && gauge.icon.is_some();
+    if iconed_ring && !gauge.subtitle.is_empty() {
+        &gauge.subtitle
+    } else {
+        &gauge.title
+    }
+}
+
 /// A countdown or stopwatch reading at `now` (milliseconds since the Unix epoch), as a clock
 /// shows it: `m:ss` under an hour, `h:mm:ss` from one. A countdown stays at zero once it ends.
 pub fn timer_reading(timer: &Timer, now: f64) -> String {
@@ -496,6 +508,25 @@ mod tests {
         };
         assert!(dial);
         assert_eq!(items[0].value, "43%");
+    }
+
+    #[test]
+    fn a_ring_with_an_icon_shows_its_subtitle_under_the_reading() {
+        let gauge = Gauge {
+            title: "Infernape".into(),
+            subtitle: "#0392 · Fire / Fighting".into(),
+            value: "Infernape".into(),
+            fraction: Some(1.0),
+            color: None,
+            icon: icon_of(Some(&json!("https://example.com/392.png")), false),
+            stale: false,
+        };
+        assert_eq!(gauge_label(&gauge, false), "#0392 · Fire / Fighting");
+        assert_eq!(gauge_label(&gauge, true), "Infernape", "a dial shows no icon");
+        let plain = Gauge { icon: None, ..gauge.clone() };
+        assert_eq!(gauge_label(&plain, false), "Infernape");
+        let bare = Gauge { subtitle: String::new(), ..gauge };
+        assert_eq!(gauge_label(&bare, false), "Infernape");
     }
 
     #[test]

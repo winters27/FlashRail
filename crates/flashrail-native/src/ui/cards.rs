@@ -483,7 +483,11 @@ pub fn extension(
                                     if gauge.stale { inks.meta } else { inks.text },
                                     gauge.value.clone(),
                                 ),
-                                label(inks, gauge.title.clone()),
+                                label(
+                                    inks,
+                                    flashrail_core::widgets::card::gauge_label(gauge, *dial)
+                                        .to_string(),
+                                ),
                             ],
                         ))
                 })

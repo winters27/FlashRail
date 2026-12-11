@@ -385,6 +385,79 @@ async fn launch_command_opens_only_the_extensions_own_command() {
     assert!(events.try_recv().is_err(), "nothing was asked of the window");
 }
 
+/// Runs the widget bundle at `entrypoint` as the row runs one (a view session in the background
+/// that never asks) and reads the card from the tree its renders build.
+async fn widget_card(entrypoint: PathBuf, name: &str) -> flashrail_core::widgets::card::Card {
+    let host = host_js();
+    assert!(host.exists(), "host bundle missing at {}", host.display());
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let exthost = ExtHost::spawn(&PathBuf::from("node"), &host, layer(tx).0, &started)
+        .await
+        .expect("spawned the host");
+    let mut opts = LoadOptions::view(entrypoint.to_string_lossy(), "widget-test", name);
+    opts.launch_type = flashrail_core::exthost::LaunchType::Background;
+    opts.asks = false;
+    let session = exthost.load(&opts).await.expect("the widget loaded");
+    let mut tree = flashrail_core::exthost::view::ViewTree::new();
+    let card = timeout(WAIT, async {
+        while let Some(event) = events.recv().await {
+            if let UiEvent::Render { session: s, ops } = event {
+                assert_eq!(s, session);
+                tree.apply_value(&ops).expect("ops apply");
+                if let Ok(card) = flashrail_core::widgets::card::of_tree(&tree, name, false) {
+                    if card.complete() {
+                        return Some(card);
+                    }
+                }
+            }
+        }
+        None
+    })
+    .await
+    .expect("a complete card in time")
+    .expect("the event stream stayed open");
+    let _ = exthost.unload(&session).await;
+    card
+}
+
+#[tokio::test]
+async fn a_widget_renders_through_the_host_into_a_card() {
+    use flashrail_core::widgets::card::Template;
+    let fixture = repo_root()
+        .join("host")
+        .join("test")
+        .join("fixture")
+        .join("widget-gauges.js");
+    let card = widget_card(fixture, "Pokémon of the Day").await;
+    let Template::Gauges { dial, items } = &card.template else {
+        panic!("not gauges: {:?}", card.template);
+    };
+    assert!(!dial);
+    assert_eq!(items.len(), 1, "the empty state is not an item");
+    assert_eq!(items[0].title, "Infernape");
+    assert_eq!(items[0].value, "100%", "no reading given: the fraction as a percentage");
+    assert_eq!(card.actions.first().map(|a| a.title.as_str()), Some("Open in Pokédex"));
+    assert_eq!(card.actions[0].tag, "Action.OpenInBrowser");
+}
+
+/// The D12 gate on a real store widget: `FLASHRAIL_WIDGET_GATE=<bundle.js>` and optionally
+/// `FLASHRAIL_WIDGET_GATE_NAME`. Prints the card it read.
+#[tokio::test]
+#[ignore = "needs a built store widget named by FLASHRAIL_WIDGET_GATE"]
+async fn a_real_store_widget_renders_into_a_card() {
+    let bundle = PathBuf::from(std::env::var_os("FLASHRAIL_WIDGET_GATE").expect("a bundle"));
+    let name = std::env::var("FLASHRAIL_WIDGET_GATE_NAME").unwrap_or_else(|_| "Widget".into());
+    let started = std::time::Instant::now();
+    let card = widget_card(bundle, &name).await;
+    println!(
+        "gate card after {} ms: {:?}; actions {:?}",
+        started.elapsed().as_millis(),
+        card.template,
+        card.actions.iter().map(|a| (&a.title, &a.tag)).collect::<Vec<_>>()
+    );
+    assert!(!card.actions.is_empty(), "the widget's action panel arrived");
+}
+
 /// Sixty-four clipboard reads stuck behind another program's lock hold four blocking threads,
 /// not sixty-four: on the real runtime, a file search's blocking work still answers at once.
 #[test]
