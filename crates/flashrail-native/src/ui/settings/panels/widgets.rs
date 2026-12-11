@@ -1,4 +1,4 @@
-//! Widgets Settings panel: one section per launcher chin widget (`Clock`,
+//! Widgets Settings panel: the widget row's switch, then one section per built-in widget (`Clock`,
 //! `World clock`, `Weather`) with geocoder lookup, direct latitude/longitude
 //! validation (`-90..=90`, `-180..=180`), and Fahrenheit/Celsius switcher.
 
@@ -35,10 +35,34 @@ pub fn parse_coordinate(raw: &str, is_latitude: bool) -> Result<f64, SharedStrin
     Ok(value)
 }
 
-fn pin_widget(pinned: &mut Vec<String>, id: &str, on: bool) {
-    pinned.retain(|one| one != id);
-    if on {
-        pinned.push(id.to_string());
+/// Puts the built-in widget `pin` (`clock`, `worldclock`, `weather`) in the launcher's widget
+/// row or takes it out, making room as the row does; `pinned` follows the row.
+fn pin_widget(widgets: &mut flashrail_core::preferences::Widgets, pin: &str, on: bool) {
+    use flashrail_core::widgets::row::{built_in_of_pin, RowChange};
+    let Some(card) = built_in_of_pin(pin) else {
+        return;
+    };
+    let change = if on {
+        RowChange::Place(card.to_string())
+    } else {
+        RowChange::Remove(card.to_string())
+    };
+    if let Ok(row) = change.apply(&widgets.row_or_pins()) {
+        widgets.set_row(row);
+    }
+}
+
+/// Whether the widget row has no room for another card (four already).
+fn row_full(widgets: &flashrail_core::preferences::Widgets) -> bool {
+    widgets.row_or_pins().len() >= flashrail_core::widgets::row::MOST_CARDS
+}
+
+/// What a widget's "In root search" row says: its own words, or why it cannot be added now.
+fn in_row_words(widgets: &flashrail_core::preferences::Widgets, on: bool, own: &str) -> String {
+    if !on && row_full(widgets) {
+        flashrail_core::widgets::row::FULL.to_string()
+    } else {
+        own.to_string()
     }
 }
 
@@ -60,16 +84,16 @@ pub fn render(
     let clock_row = view.row_anchor(
         RowAnchor::WidgetsClock,
         "Clock",
-        Some("Pin the local time along the bottom of the launcher.".into()),
+        Some(in_row_words(w, clock_pinned, "Show the local time in root search.").into()),
         toggle(
             "widgets-pin-clock",
             clock_pinned,
-            false,
+            !clock_pinned && row_full(w),
             &t,
             move |next, _, cx| {
                 if let Some(v) = e_clock.upgrade() {
                     v.update(cx, |view, cx| {
-                        view.update_prefs(|p| pin_widget(&mut p.widgets.pinned, "clock", next), cx);
+                        view.update_prefs(|p| pin_widget(&mut p.widgets, "clock", next), cx);
                     });
                 }
             },
@@ -110,7 +134,7 @@ pub fn render(
 
     let clock_section = section(
         "Clock",
-        Some("Local date and time pinned in the launcher chin.".into()),
+        Some("Local date and time, in the launcher's widget row.".into()),
         vec![clock_row.into_any_element(), seconds_row.into_any_element()],
         &t,
     );
@@ -120,17 +144,24 @@ pub fn render(
     let world_row = view.row_anchor(
         RowAnchor::WidgetsWorldClock,
         "World clock",
-        Some("Pin clocks for other cities using your PC's own Windows time zones.".into()),
+        Some(
+            in_row_words(
+                w,
+                world_pinned,
+                "Show clocks for other cities in root search, from your PC's own Windows time zones.",
+            )
+            .into(),
+        ),
         toggle(
             "widgets-pin-worldclock",
             world_pinned,
-            false,
+            !world_pinned && row_full(w),
             &t,
             move |next, _, cx| {
                 if let Some(v) = e_world.upgrade() {
                     v.update(cx, |view, cx| {
                         view.update_prefs(
-                            |p| pin_widget(&mut p.widgets.pinned, "worldclock", next),
+                            |p| pin_widget(&mut p.widgets, "worldclock", next),
                             cx,
                         );
                     });
@@ -260,17 +291,24 @@ pub fn render(
     let weather_row = view.row_anchor(
         RowAnchor::WidgetsWeather,
         "Weather",
-        Some("Pin current conditions for a place you choose below.".into()),
+        Some(
+            in_row_words(
+                w,
+                weather_pinned,
+                "Show current conditions in root search, for a place you choose below.",
+            )
+            .into(),
+        ),
         toggle(
             "widgets-pin-weather",
             weather_pinned,
-            false,
+            !weather_pinned && row_full(w),
             &t,
             move |next, _, cx| {
                 if let Some(v) = e_weather.upgrade() {
                     v.update(cx, |view, cx| {
                         view.update_prefs(
-                            |p| pin_widget(&mut p.widgets.pinned, "weather", next),
+                            |p| pin_widget(&mut p.widgets, "weather", next),
                             cx,
                         );
                     });
@@ -505,11 +543,93 @@ pub fn render(
         &t,
     );
 
+    let e_in_root = cx.entity().downgrade();
+    let in_root_row = crate::ui::settings::controls::row(
+        None,
+        None,
+        None,
+        None,
+        "Show widgets in root search",
+        Some("The widget row under the search field, while nothing is typed.".into()),
+        toggle(
+            "widgets-in-root",
+            w.in_root,
+            false,
+            &t,
+            move |next, _, cx| {
+                if let Some(v) = e_in_root.upgrade() {
+                    v.update(cx, |view, cx| {
+                        view.update_prefs(|p| p.widgets.in_root = next, cx);
+                    });
+                }
+            },
+        )
+        .into_any_element(),
+        narrow,
+        false,
+        view.reduce_motion,
+        false,
+        &t,
+    );
+    let row_section = section(
+        "Widget row",
+        Some("Up to four widgets above the results. Ctrl+K on a widget moves, sizes or removes it.".into()),
+        vec![in_root_row.into_any_element()],
+        &t,
+    );
+
     div()
         .w_full()
         .flex()
         .flex_col()
+        .child(row_section)
         .child(clock_section)
         .child(world_section)
         .child(weather_section)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flashrail_core::preferences::{RowCard, Widgets};
+
+    fn ids(widgets: &Widgets) -> Vec<String> {
+        widgets.row_or_pins().into_iter().map(|card| card.id).collect()
+    }
+
+    #[test]
+    fn a_switch_adds_to_and_takes_from_the_row_and_the_pins_follow() {
+        let mut widgets = Widgets::default();
+        pin_widget(&mut widgets, "worldclock", true);
+        assert_eq!(
+            ids(&widgets),
+            ["flashrail:clock", "flashrail:weather", "flashrail:worldclock"]
+        );
+        assert!(widgets.pinned.iter().any(|pin| pin == "worldclock"));
+        pin_widget(&mut widgets, "clock", false);
+        assert_eq!(ids(&widgets), ["flashrail:weather", "flashrail:worldclock"]);
+        assert!(!widgets.pinned.iter().any(|pin| pin == "clock"));
+    }
+
+    #[test]
+    fn a_full_row_says_why_a_widget_cannot_be_added() {
+        let mut widgets = Widgets::default();
+        widgets.set_row(
+            ["a", "b", "c", "d"]
+                .into_iter()
+                .map(|name| RowCard {
+                    id: format!("ext:{name}/w"),
+                    units: 3,
+                })
+                .collect(),
+        );
+        assert!(row_full(&widgets));
+        assert_eq!(
+            in_row_words(&widgets, false, "own"),
+            flashrail_core::widgets::row::FULL
+        );
+        assert_eq!(in_row_words(&widgets, true, "own"), "own", "one in the row can leave");
+        pin_widget(&mut widgets, "clock", true);
+        assert_eq!(widgets.row_or_pins().len(), 4, "nothing pushed out");
+    }
 }

@@ -28,8 +28,8 @@ pub const WIDGET_WEATHER: &str = "weather";
 
 const WIDGET_IDS: [&str; 3] = [WIDGET_CLOCK, WIDGET_WORLD, WIDGET_WEATHER];
 
-/// Shared live widget data held on [`LauncherView`] so both the footer chin
-/// strip and the embedded Widgets board read the exact same readings.
+/// Shared live widget data held on [`LauncherView`] so both the widget row
+/// and the embedded Widgets board read the exact same readings.
 #[derive(Default)]
 pub struct WidgetsCache {
     pub prefs: WidgetsPrefs,
@@ -849,7 +849,7 @@ impl LauncherView {
                                             .text_size(px(10.5))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pin_color)
-                                            .child("Pinned"),
+                                            .child("In Row"),
                                     )
                                 })
                                 .when(!pinned && (tile_hov || pin_hov || is_focused), |r| {
@@ -858,7 +858,7 @@ impl LauncherView {
                                             .text_size(px(10.5))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(colours.text)
-                                            .child("Pin"),
+                                            .child("Add to Row"),
                                     )
                                 }),
                         ),
@@ -1118,7 +1118,7 @@ impl LauncherView {
                     colours.danger_text
                 })
                 .child(if status_text.is_empty() {
-                    "Tab selects · Enter pins to footer".to_string()
+                    "Tab selects · Enter adds to or removes from the row".to_string()
                 } else {
                     status_text
                 }),
