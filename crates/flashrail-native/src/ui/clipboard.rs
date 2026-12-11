@@ -20,7 +20,8 @@ use gpui_kit::{
 };
 
 use crate::ui::guard::{guard, polled};
-use crate::ui::launcher::{chord_caps, LauncherMode, LauncherView, RowColours, CHIN_HEIGHT};
+use crate::ui::foot;
+use crate::ui::launcher::{chord_caps, LauncherMode, LauncherView, RowColours};
 
 const LIST_WIDTH: f32 = 268.0;
 const HEADING_H: f32 = 24.0;
@@ -2367,25 +2368,15 @@ impl LauncherView {
         let enter_caps = chord_caps(&["Enter".to_string()], colours, false);
         let action_caps = chord_caps(&["Ctrl".to_string(), "K".to_string()], colours, false);
 
-        div()
-            .h(px(CHIN_HEIGHT))
-            .w_full()
-            .flex_none()
-            .px(px(14.0))
-            .bg(colours.chin)
-            .border_t_1()
-            .border_color(colours.hairline)
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(colours.footer)
-                    .child(left_text),
-            )
-            .child(
-                div()
+        foot::split_row(
+            &colours,
+            ("clipboard-foot", "clipboard-keys"),
+            div()
+                .truncate()
+                .text_size(px(11.5))
+                .text_color(colours.footer)
+                .child(left_text),
+            div()
                     .flex()
                     .items_center()
                     .gap(px(12.0))
@@ -2435,7 +2426,7 @@ impl LauncherView {
                             )
                             .children(action_caps),
                     ),
-            )
-            .into_any_element()
+        )
+        .into_any_element()
     }
 }

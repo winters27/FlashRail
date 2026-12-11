@@ -12,7 +12,8 @@ use gpui_kit::{
 };
 
 use crate::ui::guard::{guard, polled};
-use crate::ui::launcher::{chord_caps, LauncherMode, LauncherView, RowColours, CHIN_HEIGHT};
+use crate::ui::foot;
+use crate::ui::launcher::{chord_caps, LauncherMode, LauncherView, RowColours};
 
 const KEYSHEET_STEP_PX: f32 = 48.0;
 const KEYSHEET_PAGE_PX: f32 = 220.0;
@@ -419,24 +420,14 @@ impl LauncherView {
         colours: &RowColours,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        div()
-            .flex_none()
-            .h(px(CHIN_HEIGHT))
-            .w_full()
-            .px(px(14.0))
-            .border_t_1()
-            .border_color(colours.hairline)
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(colours.meta)
-                    .child("Welcome to FlashRail"),
-            )
-            .child(
-                div()
+        foot::split_row(
+            colours,
+            ("welcome-foot", "welcome-keys"),
+            div()
+                .text_size(px(11.5))
+                .text_color(colours.meta)
+                .child("Welcome to FlashRail"),
+            div()
                     .flex()
                     .items_center()
                     .gap(px(12.0))
@@ -473,8 +464,8 @@ impl LauncherView {
                             )
                             .child(caps_for("Esc", *colours, false)),
                     ),
-            )
-            .into_any_element()
+        )
+        .into_any_element()
     }
 
     pub(crate) fn render_welcome(
@@ -709,24 +700,14 @@ impl LauncherView {
             &self.mode,
             LauncherMode::KeySheet(s) if s.return_to_welcome.is_some()
         );
-        div()
-            .flex_none()
-            .h(px(CHIN_HEIGHT))
-            .w_full()
-            .px(px(14.0))
-            .border_t_1()
-            .border_color(colours.hairline)
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(colours.meta)
-                    .child("Keyboard reference"),
-            )
-            .child(
-                div()
+        foot::split_row(
+            colours,
+            ("keysheet-foot", "keysheet-keys"),
+            div()
+                .text_size(px(11.5))
+                .text_color(colours.meta)
+                .child("Keyboard reference"),
+            div()
                     .id("keysheet-back")
                     .flex()
                     .items_center()
@@ -746,8 +727,8 @@ impl LauncherView {
                             .child(if back_to_welcome { "Back" } else { "Close" }),
                     )
                     .child(caps_for("Esc", *colours, false)),
-            )
-            .into_any_element()
+        )
+        .into_any_element()
     }
 
     pub(crate) fn render_key_sheet(

@@ -40,10 +40,10 @@ use crate::ui::extension::icon::{
     ResolvedIconAsset,
 };
 use crate::ui::extension::list::ensure_list_item_visible;
+use crate::ui::foot;
 use crate::ui::guard::{guard, polled};
 use crate::ui::launcher::{
-    chord_caps, popover_shadow, LauncherMode, LauncherView, RowColours, CHIN_HEIGHT,
-    SEARCH_HEIGHT,
+    chord_caps, popover_shadow, LauncherMode, LauncherView, RowColours, SEARCH_HEIGHT,
 };
 
 const HUD_DURATION: Duration = Duration::from_millis(2200);
@@ -2643,7 +2643,7 @@ impl LauncherView {
             ),
             _ => return None,
         };
-        let viewport = (frame_height - SEARCH_HEIGHT - 1.0 - CHIN_HEIGHT).max(160.0);
+        let viewport = (frame_height - SEARCH_HEIGHT - 1.0 - foot::FOOT_ROOM).max(160.0);
         if actions_open {
             return Some(self.render_extension_action_panel(frame_height, viewport, colours, cx));
         }
@@ -2991,7 +2991,7 @@ impl LauncherView {
                 div()
                     .id("ext-actions-popover")
                     .absolute()
-                    .bottom(px(CHIN_HEIGHT + 8.0))
+                    .bottom(px(foot::FOOT_ROOM + 8.0))
                     .right(px(8.0))
                     .w(px(304.0))
                     .max_h(px(max_h))
@@ -3422,28 +3422,16 @@ impl LauncherView {
         if is_crashed {
             let enter_caps = chord_caps(&["Enter".to_string()], *colours, false);
             let reload_caps = chord_caps(&["Ctrl".to_string(), "R".to_string()], *colours, false);
-            return div()
-                .w_full()
-                .h(px(CHIN_HEIGHT))
-                .flex_none()
-                .pl(px(14.0))
-                .pr(px(8.0))
-                .bg(colours.chin)
-                .border_t_1()
-                .border_color(colours.hairline)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(colours.footer)
-                        .child(ext_title),
-                )
-                .child(
-                    div()
+            return foot::split_row(
+                colours,
+                ("ext-foot", "ext-keys"),
+                div()
+                    .truncate()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(colours.footer)
+                    .child(ext_title),
+                div()
                         .flex_none()
                         .flex()
                         .items_center()
@@ -3497,8 +3485,8 @@ impl LauncherView {
                                 )
                                 .children(reload_caps),
                         ),
-                )
-                .into_any_element();
+            )
+            .into_any_element();
         }
 
         let show_notice = notice.is_some();
@@ -3516,7 +3504,6 @@ impl LauncherView {
             };
             div()
                 .id("ext-chin-notice")
-                .flex_1()
                 .min_w_0()
                 .text_size(px(11.5))
                 .font_weight(if notice_is_error {
@@ -3578,7 +3565,6 @@ impl LauncherView {
                 .collect();
 
             div()
-                .flex_1()
                 .min_w_0()
                 .flex()
                 .items_center()
@@ -3607,7 +3593,6 @@ impl LauncherView {
                 .into_any_element()
         } else {
             div()
-                .flex_1()
                 .min_w_0()
                 .flex()
                 .items_center()
@@ -3655,24 +3640,18 @@ impl LauncherView {
             false,
         );
 
-        div()
-            .w_full()
-            .h(px(CHIN_HEIGHT))
-            .flex_none()
-            .pl(px(14.0))
-            .pr(px(8.0))
-            .bg(colours.chin)
-            .border_t_1()
-            .border_color(colours.hairline)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(10.0))
-            .child(left_slot)
-            .when(has_toast, |d| {
-                d.child(div().w(px(1.0)).h(px(14.0)).flex_none().bg(colours.hairline_strong))
-            })
-            .child(
+        foot::split_row(
+            colours,
+            ("ext-foot", "ext-keys"),
+            left_slot,
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .when(has_toast, |d| {
+                    d.child(div().w(px(1.0)).h(px(14.0)).flex_none().bg(colours.hairline_strong))
+                })
+                .child(
                 div()
                     .flex_none()
                     .flex()
@@ -3748,8 +3727,9 @@ impl LauncherView {
                             )
                             .children(actions_caps),
                     ),
-            )
-            .into_any_element()
+                ),
+        )
+        .into_any_element()
     }
 
     pub fn permission_settle_gen(&self) -> Option<u64> {

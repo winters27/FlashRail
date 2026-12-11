@@ -16,7 +16,8 @@ use gpui_kit::{
 };
 
 use crate::ui::guard::{guard, polled};
-use crate::ui::launcher::{chord_caps, LauncherMode, LauncherView, RowColours, CHIN_HEIGHT};
+use crate::ui::foot;
+use crate::ui::launcher::{chord_caps, LauncherMode, LauncherView, RowColours};
 
 const ROW_HEIGHT: f32 = 44.0;
 const ROW_GAP: f32 = 2.0;
@@ -1494,28 +1495,16 @@ impl LauncherView {
             }
         };
 
-        let chin = div()
-            .h(px(CHIN_HEIGHT))
-            .w_full()
-            .flex_none()
-            .px(px(16.0))
-            .bg(colours.chin)
-            .border_t_1()
-            .border_color(colours.hairline)
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(11.5))
-                    .text_color(colours.meta)
-                    .truncate()
-                    .child(left_hint),
-            )
-            .child(
-                div()
+        let chin = foot::spacer(foot::split_row(
+            &colours,
+            ("list-foot", "list-keys"),
+            div()
+                .min_w_0()
+                .text_size(px(11.5))
+                .text_color(colours.meta)
+                .truncate()
+                .child(left_hint),
+            div()
                     .flex()
                     .items_center()
                     .gap(px(12.0))
@@ -1556,7 +1545,7 @@ impl LauncherView {
                                 .children(chord_caps(&actions_caps, colours, false)),
                         )
                     }),
-            );
+        ));
 
         div()
             .flex_1()

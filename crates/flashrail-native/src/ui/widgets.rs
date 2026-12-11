@@ -1,10 +1,8 @@
-//! Embedded native GPUI **Widgets** board (`flashrail:widgets`) and compact
-//! **Launcher Chin Strip** (`footer-widgets`).
+//! Embedded native GPUI **Widgets** board (`flashrail:widgets`).
 //!
 //! Renders the 3 built-in widgets (`clock`, `worldclock`, `weather`) in a
 //! 2-column glass tile board with per-tile Pin/Unpin controls and full keyboard
-//! navigation (`Tab` / arrows / `Enter` / `Space`), plus compact pinned readouts
-//! in the launcher footer chin. The visible-only tick task is owned by
+//! navigation (`Tab` / arrows / `Enter` / `Space`). The visible-only tick task is owned by
 //! [`WidgetsCache`] and dropped immediately on `put_away` so a hidden launcher
 //! never wakes the machine or makes network calls.
 
@@ -20,7 +18,8 @@ use gpui_kit::{
 };
 
 use crate::ui::guard::{guard, polled};
-use crate::ui::launcher::{chord_caps, LauncherMode, LauncherView, RowColours, CHIN_HEIGHT};
+use crate::ui::foot;
+use crate::ui::launcher::{chord_caps, LauncherMode, LauncherView, RowColours};
 
 pub const WIDGET_CLOCK: &str = "clock";
 pub const WIDGET_WORLD: &str = "worldclock";
@@ -655,140 +654,6 @@ impl LauncherView {
         }
     }
 
-    /// Compact pinned-widget strip rendered inside the launcher footer chin (`footer-widgets`).
-    pub(crate) fn render_widgets_chin(&self, colours: RowColours) -> Option<AnyElement> {
-        if self.widgets.prefs.pinned.is_empty() {
-            return None;
-        }
-        let now = local_now();
-        let mut items: Vec<AnyElement> = Vec::new();
-        for id in &self.widgets.prefs.pinned {
-            let piece: Option<AnyElement> = match id.as_str() {
-                WIDGET_CLOCK => {
-                    let time_str = if self.widgets.prefs.seconds {
-                        now.time_with_seconds.clone()
-                    } else {
-                        now.time_short.clone()
-                    };
-                    Some(
-                        div()
-                            .flex_none()
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(colours.text)
-                            .whitespace_nowrap()
-                            .child(time_str)
-                            .into_any_element(),
-                    )
-                }
-                WIDGET_WORLD => {
-                    if self.widgets.world.is_empty() {
-                        Some(
-                            div()
-                                .flex_none()
-                                .text_size(px(11.0))
-                                .text_color(colours.meta)
-                                .whitespace_nowrap()
-                                .child("No cities")
-                                .into_any_element(),
-                        )
-                    } else {
-                        let summary = self
-                            .widgets
-                            .world
-                            .iter()
-                            .take(2)
-                            .map(|(city, reading)| {
-                                let t = reading
-                                    .as_ref()
-                                    .map(|r| r.clock.as_str())
-                                    .unwrap_or("-");
-                                format!("{city} {t}")
-                            })
-                            .collect::<Vec<_>>()
-                            .join(" · ");
-                        Some(
-                            div()
-                                .max_w(px(190.0))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(11.0))
-                                .text_color(colours.meta)
-                                .child(summary)
-                                .into_any_element(),
-                        )
-                    }
-                }
-                WIDGET_WEATHER => match &self.widgets.weather {
-                    Some(Ok(w)) => {
-                        let (_, kind) = weather_words(w.code, w.is_day);
-                        Some(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .text_size(px(11.5))
-                                .text_color(colours.text)
-                                .whitespace_nowrap()
-                                .child(weather_glyph(kind, 13.0, colours.meta))
-                                .child(format!("{:.0}°{}", w.temperature.round(), w.unit))
-                                .into_any_element(),
-                        )
-                    }
-                    _ => Some(
-                        div()
-                            .flex_none()
-                            .text_size(px(11.0))
-                            .text_color(colours.meta)
-                            .whitespace_nowrap()
-                            .child(if self.widgets.weather_loading {
-                                "Weather..."
-                            } else {
-                                "Set city"
-                            })
-                            .into_any_element(),
-                    ),
-                },
-                _ => None,
-            };
-
-            if let Some(el) = piece {
-                if !items.is_empty() {
-                    items.push(
-                        div()
-                            .w(px(1.0))
-                            .h(px(11.0))
-                            .flex_none()
-                            .bg(colours.hairline)
-                            .into_any_element(),
-                    );
-                }
-                items.push(el);
-            }
-        }
-
-        if items.is_empty() {
-            return None;
-        }
-
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .px(px(9.0))
-                .h(px(23.0))
-                .rounded(px(6.0))
-                .bg(subtle_surface(&colours))
-                .border_1()
-                .border_color(colours.hairline)
-                .children(items)
-                .into_any_element(),
-        )
-    }
-
     pub(crate) fn render_widgets_board(
         &mut self,
         colours: RowColours,
@@ -1178,37 +1043,26 @@ impl LauncherView {
             .child(div().w_full().flex().gap(px(12.0)).child(weather_tile));
 
         let settings_focused = focused == 3;
-        let chin = div()
-            .h(px(CHIN_HEIGHT))
-            .w_full()
-            .flex_none()
-            .px(px(16.0))
-            .bg(colours.chin)
-            .border_t_1()
-            .border_color(colours.hairline)
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(11.5))
-                    .text_color(if status_text.is_empty() {
-                        colours.meta
-                    } else {
-                        colours.danger_text
-                    })
-                    .child(if status_text.is_empty() {
-                        "Tab selects · Enter pins to footer".to_string()
-                    } else {
-                        status_text
-                    }),
-            )
-            .child(
-                div()
+        let chin = foot::spacer(foot::split_row(
+            &colours,
+            ("widgets-foot", "widgets-keys"),
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(11.5))
+                .text_color(if status_text.is_empty() {
+                    colours.meta
+                } else {
+                    colours.danger_text
+                })
+                .child(if status_text.is_empty() {
+                    "Tab selects · Enter pins to footer".to_string()
+                } else {
+                    status_text
+                }),
+            div()
                     .flex_none()
                     .flex()
                     .items_center()
@@ -1264,7 +1118,7 @@ impl LauncherView {
                             )
                             .children(chord_caps(&["Esc".to_string()], colours, false)),
                     ),
-            );
+        ));
 
         div()
             .flex_1()

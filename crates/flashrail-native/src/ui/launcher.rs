@@ -33,6 +33,7 @@ use gpui_kit::{
 
 use crate::shell::{Command, Sender};
 use crate::ui::brain::{Brain, KeyPrefs};
+use crate::ui::foot::{self, CAPSULE_CONTROL_HEIGHT, CAPSULE_CONTROL_RADIUS, FOOT_ROOM};
 use crate::ui::glaze;
 use crate::ui::guard::{guard, polled};
 use crate::ui::icons::{Held, Icons};
@@ -78,7 +79,7 @@ pub const META_LINE: f32 = 14.0;
 /// corners of a row, a tile and a popover, and of a keycap (SECTION-CE 2.2, 3.2).
 pub const SPECTRAL_META_SIZE: f32 = 13.0;
 pub const SPECTRAL_META_LINE: f32 = 16.0;
-pub const SPECTRAL_ROW_RADIUS: f32 = 6.0;
+pub const SPECTRAL_ROW_RADIUS: f32 = 10.0;
 pub const SPECTRAL_TILE_RADIUS: f32 = 6.0;
 pub const SPECTRAL_MENU_RADIUS: f32 = 10.0;
 pub const KEY_RADIUS: f32 = 4.0;
@@ -196,16 +197,12 @@ pub const THUMB: f32 = 4.0;
 /// What one line of a wheel's turn scrolls: a notch is three lines, a hundred pixels, as the
 /// browser scrolled.
 pub const WHEEL_LINE: f32 = 100.0 / 3.0;
-/// The footer: its height, its inset, and the gap between what it holds.
-pub const CHIN_HEIGHT: f32 = 40.0;
+/// The gap between the footer's controls, and the popovers' inset from the window's side.
 pub const CHIN_INSET: f32 = 8.0;
 /// A control on the footer: its height, its corners, its inset; Flashrail's mark on the menu button.
 pub const CONTROL_HEIGHT: f32 = 30.0;
 pub const CONTROL_RADIUS: f32 = 6.0;
 pub const CONTROL_INSET: f32 = 8.0;
-/// How far the Actions box reaches past the footer's inset: to the rows' edge, where the action
-/// panel's edge is.
-pub const ACTIONS_REACH: f32 = CHIN_INSET - LIST_INSET;
 pub const MENU_MARK: f32 = 20.0;
 /// How far the mark sits below the button's middle: its weight is in its bars, high in its box,
 /// and this puts that weight on the footer words' cap-height middle.
@@ -219,7 +216,7 @@ pub const SPLIT_HEIGHT: f32 = 16.0;
 /// padding, its corners, an entry's height, text and glyph, a separator's margin.
 pub const MENU_WIDTH: f32 = 400.0;
 pub const MENU_EDGE: f32 = 8.0;
-pub const MENU_ABOVE: f32 = 44.0;
+pub const MENU_ABOVE: f32 = foot::foot_anchor();
 pub const MENU_PADDING: f32 = 4.0;
 pub const MENU_RADIUS: f32 = 12.0;
 pub const MENU_ITEM: f32 = 32.0;
@@ -375,8 +372,6 @@ pub struct RowColours {
     pub knob_on: Hsla,
     /// The scrollbar's thumb.
     pub thumb: Hsla,
-    /// The footer's recessed band, and the rule between its segments.
-    pub chin: Hsla,
     pub hairline_strong: Hsla,
     /// The Flashrail menu's fill under its light, its edge and the shadow it casts.
     pub menu_fill: Hsla,
@@ -398,7 +393,7 @@ pub struct RowColours {
     pub keycap_drop_raised: Hsla,
     /// The window's surface, laid over the backdrop.
     pub fill: Hsla,
-    /// What the list fades into above the footer: the surface under the footer's band.
+    /// What the list fades into under the foot's capsules: the page it runs on.
     pub fade: Hsla,
     /// The text typed, and a row's title.
     pub text: Hsla,
@@ -1723,11 +1718,11 @@ impl LauncherView {
         }
         let face = div()
             .flex_none()
-            .h(px(CONTROL_HEIGHT))
+            .h(px(CAPSULE_CONTROL_HEIGHT))
             .px(px(PILL_INSET))
             .flex()
             .items_center()
-            .rounded(px(PILL_RADIUS))
+            .rounded(px(CAPSULE_CONTROL_RADIUS))
             .bg(fill)
             .shadow(vec![
                 edge(colours.info_top, 0., 1.),
@@ -3800,7 +3795,7 @@ impl LauncherView {
                     })
                     .collect();
             // The reflection's grain stays in the footer's band it is drawn in.
-            let up = device(CHIN_HEIGHT).min(h);
+            let up = device(FOOT_ROOM).min(h);
             let bottom = crate::ui::grain::specks(
                 &reflection(&m, width, height),
                 peak,
@@ -5428,8 +5423,8 @@ impl LauncherView {
                 .top_0()
                 .left_0()
                 .w_full()
-                // The footer is not covered: it carries the card's keys.
-                .h(px((frame_height - CHIN_HEIGHT).max(0.0)))
+                // The foot is not covered: it carries the card's keys.
+                .h(px((frame_height - FOOT_ROOM).max(0.0)))
                 .bg(inks.scrim)
                 .occlude()
                 // A press on the scrim answers nothing (a stray click never answers).
@@ -5513,15 +5508,11 @@ impl LauncherView {
         ))
     }
 
-    /// The footer while a card is up: `Tab` Choose, then `Enter` and the focused button's word,
-    /// the footer's one loud line (SECTION-CE 4.6). The menu button and `Ctrl + K` Actions are
-    /// not drawn: no key reaches them.
-    fn card_chin(
-        &mut self,
-        light: Option<gpui_kit::Div>,
-        focused: SharedString,
-        cx: &mut Context<Self>,
-    ) -> gpui_kit::Div {
+    /// The foot while a card is up: one capsule on the right with `Tab` Choose, then `Enter` and
+    /// the focused button's word, the foot's one loud line (SECTION-CE 4.6), neither pressable (a
+    /// stray click never answers). The menu button and `Ctrl + K` Actions are not drawn: no key
+    /// reaches them.
+    fn card_chin(&mut self, focused: SharedString, cx: &mut Context<Self>) -> gpui_kit::Div {
         let colours = self.colours;
         let split = colours
             .spectral
@@ -5542,37 +5533,13 @@ impl LauncherView {
             None,
             cx,
         );
-        div()
-            .h(px(CHIN_HEIGHT))
-            .flex_none()
-            .relative()
-            .px(px(CHIN_INSET))
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(px(CHIN_INSET))
-            .bg(colours.chin)
-            .children(light)
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(1.))
-                    .bg(colours.hairline),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "footer-keys".to_string())
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(CHIN_INSET))
-                    .child(choose)
-                    .child(div().w(px(1.)).h(px(SPLIT_HEIGHT)).flex_none().bg(split))
-                    .child(enter),
-            )
+        foot::row().justify_end().child(
+            foot::capsule(&colours, "footer-keys")
+                .flex_none()
+                .child(choose)
+                .child(div().w(px(1.)).h(px(SPLIT_HEIGHT)).flex_none().bg(split))
+                .child(enter),
+        )
     }
 
     /// A keystroke in the launcher's window, before anything else sees it.
@@ -6092,9 +6059,9 @@ fn grain_element(
 /// Spectral's window light (brief 2, layers 3 to 5), at `rise` of its strength and the fringe
 /// at `fringe` of its own, in a window `width` by `height` at `scale`: the upper light's spill,
 /// its grain and the top bevel's run and fringe, drawn under everything the window holds; and
-/// the bottom's weaker reflection, its grain, run and fringe, drawn in the footer's band
-/// (`CHIN_HEIGHT` tall, at the window's foot) over its fill and under its words. None with
-/// effects reduced.
+/// the bottom's weaker reflection, its grain, run and fringe, drawn in the foot's band
+/// ([`FOOT_ROOM`] tall, at the window's foot) over the list's fade and under the capsules. None
+/// with effects reduced.
 fn window_light(
     s: &Spectral,
     (width, height): (f32, f32),
@@ -6128,7 +6095,7 @@ fn window_light(
                 .map(|run| bevel_element(s, run, rise, scale, true, height))
                 .collect::<Vec<_>>(),
         );
-    let chin_top = height - CHIN_HEIGHT;
+    let chin_top = height - FOOT_ROOM;
     let share = m.bottom_reflection;
     let reflected = reflected_fringe(&m, width, fringe);
     let bottom = band("window-reflection")
@@ -6142,7 +6109,7 @@ fn window_light(
             bevel(&m, width, share)
                 .iter()
                 .chain(reflected.iter())
-                .map(|run| bevel_element(s, run, rise, scale, false, CHIN_HEIGHT))
+                .map(|run| bevel_element(s, run, rise, scale, false, FOOT_ROOM))
                 .collect::<Vec<_>>(),
         );
     (top, bottom)
@@ -7129,11 +7096,7 @@ impl LauncherView {
             .flex()
             .items_center()
             .gap(px(ROW_GAP))
-            .rounded(px(if spectral.is_some() {
-                SPECTRAL_ROW_RADIUS
-            } else {
-                ROW_RADIUS
-            }))
+            .rounded(px(row_radius(&self.colours)))
             // The selected row's fill and lit top, or the fill under the pointer, easing in and
             // out over 120 ms; in Spectral the selected row is a clean slab of white laid over
             // the glass, a touch more at its top, with a delicate edge (`slab_edge`): no grain
@@ -7288,8 +7251,8 @@ impl LauncherView {
             };
             if self.colours.spectral.is_some() {
                 let surface_opaque = self.colours.fill.opacity(1.0);
-                let cap_h = 3.0_f32.min(self.viewport);
-                let grad_h = 26.0_f32.min((self.viewport - cap_h).max(0.0));
+                let cap_h = FADE_HELD;
+                let grad_h = FOOT_ROOM - cap_h;
                 drawn.push(
                     div()
                         .debug_selector(|| "list-fade-foot".to_string())
@@ -7318,9 +7281,9 @@ impl LauncherView {
             } else {
                 let end = self.colours.fade;
                 let clear = end.opacity(0.0);
-                let at = self.viewport - FADE;
+                let at = self.viewport;
                 drawn.push(
-                    band(at, FADE - FADE_HELD)
+                    band(at, FOOT_ROOM - FADE_HELD)
                         .bg(gpui_kit::linear_gradient(
                             180.,
                             gpui_kit::linear_color_stop(clear, 0.),
@@ -7329,7 +7292,7 @@ impl LauncherView {
                         .into_any_element(),
                 );
                 drawn.push(
-                    band(self.viewport - FADE_HELD, FADE_HELD)
+                    band(self.viewport + FOOT_ROOM - FADE_HELD, FADE_HELD)
                         .bg(end)
                         .into_any_element(),
                 );
@@ -7502,10 +7465,19 @@ pub fn popover_width(width: f32) -> f32 {
     MENU_WIDTH.min((width - 2.0 * MENU_EDGE).max(0.0))
 }
 
+/// A list row's corners, and so the selection slab's: Spectral's, or the other themes'.
+pub fn row_radius(colours: &RowColours) -> f32 {
+    if colours.spectral.is_some() {
+        SPECTRAL_ROW_RADIUS
+    } else {
+        ROW_RADIUS
+    }
+}
+
 /// The list's height in a window of `height`: what the search row, the line under it and the
-/// footer leave.
+/// foot's room leave. The list's own area runs on [`FOOT_ROOM`] further, under the capsules.
 pub fn list_height(height: f32) -> f32 {
-    (height - SEARCH_HEIGHT - 1.0 - CHIN_HEIGHT).max(0.0)
+    (height - SEARCH_HEIGHT - 1.0 - FOOT_ROOM).max(0.0)
 }
 
 /// A favorite in the compact bar: its icon, drawn a step smaller and quieter than a row's so
@@ -7828,7 +7800,7 @@ impl LauncherView {
         let empty_mark = self
             .icons
             .mark(MARK_32, EMPTY_MARK as u32, fill_of(colours.text));
-        let chin = self.chin(light_foot, cx);
+        let chin = foot::band(light_foot, self.chin(cx));
         self.swap_closing();
         // A popover that opened or closed since the last frame starts its transition here,
         // and asks for frames until it is done.
@@ -8331,7 +8303,9 @@ impl LauncherView {
                         .when(listed, |this| this.children(lines)),
                 )
             })
-            .when(!bar && in_subview, |this| this.children(subview_chin))
+            .when(!bar && in_subview, |this| {
+                this.children(subview_chin.map(|row| foot::spacer(row)))
+            })
             .when(!bar && !in_subview, |this| this.child(chin))
             // The window's inner edge (`--bevel-window`), a hairline all the way round, drawn as a
             // one-pixel border so it snaps at every scale, and taking no room.
@@ -8458,18 +8432,12 @@ impl LauncherView {
             .id(id)
             .debug_selector(move || id.to_string())
             .flex_none()
-            .h(px(CONTROL_HEIGHT))
+            .h(px(CAPSULE_CONTROL_HEIGHT))
             .px(px(CONTROL_INSET))
-            // The Actions box runs on past the footer's inset to the action panel's edge, its
-            // words and key where they were.
-            .when(actions, |this| {
-                this.pr(px(CONTROL_INSET + ACTIONS_REACH))
-                    .mr(px(-ACTIONS_REACH))
-            })
             .flex()
             .items_center()
             .gap(px(CHIN_INSET))
-            .rounded(px(CONTROL_RADIUS))
+            .rounded(px(CAPSULE_CONTROL_RADIUS))
             .bg(fill)
             .text_color(ink);
         self.pointed_at(id, element, cx)
@@ -8501,12 +8469,12 @@ impl LauncherView {
             .id(id)
             .debug_selector(move || id.to_string())
             .flex_none()
-            .h(px(CONTROL_HEIGHT))
+            .h(px(CAPSULE_CONTROL_HEIGHT))
             .px(px(CONTROL_INSET))
             .flex()
             .items_center()
             .gap(px(CHIN_INSET))
-            .rounded(px(SPECTRAL_TILE_RADIUS))
+            .rounded(px(CAPSULE_CONTROL_RADIUS))
             .bg(fill)
             .text_size(px(SPECTRAL_META_SIZE))
             .font_weight(weight)
@@ -8531,18 +8499,12 @@ impl LauncherView {
         }
     }
 
-    /// Spectral's footer (SECTION-CE 4.6): the menu button, then the status line or the update
-    /// chip while one shows (no arrow-key hint, D287); on the right `Enter` and what it does on
-    /// the selected row (the
-    /// footer's one loud line), then `Ctrl + K Actions` at the right edge, split by a 1 px rule;
-    /// no Escape hint (D279). The Actions room is kept with nothing to act on and the Enter room
-    /// with nothing selected, so the right edge never moves.
-    fn spectral_chin(
-        &mut self,
-        s: Spectral,
-        light: Option<gpui_kit::Div>,
-        cx: &mut Context<Self>,
-    ) -> gpui_kit::Div {
+    /// Spectral's foot (SECTION-CE 4.6): in the left capsule the menu button, then the status line
+    /// or the update chip while one shows (no arrow-key hint, D287); in the right capsule `Enter`
+    /// and what it does on the selected row (the foot's one loud line), then `Ctrl + K Actions`,
+    /// split by a 1 px rule; no Escape hint (D279). The right capsule hugs what it holds, its
+    /// right edge fixed to the window's, and is not drawn with nothing in it.
+    fn spectral_chin(&mut self, s: Spectral, cx: &mut Context<Self>) -> gpui_kit::Div {
         let colours = self.colours;
         self.hints_drawn.clear();
         let open = self.menu.is_some();
@@ -8579,11 +8541,11 @@ impl LauncherView {
             .id("flashrail-menu")
             .debug_selector(|| "flashrail-menu".to_string())
             .flex_none()
-            .h(px(CONTROL_HEIGHT))
+            .h(px(CAPSULE_CONTROL_HEIGHT))
             .px(px(CONTROL_INSET))
             .flex()
             .items_center()
-            .rounded(px(SPECTRAL_TILE_RADIUS))
+            .rounded(px(CAPSULE_CONTROL_RADIUS))
             .bg(fill);
         let button = self
             .pointed_at("flashrail-menu", button, cx)
@@ -8658,7 +8620,7 @@ impl LauncherView {
             .then(|| {
                 self.hint_element(
                     "footer-actions",
-                    chord.clone(),
+                    chord,
                     "Actions".into(),
                     (colours.footer, FontWeight::NORMAL),
                     Some(|view, _, cx| view.toggle_panel(cx)),
@@ -8674,105 +8636,26 @@ impl LauncherView {
                 .flex_none()
                 .bg(s.border)
         };
-        // A room kept for a hint not drawn now: its width, drawn as nothing and taking no press.
-        let room = |name: &'static str, keys: Vec<String>, words: &'static str| {
-            div()
-                .debug_selector(move || name.to_string())
-                .invisible()
-                .flex_none()
-                .h(px(CONTROL_HEIGHT))
-                .px(px(CONTROL_INSET))
-                .flex()
-                .items_center()
-                .gap(px(CHIN_INSET))
-                .text_size(px(SPECTRAL_META_SIZE))
-                .children(chord_caps(&keys, colours, false))
-                .child(words)
-        };
-        div()
-            .h(px(CHIN_HEIGHT))
-            .flex_none()
-            .relative()
-            .px(px(CHIN_INSET))
-            .flex()
-            .items_center()
-            .gap(px(CHIN_INSET))
-            .bg(colours.chin)
-            .children(light)
+        foot::row()
+            .text_size(px(SPECTRAL_META_SIZE))
+            .text_color(colours.footer)
             .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(1.))
-                    .bg(colours.hairline),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "footer-side".to_string())
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(CHIN_INSET))
+                foot::side(&colours, "footer-side")
                     .child(button)
-                    .children(left),
+                    .children(left.map(|left| foot::words().child(left))),
             )
-            .children({
-                let strip = self.render_widgets_chin(colours);
-                strip.map(|strip| {
-                    div()
-                        .id("footer-widgets-click")
-                        .debug_selector(|| "footer-widgets".to_string())
-                        .flex_none()
-                        .min_w_0()
-                        .flex()
-                        .justify_center()
-                        .cursor_pointer()
-                        .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
-                            guard("open widgets from chin", || {
-                                view.open_widgets(window, cx);
-                            })
-                        }))
-                        .child(strip)
-                })
-            })
-            .child(
-                div()
-                    .debug_selector(|| "footer-keys".to_string())
-                    .map(|d| {
-                        if !self.widgets.prefs.pinned.is_empty() {
-                            d.flex_1()
-                        } else {
-                            d.flex_none()
-                        }
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(CHIN_INSET))
-                    .child(match enter {
-                        Some(enter) => enter.into_any_element(),
-                        None => room("footer-open-room", vec![footer::legend("Enter")], "Open")
-                            .into_any_element(),
-                    })
-                    .when(self.menu.is_none(), |this| {
-                        this.child(split().when(!show_split, |d| d.invisible()))
-                            .child(match actions {
-                                Some(actions) => actions.into_any_element(),
-                                None => {
-                                    room("footer-actions-room", chord, "Actions").into_any_element()
-                                }
-                            })
-                    }),
-            )
+            .children((enter.is_some() || actions.is_some()).then(|| {
+                foot::capsule(&colours, "footer-keys")
+                    .flex_none()
+                    .children(enter)
+                    .children(show_split.then(split))
+                    .children(actions)
+            }))
     }
 
-    /// The footer: the Flashrail menu's button and the status line on the left, the keys somebody
-    /// reaches for on the right; in Spectral, `light` (the bottom bevel's reflection) over its
-    /// band and under its words.
-    fn chin(&mut self, light: Option<gpui_kit::Div>, cx: &mut Context<Self>) -> gpui_kit::Div {
+    /// The foot's capsules: the Flashrail menu's button and the status line on the left, the keys
+    /// somebody reaches for on the right.
+    fn chin(&mut self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let colours = self.colours;
         self.hints_drawn.clear();
         if let Some((front, card)) = &self.card {
@@ -8780,10 +8663,10 @@ impl LauncherView {
                 Button::Confirm => front.confirm.clone(),
                 Button::Cancel => front.cancel.clone(),
             };
-            return self.card_chin(light, focused.into(), cx);
+            return self.card_chin(focused.into(), cx);
         }
         if let Some(s) = colours.spectral {
-            return self.spectral_chin(s, light, cx);
+            return self.spectral_chin(s, cx);
         }
         let open = self.menu.is_some();
         let (fill, _) = self.lit("flashrail-menu", open, cx);
@@ -8794,11 +8677,11 @@ impl LauncherView {
         let button = div()
             .id("flashrail-menu")
             .flex_none()
-            .h(px(CONTROL_HEIGHT))
+            .h(px(CAPSULE_CONTROL_HEIGHT))
             .px(px(CONTROL_INSET))
             .flex()
             .items_center()
-            .rounded(px(CONTROL_RADIUS))
+            .rounded(px(CAPSULE_CONTROL_RADIUS))
             .bg(fill);
         let button = self
             .pointed_at("flashrail-menu", button, cx)
@@ -8868,38 +8751,6 @@ impl LauncherView {
                 cx,
             )
         });
-        // A row with no actions keeps the Actions control's room, drawn as nothing and taking
-        // no press, so Open stays where it is from one row to the next (omitted when menu is open
-        // or when pinned widgets occupy the center of the chin so Open anchors to the right edge).
-        let widgets_strip = self.render_widgets_chin(colours);
-        let actions_room = (self.menu.is_none()
-            && actions_segment.is_none()
-            && open_row.is_some()
-            && widgets_strip.is_none())
-            .then(|| {
-                let caps = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
-                div()
-                    .debug_selector(|| "footer-actions-room".to_string())
-                    .invisible()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(CHIN_INSET))
-                    .child(div().w(px(1.)).h(px(SPLIT_HEIGHT)).flex_none())
-                    .child(
-                        div()
-                            .flex_none()
-                            .h(px(CONTROL_HEIGHT))
-                            .px(px(CONTROL_INSET))
-                            .pr(px(CONTROL_INSET + ACTIONS_REACH))
-                            .mr(px(-ACTIONS_REACH))
-                            .flex()
-                            .items_center()
-                            .gap(px(CHIN_INSET))
-                            .child("Actions")
-                            .child(keycap(caps.join(" "), colours)),
-                    )
-            });
         let split = (open_row.is_some() && actions_segment.is_some()).then(|| {
             div()
                 .debug_selector(|| "footer-split".to_string())
@@ -8908,65 +8759,26 @@ impl LauncherView {
                 .flex_none()
                 .bg(colours.hairline_strong)
         });
-        div()
-            .h(px(CHIN_HEIGHT))
-            .flex_none()
-            .px(px(CHIN_INSET))
-            .flex()
-            .items_center()
-            .gap(px(CHIN_INSET))
-            .bg(colours.chin)
+        // The status line beats the pill; the keys' capsule never shrinks under its keys, and the
+        // status line gives way first.
+        let left = status
+            .map(|status| foot::words().child(status).into_any_element())
+            .or_else(|| pill.map(|pill| pill.into_any_element()));
+        foot::row()
             .text_size(px(META_SIZE))
             .text_color(colours.meta)
-            // Three tracks, as v0.4.8's footer grid: the two sides share what the middle leaves
-            // equally, so a long status line gives way at the window's centre, and the keys'
-            // side never shrinks under its keys.
             .child(
-                div()
-                    .debug_selector(|| "footer-side".to_string())
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(CHIN_INSET))
+                foot::side(&colours, "footer-side")
                     .child(button)
-                    .children(status)
-                    .children(pill),
+                    .children(left),
             )
-            // Whatever is pinned: drawn even with nothing pinned (the default, which draws no
-            // widget), so the middle stays the window's centre.
-            .child(
-                div()
-                    .id("footer-widgets-click")
-                    .debug_selector(|| "footer-widgets".to_string())
+            .children((open_row.is_some() || actions_segment.is_some()).then(|| {
+                foot::capsule(&colours, "footer-keys")
                     .flex_none()
-                    .min_w_0()
-                    .flex()
-                    .justify_center()
-                    .when(widgets_strip.is_some(), |d| {
-                        d.cursor_pointer().on_click(cx.listener(
-                            |view, _: &ClickEvent, window, cx| {
-                                guard("open widgets from chin", || {
-                                    view.open_widgets(window, cx);
-                                })
-                            },
-                        ))
-                    })
-                    .children(widgets_strip),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "footer-keys".to_string())
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(CHIN_INSET))
                     .children(open_row)
                     .children(split)
                     .children(actions_segment)
-                    .children(actions_room),
-            )
+            }))
     }
 
     /// The popover surface the action panel and the Flashrail menu share (`.sill-menu`): the lifted

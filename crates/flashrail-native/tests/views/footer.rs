@@ -772,11 +772,12 @@ fn a_refused_apply_lets_the_updates_row_go(cx: &mut TestAppContext) {
     );
 }
 
-/// The footer's three tracks with nothing pinned, v0.4.8's default: the middle cell drawn
-/// empty at the window's centre, and the status line's side and the keys' side each half of
-/// what it leaves, so a status line longer than its half gives way there.
+/// The foot floats as two capsules in the window's bottom corners, each its margin in from the
+/// edges; a status line too long for the room gives way inside the left capsule and never
+/// reaches the keys' capsule.
 #[gpui::test]
-fn the_footers_middle_cell_is_drawn_empty_at_the_windows_centre(cx: &mut TestAppContext) {
+fn the_foot_floats_as_two_capsules_and_a_long_status_gives_way(cx: &mut TestAppContext) {
+    use flashrail_native::ui::foot::{CAPSULE_EDGE, CAPSULE_HEIGHT};
     let brain = std::sync::Arc::new(FakeBrain::new());
     brain.set_rows(vec![row("app", "Firefox", "", "Application")]);
     brain.set_opened(Ok(Opened {
@@ -784,66 +785,68 @@ fn the_footers_middle_cell_is_drawn_empty_at_the_windows_centre(cx: &mut TestApp
         follow: Follow::Nothing,
     }));
     let mut launcher = open_over(cx, brain);
-    let width = launcher
-        .cx
-        .update(|window, _| f32::from(window.viewport_size().width));
-    let tracks = |launcher: &mut Launcher| {
-        let mut bounds = |name: &'static str| {
-            let found = launcher
-                .cx
-                .debug_bounds(name)
-                .unwrap_or_else(|| panic!("{name} is not drawn"));
-            (f32::from(found.origin.x), f32::from(found.size.width))
-        };
-        (
-            bounds("footer-side"),
-            bounds("footer-widgets"),
-            bounds("footer-keys"),
-        )
-    };
+    let (width, height) = launcher.cx.update(|window, _| {
+        let size = window.viewport_size();
+        (f32::from(size.width), f32::from(size.height))
+    });
     for said in ["nothing said", "a long status line"] {
-        let ((side_x, side), (mid_x, mid), (keys_x, keys)) = tracks(&mut launcher);
-        assert_eq!(mid, 0.0, "{said}: the middle cell holds something");
+        let side = launcher
+            .cx
+            .debug_bounds("footer-side")
+            .expect("the left capsule");
+        let keys = launcher
+            .cx
+            .debug_bounds("footer-keys")
+            .expect("the keys' capsule");
+        let (side_x, side_w) = (f32::from(side.origin.x), f32::from(side.size.width));
+        let (keys_x, keys_w) = (f32::from(keys.origin.x), f32::from(keys.size.width));
         assert!(
-            (mid_x - width / 2.0).abs() < 0.5,
-            "{said}: the middle cell at {mid_x}, not the centre {}",
-            width / 2.0
+            (side_x - CAPSULE_EDGE).abs() < 0.5,
+            "{said}: the left capsule at {side_x}"
         );
         assert!(
-            (side - keys).abs() < 0.5,
-            "{said}: the status side {side} and the keys' side {keys} are not equal halves"
+            (keys_x + keys_w - (width - CAPSULE_EDGE)).abs() < 0.5,
+            "{said}: the keys' capsule ends at {}, not {}",
+            keys_x + keys_w,
+            width - CAPSULE_EDGE
         );
+        for (name, found) in [("left", side), ("keys'", keys)] {
+            let bottom = f32::from(found.origin.y + found.size.height);
+            assert!(
+                (bottom - (height - CAPSULE_EDGE)).abs() < 0.5,
+                "{said}: the {name} capsule's foot at {bottom}"
+            );
+            assert!((f32::from(found.size.height) - CAPSULE_HEIGHT).abs() < 0.5);
+        }
         assert!(
-            ((side_x + side + 8.0) - mid_x).abs() < 0.5,
-            "{said}: the gap left of the middle"
-        );
-        assert!(
-            ((mid_x + mid + 8.0) - keys_x).abs() < 0.5,
-            "{said}: the gap right of the middle"
+            side_x + side_w + CAPSULE_EDGE <= keys_x + 0.5,
+            "{said}: the left capsule runs into the keys' ({side_x} + {side_w}, keys at {keys_x})"
         );
         launcher.pressed("enter");
     }
     assert!(status(&mut launcher).starts_with("a status line"));
 }
 
-/// Open stays where it is whether the selected row has actions or not: a row with none keeps
-/// the Actions control's room, drawn as nothing and taking no press.
+/// The keys' capsule keeps its right edge whether the selected row has actions or not; it hugs
+/// what it holds, so it keeps no empty room for an Actions control not drawn.
 #[gpui::test]
-fn open_keeps_its_place_with_or_without_actions(cx: &mut TestAppContext) {
+fn the_keys_capsule_keeps_its_right_edge_with_or_without_actions(cx: &mut TestAppContext) {
     let brain = std::sync::Arc::new(FakeBrain::new());
     brain.set_rows(vec![
         row("app", "Firefox", "", "Application"),
         row("app", "Files", "", "Application"),
     ]);
     let mut launcher = open_over(cx, brain.clone());
-    let open_at = |launcher: &mut Launcher| {
+    let keys_end = |launcher: &mut Launcher| {
         launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
-        launcher
+        assert!(launcher.cx.debug_bounds("footer-open").is_some(), "Open is offered");
+        let keys = launcher
             .cx
-            .debug_bounds("footer-open")
-            .expect("Open is offered")
+            .debug_bounds("footer-keys")
+            .expect("the keys' capsule");
+        keys.origin.x + keys.size.width
     };
-    let bare = open_at(&mut launcher);
+    let bare = keys_end(&mut launcher);
     assert!(launcher.cx.debug_bounds("footer-actions").is_none());
     brain.set_actions(
         vec![flashrail_core::action::ActionInfo {
@@ -857,16 +860,13 @@ fn open_keeps_its_place_with_or_without_actions(cx: &mut TestAppContext) {
         (String::new(), None),
     );
     launcher.pressed("down");
-    let with = open_at(&mut launcher);
+    let with = keys_end(&mut launcher);
     assert!(launcher.cx.debug_bounds("footer-actions").is_some());
-    assert_eq!(
-        bare.origin.x, with.origin.x,
-        "Open moved as the Actions control came"
-    );
-    let room = launcher.cx.debug_bounds("footer-actions-room");
+    assert_eq!(bare, with, "the keys' capsule's right edge moved as Actions came");
     assert!(
-        room.is_none(),
-        "the room is kept beside a drawn Actions control"
+        launcher.cx.debug_bounds("footer-actions-room").is_none()
+            && launcher.cx.debug_bounds("footer-open-room").is_none(),
+        "an empty room is kept in the capsule"
     );
 }
 

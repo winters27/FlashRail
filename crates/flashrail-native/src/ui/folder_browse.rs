@@ -17,11 +17,12 @@ use gpui_kit::{
 };
 
 use crate::ui::extension::icon::{render_phosphor_mark, validate_raster_bytes_with_dims};
+use crate::ui::foot;
 use crate::ui::glaze;
 use crate::ui::guard::{guard, polled};
 use crate::ui::icons::Held;
 use crate::ui::launcher::{
-    chord_caps, popover_shadow, LauncherMode, LauncherView, RowColours, CHIN_HEIGHT, CONTROL_INSET,
+    chord_caps, popover_shadow, LauncherMode, LauncherView, RowColours, CONTROL_INSET,
     CONTROL_RADIUS, MENU_GLYPH_BOX, MENU_ITEM, MENU_PADDING, MENU_TEXT,
 };
 use crate::ui::wave4c::ReturnTarget;
@@ -3257,7 +3258,6 @@ impl LauncherView {
 
         let left_el: AnyElement = if let Some((msg, is_err)) = status_notice {
             div()
-                .flex_1()
                 .min_w_0()
                 .text_size(px(12.0))
                 .text_color(if is_err {
@@ -3270,7 +3270,6 @@ impl LauncherView {
                 .into_any_element()
         } else {
             div()
-                .flex_1()
                 .min_w_0()
                 .text_size(px(12.0))
                 .text_color(colours.footer)
@@ -3286,24 +3285,11 @@ impl LauncherView {
         };
         let actions_chord = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
 
-        div()
-            .id("fb-chin")
-            .debug_selector(|| "fb-chin".to_string())
-            .h(px(CHIN_HEIGHT))
-            .w_full()
-            .flex_none()
-            .pl(px(16.0))
-            .pr(px(8.0))
-            .bg(colours.chin)
-            .border_t_1()
-            .border_color(colours.hairline)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(10.0))
-            .child(left_el)
-            .child(
-                div()
+        foot::split_row(
+            &colours,
+            ("fb-foot", "fb-keys"),
+            left_el,
+            div()
                     .flex_none()
                     .flex()
                     .items_center()
@@ -3386,8 +3372,9 @@ impl LauncherView {
                                     ),
                             )
                     }),
-            )
-            .into_any_element()
+        )
+        .debug_selector(|| "fb-chin".to_string())
+        .into_any_element()
     }
 
     pub(crate) fn render_folder_browse_popover(
@@ -3582,7 +3569,7 @@ impl LauncherView {
                 div()
                     .absolute()
                     .right(px(16.0))
-                    .bottom(px(CHIN_HEIGHT + 8.0))
+                    .bottom(px(foot::FOOT_ROOM + 8.0))
                     .w(px(ACTION_PANEL_WIDTH))
                     .max_h(px(320.0))
                     .rounded(px(10.0))
@@ -3597,7 +3584,7 @@ impl LauncherView {
             div()
                 .absolute()
                 .right(px(16.0))
-                .bottom(px(CHIN_HEIGHT + 8.0))
+                .bottom(px(foot::FOOT_ROOM + 8.0))
                 .w(px(ACTION_PANEL_WIDTH))
                 .max_h(px(320.0))
                 .rounded(px(10.0))

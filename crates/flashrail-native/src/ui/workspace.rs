@@ -10,7 +10,8 @@ use gpui_kit::{
 };
 
 use crate::ui::guard::{guard, polled};
-use crate::ui::launcher::{chord_caps, LauncherMode, LauncherView, RowColours, CHIN_HEIGHT};
+use crate::ui::foot;
+use crate::ui::launcher::{chord_caps, LauncherMode, LauncherView, RowColours};
 
 /// State for the embedded Save Workspace naming prompt.
 #[derive(Default)]
@@ -352,25 +353,15 @@ impl LauncherView {
                     ),
             );
 
-        let chin = div()
-            .h(px(CHIN_HEIGHT))
-            .w_full()
-            .flex_none()
-            .px(px(16.0))
-            .bg(colours.chin)
-            .border_t_1()
-            .border_color(colours.hairline)
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(colours.meta)
-                    .child("Type a name above and press Enter"),
-            )
-            .child(
-                div()
+        let chin = foot::spacer(foot::split_row(
+            &colours,
+            ("workspace-foot", "workspace-keys"),
+            div()
+                .truncate()
+                .text_size(px(11.5))
+                .text_color(colours.meta)
+                .child("Type a name above and press Enter"),
+            div()
                     .flex()
                     .items_center()
                     .gap(px(12.0))
@@ -401,7 +392,7 @@ impl LauncherView {
                             )
                             .children(chord_caps(&["Esc".to_string()], colours, false)),
                     ),
-            );
+        ));
 
         div()
             .flex_1()

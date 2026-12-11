@@ -275,25 +275,6 @@ pub fn glaze(p: Palette) -> crate::ui::glaze::Glaze {
     }
 }
 
-/// The footer's recessed band: black over the surface.
-pub fn chin(light: bool) -> Hsla {
-    hsla(0., 0., 0., if light { 0.045 } else { 0.16 })
-}
-
-/// What the list fades into where it meets the footer: the window's surface with the footer's
-/// band laid on it, at the surface's own opacity over the backdrop.
-pub fn fade(p: Palette, glass: f32) -> Hsla {
-    let surface = window_fill(p, glass).to_rgb();
-    let shade = 1.0 - chin(p.light).a;
-    gpui_kit::Rgba {
-        r: surface.r * shade,
-        g: surface.g * shade,
-        b: surface.b * shade,
-        a: surface.a,
-    }
-    .into()
-}
-
 /// A colour written as `0xRRGGBB`, opaque.
 fn hex(rgb: u32) -> Hsla {
     gpui_kit::rgb(rgb).into()
@@ -414,7 +395,7 @@ pub fn spectral_colours_with_glass(
     let clear = hsla(0., 0., 0., 0.);
     let white = |alpha| hsla(0., 0., 1., alpha);
     let surface = hex(SPECTRAL_SURFACE);
-    let chin = step(0x0d0d0f, DARKER_STEP);
+    let fade = step(0x0d0d0f, DARKER_STEP);
     let (text_1, text_2) = (hex(0xf2f2f4), hex(0xa8a8ae));
     let hover = step(0x1a1a1d, LIGHTER_STEP);
     let flat = |colour: Hsla| (colour, colour);
@@ -430,7 +411,6 @@ pub fn spectral_colours_with_glass(
         chip: s.elevated,
         knob_on: surface,
         thumb: s.border,
-        chin,
         hairline_strong: s.border,
         menu_fill: s.elevated,
         menu_edge: s.border,
@@ -468,7 +448,7 @@ pub fn spectral_colours_with_glass(
         } else {
             surface
         },
-        fade: chin,
+        fade,
         text: text_1,
         lead: s.heading,
         hairline: step(0x1f1f22, LIGHTER_STEP),
@@ -526,7 +506,7 @@ pub fn row_colours(theme: flashrail_core::preferences::Theme, glass: f32) -> Row
     RowColours {
         light,
         fill: window_fill(p, glass),
-        fade: fade(p, glass),
+        fade: window_fill(p, glass),
         text: text(light),
         lead: text_muted(light),
         hairline: hairline(light),
@@ -560,7 +540,6 @@ pub fn row_colours(theme: flashrail_core::preferences::Theme, glass: f32) -> Row
         chip: ink(light, 0.07),
         knob_on: core_background(p),
         thumb: ink(light, 0.16),
-        chin: chin(light),
         hairline_strong: ink(light, if light { 0.16 } else { 0.12 }),
         menu_fill: menu_fill(p),
         menu_edge: black(if light { 0.12 } else { 0.45 }),

@@ -18,10 +18,11 @@ use gpui_kit::{
 use serde_json::{json, Value};
 
 use crate::ui::extension::icon::render_phosphor_mark;
+use crate::ui::foot;
 use crate::ui::glaze;
 use crate::ui::guard::{guard, polled};
 use crate::ui::launcher::{
-    popover_shadow, LauncherMode, LauncherView, RowColours, CHIN_HEIGHT, SEARCH_HEIGHT,
+    popover_shadow, LauncherMode, LauncherView, RowColours, SEARCH_HEIGHT,
 };
 use crate::ui::settings::tokens::SettingsTokens;
 
@@ -1618,7 +1619,7 @@ impl LauncherView {
         let header_h = 34.0;
         let footer_h = if show_filter { 32.0 } else { 0.0 };
         let min_top = SEARCH_HEIGHT + 10.0;
-        let space_below = (frame_height - CHIN_HEIGHT - trigger_bottom - 14.0).max(0.0);
+        let space_below = (frame_height - foot::FOOT_ROOM - trigger_bottom - 14.0).max(0.0);
         let space_above = (trigger_top - 6.0 - min_top).max(0.0);
         let open_below = space_below >= 180.0 || space_below >= space_above;
         let side_cap = (viewport - 24.0).clamp(150.0, 296.0);
@@ -1774,7 +1775,7 @@ impl LauncherView {
 
         let top_y = if open_below {
             (trigger_bottom + 6.0)
-                .min(frame_height - CHIN_HEIGHT - fixed_h - 10.0)
+                .min(frame_height - foot::FOOT_ROOM - fixed_h - 10.0)
                 .max(min_top)
         } else {
             (trigger_top - 6.0 - fixed_h).max(min_top)

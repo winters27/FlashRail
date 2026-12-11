@@ -21,11 +21,12 @@ use gpui_kit::{
 };
 
 use crate::ui::extension::icon::render_phosphor_mark;
+use crate::ui::foot;
 use crate::ui::glaze;
 use crate::ui::guard::{guard, polled};
 use crate::ui::icons::Icons;
 use crate::ui::launcher::{
-    chord_caps, popover_shadow, LauncherMode, LauncherView, RowColours, CHIN_HEIGHT, CONTROL_INSET,
+    chord_caps, popover_shadow, LauncherMode, LauncherView, RowColours, CONTROL_INSET,
     CONTROL_RADIUS, MENU_GLYPH_BOX, MENU_ITEM, MENU_PADDING, MENU_TEXT, ROW_HEIGHT,
     SEPARATOR_MARGIN_Y, SPECTRAL_TILE_RADIUS, TILE,
 };
@@ -385,34 +386,22 @@ fn wave4c_chin(
         right_row = right_row.child(item);
     }
 
-    div()
-        .h(px(CHIN_HEIGHT))
-        .w_full()
-        .flex_none()
-        .pl(px(16.0))
-        .pr(px(10.0))
-        .bg(colours.chin)
-        .border_t_1()
-        .border_color(colours.hairline)
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(12.0))
-        .child(
-            div()
-                .min_w_0()
-                .flex_1()
-                .text_size(px(12.0))
-                .text_color(if left_emph {
-                    colours.text
-                } else {
-                    colours.meta
-                })
-                .truncate()
-                .child(left),
-        )
-        .child(right_row)
-        .into_any_element()
+    foot::spacer(foot::split_row(
+        colours,
+        ("w4c-foot", "w4c-keys"),
+        div()
+            .min_w_0()
+            .text_size(px(12.0))
+            .text_color(if left_emph {
+                colours.text
+            } else {
+                colours.meta
+            })
+            .truncate()
+            .child(left),
+        right_row,
+    ))
+    .into_any_element()
 }
 
 fn wave4c_tile(mark: &str, colours: &RowColours, icons: &mut Icons) -> AnyElement {
@@ -4919,7 +4908,7 @@ impl LauncherView {
             div()
                 .absolute()
                 .right(px(10.0))
-                .bottom(px(CHIN_HEIGHT + 6.0))
+                .bottom(px(foot::FOOT_ROOM + 6.0))
                 .w(px(300.0))
                 .max_h(px(310.0))
                 .overflow_hidden()

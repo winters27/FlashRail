@@ -97,7 +97,7 @@ fn the_card_draws_over_a_scrim_with_cancel_focused(cx: &mut TestAppContext) {
     let window = launcher.cx.update(|window, _| window.viewport_size());
     assert_eq!(
         f32::from(scrim.size.height),
-        f32::from(window.height) - flashrail_native::ui::launcher::CHIN_HEIGHT,
+        f32::from(window.height) - flashrail_native::ui::foot::FOOT_ROOM,
         "the scrim covers the footer, or leaves part of the list"
     );
     assert_eq!(launcher.painted_fills("card-scrim"), vec![inks.scrim]);

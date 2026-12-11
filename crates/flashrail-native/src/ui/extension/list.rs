@@ -342,7 +342,7 @@ impl LauncherView {
             .w_full()
             .h(px(LIST_ROW_HEIGHT))
             .px(px(10.0))
-            .rounded(px(7.0))
+            .rounded(px(crate::ui::launcher::row_radius(colours)))
             .bg(bg)
             .border_1()
             .border_color(border_color)

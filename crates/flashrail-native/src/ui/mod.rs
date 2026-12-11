@@ -15,6 +15,7 @@ pub mod engines;
 pub mod events;
 pub mod extension;
 pub mod fold;
+pub mod foot;
 pub mod folder_browse;
 pub mod glaze;
 pub mod grain;

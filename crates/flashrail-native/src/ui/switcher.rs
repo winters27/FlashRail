@@ -18,7 +18,8 @@ use gpui_kit::{
 
 use crate::ui::guard::{guard, polled};
 use crate::ui::icons::Held;
-use crate::ui::launcher::{chord_caps, LauncherMode, LauncherView, RowColours, CHIN_HEIGHT};
+use crate::ui::foot;
+use crate::ui::launcher::{chord_caps, LauncherMode, LauncherView, RowColours};
 
 const ROW_HEIGHT: f32 = 44.0;
 const ROW_GAP: f32 = 2.0;
@@ -828,29 +829,19 @@ impl LauncherView {
         colours: &RowColours,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        div()
-            .flex_none()
-            .h(px(CHIN_HEIGHT))
-            .w_full()
-            .px(px(14.0))
-            .border_t_1()
-            .border_color(colours.hairline)
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(colours.meta)
-                    .truncate()
-                    .child(if self.status.is_empty() {
-                        "Window Switcher".to_string()
-                    } else {
-                        self.status.clone()
-                    }),
-            )
-            .child(
-                div()
+        foot::split_row(
+            colours,
+            ("switcher-foot", "switcher-keys"),
+            div()
+                .text_size(px(11.5))
+                .text_color(colours.meta)
+                .truncate()
+                .child(if self.status.is_empty() {
+                    "Window Switcher".to_string()
+                } else {
+                    self.status.clone()
+                }),
+            div()
                     .flex()
                     .items_center()
                     .gap(px(12.0))
@@ -891,8 +882,8 @@ impl LauncherView {
                                 false,
                             )),
                     ),
-            )
-            .into_any_element()
+        )
+        .into_any_element()
     }
 
     pub(crate) fn render_switcher(

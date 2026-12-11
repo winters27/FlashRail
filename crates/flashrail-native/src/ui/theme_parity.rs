@@ -743,7 +743,6 @@ fn the_launchers_colours_are_v048s_tokens_on_every_theme_and_glass() {
                 s.colour("--accent-bright"),
             ),
             ("a switch's knob", c.knob_on, s.colour("--core-background")),
-            ("the footer's band", c.chin, s.colour("--chin")),
             // The menu's lift over a whole base: opaque at every glass strength, where the
             // stylesheet's base is 92 % (the departure is asserted in the next case).
             (
@@ -968,14 +967,8 @@ fn the_colours_drawn_otherwise_are_the_ones_chosen() {
             assert_eq!(raised, crate::ui::paint::keycap(false), "{name}");
             assert_eq!(c.keycap_drop_raised, c.keycap_drop, "{name}");
         }
-        // The surface with the footer's band laid on it, at the surface's opacity.
-        let fill = s.colour("--window-fill");
-        let shade = 1.0 - s.colour("--chin")[3];
-        same(
-            "the fade",
-            drawn(c.fade),
-            [fill[0] * shade, fill[1] * shade, fill[2] * shade, fill[3]],
-        );
+        // The page the list runs on under the foot's capsules.
+        same("the fade", drawn(c.fade), s.colour("--window-fill"));
         // A keycap's face is its radial gradient: the same ellipse, the same two stops.
         let crate::ui::paint::Layer::Radial {
             radii,
@@ -1270,8 +1263,7 @@ fn the_spectral_colours_are_its_tokens() {
         let surface = s.colour("--surface");
         let on_surface = |colour: Hsla| laid(drawn(colour), surface);
         let laid_pairs = [
-            ("the footer's band", c.chin, "--chin"),
-            ("the fade into the footer", c.fade, "--chin"),
+            ("the fade under the foot", c.fade, "--chin"),
             ("the line under the search row", c.hairline, "--hairline"),
             ("the selected row, flat", c.selected, "--selected-fill"),
             ("a row under the pointer", c.hover, "--hover-fill"),
@@ -1382,6 +1374,9 @@ fn the_spectral_colours_are_its_tokens() {
         ("--tile-radius", m.radii.tile),
         ("--popover-radius", m.radii.popover),
         ("--key-radius", m.radii.key),
+        ("--capsule-radius", crate::ui::foot::CAPSULE_RADIUS),
+        ("--capsule-control-radius", crate::ui::foot::CAPSULE_CONTROL_RADIUS),
+        ("--foot-room", crate::ui::foot::FOOT_ROOM),
     ];
     let wrong: Vec<String> = numbers
         .into_iter()

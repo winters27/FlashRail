@@ -36,7 +36,8 @@ use gpui_kit::{
 
 use crate::ui::extension::icon::{render_phosphor_mark, validate_raster_bytes_with_dims};
 use crate::ui::guard::{guard, polled};
-use crate::ui::launcher::{chord_caps, LauncherMode, LauncherView, RowColours, CHIN_HEIGHT};
+use crate::ui::foot;
+use crate::ui::launcher::{chord_caps, LauncherMode, LauncherView, RowColours};
 
 const ROW_HEIGHT: f32 = 58.0;
 const ROW_GAP: f32 = 3.0;
@@ -2873,7 +2874,6 @@ impl LauncherView {
             .flatten();
         let left_summary: AnyElement = if let Some(prompt) = armed_browse_prompt {
             div()
-                .flex_1()
                 .min_w_0()
                 .text_size(px(11.5))
                 .text_color(red_ink)
@@ -2882,7 +2882,6 @@ impl LauncherView {
                 .into_any_element()
         } else if !self.status.is_empty() {
             div()
-                .flex_1()
                 .min_w_0()
                 .text_size(px(11.5))
                 .text_color(colours.text)
@@ -2891,7 +2890,6 @@ impl LauncherView {
                 .into_any_element()
         } else if let Some(err) = error {
             div()
-                .flex_1()
                 .min_w_0()
                 .text_size(px(11.5))
                 .text_color(red_ink)
@@ -2902,7 +2900,6 @@ impl LauncherView {
             let count_text = format!("{} of {} extensions", b.matched, b.total);
             let hidden = b.hidden;
             div()
-                .flex_1()
                 .min_w_0()
                 .flex()
                 .items_center()
@@ -2965,7 +2962,6 @@ impl LauncherView {
                 .into_any_element()
         } else {
             div()
-                .flex_1()
                 .min_w_0()
                 .text_size(px(11.5))
                 .text_color(colours.meta)
@@ -3157,20 +3153,12 @@ impl LauncherView {
                 .into_any_element()
         };
 
-        let chin = div()
-            .h(px(CHIN_HEIGHT))
-            .w_full()
-            .flex_none()
-            .px(px(16.0))
-            .bg(colours.chin)
-            .border_t_1()
-            .border_color(colours.hairline)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .child(left_summary)
-            .child(browse_right);
+        let chin = foot::spacer(foot::split_row(
+            &colours,
+            ("store-foot", "store-keys"),
+            left_summary,
+            browse_right,
+        ));
 
         div()
             .flex_1()
@@ -4341,26 +4329,15 @@ impl LauncherView {
         } else {
             "Screenshot preview".to_string()
         };
-        div()
-            .h(px(CHIN_HEIGHT))
-            .w_full()
-            .flex_none()
-            .px(px(16.0))
-            .bg(colours.chin)
-            .border_t_1()
-            .border_color(colours.hairline)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(colours.meta)
-                    .child(left_label),
-            )
-            .child(
-                div()
+        foot::spacer(foot::split_row(
+            &colours,
+            ("store-lightbox-foot", "store-lightbox-keys"),
+            div()
+                .truncate()
+                .text_size(px(11.5))
+                .text_color(colours.meta)
+                .child(left_label),
+            div()
                     .flex_none()
                     .flex()
                     .items_center()
@@ -4436,8 +4413,8 @@ impl LauncherView {
                             )
                             .children(chord_caps(&["Esc".to_string()], colours, false)),
                     ),
-            )
-            .into_any_element()
+        ))
+        .into_any_element()
     }
 
     #[inline(never)]
@@ -4495,7 +4472,6 @@ impl LauncherView {
                 .into_any_element()
         } else if let Some(other) = other_busy {
             div()
-                .flex_1()
                 .min_w_0()
                 .text_size(px(11.5))
                 .text_color(colours.info)
@@ -4504,7 +4480,6 @@ impl LauncherView {
                 .into_any_element()
         } else if snap.remove_armed {
             div()
-                .flex_1()
                 .min_w_0()
                 .text_size(px(11.5))
                 .text_color(danger_ink(&colours))
@@ -4513,7 +4488,6 @@ impl LauncherView {
                 .into_any_element()
         } else if !self.status.is_empty() {
             div()
-                .flex_1()
                 .min_w_0()
                 .text_size(px(11.5))
                 .text_color(colours.text)
@@ -4698,21 +4672,13 @@ impl LauncherView {
                 .into_any_element()
         };
 
-        div()
-            .h(px(CHIN_HEIGHT))
-            .w_full()
-            .flex_none()
-            .px(px(16.0))
-            .bg(colours.chin)
-            .border_t_1()
-            .border_color(colours.hairline)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .child(left_footer)
-            .child(detail_right)
-            .into_any_element()
+        foot::spacer(foot::split_row(
+            &colours,
+            ("store-detail-foot", "store-detail-keys"),
+            left_footer,
+            detail_right,
+        ))
+        .into_any_element()
     }
 
     #[inline(never)]
@@ -5063,7 +5029,6 @@ impl LauncherView {
                 msg
             };
             div()
-                .flex_1()
                 .min_w_0()
                 .flex()
                 .items_center()
@@ -5090,7 +5055,6 @@ impl LauncherView {
                 .into_any_element()
         } else if !self.status.is_empty() {
             div()
-                .flex_1()
                 .min_w_0()
                 .text_size(px(11.5))
                 .text_color(red_ink)
@@ -5105,21 +5069,11 @@ impl LauncherView {
                 .into_any_element()
         };
 
-        let chin = div()
-            .h(px(CHIN_HEIGHT))
-            .w_full()
-            .flex_none()
-            .px(px(16.0))
-            .bg(colours.chin)
-            .border_t_1()
-            .border_color(colours.hairline)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .child(left_status)
-            .child(
-                div()
+        let chin = foot::spacer(foot::split_row(
+            &colours,
+            ("store-review-foot", "store-review-keys"),
+            left_status,
+            div()
                     .flex_none()
                     .flex()
                     .items_center()
@@ -5199,7 +5153,7 @@ impl LauncherView {
                                 )
                             }),
                     ),
-            );
+        ));
 
         div()
             .flex_1()

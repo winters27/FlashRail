@@ -422,7 +422,7 @@ fn the_selected_row_is_a_clean_slab_with_a_delicate_edge_and_no_light_of_its_own
         .debug_bounds("window-light")
         .expect("the window's light");
     let chin_top = f32::from(window.origin.y + window.size.height)
-        - flashrail_native::ui::launcher::CHIN_HEIGHT;
+        - flashrail_native::ui::foot::FOOT_ROOM;
     let on_rows: Vec<_> = grains
         .iter()
         .filter(|(at, _)| at.y + at.side > rows_top && at.y < chin_top)
@@ -520,7 +520,7 @@ fn the_window_is_lit_at_the_top_bevels_head_with_a_weaker_reflection_below(
     assert!(
         lower
             .iter()
-            .all(|(at, _)| at.y >= bottom - flashrail_native::ui::launcher::CHIN_HEIGHT),
+            .all(|(at, _)| at.y >= bottom - flashrail_native::ui::foot::FOOT_ROOM),
         "the reflection's grain outside the footer's band"
     );
     assert!(
@@ -659,28 +659,26 @@ fn the_hints_pair_each_key_with_its_word_and_no_arrow_hint_is_drawn(cx: &mut Tes
     );
     assert_eq!(words(&empty, "footer-esc"), None, "an Escape hint is drawn");
     assert!(launcher.cx.debug_bounds("footer-esc").is_none());
-    // Enter, then Actions at the right edge, the room for Actions kept with nothing to act on.
+    // Enter, then Actions at the keys' capsule's right end, inset by the capsule's padding and
+    // its 1 px edge; with nothing to act on Enter is the capsule's last control instead.
     let open = launcher
         .cx
         .debug_bounds("footer-open")
         .expect("the Enter hint");
-    let actions = launcher
+    let last = launcher
         .cx
         .debug_bounds("footer-actions")
-        .or_else(|| launcher.cx.debug_bounds("footer-actions-room"))
-        .expect("the Actions hint or its room");
-    assert!(
-        open.origin.x < actions.origin.x,
-        "Enter is not before Actions"
-    );
+        .unwrap_or(open);
+    assert!(open.origin.x <= last.origin.x, "Enter is not before Actions");
     let keys = launcher
         .cx
         .debug_bounds("footer-keys")
         .expect("the footer's keys");
-    assert_eq!(
-        actions.origin.x + actions.size.width,
-        keys.origin.x + keys.size.width,
-        "Actions is not at the right edge"
+    let inset =
+        f32::from(keys.origin.x + keys.size.width) - f32::from(last.origin.x + last.size.width);
+    assert!(
+        (inset - (flashrail_native::ui::foot::CAPSULE_PAD + 1.0)).abs() < 0.5,
+        "the last key control sits {inset} px in from its capsule's end"
     );
     launcher.pressed("enter");
     let said = hints(&mut launcher);

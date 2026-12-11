@@ -5956,6 +5956,30 @@ if (tracked.status !== 0) {
 }
 
 /*
+ * The launcher's foot floats in capsules (`ui/foot.rs`): no view lays out a full-width footer
+ * band by the old chin's height. Its name stays gone so nothing is sized off a bar that is not
+ * drawn; heights and anchors take `foot::FOOT_ROOM` / `foot::foot_anchor()`.
+ */
+{
+  const banned = /\bCHIN_HEIGHT\b/;
+  const self = /^\s*(\/\/|\*|\/\*)/;
+  for (const file of walked(NATIVE_CRATE)) {
+    const path = file.split(sep).join("/");
+    if (extname(path) !== ".rs") continue;
+    readFileSync(file, "utf8")
+      .split(/\r?\n/)
+      .forEach((text, at) => {
+        if (banned.test(text) && !self.test(text)) {
+          fail(path, at + 1, "sizes something off `CHIN_HEIGHT`; the foot is `foot::FOOT_ROOM`");
+        }
+      });
+  }
+  if (!banned.test("let h = CHIN_HEIGHT + 8.0;") || banned.test("let h = FOOT_ROOM;")) {
+    fail("scripts/verify-source.mjs", null, "the foot-height rule no longer tells the two apart (self-test)");
+  }
+}
+
+/*
  * The tray's mark follows the taskbar: the session's settings-broadcast arm and its
  * display-change arm each ask the platform to follow it, and the platform loads the mark at the
  * size it asked for, never `None` (which loads the 32 px default for Windows to scale down).

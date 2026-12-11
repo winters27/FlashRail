@@ -1621,10 +1621,13 @@
   --bevel-thickness: 1px;
   --selected-opacity: 0.075;
   --selected-edge: 0.06;
-  --row-radius: 6px;
+  --row-radius: 10px;
   --tile-radius: 6px;
   --popover-radius: 10px;
   --key-radius: 4px;
+  --capsule-radius: 15px;
+  --capsule-control-radius: 12px;
+  --foot-room: 46px;
   --text-row-meta: 13px;
 }
 
