@@ -5335,10 +5335,9 @@ fn serve_recording(presenter: &mut Presenter, cx: &mut AsyncApp) {
             .countdown
             .is_some_and(|c| c.kind == CountdownKind::Recording)
         || presenter.recording_poll_armed
-        || presenter.interactive_quitting
         || presenter
             .core
-            .is_some_and(|c| c.recording.is_quitting());
+            .is_some_and(|core| waiting_to_quit(presenter, core));
     if !active {
         return;
     }
@@ -5502,19 +5501,25 @@ fn sync_recording_ui(presenter: &mut Presenter, cx: &mut AsyncApp) {
                 presenter.last_record_failed = Some(err.clone());
                 notify(presenter, "FlashRail: recording failed", err, true);
             }
-            if presenter.interactive_quitting || core.recording.is_quitting() {
+            if waiting_to_quit(presenter, core) {
                 presenter.interactive_quitting = false;
                 presenter.send.send(Command::Quit { restart: false });
             }
         }
         RecordPhase::Idle | RecordPhase::Done { .. } => {
             close_recording_ui(presenter);
-            if presenter.interactive_quitting || core.recording.is_quitting() {
+            if waiting_to_quit(presenter, core) {
                 presenter.interactive_quitting = false;
                 presenter.send.send(Command::Quit { restart: false });
             }
         }
     }
+}
+
+/// A quit held back for a recording to finish, and not yet sent: once `Command::Quit` is
+/// queued, the recording service's own quitting flag stays raised and must not send it again.
+fn waiting_to_quit(presenter: &Presenter, core: &flashrail_core::core::Core) -> bool {
+    !presenter.send.quit_asked() && (presenter.interactive_quitting || core.recording.is_quitting())
 }
 
 /// Closes any open glass tray menu and native fallback menu.
