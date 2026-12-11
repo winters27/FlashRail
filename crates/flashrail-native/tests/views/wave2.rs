@@ -257,7 +257,7 @@ fn save_workspace_validates_empty_name_clears_error_on_edit_and_commits(cx: &mut
 fn widgets_board_supports_keyboard_pinning_and_stays_quiet_when_hidden(cx: &mut TestAppContext) {
     let brain = Arc::new(FakeBrain::new());
     let mut prefs = Widgets::default();
-    prefs.pinned = vec!["clock".into(), "weather".into()];
+    prefs.place.name = "Seattle".into();
     brain.set_widgets_prefs(prefs);
     brain.set_world_clocks(vec![(
         "London".into(),
@@ -281,7 +281,7 @@ fn widgets_board_supports_keyboard_pinning_and_stays_quiet_when_hidden(cx: &mut 
     }));
     let mut launcher = open_over(cx, brain);
 
-    // Pinned widgets are loaded into the launcher chin cache once summoned.
+    // The default row's cards are read once summoned, the weather for its named place.
     assert!(launcher.view.read_with(launcher.cx, |v, _| v
         .widgets()
         .prefs

@@ -662,7 +662,7 @@ pub struct LauncherView {
     fold_open: bool,
     /// The launcher lost the keyboard to a window that is not Flashrail's while the blur guard
     /// kept it up: its bar alone shows, its text and rows kept, until it is in front again.
-    away: bool,
+    pub(crate) away: bool,
     /// What a fold that is closing the results leaves on screen until the window is the bar's
     /// height: the rows, drawn as they were, so nothing vanishes in one frame.
     closing: Option<Closing>,
@@ -2157,10 +2157,10 @@ impl LauncherView {
             self.read_keys(cx);
         }
         self.brain.summon_checks();
-        self.arm_widgets_tick(cx);
-        if !self.widgets.prefs.pinned.is_empty() || matches!(self.mode, LauncherMode::Widgets(_)) {
-            self.refresh_widgets(cx);
+        if !self.shows_changed(cx) {
+            self.arm_widgets_tick(cx);
         }
+        self.refresh_widgets(cx);
         match &self.mode {
             LauncherMode::Clipboard(state) => {
                 if state.missed_refresh {
@@ -2626,6 +2626,7 @@ impl LauncherView {
         self.countdown = None;
         // Nothing is said while it is away, and what it says when it is next up is said then.
         self.up = false;
+        self.shows_changed(cx);
         self.images_in_use
             .store(false, std::sync::atomic::Ordering::SeqCst);
         // A trim for low memory that came while it was up lets go now.
@@ -3571,6 +3572,7 @@ impl LauncherView {
     /// leaves the results on screen for the fold to shrink over, and reads the favorites again,
     /// as a pin made in this summon is in the bar when it closes.
     pub(crate) fn settle(&mut self, cx: &mut Context<Self>) -> bool {
+        self.shows_changed(cx);
         if self.compact.is_none() {
             return false;
         }
@@ -3905,6 +3907,36 @@ impl LauncherView {
         self.row_at_mouse(window)
     }
 
+    /// Where the list starts down the window now: [`list_top`] with the widget row as it shows.
+    pub(crate) fn list_top(&self) -> f32 {
+        list_top(self.widgets.shown)
+    }
+
+    /// The widget row: Flashrail's own cards drawn from their feeds, laid on the slab's grid.
+    fn widget_row(&self) -> gpui_kit::Div {
+        let inks = crate::ui::cards::inks(&self.colours);
+        let feeds = crate::ui::cards::Feeds {
+            world: &self.widgets.world,
+            weather: self.widgets.weather.as_ref(),
+            weather_loading: self.widgets.weather_loading,
+            place_named: !self.widgets.prefs.place.name.is_empty(),
+            seconds: self.widgets.prefs.seconds,
+        };
+        let cards = self
+            .row_cards()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(at, card)| {
+                let content = crate::ui::cards::built_in(&card.id, &inks, &feeds)?;
+                let face = crate::ui::cards::surface(&inks, false)
+                    .debug_selector(move || format!("card-{at}"))
+                    .children(content);
+                Some((card, face))
+            })
+            .collect();
+        crate::ui::cards::row(cards, self.list_width)
+    }
+
     /// The row the mouse is over by the list's geometry alone: the one source of which row the
     /// pointer is on, for the row lit under it and the row it last moved over, so the two cannot
     /// name different rows where the drawn hitboxes are snapped to device pixels and the rows'
@@ -3914,7 +3946,7 @@ impl LauncherView {
             return None;
         }
         let at = window.mouse_position();
-        let (x, y) = (f32::from(at.x), f32::from(at.y) - SEARCH_HEIGHT - 1.0);
+        let (x, y) = (f32::from(at.x), f32::from(at.y) - self.list_top());
         let width = f32::from(window.viewport_size().width);
         if x < LIST_INSET || x >= width - LIST_INSET || y < 0.0 || y >= self.viewport {
             return None;
@@ -7391,7 +7423,7 @@ impl LauncherView {
     fn track_pressed(&mut self, y: f32, cx: &mut Context<Self>) {
         self.track_presses += 1;
         let press = self.track_presses;
-        let at = y - SEARCH_HEIGHT - 1.0;
+        let at = y - self.list_top();
         self.track_held = Some((press, at));
         if !self.track_paged() {
             return;
@@ -7474,10 +7506,16 @@ pub fn row_radius(colours: &RowColours) -> f32 {
     }
 }
 
-/// The list's height in a window of `height`: what the search row, the line under it and the
-/// foot's room leave. The list's own area runs on [`FOOT_ROOM`] further, under the capsules.
-pub fn list_height(height: f32) -> f32 {
-    (height - SEARCH_HEIGHT - 1.0 - FOOT_ROOM).max(0.0)
+/// Where the list starts down the window: under the search row and its line, and under the
+/// widget row when it shows.
+pub fn list_top(row_shown: bool) -> f32 {
+    SEARCH_HEIGHT + 1.0 + if row_shown { crate::ui::cards::ROW_BAND } else { 0.0 }
+}
+
+/// The list's height in a window of `height` with the list starting at `top`: what is left above
+/// the foot's room. The list's own area runs on [`FOOT_ROOM`] further, under the capsules.
+pub fn list_height(height: f32, top: f32) -> f32 {
+    (height - top - FOOT_ROOM).max(0.0)
 }
 
 /// A favorite in the compact bar: its icon, drawn a step smaller and quieter than a row's so
@@ -7662,7 +7700,7 @@ impl LauncherView {
         }
         let bar = self.bar_only(cx) && self.closing.is_none();
         let frame_height = self.frame_height(window, cx);
-        let viewport = list_height(frame_height);
+        let viewport = list_height(frame_height, self.list_top());
         if viewport != self.viewport {
             self.viewport = viewport;
             self.scroll_top = list::wheeled(&self.lines, self.scroll_top, 0.0, viewport);
@@ -7801,6 +7839,7 @@ impl LauncherView {
             .icons
             .mark(MARK_32, EMPTY_MARK as u32, fill_of(colours.text));
         let chin = foot::band(light_foot, self.chin(cx));
+        let widget_row = self.widgets.shown.then(|| self.widget_row());
         self.swap_closing();
         // A popover that opened or closed since the last frame starts its transition here,
         // and asks for frames until it is done.
@@ -8207,6 +8246,7 @@ impl LauncherView {
             .when(!bar, |this| {
                 this.child(div().h(px(1.)).w_full().flex_none().bg(colours.hairline))
             })
+            .when(!bar && !in_subview, |this| this.children(widget_row))
             .when(!bar && in_subview, |this| this.children(subview_body))
             .when(!bar && !in_subview, |this| {
                 this.child(

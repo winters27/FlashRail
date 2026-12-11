@@ -9,7 +9,8 @@
 use std::time::Duration;
 
 use flashrail_core::launcher::keys::KeyInput;
-use flashrail_core::preferences::Widgets as WidgetsPrefs;
+use flashrail_core::preferences::{RowCard, Widgets as WidgetsPrefs};
+use flashrail_core::widgets::row::{self as row_ids, Shown};
 use flashrail_core::weather::Weather;
 use flashrail_core::zones::Reading;
 use gpui_kit::{
@@ -32,6 +33,12 @@ const WIDGET_IDS: [&str; 3] = [WIDGET_CLOCK, WIDGET_WORLD, WIDGET_WEATHER];
 #[derive(Default)]
 pub struct WidgetsCache {
     pub prefs: WidgetsPrefs,
+    /// `prefs` has been read from the brain at least once, so the row they name is the one
+    /// saved and not the default's.
+    pub loaded: bool,
+    /// The row under the search field is showing: what the list's top, the feeds and the tick
+    /// key on. Changed only by [`LauncherView::shows_changed`].
+    pub shown: bool,
     pub world: Vec<(String, Option<Reading>)>,
     pub weather: Option<Result<Weather, String>>,
     pub weather_loading: bool,
@@ -295,7 +302,7 @@ fn tile_header_glyph(id: &'static str, colour: Hsla) -> impl IntoElement {
 }
 
 /// Crisp monochrome vector weather glyph matching Spectral Monochrome Dark & Frost Light.
-fn weather_glyph(kind: WeatherKind, size: f32, colour: Hsla) -> impl IntoElement {
+pub(crate) fn weather_glyph(kind: WeatherKind, size: f32, colour: Hsla) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -427,9 +434,69 @@ impl LauncherView {
         cx.notify();
     }
 
-    /// Loads widget preferences and refreshes live World Clock + Weather readings
-    /// strictly while the launcher is visible (`view.up`). Skips redundant weather
-    /// network fetches when place & unit have not changed and a reading is already cached.
+    /// The cards the row draws now: the saved row without cards this build cannot draw yet
+    /// (extension cards, until the host runs them).
+    pub(crate) fn row_cards(&self) -> Vec<RowCard> {
+        flashrail_core::widgets::row::drawable(&self.widgets.prefs.row_or_pins(), |_| false)
+    }
+
+    /// Whether the row should show now (`widgets::row::shows`), once the saved row is known.
+    pub(crate) fn row_shows(&self, cx: &gpui_kit::App) -> bool {
+        self.widgets.loaded
+            && flashrail_core::widgets::row::shows(
+                Shown {
+                    up: self.up,
+                    away: self.away,
+                    root: matches!(self.mode, LauncherMode::Root),
+                    query_empty: self.query(cx).is_empty(),
+                    in_root: self.widgets.prefs.in_root,
+                },
+                &self.row_cards(),
+            )
+    }
+
+    /// Whether the showing row holds the card `id`.
+    fn row_wants(&self, id: &str) -> bool {
+        self.widgets.shown && self.row_cards().iter().any(|card| card.id == id)
+    }
+
+    /// Notices the row starting or stopping to show: on show its feeds are read and the clock
+    /// ticks; on hide the tick stops (unless the board is open). Answers whether it changed.
+    /// Called from `settle`, summon and `put_away`, and when the saved row arrives.
+    pub(crate) fn shows_changed(&mut self, cx: &mut Context<Self>) -> bool {
+        let now = self.row_shows(cx);
+        if now == self.widgets.shown {
+            return false;
+        }
+        self.widgets.shown = now;
+        if now {
+            self.fetch_feeds(cx);
+            self.arm_widgets_tick(cx);
+        } else if !matches!(self.mode, LauncherMode::Widgets(_)) {
+            self.stop_widgets_tick();
+        }
+        true
+    }
+
+    /// Reads the world clocks and the weather that the board or the showing row draws, while
+    /// the launcher is up. Weather with no place named is never fetched.
+    fn fetch_feeds(&mut self, cx: &mut Context<Self>) {
+        if !self.up {
+            return;
+        }
+        let on_board = matches!(self.mode, LauncherMode::Widgets(_));
+        if on_board || self.row_wants(row_ids::WORLD_CLOCK) {
+            self.refresh_world_clocks(cx);
+        }
+        let place_named = !self.widgets.prefs.place.name.is_empty();
+        if on_board || (place_named && self.row_wants(row_ids::WEATHER)) {
+            // Core `Forecast::at` caches by lat/lon+unit for 10 min and retries errors.
+            self.refresh_weather(cx);
+        }
+    }
+
+    /// Reads the widget preferences again, then the feeds the board or the row draws, strictly
+    /// while the launcher is visible (`view.up`).
     pub fn refresh_widgets(&mut self, cx: &mut Context<Self>) {
         self.widgets.data_gen = self.widgets.data_gen.wrapping_add(1);
         let gen = self.widgets.data_gen;
@@ -442,19 +509,9 @@ impl LauncherView {
                         return;
                     }
                     view.widgets.prefs = prefs;
-                    let on_board = matches!(view.mode, LauncherMode::Widgets(_));
-                    let wants_world = on_board
-                        || view.widgets.prefs.pinned.iter().any(|p| p == WIDGET_WORLD);
-                    let wants_weather = on_board
-                        || view.widgets.prefs.pinned.iter().any(|p| p == WIDGET_WEATHER);
-                    if view.up {
-                        if wants_world {
-                            view.refresh_world_clocks(cx);
-                        }
-                        if wants_weather {
-                            // Core `Forecast::at` caches by lat/lon+unit for 10 min and retries errors.
-                            view.refresh_weather(cx);
-                        }
+                    view.widgets.loaded = true;
+                    if !view.shows_changed(cx) {
+                        view.fetch_feeds(cx);
                         view.arm_widgets_tick(cx);
                     }
                     cx.notify();
@@ -515,21 +572,14 @@ impl LauncherView {
         self.widgets.tick_gen = self.widgets.tick_gen.wrapping_add(1);
         self.widgets.tick_task = None;
         let on_board = matches!(self.mode, LauncherMode::Widgets(_));
-        let has_clock = on_board
-            || self
-                .widgets
-                .prefs
-                .pinned
-                .iter()
-                .any(|p| p == WIDGET_CLOCK || p == WIDGET_WORLD);
+        let has_clock =
+            on_board || self.row_wants(row_ids::CLOCK) || self.row_wants(row_ids::WORLD_CLOCK);
         if !self.up || !has_clock {
             return;
         }
         let tick_gen = self.widgets.tick_gen;
         let now = local_now();
-        let wait = if self.widgets.prefs.seconds
-            && (on_board || self.widgets.prefs.pinned.iter().any(|p| p == WIDGET_CLOCK))
-        {
+        let wait = if self.widgets.prefs.seconds && (on_board || self.row_wants(row_ids::CLOCK)) {
             Duration::from_secs(1)
         } else {
             Duration::from_secs(now.seconds_to_next_minute)
@@ -543,7 +593,7 @@ impl LauncherView {
                     }
                     let on_board = matches!(view.mode, LauncherMode::Widgets(_));
                     let minute_now = local_now().minute_of_day;
-                    if (on_board || view.widgets.prefs.pinned.iter().any(|p| p == WIDGET_WORLD))
+                    if (on_board || view.row_wants(row_ids::WORLD_CLOCK))
                         && view.widgets.last_world_minute != Some(minute_now)
                     {
                         view.refresh_world_clocks(cx);

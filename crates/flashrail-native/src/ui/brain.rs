@@ -2247,7 +2247,11 @@ impl Default for FakeBrain {
             process_rows: Mutex::new(Vec::new()),
             control_rows: Mutex::new(Ok(Vec::new())),
             workspace_windows: Mutex::new(4),
-            widgets_prefs: Mutex::new(flashrail_core::preferences::Widgets::default()),
+            widgets_prefs: Mutex::new({
+                let mut widgets = flashrail_core::preferences::Widgets::default();
+                widgets.set_row(Vec::new());
+                widgets
+            }),
             world_clocks: Mutex::new(Vec::new()),
             weather: Mutex::new(Err(
                 "No place is set. Choose one in Settings under Widgets.".to_string(),

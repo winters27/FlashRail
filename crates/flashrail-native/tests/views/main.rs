@@ -42,6 +42,7 @@ mod wave4b;
 mod wave4c;
 mod wave4d;
 mod wave5;
+mod widgets_row;
 
 use std::sync::Arc;
 
