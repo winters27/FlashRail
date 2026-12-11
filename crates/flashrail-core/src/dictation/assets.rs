@@ -16,6 +16,8 @@
 //! only springs the day someone touches the file.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +34,60 @@ const WHISPER_REPO: &str = "ggerganov/whisper.cpp";
 /// `nvidia/parakeet-tdt-0.6b-v3`; credited in resources/NOTICE.
 const PARAKEET_REPO: &str = "istupakov/parakeet-tdt-0.6b-v3-onnx";
 const PARAKEET_REVISION: &str = "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce";
+
+/// The one local dictation install running, if any, and the flag its
+/// downloads stop on.
+#[derive(Debug, Default)]
+pub struct Installs {
+    running: Mutex<Option<String>>,
+    stop: AtomicBool,
+}
+
+impl Installs {
+    /// Claims the slot for `id`, or `None` while another install holds it.
+    pub fn begin(&self, id: &str) -> Option<Claim<'_>> {
+        let mut running = self.running.lock().unwrap_or_else(|p| p.into_inner());
+        if running.is_some() {
+            return None;
+        }
+        *running = Some(id.to_string());
+        self.stop.store(false, Ordering::Relaxed);
+        Some(Claim(self))
+    }
+
+    /// The model being installed now.
+    pub fn running(&self) -> Option<String> {
+        self.running
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Asks the running install's downloads to stop. Returns whether one was running.
+    pub fn stop(&self) -> bool {
+        let running = self.running().is_some();
+        if running {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+        running
+    }
+
+    /// Raised once [`Installs::stop`] is asked, until the next install begins.
+    pub fn stop_flag(&self) -> &AtomicBool {
+        &self.stop
+    }
+}
+
+/// Holds the [`Installs`] slot until dropped.
+#[derive(Debug)]
+pub struct Claim<'a>(&'a Installs);
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        *self.0.running.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        self.0.stop.store(false, Ordering::Relaxed);
+    }
+}
 
 /// Which engine runs a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,11 +137,8 @@ struct Model {
     memory_bytes: u64,
 }
 
-/// The models offered, smallest first.
-///
-/// `small.en` is the default rather than `base.en`: this has to be at least
-/// as accurate as the tool it replaces, and a resident server pays the load
-/// cost once.
+/// The models offered, smallest first. Parakeet is the default; the whisper
+/// models stay offered for anyone who already uses one.
 const MODELS: &[Model] = &[
     Model {
         id: "tiny.en",
@@ -117,7 +170,7 @@ const MODELS: &[Model] = &[
     },
     Model {
         id: "small.en",
-        label: "Small (recommended)",
+        label: "Small",
         engine: Engine::Whisper,
         repo: WHISPER_REPO,
         revision: REVISION,
@@ -189,7 +242,7 @@ const MODELS: &[Model] = &[
     },
 ];
 
-pub const DEFAULT_MODEL: &str = "small.en";
+pub const DEFAULT_MODEL: &str = "parakeet-v3";
 
 fn model(id: &str) -> Option<&'static Model> {
     MODELS.iter().find(|model| model.id == id)
@@ -287,12 +340,19 @@ pub async fn ensure(core: &'static Core, id: &str) -> Result<PathBuf> {
     // One bar for the whole model: the files already fetched count as done,
     // so a many-file model fills one bar rather than four.
     let mut before = 0u64;
+    let missing = model
+        .parts
+        .iter()
+        .filter(|part| !model.part_in(&dir, part).is_file())
+        .count();
+    let mut fetched = 0;
     for part in model.parts {
         let destination = model.part_in(&dir, part);
         if destination.is_file() {
             before += part.size_bytes;
             continue;
         }
+        fetched += 1;
         let folder = destination
             .parent()
             .map(std::path::Path::to_path_buf)
@@ -305,18 +365,29 @@ pub async fn ensure(core: &'static Core, id: &str) -> Result<PathBuf> {
         // "is it installed" check reads as a finished one.
         let staging = folder.join(format!(".{}.partial", part.file));
 
-        fetch::download_to(&fetch::client(), &url_for(model, part), &staging, |done, _| {
-            SetupProgress::Model {
-                bytes_downloaded: before + done,
-                // The published sizes, not the CDN's length: a missing length
-                // must not render as a full bar, and the sizes are known here.
-                total_bytes: total,
-            }
-            .publish(core);
-        })
+        let stop = core.model_installs.stop_flag();
+        fetch::download_until(
+            &fetch::client(),
+            &url_for(model, part),
+            &staging,
+            stop,
+            |done, _| {
+                SetupProgress::Model {
+                    bytes_downloaded: before + done,
+                    // The published sizes, not the CDN's length: a missing length
+                    // must not render as a full bar, and the sizes are known here.
+                    total_bytes: total,
+                }
+                .publish(core);
+            },
+        )
         .await?;
 
-        SetupProgress::Verifying.publish(core);
+        // Checked silently between files, so the bar keeps counting bytes and
+        // the check is one step at the end rather than a flicker per file.
+        if fetched == missing {
+            SetupProgress::Verifying.publish(core);
+        }
         fetch::verify(&staging, part.sha256)?;
         fetch::commit(&staging, &destination)?;
         before += part.size_bytes;
@@ -358,6 +429,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn one_install_at_a_time_and_a_stop_lasts_only_for_it() {
+        let installs = Installs::default();
+        assert!(!installs.stop(), "nothing to stop before an install");
+        assert!(!installs.stop_flag().load(Ordering::Relaxed));
+
+        let claim = installs.begin("parakeet-v3").expect("the slot is free");
+        assert_eq!(installs.running().as_deref(), Some("parakeet-v3"));
+        assert!(installs.begin("small.en").is_none(), "a second install waits its turn");
+        assert!(installs.stop());
+        assert!(installs.stop_flag().load(Ordering::Relaxed));
+
+        drop(claim);
+        assert_eq!(installs.running(), None);
+        assert!(
+            !installs.stop_flag().load(Ordering::Relaxed),
+            "a stop must not carry over to the next install"
+        );
+        assert!(installs.begin("small.en").is_some());
+    }
+
+    #[test]
     fn every_model_has_a_distinct_id_and_file() {
         let parts: Vec<&Part> = MODELS.iter().flat_map(|model| model.parts).collect();
         for (i, a) in MODELS.iter().enumerate() {
@@ -396,6 +488,11 @@ mod tests {
     #[test]
     fn the_default_model_is_one_of_the_offered_models() {
         assert!(model(DEFAULT_MODEL).is_some());
+    }
+
+    #[test]
+    fn the_default_model_runs_in_process_with_no_server_to_fetch() {
+        assert_eq!(engine_of(DEFAULT_MODEL), Engine::Parakeet);
     }
 
     #[test]

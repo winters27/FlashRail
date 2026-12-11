@@ -8,7 +8,8 @@
 
 use std::io::Write;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
@@ -33,6 +34,34 @@ pub fn client() -> reqwest::Client {
         .expect("a download client with timeouts must build")
 }
 
+/// How often a download reports its progress at most. Each report is an event
+/// that redraws whatever shows it, and a network chunk is only a few KB.
+pub const PROGRESS_EVERY: Duration = Duration::from_millis(50);
+
+/// Lets a progress report through at most once per `every`.
+#[derive(Debug)]
+pub struct Throttle {
+    every: Duration,
+    last: Option<Instant>,
+}
+
+impl Throttle {
+    pub fn new(every: Duration) -> Self {
+        Self { every, last: None }
+    }
+
+    /// Whether a report at `now` goes out, counting it as sent when it does.
+    pub fn due(&mut self, now: Instant) -> bool {
+        let due = self
+            .last
+            .is_none_or(|last| now.saturating_duration_since(last) >= self.every);
+        if due {
+            self.last = Some(now);
+        }
+        due
+    }
+}
+
 /// Streams `url` into `destination`, calling `progress(downloaded, total)`.
 ///
 /// `total` is 0 when the server sends no content length. Callers that know
@@ -42,8 +71,26 @@ pub async fn download_to(
     client: &reqwest::Client,
     url: &str,
     destination: &Path,
+    progress: impl FnMut(u64, u64),
+) -> Result<()> {
+    download_until(client, url, destination, &AtomicBool::new(false), progress).await
+}
+
+/// [`download_to`], ending early with [`DictationError::Stopped`] once `stop`
+/// is raised, and deleting what it had written.
+///
+/// Progress is reported at most once per [`PROGRESS_EVERY`], and always for
+/// the last byte.
+pub async fn download_until(
+    client: &reqwest::Client,
+    url: &str,
+    destination: &Path,
+    stop: &AtomicBool,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<()> {
+    if stop.load(Ordering::Relaxed) {
+        return Err(DictationError::Stopped);
+    }
     let response = client
         .get(url)
         .send()
@@ -61,16 +108,25 @@ pub async fn download_to(
     let mut file = std::fs::File::create(destination)?;
     let mut downloaded = 0u64;
     let mut stream = response.bytes_stream();
+    let mut throttle = Throttle::new(PROGRESS_EVERY);
 
     while let Some(chunk) = stream.next().await {
+        if stop.load(Ordering::Relaxed) {
+            drop(file);
+            let _ = std::fs::remove_file(destination);
+            return Err(DictationError::Stopped);
+        }
         let chunk =
             chunk.map_err(|e| DictationError::Network(format!("Transfer interrupted: {e}")))?;
         file.write_all(&chunk)?;
         downloaded += chunk.len() as u64;
-        progress(downloaded, total);
+        if throttle.due(Instant::now()) {
+            progress(downloaded, total);
+        }
     }
 
     file.flush()?;
+    progress(downloaded, total);
     Ok(())
 }
 
@@ -164,6 +220,39 @@ mod tests {
             err.to_string().contains("checksum"),
             "the message should say why, got {err}"
         );
+    }
+
+    #[test]
+    fn progress_goes_out_at_most_once_per_interval() {
+        let start = Instant::now();
+        let mut throttle = Throttle::new(PROGRESS_EVERY);
+        assert!(throttle.due(start), "the first report always goes out");
+        assert!(!throttle.due(start + Duration::from_millis(10)));
+        assert!(!throttle.due(start + Duration::from_millis(49)));
+        assert!(throttle.due(start + PROGRESS_EVERY));
+        assert!(!throttle.due(start + PROGRESS_EVERY + Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn a_raised_stop_refuses_before_reaching_the_network() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let destination = dir.path().join(".model.partial");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let outcome = runtime.block_on(download_until(
+            &client(),
+            "http://127.0.0.1:9/never-asked",
+            &destination,
+            &AtomicBool::new(true),
+            |_, _| panic!("a stopped download reports nothing"),
+        ));
+        assert!(
+            matches!(outcome, Err(DictationError::Stopped)),
+            "got {outcome:?}"
+        );
+        assert!(!destination.exists());
     }
 
     #[test]

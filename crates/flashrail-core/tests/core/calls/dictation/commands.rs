@@ -134,7 +134,10 @@ fn set_dictation_settings() {
 fn get_dictation_settings() {
     let temp = crate::support::data_dir();
     let core = core_in(temp.path()).core;
-    assert_eq!(dictation::get_dictation_settings(core).model_id, "small.en");
+    assert_eq!(
+        dictation::get_dictation_settings(core).model_id,
+        "parakeet-v3"
+    );
 
     core.dictation.set_settings(DictationSettings {
         model_id: "base".into(),
@@ -244,12 +247,24 @@ fn list_whisper_models() {
     assert_eq!(installed, vec!["small.en".to_string()]);
 }
 
-/// Nothing here: the model and the engine are both to download. Both here:
+/// The default, Parakeet, needs only its model: no whisper.cpp to fetch. A
+/// whisper model with nothing here needs the model and the engine. Both here:
 /// nothing to download, the engine named, no server running.
 #[test]
 fn get_local_dictation_status() {
     let temp = crate::support::data_dir();
     let core = core_in(temp.path()).core;
+    let fresh = dictation::get_local_dictation_status(core);
+    assert_eq!(fresh.model_id, "parakeet-v3");
+    assert!(fresh.engine_installed && !fresh.model_installed && !fresh.server_running);
+    assert_eq!(fresh.download_bytes, 670_619_706);
+    assert_eq!(fresh.engine_version, None);
+
+    let small = || DictationSettings {
+        model_id: "small.en".into(),
+        ..quiet()
+    };
+    core.dictation.set_settings(small());
     let empty = dictation::get_local_dictation_status(core);
     assert!(!empty.engine_installed && !empty.model_installed && !empty.server_running);
     assert_eq!(empty.model_id, "small.en");
@@ -263,6 +278,7 @@ fn get_local_dictation_status() {
     std::fs::create_dir_all(ready.path().join("whisper-models")).expect("the folder");
     std::fs::write(small_en(ready.path()), b"").expect("a stand-in model");
     let core = core_in(ready.path()).core;
+    core.dictation.set_settings(small());
     let status = dictation::get_local_dictation_status(core);
     assert!(status.engine_installed && status.model_installed && !status.server_running);
     assert_eq!(status.download_bytes, 0);
@@ -281,6 +297,32 @@ fn install_local_dictation() {
         Err("Unknown dictation model 'nope'".to_string())
     );
     assert!(!temp.path().join("whisper-models").exists());
+}
+
+/// One install runs at a time: the status names it so a panel opened part way can draw it,
+/// a second is refused, and a stop reaches only a running one.
+#[test]
+fn stop_local_dictation_install() {
+    let temp = crate::support::data_dir();
+    let core = core_in(temp.path()).core;
+    assert!(!dictation::stop_local_dictation_install(core), "nothing to stop");
+
+    let claim = core
+        .model_installs
+        .begin("parakeet-v3")
+        .expect("the slot is free");
+    assert_eq!(
+        dictation::get_local_dictation_status(core).installing.as_deref(),
+        Some("parakeet-v3")
+    );
+    assert_eq!(
+        block(core, dictation::install_local_dictation(core, "small.en".into())),
+        Err("Another speech model is already downloading.".to_string())
+    );
+    assert!(dictation::stop_local_dictation_install(core));
+
+    drop(claim);
+    assert_eq!(dictation::get_local_dictation_status(core).installing, None);
 }
 
 /// Dictation that does not run on Flashrail's own server asks upstream nothing and

@@ -151,6 +151,54 @@ const SHOTS: &[ShotSpec] = &[
         screenshot_more_open: false,
     },
     ShotSpec {
+        name: "08b_dictation_speech_model",
+        panel: PanelId::Dictation,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 760,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: Some(RowAnchor::DictationSpeechModel),
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "08d_dictation_installing",
+        panel: PanelId::Dictation,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 760,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: Some(RowAnchor::DictationSpeechModel),
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "08d_dictation_installing_light",
+        panel: PanelId::Dictation,
+        theme: Theme::FrostLight,
+        width: 1040,
+        height: 760,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: Some(RowAnchor::DictationSpeechModel),
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "08c_dictation_more_engines",
+        panel: PanelId::Dictation,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 760,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: Some(RowAnchor::DictationBackend),
+        screenshot_more_open: false,
+    },
+    ShotSpec {
         name: "09_about",
         panel: PanelId::About,
         theme: Theme::Spectral,
@@ -414,6 +462,9 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                             } else if shot_name == "17_screenshot_shortcuts_light" {
                                 view.update_prefs(|p| p.hotkey.capture = "Ctrl+Shift+S".into(), cx);
                             }
+                            view.panels.dictation_install = shot_name
+                                .starts_with("08d_dictation_installing")
+                                .then(installing_preview);
                             view.select_panel(target_panel, want_anchor, window, cx);
                             view.set_screenshot_more_recording_open(want_more, cx);
                             view.set_drawer_open_for_preview(want_drawer, cx);
@@ -552,6 +603,24 @@ fn capture_window_png(hwnd_raw: isize, dest: &Path) -> Result<(u32, u32), String
     Ok((shot.width as u32, shot.height as u32))
 }
 
+/// Parakeet part way through its download, with four seconds of speed behind it.
+fn installing_preview() -> crate::ui::settings::panels::dictation::InstallRun {
+    use flashrail_core::dictation::models::SetupProgress;
+    const MB: u64 = 1024 * 1024;
+    let now = std::time::Instant::now();
+    let mut run = crate::ui::settings::panels::dictation::InstallRun::new("parakeet-v3");
+    for second in 0..=4u64 {
+        run.observe(
+            &SetupProgress::Model {
+                bytes_downloaded: (180 + second * 14) * MB,
+                total_bytes: 640 * MB,
+            },
+            now - Duration::from_secs(4 - second),
+        );
+    }
+    run
+}
+
 fn seeded_preview_brain() -> Arc<FakeSettingsBrain> {
     let brain = Arc::new(FakeSettingsBrain::new());
     brain.with_state(|s| {
@@ -648,15 +717,15 @@ fn seeded_preview_brain() -> Arc<FakeSettingsBrain> {
         s.whisper_models = vec![
             WhisperModel {
                 id: "small.en".into(),
-                label: "Small (recommended)".into(),
+                label: "Small".into(),
                 size_bytes: 487_614_201,
                 installed: true,
                 engine: DictationEngine::Whisper,
             },
             WhisperModel {
                 id: "parakeet-v3".into(),
-                label: "Parakeet v3 (fast, punctuates)".into(),
-                size_bytes: 652_183_999,
+                label: "Parakeet v3 (fast, punctuates, keeps up with pauses)".into(),
+                size_bytes: 670_619_706,
                 installed: false,
                 engine: DictationEngine::Parakeet,
             },

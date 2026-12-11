@@ -160,6 +160,7 @@ pub trait SettingsBrain: Send + Sync + 'static {
     fn list_whisper_models(&self) -> Answer<Vec<WhisperModel>>;
     fn get_local_dictation_status(&self) -> Answer<LocalSetupStatus>;
     fn install_local_dictation(&self, model_id: String) -> Answer<Result<(), String>>;
+    fn stop_local_dictation_install(&self) -> Answer<bool>;
     fn check_whisper_engine(&self, force: bool) -> Answer<EngineStanding>;
     fn update_whisper_engine(&self, retry: bool) -> Answer<Result<(), String>>;
     fn remove_whisper_model(&self, model_id: String) -> Answer<Result<bool, String>>;
@@ -615,6 +616,11 @@ impl SettingsBrain for CoreSettingsBrain {
         let work =
             core.run(flashrail_core::dictation::commands::install_local_dictation(core, model_id));
         Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
+    }
+
+    fn stop_local_dictation_install(&self) -> Answer<bool> {
+        let work = self.blocking(flashrail_core::dictation::commands::stop_local_dictation_install);
+        Box::pin(async move { work.await.unwrap_or(false) })
     }
 
     fn check_whisper_engine(&self, force: bool) -> Answer<EngineStanding> {
@@ -1082,6 +1088,7 @@ fn default_local_dictation_status() -> LocalSetupStatus {
         model_memory_bytes: 0,
         runs_on: DictationEngine::Whisper,
         loaded: false,
+        installing: None,
     }
 }
 
@@ -1135,6 +1142,8 @@ pub enum SettingsCall {
     RetryHotkeyConflicts,
     BeginHotkeyCapture(isize),
     EndHotkeyCapture(u64),
+    InstallLocalDictation(String),
+    StopLocalDictationInstall,
 }
 
 /// Mutable in-memory state behind [`FakeSettingsBrain`].
@@ -1172,6 +1181,8 @@ pub struct FakeSettingsState {
     pub save_error: Option<String>,
     pub get_prefs_gate: Option<async_channel::Receiver<()>>,
     pub save_gate: Option<async_channel::Receiver<()>>,
+    /// When set, a local dictation install answers with what this sends.
+    pub install_gate: Option<async_channel::Receiver<Result<(), String>>>,
     pub record_mics: MicList,
     pub record_mics_gate: Option<async_channel::Receiver<()>>,
     pub record_probe: ProbeResult,
@@ -1225,6 +1236,7 @@ impl Default for FakeSettingsState {
             save_error: None,
             get_prefs_gate: None,
             save_gate: None,
+            install_gate: None,
             record_mics: MicList::default(),
             record_mics_gate: None,
             record_probe: ProbeResult {
@@ -1709,8 +1721,20 @@ impl SettingsBrain for FakeSettingsBrain {
         Box::pin(std::future::ready(status))
     }
 
-    fn install_local_dictation(&self, _model_id: String) -> Answer<Result<(), String>> {
-        Box::pin(std::future::ready(Ok(())))
+    fn install_local_dictation(&self, model_id: String) -> Answer<Result<(), String>> {
+        let gate = self.with_state(|s| {
+            s.calls.push(SettingsCall::InstallLocalDictation(model_id));
+            s.install_gate.take()
+        });
+        match gate {
+            Some(rx) => Box::pin(async move { rx.recv().await.unwrap_or(Ok(())) }),
+            None => Box::pin(std::future::ready(Ok(()))),
+        }
+    }
+
+    fn stop_local_dictation_install(&self) -> Answer<bool> {
+        self.with_state(|s| s.calls.push(SettingsCall::StopLocalDictationInstall));
+        Box::pin(std::future::ready(true))
     }
 
     fn check_whisper_engine(&self, _force: bool) -> Answer<EngineStanding> {

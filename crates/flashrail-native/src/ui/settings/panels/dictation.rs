@@ -1,11 +1,15 @@
 //! Dictation panel (22 `RowAnchor`s, including Transcripts and DictationStats).
 //!
 //! Configures voice-to-text trigger & hook health, output routing, system vs
-//! prioritized microphone order, listening behavior, Local Whisper / Parakeet
-//! engine & model downloads with live progress bars, Cloud API credentials
-//! (native GPUI masked input), personalization, searchable transcript history
-//! with copy/delete/two-click clear, and WPM / time-saved statistics.
+//! prioritized microphone order, listening behavior, the speech model (Parakeet
+//! up front, Whisper models and cloud backends behind "More engines") with live
+//! download progress, Cloud API credentials (native GPUI masked input),
+//! personalization, searchable transcript history with copy/delete/two-click
+//! clear, and WPM / time-saved statistics.
 
+use std::time::Instant;
+
+use flashrail_core::dictation::assets::{engine_of, Engine};
 use flashrail_core::dictation::history::Range as HistoryRange;
 use flashrail_core::dictation::models::{OutputMode, SetupProgress};
 use gpui_kit::prelude::FluentBuilder;
@@ -16,8 +20,9 @@ use gpui_kit::{
 
 use crate::ui::guard::polled;
 use crate::ui::settings::controls::{
-    confirm_button, key_recorder, notice_banner, section, segmented, select_trigger, text_field,
-    toggle, SegmentedOption, SelectOption, CONTROL_RADIUS, ROW_PAD_X,
+    confirm_button, disclosure_group, disclosure_row, key_recorder, notice_banner, section,
+    segmented, select_trigger, text_field, toggle, SegmentedOption, SelectOption, CONTROL_RADIUS,
+    ROW_PAD_X,
 };
 use crate::ui::settings::panels;
 use crate::ui::settings::search::RowAnchor;
@@ -47,8 +52,284 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("ko", "Korean"),
 ];
 
+/// Ends the install of `id` on its card: it becomes the selected model when
+/// the selection has none downloaded, and the model list is read again.
+pub fn install_finished(view: &mut SettingsView, id: String, cx: &mut Context<SettingsView>) {
+    if view
+        .panels
+        .dictation_install
+        .as_ref()
+        .is_some_and(|run| run.model_id == id)
+    {
+        view.panels.dictation_install = None;
+    }
+    if selection_needs_a_model(view) {
+        view.update_prefs(|p| p.dictation.model_id = id, cx);
+    }
+    panels::refresh_dictation(view, cx);
+}
+
+/// Starts installing `id`, drawn on its card from the first frame.
+pub fn start_install(view: &mut SettingsView, id: String, cx: &mut Context<SettingsView>) {
+    view.panels.dictation_install = Some(InstallRun::new(id.clone()));
+    view.panels.dictation_error = None;
+    cx.notify();
+    let brain = view.brain.clone();
+    cx.spawn(async move |weak, cx| {
+        polled("settings install local dictation", async move {
+            let res = brain.install_local_dictation(id.clone()).await;
+            let _ = weak.update(cx, |view, cx| {
+                let stopping = view
+                    .panels
+                    .dictation_install
+                    .as_ref()
+                    .filter(|run| run.model_id == id)
+                    .map(|run| run.stopping);
+                match res {
+                    Ok(()) => install_finished(view, id, cx),
+                    Err(err) => {
+                        if stopping == Some(false) {
+                            view.panels.dictation_error = Some(err.into());
+                        }
+                        if stopping.is_some() {
+                            view.panels.dictation_install = None;
+                        }
+                        panels::refresh_dictation(view, cx);
+                    }
+                }
+            });
+        })
+        .await
+    })
+    .detach();
+}
+
+/// Cancel on the installing card: the download stops and its partial files go.
+pub fn stop_install(view: &mut SettingsView, cx: &mut Context<SettingsView>) {
+    let Some(run) = view.panels.dictation_install.as_mut() else {
+        return;
+    };
+    if !run.can_stop() {
+        return;
+    }
+    run.stopping = true;
+    cx.notify();
+    let brain = view.brain.clone();
+    cx.spawn(async move |weak, cx| {
+        polled("settings stop local dictation install", async move {
+            if !brain.stop_local_dictation_install().await {
+                let _ = weak.update(cx, |view, cx| {
+                    view.panels.dictation_install = None;
+                    panels::refresh_dictation(view, cx);
+                });
+            }
+        })
+        .await
+    })
+    .detach();
+}
+
+fn progress_bar(fraction: f32, t: &crate::ui::settings::tokens::SettingsTokens) -> Div {
+    div()
+        .w_full()
+        .h(px(4.0))
+        .rounded(px(2.0))
+        .bg(t.control_border)
+        .child(
+            div()
+                .h_full()
+                .w(relative(fraction.clamp(0.0, 1.0)))
+                .rounded(px(2.0))
+                .bg(t.focus_ring),
+        )
+}
+
+/// Local dictation whose selected model is not downloaded, so a model just installed becomes it.
+fn selection_needs_a_model(view: &SettingsView) -> bool {
+    let d = &view.prefs.dictation;
+    d.provider_id == "local"
+        && !view
+            .panels
+            .whisper_models
+            .iter()
+            .any(|m| m.id == d.model_id && m.installed)
+}
+
 fn format_mb(bytes: u64) -> String {
-    format!("{:.0} MB", bytes as f64 / (1024.0 * 1024.0))
+    format!("{:.0} MB", megabytes(bytes))
+}
+
+fn megabytes(bytes: u64) -> f64 {
+    bytes as f64 / (1024.0 * 1024.0)
+}
+
+/// Share of the bar the engine download fills, for a Whisper model whose engine is missing.
+const ENGINE_SHARE: f32 = 0.04;
+/// Where the bar stands once every byte of the model is in.
+const DOWNLOADED: f32 = 0.92;
+/// Where it stands while the download is checked.
+const CHECKING: f32 = 0.94;
+/// Where it stands while the model loads or its server starts.
+const LOADING: f32 = 0.97;
+/// Seconds of transfer before a speed and time left are worth showing.
+const RATE_AFTER_SECS: f64 = 1.0;
+
+/// What an install is doing, as the model card says it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum InstallStep {
+    Waiting,
+    Engine { done: u64, total: u64 },
+    Model { done: u64, total: u64 },
+    Checking,
+    Loading,
+}
+
+/// A speech model install drawn on its own card: one bar that only moves
+/// forward across the engine, every file, the check and the load, plus the
+/// speed the bytes arrive at.
+#[derive(Debug, Clone)]
+pub struct InstallRun {
+    pub model_id: String,
+    step: InstallStep,
+    fraction: f32,
+    first: Option<(Instant, u64)>,
+    last: Option<(Instant, u64)>,
+    rate: Option<f64>,
+    pub stopping: bool,
+}
+
+impl InstallRun {
+    pub fn new(model_id: impl Into<String>) -> Self {
+        Self {
+            model_id: model_id.into(),
+            step: InstallStep::Waiting,
+            fraction: 0.0,
+            first: None,
+            last: None,
+            rate: None,
+            stopping: false,
+        }
+    }
+
+    /// The bar's fill, 0 to 1, never lower than it has been.
+    pub fn fraction(&self) -> f32 {
+        self.fraction
+    }
+
+    /// Whether Cancel can still stop it: the check and the load run to their end.
+    pub fn can_stop(&self) -> bool {
+        !self.stopping
+            && matches!(
+                self.step,
+                InstallStep::Waiting | InstallStep::Engine { .. } | InstallStep::Model { .. }
+            )
+    }
+
+    /// Takes in a stage of `dictation:setup`, seen at `now`.
+    pub fn observe(&mut self, progress: &SetupProgress, now: Instant) {
+        let (step, fraction) = match *progress {
+            SetupProgress::Engine => (InstallStep::Engine { done: 0, total: 0 }, 0.0),
+            SetupProgress::EngineDownload {
+                bytes_downloaded,
+                total_bytes,
+            } => (
+                InstallStep::Engine {
+                    done: bytes_downloaded,
+                    total: total_bytes,
+                },
+                ENGINE_SHARE * share(bytes_downloaded, total_bytes),
+            ),
+            SetupProgress::Model {
+                bytes_downloaded,
+                total_bytes,
+            } => {
+                self.sample(bytes_downloaded, now);
+                (
+                    InstallStep::Model {
+                        done: bytes_downloaded,
+                        total: total_bytes,
+                    },
+                    DOWNLOADED * share(bytes_downloaded, total_bytes),
+                )
+            }
+            SetupProgress::Verifying => (InstallStep::Checking, CHECKING),
+            SetupProgress::Starting => (InstallStep::Loading, LOADING),
+            SetupProgress::Ready | SetupProgress::Failed { .. } => return,
+        };
+        self.step = step;
+        self.fraction = self.fraction.max(fraction);
+    }
+
+    fn sample(&mut self, bytes: u64, now: Instant) {
+        if self.last.is_some_and(|(_, seen)| bytes < seen) {
+            self.first = None;
+            self.last = None;
+            self.rate = None;
+        }
+        let first = *self.first.get_or_insert((now, bytes));
+        let span = now.saturating_duration_since(first.0).as_secs_f64();
+        if span >= RATE_AFTER_SECS {
+            let average = (bytes - first.1) as f64 / span;
+            let recent = self.last.and_then(|(at, seen)| {
+                let secs = now.saturating_duration_since(at).as_secs_f64();
+                (secs > 0.0).then(|| (bytes - seen) as f64 / secs)
+            });
+            self.rate = Some(match (self.rate, recent) {
+                (Some(rate), Some(recent)) => rate * 0.9 + recent * 0.1,
+                _ => average,
+            });
+        }
+        self.last = Some((now, bytes));
+    }
+
+    /// The card's second line: how far, how fast, and how long is left.
+    pub fn line(&self, engine: Engine) -> String {
+        if self.stopping {
+            return "Stopping the download...".to_string();
+        }
+        match self.step {
+            InstallStep::Waiting => "Starting the download...".to_string(),
+            InstallStep::Engine { done, total } if total > 0 => format!(
+                "Getting the Whisper engine, {:.0} of {:.0} MB",
+                megabytes(done),
+                megabytes(total)
+            ),
+            InstallStep::Engine { .. } => "Getting the Whisper engine...".to_string(),
+            InstallStep::Model { done, total } => {
+                let mut line = format!("{:.0} of {:.0} MB", megabytes(done), megabytes(total));
+                if let Some(rate) = self.rate.filter(|r| *r > 0.0) {
+                    line.push_str(&format!(" | {:.1} MB/s", megabytes(rate as u64)));
+                    let left = total.saturating_sub(done) as f64 / rate;
+                    line.push_str(&format!(" | {}", time_left(left)));
+                }
+                line
+            }
+            InstallStep::Checking => "Checking the download...".to_string(),
+            InstallStep::Loading if engine == Engine::Parakeet => {
+                "Loading it into Flashrail...".to_string()
+            }
+            InstallStep::Loading => "Starting the Whisper server...".to_string(),
+        }
+    }
+}
+
+fn share(done: u64, total: u64) -> f32 {
+    if total == 0 {
+        0.0
+    } else {
+        (done as f32 / total as f32).clamp(0.0, 1.0)
+    }
+}
+
+/// "about 40 s left", rounded to steps that do not twitch every report.
+fn time_left(secs: f64) -> String {
+    let secs = secs.max(0.0).ceil() as u64;
+    match secs {
+        0..=4 => "a few seconds left".to_string(),
+        5..=59 => format!("about {} s left", secs.div_ceil(5) * 5),
+        60..=5399 => format!("about {} min left", secs.div_ceil(60)),
+        _ => format!("about {} h left", secs.div_ceil(3600)),
+    }
 }
 
 fn format_duration(secs: u64) -> String {
@@ -111,6 +392,9 @@ pub fn render(
     let d = &view.prefs.dictation;
     let is_local = d.provider_id == "local";
     let is_custom = d.provider_id == "custom";
+    let local_engine = engine_of(&d.model_id);
+    let prompt_unused = is_local && local_engine == Engine::Parakeet;
+    let more_engines_open = view.dictation_more_engines_open();
 
     // --------------------------------------------------------- Trigger & Hook
     let hook = &view.panels.dictation_hook;
@@ -871,6 +1155,21 @@ pub fn render(
     let e_stop_srv = cx.entity().downgrade();
 
     let model_status_hint = match local_status {
+        _ if !is_local => format!(
+            "Transcribing through {}, so your audio leaves this PC. Use a model below to keep it here.",
+            match d.provider_id.as_str() {
+                "openai" => "OpenAI",
+                "groq" => "Groq",
+                _ => "your custom endpoint",
+            }
+        ),
+        _ if local_engine == Engine::Parakeet => {
+            if local_status.as_ref().is_some_and(|st| st.loaded) {
+                "Runs inside Flashrail, so nothing leaves this PC. Loaded now.".to_string()
+            } else {
+                "Runs inside Flashrail, so nothing leaves this PC. Loads on first use.".to_string()
+            }
+        }
         Some(st) => {
             let eng_v = st.engine_version.as_deref().unwrap_or("not installed");
             let srv = if st.server_running {
@@ -897,34 +1196,38 @@ pub fn render(
             .flex_wrap()
             .items_center()
             .gap(px(6.0))
-            .child(
-                view.panel_button("dict-check-engine", "Check engine", move |_, cx| {
-                    if let Some(v) = e_check_eng.upgrade() {
-                        v.update(cx, |view, cx| {
-                            let brain = view.brain.clone();
-                            cx.spawn(async move |weak, cx| {
-                                polled("settings check whisper engine", async move {
-                                    let standing = brain.check_whisper_engine(true).await;
-                                    let _ = weak.update(cx, |view, cx| {
-                                        if let Some(st) =
-                                            view.panels.dictation_local_status.as_mut()
-                                        {
-                                            st.engine = standing;
-                                        }
-                                        cx.notify();
-                                    });
+            .when(is_local && local_engine == Engine::Whisper, |el| {
+                el.child(
+                    view.panel_button("dict-check-engine", "Check engine", move |_, cx| {
+                        if let Some(v) = e_check_eng.upgrade() {
+                            v.update(cx, |view, cx| {
+                                let brain = view.brain.clone();
+                                cx.spawn(async move |weak, cx| {
+                                    polled("settings check whisper engine", async move {
+                                        let standing = brain.check_whisper_engine(true).await;
+                                        let _ = weak.update(cx, |view, cx| {
+                                            if let Some(st) =
+                                                view.panels.dictation_local_status.as_mut()
+                                            {
+                                                st.engine = standing;
+                                            }
+                                            cx.notify();
+                                        });
+                                    })
+                                    .await
                                 })
-                                .await
-                            })
-                            .detach();
-                        });
-                    }
-                }),
-            )
+                                .detach();
+                            });
+                        }
+                    }),
+                )
+            })
             .when(
-                local_status
-                    .as_ref()
-                    .is_some_and(|st| st.engine.update.is_some()),
+                is_local
+                    && local_engine == Engine::Whisper
+                    && local_status
+                        .as_ref()
+                        .is_some_and(|st| st.engine.update.is_some()),
                 |el| {
                     el.child(view.panel_button(
                         "dict-update-engine",
@@ -978,7 +1281,7 @@ pub fn render(
             )
             .into_any_element(),
         narrow,
-        !is_local,
+        false,
     );
 
     let mut model_cards = div()
@@ -989,9 +1292,14 @@ pub fn render(
         .flex_col()
         .gap(px(8.0));
 
-    if let Some(progress) = &view.panels.dictation_setup {
+    if let Some(progress) = view
+        .panels
+        .dictation_setup
+        .as_ref()
+        .filter(|_| view.panels.dictation_install.is_none())
+    {
         let (label, frac) = match progress {
-            SetupProgress::Engine => ("Preparing whisper.cpp engine...".to_string(), 0.1f32),
+            SetupProgress::Engine => ("Getting the Whisper engine...".to_string(), 0.1f32),
             SetupProgress::EngineDownload {
                 bytes_downloaded,
                 total_bytes,
@@ -1002,7 +1310,7 @@ pub fn render(
                     0.5
                 };
                 (
-                    format!("Downloading whisper.cpp engine ({:.0}%)...", f * 100.0),
+                    format!("Downloading the Whisper engine ({:.0}%)...", f * 100.0),
                     f,
                 )
             }
@@ -1016,14 +1324,13 @@ pub fn render(
                     0.5
                 };
                 (
-                    format!("Downloading speech model ({:.0}%)...", f * 100.0),
+                    format!("Downloading a speech model ({:.0}%)...", f * 100.0),
                     f,
                 )
             }
-            SetupProgress::Verifying => ("Verifying SHA-256 checksum...".to_string(), 0.9),
-            SetupProgress::Starting => ("Starting local speech server...".to_string(), 0.95),
-            SetupProgress::Ready => ("Local dictation is ready.".to_string(), 1.0),
-            SetupProgress::Failed { error } => (format!("Setup failed: {error}"), 0.0),
+            SetupProgress::Verifying => ("Checking the download...".to_string(), 0.9),
+            SetupProgress::Starting => ("Starting the speech engine...".to_string(), 0.95),
+            SetupProgress::Ready | SetupProgress::Failed { .. } => (String::new(), 1.0),
         };
         model_cards = model_cards.child(
             div()
@@ -1042,20 +1349,7 @@ pub fn render(
                         .text_color(t.text_primary)
                         .child(label),
                 )
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(4.0))
-                        .rounded(px(2.0))
-                        .bg(t.control_border)
-                        .child(
-                            div()
-                                .h_full()
-                                .w(relative(frac))
-                                .rounded(px(2.0))
-                                .bg(t.focus_ring),
-                        ),
-                ),
+                .child(progress_bar(frac, &t)),
         );
     }
 
@@ -1063,8 +1357,16 @@ pub fn render(
         model_cards = model_cards.child(notice_banner(err, true, &t));
     }
 
+    let mut more_cards = Vec::new();
+    let installing = view.panels.dictation_install.is_some();
     for m in &view.panels.whisper_models {
         let active = d.model_id == m.id;
+        let run_here = view
+            .panels
+            .dictation_install
+            .as_ref()
+            .filter(|run| run.model_id == m.id);
+        let up_front = m.engine != Engine::Whisper || (active && is_local) || run_here.is_some();
         let mid_use = m.id.clone();
         let mid_inst = m.id.clone();
         let mid_rm = m.id.clone();
@@ -1074,7 +1376,7 @@ pub fn render(
 
         let mut btns = div().flex().items_center().gap(px(6.0));
         if m.installed {
-            if !active {
+            if !(active && is_local) {
                 btns = btns.child(view.panel_button(
                     SharedString::from(format!("dict-model-use-{}", m.id)),
                     "Use",
@@ -1082,7 +1384,13 @@ pub fn render(
                         let id = mid_use.clone();
                         if let Some(v) = e_use.upgrade() {
                             v.update(cx, |view, cx| {
-                                view.update_prefs(|p| p.dictation.model_id = id, cx);
+                                view.update_prefs(
+                                    |p| {
+                                        p.dictation.model_id = id;
+                                        p.dictation.provider_id = "local".to_string();
+                                    },
+                                    cx,
+                                );
                                 panels::refresh_dictation(view, cx);
                             });
                         }
@@ -1124,94 +1432,146 @@ pub fn render(
                     },
                 )
             });
-        } else {
+        } else if let Some(run) = run_here {
+            if run.can_stop() {
+                btns = btns.child(view.panel_button(
+                    SharedString::from(format!("dict-model-stop-{}", m.id)),
+                    "Cancel",
+                    move |_, cx| {
+                        if let Some(v) = e_inst.upgrade() {
+                            v.update(cx, stop_install);
+                        }
+                    },
+                ));
+            }
+        } else if !installing {
             btns = btns.child(view.panel_button(
                 SharedString::from(format!("dict-model-inst-{}", m.id)),
                 format!("Install ({})", format_mb(m.size_bytes)),
                 move |_, cx| {
                     let id = mid_inst.clone();
                     if let Some(v) = e_inst.upgrade() {
-                        v.update(cx, |view, cx| {
-                            let brain = view.brain.clone();
-                            cx.spawn(async move |weak, cx| {
-                                polled("settings install local dictation", async move {
-                                    let res = brain.install_local_dictation(id).await;
-                                    let _ = weak.update(cx, |view, cx| {
-                                        if let Err(err) = res {
-                                            view.panels.dictation_error = Some(err.into());
-                                        }
-                                        panels::refresh_dictation(view, cx);
-                                    });
-                                })
-                                .await
-                            })
-                            .detach();
-                        });
+                        v.update(cx, |view, cx| start_install(view, id, cx));
                     }
                 },
             ));
         }
 
-        model_cards =
-            model_cards.child(
+        let in_use = active && is_local;
+        let progress = run_here.map(|run| (run.line(m.engine), run.fraction()));
+        let row = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
                 div()
-                    .w_full()
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .rounded(px(CONTROL_RADIUS))
-                    .bg(t.control_bg)
-                    .border_1()
-                    .border_color(if active {
-                        t.focus_ring
-                    } else {
-                        t.control_border
-                    })
                     .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
+                    .flex_col()
+                    .gap(px(1.0))
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(1.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(t.text_primary)
-                                    .child(if active {
-                                        format!("{} - Selected", m.label)
-                                    } else {
-                                        m.label.clone()
-                                    }),
-                            )
-                            .child(div().text_size(px(11.0)).text_color(t.text_muted).child(
-                                format!(
-                                    "{} | {}",
-                                    format_mb(m.size_bytes),
-                                    if m.installed {
-                                        "Installed"
-                                    } else {
-                                        "Not downloaded"
-                                    }
-                                ),
-                            )),
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text_primary)
+                            .child(if in_use {
+                                format!("{} - Selected", m.label)
+                            } else {
+                                m.label.clone()
+                            }),
                     )
-                    .child(btns),
-            );
+                    .child(div().text_size(px(11.0)).text_color(t.text_muted).child(
+                        match &progress {
+                            Some((line, _)) => line.clone(),
+                            None => format!(
+                                "{} | {}",
+                                format_mb(m.size_bytes),
+                                if m.installed {
+                                    "Installed"
+                                } else {
+                                    "Not downloaded"
+                                }
+                            ),
+                        },
+                    )),
+            )
+            .child(btns);
+        let card = div()
+            .w_full()
+            .px(px(10.0))
+            .py(px(8.0))
+            .rounded(px(CONTROL_RADIUS))
+            .bg(t.control_bg)
+            .border_1()
+            .border_color(if in_use || progress.is_some() {
+                t.focus_ring
+            } else {
+                t.control_border
+            })
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(row)
+            .when_some(progress.map(|(_, fraction)| fraction), |card, fraction| {
+                card.child(progress_bar(fraction, &t))
+            });
+        if up_front {
+            model_cards = model_cards.child(card);
+        } else {
+            more_cards.push(card);
+        }
     }
 
-    let mut engine_rows = vec![backend_row.into_any_element()];
-    if !is_local {
-        engine_rows.push(api_key_row.into_any_element());
+    let e_more = cx.entity().downgrade();
+    let more_engines_row = disclosure_row(
+        "dictation-more-engines",
+        "More engines",
+        Some(
+            "Whisper models, and cloud transcription through OpenAI, Groq or a server of your own."
+                .into(),
+        ),
+        more_engines_open,
+        &t,
+        move |_, cx| {
+            if let Some(v) = e_more.upgrade() {
+                v.update(cx, |view, cx| {
+                    view.panels.dictation_more_engines = Some(!more_engines_open);
+                    cx.notify();
+                });
+            }
+        },
+    );
+
+    let mut engine_rows = vec![
+        speech_model_header.into_any_element(),
+        model_cards.into_any_element(),
+        more_engines_row.into_any_element(),
+    ];
+    if more_engines_open {
+        let mut more_rows = vec![backend_row.into_any_element()];
+        if !is_local {
+            more_rows.push(api_key_row.into_any_element());
+        }
+        if is_custom {
+            more_rows.push(endpoint_row.into_any_element());
+        }
+        if !more_cards.is_empty() {
+            more_rows.push(
+                div()
+                    .w_full()
+                    .px(px(ROW_PAD_X))
+                    .py(px(10.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .children(more_cards)
+                    .into_any_element(),
+            );
+        }
+        engine_rows.push(disclosure_group(more_rows, &t).into_any_element());
     }
-    if is_custom {
-        engine_rows.push(endpoint_row.into_any_element());
-    }
-    engine_rows.push(speech_model_header.into_any_element());
-    engine_rows.push(model_cards.into_any_element());
     let engine_section = section("Speech engine", None, engine_rows, &t);
 
     // -------------------------------------------------------- Personalization
@@ -1219,7 +1579,11 @@ pub fn render(
     let instructions_row = view.row_anchor(
         RowAnchor::DictationCustomInstructions,
         "Custom instructions",
-        Some("Tone or formatting guidance sent with Whisper prompts.".into()),
+        Some(if prompt_unused {
+            "Not used by Parakeet, which takes no prompt.".into()
+        } else {
+            "Tone or formatting guidance sent with Whisper prompts.".into()
+        }),
         div()
             .when(narrow || compact, |el| el.w_full())
             .when(!(narrow || compact), |el| el.w(px(340.0)))
@@ -1231,7 +1595,7 @@ pub fn render(
                 "dictation-instructions",
                 &view.panels.dictation_instructions_input,
                 false,
-                false,
+                prompt_unused,
                 None,
                 None,
                 &t,
@@ -1248,14 +1612,18 @@ pub fn render(
             })
             .into_any_element(),
         narrow || compact,
-        false,
+        prompt_unused,
     );
 
     let e_app_ctx = cx.entity().downgrade();
     let app_context_row = view.row_anchor(
         RowAnchor::DictationAppContext,
         "Use the frontmost application",
-        Some("Include the active app name in the prompt and tag saved transcripts with it.".into()),
+        Some(if prompt_unused {
+            "Tag saved transcripts with the active app.".into()
+        } else {
+            "Include the active app name in the prompt and tag saved transcripts with it.".into()
+        }),
         toggle(
             "dictation-app-context",
             d.app_context,
@@ -1278,7 +1646,11 @@ pub fn render(
     let vocab_row = view.row_anchor(
         RowAnchor::DictationVocabulary,
         "Vocabulary",
-        Some("Comma-separated names or terms to bias decoding.".into()),
+        Some(if prompt_unused {
+            "Not used by Parakeet, which takes no prompt.".into()
+        } else {
+            "Comma-separated names or terms to bias decoding.".into()
+        }),
         div()
             .when(narrow || compact, |el| el.w_full())
             .when(!(narrow || compact), |el| el.w(px(340.0)))
@@ -1290,7 +1662,7 @@ pub fn render(
                 "dictation-vocab",
                 &view.panels.dictation_vocab_input,
                 false,
-                false,
+                prompt_unused,
                 None,
                 None,
                 &t,
@@ -1307,7 +1679,7 @@ pub fn render(
             })
             .into_any_element(),
         narrow || compact,
-        false,
+        prompt_unused,
     );
 
     let personalization_section = section(
@@ -1705,4 +2077,79 @@ pub fn render(
     root.child(engine_section)
         .child(personalization_section)
         .child(history_section)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    const MB: u64 = 1024 * 1024;
+
+    fn model(done: u64, total: u64) -> SetupProgress {
+        SetupProgress::Model {
+            bytes_downloaded: done,
+            total_bytes: total,
+        }
+    }
+
+    #[test]
+    fn the_bar_only_moves_forward_through_files_the_check_and_the_load() {
+        let start = Instant::now();
+        let mut run = InstallRun::new("parakeet-v3");
+        let mut seen = vec![run.fraction()];
+        for stage in [
+            model(MB, 640 * MB),
+            model(600 * MB, 640 * MB),
+            SetupProgress::Verifying,
+            model(620 * MB, 640 * MB),
+            model(640 * MB, 640 * MB),
+            SetupProgress::Verifying,
+            SetupProgress::Starting,
+        ] {
+            run.observe(&stage, start);
+            seen.push(run.fraction());
+        }
+        assert!(
+            seen.windows(2).all(|pair| pair[1] >= pair[0]),
+            "the bar went backwards: {seen:?}"
+        );
+        assert!(run.fraction() > DOWNLOADED && run.fraction() < 1.0);
+    }
+
+    #[test]
+    fn the_line_says_how_far_how_fast_and_how_long() {
+        let start = Instant::now();
+        let mut run = InstallRun::new("parakeet-v3");
+        run.observe(&model(0, 640 * MB), start);
+        assert_eq!(run.line(Engine::Parakeet), "0 of 640 MB");
+
+        for second in 1..=4 {
+            run.observe(
+                &model(second * 20 * MB, 640 * MB),
+                start + Duration::from_secs(second),
+            );
+        }
+        assert_eq!(
+            run.line(Engine::Parakeet),
+            "80 of 640 MB | 20.0 MB/s | about 30 s left"
+        );
+
+        run.observe(&SetupProgress::Verifying, start + Duration::from_secs(40));
+        assert_eq!(run.line(Engine::Parakeet), "Checking the download...");
+        assert!(!run.can_stop(), "the check runs to its end");
+        run.observe(&SetupProgress::Starting, start + Duration::from_secs(41));
+        assert_eq!(run.line(Engine::Parakeet), "Loading it into Flashrail...");
+        assert_eq!(run.line(Engine::Whisper), "Starting the Whisper server...");
+    }
+
+    #[test]
+    fn time_left_rounds_to_steps_that_hold_still() {
+        assert_eq!(time_left(3.2), "a few seconds left");
+        assert_eq!(time_left(21.0), "about 25 s left");
+        assert_eq!(time_left(25.0), "about 25 s left");
+        assert_eq!(time_left(61.0), "about 2 min left");
+        assert_eq!(time_left(7200.0), "about 2 h left");
+    }
 }

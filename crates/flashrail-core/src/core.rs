@@ -215,6 +215,8 @@ pub struct Core {
     pub recording: crate::record::RecordingService,
     /// The Parakeet model, loaded by the first dictation that uses it and let go when idle.
     pub parakeet: crate::dictation::parakeet::Parakeet,
+    /// The local dictation install running from Settings, one at a time.
+    pub model_installs: crate::dictation::assets::Installs,
     /// Every action Flashrail ships, and those extensions and MCP servers add.
     pub actions: crate::action::ActionRegistry,
     /// The hotkeys registered with Windows, what each does, and which were refused.
@@ -461,6 +463,7 @@ impl Core {
             recent,
             recording: crate::record::RecordingService::new(),
             parakeet: crate::dictation::parakeet::Parakeet::default(),
+            model_installs: crate::dictation::assets::Installs::default(),
             actions: crate::actions::builtins(),
             hotkeys: crate::hotkey_host::Host::default(),
             running_scripts: crate::commands::scripts::Running::new(),

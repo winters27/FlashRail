@@ -16,7 +16,7 @@
       "shortcutModifier": "Control+Alt",
       "shortcutKey": "D",
       "providerId": "local",
-      "modelId": "small.en",
+      "modelId": "parakeet-v3",
       "provider": {
         "enabled": false,
         "name": null,

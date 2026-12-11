@@ -169,6 +169,7 @@ pub fn get_local_dictation_status(core: &'static Core) -> LocalSetupStatus {
         model_id,
         server: snapshot.clone(),
         server_running: snapshot.is_some(),
+        installing: core.model_installs.running(),
     }
 }
 
@@ -177,10 +178,22 @@ pub fn get_local_dictation_status(core: &'static Core) -> LocalSetupStatus {
 /// Split into visible stages because the model download is hundreds of
 /// megabytes and the first model load takes seconds: without progress this
 /// looks like a button that does nothing.
+///
+/// One at a time: a second install while one runs is refused without a
+/// `dictation:setup` stage, so the running one's progress is left alone.
 pub async fn install_local_dictation(core: &'static Core, model_id: String) -> Result<(), String> {
+    let Some(_claim) = core.model_installs.begin(&model_id) else {
+        return Err("Another speech model is already downloading.".to_string());
+    };
     let outcome = engine_update::setup(core, &model_id).await;
     report(core, &outcome);
     outcome.map_err(String::from)
+}
+
+/// Stops the running install's download and deletes what it had fetched.
+/// Returns whether an install was running.
+pub fn stop_local_dictation_install(core: &'static Core) -> bool {
+    core.model_installs.stop()
 }
 
 /// Asks whether upstream has a newer whisper.cpp, unless it was asked lately.

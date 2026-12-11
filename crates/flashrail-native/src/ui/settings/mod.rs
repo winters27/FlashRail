@@ -1782,6 +1782,14 @@ impl SettingsView {
         self.screenshot_more_recording_open
     }
 
+    /// Whether the Dictation panel's "More engines" disclosure is expanded: as last toggled, or
+    /// open while a cloud backend is in use so the backend transcribing is never hidden.
+    pub fn dictation_more_engines_open(&self) -> bool {
+        self.panels
+            .dictation_more_engines
+            .unwrap_or(self.prefs.dictation.provider_id != "local")
+    }
+
     /// Whether the Screenshot panel is currently awaiting the async microphone probe.
     pub fn screenshot_mics_loading(&self) -> bool {
         self.screenshot_mics_loading
@@ -2753,9 +2761,42 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Applies a live `DictationSetup` progress payload.
+    /// The speech model install drawn on its card, if one is running.
+    pub fn dictation_install(&self) -> Option<&panels::dictation::InstallRun> {
+        self.panels.dictation_install.as_ref()
+    }
+
+    /// The setup stage the Dictation panel holds for its progress bar.
+    pub fn dictation_setup(&self) -> Option<&SetupProgress> {
+        self.panels.dictation_setup.as_ref()
+    }
+
+    /// The error banner over the speech models.
+    pub fn dictation_error(&self) -> Option<&SharedString> {
+        self.panels.dictation_error.as_ref()
+    }
+
+    /// Applies a live `DictationSetup` progress payload: to the model card
+    /// installing, when there is one, and otherwise to the setup bar. A run's
+    /// end clears both, so nothing finished stays on screen.
     pub fn apply_dictation_setup(&mut self, progress: SetupProgress, cx: &mut Context<Self>) {
-        self.panels.dictation_setup = Some(progress);
+        match (&progress, self.panels.dictation_install.as_mut()) {
+            (SetupProgress::Ready, Some(run)) => {
+                let id = run.model_id.clone();
+                panels::dictation::install_finished(self, id, cx);
+            }
+            (SetupProgress::Failed { error }, Some(run)) => {
+                if !run.stopping {
+                    self.panels.dictation_error = Some(error.clone().into());
+                }
+                self.panels.dictation_install = None;
+                panels::refresh_dictation(self, cx);
+            }
+            (_, Some(run)) => run.observe(&progress, std::time::Instant::now()),
+            _ => {}
+        }
+        let finished = matches!(progress, SetupProgress::Ready | SetupProgress::Failed { .. });
+        self.panels.dictation_setup = (!finished).then_some(progress);
         cx.notify();
     }
 
@@ -2844,6 +2885,9 @@ impl SettingsView {
                 self.screenshot_more_recording_open = true;
             }
             self.ensure_screenshot_loaded(cx);
+        }
+        if anchor.is_some_and(RowAnchor::in_more_speech_engines) {
+            self.panels.dictation_more_engines = Some(true);
         }
         self.panels.sync_from_prefs(&self.prefs, window, cx);
 

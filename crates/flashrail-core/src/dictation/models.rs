@@ -231,6 +231,10 @@ impl crate::bus::Event for DictationSetup {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalSetupStatus {
+    /// The model an install from Settings is fetching now, so a panel opened
+    /// part way through can show it.
+    #[serde(default)]
+    pub installing: Option<String>,
     /// whisper.cpp is installed.
     pub engine_installed: bool,
     /// The selected model is downloaded.

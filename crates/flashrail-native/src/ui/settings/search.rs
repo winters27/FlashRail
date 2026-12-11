@@ -171,7 +171,7 @@ impl PanelId {
                 "Capture, screen recording, folders, shortcuts, editor defaults, and sharing"
             }
             PanelId::Ai => "Providers, models, web search, and Windows Hello approval",
-            PanelId::Dictation => "Trigger, microphone priority, Whisper engine, and transcripts",
+            PanelId::Dictation => "Trigger, microphone priority, speech engine, and transcripts",
             PanelId::Tts => "System, cloud, and offline Piper voices",
             PanelId::Extensions => "Store settings, installed extensions, permissions, and costs",
             PanelId::Scripts => "Script command folders, timeouts, and admin approvals",
@@ -927,6 +927,15 @@ impl RowAnchor {
                 | ScreenshotRecordSeparateTracks
                 | ScreenshotRecordCursor
                 | ScreenshotRecordGifWidth
+        )
+    }
+
+    /// Whether this anchor lives inside the Dictation panel's "More engines" disclosure.
+    pub const fn in_more_speech_engines(self) -> bool {
+        use RowAnchor::*;
+        matches!(
+            self,
+            DictationBackend | DictationApiKey | DictationCustomEndpoint
         )
     }
 }

@@ -24,6 +24,8 @@ pub enum DictationError {
     Validation(String),
     /// Everything else.
     Other(String),
+    /// Somebody asked for it to stop.
+    Stopped,
 }
 
 pub type Result<T> = std::result::Result<T, DictationError>;
@@ -37,6 +39,7 @@ impl fmt::Display for DictationError {
             | Self::Platform(msg)
             | Self::Validation(msg)
             | Self::Other(msg) => write!(f, "{msg}"),
+            Self::Stopped => write!(f, "The download was stopped."),
         }
     }
 }

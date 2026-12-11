@@ -34,6 +34,7 @@ fn local_provider_config() {
 
     let bundled = DictationSettings {
         provider_id: "local".to_string(),
+        model_id: "small.en".to_string(),
         ..DictationSettings::default()
     };
     let Err(missing) = config(&bundled) else {
@@ -107,6 +108,7 @@ fn transcribe_and_deliver() {
     let (address, serving) = one_answer(r#"{ "text": " hello   there " }"#);
     let mut settings = DictationSettings {
         provider_id: "local".to_string(),
+        model_id: "small.en".to_string(),
         ..DictationSettings::default()
     };
     settings.provider.base_url = Some(address);

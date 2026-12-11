@@ -181,8 +181,11 @@ pub struct PanelsState {
     pub dictation_hook: HookState,
     pub audio_devices: Vec<AudioInputDevice>,
     pub whisper_models: Vec<WhisperModel>,
+    pub dictation_more_engines: Option<bool>,
     pub dictation_local_status: Option<LocalSetupStatus>,
     pub dictation_setup: Option<SetupProgress>,
+    /// The speech model install drawn on its card, from Install to done.
+    pub dictation_install: Option<dictation::InstallRun>,
     pub dictation_history: Vec<DictationEntry>,
     pub dictation_stats: DictationStats,
     pub dictation_stats_range: HistoryRange,
@@ -1279,8 +1282,10 @@ impl PanelsState {
             dictation_hook: HookState::default(),
             audio_devices: Vec::new(),
             whisper_models: Vec::new(),
+            dictation_more_engines: None,
             dictation_local_status: None,
             dictation_setup: None,
+            dictation_install: None,
             dictation_history: Vec::new(),
             dictation_stats: DictationStats::default(),
             dictation_stats_range: HistoryRange::AllTime,
@@ -1935,6 +1940,9 @@ pub fn refresh_dictation(view: &SettingsView, cx: &mut Context<SettingsView>) {
                 view.panels.audio_devices = devices;
                 view.panels.whisper_models = models;
                 view.whisper_update_dot = local.engine.update.is_some();
+                if let (None, Some(id)) = (&view.panels.dictation_install, &local.installing) {
+                    view.panels.dictation_install = Some(dictation::InstallRun::new(id.clone()));
+                }
                 view.panels.dictation_local_status = Some(local);
                 view.panels.dictation_history = history;
                 view.panels.dictation_stats = stats;

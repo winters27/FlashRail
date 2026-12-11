@@ -16,7 +16,7 @@ use flashrail_core::preferences::{Appearance, McpAction, McpServer};
 use flashrail_core::presenter::Look;
 use flashrail_core::update::Progress as UpdateProgress;
 use flashrail_native::ui::launcher::gpui_key_input;
-use flashrail_native::ui::settings::brain::FakeSettingsBrain;
+use flashrail_native::ui::settings::brain::{FakeSettingsBrain, SettingsCall};
 use flashrail_native::ui::settings::panels;
 use flashrail_native::ui::settings::search::{PanelId, RowAnchor};
 use flashrail_native::ui::settings::{intercept_settings_keys, SettingsView};
@@ -95,7 +95,7 @@ fn rich_w94_brain() -> Arc<FakeSettingsBrain> {
         ];
         s.whisper_models = vec![WhisperModel {
             id: "small.en".to_string(),
-            label: "Small (recommended)".to_string(),
+            label: "Small".to_string(),
             size_bytes: 487_614_201,
             installed: true,
             engine: DictationEngine::Whisper,
@@ -240,6 +240,182 @@ fn w94_dictation_deep_link_history_scrolls_to_transcripts_anchor(cx: &mut TestAp
     assert!(
         scroll_y < 0.0,
         "deep-linking \"history\" should scroll down to DictationTranscripts, got scroll_y={scroll_y}"
+    );
+}
+
+#[gpui::test]
+fn dictation_more_engines_hides_cloud_and_whisper_until_asked_or_in_use(cx: &mut TestAppContext) {
+    fn show(harness: &mut AdvancedHarness<'_>, anchor: Option<RowAnchor>) -> bool {
+        harness.cx.update(|window, cx| {
+            harness.view.update(cx, |view, cx| {
+                view.select_panel(PanelId::Dictation, anchor, window, cx)
+            });
+        });
+        harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+        harness
+            .view
+            .read_with(harness.cx, |view, _| view.dictation_more_engines_open())
+    }
+
+    {
+        let mut local = open_advanced_harness(cx, rich_w94_brain());
+        assert!(
+            !show(&mut local, None),
+            "local dictation starts with More engines closed"
+        );
+        assert!(
+            show(&mut local, Some(RowAnchor::DictationBackend)),
+            "a search landing on Backend opens the disclosure it lives in"
+        );
+    }
+
+    let brain = rich_w94_brain();
+    brain.with_state(|s| s.prefs.dictation.provider_id = "groq".to_string());
+    let mut cloud = open_advanced_harness(cx, brain);
+    assert!(
+        show(&mut cloud, None),
+        "a cloud backend in use is never tucked away"
+    );
+}
+
+#[gpui::test]
+fn installing_a_model_draws_on_its_card_and_ends_cleanly_every_way(cx: &mut TestAppContext) {
+    const MB: u64 = 1024 * 1024;
+    let brain = rich_w94_brain();
+    brain.with_state(|s| {
+        s.prefs.dictation.provider_id = "local".to_string();
+        s.whisper_models.push(WhisperModel {
+            id: "parakeet-v3".to_string(),
+            label: "Parakeet v3".to_string(),
+            size_bytes: 640 * MB,
+            installed: false,
+            engine: DictationEngine::Parakeet,
+        });
+    });
+    fn install(harness: &mut AdvancedHarness<'_>) {
+        harness.cx.update(|_, cx| {
+            harness.view.update(cx, |view, cx| {
+                panels::dictation::start_install(view, "parakeet-v3".to_string(), cx)
+            })
+        });
+        harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    fn step(harness: &mut AdvancedHarness<'_>, stage: SetupProgress) {
+        harness.cx.update(|_, cx| {
+            harness
+                .view
+                .update(cx, |view, cx| view.apply_dictation_setup(stage, cx))
+        });
+        harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    fn fraction(harness: &mut AdvancedHarness<'_>) -> Option<f32> {
+        harness
+            .view
+            .read_with(harness.cx, |view, _| view.dictation_install().map(|run| run.fraction()))
+    }
+    fn error(harness: &mut AdvancedHarness<'_>) -> Option<String> {
+        harness
+            .view
+            .read_with(harness.cx, |view, _| view.dictation_error().map(|e| e.to_string()))
+    }
+    fn setup_bar(harness: &mut AdvancedHarness<'_>) -> bool {
+        harness
+            .view
+            .read_with(harness.cx, |view, _| view.dictation_setup().is_some())
+    }
+    let gate = |brain: &FakeSettingsBrain| {
+        let (tx, rx) = async_channel::bounded::<Result<(), String>>(1);
+        brain.with_state(|s| s.install_gate = Some(rx));
+        tx
+    };
+    let model = |done: u64| SetupProgress::Model {
+        bytes_downloaded: done * MB,
+        total_bytes: 640 * MB,
+    };
+
+    let mut harness = open_advanced_harness(cx, brain.clone());
+    harness.cx.update(|window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.select_panel(PanelId::Dictation, None, window, cx)
+        });
+    });
+    harness.cx.run_until_parked();
+
+    let stopped = gate(&brain);
+    install(&mut harness);
+    assert_eq!(
+        fraction(&mut harness),
+        Some(0.0),
+        "the card shows the run from the click"
+    );
+    step(&mut harness, model(320));
+    let halfway = fraction(&mut harness).expect("still running");
+    assert!(halfway > 0.0);
+    step(&mut harness, model(100));
+    assert_eq!(
+        fraction(&mut harness),
+        Some(halfway),
+        "the bar never goes back"
+    );
+
+    harness.cx.update(|_, cx| {
+        harness
+            .view
+            .update(cx, panels::dictation::stop_install)
+    });
+    harness.cx.run_until_parked();
+    assert!(brain.with_state(|s| s.calls.contains(&SettingsCall::StopLocalDictationInstall)));
+    step(
+        &mut harness,
+        SetupProgress::Failed {
+            error: "The download was stopped.".to_string(),
+        },
+    );
+    stopped
+        .try_send(Err("The download was stopped.".to_string()))
+        .expect("the install is waiting");
+    harness.cx.run_until_parked();
+    assert_eq!(fraction(&mut harness), None);
+    assert_eq!(
+        error(&mut harness),
+        None,
+        "a stop the person asked for is not an error"
+    );
+    assert!(!setup_bar(&mut harness), "nothing finished stays on screen");
+
+    let failed = gate(&brain);
+    install(&mut harness);
+    step(&mut harness, model(10));
+    step(
+        &mut harness,
+        SetupProgress::Failed {
+            error: "Transfer interrupted".to_string(),
+        },
+    );
+    failed
+        .try_send(Err("Transfer interrupted".to_string()))
+        .expect("the install is waiting");
+    harness.cx.run_until_parked();
+    assert_eq!(fraction(&mut harness), None);
+    assert_eq!(
+        error(&mut harness).as_deref(),
+        Some("Transfer interrupted"),
+        "a real failure is said once, in the banner"
+    );
+
+    install(&mut harness);
+    assert_eq!(error(&mut harness), None, "a fresh install clears the old error");
+    step(&mut harness, SetupProgress::Ready);
+    harness.cx.run_until_parked();
+    assert_eq!(fraction(&mut harness), None, "the card ends as installed");
+    assert!(!setup_bar(&mut harness));
+    assert_eq!(
+        brain.with_state(|s| s
+            .calls
+            .iter()
+            .filter(|call| matches!(call, SettingsCall::InstallLocalDictation(id) if id == "parakeet-v3"))
+            .count()),
+        3
     );
 }
 
