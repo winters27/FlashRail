@@ -149,6 +149,7 @@ pub mod utilities;
 pub mod weather;
 pub mod websearch;
 pub mod welcome;
+pub mod widgets;
 pub mod win_tap;
 pub mod windowing;
 pub mod windows_list;

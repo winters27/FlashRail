@@ -471,6 +471,8 @@ pub fn apply(current: &Preferences, patch: &Value) -> Result<(Preferences, Summa
     // where the file replaced a whole list.
     let kept_keys = keys_the_file_did_not_carry(current, &arriving);
 
+    pins_become_the_row(&mut arriving);
+
     let mut merged = serde_json::to_value(current)
         .map_err(|why| format!("Flashrail could not read its own settings: {why}"))?;
 
@@ -478,8 +480,9 @@ pub fn apply(current: &Preferences, patch: &Value) -> Result<(Preferences, Summa
 
     restore_keys(current, &mut merged);
 
-    let next: Preferences = serde_json::from_value(merged)
+    let mut next: Preferences = serde_json::from_value(merged)
         .map_err(|why| format!("Flashrail could not apply that file, so nothing changed: {why}"))?;
+    next.widgets.repair_row();
 
     Ok((
         next,
@@ -549,8 +552,33 @@ pub fn reset(prefs: &Preferences, panel: &str) -> Result<Preferences, String> {
         }
     }
 
-    serde_json::from_value(current)
-        .map_err(|why| format!("Flashrail could not apply that reset, so nothing changed: {why}"))
+    let mut next: Preferences = serde_json::from_value(current).map_err(|why| {
+        format!("Flashrail could not apply that reset, so nothing changed: {why}")
+    })?;
+    next.widgets.repair_row();
+    Ok(next)
+}
+
+/// A file from before the widget row carries `widgets.pinned` and no `widgets.row`: its pins
+/// become the row it brings, so the import shows what the file pinned rather than keeping this
+/// machine's row under that file's pins. A patch with no `pinned` leaves the row alone.
+fn pins_become_the_row(arriving: &mut Value) {
+    let Some(widgets) = arriving.get_mut("widgets").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if widgets.contains_key("row") {
+        return;
+    }
+    let Some(pinned) = widgets
+        .get("pinned")
+        .and_then(|pins| serde_json::from_value::<Vec<String>>(pins.clone()).ok())
+    else {
+        return;
+    };
+    let row = crate::widgets::row::row_from_pins(&pinned);
+    if let Ok(row) = serde_json::to_value(row) {
+        widgets.insert("row".to_string(), row);
+    }
 }
 
 /// Whether a name is one of the top-level keys the preferences document has.
@@ -2201,5 +2229,66 @@ mod tests {
 
         let empty = rayconfig(&[("readme.txt", "nothing useful in here")]);
         assert!(from_rayconfig(&empty).is_err());
+    }
+
+    fn row_ids(prefs: &Preferences) -> Vec<(String, u8)> {
+        prefs
+            .widgets
+            .row
+            .as_ref()
+            .expect("a row")
+            .iter()
+            .map(|one| (one.id.clone(), one.units))
+            .collect()
+    }
+
+    /// Mine: a row with an extension card, as this build keeps it.
+    fn with_a_row() -> Preferences {
+        let mut mine = Preferences::default();
+        mine.widgets.set_row(vec![
+            crate::preferences::RowCard {
+                id: "ext:pokedex/pokemon-of-the-day".into(),
+                units: 6,
+            },
+            crate::preferences::RowCard {
+                id: "flashrail:clock".into(),
+                units: 6,
+            },
+        ]);
+        mine
+    }
+
+    #[test]
+    fn resetting_the_widgets_panel_puts_the_default_row_back() {
+        let back = reset(&with_a_row(), "widgets").expect("it resets");
+        assert_eq!(
+            row_ids(&back),
+            [("flashrail:clock".to_string(), 6), ("flashrail:weather".to_string(), 6)]
+        );
+        assert_eq!(back.widgets.pinned, ["clock", "weather"]);
+        let other = reset(&with_a_row(), "general").expect("it resets");
+        assert_eq!(row_ids(&other), row_ids(&with_a_row()), "another panel keeps the row");
+    }
+
+    #[test]
+    fn an_old_exports_pins_become_the_row_it_brings() {
+        let patch = serde_json::json!({ "widgets": { "pinned": ["weather"] } });
+        let (back, _) = apply(&with_a_row(), &patch).expect("it applies");
+        assert_eq!(row_ids(&back), [("flashrail:weather".to_string(), 6)]);
+        let patch = serde_json::json!({ "widgets": { "seconds": true } });
+        let (back, _) = apply(&with_a_row(), &patch).expect("it applies");
+        assert_eq!(row_ids(&back), row_ids(&with_a_row()), "no pins: the row is kept");
+        assert!(back.widgets.seconds);
+    }
+
+    #[test]
+    fn an_imported_row_is_taken_as_it_is_and_a_null_one_repaired() {
+        let patch = serde_json::json!({ "widgets": { "row": [], "pinned": ["clock"] } });
+        let (back, _) = apply(&with_a_row(), &patch).expect("it applies");
+        assert!(row_ids(&back).is_empty(), "an empty row persists through an import");
+        assert!(back.widgets.pinned.is_empty(), "the pins follow the row");
+        let patch = serde_json::json!({ "widgets": { "row": null, "pinned": ["clock"] } });
+        let (back, _) = apply(&with_a_row(), &patch).expect("it applies");
+        assert_eq!(row_ids(&back), [("flashrail:clock".to_string(), 3)]);
     }
 }

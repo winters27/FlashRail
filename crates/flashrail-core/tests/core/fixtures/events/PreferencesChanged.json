@@ -49,7 +49,21 @@
     "piperVoice": "en_US-amy-medium"
   },
   "widgets": {
-    "pinned": [],
+    "pinned": [
+      "clock",
+      "weather"
+    ],
+    "row": [
+      {
+        "id": "flashrail:clock",
+        "units": 6
+      },
+      {
+        "id": "flashrail:weather",
+        "units": 6
+      }
+    ],
+    "inRoot": true,
     "place": {
       "name": "",
       "region": "",

@@ -1,0 +1,500 @@
+//! The widget row under the launcher's search field: twelve units wide, at most four cards, each
+//! card one of Raycast's sizes. Every change to the row goes through here, under the preferences
+//! lock, and leaves a row that can be drawn as it is.
+
+use crate::preferences::{RowCard, Widgets};
+
+/// The row's width in units.
+pub const UNITS: u8 = 12;
+
+/// The most cards the row holds.
+pub const MOST_CARDS: usize = 4;
+
+/// The widths a card may take, smallest first.
+pub const SIZES: [u8; 6] = [3, 4, 6, 8, 9, 12];
+
+/// The widest card [`place`] gives a new card.
+pub const PLACED_AT_MOST: u8 = 6;
+
+/// What a full row says when somebody asks for a fifth card.
+pub const FULL: &str = "The row is full. Remove a widget first.";
+
+/// Flashrail's own cards, by their row ids.
+pub const CLOCK: &str = "flashrail:clock";
+pub const WORLD_CLOCK: &str = "flashrail:worldclock";
+pub const WEATHER: &str = "flashrail:weather";
+
+/// The built-in cards with the names `pinned` gives them, and the width each takes when an old
+/// file's pins become a row.
+const BUILT_IN: [(&str, &str, u8); 3] =
+    [(CLOCK, "clock", 3), (WORLD_CLOCK, "worldclock", 3), (WEATHER, "weather", 6)];
+
+/// The row a fresh install, or an upgrade with nothing pinned, starts with.
+pub fn default_row() -> Vec<RowCard> {
+    vec![card(CLOCK, 6), card(WEATHER, 6)]
+}
+
+fn card(id: &str, units: u8) -> RowCard {
+    RowCard {
+        id: id.to_string(),
+        units,
+    }
+}
+
+/// A built-in card's id for the name `pinned` lists it under.
+pub fn built_in_of_pin(pin: &str) -> Option<&'static str> {
+    BUILT_IN
+        .iter()
+        .find(|(_, old, _)| *old == pin)
+        .map(|(id, _, _)| *id)
+}
+
+/// The name `pinned` lists a built-in card under.
+pub fn pin_of(id: &str) -> Option<&'static str> {
+    BUILT_IN
+        .iter()
+        .find(|(one, _, _)| *one == id)
+        .map(|(_, old, _)| *old)
+}
+
+/// Whether `id` names one of Flashrail's own cards.
+pub fn is_built_in(id: &str) -> bool {
+    pin_of(id).is_some()
+}
+
+/// The extension and widget names an extension card's id carries (`ext:<extension>/<widget>`).
+pub fn extension_of(id: &str) -> Option<(&str, &str)> {
+    let rest = id.strip_prefix("ext:")?;
+    let (extension, widget) = rest.split_once('/')?;
+    (!extension.is_empty() && !widget.is_empty() && !widget.contains('/'))
+        .then_some((extension, widget))
+}
+
+/// Whether `id` is a card id this build can draw or run.
+pub fn is_card_id(id: &str) -> bool {
+    is_built_in(id) || extension_of(id).is_some()
+}
+
+/// The row an old file's pins stand for: each built-in in the order pinned, at its width; with
+/// nothing pinned, [`default_row`].
+pub fn row_from_pins(pinned: &[String]) -> Vec<RowCard> {
+    let cards: Vec<RowCard> = pinned
+        .iter()
+        .filter_map(|pin| BUILT_IN.iter().find(|(_, old, _)| old == pin))
+        .map(|(id, _, units)| card(id, *units))
+        .collect();
+    if cards.is_empty() {
+        default_row()
+    } else {
+        normalise(&cards)
+    }
+}
+
+/// The largest allowed width no wider than `units`, and never under the smallest.
+fn snapped(units: u8) -> u8 {
+    SIZES
+        .iter()
+        .rev()
+        .copied()
+        .find(|size| *size <= units)
+        .unwrap_or(SIZES[0])
+}
+
+fn total(row: &[RowCard]) -> u8 {
+    row.iter().map(|one| one.units).sum()
+}
+
+/// One allowed width narrower than `units`, if there is one.
+fn narrower(units: u8) -> Option<u8> {
+    SIZES.iter().rev().copied().find(|size| *size < units)
+}
+
+/// One allowed width wider than `units`, if there is one.
+fn wider(units: u8) -> Option<u8> {
+    SIZES.iter().copied().find(|size| *size > units)
+}
+
+/// Makes the widest card (the rightmost of equals) one size narrower. False when every card is
+/// already at the smallest size.
+fn shrink_widest(row: &mut [RowCard]) -> bool {
+    let widest = row
+        .iter()
+        .enumerate()
+        .filter(|(_, one)| narrower(one.units).is_some())
+        .max_by_key(|(at, one)| (one.units, *at))
+        .map(|(at, _)| at);
+    match widest {
+        Some(at) => {
+            row[at].units = narrower(row[at].units).unwrap_or(row[at].units);
+            true
+        }
+        None => false,
+    }
+}
+
+/// The row as it may be drawn: cards with ids this build knows, each once (the first kept), each
+/// at an allowed width, at most four, together no wider than the row. Never asks which
+/// extensions are installed: an uninstalled extension's card keeps its place until the extension
+/// returns or is removed.
+pub fn normalise(row: &[RowCard]) -> Vec<RowCard> {
+    let mut kept: Vec<RowCard> = Vec::with_capacity(MOST_CARDS);
+    for one in row {
+        if kept.len() == MOST_CARDS {
+            break;
+        }
+        if !is_card_id(&one.id) || kept.iter().any(|seen| seen.id == one.id) {
+            continue;
+        }
+        kept.push(card(&one.id, snapped(one.units)));
+    }
+    while total(&kept) > UNITS && shrink_widest(&mut kept) {}
+    kept
+}
+
+/// The cards that are drawn now: the normalised row without the cards of extensions that are
+/// not installed (`installed` answers by extension name). Built-in cards are always drawn.
+pub fn drawable(row: &[RowCard], installed: impl Fn(&str) -> bool) -> Vec<RowCard> {
+    normalise(row)
+        .into_iter()
+        .filter(|one| match extension_of(&one.id) {
+            Some((extension, _)) => installed(extension),
+            None => true,
+        })
+        .collect()
+}
+
+/// What decides whether the row shows: everything but the cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Shown {
+    /// The launcher is on screen.
+    pub up: bool,
+    /// Another window has the focus while dismiss-on-blur is off (compact only).
+    pub away: bool,
+    /// The launcher is at its root, with no view open.
+    pub root: bool,
+    /// The search field is empty.
+    pub query_empty: bool,
+    /// "Show widgets in root search".
+    pub in_root: bool,
+}
+
+/// Whether the row shows: the launcher up and not away, at its root with nothing typed, widgets
+/// in root search on, and at least one card to draw.
+pub fn shows(shown: Shown, drawable: &[RowCard]) -> bool {
+    shown.up
+        && !shown.away
+        && shown.root
+        && shown.query_empty
+        && shown.in_root
+        && !drawable.is_empty()
+}
+
+/// Why a change to the row was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// A fifth card: [`FULL`].
+    Full,
+    /// An id this build does not know.
+    Unknown,
+    /// No such card in the row.
+    Absent,
+}
+
+impl Refused {
+    /// What to tell somebody.
+    pub fn sentence(&self) -> &'static str {
+        match self {
+            Refused::Full => FULL,
+            Refused::Unknown => "Flashrail doesn't know that widget.",
+            Refused::Absent => "That widget isn't in the row.",
+        }
+    }
+}
+
+/// The row with `id` added at its end. A card already in the row stays where it is. While the
+/// row has fewer than four cards and less than the smallest width free, the widest card gives up
+/// one size; the new card takes the widest allowed size that fits, at most [`PLACED_AT_MOST`].
+/// Only a fifth card is refused.
+pub fn place(row: &[RowCard], id: &str) -> Result<Vec<RowCard>, Refused> {
+    if !is_card_id(id) {
+        return Err(Refused::Unknown);
+    }
+    let mut next = normalise(row);
+    if next.iter().any(|one| one.id == id) {
+        return Ok(next);
+    }
+    if next.len() >= MOST_CARDS {
+        return Err(Refused::Full);
+    }
+    while UNITS - total(&next) < SIZES[0] {
+        if !shrink_widest(&mut next) {
+            return Err(Refused::Full);
+        }
+    }
+    let free = UNITS - total(&next);
+    next.push(card(id, snapped(free.min(PLACED_AT_MOST))));
+    Ok(next)
+}
+
+/// The row without `id`.
+pub fn remove(row: &[RowCard], id: &str) -> Result<Vec<RowCard>, Refused> {
+    let next = normalise(row);
+    if !next.iter().any(|one| one.id == id) {
+        return Err(Refused::Absent);
+    }
+    Ok(next.into_iter().filter(|one| one.id != id).collect())
+}
+
+/// The row with `id` one allowed size wider (`larger`) or narrower, the next size that still
+/// fits. Unchanged when no size fits.
+pub fn resize(row: &[RowCard], id: &str, larger: bool) -> Result<Vec<RowCard>, Refused> {
+    let mut next = normalise(row);
+    let at = next
+        .iter()
+        .position(|one| one.id == id)
+        .ok_or(Refused::Absent)?;
+    let others = total(&next) - next[at].units;
+    let mut size = next[at].units;
+    let step = if larger { wider } else { narrower };
+    while let Some(candidate) = step(size) {
+        size = candidate;
+        if others + candidate <= UNITS {
+            next[at].units = candidate;
+            break;
+        }
+        if !larger {
+            break;
+        }
+    }
+    Ok(next)
+}
+
+/// The row with `id` moved one place left or right; unchanged at either end.
+pub fn shift(row: &[RowCard], id: &str, left: bool) -> Result<Vec<RowCard>, Refused> {
+    let mut next = normalise(row);
+    let at = next
+        .iter()
+        .position(|one| one.id == id)
+        .ok_or(Refused::Absent)?;
+    let to = if left {
+        at.checked_sub(1)
+    } else {
+        (at + 1 < next.len()).then_some(at + 1)
+    };
+    if let Some(to) = to {
+        next.swap(at, to);
+    }
+    Ok(next)
+}
+
+impl Widgets {
+    /// The row as saved, or the row its pins stand for when none is saved (a fresh install, a
+    /// file from before the row, or a file an older build saved over).
+    pub fn row_or_pins(&self) -> Vec<RowCard> {
+        match &self.row {
+            Some(row) => normalise(row),
+            None => row_from_pins(&self.pinned),
+        }
+    }
+
+    /// Fills in a missing row from the pins, and writes the pins back from the row, so a file
+    /// read by this build always holds a row and an older build reading it finds the same
+    /// built-in cards pinned.
+    pub fn repair_row(&mut self) {
+        let row = self.row_or_pins();
+        self.set_row(row);
+    }
+
+    /// Saves `row` and mirrors its built-in cards into `pinned`, in their order.
+    pub fn set_row(&mut self, row: Vec<RowCard>) {
+        self.pinned = row
+            .iter()
+            .filter_map(|one| pin_of(&one.id))
+            .map(str::to_string)
+            .collect();
+        self.row = Some(row);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(cards: &[(&str, u8)]) -> Vec<RowCard> {
+        cards.iter().map(|(id, units)| card(id, *units)).collect()
+    }
+
+    fn widths(row: &[RowCard]) -> Vec<(String, u8)> {
+        row.iter().map(|one| (one.id.clone(), one.units)).collect()
+    }
+
+    fn named(cards: &[(&str, u8)]) -> Vec<(String, u8)> {
+        cards.iter().map(|(id, units)| (id.to_string(), *units)).collect()
+    }
+
+    #[test]
+    fn the_default_row_is_a_clock_and_the_weather_half_and_half() {
+        assert_eq!(widths(&default_row()), named(&[(CLOCK, 6), (WEATHER, 6)]));
+    }
+
+    #[test]
+    fn normalise_keeps_the_first_of_each_snaps_widths_and_caps_four_cards() {
+        let messy = row(&[
+            (CLOCK, 5),
+            ("nonsense", 3),
+            (CLOCK, 3),
+            ("ext:pokedex/pokemon-of-the-day", 2),
+            ("ext:/x", 3),
+            (WEATHER, 13),
+            (WORLD_CLOCK, 3),
+            ("ext:github/my-pull-requests", 3),
+        ]);
+        assert_eq!(
+            widths(&normalise(&messy)),
+            named(&[
+                (CLOCK, 3),
+                ("ext:pokedex/pokemon-of-the-day", 3),
+                (WEATHER, 3),
+                (WORLD_CLOCK, 3),
+            ]),
+            "13 snaps to 12, then the widest gives way until the four fit in twelve"
+        );
+    }
+
+    #[test]
+    fn normalise_leaves_a_row_that_fits_as_it_is() {
+        let fits = row(&[(CLOCK, 4), (WEATHER, 8)]);
+        assert_eq!(normalise(&fits), fits);
+    }
+
+    #[test]
+    fn shows_only_with_drawable_cards() {
+        let all = Shown {
+            up: true,
+            away: false,
+            root: true,
+            query_empty: true,
+            in_root: true,
+        };
+        let installed = |name: &str| name == "pokedex";
+        let only_missing = row(&[("ext:github/my-pull-requests", 6)]);
+        assert!(drawable(&only_missing, installed).is_empty());
+        assert!(
+            !shows(all, &drawable(&only_missing, installed)),
+            "a stored entry for an extension that is not installed draws nothing"
+        );
+        let mixed = row(&[("ext:github/my-pull-requests", 6), (CLOCK, 6)]);
+        assert!(shows(all, &drawable(&mixed, installed)));
+        for off in [
+            Shown { up: false, ..all },
+            Shown { away: true, ..all },
+            Shown { root: false, ..all },
+            Shown { query_empty: false, ..all },
+            Shown { in_root: false, ..all },
+        ] {
+            assert!(!shows(off, &drawable(&mixed, installed)), "{off:?}");
+        }
+    }
+
+    #[test]
+    fn placing_on_the_default_row_makes_room() {
+        let placed = place(&default_row(), "ext:pokedex/pokemon-of-the-day").expect("room is made");
+        assert_eq!(
+            widths(&placed),
+            named(&[(CLOCK, 4), (WEATHER, 4), ("ext:pokedex/pokemon-of-the-day", 4)]),
+            "the widest give up a size each, the rightmost first, until three units are free; \
+             the new card takes what is free"
+        );
+        let again = place(&placed, WORLD_CLOCK).expect("a fourth card fits");
+        assert_eq!(widths(&again).len(), 4);
+        assert!(total(&again) <= UNITS);
+    }
+
+    #[test]
+    fn placing_on_an_empty_row_takes_half_and_a_card_placed_twice_stays_put() {
+        let placed = place(&[], WEATHER).expect("placed");
+        assert_eq!(widths(&placed), named(&[(WEATHER, 6)]));
+        assert_eq!(place(&placed, WEATHER), Ok(placed));
+    }
+
+    #[test]
+    fn a_full_row_refuses() {
+        let full = row(&[(CLOCK, 3), (WEATHER, 3), (WORLD_CLOCK, 3), ("ext:a/b", 3)]);
+        assert_eq!(place(&full, "ext:c/d"), Err(Refused::Full));
+        assert_eq!(Refused::Full.sentence(), "The row is full. Remove a widget first.");
+        assert_eq!(place(&full, "who knows"), Err(Refused::Unknown));
+    }
+
+    #[test]
+    fn resize_steps_to_the_next_size_that_fits() {
+        let start = row(&[(CLOCK, 3), (WEATHER, 6)]);
+        let up = resize(&start, CLOCK, true).expect("in the row");
+        assert_eq!(widths(&up), named(&[(CLOCK, 4), (WEATHER, 6)]));
+        let up = resize(&up, CLOCK, true).expect("in the row");
+        assert_eq!(widths(&up), named(&[(CLOCK, 6), (WEATHER, 6)]));
+        assert_eq!(resize(&up, CLOCK, true), Ok(up.clone()), "nothing wider fits");
+        let down = resize(&up, WEATHER, false).expect("in the row");
+        assert_eq!(widths(&down), named(&[(CLOCK, 6), (WEATHER, 4)]));
+        let floor = row(&[(CLOCK, 3)]);
+        assert_eq!(resize(&floor, CLOCK, false), Ok(floor.clone()));
+        assert_eq!(resize(&floor, WEATHER, true), Err(Refused::Absent));
+    }
+
+    #[test]
+    fn shift_moves_one_place_and_stops_at_the_ends() {
+        let start = row(&[(CLOCK, 4), (WEATHER, 4), (WORLD_CLOCK, 4)]);
+        let left = shift(&start, WEATHER, true).expect("in the row");
+        assert_eq!(left[0].id, WEATHER);
+        assert_eq!(shift(&left, WEATHER, true), Ok(left.clone()));
+        let right = shift(&start, WORLD_CLOCK, false).expect("in the row");
+        assert_eq!(right, start);
+    }
+
+    #[test]
+    fn remove_drops_only_that_card() {
+        let start = row(&[(CLOCK, 6), (WEATHER, 6)]);
+        assert_eq!(
+            widths(&remove(&start, CLOCK).expect("in the row")),
+            named(&[(WEATHER, 6)])
+        );
+        assert_eq!(remove(&start, WORLD_CLOCK), Err(Refused::Absent));
+    }
+
+    #[test]
+    fn old_pins_become_a_row_in_their_order_at_their_widths() {
+        let pins = ["weather", "clock", "worldclock"].map(String::from);
+        assert_eq!(
+            widths(&row_from_pins(&pins)),
+            named(&[(WEATHER, 6), (CLOCK, 3), (WORLD_CLOCK, 3)])
+        );
+        assert_eq!(row_from_pins(&[]), default_row());
+        assert_eq!(row_from_pins(&["gone".to_string()]), default_row());
+    }
+
+    #[test]
+    fn the_default_widgets_hold_the_default_row_and_its_pins() {
+        let widgets = Widgets::default();
+        assert_eq!(widgets.row, Some(default_row()));
+        assert_eq!(widgets.pinned, ["clock", "weather"]);
+        let read: Widgets = serde_json::from_str("{}").expect("parses");
+        assert_eq!((read.row, read.pinned.len()), (None, 0), "a file without them holds neither");
+    }
+
+    #[test]
+    fn the_pins_mirror_the_rows_built_in_cards() {
+        let mut widgets = Widgets::default();
+        widgets.set_row(row(&[("ext:a/b", 3), (WEATHER, 3), (CLOCK, 6)]));
+        assert_eq!(widgets.pinned, ["weather", "clock"]);
+    }
+
+    #[test]
+    fn extension_ids_carry_their_names() {
+        assert_eq!(
+            extension_of("ext:pokedex/pokemon-of-the-day"),
+            Some(("pokedex", "pokemon-of-the-day"))
+        );
+        for bad in ["ext:", "ext:a", "ext:a/", "ext:/b", "ext:a/b/c", "pokedex/x"] {
+            assert_eq!(extension_of(bad), None, "{bad}");
+        }
+    }
+}

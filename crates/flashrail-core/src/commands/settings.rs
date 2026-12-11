@@ -257,21 +257,81 @@ pub async fn adopt_editor_preferences(
     Ok(core.prefs.inner.lock().await.screenshot.clone())
 }
 
-/// Pins or unpins a built-in widget (`"clock"`, `"worldclock"`, `"weather"`)
-/// atomically under the preferences lock and returns the updated [`preferences::Widgets`].
+/// Places a built-in widget (`"clock"`, `"worldclock"`, `"weather"`) in the launcher's row, or
+/// takes it out, and returns the updated [`preferences::Widgets`].
 pub async fn set_widget_pinned(
     core: &'static crate::core::Core,
     id: String,
     pinned: bool,
 ) -> Result<preferences::Widgets, String> {
-    let updated = change_preferences(core, move |prefs| {
-        prefs.widgets.pinned.retain(|one| one != &id);
-        if pinned {
-            prefs.widgets.pinned.push(id);
+    let card = crate::widgets::row::built_in_of_pin(&id)
+        .ok_or_else(|| crate::widgets::row::Refused::Unknown.sentence().to_string())?;
+    if pinned {
+        place_card(core, card.to_string()).await
+    } else {
+        change_row(core, |row| {
+            Ok(crate::widgets::row::remove(row, card).unwrap_or_else(|_| row.to_vec()))
+        })
+        .await
+    }
+}
+
+/// Adds the card `id` to the end of the launcher's widget row, making room as
+/// [`crate::widgets::row::place`] does. A fifth card is refused with the sentence to show.
+pub async fn place_card(
+    core: &'static crate::core::Core,
+    id: String,
+) -> Result<preferences::Widgets, String> {
+    change_row(core, move |row| crate::widgets::row::place(row, &id)).await
+}
+
+/// Takes the card `id` out of the launcher's widget row.
+pub async fn remove_card(
+    core: &'static crate::core::Core,
+    id: String,
+) -> Result<preferences::Widgets, String> {
+    change_row(core, move |row| crate::widgets::row::remove(row, &id)).await
+}
+
+/// Makes the card `id` the next allowed size wider (`larger`) or narrower that fits.
+pub async fn resize_card(
+    core: &'static crate::core::Core,
+    id: String,
+    larger: bool,
+) -> Result<preferences::Widgets, String> {
+    change_row(core, move |row| crate::widgets::row::resize(row, &id, larger)).await
+}
+
+/// Moves the card `id` one place left or right in the row.
+pub async fn move_card(
+    core: &'static crate::core::Core,
+    id: String,
+    left: bool,
+) -> Result<preferences::Widgets, String> {
+    change_row(core, move |row| crate::widgets::row::shift(row, &id, left)).await
+}
+
+/// Changes the widget row under the preferences lock, against the row held then. A refused
+/// change leaves the row as it was and answers with its sentence.
+async fn change_row(
+    core: &'static crate::core::Core,
+    change: impl FnOnce(
+            &[preferences::RowCard],
+        ) -> Result<Vec<preferences::RowCard>, crate::widgets::row::Refused>
+        + Send,
+) -> Result<preferences::Widgets, String> {
+    let mut refused = None;
+    let updated = change_preferences(core, |prefs| {
+        match change(&prefs.widgets.row_or_pins()) {
+            Ok(next) => prefs.widgets.set_row(next),
+            Err(why) => refused = Some(why),
         }
     })
     .await?;
-    Ok(updated.widgets)
+    match refused {
+        Some(why) => Err(why.sentence().to_string()),
+        None => Ok(updated.widgets),
+    }
 }
 
 /// Changes the preferences held now with `edit`, under their lock, then saves and applies the

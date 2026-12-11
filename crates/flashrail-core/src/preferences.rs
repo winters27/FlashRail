@@ -571,15 +571,35 @@ impl Default for Snippets {
     }
 }
 
+/// A card in the launcher's widget row: the widget (`flashrail:clock`, `ext:<extension>/<widget>`)
+/// and how many of the row's twelve units it spans.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowCard {
+    pub id: String,
+    pub units: u8,
+}
+
 /// The widgets, and which of them ride along in the launcher.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Widgets {
-    /// Ids kept in the launcher's chin, in the order they are shown.
-    ///
-    /// A list rather than a flag per widget, because the order is a choice
-    /// too and a set of booleans cannot hold one.
+    /// The built-in cards of [`Widgets::row`] by their old names (`clock`, `worldclock`,
+    /// `weather`), in the row's order: what a build from before the row reads and shows. A file
+    /// without it pinned nothing.
+    #[serde(default)]
     pub pinned: Vec<String>,
+    /// The cards under the launcher's search field, left to right. A file without it (or with
+    /// `null`) reads as `None` until [`Widgets::repair_row`] fills it from `pinned`, or with the
+    /// default row when nothing is pinned.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::json_store::optional_entries_that_can_be_read"
+    )]
+    pub row: Option<Vec<RowCard>>,
+    /// "Show widgets in root search".
+    pub in_root: bool,
     /// Where the weather is for. Empty until somebody says.
     pub place: crate::weather::Place,
     /// Fahrenheit, or Celsius.
@@ -599,16 +619,17 @@ pub struct Widgets {
 
 impl Default for Widgets {
     fn default() -> Self {
-        Self {
-            // Nothing is pinned until it is asked for. A launcher that arrives
-            // with a strip of other people's choices along the bottom has
-            // decided something on somebody's behalf.
+        let mut widgets = Self {
             pinned: Vec::new(),
+            row: None,
+            in_root: true,
             place: crate::weather::Place::default(),
             fahrenheit: true,
             seconds: false,
             clocks: Vec::new(),
-        }
+        };
+        widgets.set_row(crate::widgets::row::default_row());
+        widgets
     }
 }
 
@@ -2751,7 +2772,10 @@ impl Preferences {
 
     /// [`Preferences::load`], with how far the file is migrated and whether it may be saved over.
     pub fn read(path: &Path) -> crate::json_store::Loaded<Self> {
-        crate::json_store::load_migrating(path, &SCHEMA, &MIGRATIONS, unseal_secrets)
+        let mut loaded: crate::json_store::Loaded<Self> =
+            crate::json_store::load_migrating(path, &SCHEMA, &MIGRATIONS, unseal_secrets);
+        loaded.value.widgets.repair_row();
+        loaded
     }
 
     /// Writes preferences immediately, as migrated as this build takes a file.
@@ -4504,5 +4528,112 @@ mod sealed_paths {
             assert_eq!(shot.opens_editor(false), opens, "{after:?} {copy_and_edit}");
             assert_eq!(shot.opens_editor(true), !opens, "{after:?} {copy_and_edit}");
         }
+    }
+}
+
+#[cfg(test)]
+mod widget_row {
+    use super::*;
+
+    /// A preferences file at this build's levels holding `widgets` as written.
+    fn widgets_file(widgets: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("preferences.json");
+        std::fs::write(
+            &file,
+            format!(
+                r#"{{"version":{},"migrated":{},"widgets":{widgets}}}"#,
+                SCHEMA.version,
+                MIGRATIONS.latest()
+            ),
+        )
+        .expect("writes");
+        (dir, file)
+    }
+
+    fn row_of(prefs: &Preferences) -> Vec<(String, u8)> {
+        prefs
+            .widgets
+            .row
+            .as_ref()
+            .expect("a file read always holds a row")
+            .iter()
+            .map(|one| (one.id.clone(), one.units))
+            .collect()
+    }
+
+    fn cards(cards: &[(&str, u8)]) -> Vec<(String, u8)> {
+        cards.iter().map(|(id, units)| (id.to_string(), *units)).collect()
+    }
+
+    #[test]
+    fn a_fresh_or_missing_file_reads_the_default_row() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let prefs = Preferences::load(&dir.path().join("preferences.json"));
+        assert_eq!(
+            row_of(&prefs),
+            cards(&[("flashrail:clock", 6), ("flashrail:weather", 6)])
+        );
+        assert_eq!(prefs.widgets.pinned, ["clock", "weather"]);
+        assert!(prefs.widgets.in_root);
+    }
+
+    #[test]
+    fn an_old_files_pins_become_its_row_and_it_shows_widgets_in_root() {
+        let (_dir, file) = widgets_file(r#"{"pinned":["weather","clock","worldclock"]}"#);
+        let prefs = Preferences::load(&file);
+        assert_eq!(
+            row_of(&prefs),
+            cards(&[
+                ("flashrail:weather", 6),
+                ("flashrail:clock", 3),
+                ("flashrail:worldclock", 3)
+            ])
+        );
+        assert!(prefs.widgets.in_root, "an upgraded file shows widgets in root");
+        let (_dir, file) = widgets_file(r#"{"pinned":[]}"#);
+        assert_eq!(
+            row_of(&Preferences::load(&file)),
+            cards(&[("flashrail:clock", 6), ("flashrail:weather", 6)]),
+            "nothing pinned upgrades to the default row"
+        );
+    }
+
+    #[test]
+    fn a_null_row_is_repaired_and_an_empty_one_stays_empty() {
+        let (_dir, file) = widgets_file(r#"{"pinned":["clock"],"row":null}"#);
+        assert_eq!(row_of(&Preferences::load(&file)), cards(&[("flashrail:clock", 3)]));
+        let (_dir, file) = widgets_file(r#"{"pinned":[],"row":[]}"#);
+        let prefs = Preferences::load(&file);
+        assert!(row_of(&prefs).is_empty(), "a row emptied on purpose stays empty");
+        prefs.save(&file).expect("saves");
+        assert!(row_of(&Preferences::load(&file)).is_empty(), "and stays so across a restart");
+    }
+
+    #[test]
+    fn a_bad_row_entry_keeps_the_others() {
+        let (_dir, file) = widgets_file(
+            r#"{"row":[{"id":"flashrail:clock","units":6},{"id":5},{"id":"flashrail:weather","units":6}],"seconds":true}"#,
+        );
+        let prefs = Preferences::load(&file);
+        assert_eq!(
+            row_of(&prefs),
+            cards(&[("flashrail:clock", 6), ("flashrail:weather", 6)])
+        );
+        assert!(prefs.widgets.seconds, "the rest of the section is kept");
+    }
+
+    #[test]
+    fn a_row_with_extension_cards_saves_its_pins_for_older_builds() {
+        let (_dir, file) = widgets_file(
+            r#"{"row":[{"id":"ext:pokedex/pokemon-of-the-day","units":6},{"id":"flashrail:weather","units":6}]}"#,
+        );
+        let prefs = Preferences::load(&file);
+        assert_eq!(prefs.widgets.pinned, ["weather"]);
+        prefs.save(&file).expect("saves");
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).expect("reads")).expect("json");
+        assert_eq!(saved["widgets"]["pinned"], serde_json::json!(["weather"]));
+        assert_eq!(saved["widgets"]["row"][0]["id"], "ext:pokedex/pokemon-of-the-day");
     }
 }

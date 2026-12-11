@@ -503,6 +503,18 @@ where
     Ok(readable(Vec::<Value>::deserialize(deserializer)?))
 }
 
+/// [`entries_that_can_be_read`] for a list that may be absent or `null`, which reads as `None`
+/// rather than as an empty list: "never written" and "written empty" are different answers.
+pub fn optional_entries_that_can_be_read<'de, D, T>(
+    deserializer: D,
+) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    Ok(Option::<Vec<Value>>::deserialize(deserializer)?.map(readable))
+}
+
 /// Every entry that can be read, saying which ones could not.
 fn readable<T: DeserializeOwned>(raw: Vec<Value>) -> Vec<T> {
     raw.into_iter()
