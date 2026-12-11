@@ -491,6 +491,8 @@ function serveApi(method, params) {
     case "Clipboard/clear":
     case "Application/open":
     case "Command/launch":
+    case "UI/openExtensionPreferences":
+    case "UI/openCommandPreferences":
       return null;
     case "Clipboard/readContent":
       return { text: "", html: null, file: null };
