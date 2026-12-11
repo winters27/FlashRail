@@ -1396,6 +1396,20 @@ impl Brain for Counting {
             flashrail_core::commands::launch::LaunchedCommand::default(),
         )))
     }
+    fn launch_with(
+        &self,
+        extension: String,
+        name: String,
+        given: flashrail_core::actions::Given,
+    ) -> Answer<Result<flashrail_core::commands::launch::LaunchedCommand, String>> {
+        self.inner.launch_with(extension, name, given)
+    }
+    fn installed_widgets(&self) -> Answer<Vec<flashrail_core::widgets::installed::WidgetRecord>> {
+        self.inner.installed_widgets()
+    }
+    fn run_widget(&self, id: String) -> Answer<Result<String, String>> {
+        self.inner.run_widget(id)
+    }
     fn quit(&self) {
         self.inner.quit();
     }

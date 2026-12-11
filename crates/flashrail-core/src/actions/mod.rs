@@ -19,6 +19,7 @@ pub mod row;
 
 use crate::action::{Action, ActionCtx, ActionRegistry, Capability, Outcome, Undo};
 use crate::object::{Object, ObjectKind};
+use serde_json::Value;
 
 /// The whole vocabulary.
 ///
@@ -337,6 +338,25 @@ pub async fn open_extension_command(
     called: &str,
     on: Option<&Object>,
 ) -> Result<Outcome, String> {
+    open_extension_command_with(ctx, record, called, on, None).await
+}
+
+/// What `launchCommand` handed the command it opens: its typed inputs over the blank ones,
+/// and its launch context.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Given {
+    pub arguments: serde_json::Map<String, Value>,
+    pub context: Option<Value>,
+}
+
+/// [`open_extension_command`], with what another command of the same extension handed it.
+pub async fn open_extension_command_with(
+    ctx: &ActionCtx,
+    record: &crate::registry::CommandRecord,
+    called: &str,
+    on: Option<&Object>,
+    given: Option<&Given>,
+) -> Result<Outcome, String> {
     // The manifest decides, and a mode this cannot name is refused rather
     // than loaded as a view. It used to fall through to `View`, so a
     // `menu-bar` command left the window waiting for a tree that never
@@ -440,6 +460,16 @@ pub async fn open_extension_command(
     // a search is the ordinary shape, and `undefined` there is a crash
     // where an empty string is an empty search.
     opts.arguments = crate::exthost::LoadOptions::blank_arguments(&declared.arguments);
+    if let Some(given) = given {
+        if let Some(blank) = opts.arguments.as_object_mut() {
+            for (name, value) in &given.arguments {
+                if !value.is_null() {
+                    blank.insert(name.clone(), value.clone());
+                }
+            }
+        }
+        opts.launch_context = given.context.clone();
+    }
 
     /*
      * What this extension has been allowed to reach, read now.

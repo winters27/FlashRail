@@ -115,6 +115,15 @@ pub enum UiEvent {
         session: String,
         reason: String,
     },
+    /// `launchCommand`: open `name`, a command of the asking session's own `extension`, with
+    /// its arguments and launch context.
+    LaunchCommand {
+        session: String,
+        extension: String,
+        name: String,
+        arguments: serde_json::Map<String, Value>,
+        context: Option<Value>,
+    },
 }
 
 /// A toast's buttons, kept only if each one can actually be pressed.
@@ -427,6 +436,36 @@ impl ApiLayer {
                     session: session.to_string(),
                     extension: extension.to_string(),
                     command: None,
+                });
+                Ok(Value::Null)
+            }
+
+            "Command/launch" => {
+                let payload = params.get("payload").unwrap_or(params);
+                let name = payload
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let other = payload
+                    .get("extensionName")
+                    .and_then(Value::as_str)
+                    .filter(|named| !named.is_empty() && *named != extension);
+                if name.is_empty() || other.is_some() {
+                    return Err(RpcError::internal(
+                        "Widgets can only open commands from their own extension.",
+                    ));
+                }
+                self.emit(UiEvent::LaunchCommand {
+                    session: session.to_string(),
+                    extension: extension.to_string(),
+                    name,
+                    arguments: payload
+                        .get("arguments")
+                        .and_then(Value::as_object)
+                        .cloned()
+                        .unwrap_or_default(),
+                    context: payload.get("context").filter(|it| !it.is_null()).cloned(),
                 });
                 Ok(Value::Null)
             }

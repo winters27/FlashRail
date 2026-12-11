@@ -12,7 +12,23 @@ import { getBridge } from "./bridge";
 // `KNOWN_TAGS` deliberately not re-exported. Everything this module holds is
 // a name an extension can reach and a row `docs/extensions.md` has to explain,
 // and that list is the host's own note to itself about what the window draws.
-export { List, Grid, Detail, Form, Action, ActionPanel } from "./components";
+export { List, Grid, Detail, Form, Action, ActionPanel, Widget } from "./components";
+
+/** What `launchCommand` is given: another command of this extension, its type and inputs. */
+export interface LaunchOptions {
+  name: string;
+  type: "userInitiated" | "background";
+  arguments?: Record<string, unknown>;
+  context?: Record<string, unknown>;
+  fallbackText?: string;
+  extensionName?: string;
+  ownerOrAuthorName?: string;
+}
+
+/** Opens another command of this extension; Flashrail refuses another extension's. */
+export async function launchCommand(options: LaunchOptions): Promise<void> {
+  await getBridge().request("Command/launch", { payload: options as never });
+}
 
 export {
   Toast,

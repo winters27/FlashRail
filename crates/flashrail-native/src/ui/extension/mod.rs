@@ -394,7 +394,8 @@ fn event_session(ev: &UiEvent) -> &str {
         | UiEvent::CloseMainWindow { session }
         | UiEvent::OpenPreferences { session, .. }
         | UiEvent::Crashed { session, .. }
-        | UiEvent::Closed { session, .. } => session,
+        | UiEvent::Closed { session, .. }
+        | UiEvent::LaunchCommand { session, .. } => session,
     }
 }
 
@@ -443,6 +444,52 @@ pub(super) fn scroll_handle_to_index(
 }
 
 impl LauncherView {
+    /// `launchCommand`: opens `name`, a command of `extension`, with what it was handed, as
+    /// the extension's own screen; a command with no view says what it did in the foot.
+    pub(crate) fn launch_from_extension(
+        &mut self,
+        extension: String,
+        name: String,
+        given: flashrail_core::actions::Given,
+        cx: &mut Context<Self>,
+    ) {
+        let answer = self.brain.launch_with(extension, name, given);
+        cx.spawn(async move |view, cx| {
+            crate::ui::guard::polled("a command an extension opened", async move {
+                let said = answer.await;
+                let _ = view.update_in(cx, |view, window, cx| {
+                    match said {
+                        Ok(launched) if launched.mode == "view" && !launched.session.is_empty() => {
+                            view.open_extension(
+                                flashrail_core::launcher::enter::ExtensionLaunch {
+                                    session: launched.session,
+                                    title: launched.title,
+                                    extension_title: launched.extension_title,
+                                    extension: launched.extension,
+                                    command: launched.command,
+                                    stored_fields: launched.stored_fields,
+                                },
+                                window,
+                                cx,
+                            );
+                            return;
+                        }
+                        Ok(launched) if !launched.message.is_empty() => {
+                            view.status = launched.message;
+                        }
+                        Ok(_) => {}
+                        Err(why) => {
+                            view.status = flashrail_core::launcher::footer::sentence(&why);
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .await;
+        })
+        .detach();
+    }
+
     pub fn open_extension(
         &mut self,
         launch: ExtensionLaunch,
@@ -610,6 +657,22 @@ impl LauncherView {
     }
 
     pub fn extension_ui_event(&mut self, ev: UiEvent, cx: &mut Context<Self>) {
+        if let UiEvent::LaunchCommand {
+            extension,
+            name,
+            arguments,
+            context,
+            ..
+        } = ev
+        {
+            self.launch_from_extension(
+                extension,
+                name,
+                flashrail_core::actions::Given { arguments, context },
+                cx,
+            );
+            return;
+        }
         let session = event_session(&ev).to_string();
         let matches_active = matches!(
             &self.mode,
@@ -942,6 +1005,7 @@ impl LauncherView {
                 self.settle(cx);
                 cx.notify();
             }
+            UiEvent::LaunchCommand { .. } => {}
         }
     }
 

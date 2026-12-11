@@ -147,6 +147,17 @@ pub trait Brain: Send + Sync + 'static {
         &self,
         id: String,
     ) -> Answer<Result<flashrail_core::commands::launch::LaunchedCommand, String>>;
+    /// Opens `name`, a command of `extension`, with what `launchCommand` handed it.
+    fn launch_with(
+        &self,
+        extension: String,
+        name: String,
+        given: flashrail_core::actions::Given,
+    ) -> Answer<Result<flashrail_core::commands::launch::LaunchedCommand, String>>;
+    /// Every installed extension widget.
+    fn installed_widgets(&self) -> Answer<Vec<flashrail_core::widgets::installed::WidgetRecord>>;
+    /// Starts a run of the widget `id`: its session, or why it cannot run.
+    fn run_widget(&self, id: String) -> Answer<Result<String, String>>;
     /// Quits Flashrail.
     fn quit(&self);
     /// What a summon's status line says before anything is done: the notice that Flashrail was
@@ -908,6 +919,48 @@ impl Brain for CoreBrain {
         let core = self.0;
         let work =
             core.run(async move { flashrail_core::commands::launch::launch_command(core, id, None).await });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
+    }
+
+    fn launch_with(
+        &self,
+        extension: String,
+        name: String,
+        given: flashrail_core::actions::Given,
+    ) -> Answer<Result<flashrail_core::commands::launch::LaunchedCommand, String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            flashrail_core::commands::launch::launch_with(core, extension, name, given).await
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
+    }
+
+    fn installed_widgets(&self) -> Answer<Vec<flashrail_core::widgets::installed::WidgetRecord>> {
+        let core = self.0;
+        let work = core.run(async move {
+            core.threads
+                .handle()
+                .spawn_blocking(move || flashrail_core::commands::launch::installed_widgets(core))
+                .await
+                .unwrap_or_default()
+        });
+        Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
+    }
+
+    fn run_widget(&self, id: String) -> Answer<Result<String, String>> {
+        let core = self.0;
+        let work =
+            core.run(async move { flashrail_core::commands::launch::run_widget(core, id).await });
         Box::pin(async move {
             work.await
                 .ok()
@@ -2076,6 +2129,8 @@ pub enum BrainCall {
     SaveWorkspace(String),
     SetWidgetPinned(String, bool),
     ChangeCard(flashrail_core::widgets::row::RowChange),
+    LaunchWith(String, String, flashrail_core::actions::Given),
+    RunWidget(String),
     WorldClockReadings,
     WeatherNow,
     StoreBrowse(String, bool),
@@ -2181,6 +2236,8 @@ pub struct FakeBrain {
     control_rows: Mutex<Result<Vec<Row>, String>>,
     workspace_windows: Mutex<usize>,
     widgets_prefs: Mutex<flashrail_core::preferences::Widgets>,
+    installed_widgets: Mutex<Vec<flashrail_core::widgets::installed::WidgetRecord>>,
+    widget_runs: Mutex<usize>,
     world_clocks: Mutex<Vec<(String, Option<flashrail_core::zones::Reading>)>>,
     weather: Mutex<Result<flashrail_core::weather::Weather, String>>,
     store_browse: Mutex<Result<flashrail_core::store::Browse, String>>,
@@ -2268,6 +2325,8 @@ impl Default for FakeBrain {
             process_rows: Mutex::new(Vec::new()),
             control_rows: Mutex::new(Ok(Vec::new())),
             workspace_windows: Mutex::new(4),
+            installed_widgets: Mutex::new(Vec::new()),
+            widget_runs: Mutex::new(0),
             widgets_prefs: Mutex::new({
                 let mut widgets = flashrail_core::preferences::Widgets::default();
                 widgets.set_row(Vec::new());
@@ -2429,6 +2488,14 @@ impl FakeBrain {
         launched: Result<flashrail_core::commands::launch::LaunchedCommand, String>,
     ) {
         *self.launched.lock().unwrap_or_else(|p| p.into_inner()) = launched;
+    }
+
+    /// Sets the extension widgets [`FakeBrain::installed_widgets`] answers.
+    pub fn set_installed_widgets(
+        &self,
+        widgets: Vec<flashrail_core::widgets::installed::WidgetRecord>,
+    ) {
+        *self.installed_widgets.lock().unwrap_or_else(|p| p.into_inner()) = widgets;
     }
 
     /// Sets the emoji ids returned as recently used by [`FakeBrain::emoji_recent`].
@@ -3225,6 +3292,37 @@ impl Brain for FakeBrain {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         Box::pin(std::future::ready(launched))
+    }
+
+    fn launch_with(
+        &self,
+        extension: String,
+        name: String,
+        given: flashrail_core::actions::Given,
+    ) -> Answer<Result<flashrail_core::commands::launch::LaunchedCommand, String>> {
+        self.record(BrainCall::LaunchWith(extension, name, given));
+        let launched = self
+            .launched
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(launched))
+    }
+
+    fn installed_widgets(&self) -> Answer<Vec<flashrail_core::widgets::installed::WidgetRecord>> {
+        let widgets = self
+            .installed_widgets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(widgets))
+    }
+
+    fn run_widget(&self, id: String) -> Answer<Result<String, String>> {
+        self.record(BrainCall::RunWidget(id.clone()));
+        let mut runs = self.widget_runs.lock().unwrap_or_else(|p| p.into_inner());
+        *runs += 1;
+        Box::pin(std::future::ready(Ok(format!("widget-{runs}"))))
     }
 
     fn quit(&self) {

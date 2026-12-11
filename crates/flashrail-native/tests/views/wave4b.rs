@@ -603,6 +603,53 @@ fn summon_run_opens_extension_view_natively(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn launch_command_from_a_widget_opens_that_command_with_its_inputs(cx: &mut TestAppContext) {
+    let brain = Arc::new(FakeBrain::new());
+    brain.set_launched(Ok(LaunchedCommand {
+        session: "sess-pokemon".into(),
+        title: "Search Pokémon".into(),
+        extension_title: "Pokédex".into(),
+        extension: "pokedex".into(),
+        command: "pokemon".into(),
+        mode: "view".into(),
+        message: String::new(),
+        toggle: None,
+        stored_fields: Map::new(),
+    }));
+    let launcher = open_over(cx, brain.clone());
+    let view = launcher.view.clone();
+    let mut arguments = Map::new();
+    arguments.insert("search".into(), json!("25"));
+    launcher.cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.extension_ui_event(
+                UiEvent::LaunchCommand {
+                    session: "widget-1".into(),
+                    extension: "pokedex".into(),
+                    name: "pokemon".into(),
+                    arguments: arguments.clone(),
+                    context: None,
+                },
+                cx,
+            );
+        });
+    });
+    launcher.cx.run_until_parked();
+    assert!(brain.calls().contains(&BrainCall::LaunchWith(
+        "pokedex".into(),
+        "pokemon".into(),
+        flashrail_core::actions::Given {
+            arguments,
+            context: None
+        }
+    )));
+    assert!(launcher.view.read_with(launcher.cx, |v, _| matches!(
+        v.mode(),
+        LauncherMode::Extension(ext) if ext.session == "sess-pokemon"
+    )));
+}
+
+#[gpui::test]
 fn controlled_form_preserves_typing_before_ipc_and_blocks_space_hijack(cx: &mut TestAppContext) {
     let brain = Arc::new(FakeBrain::new());
     brain.set_rows(vec![ext_row("linear", "ctrl", "view", "Controlled Form")]);

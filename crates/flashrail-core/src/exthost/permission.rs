@@ -50,6 +50,8 @@ pub const NEEDED: &[(&str, &[Capability])] = &[
     // only thing it puts away is the thing it drew.
     ("UI/popToRoot", &[Capability::Ui]),
     ("UI/openExtensionPreferences", &[Capability::Ui]),
+    // Opening another of the extension's own commands, on the screen it already has.
+    ("Command/launch", &[Capability::Ui]),
     ("UI/openCommandPreferences", &[Capability::Ui]),
     // Taking the window off the screen, which is not drawing in it.
     //

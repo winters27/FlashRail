@@ -12,6 +12,9 @@ use crate::extension_install::{Manifest, ManifestWidget, Preference};
 /// The least time between two runs of one widget, whatever it declares.
 pub const LEAST_INTERVAL_SECS: u64 = 60;
 
+/// Why a widget did not start: a required setting is empty.
+pub const SETUP: &str = "Complete setup to see live data.";
+
 /// One installed widget, as the row and Manage Widgets read it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

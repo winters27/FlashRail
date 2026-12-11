@@ -336,6 +336,55 @@ async fn unknown_api_methods_are_reported_not_defaulted() {
     );
 }
 
+/// `launchCommand` names one of the asking extension's own commands, with its inputs; naming
+/// another extension is refused and asks the window for nothing.
+#[tokio::test]
+async fn launch_command_opens_only_the_extensions_own_command() {
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let (api, _bridge) = layer(tx);
+
+    api.dispatch(
+        "s1",
+        "pokedex",
+        "Command/launch",
+        &json!({"payload": {
+            "name": "pokemon",
+            "type": "userInitiated",
+            "arguments": {"search": "25"},
+            "context": {"from": "widget"}
+        }}),
+    )
+    .await
+    .expect("its own command");
+    match events.try_recv().expect("the window is asked") {
+        UiEvent::LaunchCommand {
+            session,
+            extension,
+            name,
+            arguments,
+            context,
+        } => {
+            assert_eq!((session.as_str(), extension.as_str()), ("s1", "pokedex"));
+            assert_eq!(name, "pokemon");
+            assert_eq!(arguments.get("search"), Some(&json!("25")));
+            assert_eq!(context, Some(json!({"from": "widget"})));
+        }
+        other => panic!("expected LaunchCommand, got {other:?}"),
+    }
+
+    let refused = api
+        .dispatch(
+            "s1",
+            "pokedex",
+            "Command/launch",
+            &json!({"payload": {"name": "x", "type": "userInitiated", "extensionName": "github"}}),
+        )
+        .await
+        .expect_err("another extension's command");
+    assert!(refused.message.contains("their own extension"), "{}", refused.message);
+    assert!(events.try_recv().is_err(), "nothing was asked of the window");
+}
+
 /// Sixty-four clipboard reads stuck behind another program's lock hold four blocking threads,
 /// not sixty-four: on the real runtime, a file search's blocking work still answers at once.
 #[test]

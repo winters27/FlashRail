@@ -231,6 +231,29 @@ export const Form = withMembers(host<AnyProps>("Form"), {
   LinkAccessory: host<AnyProps>("Form.LinkAccessory"),
 });
 
+// ---------------------------------------------------------------- Widget
+
+export const Widget = {
+  EmptyState: host<AnyProps>("Widget.EmptyState"),
+  Charts: withMembers(host<AnyProps>("Widget.Charts"), {
+    Item: host<AnyProps>("Widget.Charts.Item"),
+  }),
+  Gauges: withMembers(host<AnyProps>("Widget.Gauges"), {
+    Item: host<AnyProps>("Widget.Gauges.Item"),
+    Variant: { Ring: "ring", Dial: "dial" } as const,
+  }),
+  List: withMembers(host<AnyProps>("Widget.List"), {
+    Item: host<AnyProps>("Widget.List.Item"),
+    Layout: { Tiles: "tiles", Rows: "rows" } as const,
+  }),
+  Media: host<AnyProps>("Widget.Media"),
+  Stats: withMembers(host<AnyProps>("Widget.Stats"), {
+    Item: host<AnyProps>("Widget.Stats.Item"),
+  }),
+  Status: host<AnyProps>("Widget.Status"),
+  Timer: host<AnyProps>("Widget.Timer"),
+};
+
 /** Every tag the UI is expected to know how to draw. */
 export const KNOWN_TAGS: readonly string[] = [
   "List",
@@ -252,4 +275,16 @@ export const KNOWN_TAGS: readonly string[] = [
   "ActionPanel.Section",
   "ActionPanel.Submenu",
   "Action",
+  "Widget.EmptyState",
+  "Widget.Charts",
+  "Widget.Charts.Item",
+  "Widget.Gauges",
+  "Widget.Gauges.Item",
+  "Widget.List",
+  "Widget.List.Item",
+  "Widget.Media",
+  "Widget.Stats",
+  "Widget.Stats.Item",
+  "Widget.Status",
+  "Widget.Timer",
 ];

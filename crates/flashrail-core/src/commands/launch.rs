@@ -146,6 +146,108 @@ pub async fn launch_command(
     })
 }
 
+/// Opens `name`, a command of `extension`, with what `launchCommand` handed it. Only that
+/// extension's own commands are reached: another extension's name is not found.
+pub async fn launch_with(
+    core: &'static Core,
+    extension: String,
+    name: String,
+    given: crate::actions::Given,
+) -> Result<LaunchedCommand, String> {
+    let id = format!("{extension}:{name}");
+    let record = core
+        .registry
+        .index()
+        .everything()
+        .find(|c| c.id == id && c.extension == extension)
+        .cloned()
+        .ok_or_else(|| "Widgets can only open commands from their own extension.".to_string())?;
+    crate::summon::forget_foreground();
+    let outcome = crate::actions::open_extension_command_with(
+        &ActionCtx::new(core),
+        &record,
+        &record.title,
+        None,
+        Some(&given),
+    )
+    .await?;
+    let session = outcome.session.unwrap_or_default();
+    let stored_fields = if record.mode == "view" && !session.is_empty() {
+        let ext = record.extension.clone();
+        let cmd = record.command.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::commands::extensions::extension_stored_fields(core, ext, cmd)
+        })
+        .await
+        .unwrap_or_default()
+    } else {
+        serde_json::Map::new()
+    };
+    Ok(LaunchedCommand {
+        session,
+        title: record.title,
+        extension_title: record.extension_title,
+        extension: record.extension,
+        command: record.command,
+        mode: record.mode,
+        message: outcome.message,
+        toggle: None,
+        stored_fields,
+    })
+}
+
+/// Every installed extension widget.
+pub fn installed_widgets(core: &'static Core) -> Vec<crate::widgets::installed::WidgetRecord> {
+    let home = crate::store::extensions_home(core.paths.data_dir());
+    crate::widgets::installed::load(&home)
+}
+
+/// Starts a run of the widget `id` (`ext:<extension>/<widget>`): a view session in the
+/// background whose tree is the card. Answers the session, or why it cannot run.
+pub async fn run_widget(core: &'static Core, id: String) -> Result<String, String> {
+    let data_dir = core.paths.data_dir().to_path_buf();
+    let home = crate::store::extensions_home(&data_dir);
+    let records = crate::widgets::installed::load(&home);
+    let record = crate::widgets::installed::find(&records, &id)
+        .cloned()
+        .ok_or_else(|| "This widget isn't installed.".to_string())?;
+    let held = crate::exthost::preferences::load(&data_dir);
+    let preferences = crate::exthost::preferences::effective(
+        &record.preferences,
+        held.in_scope(&crate::exthost::preferences::extension_scope(
+            &record.extension,
+        )),
+        held.in_scope(&crate::exthost::preferences::command_scope(
+            &record.extension,
+            &record.name,
+        )),
+    );
+    let missing = crate::exthost::preferences::missing_required(&record.declared, &preferences);
+    if !missing.is_empty() {
+        return Err(crate::widgets::installed::SETUP.to_string());
+    }
+    let host = crate::host::host_of(core).await?;
+    let mut opts = crate::exthost::LoadOptions::with_preferences(
+        record.entrypoint.clone(),
+        &record.extension,
+        &record.name,
+        crate::exthost::CommandMode::View,
+        preferences,
+    );
+    opts.launch_type = crate::exthost::LaunchType::Background;
+    opts.asks = false;
+    let assets = home.join(&record.extension).join("assets");
+    if assets.is_dir() {
+        opts.assets_path = assets.to_string_lossy().replace('\\', "/");
+    }
+    let support = crate::exthost::preferences::support_path(&data_dir, &record.extension);
+    if std::fs::create_dir_all(&support).is_ok() {
+        opts.support_path = support.to_string_lossy().replace('\\', "/");
+    }
+    opts.capabilities = crate::exthost::grants::for_extension(core, &record.extension);
+    host.load(&opts).await.map_err(|e| e.to_string())
+}
+
 /// What the UI needs to show once a command is running.
 #[derive(Clone, Debug, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]

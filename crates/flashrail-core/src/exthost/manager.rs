@@ -67,6 +67,9 @@ pub struct LoadOptions {
     pub support_path: String,
     pub preferences: Value,
     pub arguments: Value,
+    /// What `launchCommand` handed the command it opened, as `props.launchContext`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_context: Option<Value>,
     pub launch_type: LaunchType,
     /// What this extension has been allowed to reach.
     ///
@@ -170,6 +173,7 @@ impl LoadOptions {
                 json!({})
             },
             arguments: json!({}),
+            launch_context: None,
             launch_type: LaunchType::User,
             capabilities: Vec::new(),
             asks: true,
