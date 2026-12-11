@@ -1,5 +1,6 @@
 //! The widget row under the launcher's search field: its geometry on Raycast's twelve-unit grid,
-//! the tile every card shares, and Flashrail's own cards (clock, world clock, weather).
+//! the tile every card shares, Flashrail's own cards (clock, world clock, weather), and the eight
+//! templates an extension's widget draws in.
 //!
 //! A tile reads as part of the search field's glass: no line between them, no edge at rest, a
 //! face one step lighter than the window, and two tight levels of text centred in it, the main
@@ -7,6 +8,7 @@
 
 use flashrail_core::preferences::RowCard;
 use flashrail_core::weather::Weather;
+use flashrail_core::widgets::card::Card;
 use flashrail_core::widgets::row::{CLOCK, WEATHER, WORLD_CLOCK};
 use flashrail_core::zones::Reading;
 use gpui_kit::{div, hsla, prelude::*, px, AnyElement, Div, FontWeight, Hsla, SharedString};
@@ -342,6 +344,464 @@ pub fn built_in(id: &str, units: u8, inks: &CardInks, feeds: &Feeds) -> Option<V
     }
 }
 
+/// What an extension card shows now: its card, its run starting with nothing yet, or why it has
+/// none.
+pub enum Shown<'a> {
+    Card(&'a Card),
+    Starting { title: &'a str },
+    Failed { title: &'a str, words: &'a str },
+}
+
+/// A ring's or a dial's side in a tile.
+pub const CARD_RING: f32 = 22.0;
+/// A sparkline's height under its chart's line.
+pub const CARD_SPARK: f32 = 18.0;
+/// A countdown's or a song's bar.
+pub const CARD_BAR: f32 = 3.0;
+
+/// How many columns of items a tile `units` wide shows: one, two from half the row, three from
+/// two-thirds, four across it.
+pub fn columns_across(units: u8) -> usize {
+    match units {
+        0..=5 => 1,
+        6..=7 => 2,
+        8..=11 => 3,
+        _ => 4,
+    }
+}
+
+/// The content of an extension card `units` wide at `now` (milliseconds since the Unix epoch).
+pub fn extension(
+    shown: Shown,
+    units: u8,
+    inks: &CardInks,
+    colours: &RowColours,
+    now: f64,
+) -> Vec<AnyElement> {
+    use flashrail_core::widgets::card::{media_position, timer_fill, timer_reading, Template};
+    let tint = |colour: &Option<flashrail_core::exthost::view::ExtColor>| {
+        colour
+            .as_ref()
+            .map(|c| crate::ui::extension::icon::ext_color_hsla(c, colours))
+    };
+    let card = match shown {
+        Shown::Starting { title } => return waiting(inks, title, "Loading…"),
+        Shown::Failed { title, words } => return waiting(inks, title, words),
+        Shown::Card(card) => card,
+    };
+    let across = columns_across(units);
+    let columns = |cells: Vec<Div>| {
+        vec![div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(CARD_PAD))
+            .children(cells.into_iter().map(|cell| cell.flex_1().min_w_0()))
+            .into_any_element()]
+    };
+    match &card.template {
+        Template::Empty { title: what, subtitle } | Template::Status { title: what, subtitle } => {
+            waiting(inks, what, subtitle)
+        }
+        Template::Stats(stats) => {
+            if let [one] = stats.as_slice() {
+                let value_ink = if one.stale { inks.meta } else { inks.text };
+                return vec![sides(
+                    stack(
+                        false,
+                        vec![
+                            reading(inks, one.value.clone()).text_color(value_ink),
+                            label(inks, one.title.clone()),
+                        ],
+                    ),
+                    one.fraction.map(|f| {
+                        stack(
+                            true,
+                            vec![div().child(ring(
+                                f,
+                                false,
+                                inks.meta.opacity(0.25),
+                                tint(&one.color).unwrap_or(inks.text),
+                            ))],
+                        )
+                    }),
+                )];
+            }
+            columns(
+                stats
+                    .iter()
+                    .take(across)
+                    .map(|stat| {
+                        let value = line(
+                            CARD_COLUMN_SIZE,
+                            FontWeight::SEMIBOLD,
+                            if stat.stale { inks.meta } else { inks.text },
+                            stat.value.clone(),
+                        );
+                        let value = match (stat.fraction, tint(&stat.color)) {
+                            (Some(_), Some(dot)) => div()
+                                .flex()
+                                .items_center()
+                                .gap(px(CARD_LINE_GAP * 2.0))
+                                .min_w_0()
+                                .child(value)
+                                .child(div().size(px(6.0)).rounded_full().bg(dot).flex_none()),
+                            _ => value,
+                        };
+                        stack(false, vec![value, label(inks, stat.title.clone())])
+                    })
+                    .collect(),
+            )
+        }
+        Template::Gauges { dial, items } => columns(
+            items
+                .iter()
+                .take(across)
+                .map(|gauge| {
+                    let ink = if gauge.stale {
+                        inks.meta
+                    } else {
+                        tint(&gauge.color).unwrap_or(inks.text)
+                    };
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(CARD_PAD * 0.75))
+                        .child(ring(
+                            gauge.fraction.unwrap_or(0.0),
+                            *dial,
+                            inks.meta.opacity(0.25),
+                            ink,
+                        ))
+                        .child(stack(
+                            false,
+                            vec![
+                                line(
+                                    CARD_COLUMN_SIZE,
+                                    FontWeight::SEMIBOLD,
+                                    if gauge.stale { inks.meta } else { inks.text },
+                                    gauge.value.clone(),
+                                ),
+                                label(inks, gauge.title.clone()),
+                            ],
+                        ))
+                })
+                .collect(),
+        ),
+        Template::List { rows, items } => {
+            let accessory_words = |item: &flashrail_core::widgets::card::ListItem| {
+                item.accessories
+                    .iter()
+                    .filter_map(|a| a.text.clone().or_else(|| a.tag.clone()))
+                    .collect::<Vec<_>>()
+                    .join("  ")
+            };
+            if *rows {
+                let per_column = 3;
+                let cells = items
+                    .chunks(per_column)
+                    .take(across)
+                    .map(|chunk| {
+                        stack(
+                            false,
+                            chunk
+                                .iter()
+                                .map(|item| {
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(CARD_LINE_GAP * 3.0))
+                                        .child(title(inks, item.title.clone()).flex_shrink(1.))
+                                        .child(label(inks, accessory_words(item)).flex_none())
+                                })
+                                .collect(),
+                        )
+                    })
+                    .collect();
+                columns(cells)
+            } else {
+                columns(
+                    items
+                        .iter()
+                        .take(across)
+                        .map(|item| {
+                            let above = [item.subtitle.clone(), accessory_words(item)]
+                                .into_iter()
+                                .filter(|words| !words.is_empty())
+                                .collect::<Vec<_>>()
+                                .join("  ");
+                            stack(
+                                false,
+                                vec![label(inks, above), title(inks, item.title.clone())],
+                            )
+                        })
+                        .collect(),
+                )
+            }
+        }
+        Template::Charts(charts) => columns(
+            charts
+                .iter()
+                .take(across)
+                .map(|chart| {
+                    let words = chart
+                        .accessories
+                        .iter()
+                        .filter_map(|a| a.text.clone())
+                        .collect::<Vec<_>>()
+                        .join("  ");
+                    stack(
+                        false,
+                        vec![
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .justify_between()
+                                .gap(px(CARD_LINE_GAP * 3.0))
+                                .child(title(inks, chart.title.clone()).flex_shrink(1.))
+                                .child(label(inks, words).flex_none()),
+                            spark(
+                                chart.points.clone(),
+                                chart.min,
+                                chart.max,
+                                tint(&chart.color).unwrap_or(inks.meta),
+                            ),
+                        ],
+                    )
+                    .w_full()
+                })
+                .collect(),
+        ),
+        Template::Media(media) => {
+            let at = media_position(media, now);
+            let clock = |seconds: f64| {
+                let whole = seconds.max(0.0) as u64;
+                format!("{}:{:02}", whole / 60, whole % 60)
+            };
+            let time = match media.duration {
+                Some(total) => format!("{} / {}", clock(at), clock(total)),
+                None => clock(at),
+            };
+            let fill = media
+                .duration
+                .filter(|d| *d > 0.0)
+                .map(|d| (at / d) as f32);
+            vec![sides(
+                stack(
+                    false,
+                    vec![
+                        title(inks, media.title.clone()),
+                        label(inks, media.artist.clone()),
+                    ],
+                ),
+                Some(stack(
+                    true,
+                    vec![
+                        label(inks, if media.playing { "Playing" } else { "Paused" }),
+                        label(inks, time),
+                    ],
+                )),
+            )]
+            .into_iter()
+            .chain(fill.map(|f| bar(f, inks.meta.opacity(0.25), inks.text)))
+            .collect::<Vec<_>>()
+            .pipe_column()
+        }
+        Template::Timer(timer) => {
+            let fill = timer_fill(timer, now);
+            let ink = tint(&timer.color).unwrap_or(inks.text);
+            let mut parts = vec![sides(
+                stack(
+                    false,
+                    vec![
+                        reading(inks, timer_reading(timer, now))
+                            .when(fill.is_none(), |this| this.text_color(ink)),
+                        label(inks, timer.title.clone()),
+                    ],
+                ),
+                (!timer.subtitle.is_empty() && has_right_side(units))
+                    .then(|| stack(true, vec![label(inks, timer.subtitle.clone())])),
+            )];
+            if let Some(f) = fill {
+                parts.push(bar(f, inks.meta.opacity(0.25), ink));
+            }
+            parts.pipe_column()
+        }
+    }
+}
+
+trait PipeColumn {
+    fn pipe_column(self) -> Vec<AnyElement>;
+}
+
+impl PipeColumn for Vec<AnyElement> {
+    /// One element: these stacked, tight, filling the tile across.
+    fn pipe_column(self) -> Vec<AnyElement> {
+        if self.len() < 2 {
+            return self;
+        }
+        vec![div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(CARD_LINE_GAP * 2.0))
+            .children(self)
+            .into_any_element()]
+    }
+}
+
+/// A thin bar `fill` of the way across.
+fn bar(fill: f32, track: Hsla, ink: Hsla) -> AnyElement {
+    div()
+        .w_full()
+        .h(px(CARD_BAR))
+        .rounded_full()
+        .bg(track)
+        .child(
+            div()
+                .h_full()
+                .rounded_full()
+                .bg(ink)
+                .w(gpui_kit::relative(fill.clamp(0.0, 1.0))),
+        )
+        .into_any_element()
+}
+
+/// The points of an arc around `centre` of `radius`, from `start` through `sweep` degrees
+/// clockwise on screen.
+pub fn arc_points(centre: (f32, f32), radius: f32, start: f32, sweep: f32) -> Vec<(f32, f32)> {
+    let steps = ((sweep.abs() / 6.0).ceil() as usize).max(1);
+    (0..=steps)
+        .map(|step| {
+            let angle = (start + sweep * step as f32 / steps as f32).to_radians();
+            (
+                centre.0 + radius * angle.cos(),
+                centre.1 + radius * angle.sin(),
+            )
+        })
+        .collect()
+}
+
+/// Where a ring starts and how far round it goes: from the top all the way round, or a dial's
+/// arc over the top from lower left to lower right.
+pub fn ring_arc(dial: bool) -> (f32, f32) {
+    if dial {
+        (150.0, 240.0)
+    } else {
+        (-90.0, 360.0)
+    }
+}
+
+/// A gauge `fraction` full: its track, then the fraction over it.
+fn ring(fraction: f32, dial: bool, track: Hsla, ink: Hsla) -> impl IntoElement {
+    gpui_kit::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let side = f32::from(bounds.size.width);
+            let stroke = (side * 0.14).max(2.0);
+            let radius = side / 2.0 - stroke / 2.0;
+            let centre = (
+                f32::from(bounds.origin.x) + side / 2.0,
+                f32::from(bounds.origin.y) + side / 2.0,
+            );
+            let (start, whole) = ring_arc(dial);
+            for (sweep, colour) in [(whole, track), (whole * fraction.clamp(0.0, 1.0), ink)] {
+                if sweep <= 0.0 {
+                    continue;
+                }
+                let mut path = gpui_kit::PathBuilder::stroke(px(stroke));
+                for (at, (x, y)) in arc_points(centre, radius, start, sweep).into_iter().enumerate()
+                {
+                    if at == 0 {
+                        path.move_to(gpui_kit::point(px(x), px(y)));
+                    } else {
+                        path.line_to(gpui_kit::point(px(x), px(y)));
+                    }
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, colour);
+                }
+            }
+        },
+    )
+    .size(px(CARD_RING))
+    .flex_none()
+}
+
+/// Where each of `points` falls on a line `width` by `height`, `None` a gap: left to right
+/// evenly, from `min` (the lowest point) at the bottom to `max` (the highest) at the top.
+pub fn spark_points(
+    points: &[Option<f64>],
+    min: Option<f64>,
+    max: Option<f64>,
+    width: f32,
+    height: f32,
+) -> Vec<Option<(f32, f32)>> {
+    let values = points.iter().flatten().copied();
+    let low = min.unwrap_or_else(|| values.clone().fold(f64::INFINITY, f64::min));
+    let high = max.unwrap_or_else(|| values.fold(f64::NEG_INFINITY, f64::max));
+    let span = if high > low { high - low } else { 1.0 };
+    let last = points.len().saturating_sub(1).max(1) as f32;
+    points
+        .iter()
+        .enumerate()
+        .map(|(at, value)| {
+            value.map(|v| {
+                let up = ((v.clamp(low, high) - low) / span) as f32;
+                (width * at as f32 / last, height * (1.0 - up))
+            })
+        })
+        .collect()
+}
+
+/// A chart's line, broken at its gaps.
+fn spark(points: Vec<Option<f64>>, min: Option<f64>, max: Option<f64>, ink: Hsla) -> Div {
+    div().w_full().h(px(CARD_SPARK)).child(
+        gpui_kit::canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                if points.iter().flatten().count() < 2 {
+                    return;
+                }
+                let (x0, y0) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+                let laid = spark_points(
+                    &points,
+                    min,
+                    max,
+                    f32::from(bounds.size.width),
+                    f32::from(bounds.size.height) - 2.0,
+                );
+                let mut path = gpui_kit::PathBuilder::stroke(px(1.5));
+                let mut open = false;
+                for at in laid {
+                    match at {
+                        Some((x, y)) => {
+                            let to = gpui_kit::point(px(x0 + x), px(y0 + 1.0 + y));
+                            if open {
+                                path.line_to(to);
+                            } else {
+                                path.move_to(to);
+                                open = true;
+                            }
+                        }
+                        None => open = false,
+                    }
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, ink);
+                }
+            },
+        )
+        .size_full(),
+    )
+}
+
 fn clock_of(there: &Option<Reading>) -> String {
     there
         .as_ref()
@@ -410,6 +870,38 @@ mod tests {
             flashrail_core::launcher::fold::ROW_BAND,
             "the fold and the view agree on the band"
         );
+    }
+
+    #[test]
+    fn a_ring_goes_all_the_way_round_from_the_top_and_a_dial_over_the_top() {
+        let close = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
+        let (start, sweep) = ring_arc(false);
+        let ring = arc_points((10.0, 10.0), 5.0, start, sweep);
+        assert!(close(ring[0], (10.0, 5.0)), "a ring starts at the top");
+        assert!(close(*ring.last().unwrap(), (10.0, 5.0)), "and closes there");
+        let (start, sweep) = ring_arc(true);
+        let dial = arc_points((10.0, 10.0), 5.0, start, sweep);
+        assert!(dial[0].0 < 10.0 && dial[0].1 > 10.0, "a dial starts lower left");
+        let top = dial.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
+        assert!((top - 5.0).abs() < 0.1, "and passes over the top");
+        let end = *dial.last().unwrap();
+        assert!(end.0 > 10.0 && end.1 > 10.0, "and ends lower right");
+    }
+
+    #[test]
+    fn a_sparkline_runs_low_to_high_across_its_box_and_keeps_its_gaps() {
+        let laid = spark_points(&[Some(0.0), None, Some(10.0)], None, None, 100.0, 20.0);
+        assert_eq!(laid, vec![Some((0.0, 20.0)), None, Some((100.0, 0.0))]);
+        let held = spark_points(&[Some(5.0), Some(5.0)], Some(0.0), Some(10.0), 10.0, 20.0);
+        assert_eq!(held, vec![Some((0.0, 10.0)), Some((10.0, 10.0))]);
+    }
+
+    #[test]
+    fn wider_tiles_show_more_columns() {
+        assert_eq!(columns_across(3), 1);
+        assert_eq!(columns_across(6), 2);
+        assert_eq!(columns_across(8), 3);
+        assert_eq!(columns_across(12), 4);
     }
 
     #[test]

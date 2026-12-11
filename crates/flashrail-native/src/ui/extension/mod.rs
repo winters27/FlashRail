@@ -399,7 +399,7 @@ fn event_session(ev: &UiEvent) -> &str {
     }
 }
 
-fn preferences_deep_link(extension: &str, command: Option<&str>) -> String {
+pub(crate) fn preferences_deep_link(extension: &str, command: Option<&str>) -> String {
     match command.filter(|c| !c.is_empty()) {
         Some(cmd) => format!("extensions:{extension}:{cmd}"),
         None => format!("extensions:{extension}"),
@@ -674,6 +674,9 @@ impl LauncherView {
             return;
         }
         let session = event_session(&ev).to_string();
+        if self.route_widget_event(&ev, &session, cx) {
+            return;
+        }
         let matches_active = matches!(
             &self.mode,
             LauncherMode::Extension(ext) if ext.session == session

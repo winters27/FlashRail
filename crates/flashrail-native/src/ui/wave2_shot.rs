@@ -539,6 +539,52 @@ pub fn run_redesign(args: &[OsString]) -> Result<(), String> {
                 apply_theme(light_look, cx);
                 pause(500, cx).await;
                 record("10_compact_row_light");
+                apply_theme(dark_look, cx);
+                fake_task.set_installed_widgets(
+                    extension_shots()
+                        .iter()
+                        .flat_map(|(_, pair)| pair.iter().map(|(id, _)| shot_record(id)))
+                        .collect(),
+                );
+                for (name, pair) in extension_shots() {
+                    let mut prefs = fake_task.widgets_prefs_now();
+                    prefs.set_row(
+                        pair.iter()
+                            .map(|(id, _)| flashrail_core::preferences::RowCard {
+                                id: id.to_string(),
+                                units: 6,
+                            })
+                            .collect(),
+                    );
+                    fake_task.set_widgets_prefs(prefs);
+                    let _ = win.update(cx, |_, _, cx| {
+                        view.update(cx, |v: &mut LauncherView, cx| v.refresh_widgets(cx));
+                    });
+                    pause(300, cx).await;
+                    let _ = win.update(cx, |_, _, cx| {
+                        view.update(cx, |v: &mut LauncherView, cx| {
+                            for (id, ops) in &pair {
+                                let Some(ops) = ops else { continue };
+                                let session = v
+                                    .widget_runs()
+                                    .by_card
+                                    .get(*id)
+                                    .and_then(|run| run.session.clone());
+                                if let Some(session) = session {
+                                    v.extension_ui_event(
+                                        flashrail_core::exthost::api::UiEvent::Render {
+                                            session,
+                                            ops: ops.clone(),
+                                        },
+                                        cx,
+                                    );
+                                }
+                            }
+                        });
+                    });
+                    pause(400, cx).await;
+                    record(name);
+                }
                 let _ = win.update(cx, |_, window, cx| {
                     view.update(cx, |v: &mut LauncherView, cx| v.put_away(window, cx));
                     window.remove_window();
@@ -580,6 +626,144 @@ fn capture_window_png(hwnd: isize, dest: &Path) -> Result<(u32, u32), String> {
     let png = shot.to_png()?;
     std::fs::write(dest, png).map_err(|e| format!("write {} failed: {e}", dest.display()))?;
     Ok((shot.width as u32, shot.height as u32))
+}
+
+fn shot_record(id: &str) -> flashrail_core::widgets::installed::WidgetRecord {
+    let (extension, name) = flashrail_core::widgets::row::extension_of(id).unwrap_or(("x", "x"));
+    flashrail_core::widgets::installed::WidgetRecord {
+        id: id.to_string(),
+        extension: extension.to_string(),
+        name: name.to_string(),
+        title: name.replace('-', " "),
+        interval_secs: 600,
+        ..Default::default()
+    }
+}
+
+/// A widget's render: `top` with `props`, holding `items`.
+fn widget_ops(
+    top: &str,
+    props: serde_json::Value,
+    items: &[(&str, serde_json::Value)],
+) -> serde_json::Value {
+    let mut ops = vec![
+        serde_json::json!({ "op": "create", "id": 1, "$t": top, "props": props }),
+        serde_json::json!({ "op": "append", "parent": 0, "child": 1 }),
+    ];
+    for (at, (tag, props)) in items.iter().enumerate() {
+        let id = 10 + at as u64;
+        ops.push(serde_json::json!({ "op": "create", "id": id, "$t": tag, "props": props }));
+        ops.push(serde_json::json!({ "op": "append", "parent": 1, "child": id }));
+    }
+    serde_json::Value::Array(ops)
+}
+
+type ShotPair = Vec<(&'static str, Option<serde_json::Value>)>;
+
+/// Rows of two extension cards each, one per template, and what each one's run renders.
+fn extension_shots() -> Vec<(&'static str, ShotPair)> {
+    use serde_json::json;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_millis() as f64);
+    let line: Vec<f64> = (0..40)
+        .map(|n| 50.0 + 18.0 * (n as f64 / 4.0).sin() + n as f64)
+        .collect();
+    vec![
+        (
+            "13_ext_stats_gauges",
+            vec![
+                (
+                    "ext:github/repo-stats",
+                    Some(widget_ops(
+                        "Widget.Stats",
+                        json!({ "isLoading": false }),
+                        &[
+                            ("Widget.Stats.Item", json!({ "title": "Stars", "value": "12.4k" })),
+                            ("Widget.Stats.Item", json!({ "title": "Forks", "value": "1,208" })),
+                        ],
+                    )),
+                ),
+                (
+                    "ext:system-monitor/usage",
+                    Some(widget_ops(
+                        "Widget.Gauges",
+                        json!({ "isLoading": false }),
+                        &[
+                            ("Widget.Gauges.Item", json!({ "title": "CPU", "fraction": 0.42 })),
+                            ("Widget.Gauges.Item", json!({ "title": "Memory", "fraction": 0.71, "value": "71%" })),
+                        ],
+                    )),
+                ),
+            ],
+        ),
+        (
+            "14_ext_list_charts",
+            vec![
+                (
+                    "ext:linear/my-issues",
+                    Some(widget_ops(
+                        "Widget.List",
+                        json!({ "isLoading": false }),
+                        &[
+                            ("Widget.List.Item", json!({ "title": "Fix login flow", "subtitle": "ENG-412" })),
+                            ("Widget.List.Item", json!({ "title": "Ship widgets", "subtitle": "ENG-398" })),
+                        ],
+                    )),
+                ),
+                (
+                    "ext:stocks/watchlist",
+                    Some(widget_ops(
+                        "Widget.Charts",
+                        json!({ "isLoading": false }),
+                        &[(
+                            "Widget.Charts.Item",
+                            json!({ "title": "AAPL", "points": line, "accessories": [{ "text": "$231.40" }] }),
+                        )],
+                    )),
+                ),
+            ],
+        ),
+        (
+            "15_ext_media_timer",
+            vec![
+                (
+                    "ext:spotify/now-playing",
+                    Some(widget_ops(
+                        "Widget.Media",
+                        json!({ "isLoading": false, "media": {
+                            "title": "Midnight City", "artist": "M83",
+                            "duration": 243.0, "position": 81.0, "observedAt": now, "isPlaying": true
+                        } }),
+                        &[],
+                    )),
+                ),
+                (
+                    "ext:timers/focus",
+                    Some(widget_ops(
+                        "Widget.Timer",
+                        json!({ "isLoading": false, "title": "Focus", "subtitle": "Deep work",
+                                "endsAt": now + 1_140_000.0, "duration": 1_500_000.0 }),
+                        &[],
+                    )),
+                ),
+            ],
+        ),
+        (
+            "16_ext_status_loading",
+            vec![
+                (
+                    "ext:status/github",
+                    Some(widget_ops(
+                        "Widget.Status",
+                        json!({ "isLoading": false, "title": "All systems operational", "subtitle": "Checked 2 min ago" }),
+                        &[],
+                    )),
+                ),
+                ("ext:pokedex/random", None),
+            ],
+        ),
+    ]
 }
 
 fn place_client(hwnd: isize, logical_w: i32, logical_h: i32) {

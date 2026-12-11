@@ -1,0 +1,460 @@
+//! Extension widgets running in the launcher's row: one background view session per shown
+//! card, started when the row shows and the card is due, its render ops applied to the card's
+//! own tree, and stopped five seconds after the row stops showing. A card keeps the last card
+//! its runs drew while Flashrail runs, so a summon shows it at once.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use flashrail_core::exthost::api::UiEvent;
+use flashrail_core::exthost::view::ViewTree;
+use flashrail_core::widgets::card::{self, Card, NotACard};
+use flashrail_core::widgets::installed::WidgetRecord;
+use gpui_kit::{Context, Task};
+
+use crate::ui::guard::polled;
+use crate::ui::launcher::LauncherView;
+
+/// How long runs outlive the row once it stops showing.
+pub const GRACE: Duration = Duration::from_secs(5);
+
+/// One extension card's run and what it last drew.
+#[derive(Default)]
+pub struct CardRun {
+    /// The live view session, once the host answered.
+    pub session: Option<String>,
+    /// A run was asked for and has not answered.
+    pub starting: bool,
+    pub tree: ViewTree,
+    /// The last card a run drew.
+    pub card: Option<Card>,
+    /// Why the card has no card, in the words it shows.
+    pub failure: Option<String>,
+    /// When a run last drew a complete card.
+    pub checked_at: Option<Instant>,
+    /// Enter was pressed before the card had actions: run the first once they arrive.
+    pub press_waiting: bool,
+}
+
+/// The extension widgets installed, and the runs of those in the row.
+#[derive(Default)]
+pub struct Runs {
+    pub installed: Vec<WidgetRecord>,
+    pub by_card: HashMap<String, CardRun>,
+    pub grace: Option<Task<()>>,
+}
+
+impl Runs {
+    /// The card whose run is `session`.
+    pub fn card_of(&self, session: &str) -> Option<String> {
+        self.by_card
+            .iter()
+            .find(|(_, run)| run.session.as_deref() == Some(session))
+            .map(|(id, _)| id.clone())
+    }
+
+    /// Whether the card `id` should run now: it has never drawn a complete card, or its last is
+    /// older than its interval, or it failed for a reason a new run may not repeat.
+    pub fn due(&self, id: &str, now: Instant) -> bool {
+        let Some(record) = flashrail_core::widgets::installed::find(&self.installed, id) else {
+            return false;
+        };
+        let Some(run) = self.by_card.get(id) else {
+            return true;
+        };
+        if run.session.is_some() || run.starting {
+            return false;
+        }
+        if run.failure.as_deref() == Some(flashrail_core::widgets::installed::SETUP) {
+            return false;
+        }
+        match run.checked_at {
+            None => true,
+            Some(at) => now.duration_since(at) >= Duration::from_secs(record.interval_secs),
+        }
+    }
+}
+
+impl LauncherView {
+    /// Whether the extension `extension` has a widget installed.
+    pub(crate) fn widget_installed(&self, extension: &str) -> bool {
+        self.widget_runs
+            .installed
+            .iter()
+            .any(|record| record.extension == extension)
+    }
+
+    /// Starts a run for every extension card the showing row holds that is due, and cancels a
+    /// pending stop.
+    pub(crate) fn start_due_runs(&mut self, cx: &mut Context<Self>) {
+        if !self.widgets.shown {
+            return;
+        }
+        self.widget_runs.grace = None;
+        let now = Instant::now();
+        let due: Vec<String> = self
+            .row_cards()
+            .into_iter()
+            .map(|card| card.id)
+            .filter(|id| !flashrail_core::widgets::row::is_built_in(id))
+            .filter(|id| self.widget_runs.due(id, now))
+            .collect();
+        for id in due {
+            self.start_run(id, cx);
+        }
+    }
+
+    /// Asks the brain for a run of the card `id`.
+    pub(crate) fn start_run(&mut self, id: String, cx: &mut Context<Self>) {
+        let run = self.widget_runs.by_card.entry(id.clone()).or_default();
+        if run.session.is_some() || run.starting {
+            return;
+        }
+        run.starting = true;
+        let answer = self.brain.run_widget(id.clone());
+        cx.spawn(async move |view, cx| {
+            polled("start a widget run", async move {
+                let started = answer.await;
+                let _ = view.update(cx, |view, cx| view.run_started(&id, started, cx));
+            })
+            .await
+        })
+        .detach();
+    }
+
+    fn run_started(&mut self, id: &str, started: Result<String, String>, cx: &mut Context<Self>) {
+        let Some(run) = self.widget_runs.by_card.get_mut(id) else {
+            if let Ok(session) = started {
+                let _ = self.brain.unload_extension(session);
+            }
+            return;
+        };
+        run.starting = false;
+        match started {
+            Ok(session) => {
+                if !self.widgets.shown && self.widget_runs.grace.is_none() {
+                    let _ = self.brain.unload_extension(session);
+                    return;
+                }
+                run.session = Some(session.clone());
+                run.tree.reset();
+                let early = self
+                    .early_ext_events
+                    .iter()
+                    .position(|(s, _)| *s == session)
+                    .map(|at| self.early_ext_events.remove(at).1)
+                    .unwrap_or_default();
+                for event in early {
+                    self.widget_event(id, event, cx);
+                }
+            }
+            Err(words) => {
+                run.failure = Some(words);
+                run.press_waiting = false;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Handles `event` when it belongs to a widget run; answers whether it did.
+    pub(crate) fn route_widget_event(&mut self, event: &UiEvent, session: &str, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.widget_runs.card_of(session) else {
+            return false;
+        };
+        self.widget_event(&id, event.clone(), cx);
+        true
+    }
+
+    fn widget_event(&mut self, id: &str, event: UiEvent, cx: &mut Context<Self>) {
+        let light = self.colours.light;
+        let name = flashrail_core::widgets::installed::find(&self.widget_runs.installed, id)
+            .map(|record| record.title.clone())
+            .unwrap_or_else(|| flashrail_core::widgets::row::title_of(id));
+        let Some(run) = self.widget_runs.by_card.get_mut(id) else {
+            return;
+        };
+        match event {
+            UiEvent::Render { ops, .. } => {
+                if let Err(why) = run.tree.apply_value(&ops) {
+                    flashrail_core::say!("widget {id}: {why}");
+                    return;
+                }
+                match card::of_tree(&run.tree, &name, light) {
+                    Ok(drawn) => {
+                        if drawn.complete() {
+                            run.checked_at = Some(Instant::now());
+                        }
+                        run.failure = None;
+                        run.card = Some(drawn);
+                    }
+                    Err(NotACard::Nothing) => {}
+                    Err(other) => run.failure = Some(other.words()),
+                }
+                let press = run.press_waiting
+                    && run.card.as_ref().is_some_and(|c| !c.actions.is_empty());
+                if press {
+                    run.press_waiting = false;
+                    self.press_card(id, cx);
+                }
+                self.arm_widgets_tick(cx);
+                cx.notify();
+            }
+            UiEvent::Crashed { .. } => {
+                run.session = None;
+                run.starting = false;
+                run.press_waiting = false;
+                if run.card.is_none() {
+                    run.failure = Some("Couldn't refresh".to_string());
+                }
+                cx.notify();
+            }
+            UiEvent::Closed { .. } => {
+                run.session = None;
+                run.press_waiting = false;
+                cx.notify();
+            }
+            UiEvent::OpenPreferences {
+                extension, command, ..
+            } => {
+                self.brain.open_settings(Some(
+                    crate::ui::extension::preferences_deep_link(&extension, command.as_deref()),
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    /// Notices the row stopping: the runs stop once it has not shown again for [`GRACE`].
+    pub(crate) fn stop_runs_after_grace(&mut self, cx: &mut Context<Self>) {
+        if self.widget_runs.by_card.values().all(|run| run.session.is_none() && !run.starting) {
+            return;
+        }
+        for run in self.widget_runs.by_card.values_mut() {
+            run.press_waiting = false;
+        }
+        let task = cx.spawn(async move |view, cx| {
+            polled("stop widget runs", async move {
+                cx.background_executor().timer(GRACE).await;
+                let _ = view.update(cx, |view, cx| {
+                    if view.widgets.shown {
+                        return;
+                    }
+                    view.stop_runs();
+                    cx.notify();
+                });
+            })
+            .await
+        });
+        self.widget_runs.grace = Some(task);
+    }
+
+    /// Ends every widget run now.
+    pub(crate) fn stop_runs(&mut self) {
+        self.widget_runs.grace = None;
+        for run in self.widget_runs.by_card.values_mut() {
+            if let Some(session) = run.session.take() {
+                let _ = self.brain.unload_extension(session);
+            }
+            run.tree.reset();
+            run.press_waiting = false;
+        }
+    }
+
+    /// What the extension card `id` shows now.
+    pub(crate) fn card_shown(&self, id: &str) -> crate::ui::cards::Shown<'_> {
+        let title = flashrail_core::widgets::installed::find(&self.widget_runs.installed, id)
+            .map_or("Widget", |record| record.title.as_str());
+        match self.widget_runs.by_card.get(id) {
+            Some(CardRun {
+                card: Some(drawn),
+                ..
+            }) => crate::ui::cards::Shown::Card(drawn),
+            Some(CardRun {
+                failure: Some(words),
+                ..
+            }) => crate::ui::cards::Shown::Failed { title, words },
+            _ => crate::ui::cards::Shown::Starting { title },
+        }
+    }
+
+    /// Whether a shown extension card draws a reading that moves each second: a running timer or
+    /// a song playing.
+    pub(crate) fn runs_tick_each_second(&self) -> bool {
+        use flashrail_core::widgets::card::Template;
+        self.widgets.shown
+            && self.widget_runs.by_card.values().any(|run| {
+                run.card.as_ref().is_some_and(|c| match &c.template {
+                    Template::Timer(t) => t.paused_at.is_none(),
+                    Template::Media(m) => m.playing,
+                    _ => false,
+                })
+            })
+    }
+
+    /// Enter on the extension card `id`: its first action, once the run has drawn one; a card
+    /// waiting on setup opens the widget's preferences.
+    pub(crate) fn press_card(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some((extension, widget)) = flashrail_core::widgets::row::extension_of(id) else {
+            return;
+        };
+        let (extension, widget) = (extension.to_string(), widget.to_string());
+        let run = self.widget_runs.by_card.entry(id.to_string()).or_default();
+        if run.failure.as_deref() == Some(flashrail_core::widgets::installed::SETUP) {
+            self.brain.open_settings(Some(crate::ui::extension::preferences_deep_link(
+                &extension,
+                Some(&widget),
+            )));
+            return;
+        }
+        let first = run
+            .card
+            .as_ref()
+            .and_then(|c| c.actions.first().cloned());
+        match (run.session.clone(), first) {
+            (Some(session), Some(action)) => self.run_card_entry(session, action, cx),
+            _ => {
+                run.press_waiting = true;
+                self.start_run(id.to_string(), cx);
+            }
+        }
+    }
+
+    /// Runs one of a card's own actions in its live session.
+    pub(crate) fn run_card_entry(
+        &mut self,
+        session: String,
+        action: flashrail_core::exthost::view::ActionEntry,
+        cx: &mut Context<Self>,
+    ) {
+        let answer = match action.handler.clone() {
+            Some(handler) => {
+                let ans = self.brain.activate_handler(session, handler, None);
+                cx.spawn(async move |view, cx| {
+                    polled("a widget action", async move {
+                        if let Err(why) = ans.await {
+                            let _ = view.update(cx, |view, cx| {
+                                view.status = why;
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .await
+                })
+                .detach();
+                return;
+            }
+            None => self.brain.perform_builtin(
+                session,
+                action.tag.clone(),
+                serde_json::Value::Object(action.props.clone()),
+            ),
+        };
+        cx.spawn(async move |view, cx| {
+            polled("a widget action", async move {
+                let done = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    match done {
+                        Ok(words) if !words.is_empty() => view.status = words,
+                        Ok(_) => {}
+                        Err(why) => view.status = why,
+                    }
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// What Enter does on the focused card, in the capsule's words.
+    pub(crate) fn card_enter_words(&self) -> std::borrow::Cow<'static, str> {
+        use std::borrow::Cow;
+        let Some(card) = self.card_focused().and_then(|at| self.row_cards().get(at).cloned())
+        else {
+            return Cow::Borrowed("Open");
+        };
+        if flashrail_core::widgets::row::is_built_in(&card.id) {
+            return Cow::Borrowed(flashrail_core::widgets::row::CardAction::Configure.title());
+        }
+        let run = self.widget_runs.by_card.get(&card.id);
+        if run.and_then(|r| r.failure.as_deref()) == Some(flashrail_core::widgets::installed::SETUP)
+        {
+            return Cow::Borrowed("Set Up Extension");
+        }
+        match run
+            .and_then(|r| r.card.as_ref())
+            .and_then(|c| c.actions.first())
+        {
+            Some(action) => Cow::Owned(action.title.clone()),
+            None => Cow::Borrowed("Open"),
+        }
+    }
+
+    /// The live actions of the extension card `id`, for its action panel.
+    pub(crate) fn card_entries(&self, id: &str) -> Vec<flashrail_core::exthost::view::ActionEntry> {
+        self.widget_runs
+            .by_card
+            .get(id)
+            .filter(|run| run.session.is_some())
+            .and_then(|run| run.card.as_ref())
+            .map(|c| c.actions.iter().filter(|a| a.is_runnable()).cloned().collect())
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(id: &str, interval_secs: u64) -> WidgetRecord {
+        let (extension, name) = flashrail_core::widgets::row::extension_of(id).unwrap();
+        WidgetRecord {
+            id: id.to_string(),
+            extension: extension.to_string(),
+            name: name.to_string(),
+            interval_secs,
+            ..WidgetRecord::default()
+        }
+    }
+
+    #[test]
+    fn a_card_is_due_until_it_draws_then_again_after_its_interval() {
+        let id = "ext:pokedex/random";
+        let mut runs = Runs {
+            installed: vec![record(id, 60)],
+            ..Runs::default()
+        };
+        let now = Instant::now();
+        assert!(runs.due(id, now), "never run");
+        assert!(!runs.due("ext:other/x", now), "not installed");
+        runs.by_card.insert(
+            id.to_string(),
+            CardRun {
+                checked_at: Some(now),
+                ..CardRun::default()
+            },
+        );
+        assert!(!runs.due(id, now + Duration::from_secs(59)));
+        assert!(runs.due(id, now + Duration::from_secs(60)));
+        runs.by_card.get_mut(id).unwrap().session = Some("s1".into());
+        assert!(!runs.due(id, now + Duration::from_secs(600)), "already running");
+        assert_eq!(runs.card_of("s1").as_deref(), Some(id));
+    }
+
+    #[test]
+    fn a_card_waiting_on_setup_is_not_run_again_by_itself() {
+        let id = "ext:github/notifications";
+        let mut runs = Runs {
+            installed: vec![record(id, 60)],
+            ..Runs::default()
+        };
+        runs.by_card.insert(
+            id.to_string(),
+            CardRun {
+                failure: Some(flashrail_core::widgets::installed::SETUP.to_string()),
+                ..CardRun::default()
+            },
+        );
+        assert!(!runs.due(id, Instant::now() + Duration::from_secs(3600)));
+    }
+}

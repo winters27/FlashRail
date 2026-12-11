@@ -305,6 +305,9 @@ pub const EMPTY_GLYPH_GAP: f32 = 6.0;
 pub const EMPTY_GAP: f32 = 8.0;
 pub const EMPTY_PADDING_Y: f32 = 24.0;
 
+/// A card panel entry's id for the widget's own action at the index after it.
+const WIDGET_ACTION: &str = "widget-action-";
+
 /// The launcher window's corner (`--launcher-window-radius`), drawn by the page: Windows rounds
 /// the launcher not at all (`summon::apply_launcher_surface`), and the glass, its rim and the
 /// widget tiles nested in it follow this.
@@ -795,6 +798,8 @@ pub struct LauncherView {
     subview_back_hover: bool,
     /// Cached widgets preferences, world clock readings, weather snapshot, and visible-only tick.
     pub(crate) widgets: crate::ui::widgets::WidgetsCache,
+    /// Extension widgets installed and the runs of those in the row.
+    pub(crate) widget_runs: crate::ui::widget_runs::Runs,
     pub(crate) early_ext_events: Vec<(String, Vec<flashrail_core::exthost::api::UiEvent>)>,
     pub(crate) ext_images_to_drop: Vec<Arc<gpui_kit::Image>>,
     pub(crate) pending_root_field_reset: bool,
@@ -1234,6 +1239,7 @@ impl LauncherView {
             mode: LauncherMode::Root,
             subview_back_hover: false,
             widgets: crate::ui::widgets::WidgetsCache::default(),
+            widget_runs: crate::ui::widget_runs::Runs::default(),
             early_ext_events: Vec::new(),
             ext_images_to_drop: Vec::new(),
             pending_root_field_reset: false,
@@ -1865,6 +1871,11 @@ impl LauncherView {
     /// Cached widgets preferences and live readings shared by the board and footer chin.
     pub fn widgets(&self) -> &crate::ui::widgets::WidgetsCache {
         &self.widgets
+    }
+
+    /// The extension widgets installed and the runs of the row's extension cards.
+    pub fn widget_runs(&self) -> &crate::ui::widget_runs::Runs {
+        &self.widget_runs
     }
 
     /// Drops any GPU preview images held by embedded sub-views and Root's preview strip.
@@ -3962,12 +3973,25 @@ impl LauncherView {
             seconds: self.widgets.prefs.seconds,
         };
         let focused = self.card_focused();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |since| since.as_millis() as f64);
         let cards = self
             .row_cards()
             .into_iter()
             .enumerate()
             .filter_map(|(at, card)| {
-                let content = crate::ui::cards::built_in(&card.id, card.units, &inks, &feeds)?;
+                let content = match crate::ui::cards::built_in(&card.id, card.units, &inks, &feeds)
+                {
+                    Some(content) => content,
+                    None => crate::ui::cards::extension(
+                        self.card_shown(&card.id),
+                        card.units,
+                        &inks,
+                        &self.colours,
+                        now_ms,
+                    ),
+                };
                 let face = crate::ui::cards::surface(&inks, false)
                     .debug_selector(move || format!("card-{at}"))
                     .when(focused == Some(at), |face| {
@@ -4046,7 +4070,7 @@ impl LauncherView {
             Done::Stay => {}
             Done::Open(at) => {
                 if let Some(id) = id_at(at) {
-                    self.open_card(&id);
+                    self.open_card(&id, cx);
                 }
             }
             Done::Actions(at) => self.open_card_panel(at),
@@ -4065,10 +4089,13 @@ impl LauncherView {
         true
     }
 
-    /// A card's primary action: Flashrail's own cards open their settings.
-    fn open_card(&mut self, id: &str) {
+    /// A card's primary action: Flashrail's own cards open their settings, an extension's runs
+    /// its first action.
+    fn open_card(&mut self, id: &str, cx: &mut Context<Self>) {
         if flashrail_core::widgets::row::is_built_in(id) {
             self.brain.open_settings(Some("widgets".to_string()));
+        } else {
+            self.press_card(id, cx);
         }
     }
 
@@ -4080,9 +4107,18 @@ impl LauncherView {
         let Some(card) = cards.get(at) else {
             return;
         };
-        let entries = card_actions(&cards, at)
-            .into_iter()
-            .map(|action| panel::Entry {
+        let own = self.card_entries(&card.id);
+        let has_own = !own.is_empty();
+        let own = own.into_iter().enumerate().map(|(at, action)| panel::Entry {
+            id: format!("{WIDGET_ACTION}{at}"),
+            title: action.title.clone(),
+            icon: "ArrowRight",
+            primary: at == 0,
+            shortcut: None,
+            danger: action.destructive,
+        });
+        let entries = own
+            .chain(card_actions(&cards, at).into_iter().map(|action| panel::Entry {
                 id: action.id().to_string(),
                 title: action.title().to_string(),
                 icon: match action {
@@ -4093,10 +4129,10 @@ impl LauncherView {
                     CardAction::MakeSmaller => "Minus",
                     CardAction::Remove => "Trash",
                 },
-                primary: action == CardAction::Configure,
+                primary: !has_own && action == CardAction::Configure,
                 shortcut: None,
                 danger: action == CardAction::Remove,
-            })
+            }))
             .collect();
         self.panel = Some(Panel {
             card: Some(CardPanel {
@@ -4111,6 +4147,21 @@ impl LauncherView {
     /// Runs a card panel's entry `entry` on the card `id`.
     fn run_card_action(&mut self, id: &str, entry: &str, cx: &mut Context<Self>) {
         use flashrail_core::widgets::row::CardAction;
+        if let Some(at) = entry
+            .strip_prefix(WIDGET_ACTION)
+            .and_then(|at| at.parse::<usize>().ok())
+        {
+            let session = self
+                .widget_runs
+                .by_card
+                .get(id)
+                .and_then(|run| run.session.clone());
+            if let (Some(session), Some(action)) = (session, self.card_entries(id).get(at).cloned())
+            {
+                self.run_card_entry(session, action, cx);
+            }
+            return;
+        }
         let Some(action) = CardAction::of(entry) else {
             return;
         };
@@ -4119,7 +4170,7 @@ impl LauncherView {
                 let follow = (action != CardAction::Remove).then(|| id.to_string());
                 self.change_card(change, follow, cx);
             }
-            None => self.open_card(id),
+            None => self.open_card(id, cx),
         }
     }
 
@@ -8893,9 +8944,7 @@ impl LauncherView {
                         Some(std::borrow::Cow::Owned(entry.title.clone()))
                     }
                 }
-                None if self.card_focused().is_some() => Some(std::borrow::Cow::Borrowed(
-                    flashrail_core::widgets::row::CardAction::Configure.title(),
-                )),
+                None if self.card_focused().is_some() => Some(self.card_enter_words()),
                 None => footer::enter_words(self.rows.get(self.selected), self.keys.emoji),
             }
             .filter(|_| self.search_failed.is_none() && self.not_drawn.is_none())
@@ -8914,7 +8963,7 @@ impl LauncherView {
                     } else if let Some(at) = view.card_focused() {
                         if let Some(card) = view.row_cards().get(at) {
                             let id = card.id.clone();
-                            view.open_card(&id);
+                            view.open_card(&id, cx);
                         }
                     } else {
                         view.open_selected(cx);
@@ -9035,15 +9084,19 @@ impl LauncherView {
                 )
             })
         } else if self.card_focused().is_some() {
+            let words = match self.card_enter_words() {
+                std::borrow::Cow::Borrowed(words) => words,
+                std::borrow::Cow::Owned(_) => "Open",
+            };
             Some(self.segment(
                 "footer-open",
-                flashrail_core::widgets::row::CardAction::Configure.title(),
+                words,
                 vec!["\u{21b5}".to_string()],
-                |view, _| {
+                |view, cx| {
                     if let Some(at) = view.card_focused() {
                         if let Some(card) = view.row_cards().get(at) {
                             let id = card.id.clone();
-                            view.open_card(&id);
+                            view.open_card(&id, cx);
                         }
                     }
                 },

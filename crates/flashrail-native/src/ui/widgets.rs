@@ -434,10 +434,12 @@ impl LauncherView {
         cx.notify();
     }
 
-    /// The cards the row draws now: the saved row without cards this build cannot draw yet
-    /// (extension cards, until the host runs them).
+    /// The cards the row draws now: the saved row without extension cards whose extension has
+    /// no widget installed.
     pub fn row_cards(&self) -> Vec<RowCard> {
-        flashrail_core::widgets::row::drawable(&self.widgets.prefs.row_or_pins(), |_| false)
+        flashrail_core::widgets::row::drawable(&self.widgets.prefs.row_or_pins(), |extension| {
+            self.widget_installed(extension)
+        })
     }
 
     /// Whether the row should show now (`widgets::row::shows`), once the saved row is known.
@@ -477,11 +479,13 @@ impl LauncherView {
         if now {
             self.fetch_feeds(cx);
             self.arm_widgets_tick(cx);
+            self.start_due_runs(cx);
         } else {
             self.root_focus = flashrail_core::launcher::focus::RootFocus::List;
             if !matches!(self.mode, LauncherMode::Widgets(_)) {
                 self.stop_widgets_tick();
             }
+            self.stop_runs_after_grace(cx);
         }
         true
     }
@@ -509,20 +513,24 @@ impl LauncherView {
         self.widgets.data_gen = self.widgets.data_gen.wrapping_add(1);
         let gen = self.widgets.data_gen;
         let prefs_ans = self.brain.widgets_prefs();
+        let installed_ans = self.brain.installed_widgets();
         cx.spawn(async move |view, cx| {
             polled("load widgets prefs", async move {
                 let prefs = prefs_ans.await;
+                let installed = installed_ans.await;
                 let _ = view.update(cx, |view, cx| {
                     if view.widgets.data_gen != gen {
                         return;
                     }
                     view.widgets.prefs = prefs;
+                    view.widget_runs.installed = installed;
                     view.widgets.loaded = true;
                     let was = view.widgets.shown;
                     view.settle(cx);
                     if view.widgets.shown == was {
                         view.fetch_feeds(cx);
                         view.arm_widgets_tick(cx);
+                        view.start_due_runs(cx);
                     }
                     cx.notify();
                 });
@@ -582,14 +590,19 @@ impl LauncherView {
         self.widgets.tick_gen = self.widgets.tick_gen.wrapping_add(1);
         self.widgets.tick_task = None;
         let on_board = matches!(self.mode, LauncherMode::Widgets(_));
-        let has_clock =
-            on_board || self.row_wants(row_ids::CLOCK) || self.row_wants(row_ids::WORLD_CLOCK);
+        let each_second = self.runs_tick_each_second();
+        let has_clock = on_board
+            || each_second
+            || self.row_wants(row_ids::CLOCK)
+            || self.row_wants(row_ids::WORLD_CLOCK);
         if !self.up || !has_clock {
             return;
         }
         let tick_gen = self.widgets.tick_gen;
         let now = local_now();
-        let wait = if self.widgets.prefs.seconds && (on_board || self.row_wants(row_ids::CLOCK)) {
+        let wait = if each_second
+            || self.widgets.prefs.seconds && (on_board || self.row_wants(row_ids::CLOCK))
+        {
             Duration::from_secs(1)
         } else {
             Duration::from_secs(now.seconds_to_next_minute)

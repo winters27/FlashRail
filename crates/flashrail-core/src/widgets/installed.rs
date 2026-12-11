@@ -16,7 +16,7 @@ pub const LEAST_INTERVAL_SECS: u64 = 60;
 pub const SETUP: &str = "Complete setup to see live data.";
 
 /// One installed widget, as the row and Manage Widgets read it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WidgetRecord {
     /// The card id, `ext:<extension>/<widget>`.

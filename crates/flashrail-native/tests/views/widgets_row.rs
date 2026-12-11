@@ -362,3 +362,194 @@ fn a_weather_card_with_no_place_asks_for_one_and_reads_nothing(cx: &mut TestAppC
     assert!(shown(&mut launcher), "the weather card asks for a place instead");
     assert!(!brain.calls().contains(&BrainCall::WeatherNow));
 }
+
+const POKEDEX: &str = "ext:pokedex/random";
+
+fn pokedex() -> flashrail_core::widgets::installed::WidgetRecord {
+    flashrail_core::widgets::installed::WidgetRecord {
+        id: POKEDEX.into(),
+        extension: "pokedex".into(),
+        name: "random".into(),
+        title: "Random Pokémon".into(),
+        interval_secs: 600,
+        ..Default::default()
+    }
+}
+
+fn with_pokedex() -> Arc<FakeBrain> {
+    let brain = brain_with(vec![card("flashrail:clock", 6), card(POKEDEX, 6)]);
+    brain.set_installed_widgets(vec![pokedex()]);
+    brain
+}
+
+fn runs_asked(brain: &FakeBrain) -> usize {
+    brain
+        .calls()
+        .iter()
+        .filter(|call| matches!(call, BrainCall::RunWidget(id) if id == POKEDEX))
+        .count()
+}
+
+fn render(launcher: &mut Launcher, session: &str, ops: serde_json::Value) {
+    let view = launcher.view.clone();
+    let event = flashrail_core::exthost::api::UiEvent::Render {
+        session: session.into(),
+        ops,
+    };
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.extension_ui_event(event, cx)));
+    launcher.cx.run_until_parked();
+}
+
+fn stats_with_action() -> serde_json::Value {
+    serde_json::json!([
+        { "op": "create", "id": 1, "$t": "Widget.Stats", "props": { "isLoading": false } },
+        { "op": "create", "id": 2, "$t": "Widget.Stats.Item", "props": { "title": "Pikachu", "value": "#25" } },
+        { "op": "create", "id": 3, "$t": "$slot", "props": { "name": "actions" } },
+        { "op": "create", "id": 4, "$t": "ActionPanel", "props": {} },
+        { "op": "create", "id": 5, "$t": "Action.OpenInBrowser", "props": { "title": "Open in Pokédex", "url": "https://example.com/25" } },
+        { "op": "append", "parent": 0, "child": 1 },
+        { "op": "append", "parent": 1, "child": 2 },
+        { "op": "append", "parent": 1, "child": 3 },
+        { "op": "append", "parent": 3, "child": 4 },
+        { "op": "append", "parent": 4, "child": 5 }
+    ])
+}
+
+fn drawn(launcher: &mut Launcher) -> bool {
+    launcher.view.read_with(launcher.cx, |view, _| {
+        view.widget_runs()
+            .by_card
+            .get(POKEDEX)
+            .is_some_and(|run| run.card.is_some())
+    })
+}
+
+fn hide(launcher: &mut Launcher) {
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|window, cx| view.update(cx, |view, cx| view.put_away(window, cx)));
+    launcher.cx.run_until_parked();
+}
+
+fn unloaded(brain: &FakeBrain, session: &str) -> bool {
+    brain
+        .calls()
+        .iter()
+        .any(|call| matches!(call, BrainCall::UnloadExtension(s) if s == session))
+}
+
+#[gpui::test]
+fn an_extension_card_runs_while_the_row_shows_and_stops_after_the_grace(cx: &mut TestAppContext) {
+    let brain = with_pokedex();
+    let mut launcher = open_over(cx, brain.clone());
+    assert!(
+        launcher.cx.debug_bounds("card-1").is_some(),
+        "an installed extension's card is in the row"
+    );
+    assert_eq!(runs_asked(&brain), 1, "the shown card runs once");
+    render(&mut launcher, "widget-1", stats_with_action());
+    assert!(drawn(&mut launcher), "the run's render is the card");
+    hide(&mut launcher);
+    launcher
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(4));
+    launcher.cx.run_until_parked();
+    assert!(!unloaded(&brain, "widget-1"), "the run outlives a short hide");
+    launcher
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    launcher.cx.run_until_parked();
+    assert!(unloaded(&brain, "widget-1"), "the run stops after the grace");
+    assert!(drawn(&mut launcher), "the card keeps what it last drew");
+}
+
+#[gpui::test]
+fn a_card_that_drew_recently_is_not_run_again_at_the_next_summon(cx: &mut TestAppContext) {
+    let brain = with_pokedex();
+    let mut launcher = open_over(cx, brain.clone());
+    render(&mut launcher, "widget-1", stats_with_action());
+    hide(&mut launcher);
+    launcher
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(6));
+    launcher.cx.run_until_parked();
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|window, cx| view.update(cx, |view, cx| view.summoned(window, cx)));
+    launcher.cx.run_until_parked();
+    assert_eq!(runs_asked(&brain), 1, "inside its interval the saved card shows");
+}
+
+#[gpui::test]
+fn enter_on_an_extension_card_runs_its_first_action_in_its_run(cx: &mut TestAppContext) {
+    let brain = with_pokedex();
+    let mut launcher = open_over(cx, brain.clone());
+    render(&mut launcher, "widget-1", stats_with_action());
+    launcher.pressed("up");
+    launcher.pressed("right");
+    assert_eq!(focused(&mut launcher), Some(1));
+    launcher.pressed("enter");
+    assert!(
+        brain.calls().iter().any(|call| matches!(
+            call,
+            BrainCall::PerformBuiltin(session, tag, _)
+                if session == "widget-1" && tag == "Action.OpenInBrowser"
+        )),
+        "Enter runs the card's own first action"
+    );
+}
+
+#[gpui::test]
+fn enter_before_the_card_has_actions_runs_the_first_once_they_arrive(cx: &mut TestAppContext) {
+    let brain = with_pokedex();
+    let mut launcher = open_over(cx, brain.clone());
+    render(
+        &mut launcher,
+        "widget-1",
+        serde_json::json!([
+            { "op": "create", "id": 1, "$t": "Widget.Stats", "props": { "isLoading": true } },
+            { "op": "append", "parent": 0, "child": 1 }
+        ]),
+    );
+    launcher.pressed("up");
+    launcher.pressed("right");
+    launcher.pressed("enter");
+    let ran = |brain: &FakeBrain| {
+        brain
+            .calls()
+            .iter()
+            .any(|call| matches!(call, BrainCall::PerformBuiltin(..)))
+    };
+    assert!(!ran(&brain), "nothing to run yet");
+    render(
+        &mut launcher,
+        "widget-1",
+        serde_json::json!([
+            { "op": "remove", "parent": 0, "child": 1 },
+            { "op": "create", "id": 11, "$t": "Widget.Stats", "props": { "isLoading": false } },
+            { "op": "create", "id": 13, "$t": "$slot", "props": { "name": "actions" } },
+            { "op": "create", "id": 14, "$t": "ActionPanel", "props": {} },
+            { "op": "create", "id": 15, "$t": "Action.OpenInBrowser", "props": { "title": "Open", "url": "https://example.com" } },
+            { "op": "append", "parent": 0, "child": 11 },
+            { "op": "append", "parent": 11, "child": 13 },
+            { "op": "append", "parent": 13, "child": 14 },
+            { "op": "append", "parent": 14, "child": 15 }
+        ]),
+    );
+    assert!(ran(&brain), "the waiting press runs when the actions come");
+}
+
+#[gpui::test]
+fn an_extension_card_without_its_extension_installed_is_left_out(cx: &mut TestAppContext) {
+    let brain = brain_with(vec![card("flashrail:clock", 6), card(POKEDEX, 6)]);
+    let mut launcher = open_over(cx, brain.clone());
+    assert!(launcher.cx.debug_bounds("card-1").is_none());
+    assert_eq!(runs_asked(&brain), 0);
+}
