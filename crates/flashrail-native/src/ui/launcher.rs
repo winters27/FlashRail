@@ -658,8 +658,8 @@ pub struct LauncherView {
     /// The open window's height in logical pixels, which a compact launcher lays its frame out
     /// at while its window opens and closes, so nothing in it moves as the window's foot does.
     open_height: f32,
-    /// Whether the last fold asked of the drain was open.
-    fold_open: bool,
+    /// Where the last fold asked of the drain went.
+    fold_at: flashrail_core::launcher::fold::FoldTo,
     /// The launcher lost the keyboard to a window that is not Flashrail's while the blur guard
     /// kept it up: its bar alone shows, its text and rows kept, until it is in front again.
     pub(crate) away: bool,
@@ -1168,7 +1168,7 @@ impl LauncherView {
             reduce_motion,
             compact: None,
             open_height: 0.0,
-            fold_open: true,
+            fold_at: flashrail_core::launcher::fold::FoldTo::Open,
             away: false,
             root_focus: flashrail_core::launcher::focus::RootFocus::List,
             closing: None,
@@ -3547,7 +3547,7 @@ impl LauncherView {
         let mode_before = self.compact.is_some();
         self.compact = size.compact;
         self.open_height = size.height as f32;
-        self.fold_open = !self.bar_only(cx);
+        self.fold_at = self.fold_to(cx);
         if self.compact.is_some_and(|compact| compact.favorites) {
             if !favorites_before {
                 self.read_favorites(cx);
@@ -3592,19 +3592,23 @@ impl LauncherView {
     /// leaves the results on screen for the fold to shrink over, and reads the favorites again,
     /// as a pin made in this summon is in the bar when it closes.
     pub(crate) fn settle(&mut self, cx: &mut Context<Self>) -> bool {
+        use flashrail_core::launcher::fold::FoldTo;
         self.shows_changed(cx);
         if self.compact.is_none() {
             return false;
         }
-        let open = !self.bar_only(cx);
-        if open == self.fold_open {
+        let to = self.fold_to(cx);
+        if to == self.fold_at {
             return false;
         }
-        self.fold_open = open;
-        self.send.send(Command::Fold(open));
-        if open {
+        let was = std::mem::replace(&mut self.fold_at, to);
+        self.send.send(Command::Fold(to));
+        if to == FoldTo::Open {
             self.closing = None;
             return true;
+        }
+        if was != FoldTo::Open {
+            return false;
         }
         if self.up && !self.rows.is_empty() {
             self.closing = Some(Closing {
@@ -3650,14 +3654,26 @@ impl LauncherView {
         self.away
     }
 
-    /// Tells the fold the placement it was given: the launcher was placed as its bar or open,
-    /// as the view stands now. Answers whether that is the bar.
-    pub fn placed_as_bar(&mut self, cx: &gpui_kit::App) -> bool {
-        let bar = self.bar_only(cx);
+    /// Tells the fold the placement it was given: the launcher is placed as its bar, its bar
+    /// and widget row, or open, as the view stands now. Answers which.
+    pub fn placed_fold(&mut self, cx: &gpui_kit::App) -> flashrail_core::launcher::fold::FoldTo {
+        let to = self.fold_to(cx);
         if self.compact.is_some() {
-            self.fold_open = !bar;
+            self.fold_at = to;
         }
-        bar
+        to
+    }
+
+    /// Where a compact launcher folds as the view stands now ([`fold::fold_to`]): its row
+    /// counts as showing whenever it would show with the launcher up, so a summon is placed at
+    /// the row's height at once rather than as the bar and then grown.
+    pub fn fold_to(&self, cx: &gpui_kit::App) -> flashrail_core::launcher::fold::FoldTo {
+        flashrail_core::launcher::fold::fold_to(
+            &self.query(cx),
+            self.below(),
+            self.away,
+            self.row_would_show(cx),
+        )
     }
 
     /// The open window's height, in logical pixels, as the screen it is placed on lets it be.
@@ -4002,6 +4018,8 @@ impl LauncherView {
             shows: self.widgets.shown,
             cards: cards.len(),
             selected: self.selected,
+            folded: self.compact.is_some()
+                && self.fold_at == flashrail_core::launcher::fold::FoldTo::Row,
         };
         let Some(done) = focus::route(input, movement, &at) else {
             return false;
@@ -4121,7 +4139,7 @@ impl LauncherView {
                         Ok(widgets) => {
                             view.widgets.prefs = widgets;
                             view.refocus_card(follow.as_deref());
-                            view.shows_changed(cx);
+                            view.settle(cx);
                         }
                         Err(why) => view.status = footer::sentence(&why),
                     }
@@ -8071,6 +8089,7 @@ impl LauncherView {
             .mark(MARK_32, EMPTY_MARK as u32, fill_of(colours.text));
         let chin = foot::band(light_foot, self.chin(cx));
         let widget_row = self.widgets.shown.then(|| self.widget_row(cx));
+        let row_folded = bar && self.widgets.shown;
         self.swap_closing();
         // A popover that opened or closed since the last frame starts its transition here,
         // and asks for frames until it is done.
@@ -8474,10 +8493,10 @@ impl LauncherView {
             )
             // The bar alone ends at the window's inner edge, drawn below; the list and the
             // footer come with the results.
-            .when(!bar, |this| {
+            .when(!bar || row_folded, |this| {
                 this.child(div().h(px(1.)).w_full().flex_none().bg(colours.hairline))
             })
-            .when(!bar && !in_subview, |this| this.children(widget_row))
+            .when((!bar || row_folded) && !in_subview, |this| this.children(widget_row))
             .when(!bar && in_subview, |this| this.children(subview_body))
             .when(!bar && !in_subview, |this| {
                 this.child(

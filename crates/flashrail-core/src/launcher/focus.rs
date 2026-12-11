@@ -25,6 +25,8 @@ pub struct Inputs {
     pub cards: usize,
     /// The list's selected row.
     pub selected: usize,
+    /// A compact launcher folded to its bar and row: no list under the cards.
+    pub folded: bool,
 }
 
 /// What a key does with the focus.
@@ -56,13 +58,21 @@ pub fn route(input: &KeyInput, movement: Option<Move>, at: &Inputs) -> Option<Do
         RootFocus::Row(card) if at.shows && card < at.cards => card,
         RootFocus::Row(_) => return Some(Done::Leave),
         RootFocus::List => {
-            let enters = movement == Some(Move::Previous)
+            let toward_the_row = if at.folded {
+                Move::Next
+            } else {
+                Move::Previous
+            };
+            let enters = movement == Some(toward_the_row)
                 && at.shows
                 && at.cards > 0
-                && at.selected == 0;
+                && (at.folded || at.selected == 0);
             return enters.then_some(Done::Focus(RootFocus::Row(0)));
         }
     };
+    if at.folded && matches!(movement, Some(Move::Previous | Move::Next)) {
+        return Some(Done::Focus(RootFocus::List));
+    }
     let plain = !input.ctrl && !input.alt && !input.shift && !input.meta;
     let ctrl_alt = input.ctrl && input.alt && !input.shift && !input.meta;
     let ctrl_only = input.ctrl && !input.alt && !input.meta;
@@ -113,6 +123,30 @@ mod tests {
             shows: true,
             cards: 3,
             selected: 0,
+            folded: false,
+        }
+    }
+
+    #[test]
+    fn folded_to_the_row_down_enters_the_cards_and_up_or_down_leave_them() {
+        let folded = |focus| Inputs {
+            folded: true,
+            ..at(focus)
+        };
+        assert_eq!(
+            route(&key("Down", false, false), Some(Move::Next), &folded(RootFocus::List)),
+            Some(Done::Focus(RootFocus::Row(0)))
+        );
+        assert_eq!(
+            route(&key("Up", false, false), Some(Move::Previous), &folded(RootFocus::List)),
+            None,
+            "Up in the field recalls past queries as ever"
+        );
+        for (name, movement) in [("Up", Move::Previous), ("Down", Move::Next)] {
+            assert_eq!(
+                route(&key(name, false, false), Some(movement), &folded(RootFocus::Row(1))),
+                Some(Done::Focus(RootFocus::List))
+            );
         }
     }
 

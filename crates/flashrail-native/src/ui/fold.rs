@@ -71,25 +71,27 @@ pub fn heights(hwnd: isize, size: LauncherSize) -> Option<(i32, i32)> {
     Some((open, fold::bar_at(dpi, open)))
 }
 
-/// Folds the shown launcher `hwnd` toward its open height, or its bar, from wherever it is
-/// drawn now: a fold reversed part way runs on from there. Starts the task that steps it
-/// unless one runs. `window` is the launcher's GPUI window, whose frames pace the steps.
+/// Folds the shown launcher `hwnd` toward `to` (its open height, its bar and widget row, or its
+/// bar), from wherever it is drawn now: a fold reversed part way runs on from there. Starts the
+/// task that steps it unless one runs. `window` is the launcher's GPUI window, whose frames pace
+/// the steps.
 pub fn toward(
     folding: &Shared,
     hwnd: isize,
     window: Option<AnyWindowHandle>,
     size: LauncherSize,
-    open: bool,
+    to: fold::FoldTo,
     reduced: bool,
     cx: &mut AsyncApp,
 ) {
     if hwnd == 0 || !is_visible(hwnd) {
         return;
     }
-    let (Some((full, bar)), Some(frame)) = (heights(hwnd, size), place::frame(hwnd)) else {
+    let dpi = place::window_dpi(hwnd);
+    let (Some((full, _)), Some(frame)) = (heights(hwnd, size), place::frame(hwnd)) else {
         return;
     };
-    let to = if open { full } else { bar };
+    let to = fold::height_of(to, dpi, full);
     {
         let mut held = folding.borrow_mut();
         if held.to == to && (held.stepping || frame.client.1 == to) {

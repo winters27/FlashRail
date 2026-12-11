@@ -442,10 +442,15 @@ impl LauncherView {
 
     /// Whether the row should show now (`widgets::row::shows`), once the saved row is known.
     pub(crate) fn row_shows(&self, cx: &gpui_kit::App) -> bool {
+        self.up && self.row_would_show(cx)
+    }
+
+    /// Whether the row would show with the launcher up: what a summon places the window for.
+    pub(crate) fn row_would_show(&self, cx: &gpui_kit::App) -> bool {
         self.widgets.loaded
             && flashrail_core::widgets::row::shows(
                 Shown {
-                    up: self.up,
+                    up: true,
                     away: self.away,
                     root: matches!(self.mode, LauncherMode::Root),
                     query_empty: self.query(cx).is_empty(),
@@ -513,7 +518,9 @@ impl LauncherView {
                     }
                     view.widgets.prefs = prefs;
                     view.widgets.loaded = true;
-                    if !view.shows_changed(cx) {
+                    let was = view.widgets.shown;
+                    view.settle(cx);
+                    if view.widgets.shown == was {
                         view.fetch_feeds(cx);
                         view.arm_widgets_tick(cx);
                     }

@@ -88,7 +88,7 @@ fn a_compact_launcher_opens_its_results_as_the_person_types(cx: &mut TestAppCont
     launcher.typed("fi");
     assert_eq!(
         folds(&launcher),
-        ["Fold(true)"],
+        ["Fold(Open)"],
         "one open for the first character"
     );
     let frame = launcher
@@ -104,7 +104,7 @@ fn a_compact_launcher_opens_its_results_as_the_person_types(cx: &mut TestAppCont
     launcher.pressed("backspace backspace");
     assert_eq!(
         folds(&launcher),
-        ["Fold(false)"],
+        ["Fold(Bar)"],
         "one close as the field empties"
     );
     assert!(
@@ -328,7 +328,7 @@ fn a_favorite_that_fails_to_open_opens_the_fold_and_says_why(cx: &mut TestAppCon
         ("Notepad is not where it was".to_string(), false),
         "the window did not open for what it has to say"
     );
-    assert_eq!(folds(&launcher), ["Fold(true)"]);
+    assert_eq!(folds(&launcher), ["Fold(Open)"]);
     assert!(
         launcher.cx.debug_bounds("favorite-0").is_some(),
         "the favorite left the bar as the fold opened"
@@ -338,7 +338,7 @@ fn a_favorite_that_fails_to_open_opens_the_fold_and_says_why(cx: &mut TestAppCon
     launcher.pressed("down");
     drawn(&mut launcher);
     assert_eq!(said(&mut launcher), (String::new(), true));
-    assert_eq!(folds(&launcher), ["Fold(false)"]);
+    assert_eq!(folds(&launcher), ["Fold(Bar)"]);
 }
 
 /// Ctrl and comma in the compact bar opens the native Settings window via the brain
@@ -387,7 +387,7 @@ fn a_summon_with_a_restart_notice_opens_the_fold_and_shows_it(cx: &mut TestAppCo
         said(&mut launcher),
         ("Flashrail restarted".to_string(), false)
     );
-    assert_eq!(folds(&launcher), ["Fold(true)"]);
+    assert_eq!(folds(&launcher), ["Fold(Open)"]);
     assert!(
         !launcher.ids().is_empty(),
         "the root list is not under the notice"
@@ -719,7 +719,7 @@ fn a_kept_window_folds_to_its_bar_when_another_program_has_the_keyboard(cx: &mut
         .cx
         .update(|_, cx| view.update(cx, |view, cx| view.kept_away(cx)));
     drawn(&mut launcher);
-    assert_eq!(folds(&launcher), ["Fold(false)"]);
+    assert_eq!(folds(&launcher), ["Fold(Bar)"]);
     assert_eq!(launcher.query(), "fi", "the text went with the fold");
     assert!(said(&mut launcher).1);
     let before = launcher.calls().len();
@@ -734,7 +734,7 @@ fn a_kept_window_folds_to_its_bar_when_another_program_has_the_keyboard(cx: &mut
     launcher.cx.update(|window, _| window.activate_window());
     launcher.cx.run_until_parked();
     drawn(&mut launcher);
-    assert_eq!(folds(&launcher), ["Fold(true)"]);
+    assert_eq!(folds(&launcher), ["Fold(Open)"]);
     assert!(!said(&mut launcher).1);
     assert_eq!(launcher.ids().len(), 2);
 }

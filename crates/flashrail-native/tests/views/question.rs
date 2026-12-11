@@ -297,11 +297,11 @@ fn a_compact_launcher_opens_its_fold_for_a_card_and_folds_after(cx: &mut TestApp
             .collect()
     };
     asked(&mut launcher, front(1, "Quit All Applications", true));
-    assert_eq!(folds(&launcher), vec!["Fold(true)".to_string()]);
+    assert_eq!(folds(&launcher), vec!["Fold(Open)".to_string()]);
     launcher.pressed("escape");
     drawn(&mut launcher);
     assert_eq!(answers(&launcher), vec![(1, Answer::Cancelled)]);
-    assert_eq!(folds(&launcher), vec!["Fold(false)".to_string()]);
+    assert_eq!(folds(&launcher), vec!["Fold(Bar)".to_string()]);
 }
 
 /// A launcher made again, as a destroyed window is, draws the card waiting in the brain.

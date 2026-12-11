@@ -65,9 +65,9 @@ pub enum Command {
     Trim(flashrail_core::resources::Trim),
     /// Memory is no longer low: a trim the launcher kept for its hide is not wanted any more.
     PressureOver,
-    /// A compact launcher's field went from empty to typed (`true`) or back: open the results
-    /// downward from the bar, or close them up to it.
-    Fold(bool),
+    /// A compact launcher's window folds to its bar, its bar and widget row, or open, downward
+    /// from the bar.
+    Fold(flashrail_core::launcher::fold::FoldTo),
     /// Open or focus the native Settings window, optionally navigating to a deep-link section.
     OpenSettings(Option<String>),
     /// Close the native Settings window cleanly if open and answer once closed.
@@ -211,7 +211,7 @@ impl std::fmt::Debug for Command {
             Command::Quit { restart } => write!(f, "Quit {{ restart: {restart} }}"),
             Command::Trim(level) => write!(f, "Trim({level:?})"),
             Command::PressureOver => f.write_str("PressureOver"),
-            Command::Fold(open) => write!(f, "Fold({open})"),
+            Command::Fold(to) => write!(f, "Fold({to:?})"),
             Command::OpenSettings(section) => write!(f, "OpenSettings({section:?})"),
             Command::CloseSettings(_) => f.write_str("CloseSettings"),
             Command::SettingsClosed { hwnd } => write!(f, "SettingsClosed {{ hwnd: {hwnd:#x} }}"),

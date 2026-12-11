@@ -662,7 +662,7 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
         Command::PressureOver => {
             with_view(presenter, cx, |view, _, _| view.pressure_over());
         }
-        Command::Fold(open) => {
+        Command::Fold(to) => {
             if presenter.size.compact.is_some() {
                 let reduced = presenter.brain.system_settings().reduce_motion;
                 fold::toward(
@@ -670,7 +670,7 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
                     presenter.hwnd,
                     presenter.window,
                     presenter.size,
-                    open,
+                    to,
                     reduced,
                     cx,
                 );
@@ -946,11 +946,15 @@ fn with_view<R>(
 /// bar, its top edge where the open window's goes, and its view told the open window's height.
 fn place_on(presenter: &Presenter, area: flashrail_core::placement::Area, cx: &mut AsyncApp) {
     let compact = presenter.size.compact.is_some();
-    let bar =
-        compact && with_view(presenter, cx, |view, _, cx| view.placed_as_bar(cx)).unwrap_or(false);
+    let placed = if compact {
+        with_view(presenter, cx, |view, _, cx| view.placed_fold(cx))
+            .unwrap_or(flashrail_core::launcher::fold::FoldTo::Bar)
+    } else {
+        flashrail_core::launcher::fold::FoldTo::Open
+    };
     let window = presenter.window;
     let mut scale = || window.and_then(|w| w.update(cx, |_, window, _| window.scale_factor()).ok());
-    let shown = bar.then_some(flashrail_core::launcher::fold::BAR);
+    let shown = flashrail_core::launcher::fold::shown_height(placed);
     match place::place(presenter.hwnd, area, presenter.size, shown, &mut scale) {
         Ok(_) => presenter.brain.placement(None),
         Err(why) => presenter.brain.placement(Some(&why)),

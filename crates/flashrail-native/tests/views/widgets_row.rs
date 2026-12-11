@@ -206,6 +206,80 @@ fn chords_move_and_resize_the_focused_card_and_the_focus_follows(cx: &mut TestAp
     assert_eq!(widths, [6, 4]);
 }
 
+/// The launcher made compact, its window the folded row's height, and a frame drawn.
+fn compact_at(launcher: &mut Launcher, tall: f32) {
+    let view = launcher.view.clone();
+    let size = flashrail_core::presenter::LauncherSize {
+        width: 750.0,
+        height: 475.0,
+        compact: Some(flashrail_core::presenter::Compact { favorites: false }),
+    };
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.set_size(size, cx)));
+    launcher
+        .cx
+        .simulate_resize(gpui::size(gpui::px(750.), gpui::px(tall)));
+    launcher.cx.run_until_parked();
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn folds(launcher: &Launcher) -> Vec<String> {
+    launcher
+        .commands()
+        .into_iter()
+        .map(|command| format!("{command:?}"))
+        .filter(|said| said.starts_with("Fold"))
+        .collect()
+}
+
+#[gpui::test]
+fn a_compact_launcher_with_cards_folds_to_its_row_and_opens_as_the_person_types(
+    cx: &mut TestAppContext,
+) {
+    use flashrail_core::launcher::fold::{FoldTo, ROW};
+    let mut launcher = open_over(cx, brain_with(default_row()));
+    let _ = launcher.commands();
+    compact_at(&mut launcher, ROW as f32);
+    let view = launcher.view.clone();
+    let placed = launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.placed_fold(cx)));
+    assert_eq!(placed, FoldTo::Row, "a summon is placed at the row's height at once");
+    assert!(launcher.cx.debug_bounds("widget-row").is_some(), "the cards are drawn");
+    assert!(launcher.cx.debug_bounds("row-0").is_none(), "no list under them");
+    assert!(launcher.cx.debug_bounds("foot").is_none(), "no foot under them");
+    launcher.typed("fi");
+    assert_eq!(folds(&launcher), ["Fold(Open)"]);
+    launcher.pressed("backspace backspace");
+    assert_eq!(folds(&launcher), ["Fold(Row)"], "emptied, it folds to the row, not the bar");
+}
+
+#[gpui::test]
+fn folded_to_the_row_down_focuses_a_card_and_up_gives_the_field_back(cx: &mut TestAppContext) {
+    let mut launcher = open_over(cx, brain_with(default_row()));
+    compact_at(&mut launcher, flashrail_core::launcher::fold::ROW as f32);
+    launcher.pressed("down");
+    assert_eq!(focused(&mut launcher), Some(0));
+    launcher.pressed("right");
+    assert_eq!(focused(&mut launcher), Some(1));
+    launcher.pressed("up");
+    assert_eq!(focused(&mut launcher), None);
+    assert!(launcher.query().is_empty());
+}
+
+#[gpui::test]
+fn a_compact_launcher_with_an_empty_row_folds_to_its_bar(cx: &mut TestAppContext) {
+    use flashrail_core::launcher::fold::FoldTo;
+    let mut launcher = open_over(cx, brain_with(Vec::new()));
+    compact_at(&mut launcher, flashrail_core::launcher::fold::BAR as f32);
+    let view = launcher.view.clone();
+    let placed = launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.placed_fold(cx)));
+    assert_eq!(placed, FoldTo::Bar);
+}
+
 #[gpui::test]
 fn the_cards_line_up_with_the_lists_slab(cx: &mut TestAppContext) {
     let brain = brain_with(vec![card("flashrail:clock", 6), card("flashrail:weather", 6)]);

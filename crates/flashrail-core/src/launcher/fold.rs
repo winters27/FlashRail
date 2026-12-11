@@ -47,6 +47,49 @@ pub fn shows_bar(query: &str, below: bool, away: bool) -> bool {
     away || bar_only(query, below)
 }
 
+/// The widget row's band under the bar, in logical pixels: the space above the cards and the
+/// cards (the view's `cards::ROW_BAND`).
+pub const ROW_BAND: f64 = 84.0;
+
+/// The space under the cards when the window ends at them (the view's `cards::CARD_GAP`).
+pub const ROW_FOOT: f64 = 8.0;
+
+/// A compact window folded to its bar and its widget row.
+pub const ROW: f64 = BAR + ROW_BAND + ROW_FOOT;
+
+/// Where a compact launcher's window folds to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FoldTo {
+    /// The search bar alone.
+    Bar,
+    /// The bar and the widget row under it, with no list.
+    Row,
+    /// The open window: the bar, the row when it shows, the list and the foot.
+    Open,
+}
+
+/// Where a compact launcher folds: open while something is typed or said below the bar; with
+/// nothing, its row when the row shows, else its bar; always the bar while `away`.
+pub fn fold_to(query: &str, below: bool, away: bool, row_shows: bool) -> FoldTo {
+    if !shows_bar(query, below, away) {
+        FoldTo::Open
+    } else if row_shows && !away {
+        FoldTo::Row
+    } else {
+        FoldTo::Bar
+    }
+}
+
+/// The client height, in logical pixels, a fold to `to` leaves; `None` for the open window,
+/// whose height the screen decides.
+pub fn shown_height(to: FoldTo) -> Option<f64> {
+    match to {
+        FoldTo::Bar => Some(BAR),
+        FoldTo::Row => Some(ROW),
+        FoldTo::Open => None,
+    }
+}
+
 /// How far a fold has gone, from 0 to 1, `elapsed_ms` after it began: `cubic-bezier(0.33, 0.55,
 /// 0.67, 1)` over the state length, quick off the mark and settling into its end without
 /// passing it. A curve that ends at 1 and never goes above it reaches full height at the state
@@ -72,6 +115,15 @@ pub fn ended(elapsed_ms: f32, reduced: bool) -> bool {
 /// The bar's height in physical pixels at `dpi`, never more than the open window's `open`.
 pub fn bar_at(dpi: u32, open: i32) -> i32 {
     ((BAR * f64::from(dpi) / 96.0).round() as i32).min(open)
+}
+
+/// The client height, in physical pixels at `dpi`, of a fold to `to`, never more than the open
+/// window's `open`.
+pub fn height_of(to: FoldTo, dpi: u32, open: i32) -> i32 {
+    match shown_height(to) {
+        Some(logical) => ((logical * f64::from(dpi) / 96.0).round() as i32).min(open),
+        None => open,
+    }
 }
 
 /// `goal`, the outer rectangle that gives an open window its client, with its foot moved so
@@ -220,5 +272,25 @@ mod tests {
         };
         let open = rect(577, 278, 1343, 769);
         assert_eq!(folded(open, framed, 61), rect(577, 278, 1343, 355));
+    }
+
+    #[test]
+    fn an_empty_compact_launcher_folds_to_its_row_when_it_shows() {
+        assert_eq!(fold_to("", false, false, true), FoldTo::Row);
+        assert_eq!(fold_to("", false, false, false), FoldTo::Bar);
+        assert_eq!(fold_to("fi", false, false, true), FoldTo::Open);
+        assert_eq!(fold_to("", true, false, true), FoldTo::Open, "something said opens it");
+        assert_eq!(fold_to("", false, true, true), FoldTo::Bar, "away folds to the bar");
+        assert_eq!(fold_to("fi", false, true, true), FoldTo::Bar);
+    }
+
+    #[test]
+    fn the_rows_fold_is_the_bar_the_band_and_its_foot_at_every_scale() {
+        assert_eq!(ROW, 153.0);
+        assert_eq!(height_of(FoldTo::Row, 96, 475), 153);
+        assert_eq!(height_of(FoldTo::Row, 144, 712), 230);
+        assert_eq!(height_of(FoldTo::Bar, 144, 712), bar_at(144, 712));
+        assert_eq!(height_of(FoldTo::Open, 144, 712), 712);
+        assert_eq!(height_of(FoldTo::Row, 96, 100), 100, "never past the open window");
     }
 }
