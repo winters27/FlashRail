@@ -160,7 +160,7 @@ struct Model {
     memory_bytes: u64,
 }
 
-/// The models offered, smallest first. Parakeet is the default; the whisper
+/// The models offered, smallest first. Cohere Nano is the default; the whisper
 /// models stay offered for anyone who already uses one.
 const MODELS: &[Model] = &[
     Model {
@@ -314,7 +314,7 @@ const MODELS: &[Model] = &[
     },
 ];
 
-pub const DEFAULT_MODEL: &str = "parakeet-v3";
+pub const DEFAULT_MODEL: &str = "cohere-transcribe-2-nano";
 
 fn model(id: &str) -> Option<&'static Model> {
     MODELS.iter().find(|model| model.id == id)

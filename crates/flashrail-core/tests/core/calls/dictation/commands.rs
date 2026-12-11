@@ -136,7 +136,7 @@ fn get_dictation_settings() {
     let core = core_in(temp.path()).core;
     assert_eq!(
         dictation::get_dictation_settings(core).model_id,
-        "parakeet-v3"
+        "cohere-transcribe-2-nano"
     );
 
     core.dictation.set_settings(DictationSettings {
@@ -247,7 +247,7 @@ fn list_whisper_models() {
     assert_eq!(installed, vec!["small.en".to_string()]);
 }
 
-/// The default, Parakeet, needs only its model: no whisper.cpp to fetch. A
+/// The default, Cohere Nano, needs only its model: no whisper.cpp to fetch. A
 /// whisper model with nothing here needs the model and the engine. Both here:
 /// nothing to download, the engine named, no server running.
 #[test]
@@ -255,9 +255,9 @@ fn get_local_dictation_status() {
     let temp = crate::support::data_dir();
     let core = core_in(temp.path()).core;
     let fresh = dictation::get_local_dictation_status(core);
-    assert_eq!(fresh.model_id, "parakeet-v3");
+    assert_eq!(fresh.model_id, "cohere-transcribe-2-nano");
     assert!(fresh.engine_installed && !fresh.model_installed && !fresh.server_running);
-    assert_eq!(fresh.download_bytes, 670_619_706);
+    assert_eq!(fresh.download_bytes, 545_625_179);
     assert_eq!(fresh.engine_version, None);
 
     let small = || DictationSettings {

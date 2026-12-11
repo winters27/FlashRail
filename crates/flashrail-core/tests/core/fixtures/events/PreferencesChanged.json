@@ -10,7 +10,7 @@
     "shortcutModifier": "Control+Alt",
     "shortcutKey": "D",
     "providerId": "local",
-    "modelId": "parakeet-v3",
+    "modelId": "cohere-transcribe-2-nano",
     "provider": {
       "enabled": false,
       "name": null,
