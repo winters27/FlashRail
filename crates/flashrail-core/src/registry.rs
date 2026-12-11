@@ -4140,13 +4140,13 @@ pub fn search_root<'a>(
         };
         let weight = usage(command);
         // D277: an application used often counts as a few points more, when its title already
-        // puts it above 2.9's line, and never as much as an exact title (n + 4 and up).
+        // puts it above 2.9's line, and never past a title whose first whole word was typed.
         let lift = if stated == 2
             && by == FoundBy::Title
             && root_kind(&command.mode) == 0
             && points >= letters
         {
-            (points + usage_lift(weight)).min(points.max(letters + 3)) - points
+            (points + usage_lift(weight)).min(points.max(root::first_whole_word(letters))) - points
         } else {
             0
         };

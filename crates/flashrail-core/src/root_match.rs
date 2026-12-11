@@ -5,8 +5,11 @@
 //! `flashrail_match::matcher`'s rules and its class order.
 //!
 //! **Points, per typed letter:** 1 where a word begins, 1 more at the text's first character, 1
-//! when it directly follows the letter matched before it. **For the whole query:** 2 when it is
-//! one whole word of the text (the first word at any length, a later word from
+//! when it directly follows the letter matched before it. **For the whole query:** from
+//! [`WHOLE_WORD_FROM`] letters, 2 when the reading begins a word and stays inside the one
+//! spelled word it begins (an unbroken run, or letters across a capital's hump: `pers` in
+//! "PowerShell"), so a prefix outranks letters scattered over a sentence's words; 2 more when it
+//! is one whole word of the text (the first word at any length, a later word from
 //! [`WHOLE_WORD_FROM`] letters), and 1 more when that word is the whole text. The text's best
 //! reading counts, whichever reading lists the row.
 //!
@@ -41,7 +44,7 @@ pub const TIGHT_WORD_JUMPS_FROM: usize = 5;
 const WORD_START: i16 = 1;
 const FIRST_LETTER: i16 = 1;
 const FOLLOWS: i16 = 1;
-const CONTIGUOUS_PREFIX: i16 = 2;
+const IN_ONE_WORD: i16 = 2;
 const WHOLE_WORD: i16 = 2;
 const WHOLE_TITLE: i16 = 1;
 const NONE: i16 = i16::MIN / 2;
@@ -119,6 +122,7 @@ pub struct Scratch {
     lower: Vec<char>,
     starts: Vec<bool>,
     words: Vec<usize>,
+    spelled: Vec<usize>,
     base: Vec<i16>,
     prev: Vec<i16>,
     cur: Vec<i16>,
@@ -146,23 +150,34 @@ impl Scratch {
         self.lower.clear();
         self.starts.clear();
         self.words.clear();
+        self.spelled.clear();
         self.base.clear();
         let mut word_idx = 0usize;
+        let mut spelled_idx = 0usize;
         for j in 0..self.kept.len() {
             let at = self.kept[j];
             self.lower.push(lower_one(self.text[at]));
             // A letter after a removed mark still begins a word, and also follows the one before.
-            let start = begins_a_root_word(&self.text, at)
-                || (j > 0
-                    && at - self.kept[j - 1] > 1
-                    && self.text[self.kept[j - 1] + 1..at]
-                        .iter()
-                        .any(|c| separates(*c)));
+            let after_removed_mark = j > 0
+                && at - self.kept[j - 1] > 1
+                && self.text[self.kept[j - 1] + 1..at]
+                    .iter()
+                    .any(|c| separates(*c));
+            let start = begins_a_root_word(&self.text, at) || after_removed_mark;
             if start && self.text[at].is_alphanumeric() {
                 word_idx += 1;
             }
+            let new_spelled_word = j > 0
+                && (after_removed_mark
+                    || separates(self.text[at - 1])
+                    || spaceless(self.text[at])
+                    || spaceless(self.text[self.kept[j - 1]]));
+            if new_spelled_word {
+                spelled_idx += 1;
+            }
             self.starts.push(start);
             self.words.push(word_idx);
+            self.spelled.push(spelled_idx);
             self.base
                 .push(if start { WORD_START } else { 0 } + if j == 0 { FIRST_LETTER } else { 0 });
         }
@@ -193,19 +208,71 @@ impl Scratch {
             row.clear();
             row.resize(m, false);
         }
+        let mut best = self.scattered(needle, 0, m);
+        if best > NONE && letters >= WHOLE_WORD_FROM && !needle.contains(&' ') {
+            let mut lo = 0;
+            while lo < m {
+                let hi = self.spelled_end(lo);
+                let begins_here = (lo..hi).any(|j| self.starts[j] && self.lower[j] == needle[0]);
+                if hi - lo >= n && begins_here {
+                    let inside = self.scattered(needle, lo, hi);
+                    if inside > NONE {
+                        best = best.max(inside + IN_ONE_WORD);
+                    }
+                }
+                lo = hi;
+            }
+        }
+        for at in 0..=m - n {
+            if self.lower[at..at + n] != *needle || (!self.starts[at] && n < MID_WORD_FROM) {
+                continue;
+            }
+            let mut run: i16 = needle
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| **c != ' ')
+                .map(|(d, _)| self.base[at + d])
+                .sum::<i16>()
+                + (n as i16 - 1) * FOLLOWS;
+            if self.starts[at] && letters >= WHOLE_WORD_FROM {
+                run += IN_ONE_WORD;
+            }
+            if self.whole_word_at(needle, letters, at) {
+                run += WHOLE_WORD;
+                if at == 0 && n == m {
+                    run += WHOLE_TITLE;
+                }
+            }
+            best = best.max(run);
+        }
+        (best > NONE).then_some(best)
+    }
+
+    /// Where the spelled word that holds kept place `lo` ends.
+    fn spelled_end(&self, lo: usize) -> usize {
+        let word = self.spelled[lo];
+        (lo..self.kept.len())
+            .find(|j| self.spelled[*j] != word)
+            .unwrap_or(self.kept.len())
+    }
+
+    /// The best sum of a reading of `needle` that lies in kept places `lo..hi`, or `NONE` when
+    /// no reading there lists the text.
+    fn scattered(&mut self, needle: &[char], lo: usize, hi: usize) -> i16 {
+        self.prev[lo..hi].fill(NONE);
+        self.ok_prev[lo..hi].fill(false);
         let tight_words = needle.len() >= TIGHT_WORD_JUMPS_FROM && !needle.contains(&' ');
-        let mut best = NONE;
         if tight_words {
             for (i, &want) in needle.iter().enumerate() {
-                self.cur.fill(NONE);
+                self.cur[lo..hi].fill(NONE);
                 let mut prev_word_best = NONE;
                 let mut this_word_best = NONE;
-                for j in 0..m {
-                    if i > 0 && j > 0 && self.words[j] != self.words[j - 1] {
+                for j in lo..hi {
+                    if i > 0 && j > lo && self.words[j] != self.words[j - 1] {
                         prev_word_best = this_word_best;
                         this_word_best = NONE;
                     }
-                    if j >= i && self.lower[j] == want {
+                    if j >= lo + i && self.lower[j] == want {
                         let own = self.base[j];
                         if i == 0 {
                             if self.starts[j] {
@@ -224,9 +291,8 @@ impl Scratch {
                         } else {
                             // Mid-word step: stay within MAX_GAP inside the same word (never
                             // cross a word boundary into the middle of another word).
-                            let lo = j.saturating_sub(1 + MAX_GAP);
                             let mut top = NONE;
-                            for k in lo..j {
+                            for k in j.saturating_sub(1 + MAX_GAP).max(lo)..j {
                                 if self.words[k] == self.words[j] && self.prev[k] > NONE {
                                     let cand = self.prev[k] + if k + 1 == j { FOLLOWS } else { 0 };
                                     if cand > top {
@@ -245,21 +311,21 @@ impl Scratch {
                 }
                 std::mem::swap(&mut self.prev, &mut self.cur);
             }
-            best = self.prev.iter().copied().max().unwrap_or(NONE);
+            self.prev[lo..hi].iter().copied().max().unwrap_or(NONE)
         } else {
             for (i, &want) in needle.iter().enumerate() {
-                self.cur.fill(NONE);
-                self.ok.fill(false);
+                self.cur[lo..hi].fill(NONE);
+                self.ok[lo..hi].fill(false);
                 let after_space = i > 0 && needle[i - 1] == ' ';
                 // The best sum ending two or more places back, and whether any listing reading ends
                 // before this place.
                 let mut run_max = NONE;
                 let mut any_ok = false;
-                for j in 0..m {
-                    if j >= 2 && i > 0 && self.prev[j - 2] > run_max {
+                for j in lo..hi {
+                    if j >= lo + 2 && i > 0 && self.prev[j - 2] > run_max {
                         run_max = self.prev[j - 2];
                     }
-                    if j >= i && self.lower[j] == want && !(after_space && !self.starts[j]) {
+                    if j >= lo + i && self.lower[j] == want && !(after_space && !self.starts[j]) {
                         let own = if want == ' ' { 0 } else { self.base[j] };
                         if i == 0 {
                             self.cur[j] = own;
@@ -275,7 +341,7 @@ impl Scratch {
                             self.ok[j] = if self.starts[j] || want == ' ' {
                                 any_ok
                             } else {
-                                self.ok_prev[j.saturating_sub(1 + MAX_GAP)..j]
+                                self.ok_prev[j.saturating_sub(1 + MAX_GAP).max(lo)..j]
                                     .iter()
                                     .any(|ok| *ok)
                             };
@@ -288,33 +354,12 @@ impl Scratch {
                 std::mem::swap(&mut self.prev, &mut self.cur);
                 std::mem::swap(&mut self.ok_prev, &mut self.ok);
             }
-            if self.ok_prev.iter().any(|ok| *ok) {
-                best = self.prev.iter().copied().max().unwrap_or(NONE);
+            if self.ok_prev[lo..hi].iter().any(|ok| *ok) {
+                self.prev[lo..hi].iter().copied().max().unwrap_or(NONE)
+            } else {
+                NONE
             }
         }
-        for at in 0..=m - n {
-            if self.lower[at..at + n] != *needle || (!self.starts[at] && n < MID_WORD_FROM) {
-                continue;
-            }
-            let mut run: i16 = needle
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| **c != ' ')
-                .map(|(d, _)| self.base[at + d])
-                .sum::<i16>()
-                + (n as i16 - 1) * FOLLOWS;
-            if self.starts[at] && letters >= WHOLE_WORD_FROM {
-                run += CONTIGUOUS_PREFIX;
-            }
-            if self.whole_word_at(needle, letters, at) {
-                run += WHOLE_WORD;
-                if at == 0 && n == m {
-                    run += WHOLE_TITLE;
-                }
-            }
-            best = best.max(run);
-        }
-        (best > NONE).then_some(best)
     }
 
     /// D267 a: the best whole-word run of `needle`, scored as though it were the whole text.
@@ -334,7 +379,7 @@ impl Scratch {
                     + FIRST_LETTER
                     + (n as i16 - 1) * FOLLOWS
                     + if letters >= WHOLE_WORD_FROM {
-                        CONTIGUOUS_PREFIX
+                        IN_ONE_WORD
                     } else {
                         0
                     }
@@ -377,6 +422,21 @@ pub fn as_whole_title(needle: &Needle, text: &str, scratch: &mut Scratch) -> Opt
         }
     }
     best
+}
+
+/// The points `letters` typed letters earn as the first whole word of a longer title ("code" in
+/// "Code Insiders"): the most an application's usage lifts it to (D277).
+pub fn first_whole_word(letters: i16) -> i16 {
+    let letters = letters.max(1);
+    WORD_START
+        + FIRST_LETTER
+        + (letters - 1) * FOLLOWS
+        + if letters >= WHOLE_WORD_FROM as i16 {
+            IN_ONE_WORD
+        } else {
+            0
+        }
+        + WHOLE_WORD
 }
 
 /// The characters of `text` to underline: those of the best-scoring reading that lists it (CS1
@@ -430,7 +490,7 @@ fn reading(s: &Scratch, needle: &[char], letters: usize) -> Option<(i16, Vec<usi
             let mut points: i16 =
                 (0..n).map(|d| own(d, at + d)).sum::<i16>() + (n as i16 - 1) * FOLLOWS;
             if s.starts[at] && letters >= WHOLE_WORD_FROM {
-                points += CONTIGUOUS_PREFIX;
+                points += IN_ONE_WORD;
             }
             if s.whole_word_at(needle, letters, at) {
                 points += WHOLE_WORD;
@@ -442,27 +502,66 @@ fn reading(s: &Scratch, needle: &[char], letters: usize) -> Option<(i16, Vec<usi
         })
         .max();
 
+    let mut scattered = scattered_reading(s, needle, 0, m);
+    if scattered.is_some() && letters >= WHOLE_WORD_FROM && !needle.contains(&' ') {
+        let mut lo = 0;
+        while lo < m {
+            let hi = s.spelled_end(lo);
+            if hi - lo >= n {
+                if let Some((points, places)) = scattered_reading(s, needle, lo, hi) {
+                    let points = points + IN_ONE_WORD;
+                    if scattered.as_ref().is_none_or(|(best, _)| points > *best) {
+                        scattered = Some((points, places));
+                    }
+                }
+            }
+            lo = hi;
+        }
+    }
+
+    match (run, scattered) {
+        (Some((points, std::cmp::Reverse(at))), scattered)
+            if scattered.as_ref().is_none_or(|(best, _)| points >= *best) =>
+        {
+            Some((points, letters_of(&(at..at + n).collect::<Vec<_>>())))
+        }
+        (_, Some((points, places))) => Some((points, letters_of(&places))),
+        _ => None,
+    }
+}
+
+/// The best-scoring listing reading of `needle` that lies in kept places `lo..hi`: its sum and
+/// the kept places it lands on, each place keeping the earlier place that gave it its best sum,
+/// followed back from the best last place.
+fn scattered_reading(
+    s: &Scratch,
+    needle: &[char],
+    lo: usize,
+    hi: usize,
+) -> Option<(i16, Vec<usize>)> {
+    let (n, m) = (needle.len(), s.kept.len());
+    let own = |i: usize, j: usize| if needle[i] == ' ' { 0 } else { s.base[j] };
     // The best sum of a listing reading of the first `i + 1` typed characters ending at each
     // place, and the place before it on that reading.
     let mut sum = vec![vec![NONE; m]; n];
     let mut from = vec![vec![usize::MAX; m]; n];
-    for j in 0..m {
+    for j in lo..hi {
         if s.lower[j] == needle[0] && s.starts[j] {
             sum[0][j] = own(0, j);
         }
     }
     let tight_words = needle.len() >= TIGHT_WORD_JUMPS_FROM && !needle.contains(&' ');
     for i in 1..n {
-        for j in i..m {
+        for j in (lo + i)..hi {
             if s.lower[j] != needle[i] || (needle[i - 1] == ' ' && !s.starts[j]) {
                 continue;
             }
-            let lo = if s.starts[j] || needle[i] == ' ' {
-                0
+            let first = if s.starts[j] || needle[i] == ' ' {
+                lo
             } else {
-                j.saturating_sub(1 + MAX_GAP)
+                j.saturating_sub(1 + MAX_GAP).max(lo)
             };
-            for k in lo..j {
+            for k in first..j {
                 if sum[i - 1][k] == NONE {
                     continue;
                 }
@@ -484,27 +583,16 @@ fn reading(s: &Scratch, needle: &[char], letters: usize) -> Option<(i16, Vec<usi
             }
         }
     }
-    let scattered = (0..m)
+    let end = (lo..hi)
         .filter(|j| sum[n - 1][*j] > NONE)
-        .max_by_key(|j| (sum[n - 1][*j], std::cmp::Reverse(*j)));
-
-    match (run, scattered) {
-        (Some((points, std::cmp::Reverse(at))), scattered)
-            if scattered.is_none_or(|end| points >= sum[n - 1][end]) =>
-        {
-            Some((points, letters_of(&(at..at + n).collect::<Vec<_>>())))
-        }
-        (_, Some(end)) => {
-            let mut places = vec![end];
-            for i in (1..n).rev() {
-                let before = from[i][*places.last()?];
-                places.push(before);
-            }
-            places.reverse();
-            Some((sum[n - 1][end], letters_of(&places)))
-        }
-        _ => None,
+        .max_by_key(|j| (sum[n - 1][*j], std::cmp::Reverse(*j)))?;
+    let mut places = vec![end];
+    for i in (1..n).rev() {
+        let before = from[i][*places.last()?];
+        places.push(before);
     }
+    places.reverse();
+    Some((sum[n - 1][end], places))
 }
 
 /// Whether `keyword` lists a row: it is the query, or (from [`KEYWORD_FROM`] characters) it
@@ -686,8 +774,8 @@ mod tests {
 
     #[test]
     fn the_sums_by_how_the_query_lands() {
-        // Contiguous word-start matches of >= 4 letters earn CONTIGUOUS_PREFIX (+2),
-        // keeping contiguous prefixes strictly above scattered sentence matches.
+        // Word-start matches of >= 4 letters inside one word earn IN_ONE_WORD (+2), keeping
+        // prefixes strictly above scattered sentence matches.
         assert_eq!(points("code", "Code"), Some(10));
         assert_eq!(points("code", "Code Insiders"), Some(9));
         assert_eq!(points("code", "Find Bugs in Code"), Some(8));
@@ -712,12 +800,52 @@ mod tests {
     }
 
     #[test]
+    fn letters_across_a_hump_inside_one_word_count_as_a_prefix() {
+        assert_eq!(
+            points("pers", "PowerShell 7"),
+            points("pers", "Personalization")
+        );
+        assert_eq!(points("pers", "PowerShell 7"), Some(7));
+        assert_eq!(points("pers", "Developer PowerShell for VS 2022"), Some(6));
+        assert_eq!(
+            points("pers", "Power Settings"),
+            Some(4),
+            "letters spread over two spelled words are not one word"
+        );
+        assert_eq!(points("pwsh", "PowerShell"), Some(6));
+        for (q, title) in [
+            ("pers", "PowerShell 7"),
+            ("pers", "Developer PowerShell for VS 2022"),
+            ("pers", "Power Settings"),
+            ("local", "LocalSend"),
+            ("pwsh", "PowerShell"),
+        ] {
+            let needle = Needle::new(q);
+            let mut scratch = Scratch::default();
+            scratch.read(title, false);
+            let fast = scratch.points(&needle.chars, needle.letters);
+            let traced = reading(&scratch, &needle.chars, needle.letters).map(|(pts, _)| pts);
+            assert_eq!(fast, traced, "points vs reading for {q} on {title}");
+        }
+    }
+
+    #[test]
+    fn the_usage_bound_is_a_typed_first_whole_word() {
+        assert_eq!(points("code", "Code Insiders"), Some(first_whole_word(4)));
+        assert_eq!(
+            points("local", "Local Security Policy"),
+            Some(first_whole_word(5))
+        );
+        assert_eq!(points("abc", "Abc Def"), Some(first_whole_word(3)));
+    }
+
+    #[test]
     fn the_best_reading_scores() {
         assert_eq!(
             points("pow", "Run programs made for previous versions of Windows"),
             Some(3)
         );
-        assert_eq!(points("pers", "PowerShell 7"), Some(5));
+        assert_eq!(points("pers", "PowerShell 7"), Some(7));
         assert_eq!(
             points("code", "ImageMagick (color depth=q16) (Ubuntu)"),
             Some(4)
@@ -769,8 +897,15 @@ mod tests {
     fn long_single_word_queries_reject_scattered_multi_word_sentences() {
         // Long single-word queries must not falsely match unrelated multi-word Windows Settings
         // sentences by skipping intervening words or jumping across a space mid-word.
-        assert_eq!(points("hiyori", "Hide your account profile information"), None);
-        assert!(highlight(&Needle::new("hiyori"), "Hide your account profile information").is_empty());
+        assert_eq!(
+            points("hiyori", "Hide your account profile information"),
+            None
+        );
+        assert!(highlight(
+            &Needle::new("hiyori"),
+            "Hide your account profile information"
+        )
+        .is_empty());
         assert_eq!(
             points(
                 "youtube",
@@ -822,7 +957,10 @@ mod tests {
             scratch.read(title, false);
             let p_raw = scratch.points(&needle.chars, needle.letters);
             let r_raw = reading(&scratch, &needle.chars, needle.letters).map(|(pts, _)| pts);
-            assert_eq!(p_raw, r_raw, "points vs reading mismatch for {q} on {title}");
+            assert_eq!(
+                p_raw, r_raw,
+                "points vs reading mismatch for {q} on {title}"
+            );
         }
     }
 }

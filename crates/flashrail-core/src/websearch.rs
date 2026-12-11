@@ -715,17 +715,23 @@ mod settings_reach_the_window {
     fn web_search_settings_affect_effective_offers() {
         let defaults = crate::preferences::Search::default().fallbacks;
 
-        // Disabling "Offer to search the web" removes all web search rows from offers.
+        // Disabling "Offer to search the web" removes every web search row from offers, and
+        // leaves Quick AI, which asks the AI rather than searching the web.
         let disabled = crate::preferences::WebSearch {
             enabled: false,
             ..Default::default()
         };
         let cmds = effective_commands(&defaults, &disabled);
         let rows = crate::launcher::elsewhere::offers("rust", None, &cmds, None);
-        assert!(
-            rows.iter().all(|r| !r.id.starts_with(ROW_PREFIX)),
-            "disabling web_search.enabled must hide web search fallback rows: {:?}",
-            rows.iter().map(|r| &r.id).collect::<Vec<_>>()
+        let fallbacks: Vec<&str> = rows
+            .iter()
+            .map(|r| r.id.as_str())
+            .filter(|id| id.starts_with(ROW_PREFIX))
+            .collect();
+        assert_eq!(
+            fallbacks,
+            [super::QUICK_AI_ROW],
+            "disabling web_search.enabled must hide web search fallback rows"
         );
 
         // Selecting a built-in engine promotes it to #1.

@@ -641,27 +641,61 @@ fn import_preferences() {
     );
 }
 
-/// The summon key Windows refused is drawn as refused, on the first line of the sheet.
+/// The summon key Windows refused is drawn as refused: on the first line of the sheet when it is
+/// the only way to open Flashrail, on its own line under the Windows key when both are set.
 #[test]
 fn reference_sections() {
+    use flashrail_core::keysheet::{KeySection, ANYWHERE, OPENING};
+
+    let line = |sheet: &[KeySection], title: &str, chord: &str| {
+        sheet
+            .iter()
+            .find(|section| section.title == title)
+            .and_then(|section| section.keys.iter().find(|key| key.chord == chord))
+            .cloned()
+            .unwrap_or_else(|| panic!("no {chord} line under {title}"))
+    };
+    let refuse_alt_space = |built: &Built| {
+        built.platform.refuse("Alt+Space");
+        flashrail_core::hotkey_host::register(built.core, "Alt+Space", Target::Summon);
+        built.shell.run_pending();
+    };
+
     let temp = crate::support::data_dir();
     let built = core_in(temp.path());
     let runtime = built.core.threads.handle();
+    let sheet = || runtime.block_on(settings::reference_sections(built.core));
 
-    let before = runtime.block_on(flashrail_core::commands::settings::reference_sections(
-        built.core,
-    ));
-    assert_eq!(before[0].title, flashrail_core::keysheet::OPENING);
+    let before = sheet();
+    assert_eq!(before[0].title, OPENING);
+    assert_eq!(
+        before[0].keys[0].chord, "Win",
+        "a new install leads with the Windows key"
+    );
+    assert!(!line(&before, ANYWHERE, "Alt+Space").refused);
+    refuse_alt_space(&built);
+    let after = sheet();
+    assert!(
+        line(&after, ANYWHERE, "Alt+Space").refused,
+        "the refused second summon key is drawn as working"
+    );
+    assert!(!after[0].keys[0].refused, "the Windows key still works");
+
+    let temp = crate::support::data_dir();
+    std::fs::write(
+        temp.path().join("preferences.json"),
+        r#"{ "hotkey": { "open": ["Alt+Space"] } }"#,
+    )
+    .expect("the preferences are written");
+    let built = core_in(temp.path());
+    let runtime = built.core.threads.handle();
+    let sheet = || runtime.block_on(settings::reference_sections(built.core));
+
+    let before = sheet();
     assert_eq!(before[0].keys[0].chord, "Alt+Space");
     assert!(!before[0].keys[0].refused);
-
-    built.platform.refuse("Alt+Space");
-    flashrail_core::hotkey_host::register(built.core, "Alt+Space", Target::Summon);
-    built.shell.run_pending();
-
-    let after = runtime.block_on(flashrail_core::commands::settings::reference_sections(
-        built.core,
-    ));
+    refuse_alt_space(&built);
+    let after = sheet();
     assert_eq!(after[0].keys[0].chord, "Alt+Space");
     assert!(
         after[0].keys[0].refused,
