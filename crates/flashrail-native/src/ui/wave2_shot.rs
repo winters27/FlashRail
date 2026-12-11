@@ -421,7 +421,7 @@ pub fn run_redesign(args: &[OsString]) -> Result<(), String> {
                 let record = |name: &str| {
                     pump_window_paint(hwnd);
                     let dest = out_dir.join(format!("{name}.png"));
-                    match capture_window_png(hwnd, &dest) {
+                    match capture_screen_png(hwnd, 16, &dest) {
                         Ok((w, h)) => println!("redesign-shot: {} ({w}x{h})", dest.display()),
                         Err(why) => failures_task
                             .lock()
@@ -430,12 +430,7 @@ pub fn run_redesign(args: &[OsString]) -> Result<(), String> {
                     }
                 };
                 let apply_theme = |look: Look, cx: &mut AsyncApp| {
-                    let shown = flashrail_core::summon::apply_backdrop(
-                        hwnd,
-                        look.backdrop,
-                        look.tint_alpha,
-                        look.theme,
-                    );
+                    let shown = flashrail_core::summon::apply_launcher_surface(hwnd, look.theme);
                     cx.update(|cx| theme::apply(look, loaded, cx));
                     let _ = win.update(cx, |_, _, cx| {
                         view.update(cx, |v: &mut LauncherView, cx| {
@@ -544,52 +539,6 @@ pub fn run_redesign(args: &[OsString]) -> Result<(), String> {
                 apply_theme(light_look, cx);
                 pause(500, cx).await;
                 record("10_compact_row_light");
-                let screen = |name: &str| {
-                    pump_window_paint(hwnd);
-                    let dest = out_dir.join(format!("{name}.png"));
-                    match capture_screen_png(hwnd, 20, &dest) {
-                        Ok((w, h)) => println!("redesign-shot: {} ({w}x{h})", dest.display()),
-                        Err(why) => failures_task
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .push(format!("{name}: {why}")),
-                    }
-                };
-                let expanded = flashrail_core::presenter::LauncherSize {
-                    width: 750.0,
-                    height: 475.0,
-                    compact: None,
-                };
-                let arms: [(&str, Option<f32>); 4] =
-                    [("dwm08", None), ("own16", Some(16.0)), ("own20", Some(20.0)), ("own24", Some(24.0))];
-                for (arm, radius) in arms {
-                    let look = match radius {
-                        None => dark_look,
-                        Some(_) => Look {
-                            backdrop: flashrail_core::preferences::Backdrop::None,
-                            ..dark_look
-                        },
-                    };
-                    apply_theme(look, cx);
-                    if radius.is_some() {
-                        square_corners(hwnd);
-                    }
-                    let _ = win.update(cx, |_, _, cx| {
-                        view.update(cx, |v: &mut LauncherView, cx| {
-                            v.self_drawn_radius = radius;
-                            v.set_size(expanded, cx);
-                        });
-                    });
-                    place_client(hwnd, 750, 475);
-                    pause(500, cx).await;
-                    screen(&format!("11_corner_{arm}_expanded"));
-                    let _ = win.update(cx, |_, _, cx| {
-                        view.update(cx, |v: &mut LauncherView, cx| v.set_size(compact(false), cx));
-                    });
-                    place_client(hwnd, 750, folded);
-                    pause(500, cx).await;
-                    screen(&format!("12_corner_{arm}_compact"));
-                }
                 let _ = win.update(cx, |_, window, cx| {
                     view.update(cx, |v: &mut LauncherView, cx| v.put_away(window, cx));
                     window.remove_window();
@@ -654,23 +603,6 @@ fn place_client(hwnd: isize, logical_w: i32, logical_h: i32) {
         let height = (f64::from(logical_h) * scale).round() as i32 + extra_h;
         let _ = SetWindowPos(h, Some(HWND_TOPMOST), outer.left, outer.top, w, height, SWP_SHOWWINDOW);
     }
-}
-
-/// Turns Windows' rounding of the window off, so the page's own corner is the window's.
-fn square_corners(hwnd: isize) {
-    use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
-    };
-    let preference = DWMWCP_DONOTROUND;
-    // SAFETY: the attribute id and size match the DWM contract; the value outlives the call.
-    let _ = unsafe {
-        DwmSetWindowAttribute(
-            HWND(hwnd as *mut _),
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &preference as *const _ as *const core::ffi::c_void,
-            std::mem::size_of_val(&preference) as u32,
-        )
-    };
 }
 
 /// The window as the screen shows it, with `pad` pixels of what is around it, so corners,

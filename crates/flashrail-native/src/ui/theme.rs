@@ -491,7 +491,18 @@ pub fn colours_shown(look: &flashrail_core::presenter::Look, shown: bool) -> Row
             crate::ui::material::MATERIAL,
         );
     }
-    row_colours(look.theme, look.glass_strength)
+    let colours = row_colours(look.theme, look.glass_strength);
+    if shown {
+        colours
+    } else {
+        RowColours {
+            fill: Hsla {
+                a: 1.0,
+                ..colours.fill
+            },
+            ..colours
+        }
+    }
 }
 
 /// The launcher's colours for `theme` at the glass strength `glass` (Spectral frosted).
@@ -923,6 +934,21 @@ mod tests {
             1.0,
             "the glass is laid over a backdrop Windows does not show"
         );
+        for theme in [
+            flashrail_core::preferences::Theme::FrostLight,
+            flashrail_core::preferences::Theme::Frost,
+            flashrail_core::preferences::Theme::Oilslick,
+        ] {
+            let classic = Appearance {
+                theme,
+                ..Appearance::default()
+            };
+            assert_eq!(
+                colours_shown(&look(classic), false).fill.a,
+                1.0,
+                "{theme:?} lets the desktop show through unblurred"
+            );
+        }
         let reduced = Appearance {
             effects: Effects::Reduced,
             ..Appearance::default()

@@ -1377,6 +1377,8 @@ fn the_spectral_colours_are_its_tokens() {
         ("--capsule-radius", crate::ui::foot::CAPSULE_RADIUS),
         ("--capsule-control-radius", crate::ui::foot::CAPSULE_CONTROL_RADIUS),
         ("--foot-room", crate::ui::foot::FOOT_ROOM),
+        ("--launcher-window-radius", crate::ui::launcher::WINDOW_RADIUS),
+        ("--widget-card-radius", crate::ui::cards::WIDGET_CARD_RADIUS),
     ];
     let wrong: Vec<String> = numbers
         .into_iter()

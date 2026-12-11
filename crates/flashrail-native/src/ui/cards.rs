@@ -119,11 +119,11 @@ pub fn tile_radius(window: f32) -> f32 {
 
 /// The tile: its face and corners, an edge that is clear until it is focused, and its content
 /// centred between its sides.
-pub fn surface(inks: &CardInks, lit: bool, radius: f32) -> Div {
+pub fn surface(inks: &CardInks, lit: bool) -> Div {
     div()
         .h(px(CARD_ROW_HEIGHT))
         .flex_none()
-        .rounded(px(radius))
+        .rounded(px(WIDGET_CARD_RADIUS))
         .bg(if lit { inks.hover } else { inks.face })
         .border_1()
         .border_color(gpui_kit::transparent_black())
@@ -410,6 +410,16 @@ mod tests {
             flashrail_core::launcher::fold::ROW_BAND,
             "the fold and the view agree on the band"
         );
+    }
+
+    #[test]
+    fn tiles_nest_in_the_window_corner_across_the_rows_inset() {
+        assert_eq!(
+            WIDGET_CARD_RADIUS,
+            tile_radius(crate::ui::launcher::WINDOW_RADIUS),
+            "a tile's corner is the window's less the gap between them"
+        );
+        assert_eq!(tile_radius(20.0), 12.0);
     }
 
     #[test]

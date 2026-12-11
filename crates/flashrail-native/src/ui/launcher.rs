@@ -305,8 +305,10 @@ pub const EMPTY_GLYPH_GAP: f32 = 6.0;
 pub const EMPTY_GAP: f32 = 8.0;
 pub const EMPTY_PADDING_Y: f32 = 24.0;
 
-/// The window's corner radius, matching the one DWM rounds the window to.
-pub const WINDOW_RADIUS: f32 = 8.0;
+/// The launcher window's corner (`--launcher-window-radius`), drawn by the page: Windows rounds
+/// the launcher not at all (`summon::apply_launcher_surface`), and the glass, its rim and the
+/// widget tiles nested in it follow this.
+pub const WINDOW_RADIUS: f32 = 20.0;
 
 /// The face a file preview's text is set in (`--font-mono`'s first choice, which Windows 11
 /// carries), and a preview picture's corners (`--radius-sm`).
@@ -660,9 +662,6 @@ pub struct LauncherView {
     open_height: f32,
     /// Where the last fold asked of the drain went.
     fold_at: flashrail_core::launcher::fold::FoldTo,
-    /// The corner the page draws itself, when Windows does not round the window: its glass,
-    /// rim and tiles follow it. `None` while DWM rounds the window to [`WINDOW_RADIUS`].
-    pub self_drawn_radius: Option<f32>,
     /// The launcher lost the keyboard to a window that is not Flashrail's while the blur guard
     /// kept it up: its bar alone shows, its text and rows kept, until it is in front again.
     pub(crate) away: bool,
@@ -1172,7 +1171,6 @@ impl LauncherView {
             compact: None,
             open_height: 0.0,
             fold_at: flashrail_core::launcher::fold::FoldTo::Open,
-            self_drawn_radius: None,
             away: false,
             root_focus: flashrail_core::launcher::focus::RootFocus::List,
             closing: None,
@@ -3970,12 +3968,7 @@ impl LauncherView {
             .enumerate()
             .filter_map(|(at, card)| {
                 let content = crate::ui::cards::built_in(&card.id, card.units, &inks, &feeds)?;
-                let face = crate::ui::cards::surface(
-                    &inks,
-                    false,
-                    self.self_drawn_radius
-                        .map_or(crate::ui::cards::WIDGET_CARD_RADIUS, crate::ui::cards::tile_radius),
-                )
+                let face = crate::ui::cards::surface(&inks, false)
                     .debug_selector(move || format!("card-{at}"))
                     .when(focused == Some(at), |face| {
                         face.debug_selector(|| "card-focused".to_string())
@@ -8323,14 +8316,6 @@ impl LauncherView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            // Spectral fills the whole rectangle: DWM clips it to its own rounded corner and
-            // draws the ring on that clip (`summon::apply_backdrop`), so nothing of the page's
-            // lies outside the corner or under the ring.
-            .when(
-                colours.spectral.is_none() || self.self_drawn_radius.is_some(),
-                |this| this.rounded(px(self.self_drawn_radius.unwrap_or(WINDOW_RADIUS))),
-            )
-            .bg(colours.fill)
             .font_features(face.features.clone())
             // A press anywhere puts the list back in place of a view's name, before whatever
             // was pressed takes it.
@@ -8611,24 +8596,6 @@ impl LauncherView {
                 this.children(subview_chin.map(|row| foot::spacer(row)))
             })
             .when(!bar && !in_subview, |this| this.child(chin))
-            // The window's inner edge (`--bevel-window`), a hairline all the way round, drawn as a
-            // one-pixel border so it snaps at every scale, and taking no room.
-            .when(
-                colours.spectral.is_none() || self.self_drawn_radius.is_some(),
-                |this| {
-                    this.child(
-                        div()
-                            .debug_selector(|| "window-ring".to_string())
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full()
-                            .rounded(px(self.self_drawn_radius.unwrap_or(WINDOW_RADIUS)))
-                            .border_1()
-                            .border_color(colours.hairline),
-                    )
-                },
-            )
             .when(!bar, |this| {
                 this.children(menu)
                     .children(action_panel)
@@ -8648,7 +8615,29 @@ impl LauncherView {
         if (self.tweens.moving || self.icons_fading) && self.up {
             window.request_animation_frame();
         }
-        root
+        let ring = colours
+            .spectral
+            .map_or(colours.hairline, |spectral| spectral.border);
+        div()
+            .debug_selector(|| "window-glass".to_string())
+            .w_full()
+            .h(window.viewport_size().height)
+            .relative()
+            .overflow_hidden()
+            .rounded(px(WINDOW_RADIUS))
+            .bg(colours.fill)
+            .child(root)
+            .child(
+                div()
+                    .debug_selector(|| "window-ring".to_string())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .rounded(px(WINDOW_RADIUS))
+                    .border_1()
+                    .border_color(ring),
+            )
     }
 
     /// A segment of the footer: its words, then a keycap for each key, pressed with the mouse.

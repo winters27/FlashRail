@@ -1003,7 +1003,7 @@ fn restyle(presenter: &mut Presenter, before: &Look, cx: &mut AsyncApp) {
         presenter.hwnd,
         before,
         &look,
-        &mut flashrail_core::summon::apply_backdrop,
+        &mut |hwnd, _, _, theme| flashrail_core::summon::apply_launcher_surface(hwnd, theme),
     ) {
         presenter.backdrop_shown = shown;
     }

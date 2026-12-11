@@ -390,10 +390,13 @@ fn the_selected_row_is_a_clean_slab_with_a_delicate_edge_and_no_light_of_its_own
         "slab-edge-left",
         "slab-fringe",
         "slab-grain",
-        "window-ring",
     ] {
         assert!(launcher.cx.debug_bounds(gone).is_none(), "{gone} is drawn");
     }
+    assert!(
+        launcher.cx.debug_bounds("window-ring").is_some(),
+        "the page draws the window's rim, Windows draws none on the launcher"
+    );
     // The selected row is the slab (the slab's probe is the row's own): the first, a row above
     // the second.
     let slab = launcher.cx.debug_bounds("slab").expect("the slab");

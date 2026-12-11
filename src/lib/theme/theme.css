@@ -1628,6 +1628,8 @@
   --capsule-radius: 15px;
   --capsule-control-radius: 12px;
   --foot-room: 46px;
+  --launcher-window-radius: 20px;
+  --widget-card-radius: 12px;
   --text-row-meta: 13px;
 }
 

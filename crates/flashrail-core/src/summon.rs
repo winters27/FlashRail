@@ -66,6 +66,27 @@ pub fn apply_backdrop(
     apply_material(hwnd, theme.material(backdrop), tint_alpha, theme)
 }
 
+/// The launcher's window: Windows rounds nothing, draws no frame line and lays no material, and
+/// the page paints its own glass, rim and corner (the view's `WINDOW_RADIUS`), which DWM's fixed
+/// corner cannot match. Marked dark or light for the compositor like every window. Answers
+/// whether an OS backdrop shows, which is never.
+pub fn apply_launcher_surface(hwnd: isize, theme: crate::preferences::Theme) -> bool {
+    #[cfg(windows)]
+    {
+        square_corners(hwnd);
+        let window = Handle(hwnd);
+        let _ = window_vibrancy::clear_acrylic(window);
+        let _ = window_vibrancy::clear_blur(window);
+        dark_sheet(hwnd, theme);
+        println!("[flashrail] launcher corners drawn by the page");
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, theme);
+    }
+    false
+}
+
 /// Whether Windows shows the plain composition blur behind a window: not with "Transparency
 /// effects" off (`transparency`, `EnableTransparency` under `Themes\Personalize`), nor in a
 /// remote session (`remote`), where the compositor's blur is not drawn. Acrylic decides this
@@ -257,6 +278,34 @@ fn round_corners(hwnd: isize) {
     match result {
         Ok(()) => println!("[flashrail] window corners rounded by DWM"),
         Err(err) => crate::say!("could not round window corners: {err}"),
+    }
+}
+
+/// Asks DWM not to round the window and to draw no frame line on it.
+#[cfg(windows)]
+fn square_corners(hwnd: isize) {
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    };
+    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+    let none = DWMWA_COLOR_NONE;
+    let preference = DWMWCP_DONOTROUND;
+    // SAFETY: the attribute ids and sizes match the DWM contract, and the values outlive the
+    // calls; older Windows returns an error rather than faulting.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &none as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&none) as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &preference as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&preference) as u32,
+        );
     }
 }
 

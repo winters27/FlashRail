@@ -256,6 +256,22 @@ fn a_compact_launcher_with_cards_folds_to_its_row_and_opens_as_the_person_types(
 }
 
 #[gpui::test]
+fn the_glass_and_its_corners_follow_the_window_while_a_fold_opens(cx: &mut TestAppContext) {
+    use flashrail_core::launcher::fold::ROW;
+    let mut launcher = open_over(cx, brain_with(default_row()));
+    compact_at(&mut launcher, ROW as f32);
+    launcher.typed("fi");
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let glass = launcher.cx.debug_bounds("window-glass").expect("the glass");
+    assert!(
+        (f32::from(glass.size.height) - ROW as f32).abs() < 0.5,
+        "the glass ends at the window's foot, so its corners show while the page is laid out \
+         at the open height: {:?}",
+        glass.size
+    );
+}
+
+#[gpui::test]
 fn folded_to_the_row_down_focuses_a_card_and_up_gives_the_field_back(cx: &mut TestAppContext) {
     let mut launcher = open_over(cx, brain_with(default_row()));
     compact_at(&mut launcher, flashrail_core::launcher::fold::ROW as f32);

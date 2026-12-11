@@ -251,8 +251,7 @@ pub fn open_launcher(
     // The backdrop is applied after the view's background is clear, and
     // nothing changes the window's background appearance after it.
     // A backdrop Windows does not show leaves the page's surface solid (the opaque fallback).
-    let backdrop_shown =
-        flashrail_core::summon::apply_backdrop(hwnd, look.backdrop, look.tint_alpha, look.theme);
+    let backdrop_shown = flashrail_core::summon::apply_launcher_surface(hwnd, look.theme);
     if !backdrop_shown {
         view.update(cx, |view, cx| {
             view.set_colours(theme::colours_shown(&look, false), cx)
