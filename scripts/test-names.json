@@ -7802,6 +7802,7 @@
         "ui::aux_host::tests::click_ring_style_is_layered_click_through_and_no_activate",
         "ui::aux_host::tests::exclude_window_skips_display_affinity_when_allow_capture_is_true",
         "ui::aux_host::tests::glass_events_carry_all_fields_needed_by_tray_and_convert_dialogs",
+        "ui::aux_host::tests::glass_host_window_has_no_native_caption_bar_and_preserves_full_client_height",
         "ui::aux_host::tests::nccalcsize_applies_winit_one_pixel_shadow_hack_only_for_undecorated_shadow",
         "ui::aux_host::tests::tray_vk_mapping_covers_navigation_and_activation_keys",
         "ui::aux_host::tests::winit_styles_match_frameless_shadow_glass_plain_and_click_through",

@@ -244,10 +244,7 @@ pub(crate) enum AuxStyle {
 
 impl AuxStyle {
     pub(crate) fn undecorated_shadow(self) -> bool {
-        matches!(
-            self,
-            AuxStyle::FramelessShadow { .. } | AuxStyle::Glass { .. }
-        )
+        matches!(self, AuxStyle::FramelessShadow { .. })
     }
 
     pub(crate) fn is_glass(self) -> bool {
@@ -262,11 +259,27 @@ pub(crate) fn winit_window_styles(spec: AuxStyle) -> (WINDOW_STYLE, WINDOW_EX_ST
             WS_POPUP,
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
         ),
-        AuxStyle::FramelessShadow {
+        AuxStyle::Glass {
             topmost,
             skip_taskbar,
+        } => {
+            // Popup style with no caption or system menu so DWM never paints a
+            // ghost close (`X`) button through the translucent glass header;
+            // Windows 11 still applies rounded corners, border ring, drop shadow,
+            // and transient acrylic backdrop via DWM attributes.
+            let style = WS_POPUP | WS_CLIPSIBLINGS;
+            let mut ex = WINDOW_EX_STYLE(0);
+            if topmost {
+                ex |= WS_EX_TOPMOST;
+            }
+            if skip_taskbar {
+                ex |= WS_EX_TOOLWINDOW;
+            } else {
+                ex |= WS_EX_APPWINDOW;
+            }
+            (style, ex)
         }
-        | AuxStyle::Glass {
+        AuxStyle::FramelessShadow {
             topmost,
             skip_taskbar,
         }
@@ -570,7 +583,9 @@ pub(crate) fn create_aux_window(
         } else if spec.undecorated_shadow() {
             apply_dwm_chrome(window);
         }
-        // Re-assert exact physical size on mixed-DPI displays.
+        // Re-assert exact physical size on mixed-DPI displays, and trigger
+        // `WM_NCCALCSIZE(TRUE)` for frameless styles so Windows drops the
+        // native title bar and borders before the window is ever shown.
         let _ = SetWindowPos(
             window,
             if ex.contains(WS_EX_TOPMOST) {
@@ -583,6 +598,11 @@ pub(crate) fn create_aux_window(
             size.0 as i32,
             size.1 as i32,
             SWP_NOACTIVATE
+                | if matches!(spec, AuxStyle::PopupClickThrough) {
+                    Default::default()
+                } else {
+                    SWP_FRAMECHANGED
+                }
                 | if ex.contains(WS_EX_TOPMOST) {
                     Default::default()
                 } else {
@@ -2835,7 +2855,9 @@ impl<D: GlassDelegate> GlassHost<D> {
             );
         }
         cloak(raw, true);
-        // SAFETY: reveals our cloaked glass window, paints the first frame, then uncloaks.
+        // SAFETY: reveals our cloaked glass window, re-asserts exact physical
+        // bounds with `SWP_FRAMECHANGED` so Windows keeps zero non-client
+        // title bar or border chrome, paints the first frame, then uncloaks.
         unsafe {
             let _ = ShowWindow(
                 hwnd(raw),
@@ -2844,6 +2866,25 @@ impl<D: GlassDelegate> GlassHost<D> {
                 } else {
                     SW_SHOWNOACTIVATE
                 },
+            );
+            let _ = SetWindowPos(
+                hwnd(raw),
+                if spec.topmost {
+                    Some(HWND_TOPMOST)
+                } else {
+                    None
+                },
+                spec.origin.0,
+                spec.origin.1,
+                spec.size.0 as i32,
+                spec.size.1 as i32,
+                SWP_NOACTIVATE
+                    | SWP_FRAMECHANGED
+                    | if spec.topmost {
+                        Default::default()
+                    } else {
+                        SWP_NOZORDER
+                    },
             );
         }
         if let Some(surf) = host.surface.borrow().as_ref() {
@@ -3055,9 +3096,10 @@ unsafe extern "system" fn glass_proc<D: GlassDelegate>(
 ) -> LRESULT {
     guard("glass window", || {
         if message == WM_NCCALCSIZE {
-            if let Some(res) = unsafe { apply_nccalcsize(window, wparam, lparam, true) } {
+            if let Some(res) = unsafe { apply_nccalcsize(window, wparam, lparam, false) } {
                 return res;
             }
+            return unsafe { DefWindowProcW(window, message, wparam, lparam) };
         }
         // SAFETY: user data is either 0 or the `Rc<GlassHost<D>>` pointer stored by `open`.
         let ptr = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *const GlassHost<D>;
@@ -3812,8 +3854,9 @@ mod tests {
             topmost: true,
             skip_taskbar: true,
         });
-        assert_eq!(s, WS_CAPTION | WS_BORDER | WS_CLIPSIBLINGS | WS_SYSMENU);
-        assert!(ex.contains(WS_EX_WINDOWEDGE));
+        assert_eq!(s, WS_POPUP | WS_CLIPSIBLINGS);
+        assert!(!s.contains(WS_CAPTION));
+        assert!(!s.contains(WS_SYSMENU));
         assert!(ex.contains(WS_EX_TOPMOST));
         assert!(ex.contains(WS_EX_TOOLWINDOW));
         assert!(!ex.contains(WS_EX_APPWINDOW));
@@ -3973,5 +4016,86 @@ mod tests {
             }
         }
         assert_eq!(saw, 8);
+    }
+
+    #[test]
+    fn glass_host_window_has_no_native_caption_bar_and_preserves_full_client_height() {
+        use crate::shell::NativeShell;
+
+        let (send, _rx) = crate::shell::queue();
+        let shell = Arc::new(NativeShell::new(send.clone()));
+        let state = MenuState {
+            capture_key: Some("Print Screen".into()),
+            full_key: Some("Ctrl + Shift + S".into()),
+            record_key: Some("Ctrl + Shift + R".into()),
+            record: crate::ui::tray_menu::RecordRow::Idle,
+            capture_counting: false,
+            saving: false,
+            sound: Sound::Both,
+            last_region: true,
+            format: RecordFormat::Mp4,
+            update: None,
+            update_dot: false,
+            finishing: None,
+            attention: Vec::new(),
+            held_line: None,
+            asking: None,
+        };
+        let (work, monitor) = screen_areas_at((200, 900));
+        let scale = chrome::scale_at((200, 900));
+        let glass_on = backdrop::look::glass::translucency_available();
+        let (model, origin, size) =
+            TrayMenuModel::new((200, 900), work, monitor, scale, state, None, glass_on, 0);
+        let host = GlassHost::open(
+            GlassSpec {
+                class_name: w!("FlashrailTrayGlassWindow"),
+                title: w!("FlashRail Tray"),
+                topmost: true,
+                skip_taskbar: true,
+                origin,
+                size,
+                allow_capture: true,
+                exclude_from_capture: false,
+                focus_on_open: false,
+            },
+            TrayDelegate { model },
+            shell,
+            send,
+        )
+        .expect("GlassHost::open should succeed");
+        let w = hwnd(host.hwnd());
+        let mut client = RECT::default();
+        let mut outer = RECT::default();
+        let mut client_origin = POINT { x: 0, y: 0 };
+        // SAFETY: read-only geometry queries on our live window on this thread.
+        unsafe {
+            assert!(GetClientRect(w, &mut client).is_ok());
+            assert!(GetWindowRect(w, &mut outer).is_ok());
+            assert!(ClientToScreen(w, &mut client_origin).as_bool());
+        }
+        let got_client = (
+            (client.right - client.left) as u32,
+            (client.bottom - client.top) as u32,
+        );
+        let got_outer = (
+            (outer.right - outer.left) as u32,
+            (outer.bottom - outer.top) as u32,
+        );
+        host.close();
+        assert_eq!(
+            got_client, size,
+            "glass tray client rect must match planned physical size (no native title bar or borders clipping Quit)"
+        );
+        assert_eq!(got_outer, size, "glass tray outer rect must match planned physical size");
+        assert_eq!(
+            client_origin.x - outer.left,
+            0,
+            "glass tray must have zero native left border"
+        );
+        assert_eq!(
+            client_origin.y - outer.top,
+            0,
+            "glass tray must have zero native title bar above client area"
+        );
     }
 }
