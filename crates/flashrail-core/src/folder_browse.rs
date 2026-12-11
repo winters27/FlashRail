@@ -110,6 +110,8 @@ impl FolderEntry {
             address: None,
             program: None,
             shortcut: None,
+            demoted: false,
+            learned: false,
         }
     }
 }

@@ -266,6 +266,7 @@ fn built(
         alias: None,
         heading: None,
         strong: false,
+        learned: false,
     })
 }
 
@@ -372,7 +373,7 @@ fn path_tail_matched(needle: &[char], path: &str) -> Vec<usize> {
 
 /// A file or folder the file search found.
 pub fn file_row(hit: &FileHit) -> Row {
-    built(
+    let mut row = built(
         format!("file:{}", hit.path),
         "file",
         if hit.is_dir { "Folder" } else { "File" },
@@ -382,7 +383,9 @@ pub fn file_row(hit: &FileHit) -> Row {
         hit.path.clone(),
         Some(hit.path.clone()),
         None,
-    )
+    );
+    row.demoted = hit.demoted;
+    row
 }
 
 /// A page a browser remembers, from its bookmarks or its history: Enter opens it in that
@@ -778,36 +781,225 @@ fn is_demoted_address(row: &Row) -> bool {
     row.id == "url:typed" && row.group == DEMOTED_ADDRESS_GROUP
 }
 
-fn typed_tier(row: &Row) -> u8 {
-    if row.id == "url:typed" {
-        return if row.group == TYPED_ADDRESS {
-            0
-        } else if row.group == DEMOTED_ADDRESS_GROUP {
-            5
-        } else {
-            1
-        };
-    }
-    if row.id == "file:typed" || is_fallback(row) || row.mode == "websearch" {
-        1
-    } else if is_file_row(row) {
-        2
-    } else if row.id.starts_with("browser-tab:") {
-        3
-    } else if is_page(row) {
-        4
-    } else {
-        0
-    }
+/// Maximum exact file/folder matches promoted into `Results` above Web Search so exact
+/// verbatim hits (e.g. folder `C:\hiyori` for `"hiyori"`) lead immediately without pushing Web
+/// Search off screen when a filename like `index.ts` appears across dozens of folders.
+const MAX_PROMOTED_EXACT_FILES: usize = 3;
+
+fn is_real_file_row(row: &Row) -> bool {
+    row.id.starts_with("file:") && row.id != "file:typed" && row.mode == "file"
 }
 
-/// Orders a typed query's rows deterministically so Web Search / offers always appear right
-/// after main results and above Files, regardless of which async source finished first:
-/// main results (0) -> web search / offers (1) -> files (2) -> open tabs (3) -> pages (4)
-/// -> a typed address pushed below a matching file (5). Stable within each tier.
-pub fn order_typed(mut rows: Vec<Row>) -> Vec<Row> {
-    rows.sort_by_key(typed_tier);
-    rows
+/// Exactness rank for a real file or folder against `q_lower` (already trimmed & lowercased):
+/// `2` = exact full name (`hiyori` == `hiyori`, `readme.md` == `readme.md`);
+/// `1` = exact stem on a file with extension (`budget` == `budget.xlsx`, `len >= 2`);
+/// `0` = non-exact (prefix like `spotify-notes.txt`, substring, or parent-path hit).
+fn file_exact_rank(row: &Row, q_lower: &str) -> u8 {
+    if row.demoted || q_lower.chars().count() < 2 || !is_real_file_row(row) {
+        return 0;
+    }
+    let name = row.title.trim().to_lowercase();
+    if name == q_lower {
+        return 2;
+    }
+    if row.kind != "Folder" {
+        if let Some((stem, _)) = name.rsplit_once('.') {
+            if stem == q_lower {
+                return 1;
+            }
+        }
+    }
+    0
+}
+
+fn file_path_depth(row: &Row) -> usize {
+    row.target
+        .bytes()
+        .filter(|b| *b == b'\\' || *b == b'/')
+        .count()
+}
+
+fn title_starts_or_whole_word(title: &str, q_lower: &str) -> bool {
+    let check = |hay: &str, needle: &str| -> bool {
+        if hay.starts_with(needle) {
+            return true;
+        }
+        let bytes = hay.as_bytes();
+        let mut from = 0;
+        while let Some(rel) = hay[from..].find(needle) {
+            let start = from + rel;
+            let end = start + needle.len();
+            let before_ok = start == 0
+                || hay[..start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| !c.is_alphanumeric());
+            let after_ok = end == bytes.len()
+                || hay[end..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| !c.is_alphanumeric());
+            if before_ok && after_ok {
+                return true;
+            }
+            let step = hay[start..].chars().next().map_or(1, char::len_utf8);
+            from = start + step;
+        }
+        false
+    };
+    let hay = title.trim().to_lowercase();
+    if check(&hay, q_lower) {
+        return true;
+    }
+    let q_joined = q_lower.replace(['-', '.'], "");
+    if !q_joined.is_empty() {
+        let hay_joined = hay.replace(['-', '.'], "");
+        if check(&hay_joined, &q_joined) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_direct_main_match(row: &Row, q_lower: &str) -> bool {
+    if q_lower.chars().count() < 3
+        || row.answer
+        || row.learned
+        || row.mode == "conversation"
+        || (row.id == "url:typed" && row.group == TYPED_ADDRESS)
+        || (row.id == "flashrail:settings"
+            && q_lower.len() >= 4
+            && ("settings".starts_with(q_lower) || "preferences".starts_with(q_lower)))
+        || row
+            .alias
+            .as_deref()
+            .is_some_and(|a| a.trim().to_lowercase() == q_lower)
+    {
+        return true;
+    }
+    if row.mode == "setting" {
+        let title_lower = row.title.trim().to_lowercase();
+        let q_joined = q_lower.replace(['-', '.'], "");
+        let starts = title_lower.starts_with(q_lower)
+            || (!q_joined.is_empty() && title_lower.replace(['-', '.'], "").starts_with(&q_joined));
+        if starts {
+            return true;
+        }
+        // Concise Windows Settings page names (<= 3 alphanumeric words, e.g. "Windows Update",
+        // "Night light", "Bluetooth & devices") stay direct on whole-word hits; long 4+ word
+        // descriptive sentences ("Turn resume on or off for Spotify", "Hide your account profile
+        // information", "Choose a power plan") yield to exact verbatim user files/folders.
+        let word_count = row
+            .title
+            .split_whitespace()
+            .filter(|w| w.chars().any(char::is_alphanumeric))
+            .count();
+        return word_count <= 3 && title_starts_or_whole_word(&row.title, q_lower);
+    }
+    title_starts_or_whole_word(&row.title, q_lower)
+}
+
+/// Orders a typed query's rows deterministically with exact file/folder promotion:
+/// - 0: Direct main results (answers, leading URL, exact/prefix/whole-word apps & commands;
+///      or ALL main results in `search_root`'s exact order when no exact file/folder is promoted)
+/// - 1: Promoted exact verbatim file/folder name matches (up to `MAX_PROMOTED_EXACT_FILES`,
+///      folders first then shallowest path, filed under `Results`)
+/// - 2: Promoted exact stem file matches (up to remaining cap, filed under `Results`)
+/// - 3: Non-direct main results (mid-word, keyword, scattered, typo) kept in `search_root` order
+///      below promoted exact file/folder hits
+/// - 4: Web Search / Fallback Commands / `file:typed` (`Use "<query>" with…`)
+/// - 5: Ordinary Files & Folders (`Files`) & `file-setup`
+/// - 6: Open Tabs (`browser-tab:`)
+/// - 7: Bookmarks & History (`browser:`)
+/// - 8: Demoted typed URL (`DEMOTED_ADDRESS_GROUP`, `"Website"`)
+///
+/// Idempotent across repeated calls as async sources finish in any order.
+pub fn order_typed_for(mut rows: Vec<Row>, typed: &str) -> Vec<Row> {
+    let q_lower = typed.trim().to_lowercase();
+
+    // Pick up to `MAX_PROMOTED_EXACT_FILES` exact file/folder matches (prioritizing exact
+    // full name over exact stem, folders over files, and shallower paths over deeply nested ones).
+    let mut exact_candidates: Vec<(usize, u8, bool, usize, usize)> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, row)| {
+            let rank = file_exact_rank(row, &q_lower);
+            (rank > 0).then_some((
+                idx,
+                rank,
+                row.kind == "Folder",
+                file_path_depth(row),
+                row.target.len(),
+            ))
+        })
+        .collect();
+    exact_candidates.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.3.cmp(&b.3))
+            .then_with(|| a.4.cmp(&b.4))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let mut promoted_rank: Vec<Option<usize>> = vec![None; rows.len()];
+    for (slot, (idx, _, _, _, _)) in exact_candidates
+        .into_iter()
+        .take(MAX_PROMOTED_EXACT_FILES)
+        .enumerate()
+    {
+        promoted_rank[idx] = Some(slot);
+    }
+    let any_promoted = promoted_rank.iter().any(Option::is_some);
+
+    // Tag promoted exact file/folder rows under `Results` and ensure non-promoted file rows
+    // return to `Files` so repeated merges stay idempotent.
+    let mut tagged: Vec<(u8, usize, Row)> = rows
+        .drain(..)
+        .enumerate()
+        .map(|(idx, mut row)| {
+            if is_real_file_row(&row) {
+                if let Some(slot) = promoted_rank[idx] {
+                    let rank = file_exact_rank(&row, &q_lower);
+                    row.group = crate::commands::search::RESULTS.to_string();
+                    let tier = if rank >= 2 { 1 } else { 2 };
+                    return (tier, slot, row);
+                } else if row.group == crate::commands::search::RESULTS {
+                    row.group = "Files".to_string();
+                }
+            }
+            let tier = if row.id == "url:typed" {
+                if row.group == TYPED_ADDRESS {
+                    0
+                } else if row.group == DEMOTED_ADDRESS_GROUP {
+                    8
+                } else {
+                    4
+                }
+            } else if row.id == "file:typed" || is_fallback(&row) || row.mode == "websearch" {
+                4
+            } else if is_file_row(&row) {
+                5
+            } else if row.id.starts_with("browser-tab:") {
+                6
+            } else if is_page(&row) {
+                7
+            } else if !any_promoted || is_direct_main_match(&row, &q_lower) {
+                0
+            } else {
+                3
+            };
+            (tier, 0, row)
+        })
+        .collect();
+
+    // Stable sort keeps each source's internal ranking intact while placing promoted exact
+    // hits in their exact-name -> folder -> shallowest-path priority order.
+    tagged.sort_by_key(|(tier, slot, _)| (*tier, *slot));
+    tagged.into_iter().map(|(_, _, row)| row).collect()
+}
+
+/// Legacy query-less wrapper around [`order_typed_for`].
+pub fn order_typed(rows: Vec<Row>) -> Vec<Row> {
+    order_typed_for(rows, "")
 }
 
 /// `rows` on screen for `typed` with the typed address moved down when it sits above a command
@@ -1239,6 +1431,295 @@ mod tests {
     }
 
     #[test]
+    fn order_typed_for_promotes_exact_folder_above_weak_results_and_web_search() {
+        let weak_setting = row(&SearchResult {
+            id: "setting:entry:hide".into(),
+            extension: "setting".into(),
+            extension_title: "Windows Settings".into(),
+            title: "Hide your account profile information".into(),
+            subtitle: "Personalization".into(),
+            mode: "setting".into(),
+            entrypoint: "ms-settings:personalization-start".into(),
+            icon: None,
+            panel: None,
+            toggle: None,
+            matched: vec![0, 1, 5, 6, 8, 26],
+            alias: None,
+            heading: Some("Results".into()),
+            strong: false,
+            learned: false,
+        });
+        let exact_folder = file_row(&FileHit {
+            path: r"C:\hiyori".into(),
+            name: "hiyori".into(),
+            is_dir: true,
+            snippet: None,
+            demoted: false,
+        });
+        let child_file = file_row(&FileHit {
+            path: r"C:\hiyori\package.json".into(),
+            name: "package.json".into(),
+            is_dir: false,
+            snippet: None,
+            demoted: false,
+        });
+        let web = fallbacks("hiyori", &defaults(), None);
+
+        // Regardless of arrival order, exact folder `C:\hiyori` leads at row 0 (Results),
+        // ahead of both weak non-contiguous Settings rows and Web Search fallbacks, while
+        // secondary files inside `C:\hiyori` stay cleanly in `Files` below Web Search.
+        let mut mixed = vec![weak_setting.clone()];
+        mixed.extend(web.clone());
+        mixed.push(child_file.clone());
+        mixed.push(exact_folder.clone());
+        let ordered =
+            crate::launcher::list::in_display_order(order_typed_for(mixed, "hiyori"));
+        let ids: Vec<&str> = ordered.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids[0], exact_folder.id.as_str(), "exact folder must be row 0: {ids:?}");
+        assert_eq!(ordered[0].group, "Results");
+        let pos = |id: &str| ids.iter().position(|one| *one == id).unwrap();
+        assert!(pos(&exact_folder.id) < pos(&weak_setting.id), "{ids:?}");
+        assert!(pos(&exact_folder.id) < pos(&web[0].id), "{ids:?}");
+        assert!(pos(&web[0].id) < pos(&child_file.id), "{ids:?}");
+
+        // Idempotent when called a second time after offers/pages arrive.
+        let again =
+            crate::launcher::list::in_display_order(order_typed_for(ordered.clone(), "hiyori"));
+        assert_eq!(
+            again.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ids
+        );
+
+        // When multiple folders share the exact name, shallower paths beat deeply nested copies.
+        let deep_folder = file_row(&FileHit {
+            path: r"C:\Users\Brandon\backup\old\hiyori".into(),
+            name: "hiyori".into(),
+            is_dir: true,
+            snippet: None,
+            demoted: false,
+        });
+        let depth_ordered = crate::launcher::list::in_display_order(order_typed_for(
+            vec![deep_folder.clone(), exact_folder.clone()],
+            "hiyori",
+        ));
+        assert_eq!(
+            depth_ordered.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec![exact_folder.id.as_str(), deep_folder.id.as_str()]
+        );
+
+        // When no exact file/folder is promoted, search_root's main-result order stays intact
+        // (e.g. a learned initials pick is never demoted below a mid-word substring hit).
+        let initials_app = row(&SearchResult {
+            id: "app:vscode".into(),
+            extension: "app".into(),
+            extension_title: "Applications".into(),
+            title: "Visual Studio Code".into(),
+            subtitle: String::new(),
+            mode: "app".into(),
+            entrypoint: "Code.exe".into(),
+            icon: None,
+            panel: None,
+            toggle: None,
+            matched: vec![0, 7, 14, 15, 16, 17],
+            alias: None,
+            heading: Some("Results".into()),
+            strong: true,
+            learned: false,
+        });
+        let midword_app = row(&SearchResult {
+            id: "app:devscode".into(),
+            extension: "app".into(),
+            extension_title: "Applications".into(),
+            title: "Devscode Helper".into(),
+            subtitle: String::new(),
+            mode: "app".into(),
+            entrypoint: "devscode.exe".into(),
+            icon: None,
+            panel: None,
+            toggle: None,
+            matched: vec![2, 3, 4, 5, 6, 7],
+            alias: None,
+            heading: Some("Results".into()),
+            strong: false,
+            learned: false,
+        });
+        let kept = crate::launcher::list::in_display_order(order_typed_for(
+            vec![initials_app.clone(), midword_app.clone()],
+            "vscode",
+        ));
+        assert_eq!(
+            kept.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec![initials_app.id.as_str(), midword_app.id.as_str()]
+        );
+
+        // Demoted system files/folders (D313: C:\Windows\Temp, System32 DLLs) must NEVER promote
+        // above Web Search or above a deeper user folder with the same exact name.
+        let win_temp = file_row(&FileHit {
+            path: r"C:\Windows\Temp".into(),
+            name: "Temp".into(),
+            is_dir: true,
+            snippet: None,
+            demoted: true,
+        });
+        let user_temp = file_row(&FileHit {
+            path: r"C:\Users\Brandon\Projects\app\temp".into(),
+            name: "temp".into(),
+            is_dir: true,
+            snippet: None,
+            demoted: false,
+        });
+        let web_temp = fallbacks("temp", &defaults(), None);
+        let mut temp_rows = vec![win_temp.clone(), user_temp.clone()];
+        temp_rows.extend(web_temp.clone());
+        let temp_ordered =
+            crate::launcher::list::in_display_order(order_typed_for(temp_rows, "temp"));
+        let temp_ids: Vec<&str> = temp_ordered.iter().map(|r| r.id.as_str()).collect();
+        let tpos = |id: &str| temp_ids.iter().position(|one| *one == id).unwrap();
+        assert_eq!(temp_ids[0], user_temp.id.as_str(), "{temp_ids:?}");
+        assert!(tpos(&web_temp[0].id) < tpos(&win_temp.id), "{temp_ids:?}");
+
+        let sys_dll = file_row(&FileHit {
+            path: r"C:\Windows\System32\traffic.dll".into(),
+            name: "traffic.dll".into(),
+            is_dir: false,
+            snippet: None,
+            demoted: true,
+        });
+        let web_traffic = fallbacks("traffic", &defaults(), None);
+        let mut traffic_rows = vec![sys_dll.clone()];
+        traffic_rows.extend(web_traffic.clone());
+        let traffic_ordered =
+            crate::launcher::list::in_display_order(order_typed_for(traffic_rows, "traffic"));
+        assert_eq!(traffic_ordered[0].id, web_traffic[0].id);
+
+        // User-learned picks (MatchClass::Learned), boosted FlashRail Settings ("preferences"),
+        // and non-ASCII aliases stay Tier 0 even when an exact file/folder exists on disk.
+        let mut learned_vscode = initials_app.clone();
+        learned_vscode.learned = true;
+        let vscode_folder = file_row(&FileHit {
+            path: r"C:\Projects\vscode".into(),
+            name: "vscode".into(),
+            is_dir: true,
+            snippet: None,
+            demoted: false,
+        });
+        let learned_ordered = crate::launcher::list::in_display_order(order_typed_for(
+            vec![learned_vscode.clone(), vscode_folder.clone()],
+            "vscode",
+        ));
+        assert_eq!(learned_ordered[0].id, learned_vscode.id);
+
+        let fr_settings = row(&SearchResult {
+            id: "flashrail:settings".into(),
+            extension: "flashrail".into(),
+            extension_title: "FlashRail".into(),
+            title: "FlashRail Settings".into(),
+            subtitle: String::new(),
+            mode: "builtin".into(),
+            entrypoint: "settings".into(),
+            icon: None,
+            panel: None,
+            toggle: None,
+            matched: Vec::new(),
+            alias: None,
+            heading: Some("Results".into()),
+            strong: true,
+            learned: false,
+        });
+        let prefs_json = file_row(&FileHit {
+            path: r"C:\Users\Brandon\preferences.json".into(),
+            name: "preferences.json".into(),
+            is_dir: false,
+            snippet: None,
+            demoted: false,
+        });
+        let prefs_ordered = crate::launcher::list::in_display_order(order_typed_for(
+            vec![fr_settings.clone(), prefs_json.clone()],
+            "preferences",
+        ));
+        assert_eq!(prefs_ordered[0].id, fr_settings.id);
+
+        let mut cafe_app = initials_app.clone();
+        cafe_app.id = "app:cafe".into();
+        cafe_app.title = "Espresso Machine".into();
+        cafe_app.alias = Some("Caf\u{00e9}".into());
+        let cafe_folder = file_row(&FileHit {
+            path: "C:\\caf\u{00e9}".into(),
+            name: "caf\u{00e9}".into(),
+            is_dir: true,
+            snippet: None,
+            demoted: false,
+        });
+        let cafe_ordered = crate::launcher::list::in_display_order(order_typed_for(
+            vec![cafe_app.clone(), cafe_folder.clone()],
+            "caf\u{00e9}",
+        ));
+        assert_eq!(cafe_ordered[0].id, cafe_app.id);
+
+        // Long 4+ word descriptive Windows Settings sentences yield to exact verbatim files/folders,
+        // while concise Windows Settings page names ("Windows Update") still lead.
+        let long_setting = row(&SearchResult {
+            id: "setting:resume-spotify".into(),
+            extension: "setting".into(),
+            extension_title: "Windows Settings".into(),
+            title: "Turn resume on or off for Spotify".into(),
+            subtitle: "Apps".into(),
+            mode: "setting".into(),
+            entrypoint: "ms-settings:appsfeatures".into(),
+            icon: None,
+            panel: None,
+            toggle: None,
+            matched: vec![5, 6, 7, 8, 9, 10],
+            alias: None,
+            heading: Some("Results".into()),
+            strong: true,
+            learned: false,
+        });
+        let resume_doc = file_row(&FileHit {
+            path: r"C:\Users\Brandon\Documents\resume.docx".into(),
+            name: "resume.docx".into(),
+            is_dir: false,
+            snippet: None,
+            demoted: false,
+        });
+        let resume_ordered = crate::launcher::list::in_display_order(order_typed_for(
+            vec![long_setting.clone(), resume_doc.clone()],
+            "resume",
+        ));
+        assert_eq!(resume_ordered[0].id, resume_doc.id);
+
+        let short_setting = row(&SearchResult {
+            id: "setting:windowsupdate".into(),
+            extension: "setting".into(),
+            extension_title: "Windows Settings".into(),
+            title: "Windows Update".into(),
+            subtitle: "Windows Update".into(),
+            mode: "setting".into(),
+            entrypoint: "ms-settings:windowsupdate".into(),
+            icon: None,
+            panel: None,
+            toggle: None,
+            matched: vec![8, 9, 10, 11, 12, 13],
+            alias: None,
+            heading: Some("Results".into()),
+            strong: true,
+            learned: false,
+        });
+        let update_folder = file_row(&FileHit {
+            path: r"C:\Users\Brandon\update".into(),
+            name: "update".into(),
+            is_dir: true,
+            snippet: None,
+            demoted: false,
+        });
+        let update_ordered = crate::launcher::list::in_display_order(order_typed_for(
+            vec![short_setting.clone(), update_folder.clone()],
+            "update",
+        ));
+        assert_eq!(update_ordered[0].id, short_setting.id);
+    }
+
+    #[test]
     fn takes_anything_with_a_scheme() {
         for text in [
             "https://example.com",
@@ -1376,6 +1857,7 @@ mod tests {
             alias: None,
             heading: None,
             strong: false,
+            learned: false,
         })
     }
 
@@ -1840,6 +2322,7 @@ mod tests {
             alias: None,
             heading: None,
             strong: false,
+            learned: false,
         });
         let first = with_typed_address(vec![app.clone()], " github.com ", None);
         let ids = |rows: &[Row]| rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>();

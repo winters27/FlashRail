@@ -32,6 +32,11 @@ pub const KEYWORD_FROM: usize = 3;
 /// article or a preposition inside a long sentence otherwise outranked an application that
 /// starts with the letters.
 pub const WHOLE_WORD_FROM: usize = 4;
+/// Spaceless queries from this many letters only step into the same or immediately following
+/// word (zero skipped words), preventing long sentences like Windows Settings labels from
+/// falsely matching unrelated words (e.g. `"hiyori"` matching `"Hide your account profile
+/// information"`, or `"youtube"` matching `"The distance your stylus can move between taps..."`).
+pub const TIGHT_WORD_JUMPS_FROM: usize = 5;
 
 const WORD_START: i16 = 1;
 const FIRST_LETTER: i16 = 1;
@@ -113,6 +118,7 @@ pub struct Scratch {
     kept: Vec<usize>,
     lower: Vec<char>,
     starts: Vec<bool>,
+    words: Vec<usize>,
     base: Vec<i16>,
     prev: Vec<i16>,
     cur: Vec<i16>,
@@ -139,7 +145,9 @@ impl Scratch {
         }
         self.lower.clear();
         self.starts.clear();
+        self.words.clear();
         self.base.clear();
+        let mut word_idx = 0usize;
         for j in 0..self.kept.len() {
             let at = self.kept[j];
             self.lower.push(lower_one(self.text[at]));
@@ -150,7 +158,11 @@ impl Scratch {
                     && self.text[self.kept[j - 1] + 1..at]
                         .iter()
                         .any(|c| separates(*c)));
+            if start && self.text[at].is_alphanumeric() {
+                word_idx += 1;
+            }
             self.starts.push(start);
+            self.words.push(word_idx);
             self.base
                 .push(if start { WORD_START } else { 0 } + if j == 0 { FIRST_LETTER } else { 0 });
         }
@@ -181,50 +193,104 @@ impl Scratch {
             row.clear();
             row.resize(m, false);
         }
-        for (i, &want) in needle.iter().enumerate() {
-            self.cur.fill(NONE);
-            self.ok.fill(false);
-            let after_space = i > 0 && needle[i - 1] == ' ';
-            // The best sum ending two or more places back, and whether any listing reading ends
-            // before this place.
-            let mut run_max = NONE;
-            let mut any_ok = false;
-            for j in 0..m {
-                if j >= 2 && i > 0 && self.prev[j - 2] > run_max {
-                    run_max = self.prev[j - 2];
-                }
-                if j >= i && self.lower[j] == want && !(after_space && !self.starts[j]) {
-                    let own = if want == ' ' { 0 } else { self.base[j] };
-                    if i == 0 {
-                        self.cur[j] = own;
-                        self.ok[j] = self.starts[j];
-                    } else {
-                        let mut top = run_max;
-                        if self.prev[j - 1] > NONE && self.prev[j - 1] + FOLLOWS > top {
-                            top = self.prev[j - 1] + FOLLOWS;
-                        }
-                        if top > NONE {
-                            self.cur[j] = top + own;
-                        }
-                        self.ok[j] = if self.starts[j] || want == ' ' {
-                            any_ok
+        let tight_words = needle.len() >= TIGHT_WORD_JUMPS_FROM && !needle.contains(&' ');
+        let mut best = NONE;
+        if tight_words {
+            for (i, &want) in needle.iter().enumerate() {
+                self.cur.fill(NONE);
+                let mut prev_word_best = NONE;
+                let mut this_word_best = NONE;
+                for j in 0..m {
+                    if i > 0 && j > 0 && self.words[j] != self.words[j - 1] {
+                        prev_word_best = this_word_best;
+                        this_word_best = NONE;
+                    }
+                    if j >= i && self.lower[j] == want {
+                        let own = self.base[j];
+                        if i == 0 {
+                            if self.starts[j] {
+                                self.cur[j] = own;
+                            }
+                        } else if self.starts[j] {
+                            // Word-start jump: only from the same or immediately preceding word
+                            // (zero skipped words), with FOLLOWS bonus if directly adjacent.
+                            let mut top = prev_word_best.max(this_word_best);
+                            if self.prev[j - 1] > NONE && self.prev[j - 1] + FOLLOWS > top {
+                                top = self.prev[j - 1] + FOLLOWS;
+                            }
+                            if top > NONE {
+                                self.cur[j] = top + own;
+                            }
                         } else {
-                            self.ok_prev[j.saturating_sub(1 + MAX_GAP)..j]
-                                .iter()
-                                .any(|ok| *ok)
-                        };
+                            // Mid-word step: stay within MAX_GAP inside the same word (never
+                            // cross a word boundary into the middle of another word).
+                            let lo = j.saturating_sub(1 + MAX_GAP);
+                            let mut top = NONE;
+                            for k in lo..j {
+                                if self.words[k] == self.words[j] && self.prev[k] > NONE {
+                                    let cand = self.prev[k] + if k + 1 == j { FOLLOWS } else { 0 };
+                                    if cand > top {
+                                        top = cand;
+                                    }
+                                }
+                            }
+                            if top > NONE {
+                                self.cur[j] = top + own;
+                            }
+                        }
+                    }
+                    if i > 0 {
+                        this_word_best = this_word_best.max(self.prev[j]);
                     }
                 }
-                if i > 0 {
-                    any_ok |= self.ok_prev[j];
-                }
+                std::mem::swap(&mut self.prev, &mut self.cur);
             }
-            std::mem::swap(&mut self.prev, &mut self.cur);
-            std::mem::swap(&mut self.ok_prev, &mut self.ok);
-        }
-        let mut best = NONE;
-        if self.ok_prev.iter().any(|ok| *ok) {
             best = self.prev.iter().copied().max().unwrap_or(NONE);
+        } else {
+            for (i, &want) in needle.iter().enumerate() {
+                self.cur.fill(NONE);
+                self.ok.fill(false);
+                let after_space = i > 0 && needle[i - 1] == ' ';
+                // The best sum ending two or more places back, and whether any listing reading ends
+                // before this place.
+                let mut run_max = NONE;
+                let mut any_ok = false;
+                for j in 0..m {
+                    if j >= 2 && i > 0 && self.prev[j - 2] > run_max {
+                        run_max = self.prev[j - 2];
+                    }
+                    if j >= i && self.lower[j] == want && !(after_space && !self.starts[j]) {
+                        let own = if want == ' ' { 0 } else { self.base[j] };
+                        if i == 0 {
+                            self.cur[j] = own;
+                            self.ok[j] = self.starts[j];
+                        } else {
+                            let mut top = run_max;
+                            if self.prev[j - 1] > NONE && self.prev[j - 1] + FOLLOWS > top {
+                                top = self.prev[j - 1] + FOLLOWS;
+                            }
+                            if top > NONE {
+                                self.cur[j] = top + own;
+                            }
+                            self.ok[j] = if self.starts[j] || want == ' ' {
+                                any_ok
+                            } else {
+                                self.ok_prev[j.saturating_sub(1 + MAX_GAP)..j]
+                                    .iter()
+                                    .any(|ok| *ok)
+                            };
+                        }
+                    }
+                    if i > 0 {
+                        any_ok |= self.ok_prev[j];
+                    }
+                }
+                std::mem::swap(&mut self.prev, &mut self.cur);
+                std::mem::swap(&mut self.ok_prev, &mut self.ok);
+            }
+            if self.ok_prev.iter().any(|ok| *ok) {
+                best = self.prev.iter().copied().max().unwrap_or(NONE);
+            }
         }
         for at in 0..=m - n {
             if self.lower[at..at + n] != *needle || (!self.starts[at] && n < MID_WORD_FROM) {
@@ -385,6 +451,7 @@ fn reading(s: &Scratch, needle: &[char], letters: usize) -> Option<(i16, Vec<usi
             sum[0][j] = own(0, j);
         }
     }
+    let tight_words = needle.len() >= TIGHT_WORD_JUMPS_FROM && !needle.contains(&' ');
     for i in 1..n {
         for j in i..m {
             if s.lower[j] != needle[i] || (needle[i - 1] == ' ' && !s.starts[j]) {
@@ -398,6 +465,15 @@ fn reading(s: &Scratch, needle: &[char], letters: usize) -> Option<(i16, Vec<usi
             for k in lo..j {
                 if sum[i - 1][k] == NONE {
                     continue;
+                }
+                if tight_words {
+                    if s.starts[j] {
+                        if s.words[j] > s.words[k] + 1 {
+                            continue;
+                        }
+                    } else if s.words[k] != s.words[j] {
+                        continue;
+                    }
                 }
                 let follows = if k + 1 == j { FOLLOWS } else { 0 };
                 let total = sum[i - 1][k] + follows + own(i, j);
@@ -687,5 +763,66 @@ mod tests {
         let title = "Windows Firewall rules write file";
         assert_eq!(points("wifi", title), Some(5));
         assert_eq!(highlight(&Needle::new("wifi"), title), vec![0, 1, 8, 9]);
+    }
+
+    #[test]
+    fn long_single_word_queries_reject_scattered_multi_word_sentences() {
+        // Long single-word queries must not falsely match unrelated multi-word Windows Settings
+        // sentences by skipping intervening words or jumping across a space mid-word.
+        assert_eq!(points("hiyori", "Hide your account profile information"), None);
+        assert!(highlight(&Needle::new("hiyori"), "Hide your account profile information").is_empty());
+        assert_eq!(
+            points(
+                "youtube",
+                "The distance your stylus can move between taps when you double-tap"
+            ),
+            None
+        );
+        assert_eq!(
+            points(
+                "discord",
+                "The distance your finger can move between taps when you double-tap"
+            ),
+            None
+        );
+        assert_eq!(points("anime", "Date and Time"), None);
+
+        // Adjacent-word abbreviations, punctuation/connector-separated words (`&`, dashes, parens),
+        // and CamelCase still match, and fast DP `points` matches traceback `reading` score-for-score.
+        for (q, title) in [
+            ("vscode", "Visual Studio Code"),
+            ("winver", "Windows Version"),
+            ("taskmgr", "Task Manager"),
+            ("pwshell", "PowerShell 7"),
+            ("ps7x64", "PowerShell 7 (x64)"),
+            ("datetime", "Date & time settings"),
+            ("netint", "Network & internet"),
+            ("btdev", "Bluetooth & devices"),
+            ("privsec", "Privacy & security"),
+            ("timelang", "Time & language"),
+            ("foobar", "Foo (Bar)"),
+            ("foobar", "Foo - Bar"),
+            ("foobar", "Foo  Bar"),
+            ("foobar", "Foo & Bar"),
+            ("foo&bar", "Foo & Bar"),
+            ("foobar", "Foo \u{2014} Bar"),
+            ("paintnet", "Paint.NET"),
+            ("paint.net", "Paint.NET"),
+        ] {
+            let needle = Needle::new(q);
+            let mut scratch = Scratch::default();
+            let p = root_points(&needle, title, &mut scratch);
+            let h = highlight(&needle, title);
+            assert!(p.is_some(), "{q} should still match {title}");
+            assert_eq!(
+                h.len(),
+                needle.letters(),
+                "{q} highlight should match all letters in {title}"
+            );
+            scratch.read(title, false);
+            let p_raw = scratch.points(&needle.chars, needle.letters);
+            let r_raw = reading(&scratch, &needle.chars, needle.letters).map(|(pts, _)| pts);
+            assert_eq!(p_raw, r_raw, "points vs reading mismatch for {q} on {title}");
+        }
     }
 }

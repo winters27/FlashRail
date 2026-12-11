@@ -371,7 +371,16 @@ pub fn icon_of(
     if let Some(panel) = panel {
         return Icon::Tile(panel.to_string());
     }
-    let path = icon.unwrap_or(entrypoint);
+    // Modern Windows Settings (`ms-settings:*`) pages always wear Windows Settings' real
+    // gear icon (`SystemSettings.exe`), overriding legacy Control Panel DLL paths even when
+    // loaded from a prior `index-cache.json` before background reindex finishes.
+    let settings_icon = (mode == "setting"
+        && entrypoint
+            .trim()
+            .get(..12)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ms-settings:")))
+    .then(|| crate::settings_catalog::expand(crate::settings_catalog::SETTINGS_APP));
+    let path = settings_icon.as_deref().or(icon).unwrap_or(entrypoint);
     let askable = has_icon(mode, icon)
         && !path.is_empty()
         && !path.starts_with("shell:AppsFolder")
@@ -474,6 +483,33 @@ mod tests {
             of("builtin", None, None, "flashrail:reload"),
             Icon::Letter("F".into()),
             "a row whose kind has no file of its own is lettered"
+        );
+        // A Windows Settings (`ms-settings:`) row resolves to SystemSettings.exe even if a
+        // stale cache handed over a legacy Control Panel DLL like `themecpl.dll`.
+        assert_eq!(
+            of(
+                "setting",
+                Some(r"C:\Windows\System32\themecpl.dll"),
+                None,
+                "ms-settings:personalization-start"
+            ),
+            Icon::File {
+                path: crate::settings_catalog::expand(crate::settings_catalog::SETTINGS_APP),
+                letter: "F".into()
+            }
+        );
+        // Control Panel rows keep their own icon resource untouched.
+        assert_eq!(
+            of(
+                "setting",
+                Some(r"C:\Windows\System32\imageres.dll,-149"),
+                None,
+                "run:C:\\Windows\\System32\\control.exe\t/name Microsoft.TaskManager"
+            ),
+            Icon::File {
+                path: r"C:\Windows\System32\imageres.dll,-149".into(),
+                letter: "F".into()
+            }
         );
     }
 

@@ -53,6 +53,11 @@ pub struct Row {
     /// The row's own shortcut as a chord (`Win+E`), drawn as one keycap left of its kind
     /// (D274): the person's binding for it, else Windows' own for its target.
     pub shortcut: Option<String>,
+    /// Whether this file hit sits in a demoted system location (D313: `C:\Windows`,
+    /// `Program Files`, etc.) and must never promote above Web Search or user files.
+    pub demoted: bool,
+    /// Whether the user taught this command to lead for the query (`MatchClass::Learned`).
+    pub learned: bool,
 }
 
 impl Row {
@@ -148,6 +153,8 @@ pub fn row(result: &SearchResult) -> Row {
         } else {
             windows_shortcut(&result.mode, &result.entrypoint).map(str::to_string)
         },
+        demoted: false,
+        learned: result.learned,
     }
 }
 
@@ -668,6 +675,8 @@ pub fn selection_rows(objects: &[crate::object::Object]) -> Vec<Row> {
                 address: obj.address.clone(),
                 program: obj.program.clone(),
                 shortcut: None,
+                demoted: false,
+                learned: false,
             }
         })
         .collect()
@@ -958,6 +967,7 @@ mod tests {
             alias: None,
             heading: Some("Recents".into()),
             strong: false,
+            learned: false,
         };
         let shown = row(&recent);
         assert_eq!(
@@ -995,6 +1005,7 @@ mod tests {
             alias: None,
             heading: None,
             strong: false,
+            learned: false,
         };
         let shortcut =
             |mode: &str, title: &str, target: &str| row(&result(mode, title, target)).shortcut;

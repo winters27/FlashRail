@@ -53,6 +53,7 @@ fn ext_row(extension: &str, command: &str, mode: &str, title: &str) -> Row {
         alias: None,
         heading: None,
         strong: false,
+        learned: false,
     })
 }
 

@@ -562,8 +562,8 @@ fn a_typed_address_moved_below_a_file_lands_with_the_offers(cx: &mut TestAppCont
         .position(|id| id.starts_with(flashrail_core::websearch::ROW_PREFIX))
         .expect("the fallback section");
     assert!(
-        section < folder_at && folder_at < page && page < address,
-        "expected web search above files and demoted address below matching file: {ids:?}"
+        folder_at < section && section < page && page < address,
+        "expected exact folder match above web search, and demoted address below pages: {ids:?}"
     );
     let at = launcher.selected();
     assert_eq!(ids[at], folder.id, "{ids:?}");
@@ -644,5 +644,237 @@ fn web_search_stays_selected_at_row_zero_when_browser_lands_first(cx: &mut TestA
         launcher.selected(),
         0,
         "untouched selection must stay on row 0 (Web Search) instead of chasing the Browser hit"
+    );
+}
+
+/// Typing a folder's exact verbatim name (`hiyori`) promotes that exact folder to row 0 (Best
+/// Match) ahead of weak scattered index hits and ahead of Web Search fallbacks, while keeping
+/// Web Search visible above ordinary child files inside the folder.
+#[gpui::test]
+fn exact_folder_match_leads_above_weak_results_and_web_search(cx: &mut TestAppContext) {
+    use flashrail_core::launcher::elsewhere::{fallbacks, file_row};
+
+    let brain = Arc::new(FakeBrain::new());
+    brain.set_rows(vec![row(
+        "setting",
+        "Hide your account profile information",
+        "Personalization",
+        "Windows Settings",
+    )]);
+    let exact_folder = file_row(&flashrail_core::files::FileHit {
+        name: "hiyori".into(),
+        path: r"C:\hiyori".into(),
+        is_dir: true,
+        snippet: None,
+        demoted: false,
+    });
+    let nested_file = file_row(&flashrail_core::files::FileHit {
+        name: "package.json".into(),
+        path: r"C:\hiyori\package.json".into(),
+        is_dir: false,
+        snippet: None,
+        demoted: false,
+    });
+    let commands = flashrail_core::websearch::commands(
+        &flashrail_core::preferences::Search::default().fallbacks,
+    );
+    let web = fallbacks("hiyori", &commands, None);
+    brain.set_elsewhere(
+        Ok(vec![exact_folder.clone(), nested_file.clone()]),
+        web.clone(),
+        None,
+    );
+    let mut launcher = open_over(cx, brain);
+    launcher.typed("hiyori");
+    later(&mut launcher, 120);
+
+    let ids = launcher.ids();
+    assert_eq!(
+        ids[0], exact_folder.id,
+        "exact folder match must be row 0 (Best Match): {ids:?}"
+    );
+    let pos = |id: &str| ids.iter().position(|one| one == id).expect(id);
+    assert!(
+        pos(&exact_folder.id) < pos(&web[0].id) && pos(&web[0].id) < pos(&nested_file.id),
+        "expected exact folder < web search < nested file: {ids:?}"
+    );
+    assert_eq!(
+        launcher.selected(),
+        0,
+        "untouched selection must land on the exact folder at row 0"
+    );
+}
+
+/// Pressing Enter before the 120 ms `elsewhere::DELAY` expires on a query with 0 root matches
+/// wakes file/fallback lookup immediately (0 ms) and opens the promoted exact folder (or Web
+/// Search if no exact file matches), while Escape before files land cancels the held Enter.
+#[gpui::test]
+fn fast_enter_before_120_ms_wakes_elsewhere_and_opens_exact_folder(cx: &mut TestAppContext) {
+    use flashrail_core::launcher::elsewhere::{fallbacks, file_row};
+
+    let commands = flashrail_core::websearch::commands(
+        &flashrail_core::preferences::Search::default().fallbacks,
+    );
+
+    // 1. Exact folder present: fast Enter at 20 ms wakes lookup immediately and opens `C:\hiyori`.
+    let brain = Arc::new(FakeBrain::new());
+    brain.set_rows(Vec::new());
+    let exact_folder = file_row(&flashrail_core::files::FileHit {
+        name: "hiyori".into(),
+        path: r"C:\hiyori".into(),
+        is_dir: true,
+        snippet: None,
+        demoted: false,
+    });
+    let web = fallbacks("hiyori", &commands, None);
+    brain.set_elsewhere(Ok(vec![exact_folder.clone()]), web, None);
+    let mut launcher = open_over(cx, brain);
+    launcher.typed("hiyori");
+    later(&mut launcher, 20);
+    launcher.pressed("enter");
+    launcher.cx.run_until_parked();
+    assert_eq!(
+        opened(&launcher),
+        [BrainCall::Open(exact_folder.id.clone(), "hiyori".into())],
+        "fast Enter before 120 ms must wake lookup and open the exact folder without a second Enter"
+    );
+
+    // 2. No exact file: fast Enter at 20 ms waits past ordinary files for Web Search and opens row 0.
+    let brain_web = Arc::new(FakeBrain::new());
+    brain_web.set_rows(Vec::new());
+    let prefix_file = file_row(&flashrail_core::files::FileHit {
+        name: "hiyori-notes.txt".into(),
+        path: r"C:\hiyori-notes.txt".into(),
+        is_dir: false,
+        snippet: None,
+        demoted: false,
+    });
+    let web2 = fallbacks("hiyori", &commands, None);
+    brain_web.set_elsewhere(Ok(vec![prefix_file]), web2.clone(), None);
+    let mut launcher_web = open_over(cx, brain_web);
+    launcher_web.typed("hiyori");
+    later(&mut launcher_web, 20);
+    launcher_web.pressed("enter");
+    launcher_web.cx.run_until_parked();
+    assert_eq!(
+        opened(&launcher_web),
+        [BrainCall::Open(web2[0].id.clone(), "hiyori".into())],
+        "fast Enter with no exact file must open Web Search row 0 instead of an ordinary file"
+    );
+
+    // 3. Escape while held Enter waits for slow files drops the held Enter cleanly.
+    let brain_cancel = Arc::new(FakeBrain::new());
+    brain_cancel.set_rows(Vec::new());
+    brain_cancel.set_elsewhere(
+        Ok(vec![exact_folder]),
+        fallbacks("hiyori", &commands, None),
+        None,
+    );
+    brain_cancel.hold_elsewhere();
+    let mut launcher_cancel = open_over(cx, brain_cancel.clone());
+    launcher_cancel.typed("hiyori");
+    later(&mut launcher_cancel, 20);
+    launcher_cancel.pressed("enter");
+    launcher_cancel.pressed("escape");
+    brain_cancel.let_asks_go();
+    later(&mut launcher_cancel, 10);
+    assert_eq!(
+        opened(&launcher_cancel),
+        [],
+        "Escape before files land must cancel held Enter"
+    );
+
+    // 4. Non-actionable `file-setup` notice as the only row before 120 ms still wakes offers on Enter.
+    let brain_gap = Arc::new(FakeBrain::new());
+    brain_gap.set_rows(Vec::new());
+    let web_gap = fallbacks("hiyori", &commands, None);
+    brain_gap.set_elsewhere(
+        Ok(Vec::new()),
+        web_gap.clone(),
+        Some(row("file-setup", "Reading your files", "", "Files")),
+    );
+    let mut launcher_gap = open_over(cx, brain_gap);
+    launcher_gap.typed("hiyori");
+    later(&mut launcher_gap, 20);
+    launcher_gap.pressed("enter");
+    launcher_gap.cx.run_until_parked();
+    assert_eq!(
+        opened(&launcher_gap),
+        [BrainCall::Open(web_gap[0].id.clone(), "hiyori".into())],
+        "fast Enter on a sole non-actionable file-setup notice must wake and open Web Search"
+    );
+}
+
+/// When multiple exact folders arrive for a URL-shaped query (`paint.net`), selection and held
+/// Enter follow the shallowest promoted folder at row 0 (not the deeper backup that arrived first);
+/// and a no-op arrow key on a 1-row list never pins selection away from row 0 when files promote.
+#[gpui::test]
+fn multi_folder_typed_address_follows_shallowest_and_noop_arrow_keeps_top(cx: &mut TestAppContext) {
+    use flashrail_core::launcher::elsewhere::{fallbacks, file_row, with_typed_address};
+
+    // 1. Multiple exact `paint.net` folders arriving deep-first: shallow `D:\paint.net` wins row 0.
+    let brain = Arc::new(FakeBrain::new());
+    brain.set_rows(with_typed_address(Vec::new(), "paint.net", None));
+    let deep = file_row(&flashrail_core::files::FileHit {
+        name: "paint.net".into(),
+        path: r"C:\Users\me\backup\paint.net".into(),
+        is_dir: true,
+        snippet: None,
+        demoted: false,
+    });
+    let shallow = file_row(&flashrail_core::files::FileHit {
+        name: "paint.net".into(),
+        path: r"D:\paint.net".into(),
+        is_dir: true,
+        snippet: None,
+        demoted: false,
+    });
+    brain.set_elsewhere(Ok(vec![deep, shallow.clone()]), Vec::new(), None);
+    brain.hold_elsewhere();
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.typed("paint.net");
+    later(&mut launcher, 120);
+    launcher.pressed("enter");
+    brain.let_asks_go();
+    later(&mut launcher, 10);
+    assert_eq!(launcher.ids()[0], shallow.id);
+    assert_eq!(launcher.selected(), 0);
+    assert_eq!(
+        opened(&launcher),
+        [BrainCall::Open(shallow.id.clone(), "paint.net".into())]
+    );
+
+    // 2. No-op Down press on a 1-row weak list does not chase the weak row to row 1 at 120 ms.
+    let brain2 = Arc::new(FakeBrain::new());
+    brain2.set_rows(vec![row(
+        "setting",
+        "Hide your account profile information",
+        "Personalization",
+        "Windows Settings",
+    )]);
+    let hiyori = file_row(&flashrail_core::files::FileHit {
+        name: "hiyori".into(),
+        path: r"C:\hiyori".into(),
+        is_dir: true,
+        snippet: None,
+        demoted: false,
+    });
+    let commands = flashrail_core::websearch::commands(
+        &flashrail_core::preferences::Search::default().fallbacks,
+    );
+    brain2.set_elsewhere(
+        Ok(vec![hiyori.clone()]),
+        fallbacks("hiyori", &commands, None),
+        None,
+    );
+    let mut launcher2 = open_over(cx, brain2);
+    launcher2.typed("hiyori");
+    launcher2.pressed("down");
+    later(&mut launcher2, 120);
+    assert_eq!(launcher2.ids()[0], hiyori.id);
+    assert_eq!(
+        launcher2.selected(),
+        0,
+        "no-op Down on 1-row list must keep selection on promoted row 0"
     );
 }

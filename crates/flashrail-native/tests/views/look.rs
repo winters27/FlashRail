@@ -1253,3 +1253,91 @@ fn footer_menu_drives_enter_hint_and_tiles_stay_monochrome(cx: &mut TestAppConte
         "Actions hint must hide while the footer menu is open"
     );
 }
+
+/// Modern Windows Settings (`ms-settings:*`) and Windows Security (`windowsdefender:*`) render
+/// their native Windows 11 `Icon::File` icons (`SystemSettings.exe`, `SecurityHealthSystray.exe`)
+/// instead of FlashRail's generic monochrome tile, while legacy Control Panel rows stay on the
+/// monochrome tile without issuing dead file-icon requests.
+#[gpui::test]
+fn windows_settings_and_security_render_native_file_icons_while_control_panel_uses_tile(
+    cx: &mut TestAppContext,
+) {
+    use flashrail_core::launcher::marks::Icon;
+    use flashrail_native::ui::brain::BrainCall;
+
+    let sys_settings_path = r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe";
+    let defender_path = r"C:\Windows\System32\SecurityHealthSystray.exe";
+    let cpl_path = r"C:\Windows\System32\main.cpl";
+
+    let mut ms_setting = crate::row(
+        "setting",
+        "Personalization",
+        "Windows Settings",
+        "Windows Settings",
+    );
+    ms_setting.target = "ms-settings:personalization-start".into();
+    ms_setting.icon = Icon::File {
+        path: sys_settings_path.into(),
+        letter: "P".into(),
+    };
+
+    let mut security = crate::row(
+        "setting",
+        "Virus & threat protection",
+        "Windows Security",
+        "Windows Settings",
+    );
+    security.target = "windowsdefender://Threat".into();
+    security.icon = Icon::File {
+        path: defender_path.into(),
+        letter: "V".into(),
+    };
+
+    let mut launcher = open(cx, vec![ms_setting, security]);
+    spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
+    assert!(
+        launcher.cx.debug_bounds("mono-tile").is_none(),
+        "ms-settings and windowsdefender rows must not be overwritten with mono-tile"
+    );
+    let icon_asks: Vec<String> = launcher
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            BrainCall::Icon(path) => Some(path),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        icon_asks.iter().any(|p| p == sys_settings_path),
+        "expected SystemSettings.exe icon request, got {icon_asks:?}"
+    );
+    assert!(
+        icon_asks.iter().any(|p| p == defender_path),
+        "expected SecurityHealthSystray.exe icon request, got {icon_asks:?}"
+    );
+
+    let mut cpl = crate::row(
+        "setting",
+        "Mouse Properties",
+        "Control Panel",
+        "Control Panel",
+    );
+    cpl.target = "control.exe /name Microsoft.Mouse".into();
+    cpl.icon = Icon::File {
+        path: cpl_path.into(),
+        letter: "M".into(),
+    };
+    let mut cpl_launcher = open(cx, vec![cpl]);
+    spectral(&mut cpl_launcher, flashrail_core::preferences::Effects::Full);
+    assert!(
+        cpl_launcher.cx.debug_bounds("mono-tile").is_some(),
+        "Control Panel row must still render as a monochrome tile"
+    );
+    assert!(
+        !cpl_launcher
+            .calls()
+            .into_iter()
+            .any(|call| matches!(call, BrainCall::Icon(ref p) if p == cpl_path)),
+        "Control Panel row overridden to mono-tile must not issue dead file-icon requests"
+    );
+}

@@ -357,6 +357,15 @@ pub fn rows_of(list: List<'_>, checks: &dyn Checks) -> SettingsList {
             .into_iter()
             .filter(|t| !t.is_empty())
             .collect();
+        // Modern Windows Settings (`ms-settings:*`) pages always wear Windows Settings' own
+        // gear icon (`SystemSettings.exe`) rather than legacy Vista/Win7 Control Panel DLLs
+        // like `themecpl.dll` or `sysdm.cpl`. Windows Security (`windowsdefender:`) and Control
+        // Panel applets keep their own specific icons.
+        let is_windows_settings_page = row.source == "settings"
+            && matches!(
+                &row.open,
+                Open::Url { url } if url.get(..12).is_some_and(|p| p.eq_ignore_ascii_case("ms-settings:"))
+            );
         SettingsRow {
             id: row.id.into(),
             source: label(&row.source).into(),
@@ -375,7 +384,9 @@ pub fn rows_of(list: List<'_>, checks: &dyn Checks) -> SettingsList {
             },
             scopes: row.scopes.into_iter().map(Into::into).collect(),
             formerly: row.formerly.into_iter().map(Into::into).collect(),
-            icon: if row.icon.is_empty() {
+            icon: if is_windows_settings_page {
+                icon(SETTINGS_APP)
+            } else if row.icon.is_empty() {
                 None
             } else {
                 icon(&row.icon)
@@ -965,6 +976,32 @@ mod tests {
                 .is_some_and(|icon| icon.to_lowercase().ends_with("imageres.dll,-149")),
             "{:?}",
             system.icon
+        );
+        // Modern Windows Settings (`ms-settings:`) rows wear the Windows Settings gear icon,
+        // while Windows Security (`windowsdefender:`) keeps SecurityHealthSystray.exe.
+        let hide_profile = rows(&all_hold())
+            .into_iter()
+            .find(|r| &*r.title == "Hide your account profile information")
+            .expect("Hide your account profile information row");
+        assert!(
+            hide_profile
+                .icon
+                .as_deref()
+                .is_some_and(|icon| icon.to_lowercase().ends_with("systemsettings.exe")),
+            "ms-settings row should wear SystemSettings.exe, got {:?}",
+            hide_profile.icon
+        );
+        let security = rows(&all_hold())
+            .into_iter()
+            .find(|r| matches!(&r.open, OpenCommand::Url(u) if u.starts_with("windowsdefender:")))
+            .expect("a Windows Security row");
+        assert!(
+            security
+                .icon
+                .as_deref()
+                .is_some_and(|icon| icon.to_lowercase().ends_with("securityhealthsystray.exe")),
+            "windowsdefender row should keep SecurityHealthSystray.exe, got {:?}",
+            security.icon
         );
         if !crate::system::is_windows_client() {
             eprintln!("NOT RUN: a Windows Server has a different set of applets");

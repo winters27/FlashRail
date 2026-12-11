@@ -564,6 +564,13 @@ pub struct LauncherView {
     /// selection followed below it, and nothing else; a hide, a move, an edit or Escape drops it
     /// (CB3 M4). The row says it is opening meanwhile.
     open_when_files: Option<(u64, String)>,
+    /// The search whose files and fallback offers have not finished arriving yet.
+    elsewhere_pending: Option<u64>,
+    /// An Enter pressed on an empty root list while `elsewhere_pending` is active: wakes the
+    /// debounce timer at once and opens row 0 (promoted exact file/folder or Web Search).
+    open_when_elsewhere: Option<u64>,
+    /// One-shot wake handle for the active `elsewhere::DELAY` debounce timer.
+    elsewhere_wake: Option<(u64, async_channel::Sender<()>)>,
     /// A typed address a file of its name moved down before any offer was on screen, kept for
     /// the offers of that search to put back among them (CB3 M5).
     address_aside: Option<(u64, Row)>,
@@ -1094,6 +1101,9 @@ impl LauncherView {
             open_when_shown: None,
             files_landed: None,
             open_when_files: None,
+            elsewhere_pending: None,
+            open_when_elsewhere: None,
+            elsewhere_wake: None,
             address_aside: None,
             ctrl_reader: ctrl_down,
             moves_when_shown: Vec::new(),
@@ -2405,6 +2415,9 @@ impl LauncherView {
         // An Enter held for an answer opens nothing once the launcher is put away (CB3 M4).
         self.open_when_shown = None;
         self.open_when_files = None;
+        self.elsewhere_pending = None;
+        self.open_when_elsewhere = None;
+        self.elsewhere_wake = None;
         // A Ctrl let go while the window was away sends it nothing.
         self.ctrl_held = false;
         // Nothing moves while it is away; the next summon draws every state where it is.
@@ -2696,6 +2709,7 @@ impl LauncherView {
             return;
         }
         if clicks >= 2 {
+            self.drop_held_enter(cx);
             self.selected = index;
             self.pointer_selected = true;
             self.selection_moved = true;
@@ -2725,8 +2739,8 @@ impl LauncherView {
     /// The paths of the file icons on screen: the rows as the list was last drawn, and the
     /// compact bar's favorites.
     fn paths_on_screen(&self) -> std::collections::HashSet<String> {
-        let path = |row: &Row| match &row.icon {
-            Icon::File { path, .. } => Some(path.clone()),
+        let path = |row: &Row| match row_icon(row) {
+            Icon::File { path, .. } => Some(path),
             _ => None,
         };
         list::visible(&self.lines, self.scroll_top, self.viewport)
@@ -2755,15 +2769,10 @@ impl LauncherView {
             let Some(index) = self.lines[at].row() else {
                 continue;
             };
-            let Some(Row {
-                icon: Icon::File { path, .. },
-                ..
-            }) = self.rows.get(index)
-            else {
+            let Some(Icon::File { path, .. }) = self.rows.get(index).map(row_icon) else {
                 continue;
             };
-            if matches!(self.icons.held(path), Held::Unknown) {
-                let path = path.clone();
+            if matches!(self.icons.held(&path), Held::Unknown) {
                 self.first_ask(&path, cx);
             }
         }
@@ -4051,6 +4060,9 @@ impl LauncherView {
         self.moves_when_shown.clear();
         self.open_when_shown = None;
         self.open_when_files = None;
+        self.elsewhere_pending = None;
+        self.open_when_elsewhere = None;
+        self.elsewhere_wake = None;
         self.address_aside = None;
         let query = self.query(cx);
         if query.is_empty() {
@@ -4122,6 +4134,7 @@ impl LauncherView {
             cx,
         );
         if wanted {
+            self.elsewhere_pending = Some(id);
             self.look_elsewhere(id, query, cx);
         }
         // Before a held Enter, which was pressed after them.
@@ -4134,9 +4147,19 @@ impl LauncherView {
     /// An Enter held for an answer (the search's, or a typed address's files) opens nothing: the
     /// person moved on (CB3 M4). The row that said it was opening says so no longer.
     fn drop_held_enter(&mut self, cx: &mut Context<Self>) {
-        let held = self.open_when_shown.take().is_some() | self.open_when_files.take().is_some();
+        let held = self.open_when_shown.take().is_some()
+            | self.open_when_files.take().is_some()
+            | self.open_when_elsewhere.take().is_some();
         if held {
             cx.notify();
+        }
+    }
+
+    fn wake_elsewhere(&mut self) {
+        if let Some((sid, tx)) = self.elsewhere_wake.take() {
+            if sid == self.searched {
+                let _ = tx.try_send(());
+            }
         }
     }
 
@@ -4157,6 +4180,7 @@ impl LauncherView {
 
     /// The selection moved by a key: a row, a section or a screen.
     fn move_selection(&mut self, movement: Move, cx: &mut Context<Self>) {
+        let before = self.selected;
         self.selected = match movement {
             Move::SectionNext if !self.rows.is_empty() => {
                 list::section_next(&self.lines, self.selected)
@@ -4172,7 +4196,9 @@ impl LauncherView {
             ),
         };
         self.pointer_selected = false;
-        self.selection_moved = true;
+        if self.selected != before {
+            self.selection_moved = true;
+        }
         self.reveal();
         self.fetch_actions(cx);
         cx.notify();
@@ -4214,8 +4240,9 @@ impl LauncherView {
                     let gap_changed = view.gap != gap;
                     view.gap = gap;
                     let has_query = !view.query(cx).trim().is_empty();
-                    let no_held_enter =
-                        view.open_when_files.is_none() && view.open_when_shown.is_none();
+                    let no_held_enter = view.open_when_files.is_none()
+                        && view.open_when_shown.is_none()
+                        && view.open_when_elsewhere.is_none();
                     let ready_for_live_refresh = view.files_landed == Some(view.searched)
                         && view
                             .last_file_index_refresh
@@ -4247,19 +4274,45 @@ impl LauncherView {
     /// have answered by then, else where they land without moving what is in view, so neither
     /// the tabs nor the offers wait on a summon's update of the history copies.
     fn look_elsewhere(&mut self, id: u64, query: String, cx: &mut Context<Self>) {
+        let (wake_tx, wake_rx) = async_channel::bounded::<()>(1);
+        self.elsewhere_wake = Some((id, wake_tx));
         cx.spawn(async move |view, cx| {
             polled("the search outside the index", async move {
-                cx.background_executor().timer(elsewhere::DELAY).await;
+                let mut timer = std::pin::pin!(cx.background_executor().timer(elsewhere::DELAY));
+                let mut wake = std::pin::pin!(wake_rx.recv());
+                std::future::poll_fn(|cx| {
+                    use std::future::Future;
+                    if timer.as_mut().poll(cx).is_ready() || wake.as_mut().poll(cx).is_ready() {
+                        std::task::Poll::Ready(())
+                    } else {
+                        std::task::Poll::Pending
+                    }
+                })
+                .await;
                 let current = |view: &LauncherView| view.searched == id;
                 // Begun only on a launcher that is up (CB4C M3): one put away within the delay
                 // asks nothing, so no history is copied or read while it is hidden.
                 let Ok(Some((looking, offers))) = view.update(cx, |view, _| {
-                    (current(view) && view.up).then(|| {
-                        (
-                            view.brain.elsewhere(query.clone()),
-                            view.brain.offers(query.clone()),
-                        )
-                    })
+                    if !current(view) || !view.up {
+                        if view.elsewhere_pending == Some(id) {
+                            view.elsewhere_pending = None;
+                        }
+                        if view.open_when_elsewhere == Some(id) {
+                            view.open_when_elsewhere = None;
+                        }
+                        return None;
+                    }
+                    if view
+                        .elsewhere_wake
+                        .as_ref()
+                        .is_some_and(|(sid, _)| *sid == id)
+                    {
+                        view.elsewhere_wake = None;
+                    }
+                    Some((
+                        view.brain.elsewhere(query.clone()),
+                        view.brain.offers(query.clone()),
+                    ))
                 }) else {
                     return;
                 };
@@ -4278,6 +4331,16 @@ impl LauncherView {
                     }
                     view.files_landed = Some(id);
                     let followed = view.show_below(files, cx);
+                    if view.open_when_elsewhere == Some(id)
+                        && view
+                            .rows
+                            .first()
+                            .is_some_and(|row| row.group == flashrail_core::commands::search::RESULTS)
+                    {
+                        view.open_when_elsewhere = None;
+                        view.open_selected(cx);
+                        return;
+                    }
                     let Some((held, pressed)) = view.open_when_files.take() else {
                         return;
                     };
@@ -4335,6 +4398,12 @@ impl LauncherView {
                         offers.push(address);
                     }
                     view.show_below(offers, cx);
+                    if view.elsewhere_pending == Some(id) {
+                        view.elsewhere_pending = None;
+                    }
+                    if view.open_when_elsewhere.take() == Some(id) && !view.rows.is_empty() {
+                        view.open_selected(cx);
+                    }
                     true
                 }) else {
                     return;
@@ -4405,13 +4474,11 @@ impl LauncherView {
             flashrail_core::launcher::rows::one_per_id(rows),
             &self.showing,
         );
-        let follow = (moved
+        let was_on_url = moved
             && self
                 .rows
                 .get(self.selected)
-                .is_some_and(|row| row.id == "url:typed"))
-        .then(|| elsewhere::first_named(&rows, &self.showing))
-        .flatten();
+                .is_some_and(|row| row.id == "url:typed");
         // With no offer on screen yet, the address waits for them rather than sitting between
         // the files and the pages under a heading of its own (CB3 M5).
         if moved && !rows.iter().any(elsewhere::is_offer) {
@@ -4419,14 +4486,19 @@ impl LauncherView {
                 self.address_aside = Some((self.searched, rows.remove(at)));
             }
         }
-        // Keep Web Search / offers right after main results and above Files, regardless of
-        // whether files, tabs, pages, or offers answered first.
-        let rows = elsewhere::order_typed(rows);
+        // Keep direct results and promoted exact file/folder matches above Web Search, and
+        // Web Search above ordinary Files/Tabs/Pages regardless of async arrival order.
+        let rows = elsewhere::order_typed_for(rows, &self.showing);
         self.show(rows, self.showing.clone(), cx);
+        let follow = was_on_url
+            .then(|| elsewhere::first_named(&self.rows, &self.showing))
+            .flatten();
         if let Some(id) = &follow {
             if let Some(at) = self.rows.iter().position(|row| row.id == *id) {
                 self.selected = at;
-                self.selection_moved = true;
+                if at != 0 {
+                    self.selection_moved = true;
+                }
                 self.reveal();
                 self.fetch_actions(cx);
                 cx.notify();
@@ -4488,6 +4560,11 @@ impl LauncherView {
             return;
         }
         let Some(row) = self.rows.get(self.selected).cloned() else {
+            if self.elsewhere_pending == Some(self.searched) {
+                self.open_when_elsewhere = Some(self.searched);
+                self.wake_elsewhere();
+                cx.notify();
+            }
             return;
         };
         if row.id == "url:typed"
@@ -4495,13 +4572,22 @@ impl LauncherView {
             && self.files_landed != Some(self.searched)
         {
             self.open_when_files = Some((self.searched, row.id.clone()));
+            self.wake_elsewhere();
             cx.notify();
             return;
         }
-        // The notice that the files are being read has nothing for Enter to do.
+        // The notice that the files are being read has nothing for Enter to do; if fallback
+        // offers / files are still pending for this query, wake them so Enter opens row 0 once
+        // offers land above the notice.
         if footer::open_word(Some(&row)).is_none() {
+            if row.mode == "file-setup" && self.elsewhere_pending == Some(self.searched) {
+                self.open_when_elsewhere = Some(self.searched);
+                self.wake_elsewhere();
+                cx.notify();
+            }
             return;
         }
+        self.open_when_elsewhere = None;
         let applies = flashrail_core::launcher::rows::enter(&row)
             == flashrail_core::launcher::rows::Enter::ApplyUpdates;
         if applies {
@@ -6395,11 +6481,35 @@ pub fn popover_shadow(colours: &RowColours) -> Vec<BoxShadow> {
     ]
 }
 
+/// Resolves the icon drawn for `row` in the launcher list and favorites bar.
+/// Modern Windows Settings (`ms-settings:*`) and Windows Security (`windowsdefender:*`) wear
+/// their native Windows 11 icons (`SystemSettings.exe`, `SecurityHealthSystray.exe`); legacy
+/// Control Panel applets (`*.cpl`, `*.dll`) and letter-only settings use FlashRail's clean
+/// monochrome gear tile instead of low-res Win7 bitmaps (R1).
+fn row_icon(row: &Row) -> Icon {
+    if row.mode == "setting" {
+        let target = row.target.trim();
+        let native_windows_setting = target
+            .get(..12)
+            .is_some_and(|p| p.eq_ignore_ascii_case("ms-settings:"))
+            || target
+                .get(..16)
+                .is_some_and(|p| p.eq_ignore_ascii_case("windowsdefender:"));
+        if (!native_windows_setting && matches!(row.icon, Icon::File { .. } | Icon::Letter(..)))
+            || matches!(row.icon, Icon::Letter(..))
+        {
+            return Icon::Tile("general".to_string());
+        }
+    }
+    row.icon.clone()
+}
+
 impl LauncherView {
     /// The icon slot of the row at `index`, its file icon's arrival counted for the summon's
     /// line and its fade.
     fn icon_slot(&mut self, index: usize, cx: &mut Context<Self>) -> gpui_kit::Div {
-        let file = match &self.rows[index].icon {
+        let icon = row_icon(&self.rows[index]);
+        let file = match &icon {
             Icon::File { path, .. } if self.up => Some(path.clone()),
             _ => None,
         };
@@ -6407,7 +6517,7 @@ impl LauncherView {
         if let Some(path) = &file {
             self.icon_landing(path, now);
         }
-        let drawn = self.icon_slot_drawn(index, cx);
+        let drawn = self.icon_slot_drawn(index, icon, cx);
         if let Some(path) = &file {
             self.icon_counted(path, now);
         }
@@ -6415,19 +6525,16 @@ impl LauncherView {
     }
 
     /// The icon slot of the row at `index`, asking for a file's icon the first time it is drawn.
-    fn icon_slot_drawn(&mut self, index: usize, cx: &mut Context<Self>) -> gpui_kit::Div {
+    fn icon_slot_drawn(
+        &mut self,
+        index: usize,
+        icon: Icon,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
         // Moved down off the row's middle onto the title's cap middle, which sits below it.
         let slot = icon_box().relative().top(px(TILE_DROP));
         let row = &self.rows[index];
-        // Render Windows Setting rows with a clean monochrome glyph tile (gear/category glyph)
-        // instead of low-res Win7 Control Panel bitmaps; real apps keep their native icons (R1).
         let bare = false;
-        let icon =
-            if row.mode == "setting" && matches!(row.icon, Icon::File { .. } | Icon::Letter(..)) {
-                Icon::Tile("general".to_string())
-            } else {
-                row.icon.clone()
-            };
         // A web search wears its engine's badge at the browser icon's bottom right (D240 a),
         // outside the icon's own clip.
         let engine = (row.mode == "websearch")
@@ -7326,7 +7433,7 @@ impl LauncherView {
     fn favorite_icons(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         (0..self.favorites.len().min(self.favorites_fit))
             .map(|at| {
-                let icon = self.favorites[at].icon.clone();
+                let icon = row_icon(&self.favorites[at]);
                 let title = self.favorites[at].title.clone();
                 let slot = div()
                     .size(px(FAVORITE_ICON))

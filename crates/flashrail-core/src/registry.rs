@@ -210,6 +210,9 @@ pub struct SearchResult {
     /// not strong, and this is serialised on every keystroke.
     #[serde(skip_serializing_if = "is_not_strong")]
     pub strong: bool,
+    /// Whether the user taught this command to lead for the query (`MatchClass::Learned`).
+    #[serde(default, skip_serializing_if = "is_not_strong")]
+    pub learned: bool,
 }
 
 /// Whether to leave `strong` out of the payload.
@@ -253,6 +256,7 @@ impl From<RankedCommand> for SearchResult {
             alias: None,
             heading: None,
             strong: is_strong(class),
+            learned: class == MatchClass::Learned,
         }
     }
 }
@@ -286,6 +290,7 @@ impl SearchResult {
             heading: None,
             // Nothing was typed, so nothing was named.
             strong: false,
+            learned: false,
         }
     }
 }
