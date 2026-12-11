@@ -6566,6 +6566,45 @@ pub(crate) fn place_window_between_updates(hwnd_raw: isize, logical_w: i32, logi
     let _ = unsafe { SetWindowPos(h, Some(HWND_TOPMOST), x, y, w, height, SWP_SHOWWINDOW) };
 }
 
+/// [`place_window_between_updates`], sizing the client area rather than the outer frame, as a
+/// fold does, and never taking the foreground from whoever is typing elsewhere.
+pub(crate) fn place_client_between_updates(hwnd_raw: isize, logical_w: i32, logical_h: i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect, SWP_NOACTIVATE};
+    place_window_between_updates(hwnd_raw, logical_w, logical_h);
+    let h = hwnd(hwnd_raw);
+    let scale = f64::from(flashrail_core::launcher::place::window_dpi(hwnd_raw).max(96)) / 96.0;
+    let (mut client, mut outer) = (
+        windows::Win32::Foundation::RECT::default(),
+        windows::Win32::Foundation::RECT::default(),
+    );
+    // SAFETY: reads and moves our own window between GPUI updates.
+    unsafe {
+        if GetClientRect(h, &mut client).is_err() || GetWindowRect(h, &mut outer).is_err() {
+            return;
+        }
+        let extra_w = (outer.right - outer.left) - (client.right - client.left);
+        let extra_h = (outer.bottom - outer.top) - (client.bottom - client.top);
+        let w = (f64::from(logical_w) * scale).round() as i32 + extra_w;
+        let height = (f64::from(logical_h) * scale).round() as i32 + extra_h;
+        let _ = SetWindowPos(
+            h,
+            Some(HWND_TOPMOST),
+            outer.left,
+            outer.top,
+            w,
+            height,
+            SWP_SHOWWINDOW | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// Shows a screenshot harness's window over everything without taking the foreground.
+pub(crate) fn show_window_quietly_between_updates(hwnd_raw: isize) {
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
+    // SAFETY: shows our own GPUI window outside any GPUI update.
+    let _ = unsafe { ShowWindow(hwnd(hwnd_raw), SW_SHOWNOACTIVATE) };
+}
+
 /// Gives the launcher the keyboard and its field the focus, its text selected.
 fn refocus(presenter: &Presenter, cx: &mut AsyncApp) -> bool {
     with_view(presenter, cx, |view, window, cx| {

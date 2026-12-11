@@ -440,8 +440,8 @@ pub fn run_redesign(args: &[OsString]) -> Result<(), String> {
                     });
                 };
                 let pause = |ms: u64, cx: &mut AsyncApp| cx.background_executor().timer(Duration::from_millis(ms));
-                place_window_between_updates(hwnd, 750, 475);
-                show_window_between_updates(hwnd);
+                place_client(hwnd, 750, 475);
+                crate::ui::drain::show_window_quietly_between_updates(hwnd);
                 pause(350, cx).await;
                 let _ = win.update(cx, |_, window, cx| {
                     view.update(cx, |v: &mut LauncherView, cx| v.summoned(window, cx));
@@ -582,27 +582,8 @@ fn capture_window_png(hwnd: isize, dest: &Path) -> Result<(u32, u32), String> {
     Ok((shot.width as u32, shot.height as u32))
 }
 
-/// Places the window so its client area, not its outer frame, is `logical_w` by `logical_h`,
-/// as the drain's fold does.
 fn place_client(hwnd: isize, logical_w: i32, logical_h: i32) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, SetWindowPos, HWND_TOPMOST, SWP_SHOWWINDOW,
-    };
-    place_window_between_updates(hwnd, logical_w, logical_h);
-    let h = HWND(hwnd as *mut _);
-    let scale = f64::from(flashrail_core::launcher::place::window_dpi(hwnd).max(96)) / 96.0;
-    let (mut client, mut outer) = (RECT::default(), RECT::default());
-    // SAFETY: reads and moves our own window between GPUI updates.
-    unsafe {
-        if GetClientRect(h, &mut client).is_err() || GetWindowRect(h, &mut outer).is_err() {
-            return;
-        }
-        let extra_w = (outer.right - outer.left) - (client.right - client.left);
-        let extra_h = (outer.bottom - outer.top) - (client.bottom - client.top);
-        let w = (f64::from(logical_w) * scale).round() as i32 + extra_w;
-        let height = (f64::from(logical_h) * scale).round() as i32 + extra_h;
-        let _ = SetWindowPos(h, Some(HWND_TOPMOST), outer.left, outer.top, w, height, SWP_SHOWWINDOW);
-    }
+    crate::ui::drain::place_client_between_updates(hwnd, logical_w, logical_h);
 }
 
 /// The window as the screen shows it, with `pad` pixels of what is around it, so corners,

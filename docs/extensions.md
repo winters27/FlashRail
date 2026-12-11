@@ -428,6 +428,8 @@ above.
 | `getDefaultApplication` | What Windows would open a given file with |
 | `getPreferenceValues` | What somebody entered for the preferences the manifest declares |
 | `getSelectedText` | The selection in whichever program is in front. Asks to be allowed to read a selection |
+| `Widget` | A widget's templates for the launcher's widget row, drawn from the same tree as a view; each template is listed below |
+| `launchCommand` | Opens another command of the same extension, with its `arguments` and `context`; another extension's command is refused |
 | `open` | Opens a file or an address, optionally with a named application |
 | `openCommandPreferences` | Opens native FlashRail Settings directly on this extension's preferences |
 | `openExtensionPreferences` | Opens native FlashRail Settings directly on this extension's preferences |
@@ -540,6 +542,18 @@ does with it when it gets there.
 | `List.Item.Detail.Metadata.TagList` | A labelled row of pills |
 | `List.Item.Detail.Metadata.TagList.Item` | One pill |
 | `List.Section` | A heading over the rows inside it |
+| `Widget.EmptyState` | A widget with nothing to show: its title and a line under it |
+| `Widget.Charts` | A widget of charts |
+| `Widget.Charts.Item` | One chart: its title and points |
+| `Widget.Gauges` | A widget of gauges, rings or dials |
+| `Widget.Gauges.Item` | One gauge: its title, value and fraction |
+| `Widget.List` | A widget of short rows, as tiles or rows |
+| `Widget.List.Item` | One row: its title, subtitle, icon and accessories |
+| `Widget.Media` | What is playing, with play, next and previous |
+| `Widget.Stats` | A widget of figures |
+| `Widget.Stats.Item` | One figure: its title and value |
+| `Widget.Status` | A title and a line under it |
+| `Widget.Timer` | A timer counting to or from a time |
 
 <!-- /coverage:tags -->
 
