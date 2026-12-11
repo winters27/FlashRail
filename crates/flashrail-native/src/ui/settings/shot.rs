@@ -199,6 +199,18 @@ const SHOTS: &[ShotSpec] = &[
         screenshot_more_open: false,
     },
     ShotSpec {
+        name: "08e_dictation_nano",
+        panel: PanelId::Dictation,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 760,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: Some(RowAnchor::DictationSpeechModel),
+        screenshot_more_open: false,
+    },
+    ShotSpec {
         name: "09_about",
         panel: PanelId::About,
         theme: Theme::Spectral,
@@ -461,6 +473,11 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                                 view.use_print_screen_for_capture(cx);
                             } else if shot_name == "17_screenshot_shortcuts_light" {
                                 view.update_prefs(|p| p.hotkey.capture = "Ctrl+Shift+S".into(), cx);
+                            } else if shot_name == "08e_dictation_nano" {
+                                view.update_prefs(
+                                    |p| p.dictation.model_id = "cohere-transcribe-2-nano".into(),
+                                    cx,
+                                );
                             }
                             view.panels.dictation_install = shot_name
                                 .starts_with("08d_dictation_installing")
@@ -721,6 +738,13 @@ fn seeded_preview_brain() -> Arc<FakeSettingsBrain> {
                 size_bytes: 487_614_201,
                 installed: true,
                 engine: DictationEngine::Whisper,
+            },
+            WhisperModel {
+                id: "cohere-transcribe-2-nano".into(),
+                label: "Cohere Transcribe 2 Nano (quick, accurate, 14 languages)".into(),
+                size_bytes: 545_625_179,
+                installed: false,
+                engine: DictationEngine::Cohere,
             },
             WhisperModel {
                 id: "parakeet-v3".into(),

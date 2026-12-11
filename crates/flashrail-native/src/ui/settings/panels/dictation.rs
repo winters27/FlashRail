@@ -305,7 +305,7 @@ impl InstallRun {
                 line
             }
             InstallStep::Checking => "Checking the download...".to_string(),
-            InstallStep::Loading if engine == Engine::Parakeet => {
+            InstallStep::Loading if engine.in_process() => {
                 "Loading it into Flashrail...".to_string()
             }
             InstallStep::Loading => "Starting the Whisper server...".to_string(),
@@ -393,7 +393,11 @@ pub fn render(
     let is_local = d.provider_id == "local";
     let is_custom = d.provider_id == "custom";
     let local_engine = engine_of(&d.model_id);
-    let prompt_unused = is_local && local_engine == Engine::Parakeet;
+    let prompt_unused = is_local && local_engine.in_process();
+    let no_prompt_hint = format!(
+        "Not used by {}, which takes no prompt.",
+        local_engine.name()
+    );
     let more_engines_open = view.dictation_more_engines_open();
 
     // --------------------------------------------------------- Trigger & Hook
@@ -1163,7 +1167,7 @@ pub fn render(
                 _ => "your custom endpoint",
             }
         ),
-        _ if local_engine == Engine::Parakeet => {
+        _ if local_engine.in_process() => {
             if local_status.as_ref().is_some_and(|st| st.loaded) {
                 "Runs inside Flashrail, so nothing leaves this PC. Loaded now.".to_string()
             } else {
@@ -1580,7 +1584,7 @@ pub fn render(
         RowAnchor::DictationCustomInstructions,
         "Custom instructions",
         Some(if prompt_unused {
-            "Not used by Parakeet, which takes no prompt.".into()
+            no_prompt_hint.clone().into()
         } else {
             "Tone or formatting guidance sent with Whisper prompts.".into()
         }),
@@ -1647,7 +1651,7 @@ pub fn render(
         RowAnchor::DictationVocabulary,
         "Vocabulary",
         Some(if prompt_unused {
-            "Not used by Parakeet, which takes no prompt.".into()
+            no_prompt_hint.clone().into()
         } else {
             "Comma-separated names or terms to bias decoding.".into()
         }),
@@ -2141,6 +2145,7 @@ mod tests {
         assert!(!run.can_stop(), "the check runs to its end");
         run.observe(&SetupProgress::Starting, start + Duration::from_secs(41));
         assert_eq!(run.line(Engine::Parakeet), "Loading it into Flashrail...");
+        assert_eq!(run.line(Engine::Cohere), "Loading it into Flashrail...");
         assert_eq!(run.line(Engine::Whisper), "Starting the Whisper server...");
     }
 

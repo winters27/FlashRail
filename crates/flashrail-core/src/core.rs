@@ -213,8 +213,9 @@ pub struct Core {
     pub recent: crate::recent::Recent,
     /// Screen video & GIF recording service.
     pub recording: crate::record::RecordingService,
-    /// The Parakeet model, loaded by the first dictation that uses it and let go when idle.
-    pub parakeet: crate::dictation::parakeet::Parakeet,
+    /// The speech model loaded into Flashrail itself (Parakeet or Cohere Nano), loaded by
+    /// the first dictation that uses it and let go when idle.
+    pub local_model: crate::dictation::resident::Resident,
     /// The local dictation install running from Settings, one at a time.
     pub model_installs: crate::dictation::assets::Installs,
     /// Every action Flashrail ships, and those extensions and MCP servers add.
@@ -462,7 +463,7 @@ impl Core {
             pinning: crate::commands::system::Pinning::default(),
             recent,
             recording: crate::record::RecordingService::new(),
-            parakeet: crate::dictation::parakeet::Parakeet::default(),
+            local_model: crate::dictation::resident::Resident::default(),
             model_installs: crate::dictation::assets::Installs::default(),
             actions: crate::actions::builtins(),
             hotkeys: crate::hotkey_host::Host::default(),

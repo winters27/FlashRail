@@ -35,6 +35,11 @@ const WHISPER_REPO: &str = "ggerganov/whisper.cpp";
 const PARAKEET_REPO: &str = "istupakov/parakeet-tdt-0.6b-v3-onnx";
 const PARAKEET_REVISION: &str = "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce";
 
+/// Cohere Transcribe 2 Nano exported to ONNX for Transformers.js. Apache-2.0,
+/// from `CohereLabs/cohere-transcribe-2.0-nano`; credited in resources/NOTICE.
+const COHERE_REPO: &str = "onnx-community/cohere-transcribe-2.0-nano-ONNX";
+const COHERE_REVISION: &str = "772ddbc4c50b683b944afd58dc48e1bbc9040797";
+
 /// The one local dictation install running, if any, and the flag its
 /// downloads stop on.
 #[derive(Debug, Default)]
@@ -97,6 +102,24 @@ pub enum Engine {
     Whisper,
     /// Parakeet, loaded into Flashrail itself.
     Parakeet,
+    /// Cohere Transcribe 2 Nano, loaded into Flashrail itself.
+    Cohere,
+}
+
+impl Engine {
+    /// Runs inside Flashrail on the samples in hand, with no server to fetch or start.
+    pub const fn in_process(self) -> bool {
+        !matches!(self, Self::Whisper)
+    }
+
+    /// The engine's short name, for sentences.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Whisper => "Whisper",
+            Self::Parakeet => "Parakeet",
+            Self::Cohere => "Cohere Nano",
+        }
+    }
 }
 
 /// One downloadable model, as the settings picker sees it.
@@ -183,6 +206,55 @@ const MODELS: &[Model] = &[
         memory_bytes: 680_525_824,
     },
     /*
+     * Cohere Transcribe 2 Nano, the Transformers.js ONNX export with 4-bit
+     * weights, run by `dictation::cohere`. Apache-2.0. Each graph's weights sit
+     * in an `_data` file the graph names bare, so the files lie flat in one
+     * directory. It takes no prompt beyond language and transcript mode.
+     *
+     * Measured against Parakeet on this machine (2026-12-11, release build,
+     * Windows TTS clips): 1.1 to 1.6 times faster, no word errors where
+     * Parakeet looped on a stutter or misheard two words in noise, and about a
+     * third of the memory. Memory is the working-set peak transcribing a
+     * 12.6-second clip: ONNX Runtime maps the weights from the files, so 275 MB
+     * of it is private and the rest is the mapped weights.
+     */
+    Model {
+        id: "cohere-transcribe-2-nano",
+        label: "Cohere Transcribe 2 Nano (quick, accurate, 14 languages)",
+        engine: Engine::Cohere,
+        repo: COHERE_REPO,
+        revision: COHERE_REVISION,
+        dir: Some("cohere-transcribe-2-nano-q4"),
+        parts: &[
+            Part {
+                file: "onnx/encoder_model_q4.onnx_data",
+                sha256: "sha256:455bd3e0856f847048a851f46bdbd1ae1b4e270ba2b1f0e9268bfc94a5e4cfaa",
+                size_bytes: 423_022_036,
+            },
+            Part {
+                file: "onnx/decoder_model_merged_q4.onnx_data",
+                sha256: "sha256:f16753ba8f7be5743b85430768d2f956aee6cf88bd16ca858e2234488a385a67",
+                size_bytes: 119_590_912,
+            },
+            Part {
+                file: "onnx/encoder_model_q4.onnx",
+                sha256: "sha256:785079b9d128be0c60875457f9d532d54a3877f9872a508618951c5806341030",
+                size_bytes: 963_817,
+            },
+            Part {
+                file: "onnx/decoder_model_merged_q4.onnx",
+                sha256: "sha256:4cfefda868de8c21a6dc61f1b02866fa9a6a2a6adc665f3fa2ed7d7d4aae2a87",
+                size_bytes: 231_730,
+            },
+            Part {
+                file: "tokenizer.json",
+                sha256: "sha256:e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5",
+                size_bytes: 1_816_684,
+            },
+        ],
+        memory_bytes: 570_753_024,
+    },
+    /*
      * Parakeet TDT 0.6B v3, int8.
      *
      * Measured against `small.en` on this machine (2026-10-03, 16 threads):
@@ -255,6 +327,13 @@ fn url_for(model: &Model, part: &Part) -> String {
     )
 }
 
+impl Part {
+    /// The file's name on disk: its name in the repository without the repository's folders.
+    fn local_name(&self) -> &'static str {
+        self.file.rsplit('/').next().unwrap_or(self.file)
+    }
+}
+
 impl Model {
     fn size_bytes(&self) -> u64 {
         self.parts.iter().map(|part| part.size_bytes).sum()
@@ -264,15 +343,15 @@ impl Model {
     fn path_in(&self, dir: &std::path::Path) -> PathBuf {
         match self.dir {
             Some(own) => dir.join(own),
-            None => dir.join(self.parts[0].file),
+            None => dir.join(self.parts[0].local_name()),
         }
     }
 
     /// Where one of its files goes.
     fn part_in(&self, dir: &std::path::Path, part: &Part) -> PathBuf {
         match self.dir {
-            Some(own) => dir.join(own).join(part.file),
-            None => dir.join(part.file),
+            Some(own) => dir.join(own).join(part.local_name()),
+            None => dir.join(part.local_name()),
         }
     }
 
@@ -363,7 +442,7 @@ pub async fn ensure(core: &'static Core, id: &str) -> Result<PathBuf> {
         // inside one filesystem and therefore stays atomic. Downloading
         // straight onto the destination would leave a partial file that every
         // "is it installed" check reads as a finished one.
-        let staging = folder.join(format!(".{}.partial", part.file));
+        let staging = folder.join(format!(".{}.partial", part.local_name()));
 
         let stop = core.model_installs.stop_flag();
         fetch::download_until(
@@ -486,13 +565,40 @@ mod tests {
     }
 
     #[test]
+    fn nano_lies_flat_in_its_directory_and_runs_in_process() {
+        let dir = std::path::Path::new("models");
+        let nano = model("cohere-transcribe-2-nano").expect("offered");
+        assert_eq!(engine_of(nano.id), Engine::Cohere);
+        assert!(Engine::Cohere.in_process() && Engine::Parakeet.in_process());
+        assert!(!Engine::Whisper.in_process());
+        let own = dir.join("cohere-transcribe-2-nano-q4");
+        for part in nano.parts {
+            let path = nano.part_in(dir, part);
+            assert_eq!(path.parent(), Some(own.as_path()), "{}", part.file);
+            assert!(url_for(nano, part).ends_with(part.file));
+        }
+        let names: Vec<&str> = nano.parts.iter().map(Part::local_name).collect();
+        for graph in [
+            crate::dictation::cohere::ENCODER,
+            crate::dictation::cohere::DECODER,
+        ] {
+            assert!(names.contains(&graph), "{graph}");
+            assert!(
+                names.contains(&format!("{graph}_data").as_str()),
+                "{graph}_data"
+            );
+        }
+        assert!(names.contains(&crate::dictation::cohere::TOKENIZER));
+    }
+
+    #[test]
     fn the_default_model_is_one_of_the_offered_models() {
         assert!(model(DEFAULT_MODEL).is_some());
     }
 
     #[test]
     fn the_default_model_runs_in_process_with_no_server_to_fetch() {
-        assert_eq!(engine_of(DEFAULT_MODEL), Engine::Parakeet);
+        assert!(engine_of(DEFAULT_MODEL).in_process());
     }
 
     #[test]
@@ -564,7 +670,7 @@ mod tests {
         let files: Vec<&str> = MODELS
             .iter()
             .flat_map(|model| model.parts)
-            .map(|part| part.file)
+            .map(Part::local_name)
             .collect();
         for file in &files {
             let staged = format!(".{file}.partial");

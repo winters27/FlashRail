@@ -424,13 +424,25 @@ pub async fn prove(core: &'static Core, new: &engine::Engine) -> std::result::Re
 /// measured by hand when GitHub cannot be asked or the newest does not work
 /// here. So setup ends with dictation working even when upstream has
 /// published something broken.
+/// Whether `model_id` is the model local dictation uses, or will be once Settings
+/// selects it because the selection has no model downloaded.
+fn becomes_the_selection(core: &'static Core, model_id: &str) -> bool {
+    let selected = core.dictation.settings().model_id;
+    selected == model_id || !assets::is_installed(core, &selected)
+}
+
 pub async fn setup(core: &'static Core, model_id: &str) -> Result<()> {
-    // Parakeet needs neither whisper.cpp nor its server: the model, then a
-    // load into Flashrail so the first dictation does not wait for it.
-    if assets::engine_of(model_id) == assets::Engine::Parakeet {
+    // An in-process model needs neither whisper.cpp nor its server: the model,
+    // then a load into Flashrail so the first dictation does not wait for it.
+    // Only for the model dictation will use: loading another would push the one
+    // in use out of the single slot.
+    if assets::engine_of(model_id).in_process() {
         assets::ensure(core, model_id).await?;
-        SetupProgress::Starting.publish(core);
-        return core.parakeet.preload(core, model_id).await;
+        if becomes_the_selection(core, model_id) {
+            SetupProgress::Starting.publish(core);
+            core.local_model.preload(core, model_id).await?;
+        }
+        return Ok(());
     }
 
     let updates = &core.engine_updates;

@@ -137,7 +137,7 @@ pub fn get_local_dictation_status(core: &'static Core) -> LocalSetupStatus {
     let (whisper, engines) = (&core.whisper, &core.engine_updates);
     let model_id = core.dictation.settings().model_id;
     let runs_on = assets::engine_of(&model_id);
-    let in_process = runs_on == assets::Engine::Parakeet;
+    let in_process = runs_on.in_process();
     let engine = engines.standing(core);
     // Parakeet runs inside Flashrail, so there is no whisper.cpp for it to need.
     let engine_installed = in_process || engine.active.is_some();
@@ -162,8 +162,7 @@ pub fn get_local_dictation_status(core: &'static Core) -> LocalSetupStatus {
         engine_version: if in_process { None } else { engine.active.clone() },
         engine,
         runs_on,
-        loaded: in_process
-            && core.parakeet.loaded().as_deref() == Some(model_id.as_str()),
+        loaded: in_process && core.local_model.loaded().as_deref() == Some(model_id.as_str()),
         model_label: assets::label_of(&model_id).unwrap_or(&model_id).to_string(),
         model_memory_bytes: assets::memory_of(&model_id).unwrap_or(0),
         model_id,
@@ -227,13 +226,13 @@ fn report(core: &'static Core, outcome: &crate::dictation::error::Result<()>) {
 /// Deletes a downloaded model. Stops the server first when it is the one
 /// being served, since the file is open and Windows will not delete it.
 pub fn remove_whisper_model(core: &'static Core, model_id: String) -> Result<bool, String> {
-    let parakeet = &core.parakeet;
+    let local = &core.local_model;
     if core.dictation.settings().model_id == model_id {
         core.whisper.stop();
     }
     // Its files are open while it is loaded, and Windows will not delete them.
-    if parakeet.loaded().as_deref() == Some(model_id.as_str()) {
-        parakeet.unload();
+    if local.loaded().as_deref() == Some(model_id.as_str()) {
+        local.unload();
     }
     assets::remove(core, &model_id).map_err(String::from)
 }

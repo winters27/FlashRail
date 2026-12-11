@@ -757,7 +757,7 @@ pub fn apply_dictation(
         // speech server holding the model in memory until its own half-hour
         // idle limit ran out, which is the cost of a feature that is off.
         core.whisper.stop();
-        core.parakeet.unload();
+        core.local_model.unload();
         return;
     }
 

@@ -521,18 +521,11 @@ pub async fn transcribe_and_deliver(
 
     let samples = resample::to_target_rate(&clip.samples, clip.sample_rate)?;
 
-    // Parakeet runs inside Flashrail on the samples already in hand: no WAV, no
-    // server, no request. A typed base URL still means a whisper server
-    // elsewhere, so it wins here as it does for the whisper models.
-    let parakeet = settings.provider_id == "local"
-        && crate::dictation::assets::engine_of(&settings.model_id)
-            == crate::dictation::assets::Engine::Parakeet
-        && !has_base_url(&settings);
     let started = std::time::Instant::now();
-    let transcript = if parakeet {
+    let transcript = if runs_in_process(&settings) {
         crate::say!("transcribing in-process with {}", settings.model_id);
-        core.parakeet
-            .transcribe(core, &settings.model_id, samples)
+        core.local_model
+            .transcribe(core, &settings.model_id, samples, settings.language.clone())
             .await?
     } else {
         transcribe_remote(core, &settings, context.as_deref(), &samples).await?
@@ -544,6 +537,15 @@ pub async fn transcribe_and_deliver(
     );
 
     deliver(core, transcript, &settings, context, target, spoken_ms, transcribe_ms)
+}
+
+/// Whether dictation runs inside Flashrail on the samples already in hand, with no
+/// WAV, server or request: local, with an in-process model, and no typed base URL,
+/// which still means a whisper server elsewhere.
+pub fn runs_in_process(settings: &DictationSettings) -> bool {
+    settings.provider_id == "local"
+        && crate::dictation::assets::engine_of(&settings.model_id).in_process()
+        && !has_base_url(settings)
 }
 
 /// Whether a base URL was typed in, which points at a whisper server
@@ -751,6 +753,25 @@ mod tests {
 
         assert_eq!(service.settings().provider_id, "groq");
         assert_eq!(service.settings().language.as_deref(), Some("en"));
+    }
+
+    #[test]
+    fn parakeet_and_nano_run_in_process_and_whisper_cloud_and_a_typed_server_do_not() {
+        let local = |model: &str| DictationSettings {
+            provider_id: "local".to_string(),
+            model_id: model.to_string(),
+            ..Default::default()
+        };
+        assert!(runs_in_process(&local("parakeet-v3")));
+        assert!(runs_in_process(&local("cohere-transcribe-2-nano")));
+        assert!(!runs_in_process(&local("small.en")));
+        assert!(!runs_in_process(&DictationSettings {
+            provider_id: "groq".to_string(),
+            ..local("cohere-transcribe-2-nano")
+        }));
+        let mut typed = local("cohere-transcribe-2-nano");
+        typed.provider.base_url = Some("http://127.0.0.1:8080".to_string());
+        assert!(!runs_in_process(&typed));
     }
 
     #[test]

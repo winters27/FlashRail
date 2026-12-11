@@ -77,6 +77,12 @@ rqrr = { version = "0.11", default-features = false }
 # `ort` crate links it statically, about 23 MB of the exe). MIT. The model it
 # loads is CC-BY-4.0 and credited in resources/NOTICE.
 transcribe-rs = { version = "0.3.12", features = ["onnx"] }
+# Cohere Transcribe 2 Nano drives ONNX Runtime itself (dictation::cohere): the
+# versions transcribe-rs already resolves, with its feature set, so these add
+# no package to Cargo.lock.
+ort = "=2.0.0-rc.13"
+ndarray = "0.17"
+rustfft = "6"
 base64 = "0.23.1"
 cpal = "0.18"
 rubato = "5"
