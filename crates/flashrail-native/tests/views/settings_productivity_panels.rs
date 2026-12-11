@@ -441,3 +441,136 @@ fn card7f_screenshot_panel_disclosure_mics_probe_retry_hotkeys_and_search(
         assert_eq!(disclosure, expects_disclosure, "query={query}");
     }
 }
+
+#[gpui::test]
+fn print_screen_hook_capture_binds_screenshot_and_opens_windows_settings(cx: &mut TestAppContext) {
+    use flashrail_core::system_shortcuts::{PrintScreenStatus, PRINT_SCREEN_PAGE_NEW};
+
+    let brain = Arc::new(FakeSettingsBrain::new());
+    brain.set_print_screen_status(PrintScreenStatus {
+        windows_takes_print_screen: true,
+        rival: Some("ShareX".to_string()),
+        switch_name: "Use the Print screen key to open screen capture".to_string(),
+        page_path: "Bluetooth & devices > Keyboard".to_string(),
+        page_uri: PRINT_SCREEN_PAGE_NEW.to_string(),
+    });
+    let harness = open_productivity_harness(cx, brain.clone());
+
+    harness.cx.update(|window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.set_window_hwnd(0x1234);
+            view.select_panel(PanelId::Screenshot, None, window, cx);
+        });
+    });
+    harness.cx.run_until_parked();
+    assert!(
+        brain.calls().contains(&SettingsCall::PrintScreenStatus),
+        "opening Screenshot panel must probe Print Screen status"
+    );
+
+    // Arm Screenshot hotkey recorder and deliver bare PrintScreen through the hook capture channel.
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.start_recording_key(panels::screenshot::KEY_CAPTURE, cx);
+        });
+    });
+    harness.cx.run_until_parked();
+    assert!(
+        brain
+            .calls()
+            .contains(&SettingsCall::BeginHotkeyCapture(0x1234)),
+        "arming recorder must begin scoped hook capture for window HWND"
+    );
+    assert!(
+        brain.send_captured_key("PrintScreen", false, false, false, false),
+        "hook capture channel must be live while recording"
+    );
+    harness.cx.run_until_parked();
+
+    assert_eq!(brain.prefs().hotkey.capture, "PrintScreen");
+    assert!(
+        harness
+            .view
+            .read_with(harness.cx, |v, _| v.recording_key().is_none()),
+        "recording must end once PrintScreen binds"
+    );
+    assert!(
+        brain.calls().contains(&SettingsCall::EndHotkeyCapture(1)),
+        "finishing PrintScreen recording must release hook capture session"
+    );
+
+    // Cancel clears an active capture session cleanly.
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.start_recording_key(panels::screenshot::KEY_CAPTURE_SCREEN, cx);
+            view.cancel_recording_key(cx);
+        });
+    });
+    harness.cx.run_until_parked();
+    assert!(
+        brain.calls().contains(&SettingsCall::EndHotkeyCapture(2)),
+        "cancelling recording must end the hook capture session"
+    );
+
+    // One-click "Set Screenshot to Print Screen" and "Open Windows Settings" actions.
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.update_prefs(|p| p.hotkey.capture = "Ctrl+Shift+S".into(), cx);
+        });
+    });
+    harness.cx.run_until_parked();
+    assert_eq!(brain.prefs().hotkey.capture, "Ctrl+Shift+S");
+
+    brain.set_conflicts(vec!["PrintScreen".to_string()]);
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.use_print_screen_for_capture(cx);
+            view.open_windows_print_screen_settings(cx);
+        });
+    });
+    harness.cx.run_until_parked();
+    assert_eq!(brain.prefs().hotkey.capture, "PrintScreen");
+    assert!(
+        brain.calls().contains(&SettingsCall::OpenPrintScreenSettings(
+            PRINT_SCREEN_PAGE_NEW.to_string()
+        )),
+        "Open Windows Settings button must open the detected ms-settings URI"
+    );
+
+    // Error state propagates without losing live Print Screen status.
+    brain.with_state(|s| s.open_print_screen_error = Some("access was denied".to_string()));
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.open_windows_print_screen_settings(cx);
+        });
+    });
+    harness.cx.run_until_parked();
+    assert_eq!(
+        harness
+            .view
+            .read_with(harness.cx, |v, _| v.screenshot_print_screen_error().map(str::to_string)),
+        Some("access was denied".to_string())
+    );
+
+    // Retry conflicts queries backend when conflicts exist (populated by the Shortcuts save above).
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.retry_hotkey_conflicts(cx);
+        });
+    });
+    harness.cx.run_until_parked();
+    assert!(brain.calls().contains(&SettingsCall::RetryHotkeyConflicts));
+
+    // Closing Settings while a recorder is armed releases the hook capture session cleanly.
+    harness.cx.update(|window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.start_recording_key(panels::screenshot::KEY_TEXT, cx);
+            view.will_close(window, cx);
+        });
+    });
+    harness.cx.run_until_parked();
+    assert!(
+        brain.calls().contains(&SettingsCall::EndHotkeyCapture(3)),
+        "closing Settings while recording must end the active hook capture session"
+    );
+}

@@ -205,46 +205,18 @@ pub fn end_keys(finish: &str, cancel: &str) -> (u32, u32) {
 }
 
 /// Virtual-key code for a recorder key name, or `None` when unmappable.
+///
+/// Delegates to [`crate::hotkeys::parse`] so Dictation genuinely accepts the full
+/// key vocabulary Settings can record (`PrintScreen`, `Pause`, `ScrollLock`,
+/// `ContextMenu`, `F1`-`F24`, media/browser/launch keys, numpad, and OEM keys).
 fn virtual_key_for(key: &str) -> Option<u32> {
-    let upper = key.to_ascii_uppercase();
-
-    if let Some(number) = upper.strip_prefix('F') {
-        if let Ok(index) = number.parse::<u32>() {
-            // F1 is 0x70 and they run consecutively through F24.
-            if (1..=24).contains(&index) {
-                return Some(0x70 + index - 1);
-            }
-        }
+    let trimmed = key.trim();
+    if trimmed.is_empty() || trimmed.contains('+') {
+        return None;
     }
-
-    let mut chars = upper.chars();
-    if let (Some(c), None) = (chars.next(), chars.next()) {
-        if c.is_ascii_uppercase() {
-            return Some(c as u32);
-        }
-        if c.is_ascii_digit() {
-            return Some(c as u32);
-        }
-    }
-
-    match upper.as_str() {
-        "SPACE" => Some(0x20),
-        "TAB" => Some(0x09),
-        "BACKSPACE" => Some(0x08),
-        "DELETE" => Some(0x2E),
-        "INSERT" => Some(0x2D),
-        "HOME" => Some(0x24),
-        "END" => Some(0x23),
-        "PAGEUP" => Some(0x21),
-        "PAGEDOWN" => Some(0x22),
-        "UP" => Some(0x26),
-        "DOWN" => Some(0x28),
-        "LEFT" => Some(0x25),
-        "RIGHT" => Some(0x27),
-        "ENTER" | "RETURN" => Some(vk::RETURN),
-        "ESC" | "ESCAPE" => Some(vk::ESCAPE),
-        _ => None,
-    }
+    crate::hotkeys::parse(trimmed)
+        .filter(|c| !c.ctrl && !c.alt && !c.shift && !c.win)
+        .map(|c| c.vk)
 }
 
 /// What the hook has actually observed, for the settings panel.
@@ -349,6 +321,14 @@ mod windows_hook {
     /// installed, wiping the new sender and killing the new hook thread.
     static GENERATION: AtomicU64 = AtomicU64::new(0);
 
+    thread_local! {
+        /// Optional expander handle owned by the dictation hook thread so Dictation's
+        /// LIFO `WH_KEYBOARD_LL` hook yields whenever Settings is capturing a shortcut
+        /// in the foreground.
+        static SETTINGS_CAPTURE: std::cell::OnceCell<crate::snippets::expander::Expander> =
+            const { std::cell::OnceCell::new() };
+    }
+
     fn sender_slot() -> &'static Mutex<Option<Sender<Action>>> {
         SENDER.get_or_init(|| Mutex::new(None))
     }
@@ -407,6 +387,15 @@ mod windows_hook {
         let is_key_down = matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN);
         let is_key_up = matches!(message, WM_KEYUP | WM_SYSKEYUP);
         if !is_key_down && !is_key_up {
+            return CallNextHookEx(None, code, wparam, lparam);
+        }
+
+        // Yield to Settings' KeyRecorder capture when Settings owns the foreground window
+        // or while a just-recorded key's trailing repeats/release are still latched.
+        if SETTINGS_CAPTURE.with(|slot| {
+            slot.get()
+                .is_some_and(|exp| exp.should_yield_to_capture(info.vkCode))
+        }) {
             return CallNextHookEx(None, code, wparam, lparam);
         }
 
@@ -483,6 +472,16 @@ mod windows_hook {
             threads: &crate::threads::Threads,
             chord: Chord,
         ) -> Result<Self, DictationError> {
+            Self::start_with_pause(threads, chord, None)
+        }
+
+        /// Same as [`Self::start`], also pausing Dictation's hook while `expander` is
+        /// actively capturing a shortcut in Settings.
+        pub fn start_with_pause(
+            threads: &crate::threads::Threads,
+            chord: Chord,
+            expander: Option<crate::snippets::expander::Expander>,
+        ) -> Result<Self, DictationError> {
             let (action_tx, actions) = channel();
             let (ready_tx, ready_rx) = channel();
             let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
@@ -499,6 +498,11 @@ mod windows_hook {
 
             threads
                 .spawn("dictation-hotkey", crate::threads::Writes::No, move |quit| unsafe {
+                    if let Some(exp) = expander {
+                        SETTINGS_CAPTURE.with(|slot| {
+                            let _ = slot.set(exp);
+                        });
+                    }
                     let Ok(hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), None, 0)
                     else {
                         let _ = ready_tx.send(Err("Windows refused the keyboard hook".to_string()));
@@ -934,6 +938,15 @@ mod tests {
     #[test]
     fn an_unknown_modifier_is_rejected() {
         assert!(chord_from_shortcut("Hyper", "D").is_err());
+    }
+
+    #[test]
+    fn print_screen_and_special_keys_bind_cleanly_in_dictation() {
+        assert_eq!(chord_from_shortcut("", "PrintScreen").unwrap().key, 0x2C);
+        assert_eq!(chord_from_shortcut("Ctrl", "PrintScreen").unwrap().key, 0x2C);
+        assert_eq!(chord_from_shortcut("", "Pause").unwrap().key, 0x13);
+        assert_eq!(chord_from_shortcut("", "ContextMenu").unwrap().key, 0x5D);
+        assert_eq!(chord_from_shortcut("", "MediaPlayPause").unwrap().key, 0xB3);
     }
 
     /// Installs the real hook and reports what it sees for 20 seconds.

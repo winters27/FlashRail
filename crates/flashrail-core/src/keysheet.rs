@@ -207,7 +207,14 @@ fn same_key(chord: &str) -> String {
 
     let mut parts: Vec<String> = chord
         .split('+')
-        .map(|part| part.trim().to_ascii_lowercase())
+        .map(|part| match part.trim().to_ascii_lowercase().as_str() {
+            "win" | "meta" | "cmd" | "command" => "super".to_string(),
+            "control" => "ctrl".to_string(),
+            "option" | "opt" => "alt".to_string(),
+            "esc" => "escape".to_string(),
+            "prtsc" | "print screen" => "printscreen".to_string(),
+            other => other.to_string(),
+        })
         .filter(|part| !part.is_empty())
         .collect();
     parts.sort();

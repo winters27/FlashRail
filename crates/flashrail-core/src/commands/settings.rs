@@ -1214,10 +1214,11 @@ pub async fn reference_sections(
     core: &'static crate::core::Core,
 ) -> Vec<crate::keysheet::KeySection> {
     let actions = &core.actions;
-    let (hotkey, bindings, navigation, keys) = {
+    let (hotkey, shot_keys, bindings, navigation, keys) = {
         let current = core.prefs.inner.lock().await;
         (
             current.hotkey.clone(),
+            current.screenshot.hotkeys.clone(),
             current.bindings.clone(),
             current.navigation.clone(),
             current.action_keys.clone(),
@@ -1251,6 +1252,31 @@ pub async fn reference_sections(
             hotkey.capture_screen.clone(),
             "Copy every screen".to_string(),
             refused.contains(&hotkey.capture_screen),
+        ),
+        (
+            shot_keys.record.clone(),
+            "Record screen".to_string(),
+            refused.contains(&shot_keys.record),
+        ),
+        (
+            shot_keys.last_region.clone(),
+            "Capture last region".to_string(),
+            refused.contains(&shot_keys.last_region),
+        ),
+        (
+            shot_keys.text.clone(),
+            "Extract text".to_string(),
+            refused.contains(&shot_keys.text),
+        ),
+        (
+            shot_keys.qr.clone(),
+            "Read QR code".to_string(),
+            refused.contains(&shot_keys.qr),
+        ),
+        (
+            shot_keys.scroll.clone(),
+            "Scrolling capture".to_string(),
+            refused.contains(&shot_keys.scroll),
         ),
     ];
 

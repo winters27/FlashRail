@@ -288,7 +288,8 @@ impl DictationService {
 
         self.disable_hotkey();
 
-        let listener = HotkeyListener::start(&core.threads, chord)?;
+        let listener =
+            HotkeyListener::start_with_pause(&core.threads, chord, Some(core.expander.clone()))?;
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
 

@@ -38,10 +38,14 @@ use flashrail_core::quicklinks::store::Quicklink;
 use flashrail_core::quicklinks::transfer::Summary as QuicklinkImportSummary;
 use flashrail_core::record::contract::{EncoderKind, MicList, ProbeResult, ProbeStatus};
 use flashrail_core::settings_index::Setting;
+use flashrail_core::snippets::expander::{
+    key_capture_channel, CapturedKey, KeyCaptureRx, KeyCaptureTx,
+};
 use flashrail_core::snippets::store::Snippet;
 use flashrail_core::snippets::transfer::Summary as SnippetImportSummary;
 use flashrail_core::status::{Surface, Trouble};
 use flashrail_core::store::updates::Standing as ExtensionUpdatesStanding;
+use flashrail_core::system_shortcuts::PrintScreenStatus;
 use flashrail_core::timing::Report as TimingReport;
 use flashrail_core::update::{Progress as UpdateProgress, UpdateState};
 use flashrail_core::weather::Place;
@@ -123,6 +127,22 @@ pub trait SettingsBrain: Send + Sync + 'static {
     fn probe_record_encoder(&self, retry: bool) -> Answer<ProbeResult>;
     fn screenshot_folders(&self) -> Answer<(String, String)>;
     fn is_recording_active(&self) -> Answer<bool>;
+    fn print_screen_status(&self) -> Answer<PrintScreenStatus>;
+    fn open_print_screen_settings(&self, uri: String) -> Answer<Result<(), String>>;
+    fn retry_hotkey_conflicts(&self) -> Answer<Vec<String>>;
+
+    /// Starts a foreground-scoped `WH_KEYBOARD_LL` hotkey capture session for
+    /// `hwnd` so Print Screen, media/browser keys, and already-bound hotkeys
+    /// record cleanly in Settings without firing old actions or Snipping Tool.
+    fn begin_hotkey_capture(&self, hwnd: isize) -> Option<(u64, KeyCaptureRx)> {
+        let _ = hwnd;
+        None
+    }
+
+    /// Ends the hotkey capture session returned by [`Self::begin_hotkey_capture`].
+    fn end_hotkey_capture(&self, session: u64) {
+        let _ = session;
+    }
 
     // ---------------------------------------------------- AI, Dictation & TTS
     fn ai_known(&self) -> Vec<AiOffer>;
@@ -323,7 +343,16 @@ impl SettingsBrain for CoreSettingsBrain {
 
     fn hotkey_conflicts(&self) -> Answer<Vec<String>> {
         let core = self.0;
-        let work = core.run(flashrail_core::commands::settings::hotkey_conflicts(core));
+        let work = core.run(async move {
+            // Flush one main-thread turn so any queued `hotkey_host::rebind` / `register`
+            // calls have already published their updated conflicts.
+            let (tx, rx) = async_channel::bounded::<()>(1);
+            core.shell.run_on_main(Box::new(move || {
+                let _ = tx.try_send(());
+            }));
+            let _ = rx.recv().await;
+            flashrail_core::commands::settings::hotkey_conflicts(core).await
+        });
         Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
     }
 
@@ -1002,6 +1031,41 @@ impl SettingsBrain for CoreSettingsBrain {
         let work = self.blocking(flashrail_core::commands::system::is_recording_active);
         Box::pin(async move { work.await.unwrap_or(false) })
     }
+
+    fn print_screen_status(&self) -> Answer<PrintScreenStatus> {
+        let work = self.blocking(flashrail_core::system_shortcuts::probe_print_screen_status);
+        Box::pin(async move { work.await.unwrap_or_default() })
+    }
+
+    fn open_print_screen_settings(&self, uri: String) -> Answer<Result<(), String>> {
+        let work = self.blocking(move |core| {
+            flashrail_core::system_shortcuts::open_print_screen_settings(core, &uri)
+        });
+        Box::pin(async move { work.await.unwrap_or(Err(STOPPING.into())) })
+    }
+
+    fn retry_hotkey_conflicts(&self) -> Answer<Vec<String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            flashrail_core::hotkey_host::retry_conflicts(core).await;
+            // Wait one main-thread turn so queued `register` calls publish their updated conflicts.
+            let (tx, rx) = async_channel::bounded::<()>(1);
+            core.shell.run_on_main(Box::new(move || {
+                let _ = tx.try_send(());
+            }));
+            let _ = rx.recv().await;
+            flashrail_core::commands::settings::hotkey_conflicts(core).await
+        });
+        Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
+    }
+
+    fn begin_hotkey_capture(&self, hwnd: isize) -> Option<(u64, KeyCaptureRx)> {
+        flashrail_core::snippets::expander::begin_key_capture(self.0, hwnd)
+    }
+
+    fn end_hotkey_capture(&self, session: u64) {
+        flashrail_core::snippets::expander::end_key_capture(self.0, session);
+    }
 }
 
 fn default_local_dictation_status() -> LocalSetupStatus {
@@ -1066,6 +1130,11 @@ pub enum SettingsCall {
     RestartForUpdate,
     ListRecordMics,
     ProbeRecordEncoder(bool),
+    PrintScreenStatus,
+    OpenPrintScreenSettings(String),
+    RetryHotkeyConflicts,
+    BeginHotkeyCapture(isize),
+    EndHotkeyCapture(u64),
 }
 
 /// Mutable in-memory state behind [`FakeSettingsBrain`].
@@ -1109,6 +1178,11 @@ pub struct FakeSettingsState {
     pub screenshot_default_folder: String,
     pub recordings_default_folder: String,
     pub recording_active: bool,
+    pub print_screen_status: PrintScreenStatus,
+    pub open_print_screen_error: Option<String>,
+    pub hook_capture_tx: Option<KeyCaptureTx>,
+    pub hook_capture_seq: u64,
+    pub hook_capture_active: Option<u64>,
     pub calls: Vec<SettingsCall>,
 }
 
@@ -1160,6 +1234,11 @@ impl Default for FakeSettingsState {
             screenshot_default_folder: r"C:\Users\test\Pictures\FlashRail".to_string(),
             recordings_default_folder: r"C:\Users\test\Videos\FlashRail".to_string(),
             recording_active: false,
+            print_screen_status: PrintScreenStatus::default(),
+            open_print_screen_error: None,
+            hook_capture_tx: None,
+            hook_capture_seq: 0,
+            hook_capture_active: None,
             calls: Vec::new(),
         }
     }
@@ -1203,6 +1282,37 @@ impl FakeSettingsBrain {
 
     pub fn set_conflicts(&self, conflicts: Vec<String>) {
         self.with_state(|s| s.conflicts = conflicts);
+    }
+
+    pub fn set_print_screen_status(&self, status: PrintScreenStatus) {
+        self.with_state(|s| s.print_screen_status = status);
+    }
+
+    /// Sends a simulated low-level hook key into the active `FakeSettingsBrain`
+    /// capture session (returns `true` if a session was active).
+    pub fn send_captured_key(
+        &self,
+        key: impl Into<String>,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        win: bool,
+    ) -> bool {
+        let key = key.into();
+        self.with_state(|s| {
+            let (Some(session), Some(tx)) = (s.hook_capture_active, s.hook_capture_tx.as_ref())
+            else {
+                return false;
+            };
+            tx.send(CapturedKey {
+                session,
+                key,
+                ctrl,
+                alt,
+                shift,
+                win,
+            })
+        })
     }
 }
 
@@ -1881,5 +1991,58 @@ impl SettingsBrain for FakeSettingsBrain {
     fn is_recording_active(&self) -> Answer<bool> {
         let active = self.with_state(|s| s.recording_active);
         Box::pin(std::future::ready(active))
+    }
+
+    fn print_screen_status(&self) -> Answer<PrintScreenStatus> {
+        let status = self.with_state(|s| {
+            s.calls.push(SettingsCall::PrintScreenStatus);
+            s.print_screen_status.clone()
+        });
+        Box::pin(std::future::ready(status))
+    }
+
+    fn open_print_screen_settings(&self, uri: String) -> Answer<Result<(), String>> {
+        let res = self.with_state(|s| {
+            s.calls.push(SettingsCall::OpenPrintScreenSettings(uri));
+            match s.open_print_screen_error.clone() {
+                Some(err) => Err(err),
+                None => Ok(()),
+            }
+        });
+        Box::pin(std::future::ready(res))
+    }
+
+    fn retry_hotkey_conflicts(&self) -> Answer<Vec<String>> {
+        let conflicts = self.with_state(|s| {
+            s.calls.push(SettingsCall::RetryHotkeyConflicts);
+            s.conflicts.clone()
+        });
+        Box::pin(std::future::ready(conflicts))
+    }
+
+    fn begin_hotkey_capture(&self, hwnd: isize) -> Option<(u64, KeyCaptureRx)> {
+        if hwnd == 0 {
+            return None;
+        }
+        let (tx, rx) = key_capture_channel();
+        let session = self.with_state(|s| {
+            s.calls.push(SettingsCall::BeginHotkeyCapture(hwnd));
+            s.hook_capture_seq += 1;
+            let id = s.hook_capture_seq;
+            s.hook_capture_active = Some(id);
+            s.hook_capture_tx = Some(tx);
+            id
+        });
+        Some((session, rx))
+    }
+
+    fn end_hotkey_capture(&self, session: u64) {
+        self.with_state(|s| {
+            s.calls.push(SettingsCall::EndHotkeyCapture(session));
+            if s.hook_capture_active == Some(session) {
+                s.hook_capture_active = None;
+                s.hook_capture_tx = None;
+            }
+        });
     }
 }

@@ -227,8 +227,28 @@ fn shell_start(request: &ShellStart) -> Result<(), PlatformError> {
 #[cfg(windows)]
 fn shell_open(target: &str) -> Result<(), PlatformError> {
     use windows::core::HSTRING;
+    use windows::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: balances a successful `CoInitializeEx` on this exact thread.
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    // SAFETY: `ShellExecuteW` (especially `ms-settings:` protocol activation) expects STA COM
+    // on worker threads; if the thread already belongs to another apartment (`RPC_E_CHANGED_MODE`),
+    // `hr.is_ok()` is false and `ComGuard` leaves that apartment untouched.
+    let _com = ComGuard(
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_ok(),
+    );
 
     // SAFETY: every pointer is a live wide string for the duration of the
     // call; a null owner window and a null verb are documented as allowed,

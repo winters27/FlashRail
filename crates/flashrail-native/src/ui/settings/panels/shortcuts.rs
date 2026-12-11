@@ -804,6 +804,15 @@ pub fn render(
         let e_replace = cx.entity().downgrade();
         let e_rm = cx.entity().downgrade();
         let start_key = rec_key.clone();
+        let clear_key = rec_key.clone();
+        let binding_note = view.recorder_note_for(rec_key.as_ref()).or_else(|| {
+            (!binding.accelerator.trim().is_empty()
+                && view
+                    .conflicts
+                    .iter()
+                    .any(|c| c.trim().eq_ignore_ascii_case(binding.accelerator.trim())))
+            .then(|| SharedString::from("Already used by another app"))
+        });
         let src_select_key = src_key.clone();
         let act_select_key = act_key.clone();
         let source_for_opts = binding.source.clone();
@@ -942,7 +951,7 @@ pub fn render(
                             &format!("shortcuts-binding-{idx}"),
                             &binding.accelerator,
                             is_rec,
-                            None,
+                            binding_note,
                             &t,
                             move |_, cx| {
                                 if let Some(v) = e_start.upgrade() {
@@ -959,6 +968,8 @@ pub fn render(
                             Some(Box::new(move |_, cx| {
                                 if let Some(v) = e_clear.upgrade() {
                                     v.update(cx, |view, cx| {
+                                        view.clear_recorder_note_for(clear_key.as_ref());
+                                        view.status_note = Some("Shortcut cleared".into());
                                         view.update_prefs_and_refresh(
                                             |p| {
                                                 if let Some(b) = p.bindings.get_mut(idx) {
@@ -1091,10 +1102,12 @@ pub fn render(
         let overridden = prefs.navigation.overrides.contains_key(&mv);
         let rec_key = SharedString::from(format!("{KEY_NAV_PREFIX}{idx}"));
         let is_rec = view.recording_key().is_some_and(|r| r.key == rec_key);
+        let nav_note = view.recorder_note_for(rec_key.as_ref());
         let e_start = cx.entity().downgrade();
         let e_cancel = cx.entity().downgrade();
         let e_clear = cx.entity().downgrade();
         let start_key = rec_key.clone();
+        let clear_nav_key = rec_key.clone();
 
         nav_rows.push(
             div()
@@ -1129,7 +1142,7 @@ pub fn render(
                     &format!("shortcuts-nav-{idx}"),
                     &chord,
                     is_rec,
-                    None,
+                    nav_note,
                     &t,
                     move |_, cx| {
                         if let Some(v) = e_start.upgrade() {
@@ -1147,6 +1160,8 @@ pub fn render(
                         Some(Box::new(move |_, cx| {
                             if let Some(v) = e_clear.upgrade() {
                                 v.update(cx, |view, cx| {
+                                    view.clear_recorder_note_for(clear_nav_key.as_ref());
+                                    view.status_note = Some("Restored default navigation key".into());
                                     view.update_prefs_and_refresh(
                                         |p| {
                                             p.navigation.overrides.remove(&mv);
@@ -1247,14 +1262,16 @@ pub fn render(
         let act_id = act.id.clone();
         let rec_key = SharedString::from(format!("{KEY_ACTION_PREFIX}{act_id}"));
         let is_rec = view.recording_key().is_some_and(|r| r.key == rec_key);
-        let conflict = act
-            .contested
-            .as_ref()
-            .map(|other| SharedString::from(format!("Clashes with {other}")));
+        let conflict = view.recorder_note_for(rec_key.as_ref()).or_else(|| {
+            act.contested
+                .as_ref()
+                .map(|other| SharedString::from(format!("Clashes with {other}")))
+        });
         let e_start = cx.entity().downgrade();
         let e_cancel = cx.entity().downgrade();
         let e_clear = cx.entity().downgrade();
         let start_key = rec_key.clone();
+        let clear_act_key = rec_key.clone();
         let clear_id = act_id.clone();
 
         action_rows.push(
@@ -1309,6 +1326,8 @@ pub fn render(
                         if let Some(v) = e_clear.upgrade() {
                             v.update(cx, |view, cx| {
                                 let id = clear_id.clone();
+                                view.clear_recorder_note_for(clear_act_key.as_ref());
+                                view.status_note = Some("Shortcut cleared".into());
                                 view.update_prefs_and_refresh(
                                     |p| {
                                         p.action_keys.overrides.insert(id, String::new());

@@ -11,7 +11,7 @@ use crate::ui::settings::controls::{
     key_recorder, notice_banner, section, segmented, toggle, SegmentedOption, ROW_PAD_X,
 };
 use crate::ui::settings::search::RowAnchor;
-use crate::ui::settings::SettingsView;
+use crate::ui::settings::{PostSaveRefresh, SettingsView};
 
 /// Key identifier used by the Summon hotkey `KeyRecorder`.
 pub const KEY_SUMMON: &str = "general.summon";
@@ -84,12 +84,14 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     // ----------------------------------------------------------------- Opening
     let win_key_on = prefs.hotkey.windows_key();
     let current_chord = prefs.hotkey.open_chords().next().unwrap_or("").to_string();
-    let summon_conflict = (!current_chord.is_empty()
-        && view
-            .conflicts
-            .iter()
-            .any(|c| c.eq_ignore_ascii_case(&current_chord)))
-    .then(|| SharedString::from("Already used by another app"));
+    let summon_conflict = view.recorder_note_for(KEY_SUMMON).or_else(|| {
+        (!current_chord.is_empty()
+            && view
+                .conflicts
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(&current_chord)))
+        .then(|| SharedString::from("Already used by another app"))
+    });
 
     let e_winkey = cx.entity().downgrade();
     let windows_key_row = view.row_anchor(
@@ -194,8 +196,11 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
                 Some(Box::new(move |_, cx| {
                     if let Some(v) = e_summon_clear.upgrade() {
                         v.update(cx, |view, cx| {
-                            view.update_prefs(
+                            view.clear_recorder_note_for(KEY_SUMMON);
+                            view.status_note = Some("Shortcut cleared".into());
+                            view.update_prefs_and_refresh(
                                 |p| p.hotkey.open.retain(|b| is_windows_key_tap(b)),
+                                PostSaveRefresh::Shortcuts,
                                 cx,
                             );
                         });
@@ -214,12 +219,14 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         .recording_key()
         .is_some_and(|r| r.key.as_ref() == KEY_SWITCHER);
     let switcher_chord = prefs.hotkey.switcher.clone();
-    let switcher_conflict = (!switcher_chord.is_empty()
-        && view
-            .conflicts
-            .iter()
-            .any(|c| c.eq_ignore_ascii_case(&switcher_chord)))
-    .then(|| SharedString::from("Already used by another app"));
+    let switcher_conflict = view.recorder_note_for(KEY_SWITCHER).or_else(|| {
+        (!switcher_chord.is_empty()
+            && view
+                .conflicts
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(&switcher_chord)))
+        .then(|| SharedString::from("Already used by another app"))
+    });
     let e_sw_start = cx.entity().downgrade();
     let e_sw_cancel = cx.entity().downgrade();
     let e_sw_clear = cx.entity().downgrade();
@@ -246,7 +253,13 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
             Some(Box::new(move |_, cx| {
                 if let Some(v) = e_sw_clear.upgrade() {
                     v.update(cx, |view, cx| {
-                        view.update_prefs(|p| p.hotkey.switcher.clear(), cx);
+                        view.clear_recorder_note_for(KEY_SWITCHER);
+                        view.status_note = Some("Shortcut cleared".into());
+                        view.update_prefs_and_refresh(
+                            |p| p.hotkey.switcher.clear(),
+                            PostSaveRefresh::Shortcuts,
+                            cx,
+                        );
                     });
                 }
             })),

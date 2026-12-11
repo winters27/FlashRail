@@ -28,14 +28,15 @@ use flashrail_core::presenter::Look;
 use flashrail_core::settings_index::Setting;
 use flashrail_core::status::Trouble;
 use flashrail_core::store::updates::Standing as ExtensionUpdatesStanding;
+use flashrail_core::system_shortcuts::PrintScreenStatus;
 use flashrail_core::update::{Progress as UpdateProgress, UpdateState};
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     canvas, deferred, div, img, linear_color_stop, linear_gradient, point, prelude::*, px, size,
     AnyElement, AnyWindowHandle, App, Bounds, BoxShadow, ClickEvent, Context, Div, ElementId,
     Entity, FocusHandle, Focusable, FontWeight, Hsla, KeystrokeEvent, MouseDownEvent, ScrollEvent,
-    ScrollHandle, SharedString, Subscription, TitlebarOptions, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowControlArea, WindowKind, WindowOptions,
+    ScrollHandle, SharedString, Subscription, Task, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind, WindowOptions,
 };
 
 use crate::ui::grain::{specks as grain_specks, Speck};
@@ -44,10 +45,10 @@ use crate::ui::icons::Icons;
 use crate::ui::material::{bevel, fringe as split_fringe, spill, Glow, Run};
 use crate::ui::settings::brain::SettingsBrain;
 use crate::ui::settings::controls::{
-    anchor_wrapper, capture_windows_chord, confirm_button, empty_state, focus_ring_shadows,
-    notice_banner, register_kbd_control, row, select_popover, sidebar_glyph, tag_last_kbd_anchor,
-    top_bevel_shadow, trouble_banner, validate_recorded_chord, KbdControls, OpenSelect,
-    RecorderOutcome, RowOffsets, ScopedKbdRegistry, SelectOption, TriggerBounds,
+    anchor_wrapper, capture_windows_chord, chord_parts, confirm_button, empty_state,
+    focus_ring_shadows, notice_banner, register_kbd_control, row, select_popover, sidebar_glyph,
+    tag_last_kbd_anchor, top_bevel_shadow, trouble_banner, validate_recorded_chord, KbdControls,
+    OpenSelect, RecorderOutcome, RowOffsets, ScopedKbdRegistry, SelectOption, TriggerBounds,
 };
 use crate::ui::settings::search::{search_settings, PanelId, RowAnchor, SearchMatch, SidebarGroup};
 use crate::ui::settings::tokens::{
@@ -211,6 +212,7 @@ pub fn open_settings_window(
             hwnd = crate::ui::hwnd_of(window).unwrap_or(0);
             cx.new(|cx| {
                 let mut view = SettingsView::new(view_brain, look, face, true, window, cx);
+                view.set_window_hwnd(hwnd);
                 view.set_loaded(loaded);
                 if let Some(sec) = initial_section.as_deref() {
                     view.navigate_deep_link(sec, window, cx);
@@ -366,6 +368,10 @@ pub struct SettingsView {
     last_select_choice: Option<(SharedString, SharedString)>,
     recording_key: Option<ActiveRecorder>,
     last_recorded: Option<RecorderOutcome>,
+    recorder_note: Option<(SharedString, SharedString)>,
+    window_hwnd: isize,
+    capture_session: Option<u64>,
+    capture_task: Option<Task<()>>,
     pub(crate) trigger_bounds: TriggerBounds,
 
     // Per-panel state (W9.2+)
@@ -383,6 +389,11 @@ pub struct SettingsView {
     pub(crate) screenshot_recording_active: bool,
     pub(crate) screenshot_default_folder: String,
     pub(crate) screenshot_recordings_default_folder: String,
+    pub(crate) screenshot_print_screen: PrintScreenStatus,
+    pub(crate) screenshot_print_screen_loaded: bool,
+    pub(crate) screenshot_print_screen_error: Option<SharedString>,
+    print_screen_probe_gen: u64,
+    clash_check_gen: u64,
 
     // Row scroll & highlight tracking (C1, M5, M6)
     scroll_handle: ScrollHandle,
@@ -411,6 +422,12 @@ pub struct SettingsView {
 impl Focusable for SettingsView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+impl Drop for SettingsView {
+    fn drop(&mut self) {
+        self.stop_hook_capture();
     }
 }
 
@@ -447,8 +464,14 @@ impl SettingsView {
 
         let activation_sub = cx.observe_window_activation(window, |view, window, cx| {
             guard("settings window activation", || {
-                if !window.is_window_active() && view.recording_key.is_some() {
-                    view.cancel_recording_key(cx);
+                if !window.is_window_active() {
+                    if view.recording_key.is_some() {
+                        view.cancel_recording_key(cx);
+                    }
+                } else if view.active == PanelId::Screenshot {
+                    view.screenshot_print_screen_error = None;
+                    view.refresh_print_screen_status(cx);
+                    view.retry_hotkey_conflicts(cx);
                 }
             })
         });
@@ -498,6 +521,10 @@ impl SettingsView {
             last_select_choice: None,
             recording_key: None,
             last_recorded: None,
+            recorder_note: None,
+            window_hwnd: 0,
+            capture_session: None,
+            capture_task: None,
             trigger_bounds: Rc::new(RefCell::new(HashMap::new())),
             panels,
             post_save_refresh: Vec::new(),
@@ -518,6 +545,11 @@ impl SettingsView {
             screenshot_recording_active: false,
             screenshot_default_folder: String::new(),
             screenshot_recordings_default_folder: String::new(),
+            screenshot_print_screen: PrintScreenStatus::default(),
+            screenshot_print_screen_loaded: false,
+            screenshot_print_screen_error: None,
+            print_screen_probe_gen: 0,
+            clash_check_gen: 0,
             icons: Icons::default(),
             grain: None,
             key_reader: crate::ui::launcher::key_input,
@@ -551,6 +583,43 @@ impl SettingsView {
     /// Records which bundled fonts loaded so live font switches pick the right face.
     pub fn set_loaded(&mut self, loaded: Loaded) {
         self.loaded = loaded;
+    }
+
+    /// Stores the OS window handle used to scope low-level hotkey capture to this Settings window.
+    pub fn set_window_hwnd(&mut self, hwnd: isize) {
+        self.window_hwnd = hwnd;
+    }
+
+    /// Inline validation or clash note targeted at `key_id`, shown right under its `KeyRecorder`.
+    pub(crate) fn recorder_note_for(&self, key_id: &str) -> Option<SharedString> {
+        self.recorder_note
+            .as_ref()
+            .filter(|(k, _)| k.as_ref() == key_id)
+            .map(|(_, msg)| msg.clone())
+    }
+
+    /// Clears any inline clash/validation note on `key_id` and invalidates in-flight clash checks.
+    pub(crate) fn clear_recorder_note_for(&mut self, key_id: &str) {
+        self.clash_check_gen = self.clash_check_gen.wrapping_add(1);
+        if self
+            .recorder_note
+            .as_ref()
+            .is_some_and(|(k, _)| k.as_ref() == key_id)
+        {
+            self.recorder_note = None;
+        }
+    }
+
+    /// Last inline error from opening Windows' Print Screen settings page (for tests).
+    pub fn screenshot_print_screen_error(&self) -> Option<&str> {
+        self.screenshot_print_screen_error.as_deref()
+    }
+
+    fn stop_hook_capture(&mut self) {
+        self.capture_task = None;
+        if let Some(session) = self.capture_session.take() {
+            self.brain.end_hotkey_capture(session);
+        }
     }
 
     /// Active visual tokens (for headless tests asserting live theme re-skinning).
@@ -732,6 +801,7 @@ impl SettingsView {
             .position(|o| o.value == selected)
             .unwrap_or(0);
         self.recording_key = None;
+        self.stop_hook_capture();
         self.open_select = Some(OpenSelect {
             key,
             options,
@@ -944,7 +1014,10 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Option<SharedString> {
         let mut note: Option<SharedString> = match outcome {
-            RecorderOutcome::Recorded(chord) => Some(format!("Recorded {chord}").into()),
+            RecorderOutcome::Recorded(chord) => {
+                let pretty = chord_parts(chord).join(" + ");
+                Some(format!("Recorded {pretty}").into())
+            }
             RecorderOutcome::Reset => Some("Shortcut reset to default".into()),
             RecorderOutcome::Clear => Some("Shortcut cleared".into()),
             _ => None,
@@ -1464,6 +1537,9 @@ impl SettingsView {
                                         match refresh {
                                             PostSaveRefresh::Shortcuts => {
                                                 panels::refresh_shortcuts(view, cx);
+                                                if view.active_panel() == PanelId::Screenshot {
+                                                    view.refresh_print_screen_status(cx);
+                                                }
                                             }
                                             PostSaveRefresh::Dictation => {
                                                 panels::refresh_dictation(view, cx);
@@ -1798,6 +1874,8 @@ impl SettingsView {
         })
         .detach();
 
+        self.refresh_print_screen_status(cx);
+
         if !self.screenshot_mics_loading
             && self.screenshot_mics.is_none()
             && self.screenshot_mics_error.is_none()
@@ -1843,6 +1921,221 @@ impl SettingsView {
             })
             .detach();
         }
+    }
+
+    /// Refreshes live Windows Print Screen ownership and competing screenshot tools,
+    /// discarding out-of-order responses via `print_screen_probe_gen`.
+    pub fn refresh_print_screen_status(&mut self, cx: &mut Context<Self>) {
+        self.print_screen_probe_gen = self.print_screen_probe_gen.wrapping_add(1);
+        let gen = self.print_screen_probe_gen;
+        let fut = self.brain.print_screen_status();
+        cx.spawn(async move |weak, cx| {
+            polled("settings screenshot print screen status", async move {
+                let status = fut.await;
+                let _ = weak.update(cx, |view, cx| {
+                    if view.print_screen_probe_gen != gen {
+                        return;
+                    }
+                    let changed = !view.screenshot_print_screen_loaded
+                        || view.screenshot_print_screen != status;
+                    view.screenshot_print_screen = status;
+                    view.screenshot_print_screen_loaded = true;
+                    if changed {
+                        cx.notify();
+                    }
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// Re-attempts `RegisterHotKey` for refused bindings (e.g. after returning from Windows
+    /// Settings) and refreshes `self.conflicts`.
+    pub fn retry_hotkey_conflicts(&mut self, cx: &mut Context<Self>) {
+        let fut = self.brain.retry_hotkey_conflicts();
+        cx.spawn(async move |weak, cx| {
+            polled("settings retry hotkey conflicts", async move {
+                let conflicts = fut.await;
+                let _ = weak.update(cx, |view, cx| {
+                    if view.conflicts != conflicts {
+                        view.conflicts = conflicts;
+                        cx.notify();
+                    }
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// Candidate `KeyOwner.does` labels corresponding to `key_id` itself so clash checks never
+    /// report a newly recorded shortcut as clashing with itself.
+    fn self_owner_labels(&self, key_id: &str) -> Vec<String> {
+        if key_id == panels::general::KEY_SUMMON {
+            vec![
+                "Summon the launcher".to_string(),
+                "Open FlashRail".to_string(),
+            ]
+        } else if key_id == panels::general::KEY_SWITCHER {
+            vec!["Open the window switcher".to_string()]
+        } else if key_id == panels::screenshot::KEY_CAPTURE {
+            vec!["Take a screenshot".to_string()]
+        } else if key_id == panels::screenshot::KEY_CAPTURE_SCREEN {
+            vec!["Copy every screen".to_string()]
+        } else if key_id == panels::screenshot::KEY_RECORD {
+            vec!["Record screen".to_string()]
+        } else if key_id == panels::screenshot::KEY_LAST_REGION {
+            vec!["Capture last region".to_string()]
+        } else if key_id == panels::screenshot::KEY_TEXT {
+            vec!["Extract text".to_string()]
+        } else if key_id == panels::screenshot::KEY_QR {
+            vec!["Read QR code".to_string()]
+        } else if key_id == panels::screenshot::KEY_SCROLL {
+            vec!["Scrolling capture".to_string()]
+        } else if let Some(rest) = key_id.strip_prefix(panels::shortcuts::KEY_NAV_PREFIX) {
+            rest.parse::<usize>()
+                .ok()
+                .and_then(|idx| Move::ALL.get(idx))
+                .map(|mv| vec![mv.title().to_string()])
+                .unwrap_or_default()
+        } else if let Some(act_id) = key_id.strip_prefix(panels::shortcuts::KEY_ACTION_PREFIX) {
+            let mut out = vec![act_id.to_string()];
+            if let Some(act) = self.panels.action_shortcuts.iter().find(|a| a.id == act_id) {
+                out.push(act.title.clone());
+            }
+            out
+        } else if let Some(rest) = key_id.strip_prefix(panels::shortcuts::KEY_BINDING_PREFIX) {
+            let Some(binding) = rest.parse::<usize>().ok().and_then(|i| self.prefs.bindings.get(i))
+            else {
+                return Vec::new();
+            };
+            let mut base = vec![binding.action.clone()];
+            if binding.action == flashrail_core::bindings::PANEL {
+                base.push("Open the Action Panel".to_string());
+            } else if binding.action == flashrail_core::bindings::PRIMARY {
+                base.push("Run the first action".to_string());
+            } else {
+                if let Some(row) = self
+                    .panels
+                    .index_page
+                    .rows
+                    .iter()
+                    .find(|r| r.id == binding.action)
+                {
+                    base.push(row.title.clone());
+                }
+                if let Some(act) = self
+                    .panels
+                    .action_shortcuts
+                    .iter()
+                    .find(|a| a.id == binding.action)
+                {
+                    base.push(act.title.clone());
+                }
+            }
+            match binding.argument.as_deref() {
+                Some(arg) => base.into_iter().map(|what| format!("{what}: {arg}")).collect(),
+                None => base,
+            }
+        } else if let Some(cmd_id) = key_id.strip_prefix(panels::advanced::KEY_INDEX_CMD_PREFIX) {
+            let mut out = vec![cmd_id.to_string(), "Run the first action".to_string()];
+            if let Some(row) = self.panels.index_page.rows.iter().find(|r| r.id == cmd_id) {
+                out.push(row.title.clone());
+            }
+            out
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Checks `key_owners` for `chord`, excluding the binding `key_id` itself so editing a
+    /// shortcut never triggers a false self-clash, and surfaces any real clash inline on `key_id`.
+    fn spawn_clash_check(&mut self, key_id: SharedString, chord: String, cx: &mut Context<Self>) {
+        self.clash_check_gen = self.clash_check_gen.wrapping_add(1);
+        let gen = self.clash_check_gen;
+        let self_labels = self.self_owner_labels(key_id.as_ref());
+        let brain = self.brain.clone();
+        let pretty = chord_parts(&chord).join(" + ");
+        cx.spawn(async move |weak, cx| {
+            polled("settings key_owners clash check", async move {
+                if let Ok(owners) = brain.key_owners(chord).await {
+                    let mut skipped_self = false;
+                    let names: Vec<String> = owners
+                        .into_iter()
+                        .filter(|o| {
+                            if !skipped_self
+                                && self_labels
+                                    .iter()
+                                    .any(|label| o.does.eq_ignore_ascii_case(label))
+                            {
+                                skipped_self = true;
+                                return false;
+                            }
+                            true
+                        })
+                        .map(|o| format!("{} ({})", o.does, o.section))
+                        .collect();
+                    if !names.is_empty() {
+                        let warning: SharedString =
+                            format!("{pretty} is also bound to: {}", names.join(", ")).into();
+                        let _ = weak.update(cx, |view, cx| {
+                            if view.clash_check_gen != gen {
+                                return;
+                            }
+                            view.status_note = Some(warning.clone());
+                            view.recorder_note = Some((key_id.clone(), warning));
+                            cx.notify();
+                        });
+                    }
+                }
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// Binds Screenshot capture (`prefs.hotkey.capture`) directly to `PrintScreen`.
+    pub fn use_print_screen_for_capture(&mut self, cx: &mut Context<Self>) {
+        if !self.prefs_loaded {
+            return;
+        }
+        self.recording_key = None;
+        self.stop_hook_capture();
+        self.recorder_note = None;
+        self.last_recorded = Some(RecorderOutcome::Recorded("PrintScreen".to_string()));
+        self.status_note = Some("Screenshot hotkey set to PrtSc".into());
+        self.update_prefs_and_refresh(
+            |p| p.hotkey.capture = "PrintScreen".to_string(),
+            PostSaveRefresh::Shortcuts,
+            cx,
+        );
+        self.spawn_clash_check(
+            panels::screenshot::KEY_CAPTURE.into(),
+            "PrintScreen".to_string(),
+            cx,
+        );
+    }
+
+    /// Opens the exact Windows Settings page holding the Print Screen switch.
+    pub fn open_windows_print_screen_settings(&mut self, cx: &mut Context<Self>) {
+        let uri = self.screenshot_print_screen.page_uri.clone();
+        self.screenshot_print_screen_error = None;
+        cx.notify();
+        let fut = self.brain.open_print_screen_settings(uri);
+        cx.spawn(async move |weak, cx| {
+            polled("settings open windows print screen page", async move {
+                let res = fut.await;
+                if let Err(err) = res {
+                    let _ = weak.update(cx, |view, cx| {
+                        view.screenshot_print_screen_error = Some(err.into());
+                        cx.notify();
+                    });
+                }
+            })
+            .await
+        })
+        .detach();
     }
 
     /// Re-runs the hardware encoder probe after clearing its cache (`ProbeRetry` "Try again").
@@ -2303,16 +2596,56 @@ impl SettingsView {
     /// Starts a Tier-1 `KeyRecorder` capture session (for panels and tests).
     pub fn start_recording_key(&mut self, key: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.open_select = None;
+        self.clash_check_gen = self.clash_check_gen.wrapping_add(1);
+        self.recorder_note = None;
         self.recording_key = Some(ActiveRecorder {
             key: key.into(),
             last_outcome: None,
         });
+        // Replace any prior capture session in-place without calling `end_hotkey_capture`
+        // (and thus `stop()`) first, avoiding a stop->arm race when switching recorders.
+        self.capture_task = None;
+        if let Some((session, mut rx)) = self.brain.begin_hotkey_capture(self.window_hwnd) {
+            self.capture_session = Some(session);
+            self.capture_task = Some(cx.spawn(async move |weak, cx| {
+                polled("settings hook key capture", async move {
+                    while let Some(captured) = rx.recv().await {
+                        let input = KeyInput {
+                            key: captured.key,
+                            ctrl: captured.ctrl,
+                            alt: captured.alt,
+                            shift: captured.shift,
+                            meta: captured.win,
+                            ..Default::default()
+                        };
+                        let keep_going = weak
+                            .update(cx, |view, cx| {
+                                if view.capture_session != Some(captured.session) {
+                                    return false;
+                                }
+                                view.handle_recorded_input(&input, cx);
+                                view.recording_key.is_some()
+                            })
+                            .unwrap_or(false);
+                        if !keep_going {
+                            break;
+                        }
+                    }
+                })
+                .await
+            }));
+        } else if let Some(prev) = self.capture_session.take() {
+            self.brain.end_hotkey_capture(prev);
+        }
         cx.notify();
     }
 
     /// Cancels an active `KeyRecorder` capture session (on Esc, outside click,
     /// or window blur per M4).
     pub fn cancel_recording_key(&mut self, cx: &mut Context<Self>) {
+        self.stop_hook_capture();
+        self.clash_check_gen = self.clash_check_gen.wrapping_add(1);
+        self.recorder_note = None;
         if self.recording_key.take().is_some() {
             self.last_recorded = Some(RecorderOutcome::Cancel);
             self.status_note = Some("Shortcut recording cancelled".into());
@@ -2323,6 +2656,7 @@ impl SettingsView {
     /// Opens a `Select` popover overlay (for panels and tests).
     pub fn show_select(&mut self, select: OpenSelect, cx: &mut Context<Self>) {
         self.recording_key = None;
+        self.stop_hook_capture();
         self.open_select = Some(select);
         cx.notify();
     }
@@ -2488,6 +2822,11 @@ impl SettingsView {
         self.drawer_open = false;
         self.open_select = None;
         self.recording_key = None;
+        self.stop_hook_capture();
+        self.clash_check_gen = self.clash_check_gen.wrapping_add(1);
+        self.recorder_note = None;
+        self.status_note = None;
+        self.screenshot_print_screen_error = None;
         self.reset_armed = None;
         self.reset_undo = None;
         self.armed_action = None;
@@ -2790,6 +3129,8 @@ impl SettingsView {
             return (None, None);
         }
         self.closed = true;
+        self.recording_key = None;
+        self.stop_hook_capture();
         if self.prefs_loaded {
             self.stage_websearch_custom_url(cx);
             self.stage_weather_place(cx);
@@ -2833,6 +3174,67 @@ impl SettingsView {
         (in_flight_wait, final_save)
     }
 
+    /// Processes one captured key input while a `KeyRecorder` is armed (shared by both
+    /// GPUI's `intercept_keystrokes` and the Windows `WH_KEYBOARD_LL` capture channel).
+    fn handle_recorded_input(&mut self, input: &KeyInput, cx: &mut Context<Self>) -> bool {
+        let Some(mut active) = self.recording_key.take() else {
+            return false;
+        };
+        let key_lower = input.key.to_ascii_lowercase();
+        let outcome = capture_windows_chord(input);
+        match outcome {
+            RecorderOutcome::Pending => {
+                if active.key.as_ref() == panels::general::KEY_SUMMON
+                    && matches!(key_lower.as_str(), "meta" | "super" | "platform" | "win")
+                    && !input.ctrl
+                    && !input.alt
+                    && !input.shift
+                {
+                    let hint: SharedString =
+                        "Use the Windows key toggle above to open FlashRail with the Windows key."
+                            .into();
+                    self.status_note = Some(hint.clone());
+                    self.recorder_note = Some((active.key.clone(), hint));
+                }
+                self.recording_key = Some(active);
+            }
+            RecorderOutcome::Cancel => {
+                self.stop_hook_capture();
+                self.recorder_note = None;
+                self.last_recorded = Some(RecorderOutcome::Cancel);
+                self.status_note = Some("Shortcut recording cancelled".into());
+            }
+            RecorderOutcome::Recorded(ref chord) => {
+                if let Err(why) = validate_recorded_chord(active.key.as_ref(), chord) {
+                    let msg: SharedString = why.into();
+                    self.status_note = Some(msg.clone());
+                    self.recorder_note = Some((active.key.clone(), msg));
+                    self.recording_key = Some(active);
+                } else {
+                    self.stop_hook_capture();
+                    self.recorder_note = None;
+                    let recorded_chord = chord.clone();
+                    let target_key = active.key.clone();
+                    active.last_outcome = Some(outcome.clone());
+                    self.last_recorded = Some(outcome.clone());
+                    self.status_note =
+                        self.apply_recorded_key(active.key.as_ref(), &outcome, cx);
+                    self.spawn_clash_check(target_key, recorded_chord, cx);
+                }
+            }
+            RecorderOutcome::Reset | RecorderOutcome::Clear => {
+                self.stop_hook_capture();
+                self.clash_check_gen = self.clash_check_gen.wrapping_add(1);
+                self.recorder_note = None;
+                active.last_outcome = Some(outcome.clone());
+                self.last_recorded = Some(outcome.clone());
+                self.status_note = self.apply_recorded_key(active.key.as_ref(), &outcome, cx);
+            }
+        }
+        cx.notify();
+        true
+    }
+
     /// 5-tier deterministic Settings keyboard dispatch (M3, m4):
     /// 1. Active `KeyRecorder` (consumes ALL chords, Esc cancels, Backspace resets, Delete clears).
     /// 2. Open `Select` popover (Up/Down/Enter/Space/Esc).
@@ -2848,72 +3250,14 @@ impl SettingsView {
         let input = (self.key_reader)(event);
         let key_lower = input.key.to_ascii_lowercase();
 
-        // Tier 1: Active KeyRecorder consumes ALL keystrokes (including Ctrl+W / Ctrl+F / /).
-        if let Some(mut active) = self.recording_key.take() {
-            let outcome = capture_windows_chord(&input);
-            match outcome {
-                RecorderOutcome::Pending => {
-                    if active.key.as_ref() == panels::general::KEY_SUMMON
-                        && matches!(key_lower.as_str(), "meta" | "super" | "platform" | "win")
-                        && !input.ctrl
-                        && !input.alt
-                        && !input.shift
-                    {
-                        self.status_note = Some(
-                            "Use the Windows key toggle above to open FlashRail with the Windows key."
-                                .into(),
-                        );
-                    }
-                    self.recording_key = Some(active);
-                }
-                RecorderOutcome::Cancel => {
-                    self.last_recorded = Some(RecorderOutcome::Cancel);
-                    self.status_note = Some("Shortcut recording cancelled".into());
-                }
-                RecorderOutcome::Recorded(ref chord) => {
-                    if let Err(why) = validate_recorded_chord(active.key.as_ref(), chord) {
-                        self.status_note = Some(why.into());
-                        self.recording_key = Some(active);
-                    } else {
-                        let recorded_chord = chord.clone();
-                        active.last_outcome = Some(outcome.clone());
-                        self.last_recorded = Some(outcome.clone());
-                        self.status_note =
-                            self.apply_recorded_key(active.key.as_ref(), &outcome, cx);
-                        // Ask Core which actions/keys already own this chord so clashes warn clearly.
-                        let brain = self.brain.clone();
-                        cx.spawn(async move |weak, cx| {
-                            polled("settings key_owners clash check", async move {
-                                if let Ok(owners) = brain.key_owners(recorded_chord.clone()).await {
-                                    if !owners.is_empty() {
-                                        let names: Vec<String> = owners
-                                            .into_iter()
-                                            .map(|o| format!("{} ({})", o.does, o.section))
-                                            .collect();
-                                        let warning = format!(
-                                            "{recorded_chord} is also bound to: {}",
-                                            names.join(", ")
-                                        );
-                                        let _ = weak.update(cx, |view, cx| {
-                                            view.status_note = Some(warning.into());
-                                            cx.notify();
-                                        });
-                                    }
-                                }
-                            })
-                            .await
-                        })
-                        .detach();
-                    }
-                }
-                RecorderOutcome::Reset | RecorderOutcome::Clear => {
-                    active.last_outcome = Some(outcome.clone());
-                    self.last_recorded = Some(outcome.clone());
-                    self.status_note = self.apply_recorded_key(active.key.as_ref(), &outcome, cx);
-                }
+        // Tier 1: Active KeyRecorder consumes keystrokes (except reserved OS switch/close keys).
+        if self.recording_key.is_some() {
+            if (key_lower == "tab" && (input.alt || input.meta))
+                || (key_lower == "f4" && input.alt && !input.ctrl && !input.meta)
+            {
+                return false;
             }
-            cx.notify();
-            return true;
+            return self.handle_recorded_input(&input, cx);
         }
 
         // Tier 2: Open Select popover consumes Up/Down/Enter/Space/Esc and

@@ -291,6 +291,8 @@ pub fn render(
             let id_hide = cmd_id.clone();
             let next_hidden = !row.hidden;
             let rk_start = rec_key.clone();
+            let rk_clear = rec_key.clone();
+            let cmd_note = view.recorder_note_for(rec_key.as_str());
             let id_clear_hk = cmd_id.clone();
 
             let e_open_al = cx.entity().downgrade();
@@ -387,7 +389,7 @@ pub fn render(
                                         &format!("adv-hk-{idx}"),
                                         &cur_hotkey,
                                         recording,
-                                        None,
+                                        cmd_note,
                                         &t,
                                         move |_, cx| {
                                             let rk = rk_start.clone();
@@ -406,8 +408,11 @@ pub fn render(
                                         })),
                                         Some(Box::new(move |_, cx| {
                                             let id = id_clear_hk.clone();
+                                            let rk = rk_clear.clone();
                                             if let Some(v) = e_hk_clear.upgrade() {
                                                 v.update(cx, |view, cx| {
+                                                    view.clear_recorder_note_for(rk.as_str());
+                                                    view.status_note = Some("Shortcut cleared".into());
                                                     panels::save_command_hotkey(
                                                         view,
                                                         id,

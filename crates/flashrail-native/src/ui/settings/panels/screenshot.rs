@@ -10,17 +10,18 @@ use flashrail_core::preferences::{
     RecordQuality, RecordSize, SwitchKey,
 };
 use flashrail_core::record::contract::{EncoderKind, ProbeStatus};
-use gpui_kit::{div, prelude::*, px, rgb, ClickEvent, Context, Div, Hsla, SharedString};
+use flashrail_core::system_shortcuts::is_plain_print_screen;
+use gpui_kit::{div, prelude::*, px, rgb, ClickEvent, Context, Div, FontWeight, Hsla, SharedString};
 
 use crate::ui::guard::guard;
 use crate::ui::settings::controls::{
-    disclosure_group, disclosure_row, key_recorder, notice_banner, section, segmented,
-    select_trigger, spectral_slider, text_field, toggle, SegmentedOption, SelectOption,
-    CONTROL_RADIUS,
+    disclosure_group, disclosure_row, key_recorder, notice_banner, register_kbd_control, section,
+    section_with_footer, segmented, select_trigger, spectral_slider, text_field, toggle,
+    top_bevel_shadow, SegmentedOption, SelectOption, CONTROL_RADIUS,
 };
 use crate::ui::settings::search::RowAnchor;
-use crate::ui::settings::tokens::CONTROL_HEIGHT;
-use crate::ui::settings::SettingsView;
+use crate::ui::settings::tokens::{CONTROL_HEIGHT, ROW_PAD_X, SECTION_RADIUS};
+use crate::ui::settings::{PostSaveRefresh, SettingsView};
 
 /// KeyRecorder identifier for area screenshot hotkey (`prefs.hotkey.capture`).
 pub const KEY_CAPTURE: &str = "screenshot.capture";
@@ -78,16 +79,27 @@ const MARKUP_SWATCHES: [ColourSwatch; 6] = [
     },
 ];
 
-fn conflict_for(view: &SettingsView, accelerator: &str) -> Option<SharedString> {
-    if accelerator.trim().is_empty() {
+fn conflict_for(view: &SettingsView, key_const: &str, accelerator: &str) -> Option<SharedString> {
+    if let Some(note) = view.recorder_note_for(key_const) {
+        return Some(note);
+    }
+    let trimmed = accelerator.trim();
+    if trimmed.is_empty() {
         return None;
     }
-    let needle = accelerator.to_ascii_lowercase();
+    // Plain Print Screen conflicts are already explained with live Windows/rival detail
+    // in the Print Screen & Snipping Tool band directly below Shortcuts.
+    if is_plain_print_screen(trimmed)
+        && view.screenshot_print_screen_loaded
+        && (view.screenshot_print_screen.windows_takes_print_screen
+            || view.screenshot_print_screen.rival.is_some())
+    {
+        return None;
+    }
     view.conflicts
         .iter()
-        .find(|c| c.to_ascii_lowercase().contains(&needle))
-        .cloned()
-        .map(SharedString::from)
+        .any(|c| c.trim().eq_ignore_ascii_case(trimmed))
+        .then(|| SharedString::from("Already used by another app"))
 }
 
 fn encoder_label(kind: EncoderKind) -> &'static str {
@@ -1497,7 +1509,7 @@ pub fn render(
                       key_const: &'static str,
                       accel: &str,
                       clear_fn: fn(&mut flashrail_core::preferences::Preferences)| {
-        let conflict = conflict_for(view, accel);
+        let conflict = conflict_for(view, key_const, accel);
         let rec_active = view
             .recording_key()
             .is_some_and(|r| r.key.as_ref() == key_const);
@@ -1527,7 +1539,13 @@ pub fn render(
                 Some(Box::new(move |_, cx| {
                     if let Some(v) = e_clear.upgrade() {
                         v.update(cx, |view, cx| {
-                            view.update_prefs(clear_fn, cx);
+                            view.clear_recorder_note_for(key_const);
+                            view.status_note = Some("Shortcut cleared".into());
+                            view.update_prefs_and_refresh(
+                                clear_fn,
+                                PostSaveRefresh::Shortcuts,
+                                cx,
+                            );
                         });
                     }
                 })),
@@ -1611,25 +1629,296 @@ pub fn render(
         qr_key_row.into_any_element(),
         scroll_key_row.into_any_element(),
     ];
-    if hotkey.capture.trim().eq_ignore_ascii_case("PrintScreen") {
-        shortcut_rows.push(
-            div()
-                .w_full()
-                .px(px(14.0))
-                .py(px(10.0))
-                .child(notice_banner(
-                    "Windows may open Snipping Tool on Print Screen. Turn off 'Use the Print Screen key to open screen capture' in Windows Accessibility > Keyboard settings so FlashRail receives it cleanly.",
-                    false,
-                    &t,
-                ))
-                .into_any_element(),
-        );
+
+    let uses_print_screen = [
+        hotkey.capture.as_str(),
+        hotkey.capture_screen.as_str(),
+        shot_keys.record.as_str(),
+        shot_keys.last_region.as_str(),
+        shot_keys.text.as_str(),
+        shot_keys.qr.as_str(),
+        shot_keys.scroll.as_str(),
+    ]
+    .into_iter()
+    .any(is_plain_print_screen);
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum CardTone {
+        Healthy,
+        Info,
+        Warning,
+        Danger,
     }
 
-    let shortcuts_section = section(
+    let ps = &view.screenshot_print_screen;
+    let ps_loaded = view.screenshot_print_screen_loaded;
+    let ps_err = view.screenshot_print_screen_error.as_ref();
+    let (ps_detail, ps_detail_color, ps_tone): (String, Hsla, CardTone) = if !ps_loaded {
+        (
+            "Checking Windows Print Screen setting...".to_string(),
+            t.text_secondary,
+            if ps_err.is_some() {
+                CardTone::Danger
+            } else {
+                CardTone::Info
+            },
+        )
+    } else if uses_print_screen {
+        match (ps.windows_takes_print_screen, ps.rival.as_deref()) {
+            (true, Some(rival)) => (
+                format!(
+                    "Windows and {rival} both want Print Screen. Turn off \"{}\".",
+                    ps.switch_name
+                ),
+                t.warning_text,
+                if ps_err.is_some() {
+                    CardTone::Danger
+                } else {
+                    CardTone::Warning
+                },
+            ),
+            (true, None) => (
+                format!(
+                    "Windows opens the Snipping Tool. Turn off \"{}\".",
+                    ps.switch_name
+                ),
+                t.warning_text,
+                if ps_err.is_some() {
+                    CardTone::Danger
+                } else {
+                    CardTone::Warning
+                },
+            ),
+            (false, Some(rival)) => (
+                format!(
+                    "{rival} is running and wants Print Screen too. Quit it or change its shortcut to use FlashRail's."
+                ),
+                t.warning_text,
+                if ps_err.is_some() {
+                    CardTone::Danger
+                } else {
+                    CardTone::Warning
+                },
+            ),
+            (false, None) => (
+                format!(
+                    "FlashRail has Print Screen. \"{}\" is off.",
+                    ps.switch_name
+                ),
+                t.text_secondary,
+                if ps_err.is_some() {
+                    CardTone::Danger
+                } else {
+                    CardTone::Healthy
+                },
+            ),
+        }
+    } else {
+        match (ps.windows_takes_print_screen, ps.rival.as_deref()) {
+            (true, None) => (
+                format!(
+                    "Press Print Screen in any shortcut above or use the button below, then turn off \"{}\".",
+                    ps.switch_name
+                ),
+                t.text_secondary,
+                if ps_err.is_some() {
+                    CardTone::Danger
+                } else {
+                    CardTone::Info
+                },
+            ),
+            (true, Some(rival)) => (
+                format!(
+                    "{rival} is running and \"{}\" is on. Press Print Screen above or use the button below, then turn off the Windows switch.",
+                    ps.switch_name
+                ),
+                t.warning_text,
+                if ps_err.is_some() {
+                    CardTone::Danger
+                } else {
+                    CardTone::Warning
+                },
+            ),
+            (false, Some(rival)) => (
+                format!(
+                    "{rival} is running and may use Print Screen. Press Print Screen above or use the button below."
+                ),
+                t.warning_text,
+                if ps_err.is_some() {
+                    CardTone::Danger
+                } else {
+                    CardTone::Warning
+                },
+            ),
+            (false, None) => (
+                "Windows Snipping Tool is off. Press Print Screen in any shortcut above, or set Screenshot hotkey below."
+                    .to_string(),
+                t.text_secondary,
+                if ps_err.is_some() {
+                    CardTone::Danger
+                } else {
+                    CardTone::Info
+                },
+            ),
+        }
+    };
+
+    let (band_bg, dot_color) = match ps_tone {
+        CardTone::Healthy => (t.disclosure_bg, t.success_accent),
+        CardTone::Info => (t.disclosure_bg, t.info_dot),
+        CardTone::Warning => (t.warning_fill, t.warning_accent),
+        CardTone::Danger => (t.danger_fill, t.danger_accent),
+    };
+
+    // Fixed left-aligned bottom action row so "Open Windows Settings" never teleports
+    // across the band when toggling Print Screen on or off, with genuine surface lift
+    // off the recessed well on both Dark and Frost Light.
+    let mut ps_actions = div()
+        .w_full()
+        .pt(px(4.0))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.0));
+    if !uses_print_screen {
+        let e_use_prtsc = cx.entity().downgrade();
+        let use_cb = std::rc::Rc::new(move |_window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+            if let Some(v) = e_use_prtsc.upgrade() {
+                v.update(cx, |view, cx| view.use_print_screen_for_capture(cx));
+            }
+        });
+        let use_kbd = use_cb.clone();
+        let kbd_focused = register_kbd_control(Some(use_kbd), None);
+        let primary_bg = if t.light { t.nav_pill } else { t.accent };
+        let primary_fg: Hsla = if t.light { t.section_bg } else { t.accent_text };
+        let mut btn = div()
+            .id("screenshot-use-printscreen")
+            .h(px(CONTROL_HEIGHT))
+            .px(px(12.0))
+            .rounded(px(CONTROL_RADIUS))
+            .bg(primary_bg)
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(primary_fg)
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .on_click(move |_: &ClickEvent, window, cx| {
+                guard("settings use print screen click", || use_cb(window, cx))
+            })
+            .child("Set Screenshot to Print Screen");
+        if kbd_focused {
+            btn = btn.shadow(crate::ui::settings::controls::focus_ring_shadows(&t));
+        }
+        ps_actions = ps_actions.child(btn);
+    }
+    {
+        let e_open_win = cx.entity().downgrade();
+        let open_cb =
+            std::rc::Rc::new(move |_window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+                if let Some(v) = e_open_win.upgrade() {
+                    v.update(cx, |view, cx| view.open_windows_print_screen_settings(cx));
+                }
+            });
+        let open_kbd = open_cb.clone();
+        let kbd_focused = register_kbd_control(Some(open_kbd), None);
+        // Lifted fill off the recessed footer band on both Frost Light (#FFFFFF on #F6F7F9)
+        // and Dark (#27272E on #1B1B20).
+        let sec_bg = if t.light { t.section_bg } else { t.control_bg };
+        let mut shadows = vec![top_bevel_shadow(t.top_bevel)];
+        if kbd_focused {
+            shadows.extend(crate::ui::settings::controls::focus_ring_shadows(&t));
+        }
+        let open_btn = div()
+            .id("screenshot-open-win-settings")
+            .h(px(CONTROL_HEIGHT))
+            .px(px(11.0))
+            .rounded(px(CONTROL_RADIUS))
+            .bg(sec_bg)
+            .border_1()
+            .border_color(t.control_border)
+            .shadow(shadows)
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(t.text_primary)
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .on_click(move |_: &ClickEvent, window, cx| {
+                guard("settings open windows print screen click", || {
+                    open_cb(window, cx)
+                })
+            })
+            .child("Open Windows Settings");
+        ps_actions = ps_actions.child(open_btn);
+    }
+
+    let print_screen_band = div()
+        .id("screenshot-print-screen-card")
+        .w_full()
+        .px(px(ROW_PAD_X))
+        .pt(px(10.0))
+        .pb(px(16.0))
+        .bg(band_bg)
+        .rounded_b(px(SECTION_RADIUS - 1.0))
+        .border_t_1()
+        .border_color(t.row_hairline)
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(4.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                .child(
+                    div()
+                        .w(px(7.0))
+                        .h(px(7.0))
+                        .rounded(px(4.0))
+                        .bg(dot_color)
+                        .flex_shrink_0(),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.text_primary)
+                        .child("Print Screen and the Snipping Tool"),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .text_size(px(12.0))
+                .line_height(px(17.0))
+                .text_color(ps_detail_color)
+                .child(ps_detail),
+        )
+        .when_some(ps_err.cloned(), |d, err| {
+            d.child(
+                div()
+                    .w_full()
+                    .text_size(px(11.5))
+                    .line_height(px(16.0))
+                    .text_color(t.danger_text)
+                    .child(err),
+            )
+        })
+        .child(
+            div()
+                .text_size(px(11.5))
+                .line_height(px(16.0))
+                .text_color(t.text_muted)
+                .child(format!("Windows Settings > {}", ps.page_path)),
+        )
+        .child(ps_actions);
+    let shortcuts_section = section_with_footer(
         "Shortcuts",
         Some("Global keys that work from anywhere while FlashRail runs.".into()),
         shortcut_rows,
+        print_screen_band.into_any_element(),
         &t,
     );
 
@@ -1664,7 +1953,7 @@ pub fn render(
     let tool_row = view.row_anchor(
         RowAnchor::ScreenshotTool,
         "Tool",
-        Some("Markup tool selected automatically when the screenshot editor opens.".into()),
+        Some("Starting markup tool when the screenshot editor opens.".into()),
         segmented(
             "screenshot-tool",
             &tool_opts,

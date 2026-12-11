@@ -195,7 +195,8 @@ impl RealPlatform {
 
 impl Platform for RealPlatform {
     fn register_hotkey(&self, chord: &str) -> Result<HotkeyId, PlatformError> {
-        let hotkey: HotKey = chord.parse().map_err(|err| {
+        let normalized = normalize_for_global_hotkey(chord);
+        let hotkey: HotKey = normalized.parse().map_err(|err| {
             PlatformError(format!("{chord} is not a key Windows can register: {err}"))
         })?;
         let mut hotkeys = self.hotkeys()?.borrow_mut();
@@ -506,6 +507,25 @@ impl Platform for RealPlatform {
     }
 }
 
+/// Normalizes FlashRail's Windows-facing chord spelling (`Win+...`, `Esc`, `PrtSc`) into
+/// `global-hotkey 0.8.0`'s `HotKey::from_str` syntax (`Super+...`, `Escape`, `PrintScreen`).
+pub(crate) fn normalize_for_global_hotkey(chord: &str) -> String {
+    chord
+        .split('+')
+        .map(|part| match part.trim().to_ascii_lowercase().as_str() {
+            "win" | "meta" | "platform" => "Super".to_string(),
+            "esc" => "Escape".to_string(),
+            "prtsc" | "print screen" => "PrintScreen".to_string(),
+            "pgup" => "PageUp".to_string(),
+            "pgdn" => "PageDown".to_string(),
+            "ins" => "Insert".to_string(),
+            "del" => "Delete".to_string(),
+            _ => part.trim().to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -548,6 +568,25 @@ mod tests {
             assert!(
                 dark.contains(&side) && light.contains(&side),
                 "at {dpi} dpi the tray asks for {side} px, which the files lack: {dark:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn win_and_print_screen_chords_normalize_for_global_hotkey() {
+        for chord in [
+            "PrintScreen",
+            "Ctrl+PrintScreen",
+            "Win+PrintScreen",
+            "Shift+Win+S",
+            "Ctrl+Alt+Escape",
+            "Ctrl+PageUp",
+            "Alt+Insert",
+        ] {
+            let norm = normalize_for_global_hotkey(chord);
+            assert!(
+                norm.parse::<HotKey>().is_ok(),
+                "{chord} -> {norm} must parse in global-hotkey 0.8.0"
             );
         }
     }

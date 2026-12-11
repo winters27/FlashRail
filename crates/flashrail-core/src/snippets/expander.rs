@@ -324,6 +324,9 @@ struct Inner {
     snippets: ArcSwap<Vec<Snippet>>,
     enabled: AtomicBool,
     running: AtomicBool,
+    /// Set by [`rearm`] while forcing an existing hook thread to tear down and reinstall
+    /// even though `wanted()` remains true.
+    force_stop: AtomicBool,
     /// The thread the hook is installed on, so it can be told to stop.
     ///
     /// A low-level keyboard hook is called for **every keystroke on the
@@ -365,6 +368,10 @@ struct Inner {
     /// The key a hotkey is holding down, so its auto-repeat and its release
     /// are swallowed with it rather than fed to the program behind Flashrail.
     hotkey_held: std::sync::atomic::AtomicU32,
+    /// Dedicated swallow latch for a key just captured by Settings (`KeyRecorder`),
+    /// kept separate from `hotkey_held` so `set_hotkeys_with` can never clear it
+    /// before the user lifts their finger (prevents Print Screen release double-fire).
+    capture_swallowed_vk: std::sync::atomic::AtomicU32,
     /// Whether a lone Windows-key tap is one of the open bindings (`crate::win_tap`).
     windows_key: AtomicBool,
     /// Whether Escape is transiently held for an active countdown or unfocused capture overlay.
@@ -373,8 +380,85 @@ struct Inner {
     esc_held: AtomicBool,
     /// Callback invoked on the first Escape down while `esc_hold` is armed.
     outside_esc: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// True while Settings is actively recording a hotkey in the foreground.
+    capture_active: AtomicBool,
+    /// Active Settings hotkey-recording session, guarded by `capture_active` on the hot path.
+    capture: Mutex<Option<KeyCapture>>,
+    /// Monotonic session id counter for Settings hotkey-recording sessions.
+    capture_seq: std::sync::atomic::AtomicU64,
+    /// Tracks whether `VK_SNAPSHOT` (Print Screen) delivered a `WM_KEYDOWN` before its `WM_KEYUP`,
+    /// so keyboards/RDP sessions that emit only `WM_KEYUP` for Print Screen still trigger once.
+    prtsc_down_seen: AtomicBool,
     /// Set for a test core: [`arm`] then panics instead of putting a hook on the machine.
     real_hook_forbidden: AtomicBool,
+}
+
+/// One keystroke intercepted by the `WH_KEYBOARD_LL` hook for an active Settings `KeyRecorder`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CapturedKey {
+    pub session: u64,
+    pub key: String,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+}
+
+/// Decision made by [`Expander::handle_key_capture`] for one low-level key event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureVerdict {
+    /// No active recording session owns the foreground window: run normal hook logic.
+    Inactive,
+    /// Recording owns the foreground window, but this key (bare modifier or Alt+Tab)
+    /// must pass to Windows without triggering global hotkeys or snippets.
+    PassRaw,
+    /// Recording owns the foreground window and saw the first down of a Windows key:
+    /// pass the down to Windows via `CallNextHookEx` (never swallow a modifier) and
+    /// post a blank `0xFF` mask from the pump so Start stays shut on lone release.
+    PassAndMask,
+    /// Key was consumed by the recording session and must be swallowed (`LRESULT(1)`).
+    Swallow { blank_win: bool },
+}
+
+/// Async receiver for keystrokes captured while Settings is recording a shortcut.
+pub struct KeyCaptureRx(tokio::sync::mpsc::UnboundedReceiver<CapturedKey>);
+
+impl KeyCaptureRx {
+    /// Receives the next captured keystroke, or `None` once the capture session ends.
+    pub async fn recv(&mut self) -> Option<CapturedKey> {
+        self.0.recv().await
+    }
+
+    /// Non-blocking receive for synchronous unit tests.
+    pub fn try_recv(&mut self) -> Result<CapturedKey, tokio::sync::mpsc::error::TryRecvError> {
+        self.0.try_recv()
+    }
+}
+
+/// Non-blocking sender paired with [`KeyCaptureRx`] (exposed for headless Settings test doubles).
+pub struct KeyCaptureTx(tokio::sync::mpsc::UnboundedSender<CapturedKey>);
+
+impl KeyCaptureTx {
+    /// Sends one captured keystroke without blocking.
+    pub fn send(&self, key: CapturedKey) -> bool {
+        self.0.send(key).is_ok()
+    }
+}
+
+/// Creates a paired `(KeyCaptureTx, KeyCaptureRx)` channel.
+pub fn key_capture_channel() -> (KeyCaptureTx, KeyCaptureRx) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    (KeyCaptureTx(tx), KeyCaptureRx(rx))
+}
+
+struct KeyCapture {
+    session: u64,
+    hwnd: isize,
+    tx: KeyCaptureTx,
+    swallowed_vk: u32,
+    prtsc_seen_down: bool,
+    win_held: bool,
+    win_down_alone: bool,
 }
 
 /// Which modifier opens what, when it is tapped twice.
@@ -427,6 +511,271 @@ impl Expander {
             || !self.inner.hotkeys.load().is_empty()
             || self.windows_key()
             || self.inner.esc_hold.load(Ordering::Relaxed)
+            || self.inner.capture_active.load(Ordering::Acquire)
+            || self.inner.hotkey_held.load(Ordering::Acquire) != 0
+            || self.inner.capture_swallowed_vk.load(Ordering::Acquire) != 0
+    }
+
+    /// True while an active Settings `KeyRecorder` owns the current foreground window.
+    ///
+    /// Checked by Dictation's LIFO `WH_KEYBOARD_LL` hook so Dictation never hijacks
+    /// keystrokes while the user is recording a shortcut in Settings.
+    pub fn is_capturing_foreground(&self) -> bool {
+        if !self.inner.capture_active.load(Ordering::Acquire) {
+            return false;
+        }
+        #[cfg(windows)]
+        let fg = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as isize
+        };
+        #[cfg(not(windows))]
+        let fg = 0isize;
+        self.is_capturing_for_hwnd(fg)
+    }
+
+    /// True while Dictation's LIFO `WH_KEYBOARD_LL` hook should yield `vk` to Settings'
+    /// `KeyRecorder` capture, including trailing repeats/releases of a key just recorded.
+    pub fn should_yield_to_capture(&self, vk: u32) -> bool {
+        self.is_capturing_foreground()
+            || (vk != 0 && self.inner.capture_swallowed_vk.load(Ordering::Acquire) == vk)
+    }
+
+    /// Pure foreground-match helper for [`Self::is_capturing_foreground`].
+    pub fn is_capturing_for_hwnd(&self, foreground_hwnd: isize) -> bool {
+        if !self.inner.capture_active.load(Ordering::Acquire) {
+            return false;
+        }
+        let Ok(slot) = self.inner.capture.lock() else {
+            return false;
+        };
+        slot.as_ref()
+            .is_some_and(|cap| cap.hwnd == 0 || cap.hwnd == foreground_hwnd)
+    }
+
+    /// Starts a foreground-scoped key-recording session for Settings (`hwnd`).
+    ///
+    /// Replaces any prior session atomically under the capture mutex (transferring any
+    /// still-down key into `capture_swallowed_vk`) so switching recorders never bounces the hook.
+    pub fn start_key_capture(&self, hwnd: isize) -> (u64, KeyCaptureRx) {
+        const VK_SNAPSHOT: u32 = 0x2C;
+        let session = self.inner.capture_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let (tx, rx) = key_capture_channel();
+        if let Ok(mut slot) = self.inner.capture.lock() {
+            if let Some(old) = slot.take() {
+                if old.swallowed_vk != 0 {
+                    if old.swallowed_vk == VK_SNAPSHOT || old.prtsc_seen_down {
+                        self.inner.prtsc_down_seen.store(true, Ordering::Release);
+                    }
+                    self.inner
+                        .capture_swallowed_vk
+                        .store(old.swallowed_vk, Ordering::Release);
+                }
+            }
+            *slot = Some(KeyCapture {
+                session,
+                hwnd,
+                tx,
+                swallowed_vk: 0,
+                prtsc_seen_down: false,
+                win_held: false,
+                win_down_alone: false,
+            });
+            self.inner.capture_active.store(true, Ordering::Release);
+        }
+        (session, rx)
+    }
+
+    /// Ends `session` if it is still the active key-recording session.
+    ///
+    /// Transfers any still-held `swallowed_vk` into `capture_swallowed_vk` (and
+    /// `prtsc_down_seen` for Print Screen) BEFORE clearing `capture_active`, all
+    /// under `self.inner.capture`'s mutex so key release can never race or double-fire.
+    pub fn finish_key_capture(&self, session: u64) -> bool {
+        const VK_SNAPSHOT: u32 = 0x2C;
+        let Ok(mut slot) = self.inner.capture.lock() else {
+            return false;
+        };
+        if !slot.as_ref().is_some_and(|c| c.session == session) {
+            return false;
+        }
+        if let Some(cap) = slot.take() {
+            if cap.swallowed_vk != 0 {
+                if cap.swallowed_vk == VK_SNAPSHOT || cap.prtsc_seen_down {
+                    self.inner.prtsc_down_seen.store(true, Ordering::Release);
+                }
+                self.inner
+                    .capture_swallowed_vk
+                    .store(cap.swallowed_vk, Ordering::Release);
+            }
+            self.inner.capture_active.store(false, Ordering::Release);
+            return true;
+        }
+        false
+    }
+
+    /// Swallows trailing auto-repeats and the `WM_KEYUP` of a key that was just recorded
+    /// by Settings, even after `set_hotkeys_with` runs with `GetAsyncKeyState == false`.
+    ///
+    /// Returns `(swallowed, cleared_to_zero)` so the hook thread can stop itself if nothing
+    /// else wants the hook once the final key-up arrives.
+    pub fn handle_post_capture_release(&self, vk: u32, down: bool, up: bool) -> (bool, bool) {
+        const VK_SNAPSHOT: u32 = 0x2C;
+        let held = self.inner.capture_swallowed_vk.load(Ordering::Acquire);
+        if held == 0 {
+            return (false, false);
+        }
+        if up && held == vk {
+            self.inner.capture_swallowed_vk.store(0, Ordering::Release);
+            if vk == VK_SNAPSHOT {
+                self.inner.prtsc_down_seen.store(false, Ordering::Release);
+            }
+            return (true, true);
+        }
+        if down && held == vk {
+            return (true, false);
+        }
+        if down && !crate::hotkeys::is_modifier(vk) {
+            // Do not clear `prtsc_down_seen` on rollover: if Print Screen is still physically
+            // held and lifts after this key goes down, its `WM_KEYUP` will consume
+            // `prtsc_down_seen` and drop cleanly instead of firing a lone-up screenshot.
+            self.inner.capture_swallowed_vk.store(0, Ordering::Release);
+            return (false, true);
+        }
+        (false, false)
+    }
+
+    /// Evaluates one low-level key event against an active Settings key-recording session.
+    pub fn handle_key_capture(
+        &self,
+        vk: u32,
+        down: bool,
+        up: bool,
+        foreground_hwnd: isize,
+        held_fn: impl FnOnce() -> crate::hotkeys::Held,
+    ) -> CaptureVerdict {
+        const VK_TAB: u32 = 0x09;
+        const VK_ESCAPE: u32 = 0x1B;
+        const VK_SNAPSHOT: u32 = 0x2C;
+        const VK_DELETE: u32 = 0x2E;
+        const VK_F4: u32 = 0x73;
+        const VK_LWIN: u32 = 0x5B;
+        const VK_RWIN: u32 = 0x5C;
+
+        let Ok(mut slot) = self.inner.capture.lock() else {
+            return CaptureVerdict::Inactive;
+        };
+        let Some(cap) = slot.as_mut() else {
+            self.inner.capture_active.store(false, Ordering::Release);
+            return CaptureVerdict::Inactive;
+        };
+
+        // Always swallow the release of a key whose down we already swallowed,
+        // even if focus just moved away between down and up.
+        if up && cap.swallowed_vk == vk {
+            cap.swallowed_vk = 0;
+            if vk == VK_SNAPSHOT {
+                cap.prtsc_seen_down = false;
+            }
+            return CaptureVerdict::Swallow { blank_win: false };
+        }
+
+        if cap.hwnd != 0 && foreground_hwnd != cap.hwnd {
+            cap.win_held = false;
+            cap.win_down_alone = false;
+            return CaptureVerdict::Inactive;
+        }
+
+        // Bare Windows-key tap while recording: never swallow VK_LWIN/VK_RWIN (eating a
+        // modifier's key-up leaves it stuck down OS-wide). Mask Start on first down using
+        // `win_tap`'s proven pattern (`PassAndMask`), ignore key-repeats while held, and
+        // pass key-up raw while emitting `"Win"` so Summon can show its inline toggle hint.
+        if vk == VK_LWIN || vk == VK_RWIN {
+            if down {
+                if !cap.win_held {
+                    cap.win_held = true;
+                    let held = held_fn();
+                    cap.win_down_alone = !held.ctrl && !held.alt && !held.shift;
+                    return CaptureVerdict::PassAndMask;
+                }
+                return CaptureVerdict::PassRaw;
+            }
+            if up {
+                cap.win_held = false;
+                if cap.win_down_alone {
+                    cap.win_down_alone = false;
+                    let msg = CapturedKey {
+                        session: cap.session,
+                        key: "Win".to_string(),
+                        ctrl: false,
+                        alt: false,
+                        shift: false,
+                        win: true,
+                    };
+                    let _ = cap.tx.send(msg);
+                }
+            }
+            return CaptureVerdict::PassRaw;
+        }
+
+        if crate::hotkeys::is_modifier(vk) {
+            cap.win_down_alone = false;
+            return CaptureVerdict::PassRaw;
+        }
+
+        cap.win_down_alone = false;
+
+        if down && cap.swallowed_vk == vk {
+            return CaptureVerdict::Swallow { blank_win: false };
+        }
+
+        let prtsc_lone_up = up
+            && vk == VK_SNAPSHOT
+            && !cap.prtsc_seen_down
+            && !self.inner.prtsc_down_seen.swap(false, Ordering::AcqRel);
+        if !down && !prtsc_lone_up {
+            return CaptureVerdict::PassRaw;
+        }
+        if down && vk == VK_SNAPSHOT {
+            cap.prtsc_seen_down = true;
+        }
+
+        let held = held_fn();
+        // Never hijack reserved Windows navigation/close/security chords while recording.
+        let reserved_os = (vk == VK_TAB && (held.alt || held.win))
+            || (vk == VK_F4 && held.alt && !held.ctrl && !held.win)
+            || (vk == VK_ESCAPE && held.alt && !held.ctrl && !held.win)
+            || (vk == b'L' as u32 && held.win && !held.ctrl && !held.alt && !held.shift)
+            || (vk == VK_DELETE && held.ctrl && held.alt);
+        if reserved_os {
+            return CaptureVerdict::PassRaw;
+        }
+
+        let Some(key) = crate::hotkeys::name_of_vk(vk) else {
+            return CaptureVerdict::PassRaw;
+        };
+
+        let msg = CapturedKey {
+            session: cap.session,
+            key,
+            ctrl: held.ctrl,
+            alt: held.alt,
+            shift: held.shift,
+            win: held.win,
+        };
+        if !cap.tx.send(msg) {
+            *slot = None;
+            self.inner.capture_active.store(false, Ordering::Release);
+            return CaptureVerdict::Inactive;
+        }
+
+        if down {
+            cap.swallowed_vk = vk;
+        } else if vk == VK_SNAPSHOT {
+            cap.prtsc_seen_down = false;
+        }
+        CaptureVerdict::Swallow {
+            blank_win: held.win,
+        }
     }
 
     /// Sets or clears the transient Escape hold callback.
@@ -586,6 +935,33 @@ impl Expander {
     }
 }
 
+/// Starts a foreground-scoped Settings key-recording session on `core.expander` and ensures the
+/// low-level keyboard hook is armed while recording (even if no hotkeys or snippets are active).
+pub fn begin_key_capture(
+    core: &'static crate::core::Core,
+    hwnd: isize,
+) -> Option<(u64, KeyCaptureRx)> {
+    if hwnd == 0 {
+        return None;
+    }
+    let session = core.expander.start_key_capture(hwnd);
+    #[cfg(windows)]
+    if !core.expander.real_hook_forbidden() {
+        arm(core);
+    }
+    Some(session)
+}
+
+/// Ends a Settings key-recording session and releases the keyboard hook if nothing else wants it.
+pub fn end_key_capture(core: &'static crate::core::Core, session: u64) {
+    if core.expander.finish_key_capture(session) {
+        #[cfg(windows)]
+        if !core.expander.wanted() {
+            stop(&core.expander);
+        }
+    }
+}
+
 #[cfg(windows)]
 pub use windows_impl::{
     arm, armed, facts, live_mouse_hooks, move_caret_back, rearm, replace, settled, stop,
@@ -605,10 +981,11 @@ mod windows_impl {
         VK_BACK, VK_CAPITAL, VK_CONTROL, VK_MENU, VK_SHIFT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetMessageW, KillTimer, PostThreadMessageW, SetTimer, SetWindowsHookExW,
-        UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP,
-        WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL,
-        WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN,
+        CallNextHookEx, GetForegroundWindow, GetMessageW, KillTimer, PostThreadMessageW, SetTimer,
+        SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL,
+        WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
+        WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP,
+        WM_TIMER, WM_XBUTTONDOWN,
     };
 
     thread_local! {
@@ -636,6 +1013,9 @@ mod windows_impl {
     const MOUSE_OFF: u32 = WM_APP + 2;
     /// Posted to the hook's own thread: a press's first down asked for the mask.
     const MASK: u32 = WM_APP + 3;
+    /// Posted to the hook's own thread: Settings KeyRecorder saw a first Windows-key down
+    /// and asked for a plain `0xFF` mask without mutating `win_tap` state.
+    const CAPTURE_MASK: u32 = WM_APP + 4;
 
     /// Mouse hooks installed now, in this process: 0 at rest, 1 while a tap is armed.
     static LIVE_MOUSE_HOOKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -899,36 +1279,87 @@ mod windows_impl {
                  * The hook would be gone and could never be put back
                  * without restarting Flashrail.
                  */
-                struct ClearOnExit(Expander);
+                struct ClearOnExit {
+                    core: &'static Core,
+                    quit: crate::threads::Stop,
+                    hook: windows::Win32::UI::WindowsAndMessaging::HHOOK,
+                    failed: bool,
+                }
 
                 impl Drop for ClearOnExit {
                     fn drop(&mut self) {
-                        self.0.inner.thread.store(0, Ordering::SeqCst);
-                        self.0.inner.running.store(false, Ordering::SeqCst);
-                    }
-                }
-
-                let _clear = ClearOnExit(expander.clone());
-
-                // The messages the Windows-key watcher posts itself, and its timer's tick.
-                let mut message = MSG::default();
-                while GetMessageW(&mut message, None, 0, 0).as_bool() {
-                    match message.message {
-                        MASK => send_mask(core),
-                        MOUSE_ON => mouse_on(),
-                        MOUSE_OFF => mouse_off(),
-                        WM_TIMER => {
-                            if MOUSE.get().is_none() {
-                                STRAY_TIMERS.fetch_add(1, Ordering::SeqCst);
-                            }
+                        // SAFETY: `self.hook` was installed on this thread and is removed once
+                        // before clearing `running` so any re-arm sees a clean hook state.
+                        unsafe {
                             mouse_off();
+                            let _ = UnhookWindowsHookEx(self.hook);
                         }
-                        _ => {}
+                        let forced = self.core.expander.inner.force_stop.load(Ordering::SeqCst);
+                        self.core.expander.inner.thread.store(0, Ordering::SeqCst);
+                        self.core.expander.inner.running.store(false, Ordering::SeqCst);
+                        // If a caller became wanted while this thread was winding down
+                        // (and this was not a forced `rearm()` teardown), re-arm now.
+                        if !forced
+                            && !self.failed
+                            && !self.quit.requested()
+                            && self.core.expander.wanted()
+                        {
+                            arm(self.core);
+                        }
                     }
                 }
 
-                mouse_off();
-                let _ = UnhookWindowsHookEx(hook);
+                let mut clear = ClearOnExit {
+                    core,
+                    quit: quit.clone(),
+                    hook,
+                    failed: false,
+                };
+
+                // Re-check after publishing TID so a fast start->stop never leaks a parked hook.
+                if !quit.requested()
+                    && !expander.inner.force_stop.load(Ordering::SeqCst)
+                    && expander.wanted()
+                {
+                    // Outer loop re-checks `wanted()` on `WM_QUIT` so a racing stop->start
+                    // keeps pumping cleanly instead of dropping the live hook, while forced
+                    // `rearm()` teardown exits immediately.
+                    let mut message = MSG::default();
+                    loop {
+                        loop {
+                            let res = GetMessageW(&mut message, None, 0, 0).0;
+                            if res == 0 {
+                                break;
+                            }
+                            if res < 0 {
+                                clear.failed = true;
+                                break;
+                            }
+                            match message.message {
+                                MASK => send_mask(core),
+                                CAPTURE_MASK => {
+                                    let _ = crate::input::blank();
+                                }
+                                MOUSE_ON => mouse_on(),
+                                MOUSE_OFF => mouse_off(),
+                                WM_TIMER => {
+                                    if MOUSE.get().is_none() {
+                                        STRAY_TIMERS.fetch_add(1, Ordering::SeqCst);
+                                    }
+                                    mouse_off();
+                                }
+                                _ => {}
+                            }
+                        }
+                        if clear.failed
+                            || quit.requested()
+                            || expander.inner.force_stop.load(Ordering::SeqCst)
+                            || !expander.wanted()
+                        {
+                            break;
+                        }
+                    }
+                }
             }
         });
         if let Err(err) = started {
@@ -1016,7 +1447,16 @@ mod windows_impl {
     ///
     /// **Never on a thread anybody is waiting for.** It sleeps.
     pub fn rearm(core: &'static Core) -> bool {
+        struct ClearForceStop<'a>(&'a AtomicBool);
+        impl Drop for ClearForceStop<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+
         let expander = &core.expander;
+        expander.inner.force_stop.store(true, Ordering::SeqCst);
+        let clear_force = ClearForceStop(&expander.inner.force_stop);
         stop(expander);
 
         let deadline = std::time::Instant::now() + LETS_GO_WITHIN;
@@ -1029,6 +1469,7 @@ mod windows_impl {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
 
+        drop(clear_force);
         arm(core);
         settled(expander)
     }
@@ -1117,6 +1558,50 @@ mod windows_impl {
 
         let vk = event.vkCode;
 
+        // Swallow the trailing release/repeat of a key just captured by a finished or replaced
+        // Settings session FIRST so a newly armed Session 2 never sees Session 1's key-up.
+        let (post_swallow, post_cleared) = expander.handle_post_capture_release(vk, down, up);
+        if post_cleared && !expander.wanted() {
+            // SAFETY: posts WM_QUIT to this hook's own pump thread.
+            unsafe {
+                let _ = PostThreadMessageW(GetCurrentThreadId(), WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+        }
+        if post_swallow {
+            return LRESULT(1);
+        }
+
+        // Settings KeyRecorder foreground capture runs ahead of Windows-key tap,
+        // hyper key, transient Esc, and global hotkeys so Print Screen, media keys,
+        // and already-bound hotkeys can always be recorded cleanly.
+        if expander.inner.capture_active.load(Ordering::Acquire) {
+            // SAFETY: read-only HWND query on the active foreground window.
+            let fg = unsafe { GetForegroundWindow().0 as isize };
+            match expander.handle_key_capture(vk, down, up, fg, crate::hotkeys::held_now) {
+                CaptureVerdict::Inactive => {}
+                CaptureVerdict::PassRaw => return next(),
+                CaptureVerdict::PassAndMask => {
+                    // SAFETY: posts CAPTURE_MASK to this hook's own pump so 0xFF arrives
+                    // after `next()` delivers the Windows-key down (never swallowing Win).
+                    unsafe {
+                        let _ = PostThreadMessageW(
+                            GetCurrentThreadId(),
+                            CAPTURE_MASK,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                    return next();
+                }
+                CaptureVerdict::Swallow { blank_win } => {
+                    if blank_win {
+                        crate::input::blank();
+                    }
+                    return LRESULT(1);
+                }
+            }
+        }
+
         // The Windows key alone opens Flashrail. First, so it sees every key the person pressed,
         // the ones the hyper key or a chord swallow below included; it swallows nothing.
         watch_windows_key(core, vk, down, event.time);
@@ -1159,16 +1644,41 @@ mod windows_impl {
          * it: a Menu key that summons the launcher must not also open a
          * context menu. What the chord does runs off this thread.
          */
-        let holding = expander.inner.hotkey_held.load(Ordering::Relaxed);
+        const VK_SNAPSHOT: u32 = 0x2C;
+        let holding = expander.inner.hotkey_held.load(Ordering::Acquire);
         if up && holding == vk {
-            expander.inner.hotkey_held.store(0, Ordering::Relaxed);
+            expander.inner.hotkey_held.store(0, Ordering::Release);
+            if vk == VK_SNAPSHOT {
+                expander
+                    .inner
+                    .prtsc_down_seen
+                    .store(false, Ordering::Release);
+            }
+            if !expander.wanted() {
+                unsafe {
+                    let _ =
+                        PostThreadMessageW(GetCurrentThreadId(), WM_QUIT, WPARAM(0), LPARAM(0));
+                }
+            }
             return LRESULT(1);
         }
-        if down {
+        let prtsc_lone_up = up
+            && vk == VK_SNAPSHOT
+            && !expander
+                .inner
+                .prtsc_down_seen
+                .swap(false, Ordering::AcqRel);
+        if down || prtsc_lone_up {
+            if down && vk == VK_SNAPSHOT {
+                expander
+                    .inner
+                    .prtsc_down_seen
+                    .store(true, Ordering::Relaxed);
+            }
             let hotkeys = expander.inner.hotkeys.load();
             let bound = hotkeys.iter().any(|one| one.chord.vk == vk);
 
-            if holding == vk {
+            if down && holding == vk {
                 if bound {
                     crate::hotkeys::note_still_held(core, vk);
                 }
@@ -1187,7 +1697,7 @@ mod windows_impl {
              * held on purpose, and clearing on one would let an auto-repeating
              * chord fire twice.
              */
-            if holding != 0 && !crate::hotkeys::is_modifier(vk) {
+            if down && holding != 0 && !crate::hotkeys::is_modifier(vk) {
                 expander.inner.hotkey_held.store(0, Ordering::Relaxed);
             }
 
@@ -1195,7 +1705,9 @@ mod windows_impl {
                 let held = crate::hotkeys::held_now();
                 match crate::hotkeys::hit(&hotkeys, vk, held) {
                     Some(hit) => {
-                        expander.inner.hotkey_held.store(vk, Ordering::Relaxed);
+                        if down {
+                            expander.inner.hotkey_held.store(vk, Ordering::Relaxed);
+                        }
                         // Swallowing Win+X leaves Windows a lone Win tap, which
                         // opens the Start menu on release. A key that types
                         // nothing, sent while Win is still down, makes it a chord.
@@ -1698,6 +2210,212 @@ mod tests {
         expander.set_hotkeys_with(vec![summon_on(VK_HOME)], |_| false);
 
         assert_eq!(expander.inner.hotkey_held.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn key_capture_records_print_screen_swallows_repeats_and_latches_release() {
+        const VK_SNAPSHOT: u32 = 0x2C;
+        const VK_CONTROL: u32 = 0xA2;
+        const VK_TAB: u32 = 0x09;
+        let expander = Expander::new();
+        assert!(!expander.wanted());
+
+        let (session, mut rx) = expander.start_key_capture(42);
+        assert!(expander.wanted(), "active capture keeps hook wanted");
+
+        // Unfocused foreground window is never stolen.
+        assert_eq!(
+            expander.handle_key_capture(VK_SNAPSHOT, true, false, 99, Default::default),
+            CaptureVerdict::Inactive
+        );
+        // Bare modifiers pass through so Windows updates modifier key state.
+        assert_eq!(
+            expander.handle_key_capture(VK_CONTROL, true, false, 42, Default::default),
+            CaptureVerdict::PassRaw
+        );
+        // Alt+Tab passes through so the user can switch windows freely.
+        assert_eq!(
+            expander.handle_key_capture(VK_TAB, true, false, 42, || crate::hotkeys::Held {
+                alt: true,
+                ..Default::default()
+            }),
+            CaptureVerdict::PassRaw
+        );
+        // Plain Print Screen down captures once, swallows auto-repeat, and latches release on finish.
+        assert_eq!(
+            expander.handle_key_capture(VK_SNAPSHOT, true, false, 42, Default::default),
+            CaptureVerdict::Swallow { blank_win: false }
+        );
+        assert_eq!(
+            expander.handle_key_capture(VK_SNAPSHOT, true, false, 42, Default::default),
+            CaptureVerdict::Swallow { blank_win: false }
+        );
+        let got = rx.try_recv().expect("captured PrintScreen");
+        assert_eq!(got.session, session);
+        assert_eq!(got.key, "PrintScreen");
+        assert!(!got.ctrl && !got.alt && !got.shift && !got.win);
+        assert!(rx.try_recv().is_err(), "auto-repeat must not emit twice");
+
+        // Stale session id cannot cancel the active capture.
+        assert!(!expander.finish_key_capture(session + 1));
+        // Finishing while Print Screen is still down transfers swallow latch to capture_swallowed_vk
+        // (and sets prtsc_down_seen), surviving a subsequent `set_hotkeys_with` where
+        // `GetAsyncKeyState` returns false for hook-swallowed keys.
+        assert!(expander.finish_key_capture(session));
+        assert!(
+            expander.wanted(),
+            "hook stays wanted until PrintScreen release is swallowed"
+        );
+        let prtsc_binding = crate::hotkeys::Hotkey {
+            accelerator: "PrintScreen".into(),
+            chord: crate::hotkeys::parse("PrintScreen").unwrap(),
+            target: crate::hotkeys::Target::Capture,
+        };
+        expander.set_hotkeys_with(vec![prtsc_binding], |_| false);
+        assert_eq!(
+            expander.handle_post_capture_release(VK_SNAPSHOT, false, true),
+            (true, true),
+            "PrintScreen WM_KEYUP after binding must be swallowed without firing Capture"
+        );
+        assert!(!expander.inner.prtsc_down_seen.load(Ordering::Acquire));
+
+        // Reserved OS chords pass raw while capturing.
+        let (s2, _rx2) = expander.start_key_capture(42);
+        for (vk, held) in [
+            (0x73u32, crate::hotkeys::Held { alt: true, ..Default::default() }),
+            (0x1Bu32, crate::hotkeys::Held { alt: true, ..Default::default() }),
+            (0x09u32, crate::hotkeys::Held { win: true, ..Default::default() }),
+            (0x2Eu32, crate::hotkeys::Held { ctrl: true, alt: true, ..Default::default() }),
+        ] {
+            assert_eq!(
+                expander.handle_key_capture(vk, true, false, 42, || held),
+                CaptureVerdict::PassRaw,
+                "reserved chord vk={vk:#04x} must pass raw"
+            );
+        }
+        assert!(expander.finish_key_capture(s2));
+    }
+
+    #[test]
+    fn key_capture_accepts_lone_print_screen_key_up_fallback() {
+        const VK_SNAPSHOT: u32 = 0x2C;
+        const VK_LWIN: u32 = 0x5B;
+        let expander = Expander::new();
+        let (session, mut rx) = expander.start_key_capture(7);
+        assert_eq!(
+            expander.handle_key_capture(VK_SNAPSHOT, false, true, 7, || crate::hotkeys::Held {
+                ctrl: true,
+                win: true,
+                ..Default::default()
+            }),
+            CaptureVerdict::Swallow { blank_win: true }
+        );
+        let got = rx.try_recv().expect("lone key-up PrintScreen captured");
+        assert_eq!(got.session, session);
+        assert_eq!(got.key, "PrintScreen");
+        assert!(got.ctrl && !got.alt && !got.shift && got.win);
+
+        // Bare Win tap masks Start on first down via PassAndMask (never swallowing Win up!),
+        // ignores key repeats, and passes key-up raw while emitting "Win" for Summon hint.
+        assert_eq!(
+            expander.handle_key_capture(VK_LWIN, true, false, 7, Default::default),
+            CaptureVerdict::PassAndMask
+        );
+        assert_eq!(
+            expander.handle_key_capture(VK_LWIN, true, false, 7, Default::default),
+            CaptureVerdict::PassRaw
+        );
+        assert_eq!(
+            expander.handle_key_capture(VK_LWIN, false, true, 7, Default::default),
+            CaptureVerdict::PassRaw
+        );
+        let win_got = rx.try_recv().expect("bare Win tap reported");
+        assert_eq!(win_got.key, "Win");
+        assert!(win_got.win);
+
+        // Holding Win, tapping Ctrl, and letting Win auto-repeat must NOT emit bare "Win".
+        const VK_CONTROL: u32 = 0x11;
+        assert_eq!(
+            expander.handle_key_capture(VK_LWIN, true, false, 7, Default::default),
+            CaptureVerdict::PassAndMask
+        );
+        assert_eq!(
+            expander.handle_key_capture(VK_CONTROL, true, false, 7, || crate::hotkeys::Held {
+                win: true,
+                ..Default::default()
+            }),
+            CaptureVerdict::PassRaw
+        );
+        assert_eq!(
+            expander.handle_key_capture(VK_CONTROL, false, true, 7, || crate::hotkeys::Held {
+                win: true,
+                ..Default::default()
+            }),
+            CaptureVerdict::PassRaw
+        );
+        assert_eq!(
+            expander.handle_key_capture(VK_LWIN, true, false, 7, Default::default),
+            CaptureVerdict::PassRaw
+        );
+        assert_eq!(
+            expander.handle_key_capture(VK_LWIN, false, true, 7, Default::default),
+            CaptureVerdict::PassRaw
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "Win+Ctrl tap + repeat must not emit bare Win"
+        );
+        assert!(expander.finish_key_capture(session));
+    }
+
+    #[test]
+    fn key_capture_replaces_session_and_preserves_rollover_release() {
+        const VK_SNAPSHOT: u32 = 0x2C;
+        const VK_K: u32 = b'K' as u32;
+        let expander = Expander::new();
+
+        // Session 1 swallows PrintScreen down, then Session 2 replaces it before finger lifts.
+        let (_s1, mut rx1) = expander.start_key_capture(9);
+        assert_eq!(
+            expander.handle_key_capture(VK_SNAPSHOT, true, false, 9, Default::default),
+            CaptureVerdict::Swallow { blank_win: false }
+        );
+        assert_eq!(rx1.try_recv().unwrap().key, "PrintScreen");
+
+        let (s2, mut rx2) = expander.start_key_capture(9);
+        assert!(
+            expander.should_yield_to_capture(VK_SNAPSHOT),
+            "Dictation hook must keep yielding while PrintScreen release latch is active"
+        );
+        // Post-capture handler runs BEFORE handle_key_capture and swallows Session 1's key-up.
+        assert_eq!(
+            expander.handle_post_capture_release(VK_SNAPSHOT, false, true),
+            (true, true)
+        );
+        assert!(
+            rx2.try_recv().is_err(),
+            "Session 2 must not receive Session 1's trailing PrintScreen key-up"
+        );
+        assert!(expander.finish_key_capture(s2));
+
+        // Rollover: user records PrintScreen, rolls onto K before lifting PrintScreen,
+        // then lifts PrintScreen -> prtsc_down_seen stays true until PrintScreen up consumes it.
+        let (s3, mut rx3) = expander.start_key_capture(9);
+        assert_eq!(
+            expander.handle_key_capture(VK_SNAPSHOT, true, false, 9, Default::default),
+            CaptureVerdict::Swallow { blank_win: false }
+        );
+        assert_eq!(rx3.try_recv().unwrap().key, "PrintScreen");
+        assert!(expander.finish_key_capture(s3));
+        assert_eq!(
+            expander.handle_post_capture_release(VK_K, true, false),
+            (false, true),
+            "rolling onto K clears capture_swallowed_vk and passes K through"
+        );
+        assert!(
+            expander.inner.prtsc_down_seen.load(Ordering::Acquire),
+            "rollover onto K must preserve prtsc_down_seen so PrintScreen key-up drops cleanly"
+        );
     }
 
     #[test]

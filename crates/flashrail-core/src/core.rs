@@ -247,6 +247,8 @@ pub struct Core {
     pub remote_image_semaphore: tokio::sync::Semaphore,
     pub remote_image_decode_semaphore: tokio::sync::Semaphore,
     pub remote_image_cache: crate::commands::extensions::RemoteImageCache,
+    /// Cached Windows Print Screen settings index facts (`AllSystemSettings_*.xml`), read once per core.
+    pub system_shortcut_facts: OnceLock<crate::system_shortcuts::SystemShortcutFacts>,
     /// The preferences as `build` read them, for a start that finds them busy; taken by the start.
     started_with: std::sync::Mutex<Option<crate::preferences::Preferences>>,
     /// Set once by the app at start; absent where no supervisor runs.
@@ -476,6 +478,7 @@ impl Core {
             remote_image_semaphore: tokio::sync::Semaphore::new(8),
             remote_image_decode_semaphore: tokio::sync::Semaphore::new(2),
             remote_image_cache: crate::commands::extensions::RemoteImageCache::new(),
+            system_shortcut_facts: OnceLock::new(),
             started_with: std::sync::Mutex::new(Some(read)),
             session_job: OnceLock::new(),
             started: AtomicBool::new(false),

@@ -433,6 +433,28 @@ pub fn section(
     rows: Vec<AnyElement>,
     tokens: &SettingsTokens,
 ) -> Div {
+    section_shell(title, description, rows, None, tokens)
+}
+
+/// Same elevated tray as [`section`], with a full-bleed attached footer band
+/// separated by its own edge-to-edge top border instead of an inset row hairline.
+pub fn section_with_footer(
+    title: impl Into<SharedString>,
+    description: Option<SharedString>,
+    rows: Vec<AnyElement>,
+    footer: AnyElement,
+    tokens: &SettingsTokens,
+) -> Div {
+    section_shell(title, description, rows, Some(footer), tokens)
+}
+
+fn section_shell(
+    title: impl Into<SharedString>,
+    description: Option<SharedString>,
+    rows: Vec<AnyElement>,
+    footer: Option<AnyElement>,
+    tokens: &SettingsTokens,
+) -> Div {
     let mut tray = div()
         .relative()
         .w_full()
@@ -467,6 +489,9 @@ pub fn section(
                     .child(div().h(px(1.0)).w_full().bg(tokens.row_hairline)),
             );
         }
+    }
+    if let Some(footer_el) = footer {
+        tray = tray.child(footer_el);
     }
 
     div()
@@ -1706,11 +1731,51 @@ pub fn windows_keycap_label(token: &str) -> String {
         "down" | "arrowdown" => "Down".to_string(),
         "left" | "arrowleft" => "Left".to_string(),
         "right" | "arrowright" => "Right".to_string(),
-        "pageup" => "PgUp".to_string(),
-        "pagedown" => "PgDn".to_string(),
+        "pageup" | "pgup" => "PgUp".to_string(),
+        "pagedown" | "pgdn" => "PgDn".to_string(),
         "home" => "Home".to_string(),
         "end" => "End".to_string(),
-        "insert" => "Ins".to_string(),
+        "insert" | "ins" => "Ins".to_string(),
+        "printscreen" | "prtsc" | "print screen" => "PrtSc".to_string(),
+        "scrolllock" => "ScrLk".to_string(),
+        "pause" => "Pause".to_string(),
+        "contextmenu" | "apps" | "menu" => "Menu".to_string(),
+        other if other.len() == 1 => other.to_ascii_uppercase(),
+        other if other.starts_with('f') && other[1..].chars().all(|c| c.is_ascii_digit()) => {
+            other.to_ascii_uppercase()
+        }
+        _ => trimmed.to_string(),
+    }
+}
+
+/// Canonical accelerator key token stored in preferences (matches `flashrail_core::hotkeys::parse`
+/// and `global-hotkey` registration syntax, e.g. `"PrintScreen"`, `"PageUp"`, `"Insert"`).
+pub fn canonical_key_token(token: &str) -> String {
+    let trimmed = token.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "ctrl" | "control" => "Ctrl".to_string(),
+        "alt" | "option" => "Alt".to_string(),
+        "shift" => "Shift".to_string(),
+        "win" | "super" | "meta" | "platform" | "cmd" | "command" => "Win".to_string(),
+        "space" | " " => "Space".to_string(),
+        "enter" | "return" => "Enter".to_string(),
+        "esc" | "escape" => "Escape".to_string(),
+        "backspace" | "back" => "Backspace".to_string(),
+        "del" | "delete" => "Delete".to_string(),
+        "tab" => "Tab".to_string(),
+        "up" | "arrowup" => "Up".to_string(),
+        "down" | "arrowdown" => "Down".to_string(),
+        "left" | "arrowleft" => "Left".to_string(),
+        "right" | "arrowright" => "Right".to_string(),
+        "pageup" | "pgup" => "PageUp".to_string(),
+        "pagedown" | "pgdn" => "PageDown".to_string(),
+        "home" => "Home".to_string(),
+        "end" => "End".to_string(),
+        "insert" | "ins" => "Insert".to_string(),
+        "printscreen" | "prtsc" | "print screen" => "PrintScreen".to_string(),
+        "scrolllock" => "ScrollLock".to_string(),
+        "pause" => "Pause".to_string(),
+        "contextmenu" | "apps" | "menu" => "ContextMenu".to_string(),
         other if other.len() == 1 => other.to_ascii_uppercase(),
         other if other.starts_with('f') && other[1..].chars().all(|c| c.is_ascii_digit()) => {
             other.to_ascii_uppercase()
@@ -1783,7 +1848,7 @@ pub fn capture_windows_chord(input: &KeyInput) -> RecorderOutcome {
     if input.meta {
         parts.push("Win".to_string());
     }
-    let key_label = windows_keycap_label(&input.key);
+    let key_label = canonical_key_token(&input.key);
     parts.push(key_label);
     RecorderOutcome::Recorded(parts.join("+"))
 }
@@ -1791,21 +1856,62 @@ pub fn capture_windows_chord(input: &KeyInput) -> RecorderOutcome {
 /// Validates a recorded Windows chord against the target recorder class (`key_id`):
 /// - Navigation and Action keys reject bare single printable keys and `Win+...` chords so
 ///   typing in the search bar still works and Windows global `Win` chords are not stolen.
-/// - Global hotkeys require at least one modifier (or a function key `F1`-`F24`).
+/// - Global hotkeys require at least one modifier (or a non-typing special key such as
+///   `F1`-`F24`, `PrintScreen`, `Pause`, `ScrollLock`, `Insert`, `ContextMenu`, or media/launch keys).
 pub fn validate_recorded_chord(key_id: &str, chord: &str) -> Result<(), String> {
-    let parts: Vec<&str> = chord
-        .split('+')
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .collect();
+    if chord.split('+').any(|p| p.trim().is_empty()) {
+        return Err("Press a valid key combination to record a shortcut.".to_string());
+    }
+    let parts: Vec<&str> = chord.split('+').map(str::trim).collect();
     let Some((&base, mods)) = parts.split_last() else {
         return Err("Press a key combination to record a shortcut.".to_string());
     };
-    let has_win = mods.iter().any(|m| m.eq_ignore_ascii_case("win"));
-    let is_fn_key = base.len() >= 2
-        && (base.starts_with('F') || base.starts_with('f'))
-        && base[1..].chars().all(|c| c.is_ascii_digit());
-    let is_print_screen = base.eq_ignore_ascii_case("printscreen");
+    let base_lower = base.to_ascii_lowercase();
+    if matches!(
+        base_lower.as_str(),
+        "ctrl" | "control" | "alt" | "option" | "shift" | "win" | "super" | "meta" | "platform"
+    ) {
+        return Err("Press a key along with your modifiers to finish recording.".to_string());
+    }
+    let has_ctrl = mods
+        .iter()
+        .any(|m| m.eq_ignore_ascii_case("ctrl") || m.eq_ignore_ascii_case("control"));
+    let has_alt = mods
+        .iter()
+        .any(|m| m.eq_ignore_ascii_case("alt") || m.eq_ignore_ascii_case("option"));
+    let has_shift = mods.iter().any(|m| m.eq_ignore_ascii_case("shift"));
+    let has_win = mods.iter().any(|m| {
+        m.eq_ignore_ascii_case("win")
+            || m.eq_ignore_ascii_case("super")
+            || m.eq_ignore_ascii_case("meta")
+    });
+
+    // Reject reserved Windows navigation, window-close, and security chords.
+    let reserved_os = (base_lower == "tab" && (has_alt || has_win))
+        || (base_lower == "f4" && has_alt && !has_ctrl && !has_win)
+        || (matches!(base_lower.as_str(), "esc" | "escape") && has_alt && !has_ctrl && !has_win)
+        || (base_lower == "l" && has_win && !has_ctrl && !has_alt && !has_shift)
+        || (matches!(base_lower.as_str(), "delete" | "del") && has_ctrl && has_alt);
+    if reserved_os {
+        let pretty = chord_parts(chord).join("+");
+        return Err(format!("Windows reserves {pretty}; pick another shortcut."));
+    }
+
+    let is_fn_key = base_lower.len() >= 2
+        && base_lower.starts_with('f')
+        && base_lower[1..].chars().all(|c| c.is_ascii_digit());
+    let is_gpui_dropped = matches!(
+        base_lower.as_str(),
+        "printscreen" | "prtsc" | "print screen" | "pause" | "scrolllock" | "sleep" | "standby"
+    ) || base_lower.starts_with("audiovolume")
+        || base_lower.starts_with("media")
+        || base_lower.starts_with("browser")
+        || base_lower.starts_with("launch");
+    let is_bare_special = is_gpui_dropped
+        || matches!(
+            base_lower.as_str(),
+            "insert" | "ins" | "contextmenu" | "menu" | "apps"
+        );
     let is_bare_printable =
         mods.is_empty() && (base.len() == 1 || base.eq_ignore_ascii_case("space"));
 
@@ -1819,12 +1925,18 @@ pub fn validate_recorded_chord(key_id: &str, chord: &str) -> Result<(), String> 
                 "Windows reserves Win chords globally; use Ctrl, Alt, or Shift here.".to_string(),
             );
         }
+        if is_gpui_dropped {
+            return Err(
+                "Print Screen, Pause, Scroll Lock, and media keys only work for global shortcuts."
+                    .to_string(),
+            );
+        }
         if is_bare_printable {
             return Err(
                 "Add Ctrl or Alt so typing in the launcher search field still works.".to_string(),
             );
         }
-    } else if !is_dictation_finish_cancel && mods.is_empty() && !is_fn_key && !is_print_screen {
+    } else if !is_dictation_finish_cancel && mods.is_empty() && !is_fn_key && !is_bare_special {
         return Err("Include at least one modifier (Ctrl, Alt, Shift, or Win).".to_string());
     }
     Ok(())
@@ -1911,11 +2023,24 @@ pub fn key_recorder(
     if kbd_focused {
         shadows.extend(focus_ring_shadows(tokens));
     }
+    let cancel_rc: Option<Rc<dyn Fn(&mut Window, &mut App)>> = on_cancel.map(Rc::from);
+    let pill_click = if recording {
+        cancel_rc.clone().unwrap_or_else(|| start_cb.clone())
+    } else {
+        start_cb.clone()
+    };
+    let show_border = empty || recording || conflict_note.is_some();
     let mut pill = div()
         .id(SharedString::from(format!("{id_prefix}-pill")))
-        .min_w(px(96.0))
+        .when(empty || recording, |d| d.min_w(px(96.0)))
         .h(px(CONTROL_HEIGHT))
-        .px(px(if empty || recording { 9.0 } else { 6.0 }))
+        .px(px(if empty || recording {
+            9.0
+        } else if conflict_note.is_some() {
+            2.0
+        } else {
+            0.0
+        }))
         .rounded(px(CONTROL_RADIUS))
         .bg(if recording {
             tokens.control_pressed
@@ -1924,15 +2049,14 @@ pub fn key_recorder(
         } else {
             gpui_kit::transparent_black()
         })
-        .border_1()
-        .border_color(if recording {
-            tokens.focus_ring
-        } else if conflict_note.is_some() {
-            tokens.warning_accent
-        } else if empty {
-            tokens.control_border
-        } else {
-            gpui_kit::transparent_black()
+        .when(show_border, |d| {
+            d.border_1().border_color(if recording {
+                tokens.focus_ring
+            } else if conflict_note.is_some() {
+                tokens.warning_accent
+            } else {
+                tokens.control_border
+            })
         })
         .when(!shadows.is_empty(), |this| this.shadow(shadows))
         .cursor_pointer()
@@ -1940,7 +2064,7 @@ pub fn key_recorder(
         .items_center()
         .justify_center()
         .on_click(move |_: &ClickEvent, window, cx| {
-            guard("settings key recorder click", || start_cb(window, cx))
+            guard("settings key recorder click", || pill_click(window, cx))
         })
         .child(if recording {
             div()
@@ -1953,16 +2077,16 @@ pub fn key_recorder(
         });
 
     if recording {
-        if let Some(cancel_cb) = on_cancel {
+        if let Some(cancel_out) = cancel_rc {
             pill = pill.on_mouse_down_out(move |_: &MouseDownEvent, window, cx| {
                 guard("settings key recorder outside cancel", || {
-                    cancel_cb(window, cx)
+                    cancel_out(window, cx)
                 })
             });
         }
     }
 
-    let mut top = div().flex().items_center().gap(px(6.0)).child(pill);
+    let mut top = div().flex().items_center().gap(px(8.0)).child(pill);
     if let Some(clear_cb) = on_clear {
         if !accelerator.trim().is_empty() && !recording {
             top = top.child(
@@ -2430,5 +2554,59 @@ mod tests {
         // Fractional steps quantize cleanly.
         let v = slider_value_from_x(136.0, 100.0, 144.0, 0.0, 1.0, 0.1);
         assert!((v - 0.3).abs() < 0.01, "expected ~0.3, got {v}");
+    }
+
+    #[test]
+    fn print_screen_records_canonically_displays_prtsc_and_validates_bare() {
+        let key = |k: &str, ctrl: bool| KeyInput {
+            key: k.to_string(),
+            ctrl,
+            ..Default::default()
+        };
+        assert_eq!(
+            capture_windows_chord(&key("PrintScreen", false)),
+            RecorderOutcome::Recorded("PrintScreen".to_string())
+        );
+        assert_eq!(
+            capture_windows_chord(&key("printscreen", true)),
+            RecorderOutcome::Recorded("Ctrl+PrintScreen".to_string())
+        );
+        assert_eq!(
+            capture_windows_chord(&key("PageUp", true)),
+            RecorderOutcome::Recorded("Ctrl+PageUp".to_string())
+        );
+        assert_eq!(
+            capture_windows_chord(&key("Escape", true)),
+            RecorderOutcome::Recorded("Ctrl+Escape".to_string())
+        );
+        assert!(flashrail_core::action_keys::Shortcut::parse("Ctrl+Escape").is_ok());
+        assert_eq!(chord_parts("Escape"), vec!["Esc"]);
+        assert_eq!(chord_parts("Ctrl+Escape"), vec!["Ctrl", "Esc"]);
+        assert_eq!(chord_parts("PrintScreen"), vec!["PrtSc"]);
+        assert_eq!(chord_parts("Ctrl+PrintScreen"), vec!["Ctrl", "PrtSc"]);
+        assert!(validate_recorded_chord("screenshot.capture", "PrintScreen").is_ok());
+        assert!(validate_recorded_chord("screenshot.capture", "Pause").is_ok());
+        assert!(validate_recorded_chord("screenshot.capture", "ContextMenu").is_ok());
+        assert!(validate_recorded_chord("screenshot.capture", "MediaPlayPause").is_ok());
+        assert!(validate_recorded_chord("screenshot.capture", "A").is_err());
+        // Reserved Windows chords and malformed trailing-plus strings are rejected.
+        for bad in [
+            "Alt+Tab",
+            "Alt+Shift+Tab",
+            "Alt+F4",
+            "Alt+Escape",
+            "Win+Tab",
+            "Win+L",
+            "Ctrl+Alt+Delete",
+            "Ctrl+Shift++",
+        ] {
+            assert!(
+                validate_recorded_chord("screenshot.capture", bad).is_err(),
+                "{bad} must be rejected"
+            );
+        }
+        // Launcher-local shortcuts reject GPUI-dropped keys.
+        assert!(validate_recorded_chord("shortcuts.nav:0", "PrintScreen").is_err());
+        assert!(validate_recorded_chord("shortcuts.action:copy", "MediaPlayPause").is_err());
     }
 }

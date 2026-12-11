@@ -234,6 +234,30 @@ const SHOTS: &[ShotSpec] = &[
         anchor: Some(RowAnchor::ScreenshotRecordFormat),
         screenshot_more_open: true,
     },
+    ShotSpec {
+        name: "16_screenshot_shortcuts_dark",
+        panel: PanelId::Screenshot,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 760,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: Some(RowAnchor::ScreenshotHotkey),
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "17_screenshot_shortcuts_light",
+        panel: PanelId::Screenshot,
+        theme: Theme::FrostLight,
+        width: 1040,
+        height: 760,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: Some(RowAnchor::ScreenshotHotkey),
+        screenshot_more_open: false,
+    },
 ];
 
 /// Runs the standalone Settings visual screenshot capture pass and exits cleanly.
@@ -357,8 +381,39 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                         .focus_panel_control
                         .map(FocusZone::Panel)
                         .unwrap_or(FocusZone::None);
+                    let shot_name = spec.name;
+                    if shot_name == "16_screenshot_shortcuts_dark" {
+                        brain.set_print_screen_status(
+                            flashrail_core::system_shortcuts::PrintScreenStatus {
+                                windows_takes_print_screen: false,
+                                rival: None,
+                                switch_name: "Use the Print screen key to open screen capture"
+                                    .to_string(),
+                                page_path: "Bluetooth & devices > Keyboard".to_string(),
+                                page_uri: flashrail_core::system_shortcuts::PRINT_SCREEN_PAGE_NEW
+                                    .to_string(),
+                            },
+                        );
+                    } else if shot_name == "17_screenshot_shortcuts_light" {
+                        brain.set_print_screen_status(
+                            flashrail_core::system_shortcuts::PrintScreenStatus {
+                                windows_takes_print_screen: true,
+                                rival: None,
+                                switch_name: "Use the Print screen key to open screen capture"
+                                    .to_string(),
+                                page_path: "Bluetooth & devices > Keyboard".to_string(),
+                                page_uri: flashrail_core::system_shortcuts::PRINT_SCREEN_PAGE_NEW
+                                    .to_string(),
+                            },
+                        );
+                    }
                     let _ = window_handle.update(cx, |_, window, cx| {
                         view_handle.update(cx, |view: &mut SettingsView, cx| {
+                            if shot_name == "16_screenshot_shortcuts_dark" {
+                                view.use_print_screen_for_capture(cx);
+                            } else if shot_name == "17_screenshot_shortcuts_light" {
+                                view.update_prefs(|p| p.hotkey.capture = "Ctrl+Shift+S".into(), cx);
+                            }
                             view.select_panel(target_panel, want_anchor, window, cx);
                             view.set_screenshot_more_recording_open(want_more, cx);
                             view.set_drawer_open_for_preview(want_drawer, cx);

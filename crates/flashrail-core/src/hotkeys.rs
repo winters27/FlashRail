@@ -394,15 +394,15 @@ fn vk_of(key: &str) -> Option<u32> {
         "escape" | "esc" => 0x1B,
         "backspace" => 0x08,
         "delete" | "del" => 0x2E,
-        "insert" => 0x2D,
+        "insert" | "ins" => 0x2D,
         "home" => 0x24,
         "end" => 0x23,
-        "pageup" => 0x21,
-        "pagedown" => 0x22,
+        "pageup" | "pgup" => 0x21,
+        "pagedown" | "pgdn" => 0x22,
         "capslock" => 0x14,
         "scrolllock" => 0x91,
         "numlock" => 0x90,
-        "printscreen" => 0x2C,
+        "printscreen" | "prtsc" | "print screen" => 0x2C,
         "pause" => 0x13,
         // The key between right Alt and right Ctrl, which opens the context
         // menu. The browser calls it ContextMenu; keyboards print a menu.
@@ -475,6 +475,100 @@ fn vk_of(key: &str) -> Option<u32> {
         return Some(first.to_ascii_uppercase() as u32);
     }
     layout_vk(first)
+}
+
+/// Canonical accelerator key name for a Windows virtual-key code (`VK_*`).
+///
+/// Inverse of [`vk_of`]: used by the `WH_KEYBOARD_LL` hotkey-capture path so
+/// keys GPUI drops (notably `VK_SNAPSHOT` / Print Screen, `Pause`, `ScrollLock`,
+/// media/browser/launch keys, and numpad operators) record cleanly in Settings.
+pub fn name_of_vk(vk: u32) -> Option<String> {
+    let named = match vk {
+        0x20 => "Space",
+        0x26 => "Up",
+        0x28 => "Down",
+        0x25 => "Left",
+        0x27 => "Right",
+        0x0D => "Enter",
+        0x09 => "Tab",
+        0x1B => "Escape",
+        0x08 => "Backspace",
+        0x2E => "Delete",
+        0x2D => "Insert",
+        0x24 => "Home",
+        0x23 => "End",
+        0x21 => "PageUp",
+        0x22 => "PageDown",
+        0x91 => "ScrollLock",
+        0x2C => "PrintScreen",
+        0x13 => "Pause",
+        0x5D => "ContextMenu",
+        0x0C => "Clear",
+        0x03 => "Cancel",
+        0x2F => "Help",
+        0x29 => "Select",
+        0x2A => "Print",
+        0x2B => "Execute",
+        0x5F => "Sleep",
+        0xAF => "AudioVolumeUp",
+        0xAE => "AudioVolumeDown",
+        0xAD => "AudioVolumeMute",
+        0xB3 => "MediaPlayPause",
+        0xB2 => "MediaStop",
+        0xB0 => "MediaTrackNext",
+        0xB1 => "MediaTrackPrevious",
+        0xAC => "BrowserHome",
+        0xA6 => "BrowserBack",
+        0xA7 => "BrowserForward",
+        0xA8 => "BrowserRefresh",
+        0xA9 => "BrowserStop",
+        0xAA => "BrowserSearch",
+        0xAB => "BrowserFavorites",
+        0xB4 => "LaunchMail",
+        0xB5 => "LaunchMediaPlayer",
+        0xB6 => "LaunchApp1",
+        0xB7 => "LaunchApp2",
+        0x6B => "NumpadAdd",
+        0x6D => "NumpadSubtract",
+        0x6A => "NumpadMultiply",
+        0x6F => "NumpadDivide",
+        0x6E => "NumpadDecimal",
+        0x6C => "Separator",
+        _ => "",
+    };
+    if !named.is_empty() {
+        return Some(named.to_string());
+    }
+    if (0x70..=0x87).contains(&vk) {
+        return Some(format!("F{}", vk - 0x70 + 1));
+    }
+    if (0x60..=0x69).contains(&vk) {
+        return Some(format!("Numpad{}", vk - 0x60));
+    }
+    if (b'A' as u32..=b'Z' as u32).contains(&vk) || (b'0' as u32..=b'9' as u32).contains(&vk) {
+        return Some((vk as u8 as char).to_string());
+    }
+    layout_char(vk).map(|c| c.to_string())
+}
+
+/// Unshifted layout character for an OEM virtual-key code (punctuation like `;`, `[`, `/`).
+#[cfg(windows)]
+fn layout_char(vk: u32) -> Option<char> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{MapVirtualKeyW, MAPVK_VK_TO_CHAR};
+
+    // SAFETY: pure read-only lookup against the active keyboard layout.
+    let mapped = unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR) };
+    // High bit marks a dead key; low 16 bits hold the UTF-16 code unit.
+    if mapped == 0 || (mapped & 0x8000_0000) != 0 {
+        return None;
+    }
+    let ch = char::from_u32(mapped & 0xFFFF)?;
+    (!ch.is_control() && !ch.is_whitespace() && ch != '+').then_some(ch)
+}
+
+#[cfg(not(windows))]
+fn layout_char(_vk: u32) -> Option<char> {
+    None
 }
 
 /// The virtual key that types a character on this keyboard layout.
@@ -794,5 +888,24 @@ mod tests {
             hit(&keys, b'S' as u32, held).map(|h| &h.target),
             Some(Target::ScrollCapture)
         ));
+    }
+
+    #[test]
+    fn name_of_vk_round_trips_through_parse_for_named_and_alnum_keys() {
+        for vk in [
+            0x2C, 0x13, 0x91, 0x5D, 0x20, 0x0D, 0x09, 0x1B, 0x08, 0x2E, 0x2D, 0x24, 0x23, 0x21,
+            0x22, 0x25, 0x26, 0x27, 0x28, 0x5F, 0xAD, 0xAE, 0xAF, 0xB0, 0xB1, 0xB2, 0xB3, 0xA6,
+            0xA7, 0xA8, 0xA9, 0xAA, 0xAB, 0xAC, 0xB4, 0xB5, 0xB6, 0xB7, 0x6A, 0x6B, 0x6D, 0x6E,
+            0x6F, 0x70, 0x7B, 0x87, 0x60, 0x69, b'A' as u32, b'Z' as u32, b'0' as u32, b'9' as u32,
+        ] {
+            let name = name_of_vk(vk).unwrap_or_else(|| panic!("missing name for vk {vk:#04x}"));
+            let parsed = parse(&name).unwrap_or_else(|| panic!("parse failed for {name}"));
+            assert_eq!(parsed.vk, vk, "round-trip mismatch for {name}");
+        }
+        assert_eq!(name_of_vk(0x2C).as_deref(), Some("PrintScreen"));
+        assert_eq!(parse("PrtSc").map(|c| c.vk), Some(0x2C));
+        assert_eq!(parse("PgUp").map(|c| c.vk), Some(0x21));
+        assert_eq!(parse("PgDn").map(|c| c.vk), Some(0x22));
+        assert_eq!(parse("Ins").map(|c| c.vk), Some(0x2D));
     }
 }

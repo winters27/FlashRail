@@ -163,7 +163,34 @@ pub fn release(core: &'static Core, accelerator: &str) {
                 crate::say!("could not release {accelerator}: {err}");
             }
         }
+        // Released accelerators are no longer in conflict.
+        core.hotkeys.conflicts.note(&accelerator, true);
     }));
+}
+
+/// Re-attempts `RegisterHotKey` for any currently bound hotkey in `prefs` that Windows
+/// previously refused (for example, right after the user turns off Windows' Print Screen
+/// Snipping Tool toggle or quits a competing screenshot tool).
+pub async fn retry_conflicts(core: &'static Core) {
+    let refused: std::collections::HashSet<String> =
+        core.hotkeys.conflicts.all().into_iter().collect();
+    if refused.is_empty() {
+        return;
+    }
+    let prefs = core.prefs.inner.lock().await.clone();
+    let wanted = crate::hotkeys::from_prefs(&prefs);
+    let already_registered: std::collections::HashSet<String> =
+        core.hotkeys.registered().into_iter().collect();
+    let mut retried: Vec<crate::hotkeys::Chord> = Vec::new();
+    for hk in wanted {
+        if refused.contains(&hk.accelerator)
+            && !already_registered.contains(&hk.accelerator)
+            && !retried.contains(&hk.chord)
+        {
+            retried.push(hk.chord);
+            register(core, &hk.accelerator, hk.target);
+        }
+    }
 }
 
 /// Swaps one key for another.

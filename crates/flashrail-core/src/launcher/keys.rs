@@ -485,9 +485,22 @@ fn is_browser_key(input: &KeyInput) -> bool {
     }
 }
 
-/// Whether two chords name the same keys, whatever their letters' case.
+/// Whether two chords name the same keys, normalizing `Win`/`Super` and case.
 fn same_chord(a: &str, b: &str) -> bool {
-    a.eq_ignore_ascii_case(b)
+    let norm = |s: &str| {
+        s.split('+')
+            .map(|p| match p.trim().to_ascii_lowercase().as_str() {
+                "win" | "meta" | "cmd" | "command" => "super".to_string(),
+                "control" => "ctrl".to_string(),
+                "option" | "opt" => "alt".to_string(),
+                "esc" => "escape".to_string(),
+                "prtsc" | "print screen" => "printscreen".to_string(),
+                other => other.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("+")
+    };
+    norm(a) == norm(b)
 }
 
 /// The key's name as chords spell it, from GPUI's name for it: arrows are

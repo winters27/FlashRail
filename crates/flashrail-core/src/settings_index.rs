@@ -769,7 +769,7 @@ pub const SETTINGS: &[Setting] = &[
         "screenshot",
         "Screenshots",
         "Screenshot hotkey",
-        "screenshot capture key bind area region",
+        "screenshot capture key bind area region print screen prtsc snipping tool",
         "mark:crop",
     ),
     m(

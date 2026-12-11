@@ -21,7 +21,7 @@ use crate::ui::settings::controls::{
 };
 use crate::ui::settings::panels;
 use crate::ui::settings::search::RowAnchor;
-use crate::ui::settings::SettingsView;
+use crate::ui::settings::{PostSaveRefresh, SettingsView};
 
 /// KeyRecorder key for the global dictation trigger chord.
 pub const KEY_DICTATION_TRIGGER: &str = "dictation.trigger";
@@ -187,15 +187,15 @@ pub fn render(
 
     let trigger_chord = format_trigger_chord(&d.shortcut_modifier, &d.shortcut_key);
     let trigger_conflict = view
-        .conflicts
-        .iter()
-        .find(|c| {
-            !trigger_chord.is_empty()
-                && c.to_ascii_lowercase()
-                    .contains(&trigger_chord.to_ascii_lowercase())
-        })
-        .cloned()
-        .map(SharedString::from);
+        .recorder_note_for(KEY_DICTATION_TRIGGER)
+        .or_else(|| {
+            (!trigger_chord.is_empty()
+                && view
+                    .conflicts
+                    .iter()
+                    .any(|c| c.eq_ignore_ascii_case(trigger_chord.trim())))
+            .then(|| SharedString::from("Already used by another app"))
+        });
     let trig_rec = view
         .recording_key()
         .is_some_and(|r| r.key.as_ref() == KEY_DICTATION_TRIGGER);
@@ -227,14 +227,16 @@ pub fn render(
             Some(Box::new(move |_, cx| {
                 if let Some(v) = e_trig_cl.upgrade() {
                     v.update(cx, |view, cx| {
-                        view.update_prefs(
+                        view.clear_recorder_note_for(KEY_DICTATION_TRIGGER);
+                        view.status_note = Some("Shortcut cleared".into());
+                        view.update_prefs_and_refresh(
                             |p| {
                                 p.dictation.shortcut_modifier.clear();
                                 p.dictation.shortcut_key.clear();
                             },
+                            PostSaveRefresh::Dictation,
                             cx,
                         );
-                        view.status_note = Some("Shortcut cleared".into());
                     });
                 }
             })),
@@ -621,7 +623,7 @@ pub fn render(
                         "dictation-finish-key",
                         &d.finish_key,
                         fin_rec,
-                        None,
+                        view.recorder_note_for(KEY_DICTATION_FINISH),
                         &t,
                         move |_, cx| {
                             if let Some(v) = e_fin_s.upgrade() {
@@ -653,7 +655,7 @@ pub fn render(
                         "dictation-cancel-key",
                         &d.cancel_key,
                         can_rec,
-                        None,
+                        view.recorder_note_for(KEY_DICTATION_CANCEL),
                         &t,
                         move |_, cx| {
                             if let Some(v) = e_can_s.upgrade() {
