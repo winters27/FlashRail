@@ -565,6 +565,7 @@ fn watch_loop(
 
     let mut consecutive_empty_ends = 0u32;
     let mut last_reissue: Option<Instant> = None;
+    let mut kernel_still_owns = false;
 
     while !stop.load(Ordering::Acquire) && !handles.is_draining() {
         // Platform M1: held re-issue on local units (1 s Hidden, 250 ms Shown) bounds wake rate
@@ -593,11 +594,10 @@ fn watch_loop(
             break;
         }
 
-        let mut ov = OVERLAPPED {
+        let mut ov = Box::new(OVERLAPPED {
             hEvent: event,
             ..Default::default()
-        };
-        let mut bytes_ret = 0u32;
+        });
         stats.arms.fetch_add(1, Ordering::AcqRel);
         let call_res = unsafe {
             ReadDirectoryChangesW(
@@ -606,8 +606,8 @@ fn watch_loop(
                 buf.len() as u32,
                 true,
                 WATCH_NOTIFY_FILTER,
-                Some(&mut bytes_ret),
-                Some(&mut ov),
+                None,
+                Some(&mut *ov),
                 None,
             )
         };
@@ -644,19 +644,40 @@ fn watch_loop(
             }
         };
 
-        // First call is now pending in the kernel: wake `arm()` (M14)!
         if pending {
             signal_ready(&mut ready, true);
         }
 
-        // Wait for the overlapped completion (cancelled via `CancelIoEx` on stop/drain).
+        if stop.load(Ordering::Acquire) || handles.is_draining() {
+            unsafe {
+                let _ = CancelIoEx(counted.raw(), Some(&*ov));
+            }
+            let waited2 = unsafe { WaitForSingleObject(event, 2000) };
+            if waited2 != WAIT_OBJECT_0 {
+                kernel_still_owns = true;
+                std::mem::forget(ov);
+            }
+            break;
+        }
+
         let waited = unsafe { WaitForSingleObject(event, u32::MAX) };
-        if waited != WAIT_OBJECT_0 || stop.load(Ordering::Acquire) || handles.is_draining() {
+        if waited != WAIT_OBJECT_0 {
+            unsafe {
+                let _ = CancelIoEx(counted.raw(), Some(&*ov));
+            }
+            let waited2 = unsafe { WaitForSingleObject(event, 2000) };
+            if waited2 != WAIT_OBJECT_0 {
+                kernel_still_owns = true;
+                std::mem::forget(ov);
+            }
+            break;
+        }
+        if stop.load(Ordering::Acquire) || handles.is_draining() {
             break;
         }
 
         let mut transferred = 0u32;
-        let got = unsafe { GetOverlappedResult(counted.raw(), &ov, &mut transferred, false) };
+        let got = unsafe { GetOverlappedResult(counted.raw(), &*ov, &mut transferred, false) };
         last_reissue = Some(Instant::now());
         stats.completions.fetch_add(1, Ordering::AcqRel);
 
@@ -762,8 +783,12 @@ fn watch_loop(
 
     signal_ready(&mut ready, false);
     *handle_raw.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    unsafe {
-        let _ = CloseHandle(event);
+    if kernel_still_owns {
+        std::mem::forget(buf);
+    } else {
+        unsafe {
+            let _ = CloseHandle(event);
+        }
     }
     drop(counted);
 }

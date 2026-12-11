@@ -525,11 +525,108 @@ pub fn remember_extension_field(
     }
 }
 
-const MAX_REMOTE_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_REMOTE_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_REMOTE_IMAGE_DIM: u32 = 4096;
-const MAX_REMOTE_IMAGE_PIXELS: u64 = 4_194_304;
+const MAX_REMOTE_IMAGE_PIXELS: u64 = 16_777_216;
+const MAX_REMOTE_WEBP_PIXELS: u64 = 8_388_608;
+const MAX_REMOTE_DECODE_ALLOC_BYTES: u64 = 72 * 1024 * 1024;
+const MAX_NORMALIZED_BYTES: usize = 4 * 1024 * 1024;
+const MAX_NORMALIZED_DIM: u32 = 2048;
+const MAX_NORMALIZED_PIXELS: u64 = 4_194_304;
 const MAX_REMOTE_REDIRECTS: usize = 3;
-const REMOTE_IMAGE_TOTAL_TIMEOUT_SECS: u64 = 10;
+const REMOTE_IMAGE_TOTAL_TIMEOUT_SECS: u64 = 12;
+const REMOTE_IMAGE_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
+const REMOTE_IMAGE_CACHE_MAX_ENTRIES: usize = 160;
+
+struct RemoteImageCacheInner {
+    entries: std::collections::HashMap<String, (Vec<u8>, String)>,
+    order: std::collections::VecDeque<String>,
+    total_bytes: usize,
+}
+
+pub struct RemoteImageCache {
+    inner: std::sync::Mutex<RemoteImageCacheInner>,
+    live_bytes: std::sync::atomic::AtomicUsize,
+}
+
+impl RemoteImageCache {
+    pub fn new() -> Self {
+        Self {
+            inner: std::sync::Mutex::new(RemoteImageCacheInner {
+                entries: std::collections::HashMap::new(),
+                order: std::collections::VecDeque::new(),
+                total_bytes: 0,
+            }),
+            live_bytes: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.live_bytes.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn get(&self, url: &str) -> Option<(Vec<u8>, String)> {
+        let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let found = g.entries.get(url).cloned();
+        if found.is_some() {
+            if let Some(pos) = g.order.iter().position(|k| k == url) {
+                g.order.remove(pos);
+            }
+            g.order.push_back(url.to_string());
+        }
+        found
+    }
+
+    pub fn insert(&self, url: String, bytes: Vec<u8>, ext: String) {
+        let entry_bytes = bytes.len() + ext.len() + url.len();
+        if entry_bytes > REMOTE_IMAGE_CACHE_MAX_BYTES / 2 {
+            return;
+        }
+        let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((old_b, old_e)) = g.entries.remove(&url) {
+            g.total_bytes = g
+                .total_bytes
+                .saturating_sub(old_b.len() + old_e.len() + url.len());
+            if let Some(pos) = g.order.iter().position(|k| k == &url) {
+                g.order.remove(pos);
+            }
+        }
+        while (g.total_bytes + entry_bytes > REMOTE_IMAGE_CACHE_MAX_BYTES
+            || g.entries.len() >= REMOTE_IMAGE_CACHE_MAX_ENTRIES)
+            && !g.order.is_empty()
+        {
+            if let Some(oldest) = g.order.pop_front() {
+                if let Some((b, e)) = g.entries.remove(&oldest) {
+                    g.total_bytes = g
+                        .total_bytes
+                        .saturating_sub(b.len() + e.len() + oldest.len());
+                }
+            }
+        }
+        g.total_bytes += entry_bytes;
+        g.order.push_back(url.clone());
+        g.entries.insert(url, (bytes, ext));
+        self.live_bytes
+            .store(g.total_bytes, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn try_clear(&self) -> Option<usize> {
+        let mut g = self.inner.try_lock().ok()?;
+        let freed = g.total_bytes;
+        g.entries.clear();
+        g.order.clear();
+        g.total_bytes = 0;
+        self.live_bytes
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        Some(freed)
+    }
+}
+
+impl Default for RemoteImageCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 pub fn is_public_ip(ip: std::net::IpAddr) -> bool {
     match ip {
@@ -649,23 +746,53 @@ pub fn validate_and_normalize_remote_raster(
     let (w, h) = image::ImageReader::with_format(std::io::Cursor::new(&bytes), fmt)
         .into_dimensions()
         .ok()?;
+    let pixel_cap = if ext == "webp" {
+        MAX_REMOTE_WEBP_PIXELS
+    } else {
+        MAX_REMOTE_IMAGE_PIXELS
+    };
     if w == 0
         || h == 0
         || w > MAX_REMOTE_IMAGE_DIM
         || h > MAX_REMOTE_IMAGE_DIM
-        || u64::from(w) * u64::from(h) > MAX_REMOTE_IMAGE_PIXELS
+        || u64::from(w) * u64::from(h) > pixel_cap
     {
         return None;
     }
-    if matches!(ext, "gif" | "webp") {
-        let decoded = image::load_from_memory_with_format(&bytes, fmt).ok()?;
-        let mut png = std::io::Cursor::new(Vec::new());
-        decoded.write_to(&mut png, image::ImageFormat::Png).ok()?;
-        let out = png.into_inner();
-        if out.is_empty() || out.len() > MAX_REMOTE_IMAGE_BYTES {
+    let needs_downscale = w > MAX_NORMALIZED_DIM
+        || h > MAX_NORMALIZED_DIM
+        || u64::from(w) * u64::from(h) > MAX_NORMALIZED_PIXELS;
+    let needs_transcode =
+        matches!(ext, "gif" | "webp") || needs_downscale || bytes.len() > MAX_NORMALIZED_BYTES;
+    if needs_transcode {
+        let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), fmt);
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(MAX_REMOTE_IMAGE_DIM);
+        limits.max_image_height = Some(MAX_REMOTE_IMAGE_DIM);
+        limits.max_alloc = Some(MAX_REMOTE_DECODE_ALLOC_BYTES);
+        reader.limits(limits);
+        let mut decoded = reader.decode().ok()?;
+        if needs_downscale {
+            decoded = decoded.thumbnail(MAX_NORMALIZED_DIM, MAX_NORMALIZED_DIM);
+        }
+        if ext != "jpg" {
+            let mut png = std::io::Cursor::new(Vec::new());
+            if decoded.write_to(&mut png, image::ImageFormat::Png).is_ok() {
+                let out = png.into_inner();
+                if !out.is_empty() && out.len() <= MAX_NORMALIZED_BYTES {
+                    return Some((out, "png"));
+                }
+            }
+        }
+        let mut jpg = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(decoded.to_rgb8())
+            .write_to(&mut jpg, image::ImageFormat::Jpeg)
+            .ok()?;
+        let out = jpg.into_inner();
+        if out.is_empty() || out.len() > MAX_NORMALIZED_BYTES {
             return None;
         }
-        return Some((out, "png"));
+        return Some((out, "jpg"));
     }
     Some((bytes, ext))
 }
@@ -729,6 +856,10 @@ pub async fn extension_remote_image(
     let Ok(mut current) = validate_remote_image_url(&url) else {
         return Ok(None);
     };
+    let cache_key = current.as_str().to_string();
+    if let Some(hit) = core.remote_image_cache.get(&cache_key) {
+        return Ok(Some(hit));
+    }
     let _permit = core
         .remote_image_semaphore
         .acquire()
@@ -736,7 +867,7 @@ pub async fn extension_remote_image(
         .map_err(|_| "image fetcher unavailable".to_string())?;
     let client = remote_image_client(core)?;
 
-    tokio::time::timeout(
+    let fetched = tokio::time::timeout(
         std::time::Duration::from_secs(REMOTE_IMAGE_TOTAL_TIMEOUT_SECS),
         async move {
             for hop in 0..=MAX_REMOTE_REDIRECTS {
@@ -805,6 +936,11 @@ pub async fn extension_remote_image(
                 let Some(ext) = detect_image_ext(&buf, content_type.as_deref()) else {
                     return Ok(None);
                 };
+                let _decode_permit = core
+                    .remote_image_decode_semaphore
+                    .acquire()
+                    .await
+                    .map_err(|_| "image decoder unavailable".to_string())?;
                 let normalized = tokio::task::spawn_blocking(move || {
                     validate_and_normalize_remote_raster(buf, ext)
                 })
@@ -816,7 +952,13 @@ pub async fn extension_remote_image(
         },
     )
     .await
-    .map_err(|_| "image fetch timed out".to_string())?
+    .map_err(|_| "image fetch timed out".to_string())??;
+
+    if let Some((ref bytes, ref ext)) = fetched {
+        core.remote_image_cache
+            .insert(cache_key, bytes.clone(), ext.clone());
+    }
+    Ok(fetched)
 }
 
 pub async fn open_safe_url(core: &'static Core, url: String) -> Result<(), String> {
@@ -912,6 +1054,63 @@ mod tests {
         assert!(flat.starts_with(b"\x89PNG\r\n\x1a\n"));
 
         assert!(validate_and_normalize_remote_raster(b"\x89PNG\r\n\x1a\nbad".to_vec(), "png").is_none());
+    }
+
+    #[test]
+    fn raster_validation_downscales_retina_screenshots_and_transcodes_webp() {
+        let big = image::RgbaImage::from_pixel(2880, 1800, image::Rgba([28, 34, 48, 255]));
+        let mut big_png = std::io::Cursor::new(Vec::new());
+        big.write_to(&mut big_png, image::ImageFormat::Png).unwrap();
+        let (out, ext) = validate_and_normalize_remote_raster(big_png.into_inner(), "png")
+            .expect("retina 2880x1800 screenshot should downscale cleanly");
+        assert!(matches!(ext, "png" | "jpg"));
+        assert!(out.len() <= MAX_NORMALIZED_BYTES);
+        let out_fmt = if ext == "png" {
+            image::ImageFormat::Png
+        } else {
+            image::ImageFormat::Jpeg
+        };
+        let (nw, nh) = image::ImageReader::with_format(std::io::Cursor::new(&out), out_fmt)
+            .into_dimensions()
+            .expect("normalized dimensions");
+        assert!(nw <= MAX_NORMALIZED_DIM && nh <= MAX_NORMALIZED_DIM);
+        assert_eq!((nw, nh), (2048, 1280));
+
+        let small = image::RgbaImage::from_pixel(64, 64, image::Rgba([240, 120, 40, 255]));
+        let mut webp_buf = std::io::Cursor::new(Vec::new());
+        small
+            .write_to(&mut webp_buf, image::ImageFormat::WebP)
+            .unwrap();
+        let webp_bytes = webp_buf.into_inner();
+        assert_eq!(
+            detect_image_ext(&webp_bytes, Some("image/webp")),
+            Some("webp")
+        );
+        let (flat, flat_ext) =
+            validate_and_normalize_remote_raster(webp_bytes, "webp").expect("webp transcode");
+        assert_eq!(flat_ext, "png");
+        assert!(flat.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        // Crafted 1x1 logical-screen GIF with an 11000x11000 frame descriptor (~484 MiB bomb).
+        let mut gif_bomb = Vec::new();
+        gif_bomb.extend_from_slice(b"GIF89a");
+        gif_bomb.extend_from_slice(&1u16.to_le_bytes()); // logical screen width = 1
+        gif_bomb.extend_from_slice(&1u16.to_le_bytes()); // logical screen height = 1
+        gif_bomb.extend_from_slice(&[0x80, 0x00, 0x00]); // GCT flag (2 entries)
+        gif_bomb.extend_from_slice(&[0, 0, 0, 255, 255, 255]); // 2-entry GCT
+        gif_bomb.push(0x2C); // image separator
+        gif_bomb.extend_from_slice(&0u16.to_le_bytes()); // left
+        gif_bomb.extend_from_slice(&0u16.to_le_bytes()); // top
+        gif_bomb.extend_from_slice(&11000u16.to_le_bytes()); // frame width = 11000
+        gif_bomb.extend_from_slice(&11000u16.to_le_bytes()); // frame height = 11000
+        gif_bomb.push(0x00); // flags
+        gif_bomb.push(0x02); // LZW min code size
+        gif_bomb.push(0x00); // empty sub-block terminator
+        gif_bomb.push(0x3B); // trailer
+        assert!(
+            validate_and_normalize_remote_raster(gif_bomb, "gif").is_none(),
+            "GIF sub-frame decompression bomb must be rejected by image::Limits"
+        );
     }
 
     #[test]

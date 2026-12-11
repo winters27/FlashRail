@@ -22,6 +22,8 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Arc;
 
+use std::time::{Duration, Instant};
+
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
     GetLastError, ERROR_ACCESS_DENIED, ERROR_HANDLE_EOF, ERROR_INVALID_FUNCTION, ERROR_IO_PENDING,
@@ -37,7 +39,7 @@ use windows::Win32::System::Ioctl::{
     FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_UNPRIVILEGED_USN_JOURNAL, READ_USN_JOURNAL_DATA_V1,
     USN_JOURNAL_DATA_V1, USN_RECORD_V2,
 };
-use windows::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
+use windows::Win32::System::IO::{CancelIoEx, DeviceIoControl, OVERLAPPED};
 
 use super::handles::{CountedHandle, VolumeHandles};
 use super::lister::filetime_to_unix_secs;
@@ -166,32 +168,67 @@ struct JournalUnit {
     handles: Arc<VolumeHandles>,
     sync_root: CountedHandle,
     overlapped_root: Option<CountedHandle>,
+    skip_iocp_on_success: bool,
     cursor: Option<Cursor>,
     needs_verify: bool,
     buffered: VecDeque<(Changed, Cursor)>,
     pending_arm: Option<PendingArm>,
-    /// Count of journal reads issued (for tests/diagnostics).
+    retiring_arms: Vec<PendingArm>,
     reads: u64,
 }
 
-impl Drop for JournalUnit {
-    fn drop(&mut self) {
-        // Cancel any pending overlapped arm BEFORE dropping `_buf` and `_ov`!
-        if self.pending_arm.is_some() {
-            if let Some(ref ov_h) = self.overlapped_root {
-                ov_h.cancel_io();
-            }
-            // Wait briefly for kernel cancellation if an arm was live.
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            self.pending_arm = None;
-        }
-    }
-}
-
-/// Windows NTFS [`ChangeSource`] over `FSCTL_READ_UNPRIVILEGED_USN_JOURNAL`.
 pub struct WinJournalSource {
     port: Option<CompletionPort>,
     units: HashMap<UnitId, JournalUnit>,
+    orphaned_arms: Vec<PendingArm>,
+}
+
+impl Drop for WinJournalSource {
+    fn drop(&mut self) {
+        let mut live = Vec::new();
+        live.extend(self.orphaned_arms.drain(..));
+        for (_, mut u) in self.units.drain() {
+            if let Some(ref ov_h) = u.overlapped_root {
+                ov_h.cancel_io();
+            }
+            if let Some(arm) = u.pending_arm.take() {
+                live.push(arm);
+            }
+            live.extend(u.retiring_arms.drain(..));
+        }
+        if live.is_empty() {
+            return;
+        }
+        if let Some(ref port) = self.port {
+            let mut repost = Vec::new();
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while !live.is_empty() && Instant::now() < deadline {
+                match port.wait(10, 64, false) {
+                    super::port::WaitResult::Packets(pkts) => {
+                        for pkt in pkts {
+                            if pkt.overlapped != 0 {
+                                if let Some(pos) = live.iter().position(|arm| {
+                                    (&*arm._ov as *const OVERLAPPED) as usize == pkt.overlapped
+                                }) {
+                                    live.swap_remove(pos);
+                                }
+                            } else {
+                                repost.push(pkt);
+                            }
+                        }
+                    }
+                    super::port::WaitResult::Timeout | super::port::WaitResult::Apc => {}
+                    super::port::WaitResult::Error(_) => break,
+                }
+            }
+            for pkt in repost {
+                let _ = port.post(pkt.key, pkt.bytes, 0);
+            }
+        }
+        for stuck in live {
+            std::mem::forget(stuck);
+        }
+    }
 }
 
 impl WinJournalSource {
@@ -199,6 +236,7 @@ impl WinJournalSource {
         Self {
             port,
             units: HashMap::new(),
+            orphaned_arms: Vec::new(),
         }
     }
 
@@ -235,7 +273,7 @@ impl WinJournalSource {
         .map_err(|_| unsafe { GetLastError().0 })?;
         let sync_root = handles.register(sync_raw)?;
 
-        let overlapped_root = if let Some(ref port) = self.port {
+        let (overlapped_root, skip_iocp_on_success) = if let Some(ref port) = self.port {
             let ov_raw = unsafe {
                 CreateFileW(
                     PCWSTR(wide.as_ptr()),
@@ -251,46 +289,72 @@ impl WinJournalSource {
             }
             .map_err(|_| unsafe { GetLastError().0 })?;
             let ov_h = handles.register(ov_raw)?;
-            // Skip queueing a kernel IOCP packet when `DeviceIoControl` finishes synchronously
-            // (`Ok(())`) so our manual `port.post` never double-delivers (F1.6 Round 2 C1).
-            const FILE_SKIP_COMPLETION_PORT_ON_SUCCESS: u8 = 0x1;
-            let _ = unsafe {
-                windows::Win32::Storage::FileSystem::SetFileCompletionNotificationModes(
-                    ov_h.raw(),
-                    FILE_SKIP_COMPLETION_PORT_ON_SUCCESS,
-                )
-            };
-            let _ = port.associate(ov_h.raw(), WAKE_JOURNAL_BASE | (unit as usize));
-            Some(ov_h)
+            if port
+                .associate(ov_h.raw(), WAKE_JOURNAL_BASE | (unit as usize))
+                .is_ok()
+            {
+                const FILE_SKIP_COMPLETION_PORT_ON_SUCCESS: u8 = 0x1;
+                let skip_on_success = unsafe {
+                    windows::Win32::Storage::FileSystem::SetFileCompletionNotificationModes(
+                        ov_h.raw(),
+                        FILE_SKIP_COMPLETION_PORT_ON_SUCCESS,
+                    )
+                }
+                .is_ok();
+                (Some(ov_h), skip_on_success)
+            } else {
+                drop(ov_h);
+                (None, false)
+            }
         } else {
-            None
+            (None, false)
         };
 
+        self.retire_unit(unit);
         self.units.insert(
             unit,
             JournalUnit {
                 handles,
                 sync_root,
                 overlapped_root,
+                skip_iocp_on_success,
                 cursor: None,
                 needs_verify: false,
                 buffered: VecDeque::new(),
                 pending_arm: None,
+                retiring_arms: Vec::new(),
                 reads: 0,
             },
         );
         Ok(())
     }
 
-    pub fn unregister(&mut self, unit: UnitId) {
-        self.units.remove(&unit);
+    fn retire_unit(&mut self, unit: UnitId) {
+        if let Some(mut old) = self.units.remove(&unit) {
+            if let Some(ref ov_h) = old.overlapped_root {
+                ov_h.cancel_io();
+            }
+            if let Some(arm) = old.pending_arm.take() {
+                self.orphaned_arms.push(arm);
+            }
+            self.orphaned_arms.extend(old.retiring_arms.drain(..));
+        }
     }
 
-    /// Clears `pending_arm` when an overlapped `DeviceIoControl` journal arm completes on IOCP
-    /// so the subsequent `arm()` call re-issues a fresh wait instead of permanently disarming
-    /// live USN wakes (F1.6 Round 2 C1).
+    pub fn unregister(&mut self, unit: UnitId) {
+        self.retire_unit(unit);
+    }
+
     pub fn on_completion(&mut self, unit: UnitId, overlapped: usize) {
         if overlapped == 0 {
+            return;
+        }
+        if let Some(pos) = self
+            .orphaned_arms
+            .iter()
+            .position(|arm| (&*arm._ov as *const OVERLAPPED) as usize == overlapped)
+        {
+            self.orphaned_arms.swap_remove(pos);
             return;
         }
         let Some(u) = self.units.get_mut(&unit) else {
@@ -300,8 +364,23 @@ impl WinJournalSource {
             let ptr = (&*arm._ov as *const OVERLAPPED) as usize;
             if ptr == overlapped {
                 u.pending_arm = None;
+                return;
             }
         }
+        if let Some(pos) = u
+            .retiring_arms
+            .iter()
+            .position(|arm| (&*arm._ov as *const OVERLAPPED) as usize == overlapped)
+        {
+            u.retiring_arms.swap_remove(pos);
+        }
+    }
+
+    pub fn retiring_arm_count(&self, unit: UnitId) -> usize {
+        self.units
+            .get(&unit)
+            .map_or(0, |u| u.retiring_arms.len())
+            + self.orphaned_arms.len()
     }
 
     /// Queries the current journal metadata (`FSCTL_QUERY_USN_JOURNAL`) for `unit`.
@@ -647,15 +726,14 @@ impl ChangeSource for WinJournalSource {
         let Some(ref ov_h) = u.overlapped_root else {
             return;
         };
-        // If already armed in the requested mode, nothing to re-issue.
         if u.pending_arm.as_ref().is_some_and(|a| a.mode == mode) {
             return;
         }
-        // Cancel previous arm when switching mode (Hidden <-> Shown).
-        if u.pending_arm.is_some() {
-            ov_h.cancel_io();
-            std::thread::sleep(std::time::Duration::from_millis(2));
-            u.pending_arm = None;
+        if let Some(old) = u.pending_arm.take() {
+            unsafe {
+                let _ = CancelIoEx(ov_h.raw(), Some(&*old._ov));
+            }
+            u.retiring_arms.push(old);
         }
         let Ok(q) = query_journal_handle(u) else {
             return;
@@ -677,7 +755,6 @@ impl ChangeSource for WinJournalSource {
         });
         let mut buf = Box::new([0u8; 4096]);
         let mut ov = Box::new(OVERLAPPED::default());
-        let mut returned = 0u32;
 
         let res = unsafe {
             DeviceIoControl(
@@ -687,15 +764,23 @@ impl ChangeSource for WinJournalSource {
                 std::mem::size_of::<READ_USN_JOURNAL_DATA_V1>() as u32,
                 Some(buf.as_mut_ptr() as *mut c_void),
                 buf.len() as u32,
-                Some(&mut returned),
+                None,
                 Some(&mut *ov),
             )
         };
         match res {
             Ok(()) => {
-                // Completed synchronously; post wake packet so the port loop wakes immediately.
-                if let Some(ref port) = self.port {
-                    let _ = port.post(WAKE_JOURNAL_BASE | (unit as usize), returned, 0);
+                if u.skip_iocp_on_success {
+                    if let Some(ref port) = self.port {
+                        let _ = port.post(WAKE_JOURNAL_BASE | (unit as usize), 0, 0);
+                    }
+                } else {
+                    u.retiring_arms.push(PendingArm {
+                        mode,
+                        _input: input,
+                        _buf: buf,
+                        _ov: ov,
+                    });
                 }
             }
             Err(_) => {

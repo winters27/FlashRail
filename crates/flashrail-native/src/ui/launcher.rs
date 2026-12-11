@@ -1854,6 +1854,9 @@ impl LauncherView {
         if let LauncherMode::Extension(state) = &mut self.mode {
             state.drain_images_into(&mut self.ext_images_to_drop);
         }
+        if let LauncherMode::Store(state) = &mut self.mode {
+            state.drain_images_into(&mut self.ext_images_to_drop);
+        }
         if let LauncherMode::FolderBrowse(state) = &mut self.mode {
             state.list_task = None;
             state.preview_task = None;
@@ -1907,6 +1910,7 @@ impl LauncherView {
         if let LauncherMode::Store(s) = &mut self.mode {
             if s.enlarged.is_some() {
                 s.enlarged = None;
+                s.hovered_lightbox_nav = None;
                 cx.notify();
                 return;
             }
@@ -1914,11 +1918,15 @@ impl LauncherView {
                 self.store_cancel_review(cx);
                 return;
             }
-            if s.opened.is_some() {
-                s.prepare_gen += 1;
-                s.opened = None;
-                s.gallery.clear();
+            if s.actions_open {
                 s.actions_open = false;
+                s.action_selected = 0;
+                s.remove_armed_for = None;
+                cx.notify();
+                return;
+            }
+            if s.opened.is_some() {
+                s.close_detail();
                 cx.notify();
                 return;
             }
@@ -2338,6 +2346,14 @@ impl LauncherView {
             )
             || matches!(&self.mode, LauncherMode::Selection(s) if s.panel_open || s.all_rows.len() <= 1)
             || matches!(&self.mode, LauncherMode::FolderBrowse(s) if s.actions_open)
+            || matches!(
+                &self.mode,
+                LauncherMode::Store(s)
+                    if s.enlarged.is_some()
+                        || s.deciding.is_some()
+                        || s.actions_open
+                        || s.opened.is_some()
+            )
             || matches!(&self.mode, LauncherMode::ScriptOutput(_))
     }
 
@@ -2484,10 +2500,15 @@ impl LauncherView {
                 }
                 LauncherMode::Store(state) => {
                     state.actions_open = false;
+                    state.action_selected = 0;
+                    state.remove_armed_for = None;
+                    state.remove_armed_from_drawer = false;
                     state.enlarged = None;
                     state.hovered_row = None;
                     state.hovered_action = None;
                     state.hovered_key = None;
+                    state.hovered_shot = None;
+                    state.hovered_lightbox_nav = None;
                     state.prepare_gen += 1;
                     if state.deciding.is_some() && !state.installing {
                         state.deciding = None;
@@ -2580,6 +2601,9 @@ impl LauncherView {
             perm.settle_gen = perm.settle_gen.wrapping_add(1);
         }
         if let LauncherMode::Extension(state) = &mut self.mode {
+            state.drain_images_into(&mut self.ext_images_to_drop);
+        }
+        if let LauncherMode::Store(state) = &mut self.mode {
             state.drain_images_into(&mut self.ext_images_to_drop);
         }
         self.flush_ext_images(window, cx);
@@ -2903,6 +2927,9 @@ impl LauncherView {
             cx.drop_image(image, Some(window));
         }
         if let LauncherMode::Extension(state) = &mut self.mode {
+            state.drain_images_into(&mut self.ext_images_to_drop);
+        }
+        if let LauncherMode::Store(state) = &mut self.mode {
             state.drain_images_into(&mut self.ext_images_to_drop);
         }
         if let LauncherMode::FolderBrowse(state) = &mut self.mode {
@@ -7713,7 +7740,13 @@ impl LauncherView {
             LauncherMode::ListSubview(s) => Some(s.kind.crumb_label()),
             LauncherMode::NamingWorkspace(_) => Some("Save Workspace"),
             LauncherMode::Widgets(_) => Some("Widgets"),
-            LauncherMode::Store(_) => Some("Store"),
+            LauncherMode::Store(s) => Some(
+                if s.enlarged.is_some() || s.deciding.is_some() || s.opened.is_some() {
+                    "Back"
+                } else {
+                    "Store"
+                },
+            ),
             LauncherMode::Switcher(_) => Some("Windows"),
             LauncherMode::Welcome(_) => Some("Search"),
             LauncherMode::KeySheet(s) if s.return_to_welcome.is_some() => Some("Welcome"),
@@ -7923,6 +7956,9 @@ impl LauncherView {
                             }
                             LauncherMode::Store(s) if s.deciding.is_some() => {
                                 Some("Capability review".to_string())
+                            }
+                            LauncherMode::Store(s) if s.opened.is_some() => {
+                                Some("Extension details".to_string())
                             }
                             LauncherMode::Welcome(_) => Some("Welcome to FlashRail".to_string()),
                             LauncherMode::KeySheet(_) => Some("Keyboard shortcuts".to_string()),

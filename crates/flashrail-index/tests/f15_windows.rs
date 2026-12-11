@@ -863,3 +863,97 @@ fn f16_two_consecutive_shown_journal_wakes_and_filtered_snapshot_query() {
     // Clean shutdown flush_for_quit (M6).
     engine.flush_for_quit(&mut plat);
 }
+
+#[test]
+fn journal_arm_rapid_mode_flip_retires_overlapped_safely() {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use flashrail_index::platform::windows::handles::VolumeHandles;
+    use flashrail_index::platform::windows::journal::{WinJournalSource, WAKE_JOURNAL_BASE};
+    use flashrail_index::platform::windows::port::{CompletionPort, WaitResult};
+    use flashrail_index::platform::{Arm, ChangeSource};
+
+    let port = CompletionPort::new(1).expect("CompletionPort::new");
+    let handles = Arc::new(VolumeHandles::new());
+    let mut journal = WinJournalSource::new(Some(port.clone()));
+    if journal.register_volume(1, Path::new(r"C:\"), handles).is_err() {
+        return;
+    }
+
+    let mut paths: Vec<PathBuf> = Vec::with_capacity(120);
+    for i in 0..120usize {
+        let mode = if i % 2 == 0 { Arm::Shown } else { Arm::Hidden };
+        journal.arm(1, mode);
+        let p = PathBuf::from(format!(r"C:\Users\Brandon\repo-{i:06}\.gitignore"));
+        assert_eq!(p.to_string_lossy().len(), 39);
+        paths.push(p);
+        if i % 8 == 0 {
+            if let WaitResult::Packets(pkts) = port.wait(0, 64, false) {
+                for pkt in pkts {
+                    if (pkt.key & !0xFFFF) == WAKE_JOURNAL_BASE {
+                        journal.on_completion((pkt.key & 0xFFFF) as u32, pkt.overlapped);
+                    }
+                }
+            }
+        }
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while journal.retiring_arm_count(1) > 0 && Instant::now() < deadline {
+        if let WaitResult::Packets(pkts) = port.wait(50, 64, false) {
+            for pkt in pkts {
+                if (pkt.key & !0xFFFF) == WAKE_JOURNAL_BASE {
+                    journal.on_completion((pkt.key & 0xFFFF) as u32, pkt.overlapped);
+                }
+            }
+        }
+    }
+    assert_eq!(
+        journal.retiring_arm_count(1),
+        0,
+        "all cancelled overlapped journal arms must retire on IOCP completion"
+    );
+
+    for (i, p) in paths.iter().enumerate() {
+        assert_eq!(
+            p.to_string_lossy(),
+            format!(r"C:\Users\Brandon\repo-{i:06}\.gitignore")
+        );
+    }
+
+    // Verify unregister + immediate re-register on the same UnitId retires orphaned arms cleanly
+    // without blocking safe eject or colliding via ABA pointer reuse.
+    journal.arm(1, Arm::Shown);
+    let unreg_t0 = Instant::now();
+    journal.unregister(1);
+    assert!(
+        unreg_t0.elapsed() < Duration::from_millis(100),
+        "unregister must release handles immediately without spinning"
+    );
+    let handles2 = Arc::new(VolumeHandles::new());
+    journal
+        .register_volume(1, Path::new(r"C:\"), handles2)
+        .expect("re-register unit 1");
+    journal.arm(1, Arm::Hidden);
+    let drain_deadline = Instant::now() + Duration::from_secs(2);
+    while journal.retiring_arm_count(1) > 0 && Instant::now() < drain_deadline {
+        if let WaitResult::Packets(pkts) = port.wait(50, 64, false) {
+            for pkt in pkts {
+                if (pkt.key & !0xFFFF) == WAKE_JOURNAL_BASE {
+                    journal.on_completion((pkt.key & 0xFFFF) as u32, pkt.overlapped);
+                }
+            }
+        }
+    }
+    assert_eq!(journal.retiring_arm_count(1), 0);
+
+    let drop_t0 = Instant::now();
+    drop(journal);
+    assert!(
+        drop_t0.elapsed() < Duration::from_millis(250),
+        "dropping armed WinJournalSource must drain IOCP promptly (took {:?})",
+        drop_t0.elapsed()
+    );
+}

@@ -510,3 +510,543 @@ fn store_browses_prepares_guards_settle_and_discards_on_hide_or_escape(cx: &mut 
         .view
         .read_with(launcher.cx, |v, _| matches!(v.mode(), LauncherMode::Root)));
 }
+
+fn make_test_png(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let img = image::RgbaImage::from_pixel(w, h, image::Rgba(rgba));
+    let mut buf = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+    buf.into_inner()
+}
+
+#[gpui::test]
+fn store_loads_remote_icons_avatars_screenshots_and_drains_on_hide(cx: &mut TestAppContext) {
+    use flashrail_native::ui::store::StoreImageSlot;
+
+    let icon_url = "https://files.raycast.com/test-icon-translate";
+    let avatar_url = "https://files.raycast.com/test-avatar-author";
+    let shot_one = "https://files.raycast.com/test-shot-one";
+    let shot_two = "https://files.raycast.com/test-shot-two";
+
+    let brain = Arc::new(FakeBrain::new());
+    brain.set_store_ready(true);
+    brain.set_ext_remote_image(icon_url, make_test_png(256, 256, [66, 133, 244, 255]), "png");
+    brain.set_ext_remote_image(avatar_url, make_test_png(192, 192, [52, 168, 83, 255]), "png");
+    brain.set_ext_remote_image(shot_one, make_test_png(640, 400, [30, 32, 38, 255]), "png");
+    brain.set_ext_remote_image(shot_two, make_test_png(400, 600, [48, 36, 56, 255]), "png");
+    brain.set_store_gallery(vec![shot_one.to_string(), shot_two.to_string()]);
+    brain.set_store_browse(Ok(Browse {
+        rows: vec![StoreRow {
+            name: "translate".into(),
+            folder: "extensions/translate".into(),
+            title: "Google Translate".into(),
+            description: "Translate text fast.".into(),
+            author: "gebeto".into(),
+            author_name: "Slavik Nychkalo".into(),
+            author_avatar: avatar_url.into(),
+            categories: vec!["Productivity".into()],
+            mark: "globe",
+            platforms: vec!["Windows".into()],
+            downloads: 547_300,
+            revision: "e38232e".into(),
+            icon: icon_url.into(),
+            commands: vec![],
+            installed: None,
+            blocked: None,
+            source_url: String::new(),
+            native: false,
+        }],
+        categories: vec![Category {
+            name: "Productivity".into(),
+            count: 1,
+            mark: "globe",
+        }],
+        matched: 1,
+        total: 1,
+        hidden: 0,
+        updates: 0,
+        fetched_at: 1_796_780_000,
+    }));
+
+    let mut launcher = open_over(cx, brain);
+    summon(&mut launcher, Summon::Run("flashrail:store".into()));
+    launcher.cx.run_until_parked();
+
+    let (icon_dims, avatar_dims) = launcher.view.read_with(launcher.cx, |v, _| {
+        let LauncherMode::Store(s) = v.mode() else {
+            panic!("expected store mode");
+        };
+        let icon_d = match s.icons.get(icon_url) {
+            Some(StoreImageSlot::Loaded { dims, .. }) => Some(*dims),
+            _ => None,
+        };
+        let avatar_d = match s.icons.get(avatar_url) {
+            Some(StoreImageSlot::Loaded { dims, .. }) => Some(*dims),
+            _ => None,
+        };
+        (icon_d, avatar_d)
+    });
+    assert_eq!(
+        icon_dims,
+        Some((128, 128)),
+        "oversized store icon should load and downscale to crisp 128x128"
+    );
+    assert_eq!(
+        avatar_dims,
+        Some((128, 128)),
+        "oversized author avatar should load and downscale to crisp 128x128"
+    );
+
+    launcher.pressed("enter");
+    launcher.cx.run_until_parked();
+
+    let (shot1_dims, shot2_dims) = launcher.view.read_with(launcher.cx, |v, _| {
+        let LauncherMode::Store(s) = v.mode() else {
+            panic!("expected store mode");
+        };
+        let s1 = match s.shots.get(shot_one) {
+            Some(StoreImageSlot::Loaded { dims, .. }) => Some(*dims),
+            _ => None,
+        };
+        let s2 = match s.shots.get(shot_two) {
+            Some(StoreImageSlot::Loaded { dims, .. }) => Some(*dims),
+            _ => None,
+        };
+        (s1, s2)
+    });
+    assert_eq!(shot1_dims, Some((640, 400)));
+    assert_eq!(shot2_dims, Some((400, 600)));
+
+    let view = launcher.view.clone();
+    launcher.cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            if let LauncherMode::Store(s) = v.mode_mut() {
+                s.enlarged = Some(0);
+            }
+            cx.notify();
+        });
+    });
+    launcher.cx.run_until_parked();
+    launcher.pressed("right");
+    assert!(launcher.view.read_with(launcher.cx, |v, _| matches!(
+        v.mode(),
+        LauncherMode::Store(s) if s.enlarged == Some(1)
+    )));
+    launcher.pressed("escape");
+    assert!(launcher.view.read_with(launcher.cx, |v, _| matches!(
+        v.mode(),
+        LauncherMode::Store(s) if s.enlarged.is_none() && s.opened.is_some()
+    )));
+
+    launcher
+        .cx
+        .update(|window, cx| view.update(cx, |v, cx| v.put_away(window, cx)));
+    launcher.cx.run_until_parked();
+    assert!(launcher.view.read_with(launcher.cx, |v, _| matches!(
+        v.mode(),
+        LauncherMode::Store(s) if s.icons.is_empty() && s.shots.is_empty() && s.images_gen > 0
+    )));
+}
+
+#[gpui::test]
+fn store_lightbox_occludes_background_and_gallery_scroll_stays_isolated(cx: &mut TestAppContext) {
+    use flashrail_core::store::RowCommand;
+    use gpui::{point, px, size, Modifiers};
+
+    let shots: Vec<String> = (1..=6)
+        .map(|i| format!("https://files.raycast.com/test-gallery-shot-{i}"))
+        .collect();
+    let brain = Arc::new(FakeBrain::new());
+    brain.set_store_ready(true);
+    for (i, url) in shots.iter().enumerate() {
+        brain.set_ext_remote_image(
+            url,
+            make_test_png(640, 400, [30 + (i as u8 * 20), 40, 60, 255]),
+            "png",
+        );
+    }
+    brain.set_store_gallery(shots.clone());
+    let commands: Vec<RowCommand> = (1..=10)
+        .map(|i| RowCommand {
+            name: format!("cmd-{i}"),
+            title: format!("Command {i}"),
+            description: format!("Runs command number {i} inside the extension."),
+            mode: "view".into(),
+            runnable: true,
+        })
+        .collect();
+    brain.set_store_browse(Ok(Browse {
+        rows: vec![StoreRow {
+            name: "spotify".into(),
+            folder: "extensions/spotify".into(),
+            title: "Spotify Player".into(),
+            description: "Control playback and search playlists.".into(),
+            author: "mattisssa".into(),
+            author_name: "Mattis".into(),
+            author_avatar: String::new(),
+            categories: vec!["Media".into()],
+            mark: "music-note",
+            platforms: vec!["Windows".into()],
+            downloads: 400_000,
+            revision: "1234abc".into(),
+            icon: String::new(),
+            commands,
+            installed: None,
+            blocked: None,
+            source_url: "https://github.com/raycast/extensions/tree/main/extensions/spotify"
+                .into(),
+            native: false,
+        }],
+        categories: vec![Category {
+            name: "Media".into(),
+            count: 1,
+            mark: "music-note",
+        }],
+        matched: 1,
+        total: 1,
+        hidden: 0,
+        updates: 0,
+        fetched_at: 1_796_780_000,
+    }));
+
+    let mut launcher = open_over(cx, brain);
+    launcher.cx.simulate_resize(size(px(680.0), px(460.0)));
+    summon(&mut launcher, Summon::Run("flashrail:store".into()));
+    launcher.cx.run_until_parked();
+    assert!(
+        !launcher.view.read_with(launcher.cx, |v, _| v.uses_modal_focus()),
+        "Browse should keep search input focus"
+    );
+
+    launcher.pressed("enter");
+    launcher.cx.run_until_parked();
+    assert!(
+        launcher.view.read_with(launcher.cx, |v, _| v.uses_modal_focus()),
+        "Detail should take modal focus so stray keys never edit the search bar"
+    );
+
+    // Measure exact coordinates of the first screenshot thumbnail and Install CTA.
+    let shot0_bounds = launcher
+        .cx
+        .debug_bounds("store-shot-0")
+        .expect("store-shot-0 should render");
+    let cta_bounds = launcher
+        .cx
+        .debug_bounds("store-detail-cta")
+        .expect("store-detail-cta should render");
+    let strip_bounds = launcher
+        .cx
+        .debug_bounds("store-gallery-strip")
+        .expect("store-gallery-strip should render");
+
+    // Vertical mouse wheel over the 6-shot strip pans gallery horizontally without moving Detail Y.
+    launcher.cx.simulate_event(gpui::ScrollEvent {
+        position: strip_bounds.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
+        ..Default::default()
+    });
+    launcher.cx.run_until_parked();
+    let (gal_x, det_y) = launcher.view.read_with(launcher.cx, |v, _| {
+        let LauncherMode::Store(s) = v.mode() else {
+            panic!("expected store");
+        };
+        (
+            f32::from(s.gallery_scroll.offset().x),
+            f32::from(s.detail_scroll.offset().y),
+        )
+    });
+    assert!(
+        gal_x < -10.0,
+        "vertical wheel over overflowing gallery strip must pan horizontally, got x={gal_x}"
+    );
+    assert_eq!(
+        det_y, 0.0,
+        "vertical wheel over overflowing gallery strip must NOT double-scroll Detail Y, got y={det_y}"
+    );
+
+    // Precision touchpad vertical swipe with small horizontal jitter (0.4 px X, -120 px Y)
+    // must NOT be swallowed: it pans the overflowing gallery horizontally rather than freezing.
+    let gal_x_before_jitter = gal_x;
+    launcher.cx.simulate_event(gpui::ScrollEvent {
+        position: strip_bounds.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.4), px(-120.0))),
+        ..Default::default()
+    });
+    launcher.cx.run_until_parked();
+    let gal_x_after_jitter = launcher.view.read_with(launcher.cx, |v, _| {
+        let LauncherMode::Store(s) = v.mode() else {
+            panic!("expected store");
+        };
+        f32::from(s.gallery_scroll.offset().x)
+    });
+    assert!(
+        gal_x_after_jitter < gal_x_before_jitter - 10.0,
+        "vertical touchpad swipe with small X jitter must still pan gallery (before={gal_x_before_jitter}, after={gal_x_after_jitter})"
+    );
+
+    // Horizontal wheel (Shift+Wheel / trackpad X) never scrolls Detail Y.
+    launcher.cx.simulate_event(gpui::ScrollEvent {
+        position: strip_bounds.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(-80.0), px(0.0))),
+        ..Default::default()
+    });
+    launcher.cx.run_until_parked();
+    let det_y_after_x = launcher.view.read_with(launcher.cx, |v, _| {
+        let LauncherMode::Store(s) = v.mode() else {
+            panic!("expected store");
+        };
+        f32::from(s.detail_scroll.offset().y)
+    });
+    assert_eq!(
+        det_y_after_x, 0.0,
+        "horizontal wheel must never scroll Detail vertically"
+    );
+
+    // Space opens Lightbox from Detail; clicking directly over store-shot-0 closes Lightbox
+    // cleanly without bubbling MouseUp to re-open it.
+    launcher.pressed("space");
+    launcher.cx.run_until_parked();
+    assert!(launcher.view.read_with(launcher.cx, |v, _| matches!(
+        v.mode(),
+        LauncherMode::Store(s) if s.enlarged == Some(0)
+    )));
+    launcher
+        .cx
+        .simulate_click(shot0_bounds.center(), Modifiers::none());
+    launcher.cx.run_until_parked();
+    assert!(
+        launcher.view.read_with(launcher.cx, |v, _| matches!(
+            v.mode(),
+            LauncherMode::Store(s) if s.enlarged.is_none()
+        )),
+        "clicking lightbox over underlying thumbnail must close lightbox without re-opening"
+    );
+
+    // Re-open Lightbox and click directly over the Install CTA behind the scrim: must close
+    // Lightbox WITHOUT clicking through to start store_prepare.
+    launcher.pressed("space");
+    launcher.cx.run_until_parked();
+    launcher
+        .cx
+        .simulate_click(cta_bounds.center(), Modifiers::none());
+    launcher.cx.run_until_parked();
+    assert!(
+        launcher.view.read_with(launcher.cx, |v, _| matches!(
+            v.mode(),
+            LauncherMode::Store(s) if s.enlarged.is_none() && s.working_on.is_none()
+        )),
+        "clicking lightbox over Install CTA must occlude CTA"
+    );
+    assert!(
+        !launcher
+            .calls()
+            .iter()
+            .any(|c| matches!(c, BrainCall::StorePrepare(_))),
+        "occluded Install CTA must not trigger store_prepare"
+    );
+
+    // Keyboard Down/PageDown scrolls Detail without closing it.
+    launcher.pressed("pagedown");
+    launcher.cx.run_until_parked();
+    let (still_opened, scrolled_y) = launcher.view.read_with(launcher.cx, |v, _| {
+        let LauncherMode::Store(s) = v.mode() else {
+            panic!("expected store");
+        };
+        (s.opened.is_some(), f32::from(s.detail_scroll.offset().y))
+    });
+    assert!(still_opened, "PageDown must stay on Detail");
+    assert!(
+        scrolled_y < -10.0,
+        "PageDown on Detail must scroll detail_scroll, got {scrolled_y}"
+    );
+}
+
+#[gpui::test]
+fn store_actions_clamp_confirm_remove_and_bump_gallery_gen_on_close(cx: &mut TestAppContext) {
+    use flashrail_core::store::Installed;
+
+    let brain = Arc::new(FakeBrain::new());
+    brain.set_store_ready(true);
+    brain.set_store_browse(Ok(Browse {
+        rows: vec![StoreRow {
+            name: "github".into(),
+            folder: "extensions/github".into(),
+            title: "GitHub".into(),
+            description: "Manage repos and pull requests.".into(),
+            author: "raycast".into(),
+            author_name: "Raycast".into(),
+            author_avatar: String::new(),
+            categories: vec!["Developer Tools".into()],
+            mark: "code",
+            platforms: vec!["Windows".into()],
+            downloads: 480_000,
+            revision: "a91f30c".into(),
+            icon: String::new(),
+            commands: vec![],
+            installed: Some(Installed {
+                revision: "a91f30c".into(),
+                source: "store".into(),
+                outdated: false,
+            }),
+            blocked: None,
+            source_url: "https://github.com/raycast/extensions/tree/main/extensions/github".into(),
+            native: false,
+        }],
+        categories: vec![Category {
+            name: "Developer Tools".into(),
+            count: 1,
+            mark: "code",
+        }],
+        matched: 1,
+        total: 1,
+        hidden: 0,
+        updates: 0,
+        fetched_at: 1_796_780_000,
+    }));
+
+    let mut launcher = open_over(cx, brain);
+    summon(&mut launcher, Summon::Run("flashrail:store".into()));
+    launcher.cx.run_until_parked();
+
+    // Open Actions Drawer on Browse: Up at index 0 must clamp to 0 (never wrap onto Remove).
+    launcher.pressed("ctrl-k");
+    launcher.cx.run_until_parked();
+    assert!(launcher.view.read_with(launcher.cx, |v, _| matches!(
+        v.mode(),
+        LauncherMode::Store(s) if s.actions_open && s.action_selected == 0
+    )));
+    launcher.pressed("up");
+    assert!(
+        launcher.view.read_with(launcher.cx, |v, _| matches!(
+            v.mode(),
+            LauncherMode::Store(s) if s.action_selected == 0
+        )),
+        "Up at index 0 must clamp instead of wrapping onto destructive Remove"
+    );
+
+    // Clicking the top-left `<- Store` pill closes Actions Drawer BEFORE leaving Store.
+    let back_bounds = launcher
+        .cx
+        .debug_bounds("subview-back")
+        .expect("subview-back pill should render");
+    launcher
+        .cx
+        .simulate_click(back_bounds.center(), gpui::Modifiers::none());
+    launcher.cx.run_until_parked();
+    assert!(
+        launcher.view.read_with(launcher.cx, |v, _| matches!(
+            v.mode(),
+            LauncherMode::Store(s) if !s.actions_open
+        )),
+        "step_back must close Actions Drawer while staying in Store"
+    );
+
+    // Arm Remove in Actions Drawer -> Escape disarms cleanly without leaving stale status text.
+    launcher.pressed("ctrl-k");
+    launcher.pressed("down");
+    launcher.pressed("down");
+    launcher.pressed("enter");
+    launcher.cx.run_until_parked();
+    assert!(
+        launcher.view.read_with(launcher.cx, |v, _| matches!(
+            v.mode(),
+            LauncherMode::Store(s)
+                if s.actions_open && s.remove_armed_for.as_deref() == Some("github")
+        )),
+        "first Remove invocation must arm confirmation without immediate deletion"
+    );
+    assert!(
+        !launcher
+            .calls()
+            .iter()
+            .any(|c| matches!(c, BrainCall::RunAction(id, _) if id == "flashrail.store.remove")),
+        "remove action must not fire on the first confirmation press"
+    );
+    launcher.pressed("escape");
+    launcher.cx.run_until_parked();
+    assert!(
+        launcher.view.read_with(launcher.cx, |v, _| matches!(
+            v.mode(),
+            LauncherMode::Store(s) if !s.actions_open && s.remove_armed_for.is_none()
+        )),
+        "Escape closing Actions Drawer must disarm remove_armed_for"
+    );
+
+    // Arm Remove via Ctrl+Shift+X -> put_away (hide) must disarm so next summon cannot single-press delete.
+    launcher.pressed("ctrl-shift-x");
+    launcher.cx.run_until_parked();
+    assert!(launcher.view.read_with(launcher.cx, |v, _| matches!(
+        v.mode(),
+        LauncherMode::Store(s) if s.remove_armed_for.as_deref() == Some("github")
+    )));
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|window, cx| view.update(cx, |v, cx| v.put_away(window, cx)));
+    launcher.cx.run_until_parked();
+    assert!(
+        launcher.view.read_with(launcher.cx, |v, _| matches!(
+            v.mode(),
+            LauncherMode::Store(s) if s.remove_armed_for.is_none()
+        )),
+        "put_away must clear remove_armed_for so re-summon never performs hidden single-press delete"
+    );
+    launcher
+        .cx
+        .update(|window, cx| view.update(cx, |v, cx| v.summoned(window, cx)));
+    launcher.cx.run_until_parked();
+
+    // Re-open Actions Drawer, arm Remove, then confirm with second Enter.
+    launcher.pressed("ctrl-k");
+    launcher.pressed("down");
+    launcher.pressed("down");
+    launcher.pressed("enter");
+    launcher.cx.run_until_parked();
+    launcher.pressed("enter");
+    launcher.cx.run_until_parked();
+    assert!(
+        launcher
+            .calls()
+            .iter()
+            .any(|c| matches!(c, BrainCall::RunAction(id, _) if id == "flashrail.store.remove")),
+        "second confirmation press must execute removal"
+    );
+
+    // Opening Detail, arming Remove via Ctrl+Shift+X, and pressing Escape disarms BEFORE exiting Detail.
+    launcher.pressed("enter");
+    launcher.cx.run_until_parked();
+    let gen_open = launcher.view.read_with(launcher.cx, |v, _| {
+        let LauncherMode::Store(s) = v.mode() else {
+            panic!("expected store");
+        };
+        s.gallery_gen
+    });
+    launcher.cx.update(|_, cx| {
+        view.update(cx, |v, _| {
+            if let LauncherMode::Store(s) = v.mode_mut() {
+                s.remove_armed_for = Some("github".into());
+            }
+        });
+    });
+    launcher.pressed("escape");
+    launcher.cx.run_until_parked();
+    assert!(
+        launcher.view.read_with(launcher.cx, |v, _| matches!(
+            v.mode(),
+            LauncherMode::Store(s) if s.opened.is_some() && s.remove_armed_for.is_none()
+        )),
+        "first Escape on Detail when remove is armed must disarm in place without exiting Detail"
+    );
+    launcher.pressed("escape");
+    launcher.cx.run_until_parked();
+    let (opened_after, gen_after) = launcher.view.read_with(launcher.cx, |v, _| {
+        let LauncherMode::Store(s) = v.mode() else {
+            panic!("expected store");
+        };
+        (s.opened.is_some(), s.gallery_gen)
+    });
+    assert!(!opened_after);
+    assert!(
+        gen_after > gen_open,
+        "closing Detail must bump gallery_gen to invalidate stale gallery callbacks"
+    );
+}

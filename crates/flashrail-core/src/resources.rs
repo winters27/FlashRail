@@ -312,12 +312,40 @@ impl Resource for RowIcons {
     }
 }
 
+struct RemoteImages(&'static crate::commands::extensions::RemoteImageCache);
+
+impl Resource for RemoteImages {
+    fn name(&self) -> &'static str {
+        "remote images"
+    }
+
+    fn bytes(&self) -> usize {
+        self.0.bytes()
+    }
+
+    fn acts_at(&self, level: Trim) -> bool {
+        matches!(level, Trim::Background | Trim::Pressure | Trim::Critical)
+    }
+
+    fn trim(&self, level: Trim) -> Trimmed {
+        if !self.acts_at(level) {
+            return Trimmed::Freed(0);
+        }
+        match self.0.try_clear() {
+            Some(freed) => Trimmed::Freed(freed),
+            None => Trimmed::Busy,
+        }
+    }
+}
+
 /// Registers the brain's own owners with its registry.
 pub(crate) fn register_core(core: &'static crate::core::Core) {
     core.resources
         .register(Arc::new(FileIndex(&core.file_index)));
     core.resources
         .register(Arc::new(RowIcons(core.icons.as_ref())));
+    core.resources
+        .register(Arc::new(RemoteImages(&core.remote_image_cache)));
 }
 
 // ---- the triggers --------------------------------------------------------------------------------

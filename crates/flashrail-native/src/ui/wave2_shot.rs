@@ -30,6 +30,9 @@ use flashrail_core::weather::Weather;
 use gpui_kit::{App, AsyncApp};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Gdi::{
+    RedrawWindow, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
+};
 use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
 use crate::ui::brain::{Brain, FakeBrain};
@@ -102,6 +105,7 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
         cx.spawn(async move |cx: &mut AsyncApp| {
             polled("wave2 screenshot capture", async move {
                 let record = |name: &str| {
+                    pump_window_paint(hwnd);
                     let dest = out_dir.join(format!("{name}.png"));
                     match capture_window_png(hwnd, &dest) {
                         Ok((w, h)) => println!("wave2-shot: {} ({w}x{h})", dest.display()),
@@ -242,7 +246,7 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     .await;
                 record("06_widgets_chin_light");
 
-                // 07: Extension Store browse list (Spectral Dark)
+                // 07: Extension Store browse list with real remote icons & avatars (Spectral Dark)
                 apply_theme(dark_look, cx);
                 let _ = win.update(cx, |_, window, cx| {
                     view.update(cx, |v: &mut LauncherView, cx| {
@@ -250,12 +254,62 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     });
                 });
                 cx.background_executor()
-                    .timer(Duration::from_millis(450))
+                    .timer(Duration::from_millis(550))
                     .await;
                 record("07_store_browse_dark");
 
-                // 08: Extension Store capability review screen (Frost Light)
+                // 08: Extension Store detail with real icon, avatar & screenshot thumbnails (Spectral Dark)
+                let _ = win.update(cx, |_, _, cx| {
+                    view.update(cx, |v: &mut LauncherView, cx| {
+                        let first = match &v.mode {
+                            LauncherMode::Store(s) => s.rows().first().cloned(),
+                            _ => None,
+                        };
+                        if let Some(row) = first {
+                            if let LauncherMode::Store(s) = &mut v.mode {
+                                s.opened = Some(row);
+                                s.gallery = sample_gallery_urls();
+                                s.enlarged = None;
+                            }
+                            cx.notify();
+                        }
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(550))
+                    .await;
+                record("08_store_detail_dark");
+
+                // 09: Extension Store screenshot lightbox (Spectral Dark)
+                let _ = win.update(cx, |_, _, cx| {
+                    view.update(cx, |v: &mut LauncherView, cx| {
+                        if let LauncherMode::Store(s) = &mut v.mode {
+                            s.enlarged = Some(0);
+                        }
+                        cx.notify();
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(380))
+                    .await;
+                record("09_store_lightbox_dark");
+
+                // 10: Extension Store detail with real icon & screenshots (Frost Light)
                 apply_theme(light_look, cx);
+                let _ = win.update(cx, |_, _, cx| {
+                    view.update(cx, |v: &mut LauncherView, cx| {
+                        if let LauncherMode::Store(s) = &mut v.mode {
+                            s.enlarged = None;
+                        }
+                        cx.notify();
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(450))
+                    .await;
+                record("10_store_detail_light");
+
+                // 11: Extension Store capability review screen with real icon (Frost Light)
                 let _ = win.update(cx, |_, _, cx| {
                     view.update(cx, |v: &mut LauncherView, cx| {
                         if let LauncherMode::Store(s) = &mut v.mode {
@@ -266,9 +320,25 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     });
                 });
                 cx.background_executor()
-                    .timer(Duration::from_millis(420))
+                    .timer(Duration::from_millis(450))
                     .await;
-                record("08_store_review_light");
+                record("11_store_review_light");
+
+                // 12: Extension Store browse list (Frost Light)
+                let _ = win.update(cx, |_, _, cx| {
+                    view.update(cx, |v: &mut LauncherView, cx| {
+                        if let LauncherMode::Store(s) = &mut v.mode {
+                            s.deciding = None;
+                            s.deciding_since = None;
+                            s.close_detail();
+                        }
+                        cx.notify();
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(380))
+                    .await;
+                record("12_store_browse_light");
 
                 let _ = win.update(cx, |_, window, cx| {
                     view.update(cx, |v: &mut LauncherView, cx| v.put_away(window, cx));
@@ -286,6 +356,18 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
         Ok(())
     } else {
         Err(errs.join("; "))
+    }
+}
+
+fn pump_window_paint(hwnd: isize) {
+    let h = HWND(hwnd as *mut _);
+    unsafe {
+        let _ = RedrawWindow(
+            Some(h),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME,
+        );
     }
 }
 
@@ -449,9 +531,116 @@ fn seeded_brain() -> FakeBrain {
 
     brain.set_store_ready(true);
     brain.set_store_browse(Ok(sample_browse()));
+    brain.set_store_gallery(sample_gallery_urls());
     brain.set_store_preparation(Some(sample_preparation()));
+    seed_store_assets(&brain);
 
     brain
+}
+
+const ICON_GITHUB: &str = "https://files.raycast.com/shot-icon-github";
+const ICON_LINEAR: &str = "https://files.raycast.com/shot-icon-linear";
+const ICON_TAILSCALE: &str = "https://files.raycast.com/shot-icon-tailscale";
+const ICON_COLOR: &str = "https://files.raycast.com/shot-icon-color";
+const AVATAR_RAYCAST: &str = "https://files.raycast.com/shot-avatar-raycast";
+const AVATAR_LINEAR: &str = "https://files.raycast.com/shot-avatar-linear";
+const AVATAR_TAILSCALE: &str = "https://files.raycast.com/shot-avatar-tailscale";
+const AVATAR_THOMAS: &str = "https://files.raycast.com/shot-avatar-thomas";
+const SHOT_ONE: &str = "https://files.raycast.com/shot-preview-01";
+const SHOT_TWO: &str = "https://files.raycast.com/shot-preview-02";
+
+fn sample_gallery_urls() -> Vec<String> {
+    vec![SHOT_ONE.to_string(), SHOT_TWO.to_string()]
+}
+
+fn render_badge_png(size: u32, bg: [u8; 3], accent: [u8; 3]) -> Vec<u8> {
+    let mut img = image::RgbaImage::new(size, size);
+    let c = size as f32 * 0.5;
+    let r_outer = size as f32 * 0.48;
+    let r_inner = size as f32 * 0.24;
+    for y in 0..size {
+        for x in 0..size {
+            let dx = x as f32 + 0.5 - c;
+            let dy = y as f32 + 0.5 - c;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let grad = (y as f32 / size as f32) * 0.28;
+            let px = if dist <= r_inner {
+                [accent[0], accent[1], accent[2], 255]
+            } else if dist <= r_outer {
+                [
+                    (bg[0] as f32 * (1.0 - grad)).round() as u8,
+                    (bg[1] as f32 * (1.0 - grad)).round() as u8,
+                    (bg[2] as f32 * (1.0 - grad)).round() as u8,
+                    255,
+                ]
+            } else {
+                [0, 0, 0, 0]
+            };
+            img.put_pixel(x, y, image::Rgba(px));
+        }
+    }
+    let mut buf = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+    buf.into_inner()
+}
+
+fn render_mock_screenshot_png(w: u32, h: u32, accent: [u8; 3], alt_accent: [u8; 3]) -> Vec<u8> {
+    let mut img = image::RgbaImage::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let t = x as f32 / w as f32;
+            let v = y as f32 / h as f32;
+            let r = (22.0 + t * accent[0] as f32 * 0.28 + (1.0 - v) * alt_accent[0] as f32 * 0.16)
+                .clamp(0.0, 255.0) as u8;
+            let g = (24.0 + t * accent[1] as f32 * 0.28 + (1.0 - v) * alt_accent[1] as f32 * 0.16)
+                .clamp(0.0, 255.0) as u8;
+            let b = (30.0 + t * accent[2] as f32 * 0.28 + (1.0 - v) * alt_accent[2] as f32 * 0.16)
+                .clamp(0.0, 255.0) as u8;
+            let in_card = x >= w / 9 && x <= w * 8 / 9 && y >= h / 8 && y <= h * 7 / 8;
+            let px = if in_card {
+                let in_header = y <= h / 8 + h / 7;
+                let in_bar = y >= h / 3 && y <= h / 3 + h / 11 && x >= w / 6 && x <= w * 5 / 6;
+                let in_row2 =
+                    y >= h / 2 && y <= h / 2 + h / 11 && x >= w / 6 && x <= w * 2 / 3;
+                if in_bar {
+                    [accent[0], accent[1], accent[2], 255]
+                } else if in_row2 {
+                    [alt_accent[0], alt_accent[1], alt_accent[2], 255]
+                } else if in_header {
+                    [34, 36, 44, 255]
+                } else {
+                    [20, 22, 28, 255]
+                }
+            } else {
+                [r, g, b, 255]
+            };
+            img.put_pixel(x, y, image::Rgba(px));
+        }
+    }
+    let mut buf = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+    buf.into_inner()
+}
+
+fn seed_store_assets(brain: &FakeBrain) {
+    brain.set_ext_remote_image(ICON_GITHUB, render_badge_png(128, [36, 41, 47], [240, 246, 252]), "png");
+    brain.set_ext_remote_image(ICON_LINEAR, render_badge_png(128, [94, 106, 210], [255, 255, 255]), "png");
+    brain.set_ext_remote_image(ICON_TAILSCALE, render_badge_png(128, [30, 32, 38], [148, 163, 184]), "png");
+    brain.set_ext_remote_image(ICON_COLOR, render_badge_png(128, [236, 72, 153], [254, 240, 138]), "png");
+    brain.set_ext_remote_image(AVATAR_RAYCAST, render_badge_png(64, [255, 99, 99], [255, 255, 255]), "png");
+    brain.set_ext_remote_image(AVATAR_LINEAR, render_badge_png(64, [99, 102, 241], [224, 231, 255]), "png");
+    brain.set_ext_remote_image(AVATAR_TAILSCALE, render_badge_png(64, [71, 85, 105], [226, 232, 240]), "png");
+    brain.set_ext_remote_image(AVATAR_THOMAS, render_badge_png(64, [16, 185, 129], [209, 250, 229]), "png");
+    brain.set_ext_remote_image(
+        SHOT_ONE,
+        render_mock_screenshot_png(640, 400, [96, 165, 250], [167, 139, 250]),
+        "png",
+    );
+    brain.set_ext_remote_image(
+        SHOT_TWO,
+        render_mock_screenshot_png(640, 400, [52, 211, 153], [56, 189, 248]),
+        "png",
+    );
 }
 
 fn sample_browse() -> Browse {
@@ -464,13 +653,13 @@ fn sample_browse() -> Browse {
                 description: "Search repositories, pull requests, issues, and workflow runs across your orgs.".to_string(),
                 author: "raycast".to_string(),
                 author_name: "Raycast".to_string(),
-                author_avatar: String::new(),
+                author_avatar: AVATAR_RAYCAST.to_string(),
                 categories: vec!["Developer Tools".to_string(), "Productivity".to_string()],
                 mark: "code",
                 platforms: vec!["Windows".to_string(), "macOS".to_string()],
                 downloads: 482_900,
                 revision: "a91f30c".to_string(),
-                icon: String::new(),
+                icon: ICON_GITHUB.to_string(),
                 commands: vec![
                     RowCommand {
                         name: "search-repos".to_string(),
@@ -500,16 +689,16 @@ fn sample_browse() -> Browse {
                 name: "linear".to_string(),
                 folder: "extensions/linear".to_string(),
                 title: "Linear".to_string(),
-                description: "Create issues, jump to cycles, and update project milestones directly from Flashrail.".to_string(),
+                description: "Create issues, jump to cycles, and update project milestones directly from FlashRail.".to_string(),
                 author: "linear".to_string(),
                 author_name: "Linear".to_string(),
-                author_avatar: String::new(),
+                author_avatar: AVATAR_LINEAR.to_string(),
                 categories: vec!["Productivity".to_string()],
                 mark: "check",
                 platforms: vec!["Windows".to_string(), "macOS".to_string()],
                 downloads: 214_500,
                 revision: "f22c8b1".to_string(),
-                icon: String::new(),
+                icon: ICON_LINEAR.to_string(),
                 commands: vec![RowCommand {
                     name: "create-issue".to_string(),
                     title: "Create Issue".to_string(),
@@ -529,13 +718,13 @@ fn sample_browse() -> Browse {
                 description: "Inspect tailnet devices, copy MagicDNS addresses, and switch exit nodes.".to_string(),
                 author: "tailscale".to_string(),
                 author_name: "Tailscale".to_string(),
-                author_avatar: String::new(),
+                author_avatar: AVATAR_TAILSCALE.to_string(),
                 categories: vec!["Developer Tools".to_string()],
                 mark: "globe",
                 platforms: vec!["Windows".to_string(), "macOS".to_string()],
                 downloads: 129_400,
                 revision: "c081e44".to_string(),
-                icon: String::new(),
+                icon: ICON_TAILSCALE.to_string(),
                 commands: vec![],
                 installed: Some(Installed {
                     revision: "c081e44".to_string(),
@@ -553,17 +742,17 @@ fn sample_browse() -> Browse {
                 description: "Sample hex, RGB, and HSL palettes and organize brand swatches.".to_string(),
                 author: "thomas".to_string(),
                 author_name: "Thomas Paul Mann".to_string(),
-                author_avatar: String::new(),
+                author_avatar: AVATAR_THOMAS.to_string(),
                 categories: vec!["Design Tools".to_string()],
-                mark: "palette",
+                mark: "Brush",
                 platforms: vec!["Windows".to_string()],
                 downloads: 96_300,
                 revision: "7b4410a".to_string(),
-                icon: String::new(),
+                icon: ICON_COLOR.to_string(),
                 commands: vec![],
                 installed: None,
                 blocked: None,
-                source_url: String::new(),
+                source_url: "https://github.com/raycast/extensions/tree/main/extensions/color-picker".to_string(),
                 native: false,
             },
         ],
@@ -581,7 +770,7 @@ fn sample_browse() -> Browse {
             Category {
                 name: "Design Tools".to_string(),
                 count: 94,
-                mark: "palette",
+                mark: "Brush",
             },
             Category {
                 name: "Communication".to_string(),
@@ -603,7 +792,7 @@ fn sample_preparation() -> Preparation {
         title: "Linear".to_string(),
         revision: "f22c8b1".to_string(),
         folder: "extensions/linear".to_string(),
-        icon: String::new(),
+        icon: ICON_LINEAR.to_string(),
         source_url: "https://github.com/raycast/extensions/tree/main/extensions/linear".to_string(),
         files: 28,
         bytes: 184_320,
@@ -648,6 +837,6 @@ fn sample_preparation() -> Preparation {
         api_warning: None,
         mac_only: vec![],
         refused: vec![],
-        not_enforced: "Unmediated capabilities run directly in Node and are not blocked by Flashrail.",
+        not_enforced: "Unmediated capabilities run directly in Node and are not blocked by FlashRail.",
     }
 }

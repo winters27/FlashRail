@@ -46,7 +46,7 @@ use windows::Win32::System::Ioctl::{
 const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
-use windows::Win32::System::IO::{DeviceIoControl, GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::IO::{CancelIoEx, DeviceIoControl, GetOverlappedResult, OVERLAPPED};
 
 use super::handles::{CountedHandle, DrainOutcome, VolumeHandles};
 use super::port::CompletionPort;
@@ -1260,32 +1260,36 @@ impl RealVolumeOs {
         output: &mut [u8],
         deadline: Duration,
     ) -> Result<usize, u32> {
-        // SAFETY: unnamed manual-reset event.
         let event = unsafe { CreateEventW(None, true, false, None) }
             .map_err(|_| unsafe { GetLastError().0 })?;
-        let mut ov = OVERLAPPED {
+        let mut ov = Box::new(OVERLAPPED {
             hEvent: event,
             ..Default::default()
-        };
+        });
+        let in_buf = input.map(|s| s.to_vec());
+        let mut out_buf = vec![0u8; output.len()];
         let mut returned = 0u32;
-        let in_ptr = input.map(|s| s.as_ptr() as *const core::ffi::c_void);
-        let in_len = input.map_or(0, |s| s.len() as u32);
-        // SAFETY: buffers live across the synchronous or awaited overlapped call; `ov.hEvent` is
-        // valid and closed before return.
+        let in_ptr = in_buf.as_ref().map(|s| s.as_ptr() as *const core::ffi::c_void);
+        let in_len = in_buf.as_ref().map_or(0, |s| s.len() as u32);
         let res = unsafe {
             DeviceIoControl(
                 handle.raw(),
                 code,
                 in_ptr,
                 in_len,
-                Some(output.as_mut_ptr() as *mut core::ffi::c_void),
-                output.len() as u32,
+                Some(out_buf.as_mut_ptr() as *mut core::ffi::c_void),
+                out_buf.len() as u32,
                 Some(&mut returned),
-                Some(&mut ov),
+                Some(&mut *ov),
             )
         };
+        let mut kernel_still_owns = false;
         let outcome = match res {
-            Ok(()) => Ok(returned as usize),
+            Ok(()) => {
+                let n = (returned as usize).min(output.len());
+                output[..n].copy_from_slice(&out_buf[..n]);
+                Ok(n)
+            }
             Err(_) => {
                 let err = unsafe { GetLastError().0 };
                 if err == ERROR_IO_PENDING.0 {
@@ -1294,25 +1298,46 @@ impl RealVolumeOs {
                     if waited == WAIT_OBJECT_0 {
                         let mut transferred = 0u32;
                         let got = unsafe {
-                            GetOverlappedResult(handle.raw(), &ov, &mut transferred, false)
+                            GetOverlappedResult(handle.raw(), &*ov, &mut transferred, false)
                         };
                         match got {
-                            Ok(()) => Ok(transferred as usize),
-                            Err(_) => Err(unsafe { GetLastError().0 }),
+                            Ok(()) => {
+                                let n = (transferred as usize).min(output.len());
+                                output[..n].copy_from_slice(&out_buf[..n]);
+                                Ok(n)
+                            }
+                            Err(_) => {
+                                let code = unsafe { GetLastError().0 };
+                                if code == ERROR_MORE_DATA.0 {
+                                    output.copy_from_slice(&out_buf);
+                                }
+                                Err(code)
+                            }
                         }
                     } else {
-                        handle.cancel_io();
-                        // Wait briefly for the kernel to complete cancellation before freeing `ov`.
-                        let _ = unsafe { WaitForSingleObject(event, 200) };
+                        unsafe {
+                            let _ = CancelIoEx(handle.raw(), Some(&*ov));
+                        }
+                        let waited2 = unsafe { WaitForSingleObject(event, 500) };
+                        if waited2 != WAIT_OBJECT_0 {
+                            kernel_still_owns = true;
+                        }
                         Err(windows::Win32::Foundation::WAIT_TIMEOUT.0)
                     }
                 } else {
+                    if err == ERROR_MORE_DATA.0 {
+                        output.copy_from_slice(&out_buf);
+                    }
                     Err(err)
                 }
             }
         };
-        unsafe {
-            let _ = windows::Win32::Foundation::CloseHandle(event);
+        if kernel_still_owns {
+            std::mem::forget((ov, in_buf, out_buf));
+        } else {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(event);
+            }
         }
         outcome
     }
