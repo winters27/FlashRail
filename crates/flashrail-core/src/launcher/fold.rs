@@ -47,11 +47,11 @@ pub fn shows_bar(query: &str, below: bool, away: bool) -> bool {
     away || bar_only(query, below)
 }
 
-/// The widget row's band under the bar, in logical pixels: the space above the cards and the
-/// cards (the view's `cards::ROW_BAND`).
-pub const ROW_BAND: f64 = 84.0;
+/// The widget row's band under the bar, in logical pixels: the tiles, sharing the field's
+/// glass (the view's `cards::ROW_BAND`).
+pub const ROW_BAND: f64 = 60.0;
 
-/// The space under the cards when the window ends at them (the view's `cards::CARD_GAP`).
+/// The space under the tiles when the window ends at them: the same as at their sides.
 pub const ROW_FOOT: f64 = 8.0;
 
 /// A compact window folded to its bar and its widget row.
@@ -286,9 +286,9 @@ mod tests {
 
     #[test]
     fn the_rows_fold_is_the_bar_the_band_and_its_foot_at_every_scale() {
-        assert_eq!(ROW, 153.0);
-        assert_eq!(height_of(FoldTo::Row, 96, 475), 153);
-        assert_eq!(height_of(FoldTo::Row, 144, 712), 230);
+        assert_eq!(ROW, 129.0);
+        assert_eq!(height_of(FoldTo::Row, 96, 475), 129);
+        assert_eq!(height_of(FoldTo::Row, 144, 712), 194);
         assert_eq!(height_of(FoldTo::Bar, 144, 712), bar_at(144, 712));
         assert_eq!(height_of(FoldTo::Open, 144, 712), 712);
         assert_eq!(height_of(FoldTo::Row, 96, 100), 100, "never past the open window");

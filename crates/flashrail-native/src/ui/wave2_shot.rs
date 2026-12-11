@@ -415,6 +415,7 @@ pub fn run_redesign(args: &[OsString]) -> Result<(), String> {
         let win = opened.window;
         let view = opened.view.clone();
         let failures_task = failures_run.clone();
+        let fake_task = fake.clone();
         cx.spawn(async move |cx: &mut AsyncApp| {
             polled("redesign screenshot capture", async move {
                 let record = |name: &str| {
@@ -452,6 +453,20 @@ pub fn run_redesign(args: &[OsString]) -> Result<(), String> {
                 });
                 pause(600, cx).await;
                 record("01_root_row_dark");
+                let press = |keys: &'static str, cx: &mut AsyncApp| {
+                    let _ = win.update(cx, |_, window, cx| {
+                        for key in keys.split(' ') {
+                            if let Ok(stroke) = gpui_kit::Keystroke::parse(key) {
+                                window.dispatch_keystroke(stroke, cx);
+                            }
+                        }
+                    });
+                };
+                press("up", cx);
+                pause(300, cx).await;
+                record("05_card_focused_dark");
+                press("down", cx);
+                pause(200, cx).await;
                 let _ = win.update(cx, |_, window, cx| {
                     view.update(cx, |v: &mut LauncherView, cx| {
                         v.field.update(cx, |f, cx| f.set_value("co", window, cx));
@@ -476,6 +491,105 @@ pub fn run_redesign(args: &[OsString]) -> Result<(), String> {
                 });
                 pause(600, cx).await;
                 record("04_root_row_light");
+                let compact = |favorites: bool| flashrail_core::presenter::LauncherSize {
+                    width: 750.0,
+                    height: 475.0,
+                    compact: Some(flashrail_core::presenter::Compact { favorites }),
+                };
+                let folded = flashrail_core::launcher::fold::ROW as i32;
+                apply_theme(dark_look, cx);
+                let _ = win.update(cx, |_, _, cx| {
+                    view.update(cx, |v: &mut LauncherView, cx| v.set_size(compact(false), cx));
+                });
+                place_client(hwnd, 750, folded);
+                pause(500, cx).await;
+                record("06_compact_row_dark");
+                let seeded = fake_task.widgets_prefs_now();
+                let mut default_row = seeded.clone();
+                default_row.set_row(flashrail_core::widgets::row::default_row());
+                fake_task.set_widgets_prefs(default_row);
+                let _ = win.update(cx, |_, _, cx| {
+                    view.update(cx, |v: &mut LauncherView, cx| v.refresh_widgets(cx));
+                });
+                pause(400, cx).await;
+                record("06b_compact_default_row_dark");
+                fake_task.set_widgets_prefs(seeded);
+                let _ = win.update(cx, |_, _, cx| {
+                    view.update(cx, |v: &mut LauncherView, cx| v.refresh_widgets(cx));
+                });
+                pause(400, cx).await;
+                press("down", cx);
+                pause(300, cx).await;
+                record("07_compact_card_focused_dark");
+                press("up", cx);
+                let _ = win.update(cx, |_, _, cx| {
+                    view.update(cx, |v: &mut LauncherView, cx| v.set_size(compact(true), cx));
+                });
+                pause(500, cx).await;
+                record("08_compact_row_favorites_dark");
+                let _ = win.update(cx, |_, window, cx| {
+                    view.update(cx, |v: &mut LauncherView, cx| {
+                        v.field.update(cx, |f, cx| f.set_value("co", window, cx));
+                    });
+                });
+                place_client(hwnd, 750, 475);
+                pause(500, cx).await;
+                record("09_compact_typed_dark");
+                let _ = win.update(cx, |_, window, cx| {
+                    view.update(cx, |v: &mut LauncherView, cx| {
+                        v.field.update(cx, |f, cx| f.set_value("", window, cx));
+                    });
+                });
+                place_client(hwnd, 750, folded);
+                apply_theme(light_look, cx);
+                pause(500, cx).await;
+                record("10_compact_row_light");
+                let screen = |name: &str| {
+                    pump_window_paint(hwnd);
+                    let dest = out_dir.join(format!("{name}.png"));
+                    match capture_screen_png(hwnd, 20, &dest) {
+                        Ok((w, h)) => println!("redesign-shot: {} ({w}x{h})", dest.display()),
+                        Err(why) => failures_task
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .push(format!("{name}: {why}")),
+                    }
+                };
+                let expanded = flashrail_core::presenter::LauncherSize {
+                    width: 750.0,
+                    height: 475.0,
+                    compact: None,
+                };
+                let arms: [(&str, Option<f32>); 4] =
+                    [("dwm08", None), ("own16", Some(16.0)), ("own20", Some(20.0)), ("own24", Some(24.0))];
+                for (arm, radius) in arms {
+                    let look = match radius {
+                        None => dark_look,
+                        Some(_) => Look {
+                            backdrop: flashrail_core::preferences::Backdrop::None,
+                            ..dark_look
+                        },
+                    };
+                    apply_theme(look, cx);
+                    if radius.is_some() {
+                        square_corners(hwnd);
+                    }
+                    let _ = win.update(cx, |_, _, cx| {
+                        view.update(cx, |v: &mut LauncherView, cx| {
+                            v.self_drawn_radius = radius;
+                            v.set_size(expanded, cx);
+                        });
+                    });
+                    place_client(hwnd, 750, 475);
+                    pause(500, cx).await;
+                    screen(&format!("11_corner_{arm}_expanded"));
+                    let _ = win.update(cx, |_, _, cx| {
+                        view.update(cx, |v: &mut LauncherView, cx| v.set_size(compact(false), cx));
+                    });
+                    place_client(hwnd, 750, folded);
+                    pause(500, cx).await;
+                    screen(&format!("12_corner_{arm}_compact"));
+                }
                 let _ = win.update(cx, |_, window, cx| {
                     view.update(cx, |v: &mut LauncherView, cx| v.put_away(window, cx));
                     window.remove_window();
@@ -514,6 +628,64 @@ fn capture_window_png(hwnd: isize, dest: &Path) -> Result<(u32, u32), String> {
     let allowed = flashrail_core::privacy::allow(&privacy)?;
     let shot =
         flashrail_core::capture::window(&allowed, hwnd, (rect.left, rect.top, w, h))?;
+    let png = shot.to_png()?;
+    std::fs::write(dest, png).map_err(|e| format!("write {} failed: {e}", dest.display()))?;
+    Ok((shot.width as u32, shot.height as u32))
+}
+
+/// Places the window so its client area, not its outer frame, is `logical_w` by `logical_h`,
+/// as the drain's fold does.
+fn place_client(hwnd: isize, logical_w: i32, logical_h: i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, SetWindowPos, HWND_TOPMOST, SWP_SHOWWINDOW,
+    };
+    place_window_between_updates(hwnd, logical_w, logical_h);
+    let h = HWND(hwnd as *mut _);
+    let scale = f64::from(flashrail_core::launcher::place::window_dpi(hwnd).max(96)) / 96.0;
+    let (mut client, mut outer) = (RECT::default(), RECT::default());
+    // SAFETY: reads and moves our own window between GPUI updates.
+    unsafe {
+        if GetClientRect(h, &mut client).is_err() || GetWindowRect(h, &mut outer).is_err() {
+            return;
+        }
+        let extra_w = (outer.right - outer.left) - (client.right - client.left);
+        let extra_h = (outer.bottom - outer.top) - (client.bottom - client.top);
+        let w = (f64::from(logical_w) * scale).round() as i32 + extra_w;
+        let height = (f64::from(logical_h) * scale).round() as i32 + extra_h;
+        let _ = SetWindowPos(h, Some(HWND_TOPMOST), outer.left, outer.top, w, height, SWP_SHOWWINDOW);
+    }
+}
+
+/// Turns Windows' rounding of the window off, so the page's own corner is the window's.
+fn square_corners(hwnd: isize) {
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    };
+    let preference = DWMWCP_DONOTROUND;
+    // SAFETY: the attribute id and size match the DWM contract; the value outlives the call.
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            HWND(hwnd as *mut _),
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &preference as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&preference) as u32,
+        )
+    };
+}
+
+/// The window as the screen shows it, with `pad` pixels of what is around it, so corners,
+/// rims and shadows composed by DWM are in the picture.
+fn capture_screen_png(hwnd: isize, pad: i32, dest: &Path) -> Result<(u32, u32), String> {
+    let rect = window_rect(hwnd)?;
+    let privacy = flashrail_core::privacy::Privacy::default();
+    let allowed = flashrail_core::privacy::allow(&privacy)?;
+    let shot = flashrail_core::capture::region(
+        &allowed,
+        rect.left - pad,
+        rect.top - pad,
+        (rect.right - rect.left) + 2 * pad,
+        (rect.bottom - rect.top) + 2 * pad,
+    )?;
     let png = shot.to_png()?;
     std::fs::write(dest, png).map_err(|e| format!("write {} failed: {e}", dest.display()))?;
     Ok((shot.width as u32, shot.height as u32))

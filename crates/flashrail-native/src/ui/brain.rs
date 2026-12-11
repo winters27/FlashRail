@@ -2574,6 +2574,11 @@ impl FakeBrain {
         *self.widgets_prefs.lock().unwrap_or_else(|p| p.into_inner()) = prefs;
     }
 
+    /// The widget preferences as they stand.
+    pub fn widgets_prefs_now(&self) -> flashrail_core::preferences::Widgets {
+        self.widgets_prefs.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
     pub fn set_world_clocks(
         &self,
         clocks: Vec<(String, Option<flashrail_core::zones::Reading>)>,
