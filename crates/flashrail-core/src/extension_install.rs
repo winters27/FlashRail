@@ -57,6 +57,10 @@ pub struct Manifest {
     pub icon: Option<String>,
     #[serde(default)]
     pub commands: Vec<ManifestCommand>,
+    /// The widgets it offers for the launcher's widget row, each from
+    /// `src/widgets/<name>`.
+    #[serde(default)]
+    pub widgets: Vec<ManifestWidget>,
     #[serde(default)]
     pub preferences: Vec<Preference>,
     /// What it declares it needs from npm, which is where the API version is.
@@ -101,6 +105,21 @@ pub struct ManifestCommand {
     /// and installs there; an extension is not forked to work here.
     #[serde(default)]
     pub flashrail: Option<FlashrailCommand>,
+}
+
+/// One widget an extension declares (Raycast's `widgets[]`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ManifestWidget {
+    pub name: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// How often it refreshes while shown: `"90s"`, `"10m"`, `"6h"`, `"1d"`.
+    #[serde(default)]
+    pub interval: Option<String>,
+    #[serde(default)]
+    pub preferences: Vec<Preference>,
 }
 
 /// The Flashrail-only half of a command's declaration.
@@ -205,6 +224,18 @@ pub fn entrypoint_for(command: &str, exists: impl Fn(&Path) -> bool) -> Option<P
     SOURCE_EXTENSIONS
         .iter()
         .map(|ext| PathBuf::from("src").join(format!("{command}.{ext}")))
+        .find(|candidate| exists(candidate))
+}
+
+/// Which file under `src/widgets/` is this widget, given what exists, in the same order.
+pub fn widget_entrypoint_for(widget: &str, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    SOURCE_EXTENSIONS
+        .iter()
+        .map(|ext| {
+            PathBuf::from("src")
+                .join("widgets")
+                .join(format!("{widget}.{ext}"))
+        })
         .find(|candidate| exists(candidate))
 }
 
@@ -357,7 +388,8 @@ pub fn refused_commands(manifest: &Manifest) -> Vec<(String, String)> {
 pub fn nothing_left_to_install(manifest: &Manifest) -> Option<String> {
     let refused = refused_commands(manifest);
 
-    if refused.len() != manifest.commands.len() || refused.is_empty() {
+    if refused.len() != manifest.commands.len() || refused.is_empty() || !manifest.widgets.is_empty()
+    {
         return None;
     }
 
@@ -1083,7 +1115,7 @@ pub fn install_into_reporting(
     let manifest: Manifest = serde_json::from_str(&text)
         .map_err(|err| format!("{} could not be read: {err}", manifest_path.display()))?;
 
-    if manifest.commands.is_empty() {
+    if manifest.commands.is_empty() && manifest.widgets.is_empty() {
         return Err(format!("{} declares no commands.", manifest.name));
     }
 
@@ -1197,6 +1229,40 @@ pub fn install_into_reporting(
         ));
     }
 
+    let mut widgets = Vec::new();
+    for (at, widget) in manifest.widgets.iter().enumerate() {
+        let Some(relative) =
+            widget_entrypoint_for(&widget.name, |candidate| source.join(candidate).is_file())
+        else {
+            return Err(format!(
+                "{} declares the widget \"{}\" and has no source for it under src/widgets/.",
+                manifest.name, widget.name
+            ));
+        };
+        report(Progress::Building {
+            command: widget.title.clone().unwrap_or_else(|| widget.name.clone()),
+            done: at + 1,
+            total: manifest.widgets.len(),
+        });
+        let built = building.join("widgets");
+        std::fs::create_dir_all(&built)
+            .map_err(|err| format!("could not make {}: {err}", built.display()))?;
+        bundle(
+            esbuild,
+            source,
+            &source.join(relative),
+            &built.join(format!("{}.js", widget.name)),
+            &aliases,
+            report,
+            start,
+        )?;
+        widgets.push(crate::widgets::installed::record_for(
+            &manifest,
+            widget,
+            &dest.join("widgets").join(format!("{}.js", widget.name)),
+        ));
+    }
+
     // Written before the swap, so the directory that lands is complete: an
     // extension that is listed is always one whose provenance is recorded.
     crate::store::write_origin_into(&building, origin)?;
@@ -1214,6 +1280,15 @@ pub fn install_into_reporting(
         .map_err(|err| format!("could not write the extension index: {err}"))?;
     std::fs::write(&index_path, format!("{written}\n"))
         .map_err(|err| format!("could not write {}: {err}", index_path.display()))?;
+
+    crate::widgets::installed::save(
+        home,
+        &crate::widgets::installed::replaced(
+            crate::widgets::installed::load(home),
+            &manifest.name,
+            widgets,
+        ),
+    )?;
 
     Ok(Installed {
         title: manifest
@@ -1638,6 +1713,31 @@ mod tests {
     }
 
     /// Windows paths reach Node, which wants forward slashes.
+    #[test]
+    fn a_widgets_source_is_found_under_src_widgets_in_raycasts_order() {
+        let has = |names: &[&str]| {
+            let names: Vec<PathBuf> = names.iter().map(PathBuf::from).collect();
+            move |candidate: &Path| names.iter().any(|one| one == candidate)
+        };
+        assert_eq!(
+            widget_entrypoint_for("day", has(&["src/widgets/day.js", "src/widgets/day.tsx"])),
+            Some(PathBuf::from("src").join("widgets").join("day.tsx"))
+        );
+        assert_eq!(widget_entrypoint_for("day", has(&["src/day.tsx"])), None);
+        let parsed = manifest(r#"{ "name": "w", "widgets": [{ "name": "day", "interval": "1h" }] }"#);
+        assert_eq!(parsed.widgets[0].interval.as_deref(), Some("1h"));
+        assert!(parsed.commands.is_empty());
+        let menu_bar = r#"{ "name": "w", "commands": [{ "name": "bar", "mode": "menu-bar" }] }"#;
+        assert!(nothing_left_to_install(&manifest(menu_bar)).is_some());
+        let with_widget = r#"{ "name": "w", "commands": [{ "name": "bar", "mode": "menu-bar" }],
+            "widgets": [{ "name": "day" }] }"#;
+        assert_eq!(
+            nothing_left_to_install(&manifest(with_widget)),
+            None,
+            "its widget is something to install"
+        );
+    }
+
     #[test]
     fn a_backslash_never_reaches_the_entrypoint() {
         let parsed =

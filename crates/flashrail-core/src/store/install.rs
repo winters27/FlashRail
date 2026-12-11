@@ -695,7 +695,7 @@ fn entry_points(staged: &Path) -> Result<Vec<PathBuf>, String> {
     let manifest: crate::extension_install::Manifest = serde_json::from_str(&text)
         .map_err(|err| format!("the staged package.json could not be read: {err}"))?;
 
-    Ok(manifest
+    let commands = manifest
         .commands
         .iter()
         .filter(|command| crate::extension_install::why_not_runnable(&command.mode).is_none())
@@ -703,8 +703,15 @@ fn entry_points(staged: &Path) -> Result<Vec<PathBuf>, String> {
             crate::extension_install::entrypoint_for(&command.name, |candidate| {
                 staged.join(candidate).is_file()
             })
-            .map(|relative| staged.join(relative))
+        });
+    let widgets = manifest.widgets.iter().filter_map(|widget| {
+        crate::extension_install::widget_entrypoint_for(&widget.name, |candidate| {
+            staged.join(candidate).is_file()
         })
+    });
+    Ok(commands
+        .chain(widgets)
+        .map(|relative| staged.join(relative))
         .collect())
 }
 
@@ -1125,6 +1132,7 @@ pub fn uninstall(
         std::fs::write(&index, format!("{written}\n"))
             .map_err(|err| format!("could not write {}: {err}", index.display()))?;
     }
+    crate::widgets::installed::forget(&home, extension)?;
 
     Ok(had)
 }
