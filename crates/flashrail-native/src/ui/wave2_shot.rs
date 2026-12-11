@@ -763,7 +763,46 @@ fn extension_shots() -> Vec<(&'static str, ShotPair)> {
                 ("ext:pokedex/random", None),
             ],
         ),
+        (
+            "17_ext_pictures",
+            vec![
+                (
+                    "ext:pokedex/pokemon-of-the-day",
+                    Some(widget_ops(
+                        "Widget.Gauges",
+                        json!({ "isLoading": false }),
+                        &[(
+                            "Widget.Gauges.Item",
+                            json!({ "title": "Infernape", "value": "Infernape",
+                                    "subtitle": "#0392 · Fire / Fighting", "fraction": 1,
+                                    "color": "#e56c3e", "icon": shot_picture("#e56c3e") }),
+                        )],
+                    )),
+                ),
+                (
+                    "ext:github/my-pull-requests",
+                    Some(widget_ops(
+                        "Widget.List",
+                        json!({ "isLoading": false }),
+                        &[
+                            ("Widget.List.Item", json!({ "title": "Widget row", "subtitle": "#412", "icon": shot_picture("#7FE7FF") })),
+                            ("Widget.List.Item", json!({ "title": "Corners", "subtitle": "#398", "icon": shot_picture("#B79CFF") })),
+                        ],
+                    )),
+                ),
+            ],
+        ),
     ]
+}
+
+/// A plain picture as an extension would name one: a soft disc in `colour`, as a data address.
+fn shot_picture(colour: &str) -> String {
+    let svg = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>\
+         <circle cx='32' cy='32' r='26' fill='{colour}'/>\
+         <circle cx='24' cy='24' r='8' fill='white' fill-opacity='0.55'/></svg>"
+    );
+    format!("data:image/svg+xml,{}", svg.replace('#', "%23"))
 }
 
 fn place_client(hwnd: isize, logical_w: i32, logical_h: i32) {

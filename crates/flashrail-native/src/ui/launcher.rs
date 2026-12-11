@@ -3990,6 +3990,7 @@ impl LauncherView {
                         &inks,
                         &self.colours,
                         now_ms,
+                        &|icon| self.card_picture(&card.id, icon),
                     ),
                 };
                 let face = crate::ui::cards::surface(&inks, false)

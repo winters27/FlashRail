@@ -594,3 +594,31 @@ fn a_run_that_drew_its_card_is_not_timed_out(cx: &mut TestAppContext) {
     launcher.cx.run_until_parked();
     assert!(!unloaded(&brain, "widget-1"), "a live, complete run keeps running while shown");
 }
+
+#[gpui::test]
+fn a_cards_picture_is_read_once_when_its_run_names_it(cx: &mut TestAppContext) {
+    let brain = with_pokedex();
+    let mut launcher = open_over(cx, brain.clone());
+    let gauge = serde_json::json!([
+        { "op": "create", "id": 1, "$t": "Widget.Gauges", "props": { "isLoading": false } },
+        { "op": "create", "id": 2, "$t": "Widget.Gauges.Item", "props": {
+            "title": "Infernape", "fraction": 1, "icon": "https://example.com/392.png" } },
+        { "op": "append", "parent": 0, "child": 1 },
+        { "op": "append", "parent": 1, "child": 2 }
+    ]);
+    render(&mut launcher, "widget-1", gauge);
+    render(
+        &mut launcher,
+        "widget-1",
+        serde_json::json!([{ "op": "updateProps", "id": 2, "props": {
+            "title": "Infernape", "fraction": 0.5, "icon": "https://example.com/392.png" } }]),
+    );
+    let reads = brain
+        .calls()
+        .iter()
+        .filter(|call| {
+            matches!(call, BrainCall::ExtensionRemoteImage(url) if url == "https://example.com/392.png")
+        })
+        .count();
+    assert_eq!(reads, 1, "read once, then kept");
+}

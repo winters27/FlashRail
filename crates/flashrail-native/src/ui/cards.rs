@@ -11,7 +11,12 @@ use flashrail_core::weather::Weather;
 use flashrail_core::widgets::card::Card;
 use flashrail_core::widgets::row::{CLOCK, WEATHER, WORLD_CLOCK};
 use flashrail_core::zones::Reading;
-use gpui_kit::{div, hsla, prelude::*, px, AnyElement, Div, FontWeight, Hsla, SharedString};
+use std::sync::Arc;
+
+use flashrail_core::exthost::view::ExtIcon;
+use gpui_kit::{
+    div, hsla, prelude::*, px, AnyElement, Div, FontWeight, Hsla, Image, SharedString,
+};
 
 use crate::ui::launcher::{RowColours, LIST_INSET};
 use crate::ui::widgets::{local_now, weather_glyph, weather_words};
@@ -377,6 +382,7 @@ pub fn extension(
     inks: &CardInks,
     colours: &RowColours,
     now: f64,
+    picture: &dyn Fn(&ExtIcon) -> Option<Arc<Image>>,
 ) -> Vec<AnyElement> {
     use flashrail_core::widgets::card::{media_position, timer_fill, timer_reading, Template};
     let tint = |colour: &Option<flashrail_core::exthost::view::ExtColor>| {
@@ -468,11 +474,16 @@ pub fn extension(
                         .flex()
                         .items_center()
                         .gap(px(CARD_PAD * 0.75))
-                        .child(ring(
+                        .child(ring_holding(
                             gauge.fraction.unwrap_or(0.0),
                             *dial,
                             inks.meta.opacity(0.25),
                             ink,
+                            gauge
+                                .icon
+                                .as_ref()
+                                .filter(|_| !*dial)
+                                .and_then(|icon| picture(icon)),
                         ))
                         .child(stack(
                             false,
@@ -519,7 +530,11 @@ pub fn extension(
                                         .items_center()
                                         .justify_between()
                                         .gap(px(CARD_LINE_GAP * 3.0))
-                                        .child(title(inks, item.title.clone()).flex_shrink(1.))
+                                        .child(titled(
+                                            inks,
+                                            item.title.clone(),
+                                            item.icon.as_ref().and_then(|icon| picture(icon)),
+                                        ))
                                         .child(label(inks, accessory_words(item)).flex_none())
                                 })
                                 .collect(),
@@ -540,7 +555,14 @@ pub fn extension(
                                 .join("  ");
                             stack(
                                 false,
-                                vec![label(inks, above), title(inks, item.title.clone())],
+                                vec![
+                                    label(inks, above),
+                                    titled(
+                                        inks,
+                                        item.title.clone(),
+                                        item.icon.as_ref().and_then(|icon| picture(icon)),
+                                    ),
+                                ],
                             )
                         })
                         .collect(),
@@ -702,8 +724,65 @@ pub fn ring_arc(dial: bool) -> (f32, f32) {
     }
 }
 
+/// A list item's icon, as the picture before its title.
+pub const CARD_ITEM_ICON: f32 = 16.0;
+/// A ring holding its gauge's picture.
+pub const CARD_RING_HOLDING: f32 = 40.0;
+
+/// An item's title with its picture before it, when it has one.
+fn titled(inks: &CardInks, words: String, picture: Option<Arc<Image>>) -> Div {
+    match picture {
+        None => title(inks, words).flex_shrink(1.),
+        Some(picture) => div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(CARD_LINE_GAP * 3.0))
+            .child(
+                gpui_kit::img(picture)
+                    .size(px(CARD_ITEM_ICON))
+                    .flex_none()
+                    .rounded(px(CARD_ITEM_ICON / 4.0))
+                    .object_fit(gpui_kit::ObjectFit::Cover),
+            )
+            .child(title(inks, words).flex_shrink(1.)),
+    }
+}
+
+/// A gauge's ring, holding its picture inside when it has one: the ring grows to frame it.
+fn ring_holding(
+    fraction: f32,
+    dial: bool,
+    track: Hsla,
+    ink: Hsla,
+    picture: Option<Arc<Image>>,
+) -> AnyElement {
+    let Some(picture) = picture else {
+        return ring(fraction, dial, track, ink).into_any_element();
+    };
+    let inner = CARD_RING_HOLDING * 0.68;
+    div()
+        .size(px(CARD_RING_HOLDING))
+        .flex_none()
+        .relative()
+        .child(ring(fraction, dial, track, ink).size(px(CARD_RING_HOLDING)))
+        .child(
+            div()
+                .absolute()
+                .top(px((CARD_RING_HOLDING - inner) / 2.0))
+                .left(px((CARD_RING_HOLDING - inner) / 2.0))
+                .size(px(inner))
+                .child(
+                    gpui_kit::img(picture)
+                        .size(px(inner))
+                        .object_fit(gpui_kit::ObjectFit::Contain),
+                ),
+        )
+        .into_any_element()
+}
+
 /// A gauge `fraction` full: its track, then the fraction over it.
-fn ring(fraction: f32, dial: bool, track: Hsla, ink: Hsla) -> impl IntoElement {
+fn ring(fraction: f32, dial: bool, track: Hsla, ink: Hsla) -> gpui_kit::Canvas<()> {
     gpui_kit::canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {

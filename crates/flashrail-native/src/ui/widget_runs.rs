@@ -42,12 +42,46 @@ pub struct CardRun {
     pub press_waiting: bool,
 }
 
+/// The most pictures the row keeps decoded.
+pub const PICTURES_KEPT: usize = 24;
+
+/// A picture a card's icon names.
+pub enum Picture {
+    Pending,
+    Loaded(std::sync::Arc<gpui_kit::Image>),
+    Missing,
+}
+
 /// The extension widgets installed, and the runs of those in the row.
 #[derive(Default)]
 pub struct Runs {
     pub installed: Vec<WidgetRecord>,
     pub by_card: HashMap<String, CardRun>,
     pub grace: Option<Task<()>>,
+    /// Pictures by [`picture_key`], oldest first in `picture_order`.
+    pub pictures: HashMap<String, Picture>,
+    pub picture_order: std::collections::VecDeque<String>,
+}
+
+/// Where the picture an icon names is kept: its address, or its asset within the card's
+/// extension; `None` for icons drawn without a picture.
+pub fn picture_key(card: &str, icon: &flashrail_core::exthost::view::ExtIcon) -> Option<String> {
+    use flashrail_core::exthost::view::ExtIconKind;
+    match &icon.kind {
+        ExtIconKind::Image(src) => Some(src.clone()),
+        ExtIconKind::Asset(name) => Some(format!("{card}#{name}")),
+        _ => None,
+    }
+}
+
+/// Every icon a card draws.
+pub fn card_icons(card: &Card) -> Vec<&flashrail_core::exthost::view::ExtIcon> {
+    use flashrail_core::widgets::card::Template;
+    match &card.template {
+        Template::Gauges { items, .. } => items.iter().filter_map(|g| g.icon.as_ref()).collect(),
+        Template::List { items, .. } => items.iter().filter_map(|i| i.icon.as_ref()).collect(),
+        _ => Vec::new(),
+    }
 }
 
 impl Runs {
@@ -232,6 +266,7 @@ impl LauncherView {
                     run.press_waiting = false;
                     self.press_card(id, cx);
                 }
+                self.fetch_card_pictures(id, cx);
                 self.arm_widgets_tick(cx);
                 cx.notify();
             }
@@ -257,6 +292,97 @@ impl LauncherView {
                 ));
             }
             _ => {}
+        }
+    }
+
+    /// Starts reading every picture the card `id` names that is not kept yet: an address through
+    /// the brain, an asset from the card's live run, a data address decoded at once.
+    fn fetch_card_pictures(&mut self, id: &str, cx: &mut Context<Self>) {
+        use flashrail_core::exthost::view::ExtIconKind;
+        let Some(run) = self.widget_runs.by_card.get(id) else {
+            return;
+        };
+        let session = run.session.clone();
+        let wanted: Vec<(String, ExtIconKind)> = run
+            .card
+            .as_ref()
+            .map(|card| {
+                card_icons(card)
+                    .into_iter()
+                    .filter_map(|icon| Some((picture_key(id, icon)?, icon.kind.clone())))
+                    .filter(|(key, _)| !self.widget_runs.pictures.contains_key(key))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (key, kind) in wanted {
+            let answer = match kind {
+                ExtIconKind::Image(src) if src.to_ascii_lowercase().starts_with("data:") => {
+                    let picture = match crate::ui::extension::icon::decode_data_uri_image(&src) {
+                        Some(image) => Picture::Loaded(image),
+                        None => Picture::Missing,
+                    };
+                    self.keep_picture(key, picture);
+                    continue;
+                }
+                ExtIconKind::Image(src) => self.brain.extension_remote_image(src),
+                ExtIconKind::Asset(name) => match session.clone() {
+                    Some(session) => self.brain.extension_asset_raw(session, name),
+                    None => continue,
+                },
+                _ => continue,
+            };
+            self.keep_picture(key.clone(), Picture::Pending);
+            cx.spawn(async move |view, cx| {
+                polled("a widget card's picture", async move {
+                    let read = answer.await;
+                    let _ = view.update(cx, |view, cx| {
+                        let picture = match read {
+                            Ok(Some((bytes, kind))) => {
+                                match crate::ui::extension::icon::decode_asset_image(bytes, &kind) {
+                                    Some(image) => Picture::Loaded(image),
+                                    None => Picture::Missing,
+                                }
+                            }
+                            _ => Picture::Missing,
+                        };
+                        view.keep_picture(key, picture);
+                        cx.notify();
+                    });
+                })
+                .await
+            })
+            .detach();
+        }
+    }
+
+    /// Keeps `picture` under `key`, letting the oldest go past [`PICTURES_KEPT`].
+    fn keep_picture(&mut self, key: String, picture: Picture) {
+        let runs = &mut self.widget_runs;
+        if !runs.pictures.contains_key(&key) {
+            runs.picture_order.push_back(key.clone());
+        }
+        if let Some(Picture::Loaded(old)) = runs.pictures.insert(key, picture) {
+            self.ext_images_to_drop.push(old);
+        }
+        while runs.pictures.len() > PICTURES_KEPT {
+            let Some(oldest) = runs.picture_order.pop_front() else {
+                break;
+            };
+            if let Some(Picture::Loaded(old)) = runs.pictures.remove(&oldest) {
+                self.ext_images_to_drop.push(old);
+            }
+        }
+    }
+
+    /// The picture the icon `icon` of the card `id` names, once read.
+    pub(crate) fn card_picture(
+        &self,
+        id: &str,
+        icon: &flashrail_core::exthost::view::ExtIcon,
+    ) -> Option<std::sync::Arc<gpui_kit::Image>> {
+        match self.widget_runs.pictures.get(&picture_key(id, icon)?)? {
+            Picture::Loaded(image) => Some(image.clone()),
+            _ => None,
         }
     }
 
