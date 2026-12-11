@@ -63,6 +63,15 @@ fn main() {
             }
         }
     }
+    if args.get(1).map(OsString::as_os_str) == Some(std::ffi::OsStr::new("--redesign-shot")) {
+        match flashrail_native::ui::wave2_shot::run_redesign(&args[2..]) {
+            Ok(()) => self_exit(code::QUIT),
+            Err(e) => {
+                eprintln!("Flashrail: redesign-shot failed: {e}");
+                self_exit(code::REFUSED);
+            }
+        }
+    }
     if args.get(1).map(OsString::as_os_str) == Some(std::ffi::OsStr::new("--wave3-shot")) {
         match flashrail_native::ui::wave3_shot::run(&args[2..]) {
             Ok(()) => self_exit(code::QUIT),

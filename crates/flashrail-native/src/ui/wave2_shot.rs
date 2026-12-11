@@ -359,6 +359,141 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
     }
 }
 
+/// The launcher widgets redesign's review shots (`--redesign-shot [out_dir]`): the root with its
+/// widget row and foot capsules in Spectral and Frost Light, a typed search with no row, and a
+/// subview's foot.
+pub fn run_redesign(args: &[OsString]) -> Result<(), String> {
+    let out_dir = args
+        .first()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("redesign-shots"));
+    std::fs::create_dir_all(&out_dir)
+        .map_err(|e| format!("could not create {}: {e}", out_dir.display()))?;
+    crate::enter_apartment().map_err(|e| e.to_string())?;
+    let failures: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let failures_run = failures.clone();
+    gpui_kit::application().run(move |cx: &mut App| {
+        gpui_kit::init(cx);
+        cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+        let mut loaded = theme::Loaded::default();
+        for (family, outcome) in crate::fonts::register(cx) {
+            if outcome.is_ok() {
+                loaded.satoshi |= family == crate::fonts::SATOSHI_FAMILY;
+                loaded.inter |= family == crate::fonts::INTER_FAMILY;
+            }
+        }
+        let dark_look = Look::of(&Appearance::default());
+        let mut light_app = Appearance::default();
+        light_app.theme = Theme::FrostLight;
+        let light_look = Look::of(&light_app);
+        theme::apply(dark_look, loaded, cx);
+        let fake = Arc::new(seeded_brain());
+        let brain: Arc<dyn Brain> = fake.clone();
+        let (send, _rx) = crate::shell::queue();
+        let opened = match crate::ui::open_launcher(
+            &brain,
+            &send,
+            None,
+            (
+                flashrail_core::launcher_size(&Appearance::default()),
+                dark_look,
+            ),
+            loaded,
+            cx,
+        ) {
+            Ok(o) => o,
+            Err(why) => {
+                failures_run
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(format!("open launcher: {why}"));
+                cx.quit();
+                return;
+            }
+        };
+        let hwnd = opened.hwnd;
+        let win = opened.window;
+        let view = opened.view.clone();
+        let failures_task = failures_run.clone();
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            polled("redesign screenshot capture", async move {
+                let record = |name: &str| {
+                    pump_window_paint(hwnd);
+                    let dest = out_dir.join(format!("{name}.png"));
+                    match capture_window_png(hwnd, &dest) {
+                        Ok((w, h)) => println!("redesign-shot: {} ({w}x{h})", dest.display()),
+                        Err(why) => failures_task
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .push(format!("{name}: {why}")),
+                    }
+                };
+                let apply_theme = |look: Look, cx: &mut AsyncApp| {
+                    let shown = flashrail_core::summon::apply_backdrop(
+                        hwnd,
+                        look.backdrop,
+                        look.tint_alpha,
+                        look.theme,
+                    );
+                    cx.update(|cx| theme::apply(look, loaded, cx));
+                    let _ = win.update(cx, |_, _, cx| {
+                        view.update(cx, |v: &mut LauncherView, cx| {
+                            v.set_colours(theme::colours_shown(&look, shown), cx);
+                            v.set_look(look, theme::typeface(look.font, loaded), cx);
+                        });
+                    });
+                };
+                let pause = |ms: u64, cx: &mut AsyncApp| cx.background_executor().timer(Duration::from_millis(ms));
+                place_window_between_updates(hwnd, 750, 475);
+                show_window_between_updates(hwnd);
+                pause(350, cx).await;
+                let _ = win.update(cx, |_, window, cx| {
+                    view.update(cx, |v: &mut LauncherView, cx| v.summoned(window, cx));
+                });
+                pause(600, cx).await;
+                record("01_root_row_dark");
+                let _ = win.update(cx, |_, window, cx| {
+                    view.update(cx, |v: &mut LauncherView, cx| {
+                        v.field.update(cx, |f, cx| f.set_value("co", window, cx));
+                    });
+                });
+                pause(450, cx).await;
+                record("02_typed_dark");
+                let _ = win.update(cx, |_, window, cx| {
+                    view.update(cx, |v: &mut LauncherView, cx| {
+                        v.field.update(cx, |f, cx| f.set_value("", window, cx));
+                        v.open_list_subview(ListSubviewKind::AppVolume, window, cx);
+                    });
+                });
+                pause(450, cx).await;
+                record("03_subview_dark");
+                apply_theme(light_look, cx);
+                let _ = win.update(cx, |_, window, cx| {
+                    view.update(cx, |v: &mut LauncherView, cx| {
+                        v.exit_subview_to_root(window, cx);
+                        v.refresh_widgets(cx);
+                    });
+                });
+                pause(600, cx).await;
+                record("04_root_row_light");
+                let _ = win.update(cx, |_, window, cx| {
+                    view.update(cx, |v: &mut LauncherView, cx| v.put_away(window, cx));
+                    window.remove_window();
+                });
+                cx.update(|cx| cx.quit());
+            })
+            .await
+        })
+        .detach();
+    });
+    let failed = failures.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("; "))
+    }
+}
+
 fn pump_window_paint(hwnd: isize) {
     let h = HWND(hwnd as *mut _);
     unsafe {
@@ -474,11 +609,11 @@ fn seeded_brain() -> FakeBrain {
     brain.set_workspace_windows(6);
 
     let mut prefs = Widgets::default();
-    prefs.pinned = vec![
+    prefs.set_row(flashrail_core::widgets::row::row_from_pins(&[
         "clock".to_string(),
         "worldclock".to_string(),
         "weather".to_string(),
-    ];
+    ]));
     prefs.seconds = false;
     prefs.fahrenheit = true;
     prefs.place.name = "San Francisco".to_string();
