@@ -1225,6 +1225,13 @@ impl Brain for Counting {
             pages,
         }
     }
+    fn refresh_files(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        if self.scripted {
+            Box::pin(std::future::ready(Ok(Vec::new())))
+        } else {
+            self.inner.refresh_files(query)
+        }
+    }
     fn late_tabs(&self, query: String) -> Answer<Vec<Row>> {
         let gate = self
             .late_gate

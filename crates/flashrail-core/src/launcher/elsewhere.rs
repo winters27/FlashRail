@@ -786,8 +786,8 @@ fn is_demoted_address(row: &Row) -> bool {
 /// Search off screen when a filename like `index.ts` appears across dozens of folders.
 const MAX_PROMOTED_EXACT_FILES: usize = 3;
 
-fn is_real_file_row(row: &Row) -> bool {
-    row.id.starts_with("file:") && row.id != "file:typed" && row.mode == "file"
+pub fn is_real_file_row(row: &Row) -> bool {
+    row.id.starts_with("file:") && row.id != "file:typed" && row.mode == "file" && !row.jumplist
 }
 
 /// Exactness rank for a real file or folder against `q_lower` (already trimmed & lowercased):
@@ -1000,6 +1000,80 @@ pub fn order_typed_for(mut rows: Vec<Row>, typed: &str) -> Vec<Row> {
 /// Legacy query-less wrapper around [`order_typed_for`].
 pub fn order_typed(rows: Vec<Row>) -> Vec<Row> {
     order_typed_for(rows, "")
+}
+
+/// Whether the real file rows and `file-setup` gap row in `current` already match `files` and
+/// `gap` for `typed`, so a background `FileIndexChanged` event can skip mutating or repainting
+/// the launcher when unrelated NTFS writes occur on disk.
+pub fn files_unchanged(
+    current: &[Row],
+    files: &[Row],
+    gap: Option<&Row>,
+    typed: &str,
+) -> bool {
+    let expected_gap = wanted(typed).then_some(gap).flatten();
+    let current_gaps: Vec<&Row> = current
+        .iter()
+        .filter(|row| row.mode == "file-setup")
+        .collect();
+    if current_gaps.len() != usize::from(expected_gap.is_some())
+        || current_gaps.first().copied() != expected_gap
+    {
+        return false;
+    }
+    let non_file_ids: std::collections::HashSet<&str> = current
+        .iter()
+        .filter(|row| !is_real_file_row(row) && row.mode != "file-setup")
+        .map(|row| row.id.as_str())
+        .collect();
+    let existing_files: Vec<Row> = current
+        .iter()
+        .filter(|row| is_real_file_row(row))
+        .cloned()
+        .collect();
+    let incoming_files = crate::launcher::rows::one_per_id(
+        files
+            .iter()
+            .filter(|row| is_real_file_row(row) && !non_file_ids.contains(row.id.as_str()))
+            .cloned()
+            .collect(),
+    );
+    order_typed_for(existing_files, typed) == order_typed_for(incoming_files, typed)
+}
+
+/// Replaces only the real file rows (and `file-setup` gap notice) in `current` with `files`
+/// (and `gap`) for `typed`, preserving main results, Web Search offers, open tabs, and browser
+/// pages without wiping the list, then re-applies `typed_address_below_names` and `order_typed_for`.
+pub fn replace_files(
+    current: &[Row],
+    files: Vec<Row>,
+    gap: Option<Row>,
+    typed: &str,
+) -> Vec<Row> {
+    let mut rows: Vec<Row> = current
+        .iter()
+        .filter(|row| !is_real_file_row(row) && row.mode != "file-setup")
+        .cloned()
+        .collect();
+    if wanted(typed) {
+        if let Some(gap_row) = gap {
+            rows.push(gap_row);
+        }
+    }
+    rows.extend(files.into_iter().filter(is_real_file_row));
+    let mut rows = crate::launcher::rows::one_per_id(rows);
+    // Reset a previously file-demoted typed address back to canonical `TYPED_ADDRESS` so
+    // `typed_address_below_names` assigns the exact group for the new rows (leading if nothing
+    // names `typed`, `Use "<typed>" with…` if only an app/command does, or `Website` if a file
+    // still does).
+    if let Some(addr) = rows
+        .iter_mut()
+        .find(|row| row.id == "url:typed" && row.group == DEMOTED_ADDRESS_GROUP)
+    {
+        addr.group = TYPED_ADDRESS.to_string();
+    }
+    let (rows, _) = typed_address_below_names(rows, typed);
+    order_typed_for(rows, typed)
 }
 
 /// `rows` on screen for `typed` with the typed address moved down when it sits above a command
@@ -1717,6 +1791,184 @@ mod tests {
             "update",
         ));
         assert_eq!(update_ordered[0].id, short_setting.id);
+    }
+
+    #[test]
+    fn replace_files_and_files_unchanged_preserve_non_file_rows() {
+        let exact_folder = file_row(&FileHit {
+            path: r"C:\hiyori".into(),
+            name: "hiyori".into(),
+            is_dir: true,
+            snippet: None,
+            demoted: false,
+        });
+        let child_file = file_row(&FileHit {
+            path: r"C:\hiyori\package.json".into(),
+            name: "package.json".into(),
+            is_dir: false,
+            snippet: None,
+            demoted: false,
+        });
+        let new_file = file_row(&FileHit {
+            path: r"C:\hiyori\notes.md".into(),
+            name: "notes.md".into(),
+            is_dir: false,
+            snippet: None,
+            demoted: false,
+        });
+        let web = fallbacks("hiyori", &defaults(), None);
+
+        let mut initial = vec![exact_folder.clone(), child_file.clone()];
+        initial.extend(web.clone());
+        let displayed = crate::launcher::list::in_display_order(order_typed_for(initial, "hiyori"));
+
+        // Identical files on a background FileIndexChanged event must compare unchanged even
+        // though `displayed` promoted `exact_folder` into `Results` while incoming hits arrive
+        // under `Files`.
+        assert!(files_unchanged(
+            &displayed,
+            &[child_file.clone(), exact_folder.clone()],
+            None,
+            "hiyori",
+        ));
+
+        // Adding a new file or a gap notice reports changed and updates in-place without dropping
+        // Web Search rows or losing Row 0.
+        assert!(!files_unchanged(
+            &displayed,
+            &[exact_folder.clone(), child_file.clone(), new_file.clone()],
+            None,
+            "hiyori",
+        ));
+        let updated = crate::launcher::list::in_display_order(replace_files(
+            &displayed,
+            vec![exact_folder.clone(), child_file.clone(), new_file.clone()],
+            None,
+            "hiyori",
+        ));
+        let ids: Vec<&str> = updated.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids[0], exact_folder.id.as_str());
+        assert!(ids.contains(&web[0].id.as_str()));
+        assert!(ids.contains(&new_file.id.as_str()));
+
+        // Deleting a folder that had demoted `url:typed` restores `url:typed` cleanly to row 0.
+        let paint_folder = file_row(&FileHit {
+            path: r"D:\paint.net".into(),
+            name: "paint.net".into(),
+            is_dir: true,
+            snippet: None,
+            demoted: false,
+        });
+        let paint_with_url = with_typed_address(Vec::new(), "paint.net", None);
+        let (demoted_rows, _) = typed_address_below_names(
+            [paint_with_url, vec![paint_folder]].concat(),
+            "paint.net",
+        );
+        let paint_shown =
+            crate::launcher::list::in_display_order(order_typed_for(demoted_rows, "paint.net"));
+        assert_eq!(paint_shown[0].id, r"file:D:\paint.net");
+        let after_delete = crate::launcher::list::in_display_order(replace_files(
+            &paint_shown,
+            Vec::new(),
+            None,
+            "paint.net",
+        ));
+        assert_eq!(after_delete[0].id, "url:typed");
+        assert_eq!(after_delete[0].group, TYPED_ADDRESS);
+
+        // Deleting a folder when an app of the same name is present restores `url:typed` from
+        // `"Website"` back to the offers heading (`Use "paint.net" with…`), not `Website`.
+        let paint_app = command("app:paintnet", "Paint.NET");
+        let paint_folder2 = file_row(&FileHit {
+            path: r"D:\paint.net".into(),
+            name: "paint.net".into(),
+            is_dir: true,
+            snippet: None,
+            demoted: false,
+        });
+        let paint_offers = offers("paint.net", None, &defaults(), None);
+        let (demoted_with_app, _) = typed_address_below_names(
+            [vec![paint_app], paint_offers, vec![paint_folder2]].concat(),
+            "paint.net",
+        );
+        let shown_with_app = crate::launcher::list::in_display_order(order_typed_for(
+            demoted_with_app,
+            "paint.net",
+        ));
+        let restored_with_app = crate::launcher::list::in_display_order(replace_files(
+            &shown_with_app,
+            Vec::new(),
+            None,
+            "paint.net",
+        ));
+        let url_row = restored_with_app
+            .iter()
+            .find(|r| r.id == "url:typed")
+            .expect("url:typed stays present");
+        assert_eq!(url_row.group, crate::websearch::heading("paint.net"));
+
+        // Jump-list rows (`mode == "file"`, `extension == "files"`, `extension_title == "Recent"`),
+        // open tabs, browser pages, and `file:typed` survive `files_unchanged` and `replace_files`
+        // intact, even when the file index returns a file with the same path as a jump-list row.
+        let jump_row = row(&SearchResult {
+            id: r"file:C:\Users\Brandon\report.pdf".into(),
+            extension: "files".into(),
+            extension_title: "Recent".into(),
+            title: "report.pdf".into(),
+            subtitle: r"C:\Users\Brandon\report.pdf".into(),
+            mode: "file".into(),
+            entrypoint: r"C:\Users\Brandon\report.pdf".into(),
+            icon: None,
+            panel: None,
+            toggle: None,
+            matched: Vec::new(),
+            alias: None,
+            heading: None,
+            strong: false,
+            learned: false,
+        });
+        assert!(jump_row.jumplist);
+        assert!(!is_real_file_row(&jump_row));
+        let dup_index_file = file_row(&FileHit {
+            path: r"C:\Users\Brandon\report.pdf".into(),
+            name: "report.pdf".into(),
+            is_dir: false,
+            snippet: None,
+            demoted: false,
+        });
+        let open_tab = tab_row(
+            "browser-tab:edge:1",
+            "Recent docs",
+            "Edge",
+            None,
+            Some("https://example.com"),
+            "edge:1",
+        );
+        let page = page_row(&crate::browsers::Hit {
+            title: "Recent bookmark".into(),
+            url: "https://example.com/recent".into(),
+            browser: "Edge".into(),
+            bookmark: true,
+            visits: 1,
+            icon: None,
+        });
+        let mixed_recent = crate::launcher::list::in_display_order(order_typed_for(
+            vec![jump_row.clone(), open_tab.clone(), page.clone()],
+            "recent",
+        ));
+        assert!(files_unchanged(&mixed_recent, &[], None, "recent"));
+        assert!(files_unchanged(&mixed_recent, &[dup_index_file], None, "recent"));
+        let after_recent = crate::launcher::list::in_display_order(replace_files(
+            &mixed_recent,
+            vec![new_file.clone()],
+            None,
+            "recent",
+        ));
+        let rids: Vec<&str> = after_recent.iter().map(|r| r.id.as_str()).collect();
+        assert!(rids.contains(&jump_row.id.as_str()), "jump list row must survive: {rids:?}");
+        assert!(rids.contains(&open_tab.id.as_str()), "open tab must survive: {rids:?}");
+        assert!(rids.contains(&page.id.as_str()), "browser page must survive: {rids:?}");
+        assert!(rids.contains(&new_file.id.as_str()), "new file must appear: {rids:?}");
     }
 
     #[test]

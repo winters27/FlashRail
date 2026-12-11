@@ -58,6 +58,9 @@ pub struct Row {
     pub demoted: bool,
     /// Whether the user taught this command to lead for the query (`MatchClass::Learned`).
     pub learned: bool,
+    /// Whether this `mode == "file"` row came from Windows Jump Lists (`recent` command) rather
+    /// than the file index, so live `FileIndexChanged` refreshes preserve it intact.
+    pub jumplist: bool,
 }
 
 impl Row {
@@ -155,6 +158,9 @@ pub fn row(result: &SearchResult) -> Row {
         },
         demoted: false,
         learned: result.learned,
+        jumplist: result.mode == "file"
+            && result.extension == "files"
+            && result.extension_title == "Recent",
     }
 }
 
@@ -677,6 +683,7 @@ pub fn selection_rows(objects: &[crate::object::Object]) -> Vec<Row> {
                 shortcut: None,
                 demoted: false,
                 learned: false,
+                jumplist: false,
             }
         })
         .collect()

@@ -572,6 +572,11 @@ impl Searching {
         self.0.load(std::sync::atomic::Ordering::Relaxed) == token
     }
 
+    /// The latest search token without cancelling any search in flight.
+    pub fn current(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// The same question, in a form a blocking task can keep asking.
     ///
     /// The state itself is borrowed from the application for the length of a

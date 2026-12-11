@@ -112,6 +112,7 @@ impl FolderEntry {
             shortcut: None,
             demoted: false,
             learned: false,
+            jumplist: false,
         }
     }
 }

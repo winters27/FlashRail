@@ -878,3 +878,185 @@ fn multi_folder_typed_address_follows_shallowest_and_noop_arrow_keeps_top(cx: &m
         "no-op Down on 1-row list must keep selection on promoted row 0"
     );
 }
+
+/// Background `FileIndexChanged` events (caused by unrelated NTFS activity on `C:\`) must NEVER
+/// re-run `search()` / `elsewhere()` / `offers()` or wipe results into a `"No results"` flash;
+/// instead they query ONLY `refresh_files` off-thread, do nothing when file rows are unchanged,
+/// and update ONLY file rows in-place when a matching file is actually created or deleted.
+#[gpui::test]
+fn file_index_changed_refreshes_files_in_place_without_flashing_or_re_searching(
+    cx: &mut TestAppContext,
+) {
+    use flashrail_core::launcher::elsewhere::{fallbacks, file_row};
+
+    let commands = flashrail_core::websearch::commands(
+        &flashrail_core::preferences::Search::default().fallbacks,
+    );
+    let brain = Arc::new(FakeBrain::new());
+    brain.set_rows(Vec::new());
+    let hiyori = file_row(&flashrail_core::files::FileHit {
+        name: "hiyori".into(),
+        path: r"C:\hiyori".into(),
+        is_dir: true,
+        snippet: None,
+        demoted: false,
+    });
+    let notes = file_row(&flashrail_core::files::FileHit {
+        name: "notes.md".into(),
+        path: r"C:\hiyori\notes.md".into(),
+        is_dir: false,
+        snippet: None,
+        demoted: false,
+    });
+    let web = fallbacks("hiyori", &commands, None);
+    brain.set_elsewhere(Ok(vec![hiyori.clone()]), web.clone(), None);
+
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.typed("hiyori");
+    later(&mut launcher, 120);
+    let initial_ids = launcher.ids();
+    assert_eq!(initial_ids[0], hiyori.id);
+    assert!(initial_ids.contains(&web[0].id));
+
+    let count_full_calls = |launcher: &Launcher| {
+        launcher
+            .calls()
+            .into_iter()
+            .filter(|call| {
+                matches!(
+                    call,
+                    BrainCall::Search(_) | BrainCall::Elsewhere(_) | BrainCall::Offers(_)
+                )
+            })
+            .count()
+    };
+    let baseline_full = count_full_calls(&launcher);
+
+    // 1. Unrelated FileIndexChanged (file hits unchanged): zero full re-searches, rows untouched.
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |v, cx| v.file_index_changed(cx)));
+    launcher.cx.run_until_parked();
+    assert_eq!(count_full_calls(&launcher), baseline_full);
+    assert_eq!(launcher.ids(), initial_ids);
+    assert_eq!(launcher.selected(), 0);
+
+    // 2. New matching file arrives on disk: updated in-place below Web Search without re-searching.
+    brain.set_elsewhere(Ok(vec![hiyori.clone(), notes.clone()]), web.clone(), None);
+    later(&mut launcher, 600);
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |v, cx| v.file_index_changed(cx)));
+    launcher.cx.run_until_parked();
+    assert_eq!(count_full_calls(&launcher), baseline_full);
+    assert!(
+        launcher
+            .calls()
+            .iter()
+            .any(|call| matches!(call, BrainCall::RefreshFiles(q) if q == "hiyori")),
+        "expected file-only RefreshFiles call"
+    );
+    let after_add = launcher.ids();
+    assert_eq!(after_add[0], hiyori.id);
+    assert!(after_add.contains(&web[0].id));
+    assert!(after_add.contains(&notes.id));
+
+    // 3. Matching file deleted on disk: removed cleanly in-place, row 0 and Web Search intact.
+    brain.set_elsewhere(Ok(vec![hiyori.clone()]), web.clone(), None);
+    later(&mut launcher, 600);
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |v, cx| v.file_index_changed(cx)));
+    launcher.cx.run_until_parked();
+    assert_eq!(count_full_calls(&launcher), baseline_full);
+    assert_eq!(launcher.ids(), initial_ids);
+    assert_eq!(launcher.selected(), 0);
+
+    // 4. Rapid burst inside the 500 ms throttle coalesces into one deferred check that runs after
+    // 500 ms (and is cancelled cleanly if the launcher is put away first).
+    brain.set_elsewhere(Ok(vec![hiyori.clone(), notes.clone()]), web.clone(), None);
+    later(&mut launcher, 100);
+    let refreshes_before_burst = launcher
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, BrainCall::RefreshFiles(_)))
+        .count();
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |v, cx| v.file_index_changed(cx)));
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |v, cx| v.file_index_changed(cx)));
+    launcher.cx.run_until_parked();
+    assert_eq!(
+        launcher
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, BrainCall::RefreshFiles(_)))
+            .count(),
+        refreshes_before_burst,
+        "burst inside 500 ms window must debounce rather than querying immediately"
+    );
+    later(&mut launcher, 450);
+    assert!(
+        launcher.ids().contains(&notes.id),
+        "debounced trailing refresh must populate newly created file after 500 ms"
+    );
+
+    // Put-away cancels any armed debounce timer so zero hidden work runs.
+    later(&mut launcher, 100);
+    let refreshes_before_hide = launcher
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, BrainCall::RefreshFiles(_)))
+        .count();
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |v, cx| v.file_index_changed(cx)));
+    launcher
+        .cx
+        .update(|window, cx| view.update(cx, |v, cx| v.put_away(window, cx)));
+    later(&mut launcher, 600);
+    assert_eq!(
+        launcher
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, BrainCall::RefreshFiles(_)))
+            .count(),
+        refreshes_before_hide,
+        "putting launcher away must cancel armed debounce timer"
+    );
+
+    // 5. Cold-start race: FileIndexChanged (`Indexing -> None` + matching file) arriving while
+    // `look_elsewhere` is still in flight triggers a deferred file refresh once it settles.
+    let cold_brain = Arc::new(FakeBrain::new());
+    cold_brain.set_rows(Vec::new());
+    cold_brain.set_elsewhere(
+        Ok(Vec::new()),
+        web.clone(),
+        Some(row("file-setup", "Reading your files", "", "Files")),
+    );
+    cold_brain.hold_elsewhere();
+    let mut cold = open_over(cx, cold_brain.clone());
+    cold.typed("hiyori");
+    later(&mut cold, 120);
+    // Files have not landed yet (`elsewhere_pending == Some(id)`): index finishes crawling now!
+    cold_brain.set_elsewhere(Ok(vec![hiyori.clone()]), web, None);
+    let cold_view = cold.view.clone();
+    cold.cx
+        .update(|_, cx| cold_view.update(cx, |v, cx| v.file_index_changed(cx)));
+    cold.cx.run_until_parked();
+    // Release the stale gated `elsewhere` response; deferred refresh populates `C:\hiyori`.
+    cold_brain.let_asks_go();
+    later(&mut cold, 10);
+    assert_eq!(
+        cold.ids()[0],
+        hiyori.id,
+        "deferred refresh after mid-elsewhere FileIndexChanged must populate newly indexed folder"
+    );
+    assert!(
+        !cold.ids().iter().any(|id| id.starts_with("file-setup:")),
+        "stale Reading your files notice must be cleared"
+    );
+}

@@ -648,6 +648,10 @@ pub struct LauncherView {
     file_index_refreshing: bool,
     file_index_refresh_pending: bool,
     last_file_index_refresh: Option<std::time::Instant>,
+    file_index_debounce: Option<gpui::Task<()>>,
+    /// Search id whose `look_elsewhere` was already in flight when a `FileIndexChanged` arrived,
+    /// so one silent `refresh_files` runs right after `look_elsewhere` settles.
+    file_index_stale_elsewhere: Option<u64>,
     /// The update pill, drawn where the status line is while it says nothing.
     update: Option<footer::UpdatePill>,
     /// Whether the update pill is drawn at all.
@@ -1143,6 +1147,8 @@ impl LauncherView {
             file_index_refreshing: false,
             file_index_refresh_pending: false,
             last_file_index_refresh: None,
+            file_index_debounce: None,
+            file_index_stale_elsewhere: None,
             update,
             pill_drawn: false,
             reduce_motion,
@@ -2418,6 +2424,8 @@ impl LauncherView {
         self.elsewhere_pending = None;
         self.open_when_elsewhere = None;
         self.elsewhere_wake = None;
+        self.file_index_debounce = None;
+        self.file_index_stale_elsewhere = None;
         // A Ctrl let go while the window was away sends it nothing.
         self.ctrl_held = false;
         // Nothing moves while it is away; the next summon draws every state where it is.
@@ -4063,6 +4071,8 @@ impl LauncherView {
         self.elsewhere_pending = None;
         self.open_when_elsewhere = None;
         self.elsewhere_wake = None;
+        self.file_index_debounce = None;
+        self.file_index_stale_elsewhere = None;
         self.address_aside = None;
         let query = self.query(cx);
         if query.is_empty() {
@@ -4217,13 +4227,14 @@ impl LauncherView {
         .detach();
     }
 
-    /// Refreshes the file-search gap status and conditionally re-runs the active search when
-    /// the native file index publishes new results or settles, preserving trailing settled events
-    /// without starving `elsewhere::DELAY`, swallowing held Enter, or thrashing on background NTFS
-    /// writes (F1.6 Round 3 M2 + M3).
+    /// Refreshes the file-search gap status and, when the launcher is showing a settled typed
+    /// query, silently queries ONLY the file index off-thread and updates ONLY file rows in-place
+    /// if they actually changed. Never calls `view.search(cx)` (which would wipe files, Web
+    /// Search, and browser rows and flash `"No results"` on every background NTFS write).
     pub fn file_index_changed(&mut self, cx: &mut Context<Self>) {
         if !self.up {
             self.file_index_refresh_pending = false;
+            self.file_index_debounce = None;
             return;
         }
         if self.file_index_refreshing {
@@ -4234,33 +4245,139 @@ impl LauncherView {
         let answer = self.brain.file_search_gap();
         cx.spawn(async move |view, cx| {
             polled("file index changed refresh", async move {
+                const LIVE_REFRESH_MIN_GAP: std::time::Duration =
+                    std::time::Duration::from_millis(500);
+
                 let gap = answer.await;
-                let _ = view.update(cx, |view, cx| {
-                    view.file_index_refreshing = false;
+                let next_ask = view.update(cx, |view, cx| {
                     let gap_changed = view.gap != gap;
                     view.gap = gap;
-                    let has_query = !view.query(cx).trim().is_empty();
+                    if !view.up {
+                        view.file_index_refreshing = false;
+                        view.file_index_refresh_pending = false;
+                        view.file_index_debounce = None;
+                        return None;
+                    }
+                    let query = view.showing.clone();
+                    let has_query = !query.trim().is_empty() && elsewhere::wanted(&query);
                     let no_held_enter = view.open_when_files.is_none()
                         && view.open_when_shown.is_none()
                         && view.open_when_elsewhere.is_none();
-                    let ready_for_live_refresh = view.files_landed == Some(view.searched)
-                        && view
-                            .last_file_index_refresh
-                            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(250));
+                    let settled = view.files_landed == Some(view.searched)
+                        && view.elsewhere_pending != Some(view.searched);
+                    let now = cx.background_executor().now();
+                    let since_last = view
+                        .last_file_index_refresh
+                        .map(|t| now.saturating_duration_since(t));
+                    let ready_for_live_refresh =
+                        settled && since_last.is_none_or(|d| d >= LIVE_REFRESH_MIN_GAP);
+
+                    if matches!(view.mode, LauncherMode::Root) && has_query && no_held_enter {
+                        if settled && (gap_changed || ready_for_live_refresh) {
+                            view.file_index_debounce = None;
+                            view.last_file_index_refresh = Some(now);
+                            let search_id = view.searched;
+                            let files = view.brain.refresh_files(query.clone());
+                            return Some((search_id, query, files));
+                        }
+                        if gap_changed {
+                            if view.elsewhere_pending == Some(view.searched) {
+                                view.file_index_stale_elsewhere = Some(view.searched);
+                            }
+                            let existing_files: Vec<Row> = view
+                                .rows
+                                .iter()
+                                .filter(|r| elsewhere::is_real_file_row(r))
+                                .cloned()
+                                .collect();
+                            if !elsewhere::files_unchanged(
+                                &view.rows,
+                                &existing_files,
+                                view.gap.as_ref(),
+                                &query,
+                            ) {
+                                let next = list::in_display_order(elsewhere::replace_files(
+                                    &view.rows,
+                                    existing_files,
+                                    view.gap.clone(),
+                                    &query,
+                                ));
+                                if next != view.rows {
+                                    view.show(next, view.showing.clone(), cx);
+                                }
+                            }
+                        } else if !settled
+                            && view.elsewhere_pending == Some(view.searched)
+                            && view.elsewhere_wake.is_none()
+                        {
+                            // `brain.elsewhere()` already started and may have read an older file
+                            // snapshot; schedule one silent refresh once `look_elsewhere` settles.
+                            view.file_index_stale_elsewhere = Some(view.searched);
+                        } else if settled && view.file_index_debounce.is_none() {
+                            if let Some(elapsed) = since_last {
+                                let wait = LIVE_REFRESH_MIN_GAP.saturating_sub(elapsed);
+                                view.file_index_debounce = Some(cx.spawn(async move |view, cx| {
+                                    polled("file index refresh debounce", async move {
+                                        cx.background_executor().timer(wait).await;
+                                        let _ = view.update(cx, |view, cx| {
+                                            view.file_index_debounce = None;
+                                            if view.up {
+                                                view.file_index_changed(cx);
+                                            }
+                                        });
+                                    })
+                                    .await;
+                                }));
+                            }
+                        }
+                    }
+
+                    view.file_index_refreshing = false;
+                    let trailing = std::mem::take(&mut view.file_index_refresh_pending);
+                    if trailing && view.up && (gap_changed || view.file_index_debounce.is_none()) {
+                        view.file_index_changed(cx);
+                    }
+                    None
+                });
+
+                let Ok(Some((search_id, query, files_answer))) = next_ask else {
+                    return;
+                };
+                let fresh = files_answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.file_index_refreshing = false;
+                    let no_held_enter = view.open_when_files.is_none()
+                        && view.open_when_shown.is_none()
+                        && view.open_when_elsewhere.is_none();
                     if view.up
                         && matches!(view.mode, LauncherMode::Root)
-                        && has_query
+                        && view.searched == search_id
+                        && view.showing == query
                         && no_held_enter
-                        && (gap_changed || ready_for_live_refresh)
                     {
-                        view.last_file_index_refresh = Some(std::time::Instant::now());
-                        view.search(cx);
+                        if let Ok(files) = fresh {
+                            if !elsewhere::files_unchanged(
+                                &view.rows,
+                                &files,
+                                view.gap.as_ref(),
+                                &query,
+                            ) {
+                                let next = list::in_display_order(elsewhere::replace_files(
+                                    &view.rows,
+                                    files,
+                                    view.gap.clone(),
+                                    &query,
+                                ));
+                                if next != view.rows {
+                                    view.show(next, view.showing.clone(), cx);
+                                }
+                            }
+                        }
                     }
                     let trailing = std::mem::take(&mut view.file_index_refresh_pending);
                     if trailing && view.up {
                         view.file_index_changed(cx);
                     }
-                    cx.notify();
                 });
             })
             .await
@@ -4403,6 +4520,8 @@ impl LauncherView {
                     }
                     if view.open_when_elsewhere.take() == Some(id) && !view.rows.is_empty() {
                         view.open_selected(cx);
+                    } else if view.file_index_stale_elsewhere.take() == Some(id) && view.up {
+                        view.file_index_changed(cx);
                     }
                     true
                 }) else {

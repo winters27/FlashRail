@@ -103,6 +103,9 @@ pub trait Brain: Send + Sync + 'static {
     /// The open tabs for `query` once the reads `elsewhere` left out have landed: every tab
     /// rows for the view to put in place of the tab rows it shows.
     fn late_tabs(&self, query: String) -> Answer<Vec<Row>>;
+    /// File-only query for live `FileIndexChanged` updates: runs ONLY the file index without
+    /// cancelling an in-flight search or re-reading browser tabs/history.
+    fn refresh_files(&self, query: String) -> Answer<Result<Vec<Row>, String>>;
     /// The offers for what was typed: open it as an address, open it as a path, search the web
     /// for it, each only where it applies.
     fn offers(&self, typed: String) -> Answer<Vec<Row>>;
@@ -725,6 +728,19 @@ impl Brain for CoreBrain {
             match work.await {
                 Ok(Some(Ok(found))) => found.rows(&query),
                 _ => Vec::new(),
+            }
+        })
+    }
+
+    fn refresh_files(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::search::search_files_only(
+            core, query,
+        ));
+        Box::pin(async move {
+            match work.await {
+                Ok(Some(res)) => res,
+                _ => Err(STOPPING.to_string()),
             }
         })
     }
@@ -1996,6 +2012,7 @@ pub enum BrainCall {
     Search(String),
     Elsewhere(String),
     LateTabs(String),
+    RefreshFiles(String),
     Offers(String),
     FileSearchGap,
     UpdateProgress,
@@ -3045,6 +3062,17 @@ impl Brain for FakeBrain {
             .clone()
             .unwrap_or_default();
         Box::pin(std::future::ready(late))
+    }
+
+    fn refresh_files(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        self.record(BrainCall::RefreshFiles(query));
+        let found = self.found.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let files = found.map(|rows| {
+            rows.into_iter()
+                .filter(|row| row.mode == "file")
+                .collect()
+        });
+        Box::pin(std::future::ready(files))
     }
 
     fn offers(&self, typed: String) -> Answer<Vec<Row>> {

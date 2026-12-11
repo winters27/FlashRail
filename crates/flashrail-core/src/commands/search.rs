@@ -1921,6 +1921,24 @@ pub async fn search_elsewhere(
     })
 }
 
+/// File-only query for live `FileIndexChanged` updates: runs ONLY `matching_files` without
+/// advancing `core.searching`'s token, reading browser tabs/history, or re-running root commands.
+pub async fn search_files_only(
+    core: &'static crate::core::Core,
+    query: String,
+) -> Result<Vec<crate::launcher::rows::Row>, String> {
+    let files_settings = core.prefs.inner.lock().await.files.clone();
+    let traces = core.fresh_traces.get(|| {
+        std::sync::Arc::new(match files::recent_folder() {
+            Some(folder) => files::traces(&folder, files::RECENT_MOST),
+            None => Vec::new(),
+        })
+    });
+    let token = core.searching.current();
+    let hits = matching_files(core, &query, files_settings, traces, &core.searching, token).await?;
+    Ok(file_rows(&hits, &query))
+}
+
 /// Files matching a query, from FlashRail's native file index and the Recent folder.
 async fn matching_files(
     core: &'static crate::core::Core,
