@@ -18,6 +18,12 @@ use crate::ui::launcher::LauncherView;
 /// How long runs outlive the row once it stops showing.
 pub const GRACE: Duration = Duration::from_secs(5);
 
+/// How long a run has to draw a complete card before it is stopped.
+pub const RUN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// What a card says when its run drew nothing complete in time.
+pub const TIMED_OUT: &str = "Widget refresh timed out.";
+
 /// One extension card's run and what it last drew.
 #[derive(Default)]
 pub struct CardRun {
@@ -138,6 +144,7 @@ impl LauncherView {
                 }
                 run.session = Some(session.clone());
                 run.tree.reset();
+                self.time_out_run(id.to_string(), session.clone(), Instant::now(), cx);
                 let early = self
                     .early_ext_events
                     .iter()
@@ -154,6 +161,35 @@ impl LauncherView {
             }
         }
         cx.notify();
+    }
+
+    /// Stops the run `session` of the card `id` if it has drawn no complete card since
+    /// `started` once [`RUN_TIMEOUT`] has passed; a card with nothing drawn says so.
+    fn time_out_run(&mut self, id: String, session: String, started: Instant, cx: &mut Context<Self>) {
+        cx.spawn(async move |view, cx| {
+            polled("a widget run's timeout", async move {
+                cx.background_executor().timer(RUN_TIMEOUT).await;
+                let _ = view.update(cx, |view, cx| {
+                    let Some(run) = view.widget_runs.by_card.get_mut(&id) else {
+                        return;
+                    };
+                    let finished = run.checked_at.is_some_and(|at| at >= started);
+                    if run.session.as_deref() != Some(session.as_str()) || finished {
+                        return;
+                    }
+                    run.session = None;
+                    run.press_waiting = false;
+                    run.tree.reset();
+                    if run.card.is_none() {
+                        run.failure = Some(TIMED_OUT.to_string());
+                    }
+                    let _ = view.brain.unload_extension(session);
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
     }
 
     /// Handles `event` when it belongs to a widget run; answers whether it did.

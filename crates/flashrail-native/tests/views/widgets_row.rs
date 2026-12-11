@@ -553,3 +553,44 @@ fn an_extension_card_without_its_extension_installed_is_left_out(cx: &mut TestAp
     assert!(launcher.cx.debug_bounds("card-1").is_none());
     assert_eq!(runs_asked(&brain), 0);
 }
+
+#[gpui::test]
+fn a_run_that_draws_nothing_complete_stops_and_says_it_timed_out(cx: &mut TestAppContext) {
+    let brain = with_pokedex();
+    let mut launcher = open_over(cx, brain.clone());
+    launcher
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(29));
+    launcher.cx.run_until_parked();
+    assert!(!unloaded(&brain, "widget-1"), "still inside its time");
+    launcher
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    launcher.cx.run_until_parked();
+    assert!(unloaded(&brain, "widget-1"), "the run is stopped");
+    let failure = launcher.view.read_with(launcher.cx, |view, _| {
+        view.widget_runs()
+            .by_card
+            .get(POKEDEX)
+            .and_then(|run| run.failure.clone())
+    });
+    assert_eq!(
+        failure.as_deref(),
+        Some(flashrail_native::ui::widget_runs::TIMED_OUT)
+    );
+}
+
+#[gpui::test]
+fn a_run_that_drew_its_card_is_not_timed_out(cx: &mut TestAppContext) {
+    let brain = with_pokedex();
+    let mut launcher = open_over(cx, brain.clone());
+    render(&mut launcher, "widget-1", stats_with_action());
+    launcher
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(31));
+    launcher.cx.run_until_parked();
+    assert!(!unloaded(&brain, "widget-1"), "a live, complete run keeps running while shown");
+}
