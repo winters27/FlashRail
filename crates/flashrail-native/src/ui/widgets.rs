@@ -436,7 +436,7 @@ impl LauncherView {
 
     /// The cards the row draws now: the saved row without cards this build cannot draw yet
     /// (extension cards, until the host runs them).
-    pub(crate) fn row_cards(&self) -> Vec<RowCard> {
+    pub fn row_cards(&self) -> Vec<RowCard> {
         flashrail_core::widgets::row::drawable(&self.widgets.prefs.row_or_pins(), |_| false)
     }
 
@@ -472,8 +472,11 @@ impl LauncherView {
         if now {
             self.fetch_feeds(cx);
             self.arm_widgets_tick(cx);
-        } else if !matches!(self.mode, LauncherMode::Widgets(_)) {
-            self.stop_widgets_tick();
+        } else {
+            self.root_focus = flashrail_core::launcher::focus::RootFocus::List;
+            if !matches!(self.mode, LauncherMode::Widgets(_)) {
+                self.stop_widgets_tick();
+            }
         }
         true
     }

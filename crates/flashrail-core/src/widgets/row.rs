@@ -57,6 +57,18 @@ pub fn pin_of(id: &str) -> Option<&'static str> {
         .map(|(_, old, _)| *old)
 }
 
+/// A card's name, as its action panel's header and Manage Widgets say it.
+pub fn title_of(id: &str) -> String {
+    match id {
+        CLOCK => "Clock".to_string(),
+        WORLD_CLOCK => "World Clock".to_string(),
+        WEATHER => "Weather".to_string(),
+        other => extension_of(other)
+            .map(|(_, widget)| widget.replace('-', " "))
+            .unwrap_or_else(|| other.to_string()),
+    }
+}
+
 /// Whether `id` names one of Flashrail's own cards.
 pub fn is_built_in(id: &str) -> bool {
     pin_of(id).is_some()
@@ -287,6 +299,113 @@ pub fn shift(row: &[RowCard], id: &str, left: bool) -> Result<Vec<RowCard>, Refu
     Ok(next)
 }
 
+/// What a focused card's action panel offers, beyond the card's own actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardAction {
+    /// The card's settings.
+    Configure,
+    MoveLeft,
+    MoveRight,
+    MakeLarger,
+    MakeSmaller,
+    Remove,
+}
+
+impl CardAction {
+    /// The panel's id for it.
+    pub fn id(self) -> &'static str {
+        match self {
+            CardAction::Configure => "flashrail.card.configure",
+            CardAction::MoveLeft => "flashrail.card.moveLeft",
+            CardAction::MoveRight => "flashrail.card.moveRight",
+            CardAction::MakeLarger => "flashrail.card.larger",
+            CardAction::MakeSmaller => "flashrail.card.smaller",
+            CardAction::Remove => "flashrail.card.remove",
+        }
+    }
+
+    /// The panel's words for it.
+    pub fn title(self) -> &'static str {
+        match self {
+            CardAction::Configure => "Configure Widget",
+            CardAction::MoveLeft => "Move Left",
+            CardAction::MoveRight => "Move Right",
+            CardAction::MakeLarger => "Make Larger",
+            CardAction::MakeSmaller => "Make Smaller",
+            CardAction::Remove => "Remove Widget",
+        }
+    }
+
+    /// The action with this id.
+    pub fn of(id: &str) -> Option<CardAction> {
+        CardAction::ALL.into_iter().find(|one| one.id() == id)
+    }
+
+    const ALL: [CardAction; 6] = [
+        CardAction::Configure,
+        CardAction::MoveLeft,
+        CardAction::MoveRight,
+        CardAction::MakeLarger,
+        CardAction::MakeSmaller,
+        CardAction::Remove,
+    ];
+
+    /// The change to the row it makes on the card `id`, for the ones that change the row.
+    pub fn change(self, id: &str) -> Option<RowChange> {
+        let id = id.to_string();
+        match self {
+            CardAction::Configure => None,
+            CardAction::MoveLeft => Some(RowChange::Shift(id, true)),
+            CardAction::MoveRight => Some(RowChange::Shift(id, false)),
+            CardAction::MakeLarger => Some(RowChange::Resize(id, true)),
+            CardAction::MakeSmaller => Some(RowChange::Resize(id, false)),
+            CardAction::Remove => Some(RowChange::Remove(id)),
+        }
+    }
+}
+
+/// The card actions that would do something to the card at `at` in `row` (as drawn): no Move
+/// Left on the first, no Make Larger when no wider size fits.
+pub fn card_actions(row: &[RowCard], at: usize) -> Vec<CardAction> {
+    let Some(card) = row.get(at) else {
+        return Vec::new();
+    };
+    let changes = |action: CardAction| {
+        action
+            .change(&card.id)
+            .is_none_or(|change| change.apply(row).is_ok_and(|next| next != row))
+    };
+    CardAction::ALL
+        .into_iter()
+        .filter(|action| changes(*action))
+        .collect()
+}
+
+/// One change somebody asks of the row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowChange {
+    /// [`place`] the card.
+    Place(String),
+    /// [`remove`] the card.
+    Remove(String),
+    /// [`resize`] the card, wider when `true`.
+    Resize(String, bool),
+    /// [`shift`] the card, left when `true`.
+    Shift(String, bool),
+}
+
+impl RowChange {
+    /// The row with this change made.
+    pub fn apply(&self, row: &[RowCard]) -> Result<Vec<RowCard>, Refused> {
+        match self {
+            RowChange::Place(id) => place(row, id),
+            RowChange::Remove(id) => remove(row, id),
+            RowChange::Resize(id, larger) => resize(row, id, *larger),
+            RowChange::Shift(id, left) => shift(row, id, *left),
+        }
+    }
+}
+
 impl Widgets {
     /// The row as saved, or the row its pins stand for when none is saved (a fresh install, a
     /// file from before the row, or a file an older build saved over).
@@ -485,6 +604,27 @@ mod tests {
         let mut widgets = Widgets::default();
         widgets.set_row(row(&[("ext:a/b", 3), (WEATHER, 3), (CLOCK, 6)]));
         assert_eq!(widgets.pinned, ["weather", "clock"]);
+    }
+
+    #[test]
+    fn a_cards_actions_are_only_the_ones_that_change_it() {
+        let start = row(&[(CLOCK, 6), (WEATHER, 6)]);
+        assert_eq!(
+            card_actions(&start, 0),
+            [
+                CardAction::Configure,
+                CardAction::MoveRight,
+                CardAction::MakeSmaller,
+                CardAction::Remove
+            ]
+        );
+        let small = row(&[(CLOCK, 3)]);
+        assert_eq!(
+            card_actions(&small, 0),
+            [CardAction::Configure, CardAction::MakeLarger, CardAction::Remove]
+        );
+        assert!(card_actions(&small, 1).is_empty());
+        assert_eq!(CardAction::of("flashrail.card.remove"), Some(CardAction::Remove));
     }
 
     #[test]

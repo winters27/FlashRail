@@ -267,7 +267,7 @@ pub async fn set_widget_pinned(
     let card = crate::widgets::row::built_in_of_pin(&id)
         .ok_or_else(|| crate::widgets::row::Refused::Unknown.sentence().to_string())?;
     if pinned {
-        place_card(core, card.to_string()).await
+        change_card(core, crate::widgets::row::RowChange::Place(card.to_string())).await
     } else {
         change_row(core, |row| {
             Ok(crate::widgets::row::remove(row, card).unwrap_or_else(|_| row.to_vec()))
@@ -276,39 +276,14 @@ pub async fn set_widget_pinned(
     }
 }
 
-/// Adds the card `id` to the end of the launcher's widget row, making room as
-/// [`crate::widgets::row::place`] does. A fifth card is refused with the sentence to show.
-pub async fn place_card(
+/// Makes `change` to the launcher's widget row: places a card (making room as
+/// [`crate::widgets::row::place`] does), removes, resizes or moves one. A refused change (a
+/// fifth card) answers with the sentence to show.
+pub async fn change_card(
     core: &'static crate::core::Core,
-    id: String,
+    change: crate::widgets::row::RowChange,
 ) -> Result<preferences::Widgets, String> {
-    change_row(core, move |row| crate::widgets::row::place(row, &id)).await
-}
-
-/// Takes the card `id` out of the launcher's widget row.
-pub async fn remove_card(
-    core: &'static crate::core::Core,
-    id: String,
-) -> Result<preferences::Widgets, String> {
-    change_row(core, move |row| crate::widgets::row::remove(row, &id)).await
-}
-
-/// Makes the card `id` the next allowed size wider (`larger`) or narrower that fits.
-pub async fn resize_card(
-    core: &'static crate::core::Core,
-    id: String,
-    larger: bool,
-) -> Result<preferences::Widgets, String> {
-    change_row(core, move |row| crate::widgets::row::resize(row, &id, larger)).await
-}
-
-/// Moves the card `id` one place left or right in the row.
-pub async fn move_card(
-    core: &'static crate::core::Core,
-    id: String,
-    left: bool,
-) -> Result<preferences::Widgets, String> {
-    change_row(core, move |row| crate::widgets::row::shift(row, &id, left)).await
+    change_row(core, move |row| change.apply(row)).await
 }
 
 /// Changes the widget row under the preferences lock, against the row held then. A refused

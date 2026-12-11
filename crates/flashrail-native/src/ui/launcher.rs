@@ -663,6 +663,8 @@ pub struct LauncherView {
     /// The launcher lost the keyboard to a window that is not Flashrail's while the blur guard
     /// kept it up: its bar alone shows, its text and rows kept, until it is in front again.
     pub(crate) away: bool,
+    /// Whether the list's selected row or one of the widget row's cards has the keyboard.
+    pub(crate) root_focus: flashrail_core::launcher::focus::RootFocus,
     /// What a fold that is closing the results leaves on screen until the window is the bar's
     /// height: the rows, drawn as they were, so nothing vanishes in one frame.
     closing: Option<Closing>,
@@ -980,11 +982,28 @@ impl MessageLoop {
     }
 }
 
-/// The open action panel: its filter and its selected shown entry.
+/// The open action panel: its filter and its selected shown entry, and the widget card it acts
+/// on when it was opened on one rather than on the list's selected row.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Panel {
     selected: usize,
     filter: String,
+    card: Option<CardPanel>,
+}
+
+/// A widget card's action panel: which card, its name for the panel's header, and its entries.
+#[derive(Clone, Debug)]
+pub(crate) struct CardPanel {
+    id: String,
+    title: String,
+    entries: Vec<panel::Entry>,
+}
+
+impl Panel {
+    /// The entries this panel shows: the card's, or the selected row's `actions`.
+    fn entries<'a>(&'a self, actions: &'a [panel::Entry]) -> &'a [panel::Entry] {
+        self.card.as_ref().map_or(actions, |card| &card.entries)
+    }
 }
 
 impl LauncherView {
@@ -1151,6 +1170,7 @@ impl LauncherView {
             open_height: 0.0,
             fold_open: true,
             away: false,
+            root_focus: flashrail_core::launcher::focus::RootFocus::List,
             closing: None,
             favorite_at: None,
             favorites_fit: usize::MAX,
@@ -3912,8 +3932,9 @@ impl LauncherView {
         list_top(self.widgets.shown)
     }
 
-    /// The widget row: Flashrail's own cards drawn from their feeds, laid on the slab's grid.
-    fn widget_row(&self) -> gpui_kit::Div {
+    /// The widget row: Flashrail's own cards drawn from their feeds, laid on the slab's grid; the
+    /// focused card ringed, a press on a card focusing it.
+    fn widget_row(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let inks = crate::ui::cards::inks(&self.colours);
         let feeds = crate::ui::cards::Feeds {
             world: &self.widgets.world,
@@ -3922,6 +3943,7 @@ impl LauncherView {
             place_named: !self.widgets.prefs.place.name.is_empty(),
             seconds: self.widgets.prefs.seconds,
         };
+        let focused = self.card_focused();
         let cards = self
             .row_cards()
             .into_iter()
@@ -3930,11 +3952,199 @@ impl LauncherView {
                 let content = crate::ui::cards::built_in(&card.id, &inks, &feeds)?;
                 let face = crate::ui::cards::surface(&inks, false)
                     .debug_selector(move || format!("card-{at}"))
-                    .children(content);
+                    .when(focused == Some(at), |face| {
+                        face.debug_selector(|| "card-focused".to_string())
+                            .border_color(inks.ring)
+                    })
+                    .children(content)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |view, _, _, cx| {
+                            guard("a press on a widget card", || {
+                                view.root_focus =
+                                    flashrail_core::launcher::focus::RootFocus::Row(at);
+                                cx.notify();
+                            })
+                        }),
+                    );
                 Some((card, face))
             })
             .collect();
         crate::ui::cards::row(cards, self.list_width)
+    }
+
+    /// The card that has the keyboard, while one does and the row shows.
+    pub fn card_focused(&self) -> Option<usize> {
+        match self.root_focus {
+            flashrail_core::launcher::focus::RootFocus::Row(at) if self.widgets.shown => Some(at),
+            _ => None,
+        }
+    }
+
+    /// A key at the root that the widget row's focus answers ([`focus::route`]): answers
+    /// whether it was spent here; a key that leaves a card goes on to the list.
+    fn card_key(
+        &mut self,
+        input: &KeyInput,
+        outcome: &Outcome,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use flashrail_core::launcher::focus::{self, Done, Inputs, RootFocus};
+        use flashrail_core::widgets::row::RowChange;
+        let movement = match outcome {
+            Outcome::Handled(KeyAction::Move(movement)) => Some(*movement),
+            _ => None,
+        };
+        let cards = self.row_cards();
+        let at = Inputs {
+            focus: self.root_focus,
+            shows: self.widgets.shown,
+            cards: cards.len(),
+            selected: self.selected,
+        };
+        let Some(done) = focus::route(input, movement, &at) else {
+            return false;
+        };
+        let id_at = |at: usize| cards.get(at).map(|card| card.id.clone());
+        match done {
+            Done::Focus(to) => {
+                self.root_focus = to;
+                if to == RootFocus::List {
+                    self.reveal();
+                }
+            }
+            Done::Leave => {
+                self.root_focus = RootFocus::List;
+                cx.notify();
+                return false;
+            }
+            Done::Recall => {
+                self.root_focus = RootFocus::List;
+                self.recalled(Move::Previous, window, cx);
+            }
+            Done::Stay => {}
+            Done::Open(at) => {
+                if let Some(id) = id_at(at) {
+                    self.open_card(&id);
+                }
+            }
+            Done::Actions(at) => self.open_card_panel(at),
+            Done::Resize(at, larger) => {
+                if let Some(id) = id_at(at) {
+                    self.change_card(RowChange::Resize(id.clone(), larger), Some(id), cx);
+                }
+            }
+            Done::Shift(at, left) => {
+                if let Some(id) = id_at(at) {
+                    self.change_card(RowChange::Shift(id.clone(), left), Some(id), cx);
+                }
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    /// A card's primary action: Flashrail's own cards open their settings.
+    fn open_card(&mut self, id: &str) {
+        if flashrail_core::widgets::row::is_built_in(id) {
+            self.brain.open_settings(Some("widgets".to_string()));
+        }
+    }
+
+    /// Opens the action panel on the card at `at`: the changes that would do something to it,
+    /// and its settings.
+    fn open_card_panel(&mut self, at: usize) {
+        use flashrail_core::widgets::row::{card_actions, title_of, CardAction};
+        let cards = self.row_cards();
+        let Some(card) = cards.get(at) else {
+            return;
+        };
+        let entries = card_actions(&cards, at)
+            .into_iter()
+            .map(|action| panel::Entry {
+                id: action.id().to_string(),
+                title: action.title().to_string(),
+                icon: match action {
+                    CardAction::Configure => "Gear",
+                    CardAction::MoveLeft => "ArrowLeft",
+                    CardAction::MoveRight => "ArrowRight",
+                    CardAction::MakeLarger => "Plus",
+                    CardAction::MakeSmaller => "Minus",
+                    CardAction::Remove => "Trash",
+                },
+                primary: action == CardAction::Configure,
+                shortcut: None,
+                danger: action == CardAction::Remove,
+            })
+            .collect();
+        self.panel = Some(Panel {
+            card: Some(CardPanel {
+                id: card.id.clone(),
+                title: title_of(&card.id),
+                entries,
+            }),
+            ..Panel::default()
+        });
+    }
+
+    /// Runs a card panel's entry `entry` on the card `id`.
+    fn run_card_action(&mut self, id: &str, entry: &str, cx: &mut Context<Self>) {
+        use flashrail_core::widgets::row::CardAction;
+        let Some(action) = CardAction::of(entry) else {
+            return;
+        };
+        match action.change(id) {
+            Some(change) => {
+                let follow = (action != CardAction::Remove).then(|| id.to_string());
+                self.change_card(change, follow, cx);
+            }
+            None => self.open_card(id),
+        }
+    }
+
+    /// Asks the brain to change the row, then shows the row it saved, the focus on the card
+    /// `follow` where it went (or kept on the row's last card when the focused card is gone);
+    /// a refusal shows its sentence in the foot.
+    fn change_card(
+        &mut self,
+        change: flashrail_core::widgets::row::RowChange,
+        follow: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let answer = self.brain.change_card(change);
+        cx.spawn(async move |view, cx| {
+            polled("a change to the widget row", async move {
+                let changed = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    match changed {
+                        Ok(widgets) => {
+                            view.widgets.prefs = widgets;
+                            view.refocus_card(follow.as_deref());
+                            view.shows_changed(cx);
+                        }
+                        Err(why) => view.status = footer::sentence(&why),
+                    }
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// Puts the card focus on `follow` in the row as it is now, or keeps it in range.
+    fn refocus_card(&mut self, follow: Option<&str>) {
+        use flashrail_core::launcher::focus::RootFocus;
+        let cards = self.row_cards();
+        let RootFocus::Row(at) = self.root_focus else {
+            return;
+        };
+        self.root_focus = match follow.and_then(|id| cards.iter().position(|one| one.id == id)) {
+            Some(to) => RootFocus::Row(to),
+            None if cards.is_empty() => RootFocus::List,
+            None => RootFocus::Row(at.min(cards.len() - 1)),
+        };
     }
 
     /// The row the mouse is over by the list's geometry alone: the one source of which row the
@@ -4912,7 +5122,9 @@ impl LauncherView {
     /// The panel's entries, and whether it is open: the filter typed and the selected entry.
     pub fn panel(&self) -> (&[panel::Entry], Option<(usize, &str)>) {
         (
-            &self.actions,
+            self.panel
+                .as_ref()
+                .map_or(&self.actions[..], |open| open.entries(&self.actions)),
             self.panel
                 .as_ref()
                 .map(|open| (open.selected, open.filter.as_str())),
@@ -4963,7 +5175,10 @@ impl LauncherView {
     /// Opens or closes the action panel.
     pub fn toggle_panel(&mut self, cx: &mut Context<Self>) {
         if self.panel.take().is_none() {
-            self.open_panel(cx);
+            match self.card_focused() {
+                Some(at) => self.open_card_panel(at),
+                None => self.open_panel(cx),
+            }
         }
         cx.notify();
     }
@@ -4972,13 +5187,21 @@ impl LauncherView {
     /// is open and shows one.
     fn panel_highlighted(&self) -> Option<usize> {
         let open = self.panel.as_ref()?;
-        panel::shown(&self.actions, &open.filter)
+        panel::shown(open.entries(&self.actions), &open.filter)
             .get(open.selected)
             .copied()
     }
 
-    /// Runs the panel's entry at `at` on the selected row, and closes the panel.
+    /// Runs the panel's entry at `at` on the selected row (or on the card the panel was opened
+    /// on), and closes the panel.
     fn run_entry(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(card) = self.panel.take().and_then(|open| open.card) {
+            cx.notify();
+            if let Some(entry) = card.entries.get(at) {
+                self.run_card_action(&card.id, &entry.id, cx);
+            }
+            return;
+        }
         self.panel = None;
         cx.notify();
         let (Some(entry), Some(row)) = (
@@ -5074,19 +5297,24 @@ impl LauncherView {
             && self
                 .panel
                 .as_ref()
-                .is_some_and(|open| panel::has_filter(self.actions.len(), &open.filter));
+                .is_some_and(|open| {
+                    panel::has_filter(open.entries(&self.actions).len(), &open.filter)
+                });
         let Some(open) = self.panel.as_mut() else {
             return true;
         };
         let opens = self.keys.navigation.get(&input.chord) == Some(&Move::Actions);
-        let shown = panel::shown(&self.actions, &open.filter);
+        let shown = panel::shown(open.entries(&self.actions), &open.filter);
         match panel::key(input, opens, open.selected, shown.len(), &open.filter) {
             PanelKey::Close => {
                 self.panel = None;
                 self.filter_let_go(window, cx);
             }
             PanelKey::ClearFilter => {
-                *open = Panel::default();
+                *open = Panel {
+                    card: open.card.take(),
+                    ..Panel::default()
+                };
                 self.panel_field
                     .update(cx, |field, cx| field.set_value("", window, cx));
             }
@@ -5731,11 +5959,14 @@ impl LauncherView {
                 self.take_back(cx);
                 return true;
             }
-            Route::Action(at) => {
+            Route::Action(at) if self.card_focused().is_none() => {
                 self.run_entry(at, window, cx);
                 return true;
             }
-            Route::Outcome => {}
+            Route::Action(_) | Route::Outcome => {}
+        }
+        if matches!(self.mode, LauncherMode::Root) && self.card_key(&input, &outcome, window, cx) {
+            return true;
         }
         let action = match outcome {
             Outcome::Pass => return false,
@@ -6896,7 +7127,7 @@ impl LauncherView {
 
     fn row_element(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let colours = self.colours;
-        let selected = index == self.selected;
+        let selected = index == self.selected && self.card_focused().is_none();
         // Its digit, while Ctrl is held, where its kind is: Raycast's grammar (D217 g).
         let numeric = self.keys.numeric && self.ctrl_held && index < 9;
         let icon = self.icon_slot(index, cx);
@@ -7652,7 +7883,7 @@ impl LauncherView {
         // the panel draws it, and the search field's again once the panel has gone.
         match &self.panel {
             Some(open) => {
-                let drawn = panel::has_filter(self.actions.len(), &open.filter);
+                let drawn = panel::has_filter(open.entries(&self.actions).len(), &open.filter);
                 if open.filter.is_empty() && !self.panel_field.read(cx).value().is_empty() {
                     self.panel_field
                         .update(cx, |field, cx| field.set_value("", window, cx));
@@ -7839,7 +8070,7 @@ impl LauncherView {
             .icons
             .mark(MARK_32, EMPTY_MARK as u32, fill_of(colours.text));
         let chin = foot::band(light_foot, self.chin(cx));
-        let widget_row = self.widgets.shown.then(|| self.widget_row());
+        let widget_row = self.widgets.shown.then(|| self.widget_row(cx));
         self.swap_closing();
         // A popover that opened or closed since the last frame starts its transition here,
         // and asks for frames until it is done.
@@ -8625,7 +8856,11 @@ impl LauncherView {
         } else {
             match self.panel_highlighted() {
                 Some(at) => {
-                    let entry = &self.actions[at];
+                    let entries = self
+                        .panel
+                        .as_ref()
+                        .map_or(&self.actions[..], |open| open.entries(&self.actions));
+                    let entry = &entries[at];
                     if entry.primary && entry.title == "Open" {
                         footer::enter_words(self.rows.get(self.selected), self.keys.emoji)
                             .or_else(|| Some(std::borrow::Cow::Owned(entry.title.clone())))
@@ -8633,6 +8868,9 @@ impl LauncherView {
                         Some(std::borrow::Cow::Owned(entry.title.clone()))
                     }
                 }
+                None if self.card_focused().is_some() => Some(std::borrow::Cow::Borrowed(
+                    flashrail_core::widgets::row::CardAction::Configure.title(),
+                )),
                 None => footer::enter_words(self.rows.get(self.selected), self.keys.emoji),
             }
             .filter(|_| self.search_failed.is_none() && self.not_drawn.is_none())
@@ -8648,6 +8886,11 @@ impl LauncherView {
                         view.run_menu(at, cx);
                     } else if let Some(at) = view.panel_highlighted() {
                         view.run_entry(at, window, cx);
+                    } else if let Some(at) = view.card_focused() {
+                        if let Some(card) = view.row_cards().get(at) {
+                            let id = card.id.clone();
+                            view.open_card(&id);
+                        }
                     } else {
                         view.open_selected(cx);
                     }
@@ -8656,7 +8899,8 @@ impl LauncherView {
             )
         });
         let chord = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
-        let actions = (self.menu.is_none() && !self.actions.is_empty() && self.not_drawn.is_none())
+        let acts_on_something = !self.actions.is_empty() || self.card_focused().is_some();
+        let actions = (self.menu.is_none() && acts_on_something && self.not_drawn.is_none())
             .then(|| {
                 self.hint_element(
                     "footer-actions",
@@ -8765,6 +9009,21 @@ impl LauncherView {
                     cx,
                 )
             })
+        } else if self.card_focused().is_some() {
+            Some(self.segment(
+                "footer-open",
+                flashrail_core::widgets::row::CardAction::Configure.title(),
+                vec!["\u{21b5}".to_string()],
+                |view, _| {
+                    if let Some(at) = view.card_focused() {
+                        if let Some(card) = view.row_cards().get(at) {
+                            let id = card.id.clone();
+                            view.open_card(&id);
+                        }
+                    }
+                },
+                cx,
+            ))
         } else {
             let verb = footer::open_word(self.rows.get(self.selected));
             verb.filter(|_| self.search_failed.is_none() && self.not_drawn.is_none())
@@ -8779,7 +9038,7 @@ impl LauncherView {
                 })
         };
         let actions_segment = (self.menu.is_none()
-            && !self.actions.is_empty()
+            && (!self.actions.is_empty() || self.card_focused().is_some())
             && self.not_drawn.is_none())
         .then(|| {
             let caps = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
@@ -8931,12 +9190,17 @@ impl LauncherView {
         let motion = flashrail_core::launcher::motion::frame(shown);
         let colours = self.colours;
         let live = self.panel.is_some();
-        let shown = panel::shown(&self.actions, &open.filter);
+        let listed = open.entries(&self.actions).to_vec();
+        let shown = panel::shown(&listed, &open.filter);
         self.panel_lit.clear();
         let mut entries: Vec<AnyElement> = Vec::new();
         // What the panel acts on, named above its entries (D217 b), quieter than they are.
-        let has_header = panel::header(self.rows.get(self.selected)).is_some();
-        if let Some(title) = panel::header(self.rows.get(self.selected)) {
+        let header = match &open.card {
+            Some(card) => Some(card.title.clone()),
+            None => panel::header(self.rows.get(self.selected)),
+        };
+        let has_header = header.is_some();
+        if let Some(title) = header {
             entries.push(
                 div()
                     .debug_selector(|| "action-panel-header".to_string())
@@ -8958,7 +9222,7 @@ impl LauncherView {
         }
         let mut separator_count = 0usize;
         for (at, index) in shown.iter().copied().enumerate() {
-            let entry = self.actions[index].clone();
+            let entry = listed[index].clone();
             let chosen = at == open.selected;
             // The entry that takes something away sits last, a line above it, in the danger ink.
             if entry.danger && at > 0 {
@@ -9109,7 +9373,7 @@ impl LauncherView {
         });
         // A one-line field of its own, its prompt in the secondary ink as the search field's: a
         // search glyph on the entries' glyph column and the words on their labels' column.
-        let has_filter = panel::has_filter(self.actions.len(), &open.filter);
+        let has_filter = panel::has_filter(listed.len(), &open.filter);
         let search_glyph = has_filter.then(|| {
             let outline = self.icons.tables.action_outline("MagnifyingGlass");
             self.popover_glyph(

@@ -1590,6 +1590,12 @@ impl Brain for Counting {
     ) -> Answer<Result<flashrail_core::preferences::Widgets, String>> {
         self.inner.set_widget_pinned(id, pinned)
     }
+    fn change_card(
+        &self,
+        change: flashrail_core::widgets::row::RowChange,
+    ) -> Answer<Result<flashrail_core::preferences::Widgets, String>> {
+        self.inner.change_card(change)
+    }
     fn world_clock_readings(
         &self,
     ) -> Answer<Result<Vec<(String, Option<flashrail_core::zones::Reading>)>, String>> {

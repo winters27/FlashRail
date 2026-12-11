@@ -7,6 +7,7 @@
 pub mod chip;
 pub mod elsewhere;
 pub mod enter;
+pub mod focus;
 pub mod fold;
 pub mod footer;
 pub mod hint;

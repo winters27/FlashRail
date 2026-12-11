@@ -102,6 +102,110 @@ fn the_pointer_finds_list_rows_under_the_cards(cx: &mut TestAppContext) {
     assert_eq!(over(&mut launcher), None, "a card is not a list row");
 }
 
+fn focused(launcher: &mut Launcher) -> Option<usize> {
+    launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.card_focused())
+}
+
+fn default_row() -> Vec<RowCard> {
+    vec![card("flashrail:clock", 6), card("flashrail:weather", 6)]
+}
+
+#[gpui::test]
+fn up_from_the_first_row_focuses_a_card_and_down_gives_the_list_back(cx: &mut TestAppContext) {
+    let mut launcher = open_over(cx, brain_with(default_row()));
+    assert_eq!(focused(&mut launcher), None);
+    launcher.pressed("up");
+    assert_eq!(focused(&mut launcher), Some(0));
+    assert!(launcher.cx.debug_bounds("card-focused").is_some());
+    launcher.pressed("right");
+    assert_eq!(focused(&mut launcher), Some(1));
+    launcher.pressed("right");
+    assert_eq!(focused(&mut launcher), Some(1), "no wrap past the last card");
+    launcher.pressed("down");
+    assert_eq!(focused(&mut launcher), None);
+    assert_eq!(launcher.selected(), 0, "the list's first row has it again");
+}
+
+#[gpui::test]
+fn up_from_a_card_does_not_wrap_the_list_and_typing_goes_to_the_field(cx: &mut TestAppContext) {
+    let mut launcher = open_over(cx, brain_with(default_row()));
+    launcher.pressed("up");
+    launcher.pressed("up");
+    assert_eq!(focused(&mut launcher), None);
+    assert_eq!(launcher.selected(), 0, "Up from a card never selects the list's last row");
+    launcher.pressed("up");
+    launcher.typed("c");
+    assert_eq!(launcher.query(), "c");
+    assert_eq!(focused(&mut launcher), None);
+    assert!(!shown(&mut launcher));
+}
+
+#[gpui::test]
+fn enter_on_a_built_in_card_opens_its_settings(cx: &mut TestAppContext) {
+    let brain = brain_with(default_row());
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.pressed("up");
+    launcher.pressed("enter");
+    assert!(brain
+        .calls()
+        .contains(&BrainCall::OpenSettings(Some("widgets".into()))));
+}
+
+#[gpui::test]
+fn a_cards_panel_offers_what_changes_it_and_removes_it(cx: &mut TestAppContext) {
+    use flashrail_core::widgets::row::RowChange;
+    let brain = brain_with(default_row());
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.pressed("up");
+    launcher.pressed("right");
+    launcher.pressed("ctrl-k");
+    let titles = launcher.view.read_with(launcher.cx, |view, _| {
+        let (entries, open) = view.panel();
+        assert!(open.is_some(), "the panel is open");
+        entries.iter().map(|one| one.title.clone()).collect::<Vec<_>>()
+    });
+    assert_eq!(
+        titles,
+        ["Configure Widget", "Move Left", "Make Smaller", "Remove Widget"]
+    );
+    launcher.typed("remove");
+    launcher.pressed("enter");
+    assert!(brain
+        .calls()
+        .contains(&BrainCall::ChangeCard(RowChange::Remove("flashrail:weather".into()))));
+    assert_eq!(
+        focused(&mut launcher),
+        Some(0),
+        "the focus stays on the row, on the card left"
+    );
+    assert!(launcher.cx.debug_bounds("card-1").is_none());
+}
+
+#[gpui::test]
+fn chords_move_and_resize_the_focused_card_and_the_focus_follows(cx: &mut TestAppContext) {
+    use flashrail_core::widgets::row::RowChange;
+    let brain = brain_with(default_row());
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.pressed("up");
+    launcher.pressed("ctrl-alt-right");
+    assert!(brain.calls().contains(&BrainCall::ChangeCard(RowChange::Shift(
+        "flashrail:clock".into(),
+        false
+    ))));
+    assert_eq!(focused(&mut launcher), Some(1), "the focus moved with the clock");
+    launcher.pressed("ctrl--");
+    assert!(brain.calls().contains(&BrainCall::ChangeCard(RowChange::Resize(
+        "flashrail:clock".into(),
+        false
+    ))));
+    let widths = launcher.view.read_with(launcher.cx, |view, _| {
+        view.row_cards().iter().map(|one| one.units).collect::<Vec<_>>()
+    });
+    assert_eq!(widths, [6, 4]);
+}
+
 #[gpui::test]
 fn the_cards_line_up_with_the_lists_slab(cx: &mut TestAppContext) {
     let brain = brain_with(vec![card("flashrail:clock", 6), card("flashrail:weather", 6)]);

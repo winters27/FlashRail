@@ -296,6 +296,12 @@ pub trait Brain: Send + Sync + 'static {
         id: String,
         pinned: bool,
     ) -> Answer<Result<flashrail_core::preferences::Widgets, String>>;
+    /// Places, removes, resizes or moves a card in the widget row; a refused change answers
+    /// with its sentence.
+    fn change_card(
+        &self,
+        change: flashrail_core::widgets::row::RowChange,
+    ) -> Answer<Result<flashrail_core::preferences::Widgets, String>>;
     /// Reads live Windows timezone readings for configured world-clock cities.
     fn world_clock_readings(
         &self,
@@ -1562,6 +1568,20 @@ impl Brain for CoreBrain {
         })
     }
 
+    fn change_card(
+        &self,
+        change: flashrail_core::widgets::row::RowChange,
+    ) -> Answer<Result<flashrail_core::preferences::Widgets, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::settings::change_card(core, change));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
     fn world_clock_readings(
         &self,
     ) -> Answer<Result<Vec<(String, Option<flashrail_core::zones::Reading>)>, String>> {
@@ -2055,6 +2075,7 @@ pub enum BrainCall {
     SearchControls(String),
     SaveWorkspace(String),
     SetWidgetPinned(String, bool),
+    ChangeCard(flashrail_core::widgets::row::RowChange),
     WorldClockReadings,
     WeatherNow,
     StoreBrowse(String, bool),
@@ -3747,15 +3768,41 @@ impl Brain for FakeBrain {
         pinned: bool,
     ) -> Answer<Result<flashrail_core::preferences::Widgets, String>> {
         self.record(BrainCall::SetWidgetPinned(id.clone(), pinned));
+        let Some(card) = flashrail_core::widgets::row::built_in_of_pin(&id) else {
+            return Box::pin(std::future::ready(Err("Flashrail doesn't know that widget.".into())));
+        };
+        let change = if pinned {
+            flashrail_core::widgets::row::RowChange::Place(card.to_string())
+        } else {
+            flashrail_core::widgets::row::RowChange::Remove(card.to_string())
+        };
         let mut w = self
             .widgets_prefs
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        w.pinned.retain(|one| one != &id);
-        if pinned {
-            w.pinned.push(id);
+        if let Ok(row) = change.apply(&w.row_or_pins()) {
+            w.set_row(row);
         }
         Box::pin(std::future::ready(Ok(w.clone())))
+    }
+
+    fn change_card(
+        &self,
+        change: flashrail_core::widgets::row::RowChange,
+    ) -> Answer<Result<flashrail_core::preferences::Widgets, String>> {
+        self.record(BrainCall::ChangeCard(change.clone()));
+        let mut w = self
+            .widgets_prefs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let answer = change
+            .apply(&w.row_or_pins())
+            .map(|row| {
+                w.set_row(row);
+                w.clone()
+            })
+            .map_err(|why| why.sentence().to_string());
+        Box::pin(std::future::ready(answer))
     }
 
     fn world_clock_readings(
