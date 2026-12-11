@@ -574,3 +574,54 @@ fn print_screen_hook_capture_binds_screenshot_and_opens_windows_settings(cx: &mu
         "closing Settings while recording must end the active hook capture session"
     );
 }
+
+#[gpui::test]
+fn the_widgets_panel_lists_an_extensions_widget_and_its_switch_puts_it_in_the_row(
+    cx: &mut TestAppContext,
+) {
+    let brain = Arc::new(FakeSettingsBrain::new());
+    brain.with_state(|state| {
+        state.installed_widgets = vec![flashrail_core::widgets::installed::WidgetRecord {
+            id: "ext:pokedex/random".into(),
+            extension: "pokedex".into(),
+            extension_title: "Pokédex".into(),
+            name: "random".into(),
+            title: "Random Pokémon".into(),
+            ..Default::default()
+        }];
+    });
+    let harness = open_productivity_harness(cx, brain);
+    harness.cx.update(|window, cx| {
+        harness
+            .view
+            .update(cx, |view, cx| view.select_panel(PanelId::Widgets, None, window, cx));
+    });
+    harness.cx.run_until_parked();
+    harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+    for _ in 0..6 {
+        harness.cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(px(800.0), px(500.0)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-600.0))),
+            ..Default::default()
+        });
+        harness.cx.run_until_parked();
+    }
+    harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let switch = harness
+        .cx
+        .debug_bounds("widgets-ext-ext:pokedex/random")
+        .expect("the installed widget has a row with a switch");
+    assert!(
+        f32::from(switch.origin.y) < 840.0,
+        "the switch is on screen once scrolled to: {switch:?}"
+    );
+    harness
+        .cx
+        .simulate_click(switch.center(), gpui::Modifiers::none());
+    harness.cx.run_until_parked();
+    let row = harness.brain.prefs().widgets.row_or_pins();
+    assert!(
+        row.iter().any(|card| card.id == "ext:pokedex/random"),
+        "the switch put the widget in the row: {row:?}"
+    );
+}

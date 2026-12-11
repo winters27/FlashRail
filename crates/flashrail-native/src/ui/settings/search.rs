@@ -157,7 +157,7 @@ impl PanelId {
             PanelId::General => "Startup, summon keys, privacy, and backup",
             PanelId::Appearance => "Theme, smoked glass, lighting, font, and window size",
             PanelId::Shortcuts => "Hotkeys, navigation presets, action keys, and window layouts",
-            PanelId::Widgets => "Clock, world clock, and weather pinned to the launcher",
+            PanelId::Widgets => "Clock, weather and your extensions' widgets in the launcher",
             PanelId::Sources => "Installed apps, WinGet tools, games, and custom folders",
             PanelId::Files => "Drives, folders, ignore rules, and match behavior",
             PanelId::WebSearch => {

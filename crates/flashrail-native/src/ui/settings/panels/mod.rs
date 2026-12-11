@@ -148,6 +148,7 @@ pub struct PanelsState {
     pub weather_lon_input: Entity<InputState>,
     pub weather_dirty: bool,
     pub weather_error: Option<SharedString>,
+    pub installed_widgets: Vec<flashrail_core::widgets::installed::WidgetRecord>,
 
     // Screenshot
     pub screenshot_imgur_input: Entity<InputState>,
@@ -1255,6 +1256,7 @@ impl PanelsState {
             weather_lon_input,
             weather_dirty: false,
             weather_error: None,
+            installed_widgets: Vec::new(),
             screenshot_imgur_input,
             screenshot_imgur_revealed: false,
             screenshot_url_input,
@@ -1703,6 +1705,7 @@ pub fn ensure_loaded(view: &mut SettingsView, panel: PanelId, cx: &mut Context<S
             view.panels.clipboard_loaded = true;
             refresh_clipboard(view, cx);
         }
+        PanelId::Widgets => refresh_widget_list(view, cx),
         PanelId::Snippets if !view.panels.snippets_loaded => {
             view.panels.snippets_loaded = true;
             refresh_snippets(view, cx);
@@ -1998,6 +2001,22 @@ pub fn refresh_tts(view: &SettingsView, cx: &mut Context<SettingsView>) {
             let voices = brain.piper_voices().await;
             let _ = weak.update(cx, |view, cx| {
                 view.panels.piper_voices = voices;
+                cx.notify();
+            });
+        })
+        .await
+    })
+    .detach();
+}
+
+/// Reads the extensions' widgets installed, each time the Widgets panel opens.
+pub fn refresh_widget_list(view: &SettingsView, cx: &mut Context<SettingsView>) {
+    let answer = view.brain.installed_widgets();
+    cx.spawn(async move |weak, cx| {
+        polled("settings installed widgets", async move {
+            let installed = answer.await;
+            let _ = weak.update(cx, |view, cx| {
+                view.panels.installed_widgets = installed;
                 cx.notify();
             });
         })

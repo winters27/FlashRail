@@ -1,6 +1,7 @@
 //! Widgets Settings panel: the widget row's switch, then one section per built-in widget (`Clock`,
 //! `World clock`, `Weather`) with geocoder lookup, direct latitude/longitude
-//! validation (`-90..=90`, `-180..=180`), and Fahrenheit/Celsius switcher.
+//! validation (`-90..=90`, `-180..=180`), and Fahrenheit/Celsius switcher, then the widgets
+//! installed extensions bring, each with a switch putting it in the row.
 
 use gpui_kit::{
     div, prelude::*, px, AnyElement, AppContext, Context, Div, FontWeight, SharedString,
@@ -38,18 +39,114 @@ pub fn parse_coordinate(raw: &str, is_latitude: bool) -> Result<f64, SharedStrin
 /// Puts the built-in widget `pin` (`clock`, `worldclock`, `weather`) in the launcher's widget
 /// row or takes it out, making room as the row does; `pinned` follows the row.
 fn pin_widget(widgets: &mut flashrail_core::preferences::Widgets, pin: &str, on: bool) {
-    use flashrail_core::widgets::row::{built_in_of_pin, RowChange};
-    let Some(card) = built_in_of_pin(pin) else {
-        return;
-    };
+    if let Some(card) = flashrail_core::widgets::row::built_in_of_pin(pin) {
+        place_card(widgets, card, on);
+    }
+}
+
+/// Puts the card `id` in the launcher's widget row or takes it out, making room as the row does.
+fn place_card(widgets: &mut flashrail_core::preferences::Widgets, id: &str, on: bool) {
+    use flashrail_core::widgets::row::RowChange;
     let change = if on {
-        RowChange::Place(card.to_string())
+        RowChange::Place(id.to_string())
     } else {
-        RowChange::Remove(card.to_string())
+        RowChange::Remove(id.to_string())
     };
     if let Ok(row) = change.apply(&widgets.row_or_pins()) {
         widgets.set_row(row);
     }
+}
+
+/// Whether the card `id` is in the row.
+fn in_row(widgets: &flashrail_core::preferences::Widgets, id: &str) -> bool {
+    widgets.row_or_pins().iter().any(|card| card.id == id)
+}
+
+/// What an extension widget's row says beneath its name: its extension and what it shows.
+fn widget_line(record: &flashrail_core::widgets::installed::WidgetRecord) -> String {
+    let from = if record.extension_title.is_empty() {
+        record.extension.as_str()
+    } else {
+        record.extension_title.as_str()
+    };
+    if record.description.is_empty() {
+        format!("From {from}.")
+    } else {
+        format!("{}. From {from}.", record.description.trim_end_matches('.'))
+    }
+}
+
+/// The section of extensions' widgets: one switch each putting it in the row.
+fn extension_section(
+    view: &SettingsView,
+    narrow: bool,
+    cx: &mut Context<SettingsView>,
+) -> AnyElement {
+    let t = view.tokens;
+    let w = &view.prefs.widgets;
+    let rows: Vec<AnyElement> = if view.panels.installed_widgets.is_empty() {
+        vec![crate::ui::settings::controls::row(
+            None,
+            None,
+            None,
+            None,
+            "None installed",
+            Some("Extensions from the Store that come with widgets add them here.".into()),
+            div().into_any_element(),
+            narrow,
+            false,
+            view.reduce_motion,
+            false,
+            &t,
+        )
+        .into_any_element()]
+    } else {
+        view.panels
+            .installed_widgets
+            .iter()
+            .map(|record| {
+                let on = in_row(w, &record.id);
+                let id = record.id.clone();
+                let probe = format!("widgets-ext-{}", record.id);
+                let entity = cx.entity().downgrade();
+                crate::ui::settings::controls::row(
+                    None,
+                    None,
+                    None,
+                    None,
+                    record.title.clone(),
+                    Some(in_row_words(w, on, &widget_line(record)).into()),
+                    div()
+                        .debug_selector(move || probe.clone())
+                        .child(toggle(
+                            SharedString::from(format!("widgets-ext-{}", record.id)),
+                            on,
+                            !on && row_full(w),
+                            &t,
+                            move |next, _, cx| {
+                                if let Some(v) = entity.upgrade() {
+                                    let id = id.clone();
+                                    v.update(cx, |view, cx| {
+                                        view.update_prefs(
+                                            |p| place_card(&mut p.widgets, &id, next),
+                                            cx,
+                                        );
+                                    });
+                                }
+                            },
+                        ))
+                        .into_any_element(),
+                    narrow,
+                    false,
+                    view.reduce_motion,
+                    false,
+                    &t,
+                )
+                .into_any_element()
+            })
+            .collect()
+    };
+    section("From extensions", None, rows, &t).into_any_element()
 }
 
 /// Whether the widget row has no room for another card (four already).
@@ -586,6 +683,7 @@ pub fn render(
         .child(clock_section)
         .child(world_section)
         .child(weather_section)
+        .child(extension_section(view, narrow, cx))
 }
 
 #[cfg(test)]
@@ -609,6 +707,36 @@ mod tests {
         pin_widget(&mut widgets, "clock", false);
         assert_eq!(ids(&widgets), ["flashrail:weather", "flashrail:worldclock"]);
         assert!(!widgets.pinned.iter().any(|pin| pin == "clock"));
+    }
+
+    #[test]
+    fn an_extensions_widget_goes_into_the_row_and_out_again() {
+        let mut widgets = Widgets::default();
+        widgets.set_row(vec![RowCard {
+            id: "flashrail:clock".into(),
+            units: 6,
+        }]);
+        place_card(&mut widgets, "ext:pokedex/random", true);
+        assert!(in_row(&widgets, "ext:pokedex/random"));
+        assert_eq!(ids(&widgets), vec!["flashrail:clock", "ext:pokedex/random"]);
+        place_card(&mut widgets, "ext:pokedex/random", false);
+        assert!(!in_row(&widgets, "ext:pokedex/random"));
+    }
+
+    #[test]
+    fn an_extensions_widget_says_what_it_shows_and_where_it_comes_from() {
+        let record = flashrail_core::widgets::installed::WidgetRecord {
+            extension: "pokedex".into(),
+            extension_title: "Pokédex".into(),
+            description: "A random Pokémon.".into(),
+            ..Default::default()
+        };
+        assert_eq!(widget_line(&record), "A random Pokémon. From Pokédex.");
+        let bare = flashrail_core::widgets::installed::WidgetRecord {
+            extension: "pokedex".into(),
+            ..Default::default()
+        };
+        assert_eq!(widget_line(&bare), "From pokedex.");
     }
 
     #[test]

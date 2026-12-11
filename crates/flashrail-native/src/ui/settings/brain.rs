@@ -180,6 +180,8 @@ pub trait SettingsBrain: Send + Sync + 'static {
 
     // ------------------------------- Extensions, MCP, Automations, Advanced, About
     fn installed_extensions(&self) -> Answer<Result<Vec<Installed>, String>>;
+    /// The extensions' widgets installed, for the Widgets panel.
+    fn installed_widgets(&self) -> Answer<Vec<flashrail_core::widgets::installed::WidgetRecord>>;
     fn store_pins(&self) -> Answer<Result<Vec<Pinned>, String>>;
     fn store_uninstall(&self, extension: String) -> Answer<Result<String, String>>;
     fn extension_resources(&self) -> Answer<Result<Vec<ExtensionCost>, String>>;
@@ -729,6 +731,12 @@ impl SettingsBrain for CoreSettingsBrain {
         Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
     }
 
+    fn installed_widgets(&self) -> Answer<Vec<flashrail_core::widgets::installed::WidgetRecord>> {
+        let core = self.0;
+        let work = core.run(async move { flashrail_core::commands::launch::installed_widgets(core) });
+        Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
+    }
+
     fn store_pins(&self) -> Answer<Result<Vec<Pinned>, String>> {
         let core = self.0;
         let work = core.run(flashrail_core::commands::store::store_pins(core));
@@ -1167,6 +1175,7 @@ pub struct FakeSettingsState {
     pub dictation_stats: DictationStats,
     pub piper_voices: Vec<VoiceStatus>,
     pub installed_extensions: Vec<Installed>,
+    pub installed_widgets: Vec<flashrail_core::widgets::installed::WidgetRecord>,
     pub store_pins: Vec<Pinned>,
     pub extension_costs: Vec<ExtensionCost>,
     pub extension_grants: Vec<GrantedTo>,
@@ -1222,6 +1231,7 @@ impl Default for FakeSettingsState {
             dictation_stats: DictationStats::default(),
             piper_voices: Vec::new(),
             installed_extensions: Vec::new(),
+            installed_widgets: Vec::new(),
             store_pins: Vec::new(),
             extension_costs: Vec::new(),
             extension_grants: Vec::new(),
@@ -1815,6 +1825,11 @@ impl SettingsBrain for FakeSettingsBrain {
     fn installed_extensions(&self) -> Answer<Result<Vec<Installed>, String>> {
         let items = self.with_state(|s| s.installed_extensions.clone());
         Box::pin(std::future::ready(Ok(items)))
+    }
+
+    fn installed_widgets(&self) -> Answer<Vec<flashrail_core::widgets::installed::WidgetRecord>> {
+        let items = self.with_state(|s| s.installed_widgets.clone());
+        Box::pin(std::future::ready(items))
     }
 
     fn store_pins(&self) -> Answer<Result<Vec<Pinned>, String>> {

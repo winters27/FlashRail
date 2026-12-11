@@ -318,6 +318,18 @@ const SHOTS: &[ShotSpec] = &[
         anchor: Some(RowAnchor::ScreenshotHotkey),
         screenshot_more_open: false,
     },
+    ShotSpec {
+        name: "18_widgets_extensions_dark",
+        panel: PanelId::Widgets,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 1700,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
+    },
 ];
 
 /// Runs the standalone Settings visual screenshot capture pass and exits cleanly.
@@ -779,6 +791,26 @@ fn seeded_preview_brain() -> Arc<FakeSettingsBrain> {
             installed: true,
             bytes: 63_201_294,
         }];
+        s.installed_widgets = vec![
+            flashrail_core::widgets::installed::WidgetRecord {
+                id: "ext:pokedex/random".into(),
+                extension: "pokedex".into(),
+                extension_title: "Pokédex".into(),
+                name: "random".into(),
+                title: "Random Pokémon".into(),
+                description: "A different Pokémon each time".into(),
+                ..Default::default()
+            },
+            flashrail_core::widgets::installed::WidgetRecord {
+                id: "ext:github/notifications".into(),
+                extension: "github".into(),
+                extension_title: "GitHub".into(),
+                name: "notifications".into(),
+                title: "Notifications".into(),
+                description: "Unread notifications".into(),
+                ..Default::default()
+            },
+        ];
         s.installed_extensions = vec![Installed {
             extension: "github".into(),
             title: "GitHub".into(),
