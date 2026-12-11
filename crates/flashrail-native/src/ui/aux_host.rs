@@ -811,7 +811,10 @@ impl ToastHost {
             return;
         }
         let _running = Running(&self.running);
-        while let Some(ev) = self.deferred.borrow_mut().pop_front() {
+        loop {
+            let Some(ev) = self.deferred.borrow_mut().pop_front() else {
+                break;
+            };
             if self.is_gone() {
                 break;
             }
@@ -1017,7 +1020,10 @@ impl CountdownHost {
             return;
         }
         let _running = Running(&self.running);
-        while let Some(next) = self.deferred.borrow_mut().pop_front() {
+        loop {
+            let Some(next) = self.deferred.borrow_mut().pop_front() else {
+                break;
+            };
             if self.gone.load(Ordering::SeqCst) {
                 break;
             }
@@ -1279,7 +1285,10 @@ impl PinHost {
             return;
         }
         let _running = Running(&self.running);
-        while let Some(ev) = self.deferred.borrow_mut().pop_front() {
+        loop {
+            let Some(ev) = self.deferred.borrow_mut().pop_front() else {
+                break;
+            };
             if self.is_gone() {
                 break;
             }
@@ -1663,7 +1672,10 @@ impl ScrollHudHost {
         }
         let _running = Running(&self.running);
         let mut dirty = false;
-        while let Some(ev) = self.deferred.borrow_mut().pop_front() {
+        loop {
+            let Some(ev) = self.deferred.borrow_mut().pop_front() else {
+                break;
+            };
             if self.is_gone() {
                 return;
             }
@@ -1947,7 +1959,10 @@ impl ClickRingsHost {
             return;
         }
         let _running = Running(&self.running);
-        while let Some(ev) = self.deferred.borrow_mut().pop_front() {
+        loop {
+            let Some(ev) = self.deferred.borrow_mut().pop_front() else {
+                break;
+            };
             if self.is_gone() {
                 return;
             }
@@ -2389,7 +2404,10 @@ impl IndicatorHost {
             return;
         }
         let _running = Running(&self.running);
-        while let Some(ev) = self.deferred.borrow_mut().pop_front() {
+        loop {
+            let Some(ev) = self.deferred.borrow_mut().pop_front() else {
+                break;
+            };
             if self.is_gone() {
                 return;
             }
@@ -2899,7 +2917,10 @@ impl<D: GlassDelegate> GlassHost<D> {
             return;
         }
         let _running = Running(&self.running);
-        while let Some(ev) = self.deferred.borrow_mut().pop_front() {
+        loop {
+            let Some(ev) = self.deferred.borrow_mut().pop_front() else {
+                break;
+            };
             if self.is_gone() {
                 break;
             }
