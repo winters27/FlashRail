@@ -384,7 +384,9 @@ pub async fn store_install(core: &'static Core, name: String) -> Result<install:
                 core.spawn_helper(spec, tree)
             },
         );
-    let done = install::finish_placing(data_dir, esbuild, node, name, say, start).await?;
+    let done = install::finish_placing(data_dir, esbuild, node, name.clone(), say, start)
+        .await
+        .inspect_err(|why| crate::say!("could not install {name}: {why}"))?;
 
     // **The join.** What the screen showed, plus what the built bundle turned
     // out to require, is what gets granted, keyed by the extension's own name

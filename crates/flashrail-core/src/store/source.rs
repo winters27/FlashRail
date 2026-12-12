@@ -44,15 +44,17 @@ pub const REPO: &str = "raycast/extensions";
 /// Sent on every request. GitHub refuses an API request without one.
 pub const USER_AGENT: &str = concat!("Flashrail/", env!("CARGO_PKG_VERSION"));
 
-/// Directories inside an extension that are never fetched.
-///
-/// `metadata` is the store's own screenshots, which are megabytes of PNG that
-/// nothing here displays. `node_modules` should never be committed and is
-/// listed because when it has been, it is enormous.
+/// Directories that are never fetched, at any depth: `node_modules` should never be committed,
+/// and when it has been it is enormous.
 ///
 /// An exception list, so a directory somebody adds next year is fetched rather
 /// than silently missing from the build.
-const SKIP_DIRECTORIES: &[&str] = &["metadata", "node_modules"];
+const SKIP_DIRECTORIES: &[&str] = &["node_modules"];
+
+/// Directories skipped only directly inside the extension: its `metadata` is the store's own
+/// screenshots, megabytes of PNG nothing here displays. A `metadata` folder deeper down is the
+/// extension's own code (Pokédex imports `src/components/metadata/move`).
+const SKIP_AT_TOP: &[&str] = &["metadata"];
 
 /// The most an extension may weigh before this refuses to fetch it.
 ///
@@ -142,9 +144,10 @@ pub fn under(folder: &str, path: &str) -> Option<PathBuf> {
     Some(out)
 }
 
-/// Whether a directory inside an extension is one this skips.
-pub fn skipped(name: &str) -> bool {
-    SKIP_DIRECTORIES.contains(&name)
+/// Whether a directory named `name` is one this skips, `at_top` when it sits directly inside
+/// the extension.
+pub fn skipped(name: &str, at_top: bool) -> bool {
+    SKIP_DIRECTORIES.contains(&name) || (at_top && SKIP_AT_TOP.contains(&name))
 }
 
 /// The files in one directory listing, and the subdirectories still to read.
@@ -169,7 +172,7 @@ pub fn read_listing(folder: &str, body: &str) -> Result<(Vec<Wanted>, Vec<String
                 path: entry.path,
                 bytes: entry.size,
             }),
-            "dir" if !skipped(&entry.name) => directories.push(entry.sha),
+            "dir" if !skipped(&entry.name, true) => directories.push(entry.sha),
             // A symlink or a submodule. Neither is something to write into a
             // build directory, and neither has ever appeared here.
             _ => {}
@@ -200,9 +203,12 @@ pub fn read_tree(folder: &str, parent: &str, body: &str) -> Result<Vec<Wanted>, 
             // A blob inside a skipped directory arrives here too, because the
             // recursive tree returns everything below its root.
             let inside = under(folder, &path)?;
+            let folders = inside.components().count().saturating_sub(1);
             inside
                 .components()
-                .all(|part| !skipped(&part.as_os_str().to_string_lossy()))
+                .take(folders)
+                .enumerate()
+                .all(|(at, part)| !skipped(&part.as_os_str().to_string_lossy(), at == 0))
                 .then_some(Wanted {
                     path,
                     bytes: node.size,
@@ -548,6 +554,20 @@ mod tests {
         let files = read_tree(FOLDER, "extensions/demo/src", body).expect("parses");
 
         assert_eq!(files.len(), 1, "only the source file");
+    }
+
+    /// Only the extension's own top-level `metadata` is the store's screenshots; one inside
+    /// `src` is code, and leaving it out failed Pokédex's build on an import.
+    #[test]
+    fn a_metadata_folder_inside_src_is_code_and_is_fetched() {
+        let body = r#"{"truncated":false,"tree":[
+            {"type":"blob","path":"components/metadata/move.tsx","size":1},
+            {"type":"blob","path":"metadata.ts","size":1}
+        ]}"#;
+
+        let files = read_tree(FOLDER, "extensions/demo/src", body).expect("parses");
+
+        assert_eq!(files.len(), 2, "both are source files: {files:?}");
     }
 
     /// A truncated tree is a wrong answer, not a small one: files would be
