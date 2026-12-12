@@ -4006,6 +4006,7 @@ impl LauncherView {
                             guard("a press on a widget card", || {
                                 view.root_focus =
                                     flashrail_core::launcher::focus::RootFocus::Row(at);
+                                view.warm_focused_card(cx);
                                 cx.notify();
                             })
                         }),
@@ -4086,6 +4087,7 @@ impl LauncherView {
                 }
             }
         }
+        self.warm_focused_card(cx);
         cx.notify();
         true
     }
@@ -4138,7 +4140,8 @@ impl LauncherView {
         self.panel = Some(Panel {
             card: Some(CardPanel {
                 id: card.id.clone(),
-                title: title_of(&card.id),
+                title: flashrail_core::widgets::installed::find(&self.widget_runs.installed, &card.id)
+                    .map_or_else(|| title_of(&card.id), |record| record.title.clone()),
                 entries,
             }),
             ..Panel::default()
@@ -4169,9 +4172,21 @@ impl LauncherView {
         match action.change(id) {
             Some(change) => {
                 let follow = (action != CardAction::Remove).then(|| id.to_string());
+                if action == CardAction::Remove {
+                    self.forget_run(id);
+                }
                 self.change_card(change, follow, cx);
             }
-            None => self.open_card(id, cx),
+            None => match flashrail_core::widgets::row::extension_of(id) {
+                Some((extension, widget)) => {
+                    self.brain
+                        .open_settings(Some(crate::ui::extension::preferences_deep_link(
+                            extension,
+                            Some(widget),
+                        )));
+                }
+                None => self.open_card(id, cx),
+            },
         }
     }
 

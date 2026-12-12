@@ -17,8 +17,11 @@ pub const MOST_POINTS: usize = 120;
 /// What the card shows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Template {
-    /// The widget's `Widget.EmptyState`, or its name with "Nothing here yet".
+    /// The widget's `Widget.EmptyState`.
     Empty { title: String, subtitle: String },
+    /// A template with no content and no empty state of its own: the widget's name, and
+    /// "Nothing here yet" once it is done loading.
+    Nothing { title: String },
     Status { title: String, subtitle: String },
     Stats(Vec<Stat>),
     Gauges { dial: bool, items: Vec<Gauge> },
@@ -291,7 +294,7 @@ fn template_of(
     })
 }
 
-/// The template's `Widget.EmptyState` child, or the widget's name with "Nothing here yet".
+/// The template's `Widget.EmptyState` child, or [`Template::Nothing`].
 fn empty_of(tree: &ViewTree, top: &ElementNode, name: &str) -> Template {
     match tree
         .element_children(top)
@@ -302,9 +305,8 @@ fn empty_of(tree: &ViewTree, top: &ElementNode, name: &str) -> Template {
             title: prop_str(empty, "title"),
             subtitle: prop_str(empty, "subtitle"),
         },
-        None => Template::Empty {
+        None => Template::Nothing {
             title: name.to_string(),
-            subtitle: "Nothing here yet".to_string(),
         },
     }
 }
@@ -487,9 +489,8 @@ mod tests {
         assert!(!card.complete());
         assert_eq!(
             card.template,
-            Template::Empty {
-                title: "Disk".into(),
-                subtitle: "Nothing here yet".into()
+            Template::Nothing {
+                title: "Disk".into()
             }
         );
     }

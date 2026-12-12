@@ -622,3 +622,112 @@ fn a_cards_picture_is_read_once_when_its_run_names_it(cx: &mut TestAppContext) {
         .count();
     assert_eq!(reads, 1, "read once, then kept");
 }
+
+fn later(launcher: &mut Launcher, seconds: u64) {
+    launcher
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(seconds));
+    launcher.cx.run_until_parked();
+}
+
+fn summon(launcher: &mut Launcher) {
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|window, cx| view.update(cx, |view, cx| view.summoned(window, cx)));
+    launcher.cx.run_until_parked();
+}
+
+fn loading_stats() -> serde_json::Value {
+    serde_json::json!([
+        { "op": "create", "id": 1, "$t": "Widget.Stats", "props": { "isLoading": true } },
+        { "op": "append", "parent": 0, "child": 1 }
+    ])
+}
+
+fn builtins_in(brain: &FakeBrain, session: &str) -> usize {
+    brain
+        .calls()
+        .iter()
+        .filter(|call| matches!(call, BrainCall::PerformBuiltin(s, ..) if s == session))
+        .count()
+}
+
+#[gpui::test]
+fn a_cards_actions_from_an_ended_run_are_never_run_in_the_next(cx: &mut TestAppContext) {
+    let brain = with_pokedex();
+    let mut launcher = open_over(cx, brain.clone());
+    render(&mut launcher, "widget-1", stats_with_action());
+    hide(&mut launcher);
+    later(&mut launcher, 6);
+    assert!(unloaded(&brain, "widget-1"));
+    summon(&mut launcher);
+    launcher.pressed("up");
+    launcher.pressed("right");
+    launcher.pressed("enter");
+    assert_eq!(builtins_in(&brain, "widget-1"), 0, "the ended run's action is not sent");
+    assert_eq!(builtins_in(&brain, "widget-2"), 0, "the new run has not drawn its actions");
+    render(&mut launcher, "widget-2", stats_with_action());
+    assert_eq!(builtins_in(&brain, "widget-2"), 1, "the press runs once the new run's actions come");
+}
+
+#[gpui::test]
+fn a_loading_render_keeps_the_last_complete_card(cx: &mut TestAppContext) {
+    let brain = with_pokedex();
+    let mut launcher = open_over(cx, brain.clone());
+    render(&mut launcher, "widget-1", stats_with_action());
+    hide(&mut launcher);
+    later(&mut launcher, 6);
+    summon(&mut launcher);
+    launcher.pressed("up");
+    launcher.pressed("right");
+    render(&mut launcher, "widget-2", loading_stats());
+    let kept = launcher.view.read_with(launcher.cx, |view, _| {
+        view.widget_runs().by_card.get(POKEDEX).and_then(|run| {
+            run.card
+                .as_ref()
+                .map(|card| matches!(card.template, flashrail_core::widgets::card::Template::Stats(_)))
+        })
+    });
+    assert_eq!(kept, Some(true), "the card does not flip to its empty state");
+}
+
+#[gpui::test]
+fn a_waiting_press_is_dropped_when_the_person_moves_on(cx: &mut TestAppContext) {
+    let brain = with_pokedex();
+    let mut launcher = open_over(cx, brain.clone());
+    render(&mut launcher, "widget-1", loading_stats());
+    launcher.pressed("up");
+    launcher.pressed("right");
+    launcher.pressed("enter");
+    launcher.pressed("left");
+    render(
+        &mut launcher,
+        "widget-1",
+        serde_json::json!([
+            { "op": "remove", "parent": 0, "child": 1 },
+            { "op": "create", "id": 11, "$t": "Widget.Stats", "props": { "isLoading": false } },
+            { "op": "create", "id": 13, "$t": "$slot", "props": { "name": "actions" } },
+            { "op": "create", "id": 14, "$t": "ActionPanel", "props": {} },
+            { "op": "create", "id": 15, "$t": "Action.OpenInBrowser", "props": { "title": "Open", "url": "https://example.com" } },
+            { "op": "append", "parent": 0, "child": 11 },
+            { "op": "append", "parent": 11, "child": 13 },
+            { "op": "append", "parent": 13, "child": 14 },
+            { "op": "append", "parent": 14, "child": 15 }
+        ]),
+    );
+    assert_eq!(builtins_in(&brain, "widget-1"), 0, "the card it was meant for lost the focus");
+}
+
+#[gpui::test]
+fn a_first_run_still_loading_outlives_the_grace_until_its_timeout(cx: &mut TestAppContext) {
+    let brain = with_pokedex();
+    let mut launcher = open_over(cx, brain.clone());
+    render(&mut launcher, "widget-1", loading_stats());
+    hide(&mut launcher);
+    later(&mut launcher, 6);
+    assert!(!unloaded(&brain, "widget-1"), "a slow first run is let finish");
+    later(&mut launcher, 25);
+    assert!(unloaded(&brain, "widget-1"), "until its timeout");
+}

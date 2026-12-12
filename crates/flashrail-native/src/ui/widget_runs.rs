@@ -32,8 +32,12 @@ pub struct CardRun {
     /// A run was asked for and has not answered.
     pub starting: bool,
     pub tree: ViewTree,
-    /// The last card a run drew.
+    /// The card shown: the last complete one a run drew, or the last a run drew while none is.
     pub card: Option<Card>,
+    /// The session whose render gave `card` its actions: handler ids mean nothing elsewhere.
+    pub actions_from: Option<String>,
+    /// The live session has drawn a complete card.
+    pub drew_complete: bool,
     /// Why the card has no card, in the words it shows.
     pub failure: Option<String>,
     /// When a run last drew a complete card.
@@ -105,9 +109,6 @@ impl Runs {
         if run.session.is_some() || run.starting {
             return false;
         }
-        if run.failure.as_deref() == Some(flashrail_core::widgets::installed::SETUP) {
-            return false;
-        }
         match run.checked_at {
             None => true,
             Some(at) => now.duration_since(at) >= Duration::from_secs(record.interval_secs),
@@ -144,13 +145,15 @@ impl LauncherView {
         }
     }
 
-    /// Asks the brain for a run of the card `id`.
+    /// Asks the brain for a run of the card `id`. A failure it showed gives way to "Loading…";
+    /// a card waiting on setup is checked again (the brain answers at once while it still is).
     pub(crate) fn start_run(&mut self, id: String, cx: &mut Context<Self>) {
         let run = self.widget_runs.by_card.entry(id.clone()).or_default();
         if run.session.is_some() || run.starting {
             return;
         }
         run.starting = true;
+        run.failure = None;
         let answer = self.brain.run_widget(id.clone());
         cx.spawn(async move |view, cx| {
             polled("start a widget run", async move {
@@ -177,6 +180,7 @@ impl LauncherView {
                     return;
                 }
                 run.session = Some(session.clone());
+                run.drew_complete = false;
                 run.tree.reset();
                 self.time_out_run(id.to_string(), session.clone(), Instant::now(), cx);
                 let early = self
@@ -251,20 +255,32 @@ impl LauncherView {
                 }
                 match card::of_tree(&run.tree, &name, light) {
                     Ok(drawn) => {
-                        if drawn.complete() {
+                        let complete = drawn.complete();
+                        if complete {
                             run.checked_at = Some(Instant::now());
+                            run.drew_complete = true;
                         }
                         run.failure = None;
-                        run.card = Some(drawn);
+                        let showing_complete = run.card.as_ref().is_some_and(Card::complete);
+                        match run.card.as_mut() {
+                            Some(shown) if showing_complete && !complete => {
+                                shown.actions = drawn.actions;
+                            }
+                            _ => run.card = Some(drawn),
+                        }
+                        run.actions_from = run.session.clone();
                     }
                     Err(NotACard::Nothing) => {}
                     Err(other) => run.failure = Some(other.words()),
                 }
-                let press = run.press_waiting
+                let ready = run.actions_from.is_some()
+                    && run.actions_from == run.session
                     && run.card.as_ref().is_some_and(|c| !c.actions.is_empty());
-                if press {
+                if run.press_waiting && ready {
                     run.press_waiting = false;
-                    self.press_card(id, cx);
+                    if self.focused_card_id().as_deref() == Some(id) {
+                        self.press_card(id, cx);
+                    }
                 }
                 self.fetch_card_pictures(id, cx);
                 self.arm_widgets_tick(cx);
@@ -414,11 +430,47 @@ impl LauncherView {
     pub(crate) fn stop_runs(&mut self) {
         self.widget_runs.grace = None;
         for run in self.widget_runs.by_card.values_mut() {
+            run.press_waiting = false;
+            if run.session.is_some() && !run.drew_complete {
+                continue;
+            }
             if let Some(session) = run.session.take() {
                 let _ = self.brain.unload_extension(session);
             }
             run.tree.reset();
-            run.press_waiting = false;
+        }
+    }
+
+    /// Ends the run of the card `id` and forgets it: the card left the row.
+    pub(crate) fn forget_run(&mut self, id: &str) {
+        if let Some(run) = self.widget_runs.by_card.remove(id) {
+            if let Some(session) = run.session {
+                let _ = self.brain.unload_extension(session);
+            }
+        }
+    }
+
+    /// The id of the card that has the keyboard.
+    pub(crate) fn focused_card_id(&self) -> Option<String> {
+        let at = self.card_focused()?;
+        self.row_cards().get(at).map(|card| card.id.clone())
+    }
+
+    /// Starts the focused extension card's run when it has none, so Enter finds it warm.
+    pub(crate) fn warm_focused_card(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.focused_card_id() else {
+            return;
+        };
+        if flashrail_core::widgets::row::is_built_in(&id) {
+            return;
+        }
+        let failed = self
+            .widget_runs
+            .by_card
+            .get(&id)
+            .is_some_and(|run| run.failure.is_some());
+        if !failed {
+            self.start_run(id, cx);
         }
     }
 
@@ -429,8 +481,12 @@ impl LauncherView {
         match self.widget_runs.by_card.get(id) {
             Some(CardRun {
                 card: Some(drawn),
+                session,
                 ..
-            }) => crate::ui::cards::Shown::Card(drawn),
+            }) => crate::ui::cards::Shown::Card {
+                card: drawn,
+                live: session.is_some(),
+            },
             Some(CardRun {
                 failure: Some(words),
                 ..
@@ -471,6 +527,7 @@ impl LauncherView {
         let first = run
             .card
             .as_ref()
+            .filter(|_| run.actions_from.is_some() && run.actions_from == run.session)
             .and_then(|c| c.actions.first().cloned());
         match (run.session.clone(), first) {
             (Some(session), Some(action)) => self.run_card_entry(session, action, cx),
@@ -539,9 +596,12 @@ impl LauncherView {
             return Cow::Borrowed(flashrail_core::widgets::row::CardAction::Configure.title());
         }
         let run = self.widget_runs.by_card.get(&card.id);
-        if run.and_then(|r| r.failure.as_deref()) == Some(flashrail_core::widgets::installed::SETUP)
-        {
-            return Cow::Borrowed("Set Up Extension");
+        match run.and_then(|r| r.failure.as_deref()) {
+            Some(flashrail_core::widgets::installed::SETUP) => {
+                return Cow::Borrowed("Set Up Extension")
+            }
+            Some(_) => return Cow::Borrowed("Try Again"),
+            None => {}
         }
         match run
             .and_then(|r| r.card.as_ref())
@@ -557,7 +617,7 @@ impl LauncherView {
         self.widget_runs
             .by_card
             .get(id)
-            .filter(|run| run.session.is_some())
+            .filter(|run| run.session.is_some() && run.actions_from == run.session)
             .and_then(|run| run.card.as_ref())
             .map(|c| c.actions.iter().filter(|a| a.is_runnable()).cloned().collect())
             .unwrap_or_default()
@@ -604,7 +664,7 @@ mod tests {
     }
 
     #[test]
-    fn a_card_waiting_on_setup_is_not_run_again_by_itself() {
+    fn a_card_waiting_on_setup_is_checked_again_when_the_row_shows() {
         let id = "ext:github/notifications";
         let mut runs = Runs {
             installed: vec![record(id, 60)],
@@ -617,6 +677,6 @@ mod tests {
                 ..CardRun::default()
             },
         );
-        assert!(!runs.due(id, Instant::now() + Duration::from_secs(3600)));
+        assert!(runs.due(id, Instant::now()), "the brain says again whether it is set up");
     }
 }

@@ -24,7 +24,7 @@ use crate::ui::widgets::{local_now, weather_glyph, weather_words};
 /// A tile's height.
 pub const CARD_ROW_HEIGHT: f32 = 60.0;
 /// The space between two tiles.
-pub const CARD_GAP: f32 = 6.0;
+pub const CARD_GAP: f32 = 8.0;
 /// The space between the search row and the tiles: none, they share its glass.
 pub const CARD_ROW_TOP: f32 = 0.0;
 /// What the row takes from the list when it shows. The list's own top inset keeps the gap
@@ -181,7 +181,7 @@ fn sides(left: Div, right: Option<Div>) -> AnyElement {
         .w_full()
         .min_w_0()
         .flex()
-        .items_center()
+        .items_end()
         .justify_between()
         .gap(px(CARD_PAD))
         .child(left.flex_none())
@@ -192,7 +192,7 @@ fn sides(left: Div, right: Option<Div>) -> AnyElement {
 /// A tile with nothing to read yet: what it is, and what to do.
 fn waiting(inks: &CardInks, what: &str, next: &str) -> Vec<AnyElement> {
     vec![sides(
-        stack(false, vec![title(inks, what.to_string()), label(inks, next.to_string())]),
+        stack(false, vec![headline(inks, what.to_string()), label(inks, next.to_string())]),
         None,
     )]
 }
@@ -349,10 +349,10 @@ pub fn built_in(id: &str, units: u8, inks: &CardInks, feeds: &Feeds) -> Option<V
     }
 }
 
-/// What an extension card shows now: its card, its run starting with nothing yet, or why it has
-/// none.
+/// What an extension card shows now: its card (`live` while its run is), its run starting with
+/// nothing yet, or why it has none.
 pub enum Shown<'a> {
-    Card(&'a Card),
+    Card { card: &'a Card, live: bool },
     Starting { title: &'a str },
     Failed { title: &'a str, words: &'a str },
 }
@@ -375,6 +375,71 @@ pub fn columns_across(units: u8) -> usize {
     }
 }
 
+/// How many gauges a tile `units` wide shows: four from two-thirds of the row.
+pub fn gauges_across(units: u8) -> usize {
+    match units {
+        0..=4 => 1,
+        5..=7 => 2,
+        _ => 4,
+    }
+}
+
+/// How many columns of rows a `rows` list `units` wide shows: one up to a third, two from half,
+/// three from three-quarters.
+pub fn row_columns_across(units: u8) -> usize {
+    match units {
+        0..=5 => 1,
+        6..=8 => 2,
+        _ => 3,
+    }
+}
+
+/// A tile's main line where it has no big reading: a title, a song, a list item.
+fn headline(inks: &CardInks, words: impl Into<SharedString>) -> Div {
+    line(CARD_COLUMN_SIZE, FontWeight::SEMIBOLD, inks.text, words)
+}
+
+/// Cells spread across the tile, the first on its left pad and the last on its right; `fill`
+/// cells share the width instead (a chart's line needs it).
+fn columns(cells: Vec<Div>, fill: bool) -> Vec<AnyElement> {
+    vec![div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(CARD_PAD))
+        .children(cells.into_iter().map(|cell| {
+            let cell = cell.min_w_0().flex_shrink(1.);
+            if fill {
+                cell.flex_1()
+            } else {
+                cell
+            }
+        }))
+        .into_any_element()]
+}
+
+/// A picture beside two lines, centred on them.
+fn beside(picture: Option<Arc<Image>>, lines: Div) -> Div {
+    match picture {
+        None => lines,
+        Some(picture) => div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(CARD_PAD * 0.75))
+            .child(
+                gpui_kit::img(picture)
+                    .size(px(CARD_RING))
+                    .flex_none()
+                    .rounded(px(CARD_RING / 4.0))
+                    .object_fit(gpui_kit::ObjectFit::Cover),
+            )
+            .child(lines),
+    }
+}
+
 /// The content of an extension card `units` wide at `now` (milliseconds since the Unix epoch).
 pub fn extension(
     shown: Shown,
@@ -390,23 +455,22 @@ pub fn extension(
             .as_ref()
             .map(|c| crate::ui::extension::icon::ext_color_hsla(c, colours))
     };
-    let card = match shown {
+    let (card, live) = match shown {
         Shown::Starting { title } => return waiting(inks, title, "Loading…"),
         Shown::Failed { title, words } => return waiting(inks, title, words),
-        Shown::Card(card) => card,
+        Shown::Card { card, live } => (card, live),
     };
-    let across = columns_across(units);
-    let columns = |cells: Vec<Div>| {
-        vec![div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(CARD_PAD))
-            .children(cells.into_iter().map(|cell| cell.flex_1().min_w_0()))
-            .into_any_element()]
-    };
+    let track = inks.meta.opacity(0.25);
     match &card.template {
+        Template::Nothing { title: what } => waiting(
+            inks,
+            what,
+            if card.loading {
+                "Loading…"
+            } else {
+                "Nothing here yet"
+            },
+        ),
         Template::Empty { title: what, subtitle } | Template::Status { title: what, subtitle } => {
             waiting(inks, what, subtitle)
         }
@@ -427,7 +491,7 @@ pub fn extension(
                             vec![div().child(ring(
                                 f,
                                 false,
-                                inks.meta.opacity(0.25),
+                                track,
                                 tint(&one.color).unwrap_or(inks.text),
                             ))],
                         )
@@ -437,14 +501,10 @@ pub fn extension(
             columns(
                 stats
                     .iter()
-                    .take(across)
+                    .take(columns_across(units))
                     .map(|stat| {
-                        let value = line(
-                            CARD_COLUMN_SIZE,
-                            FontWeight::SEMIBOLD,
-                            if stat.stale { inks.meta } else { inks.text },
-                            stat.value.clone(),
-                        );
+                        let value = headline(inks, stat.value.clone())
+                            .when(stat.stale, |this| this.text_color(inks.meta));
                         let value = match (stat.fraction, tint(&stat.color)) {
                             (Some(_), Some(dot)) => div()
                                 .flex()
@@ -458,12 +518,13 @@ pub fn extension(
                         stack(false, vec![value, label(inks, stat.title.clone())])
                     })
                     .collect(),
+                false,
             )
         }
         Template::Gauges { dial, items } => columns(
             items
                 .iter()
-                .take(across)
+                .take(gauges_across(units))
                 .map(|gauge| {
                     let ink = if gauge.stale {
                         inks.meta
@@ -477,7 +538,7 @@ pub fn extension(
                         .child(ring_holding(
                             gauge.fraction.unwrap_or(0.0),
                             *dial,
-                            inks.meta.opacity(0.25),
+                            track,
                             ink,
                             gauge
                                 .icon
@@ -488,12 +549,8 @@ pub fn extension(
                         .child(stack(
                             false,
                             vec![
-                                line(
-                                    CARD_COLUMN_SIZE,
-                                    FontWeight::SEMIBOLD,
-                                    if gauge.stale { inks.meta } else { inks.text },
-                                    gauge.value.clone(),
-                                ),
+                                headline(inks, gauge.value.clone())
+                                    .when(gauge.stale, |this| this.text_color(inks.meta)),
                                 label(
                                     inks,
                                     flashrail_core::widgets::card::gauge_label(gauge, *dial)
@@ -503,6 +560,7 @@ pub fn extension(
                         ))
                 })
                 .collect(),
+            false,
         ),
         Template::List { rows, items } => {
             let accessory_words = |item: &flashrail_core::widgets::card::ListItem| {
@@ -513,10 +571,9 @@ pub fn extension(
                     .join("  ")
             };
             if *rows {
-                let per_column = 3;
                 let cells = items
-                    .chunks(per_column)
-                    .take(across)
+                    .chunks(3)
+                    .take(row_columns_across(units))
                     .map(|chunk| {
                         stack(
                             false,
@@ -541,38 +598,35 @@ pub fn extension(
                         )
                     })
                     .collect();
-                columns(cells)
+                columns(cells, true)
             } else {
                 columns(
                     items
                         .iter()
-                        .take(across)
+                        .take(columns_across(units))
                         .map(|item| {
-                            let above = [item.subtitle.clone(), accessory_words(item)]
+                            let under = [item.subtitle.clone(), accessory_words(item)]
                                 .into_iter()
                                 .filter(|words| !words.is_empty())
                                 .collect::<Vec<_>>()
                                 .join("  ");
-                            stack(
-                                false,
-                                vec![
-                                    label(inks, above),
-                                    titled(
-                                        inks,
-                                        item.title.clone(),
-                                        item.icon.as_ref().and_then(|icon| picture(icon)),
-                                    ),
-                                ],
+                            beside(
+                                item.icon.as_ref().and_then(|icon| picture(icon)),
+                                stack(
+                                    false,
+                                    vec![headline(inks, item.title.clone()), label(inks, under)],
+                                ),
                             )
                         })
                         .collect(),
+                    false,
                 )
             }
         }
         Template::Charts(charts) => columns(
             charts
                 .iter()
-                .take(across)
+                .take(columns_across(units))
                 .map(|chart| {
                     let words = chart
                         .accessories
@@ -587,9 +641,10 @@ pub fn extension(
                                 .w_full()
                                 .min_w_0()
                                 .flex()
+                                .items_center()
                                 .justify_between()
                                 .gap(px(CARD_LINE_GAP * 3.0))
-                                .child(title(inks, chart.title.clone()).flex_shrink(1.))
+                                .child(headline(inks, chart.title.clone()).flex_shrink(1.))
                                 .child(label(inks, words).flex_none()),
                             spark(
                                 chart.points.clone(),
@@ -602,9 +657,14 @@ pub fn extension(
                     .w_full()
                 })
                 .collect(),
+            true,
         ),
         Template::Media(media) => {
-            let at = media_position(media, now);
+            let at = if live {
+                media_position(media, now)
+            } else {
+                media_position(media, media.observed_at)
+            };
             let clock = |seconds: f64| {
                 let whole = seconds.max(0.0) as u64;
                 format!("{}:{:02}", whole / 60, whole % 60)
@@ -617,26 +677,24 @@ pub fn extension(
                 .duration
                 .filter(|d| *d > 0.0)
                 .map(|d| (at / d) as f32);
-            vec![sides(
-                stack(
-                    false,
-                    vec![
-                        title(inks, media.title.clone()),
-                        label(inks, media.artist.clone()),
-                    ],
-                ),
-                Some(stack(
-                    true,
-                    vec![
-                        label(inks, if media.playing { "Playing" } else { "Paused" }),
-                        label(inks, time),
-                    ],
-                )),
-            )]
-            .into_iter()
-            .chain(fill.map(|f| bar(f, inks.meta.opacity(0.25), inks.text)))
-            .collect::<Vec<_>>()
-            .pipe_column()
+            let ink = if media.playing && live { inks.text } else { inks.meta };
+            vec![stack(
+                false,
+                vec![
+                    headline(inks, media.title.clone()),
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(CARD_PAD * 0.75))
+                        .child(label(inks, media.artist.clone()).flex_shrink(1.))
+                        .children(fill.map(|f| div().flex_1().min_w(px(CARD_PAD * 2.0)).child(bar(f, track, ink))))
+                        .child(label(inks, time).flex_none()),
+                ],
+            )
+            .w_full()
+            .into_any_element()]
         }
         Template::Timer(timer) => {
             let fill = timer_fill(timer, now);
@@ -644,17 +702,22 @@ pub fn extension(
             let mut parts = vec![sides(
                 stack(
                     false,
-                    vec![
-                        reading(inks, timer_reading(timer, now))
-                            .when(fill.is_none(), |this| this.text_color(ink)),
-                        label(inks, timer.title.clone()),
-                    ],
+                    vec![reading(inks, timer_reading(timer, now))
+                        .when(fill.is_none(), |this| this.text_color(ink))],
                 ),
-                (!timer.subtitle.is_empty() && has_right_side(units))
-                    .then(|| stack(true, vec![label(inks, timer.subtitle.clone())])),
+                Some(stack(
+                    true,
+                    vec![title(inks, timer.title.clone())]
+                        .into_iter()
+                        .chain(
+                            (!timer.subtitle.is_empty() && has_right_side(units))
+                                .then(|| label(inks, timer.subtitle.clone())),
+                        )
+                        .collect(),
+                )),
             )];
             if let Some(f) = fill {
-                parts.push(bar(f, inks.meta.opacity(0.25), ink));
+                parts.push(bar(f, track, ink));
             }
             parts.pipe_column()
         }
@@ -760,7 +823,7 @@ fn ring_holding(
     let Some(picture) = picture else {
         return ring(fraction, dial, track, ink).into_any_element();
     };
-    let inner = CARD_RING_HOLDING * 0.68;
+    let inner = CARD_RING_HOLDING - 12.0;
     div()
         .size(px(CARD_RING_HOLDING))
         .flex_none()
@@ -787,7 +850,7 @@ fn ring(fraction: f32, dial: bool, track: Hsla, ink: Hsla) -> gpui_kit::Canvas<(
         |_, _, _| (),
         move |bounds, _, window, _| {
             let side = f32::from(bounds.size.width);
-            let stroke = (side * 0.14).max(2.0);
+            let stroke = (side * 0.1).clamp(2.0, 3.0);
             let radius = side / 2.0 - stroke / 2.0;
             let centre = (
                 f32::from(bounds.origin.x) + side / 2.0,
@@ -827,8 +890,17 @@ pub fn spark_points(
     height: f32,
 ) -> Vec<Option<(f32, f32)>> {
     let values = points.iter().flatten().copied();
-    let low = min.unwrap_or_else(|| values.clone().fold(f64::INFINITY, f64::min));
-    let high = max.unwrap_or_else(|| values.fold(f64::NEG_INFINITY, f64::max));
+    let (min, max) = match (min, max) {
+        (Some(low), Some(high)) if low >= high => (None, None),
+        given => given,
+    };
+    let lowest = values.clone().fold(f64::INFINITY, f64::min);
+    let highest = values.fold(f64::NEG_INFINITY, f64::max);
+    if !lowest.is_finite() {
+        return points.iter().map(|_| None).collect();
+    }
+    let low = min.unwrap_or(lowest);
+    let high = max.unwrap_or(highest).max(low);
     let span = if high > low { high - low } else { 1.0 };
     let last = points.len().saturating_sub(1).max(1) as f32;
     points
@@ -977,6 +1049,17 @@ mod tests {
         assert_eq!(laid, vec![Some((0.0, 20.0)), None, Some((100.0, 0.0))]);
         let held = spark_points(&[Some(5.0), Some(5.0)], Some(0.0), Some(10.0), 10.0, 20.0);
         assert_eq!(held, vec![Some((0.0, 10.0)), Some((10.0, 10.0))]);
+    }
+
+    #[test]
+    fn a_sparkline_with_bounds_that_disagree_with_its_points_still_draws() {
+        let below = spark_points(&[Some(-5.0), Some(-1.0)], Some(0.0), None, 10.0, 20.0);
+        assert_eq!(below, vec![Some((0.0, 20.0)), Some((10.0, 20.0))], "all at the bottom");
+        let above = spark_points(&[Some(150.0), Some(120.0)], None, Some(100.0), 10.0, 20.0);
+        assert_eq!(above.len(), 2);
+        let crossed = spark_points(&[Some(1.0), Some(3.0)], Some(9.0), Some(2.0), 10.0, 20.0);
+        assert_eq!(crossed, vec![Some((0.0, 20.0)), Some((10.0, 0.0))], "both bounds dropped");
+        assert_eq!(spark_points(&[None, None], None, None, 10.0, 20.0), vec![None, None]);
     }
 
     #[test]
