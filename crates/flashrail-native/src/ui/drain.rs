@@ -936,15 +936,18 @@ const SETTLES_MS: [u64; 5] = [20, 60, 150, 300, 500];
 fn settle_the_keyboard(raw: isize, cx: &mut AsyncApp) {
     flashrail_core::summon::take_the_keyboard_in_front(hwnd(raw));
     cx.spawn(async move |cx: &mut AsyncApp| {
-        for ms in SETTLES_MS {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(ms))
-                .await;
-            if !is_visible(raw) {
-                return;
+        crate::ui::guard::polled("the launcher's keyboard settling", async {
+            for ms in SETTLES_MS {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(ms))
+                    .await;
+                if !is_visible(raw) {
+                    return;
+                }
+                flashrail_core::summon::take_the_keyboard_in_front(hwnd(raw));
             }
-            flashrail_core::summon::take_the_keyboard_in_front(hwnd(raw));
-        }
+        })
+        .await;
     })
     .detach();
 }
