@@ -778,3 +778,46 @@ fn a_cards_raycast_glyph_draws_without_any_picture_to_read(cx: &mut TestAppConte
         "the glyph is drawn beside its item"
     );
 }
+
+fn toast(launcher: &mut Launcher, session: &str, title: &str) {
+    let view = launcher.view.clone();
+    let event = flashrail_core::exthost::api::UiEvent::ShowToast {
+        session: session.into(),
+        id: "t1".into(),
+        title: title.into(),
+        message: String::new(),
+        style: "success".into(),
+        actions: serde_json::Value::Array(Vec::new()),
+    };
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.extension_ui_event(event, cx)));
+    launcher.cx.run_until_parked();
+}
+
+fn status(launcher: &mut Launcher) -> String {
+    launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.status().to_string())
+}
+
+#[gpui::test]
+fn a_widgets_toast_answering_its_action_reaches_the_status_line(cx: &mut TestAppContext) {
+    let brain = with_pokedex();
+    let mut launcher = open_over(cx, brain.clone());
+    render(&mut launcher, "widget-1", stats_with_action());
+    launcher.pressed("up");
+    launcher.pressed("right");
+    launcher.pressed("enter");
+    toast(&mut launcher, "widget-1", "Copied Infernape");
+    assert_eq!(status(&mut launcher), "Copied Infernape");
+}
+
+#[gpui::test]
+fn a_widgets_toast_from_a_refresh_says_nothing(cx: &mut TestAppContext) {
+    let brain = with_pokedex();
+    let mut launcher = open_over(cx, brain.clone());
+    render(&mut launcher, "widget-1", stats_with_action());
+    toast(&mut launcher, "widget-1", "Refreshed");
+    assert_eq!(status(&mut launcher), "");
+}

@@ -25,6 +25,10 @@ fn unix_ms() -> u64 {
 /// How long runs outlive the row once it stops showing.
 pub const GRACE: Duration = Duration::from_secs(5);
 
+/// How long after one of its actions a widget's toasts, HUDs and window requests are its answer
+/// to the person; outside it they come from a refresh, and are not shown.
+pub const ANSWER_WINDOW: Duration = Duration::from_secs(10);
+
 /// How long a run has to draw a complete card before it is stopped.
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -51,6 +55,8 @@ pub struct CardRun {
     pub checked_at: Option<Instant>,
     /// Enter was pressed before the card had actions: run the first once they arrive.
     pub press_waiting: bool,
+    /// When one of the card's own actions was last run.
+    pub acted_at: Option<Instant>,
 }
 
 /// The most pictures the row keeps decoded.
@@ -265,6 +271,47 @@ impl LauncherView {
     }
 
     fn widget_event(&mut self, id: &str, event: UiEvent, cx: &mut Context<Self>) {
+        let answering = self
+            .widget_runs
+            .by_card
+            .get(id)
+            .and_then(|run| run.acted_at)
+            .is_some_and(|at| at.elapsed() <= ANSWER_WINDOW);
+        match &event {
+            UiEvent::ShowToast { title, message, .. }
+            | UiEvent::UpdateToast { title, message, .. } => {
+                if answering {
+                    self.status = if message.is_empty() {
+                        title.clone()
+                    } else {
+                        format!("{title}: {message}")
+                    };
+                    cx.notify();
+                }
+                return;
+            }
+            UiEvent::ShowHud { text, .. } => {
+                if answering {
+                    self.status = text.clone();
+                    cx.notify();
+                }
+                return;
+            }
+            UiEvent::HideToast { .. } => {
+                if answering {
+                    self.status.clear();
+                    cx.notify();
+                }
+                return;
+            }
+            UiEvent::CloseMainWindow { .. } => {
+                if answering {
+                    self.hide_launcher();
+                }
+                return;
+            }
+            _ => {}
+        }
         let light = self.colours.light;
         let name = flashrail_core::widgets::installed::find(&self.widget_runs.installed, id)
             .map(|record| record.title.clone())
@@ -609,6 +656,11 @@ impl LauncherView {
         action: flashrail_core::exthost::view::ActionEntry,
         cx: &mut Context<Self>,
     ) {
+        if let Some(id) = self.widget_runs.card_of(&session) {
+            if let Some(run) = self.widget_runs.by_card.get_mut(&id) {
+                run.acted_at = Some(Instant::now());
+            }
+        }
         let answer = match action.handler.clone() {
             Some(handler) => {
                 let ans = self.brain.activate_handler(session, handler, None);
