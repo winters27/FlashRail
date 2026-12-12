@@ -796,6 +796,47 @@ impl LauncherView {
         self.start_run(id.to_string(), true, cx);
     }
 
+    /// The first installed widget of `extension` that is not in the row.
+    pub(crate) fn widget_to_add(&self, extension: &str) -> Option<WidgetRecord> {
+        let row = self.widgets.prefs.row_or_pins();
+        self.widget_runs
+            .installed
+            .iter()
+            .find(|record| record.extension == extension && !row.iter().any(|card| card.id == record.id))
+            .cloned()
+    }
+
+    /// Whether any widget of `extension` is in the row.
+    pub(crate) fn widget_in_row(&self, extension: &str) -> bool {
+        self.widgets.prefs.row_or_pins().iter().any(|card| {
+            flashrail_core::widgets::row::extension_of(&card.id).is_some_and(|(of, _)| of == extension)
+        })
+    }
+
+    /// Puts the widget `record` in the row, and says it did or why it could not.
+    pub(crate) fn add_widget_to_row(&mut self, record: WidgetRecord, cx: &mut Context<Self>) {
+        let answer = self
+            .brain
+            .change_card(flashrail_core::widgets::row::RowChange::Place(record.id.clone()));
+        cx.spawn(async move |view, cx| {
+            polled("add a widget to the row", async move {
+                let changed = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    match changed {
+                        Ok(widgets) => {
+                            view.widgets.prefs = widgets;
+                            view.status = format!("Added {} to the launcher", record.title);
+                        }
+                        Err(why) => view.status = why,
+                    }
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
     /// Whether the card `id` shows a card older than twice its interval whose last run failed.
     pub fn card_stale(&self, id: &str) -> bool {
         let Some(record) = flashrail_core::widgets::installed::find(&self.widget_runs.installed, id)

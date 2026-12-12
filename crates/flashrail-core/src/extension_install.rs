@@ -877,8 +877,9 @@ pub struct Installed {
 }
 
 impl Installed {
-    /// The line that reports the install: what it brought, and where its widgets are turned on.
-    pub fn summary(&self) -> String {
+    /// The line that reports the install, or the update when `updated`: what it brought, and,
+    /// when `hint`, how its widgets are put in the launcher.
+    pub fn summary(&self, updated: bool, hint: bool) -> String {
         let counted = |n: usize, one: &str, many: &str| match n {
             1 => format!("1 {one}"),
             n => format!("{n} {many}"),
@@ -890,11 +891,12 @@ impl Installed {
         if !self.widgets.is_empty() {
             brought.push(counted(self.widgets.len(), "widget", "widgets"));
         }
-        let mut line = format!("Installed {} ({})", self.title, brought.join(", "));
-        match self.widgets.len() {
-            0 => {}
-            1 => line.push_str(". Add its widget in Settings, under Widgets"),
-            _ => line.push_str(". Add its widgets in Settings, under Widgets"),
+        let verb = if updated { "Updated" } else { "Installed" };
+        let mut line = format!("{verb} {} ({})", self.title, brought.join(", "));
+        match (hint, self.widgets.len()) {
+            (false, _) | (_, 0) => {}
+            (true, 1) => line.push_str(". Press Enter to add its widget to the launcher"),
+            (true, _) => line.push_str(". Press Enter to add its widgets to the launcher"),
         }
         line
     }
@@ -1678,16 +1680,21 @@ mod tests {
             widgets: widgets.iter().map(|w| w.to_string()).collect(),
         };
         assert_eq!(
-            installed(&["Search", "Now Playing"], &[]).summary(),
+            installed(&["Search", "Now Playing"], &[]).summary(false, true),
             "Installed Spotify Player (2 commands)"
         );
         assert_eq!(
-            installed(&["Search"], &["Now Playing"]).summary(),
-            "Installed Spotify Player (1 command, 1 widget). Add its widget in Settings, under Widgets"
+            installed(&["Search"], &["Now Playing"]).summary(false, true),
+            "Installed Spotify Player (1 command, 1 widget). Press Enter to add its widget to the launcher"
         );
         assert_eq!(
-            installed(&[], &["Quota", "Usage"]).summary(),
-            "Installed Spotify Player (2 widgets). Add its widgets in Settings, under Widgets"
+            installed(&[], &["Quota", "Usage"]).summary(false, true),
+            "Installed Spotify Player (2 widgets). Press Enter to add its widgets to the launcher"
+        );
+        assert_eq!(
+            installed(&["Search"], &["Now Playing"]).summary(true, false),
+            "Updated Spotify Player (1 command, 1 widget)",
+            "an update whose widget is already in the row says nothing more"
         );
     }
 

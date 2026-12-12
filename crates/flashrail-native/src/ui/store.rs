@@ -1301,6 +1301,10 @@ impl LauncherView {
                         // Core releases staging whether install succeeds or fails; return from review.
                         s.deciding = None;
                         s.deciding_since = None;
+                        let updated = s
+                            .opened
+                            .as_ref()
+                            .is_some_and(|opened| opened.name == name && opened.installed.is_some());
                         match res {
                             Ok(done) => {
                                 if let Some(opened) = s.opened.as_mut() {
@@ -1320,8 +1324,12 @@ impl LauncherView {
                                         done.granted_beyond_listed.join(", ")
                                     )
                                 };
-                                view.status =
-                                    format!("{}{extra}", done.installed.summary());
+                                let hint = !view.widget_in_row(&done.installed.extension);
+                                view.status = format!(
+                                    "{}{extra}",
+                                    done.installed.summary(updated, hint)
+                                );
+                                view.refresh_widgets(cx);
                                 view.store_browse_now(false, cx);
                             }
                             Err(why) => {
@@ -1734,7 +1742,14 @@ impl LauncherView {
                             if actionable {
                                 self.store_begin_prepare(row.name, cx);
                             } else if row.installed.is_some() {
-                                self.store_run_listing_action("flashrail.store.configure", false, cx);
+                                match self.widget_to_add(&row.name) {
+                                    Some(record) => self.add_widget_to_row(record, cx),
+                                    None => self.store_run_listing_action(
+                                        "flashrail.store.configure",
+                                        false,
+                                        cx,
+                                    ),
+                                }
                             }
                         }
                     }
@@ -2084,6 +2099,8 @@ struct StoreDetailSnapshot {
     icon_slot: Option<StoreImageSlot>,
     avatar_slot: Option<StoreImageSlot>,
     shot_slots: Vec<Option<StoreImageSlot>>,
+    /// The installed widget Enter would put in the row.
+    widget_to_add: Option<String>,
 }
 
 struct StoreReviewSnapshot {
@@ -2265,6 +2282,12 @@ impl LauncherView {
                 _ => (None, None, Vec::new()),
             };
             let remove_armed = remove_armed_for.as_deref() == Some(row.name.as_str());
+            let widget_to_add = row
+                .installed
+                .as_ref()
+                .filter(|installed| !installed.outdated)
+                .and_then(|_| self.widget_to_add(&row.name))
+                .map(|record| record.title);
             return self.render_store_detail(
                 StoreDetailSnapshot {
                     row,
@@ -2290,6 +2313,7 @@ impl LauncherView {
                     icon_slot,
                     avatar_slot,
                     shot_slots,
+                    widget_to_add,
                 },
                 colours,
                 cx,
@@ -4621,8 +4645,16 @@ impl LauncherView {
                 .items_center()
                 .gap(px(12.0))
                 .when(!any_busy && (actionable || is_installed), |r| {
-                    let enter_label = if actionable { cta_label } else { "Configure" };
+                    let adds = !actionable && snap.widget_to_add.is_some();
+                    let enter_label = if actionable {
+                        cta_label
+                    } else if adds {
+                        "Add Widget"
+                    } else {
+                        "Configure"
+                    };
                     let is_prepare = actionable;
+                    let adding = primary_name.clone();
                     r.child(
                         div()
                             .id("store-detail-primary-btn")
@@ -4634,6 +4666,8 @@ impl LauncherView {
                                 guard("click detail primary chin", || {
                                     if is_prepare {
                                         view.store_begin_prepare(primary_name.clone(), cx);
+                                    } else if let Some(record) = view.widget_to_add(&adding) {
+                                        view.add_widget_to_row(record, cx);
                                     } else {
                                         view.store_run_listing_action(
                                             "flashrail.store.configure",

@@ -1104,3 +1104,75 @@ fn a_store_listing_names_the_widgets_it_brings(cx: &mut TestAppContext) {
         "the detail lists the widget"
     );
 }
+
+#[gpui::test]
+fn enter_on_an_installed_listing_puts_its_widget_in_the_launcher(cx: &mut TestAppContext) {
+    use flashrail_core::store::ListedWidget;
+
+    let brain = Arc::new(FakeBrain::new());
+    brain.set_installed_widgets(vec![flashrail_core::widgets::installed::WidgetRecord {
+        id: "ext:quota/usage".into(),
+        extension: "quota".into(),
+        name: "usage".into(),
+        title: "Quota".into(),
+        interval_secs: 600,
+        ..Default::default()
+    }]);
+    brain.set_store_browse(Ok(Browse {
+        rows: vec![StoreRow {
+            name: "quota".into(),
+            folder: "extensions/quota".into(),
+            title: "Magpie Quota".into(),
+            description: "How much of your plan is left.".into(),
+            author: "magpie".into(),
+            author_name: String::new(),
+            author_avatar: String::new(),
+            categories: vec!["Productivity".into()],
+            mark: "",
+            platforms: vec!["Windows".into()],
+            downloads: 120,
+            revision: "1234abc".into(),
+            icon: String::new(),
+            commands: Vec::new(),
+            widgets: vec![ListedWidget {
+                name: "usage".into(),
+                title: "Quota".into(),
+                description: String::new(),
+            }],
+            installed: Some(flashrail_core::store::Installed {
+                revision: "1234abc".into(),
+                source: "store".into(),
+                outdated: false,
+            }),
+            blocked: None,
+            source_url: String::new(),
+            native: false,
+        }],
+        categories: Vec::new(),
+        matched: 1,
+        total: 1,
+        hidden: 0,
+        updates: 0,
+        fetched_at: 1_796_780_000,
+    }));
+
+    let mut launcher = open_over(cx, brain.clone());
+    summon(&mut launcher, Summon::Run("flashrail:store".into()));
+    launcher.cx.run_until_parked();
+    launcher.pressed("enter");
+    launcher.cx.run_until_parked();
+    launcher.pressed("enter");
+    launcher.cx.run_until_parked();
+    assert!(
+        brain.calls().iter().any(|call| matches!(
+            call,
+            BrainCall::ChangeCard(flashrail_core::widgets::row::RowChange::Place(id))
+                if id == "ext:quota/usage"
+        )),
+        "Enter places the widget"
+    );
+    let said = launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.status().to_string());
+    assert_eq!(said, "Added Quota to the launcher");
+}
