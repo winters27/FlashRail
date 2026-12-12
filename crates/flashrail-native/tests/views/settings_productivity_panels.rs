@@ -684,12 +684,12 @@ fn a_search_engines_switch_offers_it_and_its_knob_glides(cx: &mut TestAppContext
     harness
         .cx
         .executor()
-        .advance_clock(std::time::Duration::from_millis(40));
+        .advance_clock(std::time::Duration::from_millis(100));
     let half = drawn(harness.cx, KNOB);
     let across = f32::from(half.origin.x - off.origin.x);
     assert!(
         across > 1.0 && across < SWITCH_TRAVEL - 1.0 && f32::from(half.size.width) > SWITCH_KNOB,
-        "40 ms in, the knob is {across} px across"
+        "100 ms in, the knob is {across} px across"
     );
     harness
         .cx

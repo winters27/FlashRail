@@ -744,7 +744,7 @@ pub fn toggle(
 }
 
 /// How long a switch takes to cross, in milliseconds.
-pub const SWITCH_MS: f32 = 200.0;
+pub const SWITCH_MS: f32 = 240.0;
 /// The knob, how far it travels, and how much longer it is drawn half way across.
 pub const SWITCH_KNOB: f32 = 14.0;
 pub const SWITCH_TRAVEL: f32 = 16.0;
@@ -789,7 +789,13 @@ impl Glide {
         match self.since {
             Some(since) => {
                 let t = now.saturating_duration_since(since).as_secs_f32() * 1000.0 / SWITCH_MS;
-                let eased = flashrail_core::launcher::motion::cubic_out(t.clamp(0.0, 1.0));
+                let eased = flashrail_core::launcher::motion::cubic_bezier(
+                    0.3,
+                    0.0,
+                    0.2,
+                    1.0,
+                    t.clamp(0.0, 1.0),
+                );
                 self.from + (target - self.from) * eased
             }
             None => target,
@@ -804,6 +810,17 @@ struct SwitchFace {
     knob: Hsla,
     border: Hsla,
     well: f32,
+}
+
+/// The knob's edge while it crosses, darkest half way, where its colour and the track's meet.
+fn knob_edge(midway: f32) -> BoxShadow {
+    BoxShadow {
+        color: gpui_kit::hsla(0.0, 0.0, 0.0, 0.5 * midway),
+        offset: point(px(0.0), px(0.5)),
+        blur_radius: px(2.0),
+        spread_radius: px(0.5),
+        inset: false,
+    }
 }
 
 struct Switch {
@@ -856,7 +873,8 @@ impl gpui_kit::RenderOnce for Switch {
                 },
             );
         }
-        let stretch = SWITCH_STRETCH * 4.0 * place * (1.0 - place);
+        let midway = 4.0 * place * (1.0 - place);
+        let stretch = SWITCH_STRETCH * midway;
         let name = format!("switch-knob-{id}");
         div()
             .id(id)
@@ -884,7 +902,8 @@ impl gpui_kit::RenderOnce for Switch {
                     .w(px(SWITCH_KNOB + stretch))
                     .h(px(SWITCH_KNOB))
                     .rounded(px(SWITCH_KNOB / 2.0))
-                    .bg(between(off.knob, on.knob)),
+                    .bg(between(off.knob, on.knob))
+                    .when(midway > 0.0, |this| this.shadow(vec![knob_edge(midway)])),
             )
     }
 }
@@ -2601,18 +2620,18 @@ mod tests {
         let mut glide = Glide::at_rest(false);
         assert_eq!(glide.step(false, start, false), (0.0, false));
         assert_eq!(glide.step(true, start, false), (0.0, true));
-        let (part, moving) = glide.step(true, after(50), false);
+        let (part, moving) = glide.step(true, after(100), false);
         assert!(moving && part > 0.3 && part < 0.9, "{part}");
-        let (back, moving) = glide.step(false, after(50), false);
+        let (back, moving) = glide.step(false, after(100), false);
         assert!(
             moving && (back - part).abs() < 0.001,
             "{part} jumped to {back}"
         );
         assert_eq!(
-            glide.step(false, after(50 + SWITCH_MS as u64), false),
+            glide.step(false, after(100 + SWITCH_MS as u64), false),
             (0.0, false)
         );
-        assert_eq!(glide.step(true, after(400), true), (1.0, false));
+        assert_eq!(glide.step(true, after(500), true), (1.0, false));
     }
 
     #[test]
