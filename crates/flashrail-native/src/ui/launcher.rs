@@ -6833,10 +6833,18 @@ fn engine_icon(
     } else {
         TILE_RADIUS
     };
+    engine_logo(art, TILE, radius).debug_selector(move || format!("engine-icon-{named}"))
+}
+
+/// An engine's logo on its tile, `size` square with corners of `radius`.
+pub(crate) fn engine_logo(
+    art: crate::ui::engine_art::EngineArt,
+    size: f32,
+    radius: f32,
+) -> gpui_kit::Div {
     let share = art.share;
     div()
-        .debug_selector(move || format!("engine-icon-{named}"))
-        .size(px(TILE))
+        .size(px(size))
         .flex_none()
         .flex()
         .items_center()
@@ -6854,7 +6862,7 @@ fn engine_icon(
                     }
                 },
             )
-            .size(px(TILE * share)),
+            .size(px(size * share)),
         )
 }
 
@@ -6906,6 +6914,21 @@ fn globe_badge(engine: &str, colours: RowColours, selected: bool) -> gpui_kit::D
             )
             .size(px(BADGE_MARK)),
         )
+}
+
+/// The globe an engine with no logo wears, or Quick AI's sparkle, `size` square in `ink`.
+pub(crate) fn plain_mark(sparkle: bool, size: f32, ink: Hsla) -> gpui_kit::Canvas<()> {
+    gpui_kit::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            if !sparkle {
+                paint_globe(bounds, ink, window);
+            } else if let Some(drawn) = mark_path(SPARKLE, bounds) {
+                window.paint_path(drawn, ink);
+            }
+        },
+    )
+    .size(px(size))
 }
 
 /// A plain globe in `colour` filling `bounds`: its rim, a meridian and the equator, as strokes.

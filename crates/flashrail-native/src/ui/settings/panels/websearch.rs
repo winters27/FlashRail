@@ -1,10 +1,10 @@
 //! Web Search & Browser Settings panel: Browser pages (bookmarks/history +
 //! detected browsers), Open tabs (including honest Firefox RAM cost note),
-//! Browser picker, ordered Fallback commands with custom `{query}` / `%s` URL
-//! validation and live preview, and default Web Search settings.
+//! Browser picker, the search engines the launcher offers, each with its switch, custom ones with
+//! `{query}` / `%s` URL validation and live preview, and default Web Search settings.
 
 use flashrail_core::preferences::Fallback;
-use flashrail_core::websearch::{ENGINES, QUICK_AI};
+use flashrail_core::websearch::{engine_for, listed, moved, offers, Offer, ENGINES, QUICK_AI};
 use gpui_kit::{div, prelude::*, px, Context, Div, FontWeight, SharedString};
 
 use crate::ui::settings::controls::{
@@ -19,9 +19,6 @@ pub const SELECT_BROWSER: &str = "websearch.browser";
 
 /// Select key for the built-in default search engine dropdown.
 pub const SELECT_ENGINE: &str = "websearch.engine";
-
-/// Select key for the "Add fallback command" built-in picker.
-pub const SELECT_ADD_FALLBACK: &str = "websearch.add_fallback";
 
 /// Normalizes a user-entered search template (`%s` -> `{query}`) and trims whitespace.
 pub fn normalize_template(raw: &str) -> String {
@@ -67,6 +64,176 @@ fn engine_name(id: &str) -> &str {
         .find(|e| e.id == id)
         .map(|e| e.name)
         .unwrap_or(id)
+}
+
+/// Changes the engines' rows as Settings draws them, and saves what they now say: the ones on,
+/// in order, and an engine chosen as the default only while it is first.
+fn change_engines(
+    view: &mut SettingsView,
+    change: impl FnOnce(&mut Vec<Offer>),
+    cx: &mut Context<SettingsView>,
+) {
+    let mut rows = offers(
+        &view.panels.engine_rows,
+        &view.prefs.search.fallbacks,
+        &view.prefs.web_search,
+    );
+    change(&mut rows);
+    view.panels.engine_rows = rows.clone();
+    view.update_prefs(
+        |p| {
+            p.search.fallbacks = listed(&rows);
+            p.web_search.engine = engine_for(&rows);
+        },
+        cx,
+    );
+}
+
+const ENGINE_LOGO: f32 = 22.0;
+
+/// One engine: its logo, its name, and the switch that offers it; on, the buttons that move it.
+/// One of the person's own is taken away rather than switched off.
+fn engine_row(
+    view: &SettingsView,
+    idx: usize,
+    row: &Offer,
+    can_rise: bool,
+    can_sink: bool,
+    cx: &mut Context<SettingsView>,
+) -> Div {
+    let t = view.tokens;
+    let (id, name, address) = match &row.what {
+        Fallback::BuiltIn(id) => (id.as_str(), engine_name(id).to_string(), None),
+        Fallback::Own { name, url } => ("", name.clone(), Some(url.clone())),
+    };
+    let quick_ai = id == QUICK_AI;
+    let own = address.is_some();
+    let offered = view.prefs.web_search.enabled || quick_ai;
+    let logo = match crate::ui::engine_art::art(id) {
+        Some(art) => crate::ui::launcher::engine_logo(art, ENGINE_LOGO, 5.0),
+        None => div()
+            .size(px(ENGINE_LOGO))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(5.0))
+            .border_1()
+            .border_color(t.control_border)
+            .child(crate::ui::launcher::plain_mark(
+                quick_ai,
+                13.0,
+                t.text_secondary,
+            )),
+    };
+    let mover = |name: &'static str, label: &'static str, up: bool| {
+        let weak = cx.entity().downgrade();
+        view.panel_button((name, idx), label, move |_, cx| {
+            if let Some(v) = weak.upgrade() {
+                v.update(cx, |view, cx| {
+                    change_engines(view, |rows| *rows = moved(rows, idx, up), cx);
+                });
+            }
+        })
+    };
+    let weak = cx.entity().downgrade();
+    let key = if own {
+        format!("own-{idx}")
+    } else {
+        id.to_string()
+    };
+    let named = key.clone();
+    div()
+        .debug_selector(move || format!("engine-row-{named}"))
+        .w_full()
+        .min_h(px(40.0))
+        .px(px(10.0))
+        .py(px(6.0))
+        .when(idx > 0, |this| {
+            this.border_t_1().border_color(t.control_border)
+        })
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .child(
+            div()
+                .flex_none()
+                .opacity(if row.on && offered { 1.0 } else { 0.55 })
+                .child(logo),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_baseline()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if row.on {
+                            t.text_primary
+                        } else {
+                            t.text_secondary
+                        })
+                        .child(name),
+                )
+                .children(address.map(|url| {
+                    div()
+                        .min_w_0()
+                        .text_size(px(11.5))
+                        .font_family("Cascadia Mono")
+                        .text_color(t.text_muted)
+                        .truncate()
+                        .child(url)
+                })),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .when(row.on && can_rise, |this| {
+                    this.child(mover("websearch-fb-up", "Up", true))
+                })
+                .when(row.on && can_sink, |this| {
+                    this.child(mover("websearch-fb-down", "Down", false))
+                }),
+        )
+        .child(if own {
+            view.panel_button(("websearch-fb-rm", idx), "Remove", move |_, cx| {
+                if let Some(v) = weak.upgrade() {
+                    v.update(cx, |view, cx| {
+                        change_engines(
+                            view,
+                            |rows| {
+                                rows.remove(idx);
+                            },
+                            cx,
+                        );
+                    });
+                }
+            })
+            .into_any_element()
+        } else {
+            toggle(
+                SharedString::from(format!("websearch-engine-{key}")),
+                row.on,
+                !offered,
+                &t,
+                move |next, _, cx| {
+                    if let Some(v) = weak.upgrade() {
+                        v.update(cx, |view, cx| {
+                            change_engines(view, |rows| rows[idx].on = next, cx);
+                        });
+                    }
+                },
+            )
+            .into_any_element()
+        })
 }
 
 /// Renders the Web Search panel with all 11 `RowAnchor`s painted cleanly.
@@ -260,7 +427,7 @@ pub fn render(
     }
     let tabs_section = section("Open tabs", None, tabs_rows, &t);
 
-    // ----------------------------------------------- Fallback commands & Web
+    // -------------------------------------------------- Search engines & Web
     let browser_label = if search.web_browser.trim().is_empty() {
         "Windows default browser".to_string()
     } else {
@@ -306,187 +473,44 @@ pub fn render(
         false,
     );
 
-    let add_fb_open = view
-        .open_select()
-        .is_some_and(|o| o.key.as_ref() == SELECT_ADD_FALLBACK);
-    let e_add_fb = cx.entity().downgrade();
+    let rows = offers(&view.panels.engine_rows, &search.fallbacks, web);
+    let on_count = rows.iter().filter(|row| row.on).count();
     let fallbacks_header = view.row_anchor(
         RowAnchor::WebSearchFallbacks,
-        "Fallback commands",
+        "Search engines",
         Some(
-            "Shown under \"Use query with...\" in this order when searching the web or asking AI."
+            "Switch on the ones the launcher offers for what you typed. They show in this order."
                 .into(),
         ),
-        select_trigger(
-            "websearch-add-fallback",
-            SharedString::from(SELECT_ADD_FALLBACK),
-            "Add built-in...",
-            add_fb_open,
-            false,
-            &view.trigger_bounds,
-            &t,
-            move |_, cx| {
-                if let Some(v) = e_add_fb.upgrade() {
-                    v.update(cx, |view, cx| {
-                        let mut opts: Vec<SelectOption> = view
-                            .panels
-                            .engines
-                            .iter()
-                            .map(|e| SelectOption {
-                                value: e.id.into(),
-                                label: e.name.into(),
-                            })
-                            .collect();
-                        opts.push(SelectOption {
-                            value: QUICK_AI.into(),
-                            label: "Quick AI".into(),
-                        });
-                        view.toggle_select(
-                            SharedString::from(SELECT_ADD_FALLBACK),
-                            opts,
-                            String::new().into(),
-                            cx,
-                        );
-                    });
-                }
-            },
-        )
-        .into_any_element(),
+        div()
+            .text_size(px(12.0))
+            .text_color(t.text_muted)
+            .child(format!("{on_count} on"))
+            .into_any_element(),
         narrow,
         false,
     );
 
+    let first_on = rows.iter().position(|row| row.on);
+    let last_on = rows.iter().rposition(|row| row.on);
     let mut fb_list = div()
-        .w_full()
-        .px(px(ROW_PAD_X))
-        .pb(px(12.0))
+        .mx(px(ROW_PAD_X))
+        .mb(px(12.0))
+        .rounded(px(CONTROL_RADIUS))
+        .bg(t.control_bg)
+        .border_1()
+        .border_color(t.control_border)
         .flex()
-        .flex_col()
-        .gap(px(6.0));
-    let fb_count = search.fallbacks.len();
-    for (idx, fb) in search.fallbacks.iter().enumerate() {
-        let (title, sub) = match fb {
-            Fallback::BuiltIn(id) => (
-                engine_name(id).to_string(),
-                if id == QUICK_AI {
-                    "Built-in AI prompt".to_string()
-                } else {
-                    ENGINES
-                        .iter()
-                        .find(|e| e.id == id)
-                        .map(|e| e.url.to_string())
-                        .unwrap_or_else(|| "Built-in search engine".to_string())
-                },
-            ),
-            Fallback::Own { name, url } => (name.clone(), url.clone()),
-        };
-
-        let e_up = cx.entity().downgrade();
-        let e_down = cx.entity().downgrade();
-        let e_rm = cx.entity().downgrade();
-        fb_list = fb_list.child(
-            div()
-                .w_full()
-                .px(px(10.0))
-                .py(px(8.0))
-                .rounded(px(CONTROL_RADIUS))
-                .bg(t.control_bg)
-                .border_1()
-                .border_color(t.control_border)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(t.text_primary)
-                                .truncate()
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .font_family("Cascadia Mono")
-                                .text_color(t.text_muted)
-                                .truncate()
-                                .child(sub),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .when(idx > 0, |this| {
-                            this.child(view.panel_button(
-                                ("websearch-fb-up", idx),
-                                "Up",
-                                move |_, cx| {
-                                    if let Some(v) = e_up.upgrade() {
-                                        v.update(cx, |view, cx| {
-                                            view.update_prefs(
-                                                |p| {
-                                                    if idx > 0 && idx < p.search.fallbacks.len() {
-                                                        p.search.fallbacks.swap(idx, idx - 1);
-                                                    }
-                                                },
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                },
-                            ))
-                        })
-                        .when(idx + 1 < fb_count, |this| {
-                            this.child(view.panel_button(
-                                ("websearch-fb-down", idx),
-                                "Down",
-                                move |_, cx| {
-                                    if let Some(v) = e_down.upgrade() {
-                                        v.update(cx, |view, cx| {
-                                            view.update_prefs(
-                                                |p| {
-                                                    if idx + 1 < p.search.fallbacks.len() {
-                                                        p.search.fallbacks.swap(idx, idx + 1);
-                                                    }
-                                                },
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                },
-                            ))
-                        })
-                        .child(view.panel_button(
-                            ("websearch-fb-rm", idx),
-                            "Remove",
-                            move |_, cx| {
-                                if let Some(v) = e_rm.upgrade() {
-                                    v.update(cx, |view, cx| {
-                                        view.update_prefs(
-                                            |p| {
-                                                if idx < p.search.fallbacks.len() {
-                                                    p.search.fallbacks.remove(idx);
-                                                }
-                                            },
-                                            cx,
-                                        );
-                                    });
-                                }
-                            },
-                        )),
-                ),
-        );
+        .flex_col();
+    for (idx, row) in rows.iter().enumerate() {
+        fb_list = fb_list.child(engine_row(
+            view,
+            idx,
+            row,
+            Some(idx) != first_on,
+            Some(idx) != last_on,
+            cx,
+        ));
     }
 
     // Inline custom search engine / bang builder

@@ -1112,8 +1112,8 @@ pub const SETTINGS: &[Setting] = &[
     s(
         "websearch",
         "Web",
-        "Fallback commands",
-        "fallback web search quick ai google duckduckgo engine perplexity ecosia kagi qwant maps reddit github stack overflow",
+        "Search engines",
+        "fallback commands web search enable disable turn off quick ai google duckduckgo engine perplexity ecosia kagi qwant maps reddit github stack overflow",
     ),
     m(
         "websearch",

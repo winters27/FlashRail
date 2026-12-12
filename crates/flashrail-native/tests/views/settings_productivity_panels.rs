@@ -625,3 +625,88 @@ fn the_widgets_panel_lists_an_extensions_widget_and_its_switch_puts_it_in_the_ro
         "the switch put the widget in the row: {row:?}"
     );
 }
+
+/// Every engine has a row with its switch; switched on it is offered, its row stays where it was,
+/// and its knob glides across rather than jumping.
+#[gpui::test]
+fn a_search_engines_switch_offers_it_and_its_knob_glides(cx: &mut TestAppContext) {
+    use flashrail_core::preferences::Fallback;
+    use flashrail_native::ui::settings::controls::{SWITCH_KNOB, SWITCH_MS, SWITCH_TRAVEL};
+    let harness = open_productivity_harness(cx, Arc::new(FakeSettingsBrain::new()));
+    harness.cx.update(|window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.select_panel(
+                PanelId::WebSearch,
+                Some(RowAnchor::WebSearchFallbacks),
+                window,
+                cx,
+            )
+        });
+    });
+    harness.cx.run_until_parked();
+    let offered = |brain: &FakeSettingsBrain| {
+        let on = brain.prefs().search.fallbacks;
+        on.contains(&Fallback::BuiltIn("ecosia".into()))
+    };
+    let mut drawn = |cx: &mut VisualTestContext, name: &'static str| {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx)
+        });
+        cx.debug_bounds(name)
+            .unwrap_or_else(|| panic!("{name} is not drawn"))
+    };
+    const KNOB: &str = "switch-knob-websearch-engine-ecosia";
+    let row = drawn(harness.cx, "engine-row-ecosia");
+    for _ in 0..12 {
+        if f32::from(drawn(harness.cx, KNOB).center().y) < 700.0 {
+            break;
+        }
+        harness.cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(px(800.0), px(500.0)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-200.0))),
+            ..Default::default()
+        });
+        harness.cx.run_until_parked();
+    }
+    let off = drawn(harness.cx, KNOB);
+    let place = drawn(harness.cx, "engine-row-ecosia").origin.y;
+    assert!(!offered(&harness.brain), "Ecosia is offered by default");
+    assert_eq!(f32::from(off.size.width), SWITCH_KNOB);
+
+    harness
+        .cx
+        .simulate_click(off.center(), gpui::Modifiers::none());
+    harness.cx.run_until_parked();
+    assert!(offered(&harness.brain), "the switch did not offer Ecosia");
+    let start = f32::from(drawn(harness.cx, KNOB).origin.x - off.origin.x);
+    assert!(start < 4.0, "the knob jumped {start} px across at once");
+    harness
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(40));
+    let half = drawn(harness.cx, KNOB);
+    let across = f32::from(half.origin.x - off.origin.x);
+    assert!(
+        across > 1.0 && across < SWITCH_TRAVEL - 1.0 && f32::from(half.size.width) > SWITCH_KNOB,
+        "40 ms in, the knob is {across} px across"
+    );
+    harness
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(SWITCH_MS as u64));
+    let on = drawn(harness.cx, KNOB);
+    assert_eq!(f32::from(on.origin.x - off.origin.x), SWITCH_TRAVEL);
+    assert_eq!(f32::from(on.size.width), SWITCH_KNOB);
+    assert_eq!(
+        drawn(harness.cx, "engine-row-ecosia").origin.y,
+        place,
+        "the row moved when it was switched on (first drawn at {row:?})"
+    );
+
+    harness
+        .cx
+        .simulate_click(on.center(), gpui::Modifiers::none());
+    harness.cx.run_until_parked();
+    assert!(!offered(&harness.brain), "switched off, it is still offered");
+}

@@ -101,6 +101,8 @@ pub struct PanelsState {
     pub fallback_name_input: Entity<InputState>,
     pub fallback_url_input: Entity<InputState>,
     pub fallback_error: Option<SharedString>,
+    /// The search engines as last drawn, so one switched off keeps its row.
+    pub engine_rows: Vec<flashrail_core::websearch::Offer>,
 
     // Clipboard
     pub clipboard_loaded: bool,
@@ -1219,6 +1221,7 @@ impl PanelsState {
             fallback_name_input,
             fallback_url_input,
             fallback_error: None,
+            engine_rows: Vec::new(),
             clipboard_loaded: false,
             clipboard_count: None,
             clipboard_ignore_input,

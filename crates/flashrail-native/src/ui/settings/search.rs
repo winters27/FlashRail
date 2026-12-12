@@ -562,7 +562,7 @@ impl RowAnchor {
             ("websearch", "Open browser tabs") => WebSearchOpenTabs,
             ("websearch", "Include Firefox and browsers built on it") => WebSearchTabsFirefox,
             ("websearch", "Maximum browser results") => WebSearchMaxResults,
-            ("websearch", "Fallback commands") => WebSearchFallbacks,
+            ("websearch", "Search engines") => WebSearchFallbacks,
             ("websearch", "Browser for web searches") => WebSearchBrowser,
 
             // Clipboard

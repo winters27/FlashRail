@@ -5333,7 +5333,7 @@ if (tracked.status !== 0) {
     "Skip common junk folders",
     "Skip hidden files and folders",
     "Excluded folders",
-    "Fallback commands",
+    "Search engines",
     "Browser for web searches",
     "Close the editor after copying",
     "After a scrolling capture",

@@ -854,22 +854,6 @@ impl SettingsView {
                     cx,
                 );
             }
-            panels::websearch::SELECT_ADD_FALLBACK if !value.is_empty() => {
-                let id = value.to_string();
-                self.update_prefs(
-                    |p| {
-                        if !p
-                            .search
-                            .fallbacks
-                            .iter()
-                            .any(|fb| matches!(fb, Fallback::BuiltIn(b) if b == &id))
-                        {
-                            p.search.fallbacks.push(Fallback::BuiltIn(id));
-                        }
-                    },
-                    cx,
-                );
-            }
             panels::ai::SELECT_AI_MODEL => {
                 let chosen = value.to_string();
                 let active_id = panels::ai::active_provider(&self.prefs.ai)

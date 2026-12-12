@@ -247,6 +247,79 @@ pub fn effective_commands(
     out
 }
 
+/// One place to send what was typed, as Settings lists it: offered by the launcher or not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offer {
+    pub what: crate::preferences::Fallback,
+    pub on: bool,
+}
+
+/// Every place Settings lists: the ones the launcher offers, in its order, then Quick AI and the
+/// built-in engines it does not. `held` is the list as Settings last drew it, and is kept while
+/// it still says what the preferences do, so a place switched off stays where it was.
+pub fn offers(
+    held: &[Offer],
+    list: &[crate::preferences::Fallback],
+    web: &crate::preferences::WebSearch,
+) -> Vec<Offer> {
+    use crate::preferences::Fallback;
+    let built_in = |id: &str| Fallback::BuiltIn(id.to_string());
+    let default_engine = crate::preferences::WebSearch::default().engine;
+    let first = (web.engine != default_engine && ENGINES.iter().any(|one| one.id == web.engine))
+        .then(|| built_in(&web.engine));
+    let mut on: Vec<Fallback> = list.to_vec();
+    if !held.is_empty() && listed(held) == on && (first.is_none() || on.first() == first.as_ref()) {
+        return held.to_vec();
+    }
+    if let Some(first) = first {
+        on.retain(|one| *one != first);
+        on.insert(0, first);
+    }
+    let off: Vec<Fallback> = std::iter::once(QUICK_AI)
+        .chain(ENGINES.iter().map(|engine| engine.id))
+        .map(built_in)
+        .filter(|one| !on.contains(one))
+        .collect();
+    let offer = |on: bool| move |what: Fallback| Offer { what, on };
+    on.into_iter()
+        .map(offer(true))
+        .chain(off.into_iter().map(offer(false)))
+        .collect()
+}
+
+/// What `search.fallbacks` holds for `offers`: the ones switched on, in order.
+pub fn listed(offers: &[Offer]) -> Vec<crate::preferences::Fallback> {
+    offers
+        .iter()
+        .filter(|one| one.on)
+        .map(|one| one.what.clone())
+        .collect()
+}
+
+/// The default engine that leaves `offers` in their own order: the engine listed first, or the
+/// preference's own default, which puts nothing ahead of the list.
+pub fn engine_for(offers: &[Offer]) -> String {
+    use crate::preferences::Fallback;
+    match offers.iter().find(|one| one.on).map(|one| &one.what) {
+        Some(Fallback::BuiltIn(id)) if ENGINES.iter().any(|one| one.id == id) => id.clone(),
+        _ => crate::preferences::WebSearch::default().engine,
+    }
+}
+
+/// Moves the place at `at` past the next one that is on, towards the top or the foot.
+pub fn moved(offers: &[Offer], at: usize, up: bool) -> Vec<Offer> {
+    let mut out = offers.to_vec();
+    let other = if up {
+        offers.iter().take(at).rposition(|one| one.on)
+    } else {
+        (at + 1..offers.len()).find(|&one| offers[one].on)
+    };
+    if let Some(other) = other {
+        out.swap(at, other);
+    }
+    out
+}
+
 /// The fallback command `list` + `web` holds that the row `id` offers.
 pub fn by_row_id_effective(
     list: &[crate::preferences::Fallback],
@@ -650,6 +723,109 @@ mod tests {
         for engine in ENGINES {
             assert!(seen.insert(engine.id), "{} is listed twice", engine.id);
         }
+    }
+}
+
+#[cfg(test)]
+mod offering {
+    use super::*;
+    use crate::preferences::{Fallback, WebSearch};
+
+    fn built_in(id: &str) -> Fallback {
+        Fallback::BuiltIn(id.to_string())
+    }
+
+    fn names(offers: &[Offer]) -> Vec<String> {
+        listed(offers)
+            .into_iter()
+            .map(|one| match one {
+                Fallback::BuiltIn(id) => id,
+                Fallback::Own { name, .. } => name,
+            })
+            .collect()
+    }
+
+    /// A fresh install offers three places, and the rest are there to switch on.
+    #[test]
+    fn every_engine_is_listed_and_only_the_defaults_are_on() {
+        let list: Vec<Fallback> = DEFAULT_FALLBACKS.iter().map(|id| built_in(id)).collect();
+        let offers = offers(&[], &list, &WebSearch::default());
+        assert_eq!(names(&offers), DEFAULT_FALLBACKS);
+        assert_eq!(offers.len(), ENGINES.len() + 1, "an engine is missing");
+        assert_eq!(listed(&offers), list);
+    }
+
+    /// Switched off and on again, a place stays where it was and the launcher's order with it.
+    #[test]
+    fn a_place_switched_off_keeps_its_row() {
+        let list = [built_in("google"), built_in("ecosia"), built_in(QUICK_AI)];
+        let web = WebSearch::default();
+        let mut rows = offers(&[], &list, &web);
+        rows[1].on = false;
+        let kept = offers(&rows, &listed(&rows), &web);
+        assert_eq!(kept, rows, "the row moved when it was switched off");
+        assert_eq!(names(&kept), ["google", "quickAi"]);
+        rows[1].on = true;
+        assert_eq!(listed(&rows), list);
+        let elsewhere = offers(&rows, &[built_in("kagi")], &web);
+        assert_eq!(
+            names(&elsewhere),
+            ["kagi"],
+            "a change made elsewhere is drawn"
+        );
+    }
+
+    /// What the switches and the order say is what the launcher offers, the engine chosen as the
+    /// default included: it is drawn first and on, and switching it off takes it away.
+    #[test]
+    fn the_launcher_offers_what_the_switches_say() {
+        let list = [built_in("google"), built_in(QUICK_AI)];
+        let mut web = WebSearch {
+            engine: "kagi".into(),
+            ..WebSearch::default()
+        };
+        let mut rows = offers(&[], &list, &web);
+        assert_eq!(names(&rows), ["kagi", "google", "quickAi"]);
+        let launcher = |rows: &[Offer], web: &WebSearch| effective_commands(&listed(rows), web);
+        assert_eq!(launcher(&rows, &web), commands(&listed(&rows)));
+
+        rows = moved(&rows, 1, true);
+        web.engine = engine_for(&rows);
+        assert_eq!(names(&rows), ["google", "kagi", "quickAi"]);
+        assert_eq!(
+            web.engine, "google",
+            "Settings names another default engine"
+        );
+        assert_eq!(launcher(&rows, &web), commands(&listed(&rows)), "moved");
+
+        rows[1].on = false;
+        web.engine = engine_for(&rows);
+        assert_eq!(
+            launcher(&rows, &web),
+            commands(&listed(&rows)),
+            "switched off"
+        );
+
+        rows = moved(&rows, 2, true);
+        web.engine = engine_for(&rows);
+        assert_eq!(
+            names(&rows),
+            ["quickAi", "google"],
+            "past the one that is off"
+        );
+        assert_eq!(
+            launcher(&rows, &web),
+            commands(&listed(&rows)),
+            "Quick AI first"
+        );
+
+        web.engine = "ecosia".into();
+        let picked = offers(&rows, &listed(&rows), &web);
+        assert_eq!(
+            names(&picked),
+            ["ecosia", "quickAi", "google"],
+            "an engine chosen as the default is drawn switched off"
+        );
     }
 }
 
