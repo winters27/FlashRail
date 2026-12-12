@@ -871,6 +871,33 @@ pub struct Installed {
     /// missing one reads as the install having half worked.
     #[serde(default)]
     pub refused: Vec<String>,
+    /// The titles of the widgets it put in the launcher's reach.
+    #[serde(default)]
+    pub widgets: Vec<String>,
+}
+
+impl Installed {
+    /// The line that reports the install: what it brought, and where its widgets are turned on.
+    pub fn summary(&self) -> String {
+        let counted = |n: usize, one: &str, many: &str| match n {
+            1 => format!("1 {one}"),
+            n => format!("{n} {many}"),
+        };
+        let mut brought = Vec::new();
+        if !self.commands.is_empty() || self.widgets.is_empty() {
+            brought.push(counted(self.commands.len(), "command", "commands"));
+        }
+        if !self.widgets.is_empty() {
+            brought.push(counted(self.widgets.len(), "widget", "widgets"));
+        }
+        let mut line = format!("Installed {} ({})", self.title, brought.join(", "));
+        match self.widgets.len() {
+            0 => {}
+            1 => line.push_str(". Add its widget in Settings, under Widgets"),
+            _ => line.push_str(". Add its widgets in Settings, under Widgets"),
+        }
+        line
+    }
 }
 
 /// How far along an install is, for the window to say while it happens.
@@ -1281,6 +1308,7 @@ pub fn install_into_reporting(
     std::fs::write(&index_path, format!("{written}\n"))
         .map_err(|err| format!("could not write {}: {err}", index_path.display()))?;
 
+    let widget_titles: Vec<String> = widgets.iter().map(|record| record.title.clone()).collect();
     crate::widgets::installed::save(
         home,
         &crate::widgets::installed::replaced(
@@ -1300,6 +1328,7 @@ pub fn install_into_reporting(
             .map(|c| c.title.clone().unwrap_or_else(|| c.name.clone()))
             .collect(),
         refused,
+        widgets: widget_titles,
         extension: manifest.name,
     })
 }
@@ -1638,6 +1667,29 @@ mod swapping {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_install_line_says_what_came_and_where_widgets_are_added() {
+        let installed = |commands: &[&str], widgets: &[&str]| Installed {
+            extension: "x".into(),
+            title: "Spotify Player".into(),
+            commands: commands.iter().map(|c| c.to_string()).collect(),
+            refused: Vec::new(),
+            widgets: widgets.iter().map(|w| w.to_string()).collect(),
+        };
+        assert_eq!(
+            installed(&["Search", "Now Playing"], &[]).summary(),
+            "Installed Spotify Player (2 commands)"
+        );
+        assert_eq!(
+            installed(&["Search"], &["Now Playing"]).summary(),
+            "Installed Spotify Player (1 command, 1 widget). Add its widget in Settings, under Widgets"
+        );
+        assert_eq!(
+            installed(&[], &["Quota", "Usage"]).summary(),
+            "Installed Spotify Player (2 widgets). Add its widgets in Settings, under Widgets"
+        );
+    }
 
     fn manifest(json: &str) -> Manifest {
         serde_json::from_str(json).expect("manifest parses")

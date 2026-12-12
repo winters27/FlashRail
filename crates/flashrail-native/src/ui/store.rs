@@ -1316,15 +1316,12 @@ impl LauncherView {
                                     String::new()
                                 } else {
                                     format!(
-                                        " (also granted: {})",
+                                        ". Also granted: {}",
                                         done.granted_beyond_listed.join(", ")
                                     )
                                 };
-                                view.status = format!(
-                                    "Installed {} ({} commands){extra}",
-                                    done.installed.title,
-                                    done.installed.commands.len()
-                                );
+                                view.status =
+                                    format!("{}{extra}", done.installed.summary());
                                 view.store_browse_now(false, cx);
                             }
                             Err(why) => {
@@ -4289,6 +4286,51 @@ impl LauncherView {
                     .child(row.description.clone()),
             )
             .children(gallery_section)
+            .when(!row.widgets.is_empty(), |col| {
+                col.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(colours.meta)
+                                .child(format!("Widgets ({})", row.widgets.len())),
+                        )
+                        .children(row.widgets.iter().map(|widget| {
+                            div()
+                                .w_full()
+                                .px(px(10.0))
+                                .py(px(7.0))
+                                .rounded(px(7.0))
+                                .bg(subtle_surface(&colours))
+                                .border_1()
+                                .border_color(colours.hairline)
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.0))
+                                .debug_selector(|| "store-widget".to_string())
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(colours.text)
+                                        .child(widget.title.clone()),
+                                )
+                                .when(!widget.description.is_empty(), |c| {
+                                    c.child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(colours.meta)
+                                            .truncate()
+                                            .child(widget.description.clone()),
+                                    )
+                                })
+                        })),
+                )
+            })
             .when(!command_els.is_empty(), |col| {
                 col.child(
                     div()

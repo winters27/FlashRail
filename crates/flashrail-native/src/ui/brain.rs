@@ -4082,6 +4082,7 @@ impl Brain for FakeBrain {
                     title: name,
                     commands: vec!["Run".into()],
                     refused: Vec::new(),
+                    widgets: Vec::new(),
                 },
                 revision: "abc1234".into(),
                 capabilities: Vec::new(),

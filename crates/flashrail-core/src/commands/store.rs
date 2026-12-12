@@ -233,6 +233,25 @@ fn installed_but_unlisted(
             });
     }
 
+    let mut widgets: std::collections::HashMap<String, Vec<store::ListedWidget>> =
+        std::collections::HashMap::new();
+    for record in crate::widgets::installed::load(home) {
+        if known.contains(record.extension.as_str()) {
+            continue;
+        }
+        if !commands.contains_key(&record.extension) && !widgets.contains_key(&record.extension) {
+            order.push(record.extension.clone());
+        }
+        widgets
+            .entry(record.extension.clone())
+            .or_default()
+            .push(store::ListedWidget {
+                name: record.name,
+                title: record.title,
+                description: record.description,
+            });
+    }
+
     order
         .into_iter()
         .map(|extension| {
@@ -242,6 +261,7 @@ fn installed_but_unlisted(
                 &extension,
                 origin.map(|it| it.revision.as_str()).unwrap_or_default(),
                 commands.remove(&extension).unwrap_or_default(),
+                widgets.remove(&extension).unwrap_or_default(),
             )
         })
         .collect()

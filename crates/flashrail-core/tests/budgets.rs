@@ -438,6 +438,7 @@ mod the_store {
                         mode: "view".to_string(),
                     })
                     .collect(),
+                widgets: Vec::new(),
                 native: false,
             })
             .collect();

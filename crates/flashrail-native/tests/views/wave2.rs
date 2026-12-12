@@ -356,6 +356,7 @@ fn store_browses_prepares_guards_settle_and_discards_on_hide_or_escape(cx: &mut 
             installed: None,
             blocked: None,
             source_url: String::new(),
+            widgets: Vec::new(),
             native: false,
         }],
         categories: vec![Category {
@@ -553,6 +554,7 @@ fn store_loads_remote_icons_avatars_screenshots_and_drains_on_hide(cx: &mut Test
             installed: None,
             blocked: None,
             source_url: String::new(),
+            widgets: Vec::new(),
             native: false,
         }],
         categories: vec![Category {
@@ -694,6 +696,7 @@ fn store_lightbox_occludes_background_and_gallery_scroll_stays_isolated(cx: &mut
             blocked: None,
             source_url: "https://github.com/raycast/extensions/tree/main/extensions/spotify"
                 .into(),
+            widgets: Vec::new(),
             native: false,
         }],
         categories: vec![Category {
@@ -889,6 +892,7 @@ fn store_actions_clamp_confirm_remove_and_bump_gallery_gen_on_close(cx: &mut Tes
             }),
             blocked: None,
             source_url: "https://github.com/raycast/extensions/tree/main/extensions/github".into(),
+            widgets: Vec::new(),
             native: false,
         }],
         categories: vec![Category {
@@ -1048,5 +1052,55 @@ fn store_actions_clamp_confirm_remove_and_bump_gallery_gen_on_close(cx: &mut Tes
     assert!(
         gen_after > gen_open,
         "closing Detail must bump gallery_gen to invalidate stale gallery callbacks"
+    );
+}
+
+#[gpui::test]
+fn a_store_listing_names_the_widgets_it_brings(cx: &mut TestAppContext) {
+    use flashrail_core::store::ListedWidget;
+
+    let brain = Arc::new(FakeBrain::new());
+    brain.set_store_browse(Ok(Browse {
+        rows: vec![StoreRow {
+            name: "quota".into(),
+            folder: "extensions/quota".into(),
+            title: "Magpie Quota".into(),
+            description: "How much of your plan is left.".into(),
+            author: "magpie".into(),
+            author_name: String::new(),
+            author_avatar: String::new(),
+            categories: vec!["Productivity".into()],
+            mark: "",
+            platforms: vec!["Windows".into()],
+            downloads: 120,
+            revision: "1234abc".into(),
+            icon: String::new(),
+            commands: Vec::new(),
+            widgets: vec![ListedWidget {
+                name: "usage".into(),
+                title: "Quota".into(),
+                description: "What is left this month.".into(),
+            }],
+            installed: None,
+            blocked: None,
+            source_url: String::new(),
+            native: false,
+        }],
+        categories: Vec::new(),
+        matched: 1,
+        total: 1,
+        hidden: 0,
+        updates: 0,
+        fetched_at: 1_796_780_000,
+    }));
+
+    let mut launcher = open_over(cx, brain);
+    summon(&mut launcher, Summon::Run("flashrail:store".into()));
+    launcher.cx.run_until_parked();
+    launcher.pressed("enter");
+    launcher.cx.run_until_parked();
+    assert!(
+        launcher.cx.debug_bounds("store-widget").is_some(),
+        "the detail lists the widget"
     );
 }

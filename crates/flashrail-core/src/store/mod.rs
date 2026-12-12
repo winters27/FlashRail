@@ -121,6 +121,10 @@ pub struct Listing {
     #[serde(default)]
     pub icon: String,
     pub commands: Vec<ListedCommand>,
+    /// The widgets it puts in the launcher's row. A catalogue cached before the store read them
+    /// reads as none.
+    #[serde(default)]
+    pub widgets: Vec<ListedWidget>,
     /**
     Not from Raycast's index: this one is only here because it is installed.
 
@@ -154,6 +158,16 @@ pub struct ListedCommand {
     pub mode: String,
 }
 
+/// One widget an extension contributes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedWidget {
+    pub name: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+}
+
 impl ListedCommand {
     /// Whether Flashrail can actually run this one.
     ///
@@ -184,7 +198,9 @@ impl Listing {
     /// else. Installing one puts nothing in the list, which reads as the
     /// install having failed.
     pub fn nothing_runnable(&self) -> bool {
-        !self.commands.is_empty() && !self.commands.iter().any(ListedCommand::runnable)
+        self.widgets.is_empty()
+            && !self.commands.is_empty()
+            && !self.commands.iter().any(ListedCommand::runnable)
     }
 
     /// Why this is not offered by default, or nothing when it is.
@@ -241,6 +257,7 @@ impl Listing {
         title: &str,
         revision: &str,
         commands: Vec<ListedCommand>,
+        widgets: Vec<ListedWidget>,
     ) -> Self {
         Self {
             name: name.to_string(),
@@ -259,6 +276,7 @@ impl Listing {
             downloads: 0,
             icon: String::new(),
             commands,
+            widgets,
             native: true,
         }
     }
@@ -291,6 +309,7 @@ impl Listing {
             downloads: 0,
             icon: String::new(),
             commands: Vec::new(),
+            widgets: Vec::new(),
             native: false,
         }
     }
@@ -647,6 +666,7 @@ pub struct Row {
     pub revision: String,
     pub icon: String,
     pub commands: Vec<RowCommand>,
+    pub widgets: Vec<ListedWidget>,
     pub installed: Option<Installed>,
     /// Why it will not work here, when it will not.
     pub blocked: Option<String>,
@@ -857,6 +877,7 @@ pub fn browse(
                     runnable: command.runnable(),
                 })
                 .collect(),
+            widgets: listing.widgets.clone(),
             blocked: listing.blocked(),
             source_url: listing.source_url(),
             native: listing.native,
@@ -1224,6 +1245,7 @@ mod tests {
                 description: String::new(),
                 mode: "view".to_string(),
             }],
+            widgets: Vec::new(),
             native: false,
         }
     }
@@ -1317,6 +1339,7 @@ mod tests {
                 description: String::new(),
                 mode: "view".to_string(),
             }],
+            Vec::new(),
         );
 
         let here = |name: &str| {
@@ -1354,7 +1377,7 @@ mod tests {
     /// this machine, behind a switch about whether it runs on this machine.
     #[test]
     fn one_that_is_already_running_here_is_not_hidden_as_incompatible() {
-        let mine = Listing::of_installed("my-notes", "My Notes", "", Vec::new());
+        let mine = Listing::of_installed("my-notes", "My Notes", "", Vec::new(), Vec::new());
 
         assert!(mine.blocked().is_none());
         assert_eq!(

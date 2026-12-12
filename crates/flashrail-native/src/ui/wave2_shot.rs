@@ -1126,6 +1126,7 @@ fn sample_browse() -> Browse {
                 }),
                 blocked: None,
                 source_url: "https://github.com/raycast/extensions/tree/main/extensions/github".to_string(),
+                widgets: Vec::new(),
                 native: false,
             },
             StoreRow {
@@ -1152,6 +1153,7 @@ fn sample_browse() -> Browse {
                 installed: None,
                 blocked: None,
                 source_url: "https://github.com/raycast/extensions/tree/main/extensions/linear".to_string(),
+                widgets: Vec::new(),
                 native: false,
             },
             StoreRow {
@@ -1176,6 +1178,7 @@ fn sample_browse() -> Browse {
                 }),
                 blocked: None,
                 source_url: String::new(),
+                widgets: Vec::new(),
                 native: false,
             },
             StoreRow {
@@ -1196,6 +1199,7 @@ fn sample_browse() -> Browse {
                 installed: None,
                 blocked: None,
                 source_url: "https://github.com/raycast/extensions/tree/main/extensions/color-picker".to_string(),
+                widgets: Vec::new(),
                 native: false,
             },
         ],

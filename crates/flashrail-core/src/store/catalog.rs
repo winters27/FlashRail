@@ -153,7 +153,15 @@ struct Raw {
     platforms: Option<Vec<String>>,
     author: Option<RawAuthor>,
     commands: Option<Vec<RawCommand>>,
+    widgets: Option<Vec<RawWidget>>,
     icons: Option<RawIcons>,
+}
+
+#[derive(Deserialize)]
+struct RawWidget {
+    name: Option<String>,
+    title: Option<String>,
+    description: Option<String>,
 }
 
 /// The two icons a listing can carry, either of which can be absent.
@@ -211,7 +219,7 @@ pub fn folder_of(relative_path: &str) -> Option<String> {
 
 /// One raw listing, reduced, or nothing when it is not usable.
 ///
-/// A listing with no commit, no folder or no commands cannot be installed, and
+/// A listing with no commit, no folder, and neither commands nor widgets cannot be installed, and
 /// offering a row that fails the moment it is pressed is worse than not
 /// offering it.
 fn reduce(raw: Raw) -> Option<Listing> {
@@ -250,7 +258,21 @@ fn reduce(raw: Raw) -> Option<Listing> {
         })
         .collect();
 
-    if commands.is_empty() {
+    let widgets: Vec<super::ListedWidget> = raw
+        .widgets
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|widget| {
+            let name = widget.name.filter(|it| !it.is_empty())?;
+            Some(super::ListedWidget {
+                title: widget.title.unwrap_or_else(|| name.clone()),
+                name,
+                description: widget.description.unwrap_or_default(),
+            })
+        })
+        .collect();
+
+    if commands.is_empty() && widgets.is_empty() {
         return None;
     }
 
@@ -298,6 +320,7 @@ fn reduce(raw: Raw) -> Option<Listing> {
         downloads: raw.download_count.unwrap_or(0),
         icon,
         commands,
+        widgets,
         // Everything here came out of the index, which is what this means.
         native: false,
     })
@@ -600,6 +623,39 @@ mod tests {
         ] {
             assert!(listings_in(body).expect("parses").is_empty(), "{body}");
         }
+    }
+
+    #[test]
+    fn a_listing_with_only_widgets_is_offered_and_runs() {
+        let listings = listings_in(
+            r#"{"data":[{
+                "name":"quota","relative_path":"extensions/quota","commit_sha":"s",
+                "platforms":["Windows"],"commands":[],
+                "widgets":[{"name":"usage","title":"Quota","description":"What is left this month."}]
+            }]}"#,
+        )
+        .expect("parses");
+
+        let one = listings.first().expect("a widget is something to run");
+        assert_eq!(one.widgets[0].title, "Quota");
+        assert_eq!(one.widgets[0].description, "What is left this month.");
+        assert!(!one.nothing_runnable());
+        assert_eq!(one.blocked(), None, "offered by default");
+    }
+
+    #[test]
+    fn menu_bar_commands_beside_a_widget_still_give_it_somewhere_to_go() {
+        let listings = listings_in(
+            r#"{"data":[{
+                "name":"bar","relative_path":"extensions/bar","commit_sha":"s",
+                "platforms":["Windows"],"commands":[{"name":"m","mode":"menu-bar"}],
+                "widgets":[{"name":"w"}]
+            }]}"#,
+        )
+        .expect("parses");
+
+        assert_eq!(listings[0].widgets[0].title, "w", "the name stands in for a missing title");
+        assert_eq!(listings[0].blocked(), None);
     }
 
     #[test]
