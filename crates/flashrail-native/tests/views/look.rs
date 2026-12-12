@@ -1196,11 +1196,13 @@ fn a_web_search_wears_its_engines_logo_and_a_custom_one_the_globe(cx: &mut TestA
     );
     let google = art("google").expect("Google's logo");
     let colours: Vec<u32> = google.layers.iter().map(|(colour, _)| *colour).collect();
-    assert!(google.on_white);
+    assert_eq!(google.tile, Some(0xffffff));
     assert_eq!(colours, [0x4285f4, 0x34a853, 0xfbbc05, 0xea4335]);
     let duck = art("duckduckgo").expect("DuckDuckGo's logo");
-    assert!(!duck.on_white, "the duck's disc is its own ground");
+    assert_eq!(duck.tile, None, "the duck's disc is its own ground");
     assert_eq!(duck.layers.last().map(|(colour, _)| *colour), Some(0xde5833));
+    let pin = art("googlemaps").expect("the Maps pin").layers;
+    assert_eq!(pin.len(), 5, "a piece of the Maps pin is not drawn");
     assert!(art("bing").is_none() && art(custom).is_none());
     for (_, path) in MARKS
         .iter()

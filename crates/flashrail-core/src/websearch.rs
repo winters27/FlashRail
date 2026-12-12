@@ -33,8 +33,8 @@ pub struct Engine {
 
 /// The built-in web searches a fallback command names by id (D235 b).
 ///
-/// A short list on purpose. Anything else somebody wants is a web search of
-/// their own in `search.fallbacks`, a name and an address with `{query}` in it.
+/// General search engines first, then sites people search by name. Anything else somebody
+/// wants is a web search of their own in `search.fallbacks`, a name and an address with `{query}` in it.
 pub const ENGINES: &[Engine] = &[
     Engine {
         id: "duckduckgo",
@@ -70,6 +70,46 @@ pub const ENGINES: &[Engine] = &[
         id: "youtube",
         name: "YouTube",
         url: "https://www.youtube.com/results?search_query={query}",
+    },
+    Engine {
+        id: "perplexity",
+        name: "Perplexity",
+        url: "https://www.perplexity.ai/search?q={query}",
+    },
+    Engine {
+        id: "ecosia",
+        name: "Ecosia",
+        url: "https://www.ecosia.org/search?q={query}",
+    },
+    Engine {
+        id: "kagi",
+        name: "Kagi",
+        url: "https://kagi.com/search?q={query}",
+    },
+    Engine {
+        id: "qwant",
+        name: "Qwant",
+        url: "https://www.qwant.com/?q={query}",
+    },
+    Engine {
+        id: "googlemaps",
+        name: "Google Maps",
+        url: "https://www.google.com/maps/search/?api=1&query={query}",
+    },
+    Engine {
+        id: "reddit",
+        name: "Reddit",
+        url: "https://www.reddit.com/search/?q={query}",
+    },
+    Engine {
+        id: "github",
+        name: "GitHub",
+        url: "https://github.com/search?q={query}",
+    },
+    Engine {
+        id: "stackoverflow",
+        name: "Stack Overflow",
+        url: "https://stackoverflow.com/search?q={query}",
     },
 ];
 
@@ -379,6 +419,14 @@ mod tests {
             ("startpage", "Startpage"),
             ("wikipedia", "Wikipedia"),
             ("youtube", "YouTube"),
+            ("perplexity", "Perplexity"),
+            ("ecosia", "Ecosia"),
+            ("kagi", "Kagi"),
+            ("qwant", "Qwant"),
+            ("googlemaps", "Google Maps"),
+            ("reddit", "Reddit"),
+            ("github", "GitHub"),
+            ("stackoverflow", "Stack Overflow"),
         ] {
             assert!(named.contains(&wanted), "{wanted:?} not in {named:?}");
         }

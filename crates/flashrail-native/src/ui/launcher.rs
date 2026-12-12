@@ -6842,7 +6842,7 @@ fn engine_icon(
         .items_center()
         .justify_center()
         .rounded(px(radius))
-        .when(art.on_white, |this| this.bg(gpui_kit::white()))
+        .when_some(art.tile, |this, tile| this.bg(gpui_kit::rgb(tile)))
         .child(
             gpui_kit::canvas(
                 |_, _, _| (),

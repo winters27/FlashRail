@@ -1,6 +1,7 @@
 //! The icon a web search row wears: its engine's logo in the brand's own colours. Google's G in
-//! its four colours and the rest of `engines::MARKS` in theirs sit on a white tile, as each
-//! brand's own site icon does; DuckDuckGo's duck fills its own orange disc. An engine with no mark
+//! its four colours, the Maps pin in its five and most of `engines::MARKS` in theirs sit on a
+//! white tile and Kagi's on its yellow one, as each brand's own site icon does; DuckDuckGo's duck
+//! fills its own orange disc. An engine with no mark
 //! (Bing, an engine of the person's own) has no art here and keeps the browser's icon.
 //!
 //! Each path is on the 256-unit box in absolute M, L, C and Z commands, as `engines.rs` has them.
@@ -8,17 +9,28 @@
 
 use crate::ui::engines;
 
-/// One engine's icon: the share of the tile its art fills, whether a white tile lies under it,
-/// and its layers, the first at the bottom, each a colour (`0xRRGGBB`) and a path.
+/// One engine's icon: the share of the tile its art fills, the tile's colour if one lies under
+/// it, and its layers, the first at the bottom, each a colour (`0xRRGGBB`) and a path.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EngineArt {
     pub share: f32,
-    pub on_white: bool,
+    pub tile: Option<u32>,
     pub layers: Vec<(u32, &'static str)>,
 }
 
 /// How much of its white tile a logo fills.
 const ON_TILE: f32 = 0.66;
+/// The same, for a logo that is a disc.
+const ROUND: f32 = 0.8;
+
+const WHITE: u32 = 0xffffff;
+
+/// Kagi's mark on its yellow tile.
+const KAGI_INK: u32 = 0x191919;
+
+/// The Maps pin's pieces, in its mark's order: the point, the lower left, the left, the right and
+/// the top.
+const MAPS: [u32; 5] = [0x34a853, 0xfbbc04, 0xea4335, 0x4285f4, 0x1a73e8];
 
 const GOOGLE: [(u32, &str); 4] = [
     (0x4285f4, "M250.56,130.93C250.56,122.56 249.76,114.45 248.53,106.67L128.00,106.67L128.00,154.77L197.01,154.77C193.92,170.56 184.96,184.00 171.52,193.07L212.75,225.07C236.80,202.77 250.56,169.81 250.56,130.93Z"),
@@ -40,17 +52,33 @@ pub fn art(id: &str) -> Option<EngineArt> {
     Some(match id {
         "google" => EngineArt {
             share: ON_TILE,
-            on_white: true,
+            tile: Some(WHITE),
             layers: GOOGLE.to_vec(),
+        },
+        "googlemaps" => EngineArt {
+            share: 0.74,
+            tile: Some(WHITE),
+            layers: MAPS
+                .into_iter()
+                .zip(mark.path.split_inclusive('Z'))
+                .collect(),
+        },
+        "kagi" => EngineArt {
+            share: ON_TILE,
+            tile: Some(mark.colour),
+            layers: vec![(KAGI_INK, mark.path)],
         },
         "duckduckgo" => EngineArt {
             share: 1.0,
-            on_white: false,
+            tile: None,
             layers: DUCK.into_iter().chain([(mark.colour, mark.path)]).collect(),
         },
         _ => EngineArt {
-            share: ON_TILE,
-            on_white: true,
+            share: match id {
+                "ecosia" | "github" | "reddit" => ROUND,
+                _ => ON_TILE,
+            },
+            tile: Some(WHITE),
             layers: vec![(mark.colour, mark.path)],
         },
     })

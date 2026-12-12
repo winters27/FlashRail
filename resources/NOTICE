@@ -257,8 +257,9 @@ Search engine marks (Simple Icons 16.37.0, in crates/flashrail-native/src/ui/eng
 Simple Icons (https://simpleicons.org), by the Simple Icons contributors,
 released under CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/).
 
-The marks of DuckDuckGo, Google, Brave, Startpage, Wikipedia and YouTube,
-drawn as the icon of a web search row, Google's G in its four colours and
+The marks of DuckDuckGo, Google, Brave, Startpage, Wikipedia, YouTube,
+Perplexity, Ecosia, Kagi, Qwant, Google Maps, Reddit, GitHub and Stack
+Overflow, drawn as the icon of a web search row, Google's G in its four colours and
 DuckDuckGo's duck with its beak and bow tie in theirs
 (crates/flashrail-native/src/ui/engine_art.rs). Each is a trademark of its
 owner, and CC0 waives only the contributors' copyright, not those trademarks:

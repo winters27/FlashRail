@@ -30,6 +30,14 @@ export const ENGINES = [
   ["startpage", "startpage"],
   ["wikipedia", "wikipedia"],
   ["youtube", "youtube"],
+  ["perplexity", "perplexity"],
+  ["ecosia", "ecosia"],
+  ["kagi", "kagi"],
+  ["qwant", "qwant"],
+  ["googlemaps", "googlemaps"],
+  ["reddit", "reddit"],
+  ["github", "github"],
+  ["stackoverflow", "stackoverflow"],
 ];
 const BOX = 256 / 24;
 
@@ -127,9 +135,15 @@ export function arc(x1, y1, rx, ry, angle, large, sweep, x2, y2) {
   return out;
 }
 
-/** `d` as absolute M, L, C and Z segments on the 24-unit box, each `[letter, numbers]`. */
+/**
+ * `d` as absolute M, L, C and Z segments on the 24-unit box, each `[letter, numbers]`. Every piece
+ * ends in a Z, as a fill closes it whether or not the mark's own path says so.
+ */
 export function absolute(d) {
   const out = [];
+  const close = () => {
+    if (out.length > 0 && out.at(-1)[0] !== "Z") out.push(["Z", []]);
+  };
   let [x, y] = [0, 0];
   let [sx, sy] = [0, 0];
   let last = null;
@@ -140,6 +154,7 @@ export function absolute(d) {
     const oy = rel ? y : 0;
     switch (upper) {
       case "M":
+        close();
         [x, y] = [ox + n[0], oy + n[1]];
         [sx, sy] = [x, y];
         out.push(["M", [x, y]]);
@@ -207,6 +222,7 @@ export function absolute(d) {
         throw new Error(`a command this does not read: ${command}`);
     }
   }
+  close();
   return out;
 }
 
