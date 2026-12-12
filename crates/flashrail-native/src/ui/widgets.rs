@@ -416,6 +416,20 @@ pub(crate) fn weather_glyph(kind: WeatherKind, size: f32, colour: Hsla) -> impl 
     .flex_none()
 }
 
+/// A gap in the widget row the pointer holds: the card left of it, where the pointer took it, the
+/// card's width then, what the card and its right neighbour share, how far one unit is across,
+/// and the card's width where the pointer has it now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RowDrag {
+    pub at: usize,
+    pub id: String,
+    pub from_x: f32,
+    pub left: u8,
+    pub pair: u8,
+    pub unit: f32,
+    pub now: f32,
+}
+
 impl LauncherView {
     /// Opens the embedded Widgets board inside the launcher.
     pub(crate) fn open_widgets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -436,6 +450,74 @@ impl LauncherView {
 
     /// The cards the row draws now: the saved row without extension cards whose widget is not
     /// installed.
+    /// The widths the row is drawn at: the saved ones, but the two beside a gap the pointer holds
+    /// where the pointer has them.
+    pub fn row_widths(&self, cards: &[RowCard]) -> Vec<f32> {
+        let mut widths: Vec<f32> = cards.iter().map(|card| f32::from(card.units)).collect();
+        if let Some(drag) = &self.row_drag {
+            if drag.at + 1 < widths.len() {
+                widths[drag.at] = drag.now;
+                widths[drag.at + 1] = f32::from(drag.pair) - drag.now;
+            }
+        }
+        widths
+    }
+
+    /// A press on the gap after card `at`, `x` across the window: the gap is taken.
+    pub fn row_drag_started(&mut self, at: usize, x: f32, cx: &mut gpui_kit::Context<Self>) {
+        let cards = self.row_cards();
+        let (Some(left), Some(right)) = (cards.get(at), cards.get(at + 1)) else {
+            return;
+        };
+        let whole: f32 = cards.iter().map(|card| f32::from(card.units)).sum();
+        self.row_drag = Some(RowDrag {
+            at,
+            id: left.id.clone(),
+            from_x: x,
+            left: left.units,
+            pair: left.units + right.units,
+            unit: crate::ui::cards::unit_across(self.list_width, whole),
+            now: f32::from(left.units),
+        });
+        cx.notify();
+    }
+
+    /// The pointer moved with a gap taken (`x` across the window), or let go of it.
+    pub fn row_drag_moved(&mut self, x: f32, held: bool, cx: &mut gpui_kit::Context<Self>) {
+        let Some(drag) = self.row_drag.as_mut() else {
+            return;
+        };
+        if !held {
+            self.row_drag_ended(cx);
+            return;
+        }
+        let narrowest = f32::from(flashrail_core::widgets::row::NARROWEST);
+        let now = (f32::from(drag.left) + (x - drag.from_x) / drag.unit)
+            .clamp(narrowest, f32::from(drag.pair) - narrowest);
+        if now != drag.now {
+            drag.now = now;
+            cx.notify();
+        }
+    }
+
+    /// The gap let go: the two cards keep the whole units nearest where the pointer left them.
+    /// Kept here at once, so the row does not spring back while the change is saved.
+    pub fn row_drag_ended(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        let Some(drag) = self.row_drag.take() else {
+            return;
+        };
+        cx.notify();
+        let units = drag.now.round() as u8;
+        if units == drag.left {
+            return;
+        }
+        let change = flashrail_core::widgets::row::RowChange::Split(drag.id.clone(), units);
+        if let Ok(row) = change.apply(&self.widgets.prefs.row_or_pins()) {
+            self.widgets.prefs.set_row(row);
+        }
+        self.change_card(change, None, cx);
+    }
+
     pub fn row_cards(&self) -> Vec<RowCard> {
         flashrail_core::widgets::row::pruned(
             &flashrail_core::widgets::row::drawable(&self.widgets.prefs.row_or_pins(), |_| true),

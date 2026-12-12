@@ -714,7 +714,7 @@ pub struct LauncherView {
     /// Spectral's grain as last worked out, for the window's size and scale and the material;
     /// the rows' width.
     grain: Option<Grained>,
-    list_width: f32,
+    pub(crate) list_width: f32,
     /// When the summon's light began to rise: the window's light and the slab's edge from 40 %
     /// to full, the fringe from twice its strength, over [`RISE_MS`].
     light_since: Option<std::time::Instant>,
@@ -780,6 +780,10 @@ pub struct LauncherView {
     /// The scrollbar: the thumb taken (where down the window the pointer took it, and the
     /// scroll then), and the track held (each press's number, and where down the track).
     thumb_drag: Option<(f32, f32)>,
+    /// A gap in the widget row the pointer holds.
+    pub(crate) row_drag: Option<crate::ui::widgets::RowDrag>,
+    /// The gap in the widget row the pointer is over.
+    row_grip_over: Option<usize>,
     track_held: Option<(u64, f32)>,
     track_presses: u64,
     /// The window is not in front: the updates bar's sweep is drawn still.
@@ -1231,6 +1235,8 @@ impl LauncherView {
             strip_last: None,
             strip_shown: None,
             thumb_drag: None,
+            row_drag: None,
+            row_grip_over: None,
             track_held: None,
             track_presses: 0,
             sweep_still: false,
@@ -2646,6 +2652,8 @@ impl LauncherView {
         self.pointer_moved = false;
         self.thumb_drag = None;
         self.track_held = None;
+        self.row_drag = None;
+        self.row_grip_over = None;
         // A card stays with the brain; it comes back on Cancel with its settle to count, and
         // counts down nothing on screen meanwhile.
         if let Some((_, card)) = self.card.as_mut() {
@@ -3995,11 +4003,14 @@ impl LauncherView {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0.0, |since| since.as_millis() as f64);
-        let cards = self
-            .row_cards()
+        let shown = self.row_cards();
+        let widths = self.row_widths(&shown);
+        let cards = shown
             .into_iter()
+            .zip(widths.iter())
             .enumerate()
-            .filter_map(|(at, card)| {
+            .filter_map(|(at, (mut card, width))| {
+                card.units = width.round() as u8;
                 let content = match crate::ui::cards::built_in(&card.id, card.units, &inks, &feeds)
                 {
                     Some(content) => content,
@@ -4035,7 +4046,53 @@ impl LauncherView {
                 Some((card, face))
             })
             .collect();
-        crate::ui::cards::row(cards, self.list_width)
+        let held = self.row_drag.as_ref().map(|drag| drag.at);
+        let over = self.row_grip_over.filter(|_| self.pointer_here);
+        let grip = |at: usize| {
+            let line = if held == Some(at) {
+                crate::ui::cards::GRIP_HELD
+            } else if over == Some(at) {
+                crate::ui::cards::GRIP_HOVER
+            } else {
+                0.0
+            };
+            div()
+                .id(("row-grip", at))
+                .debug_selector(move || format!("row-grip-{at}"))
+                .on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
+                    guard("the pointer over a gap in the widget row", || {
+                        let now = hovered
+                            .then_some(at)
+                            .or(view.row_grip_over.filter(|was| *was != at));
+                        if view.row_grip_over != now {
+                            view.row_grip_over = now;
+                            cx.notify();
+                        }
+                    })
+                }))
+                .cursor(gpui_kit::CursorStyle::ResizeLeftRight)
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |view, event: &MouseDownEvent, _, cx| {
+                        guard("a press on a gap in the widget row", || {
+                            cx.stop_propagation();
+                            view.row_drag_started(at, f32::from(event.position.x), cx);
+                        })
+                    }),
+                )
+                .child(
+                    div()
+                        .w(px(crate::ui::cards::GRIP_WIDTH))
+                        .h(px(crate::ui::cards::GRIP_LENGTH))
+                        .rounded(px(crate::ui::cards::GRIP_WIDTH / 2.0))
+                        .bg(inks.meta)
+                        .opacity(line),
+                )
+        };
+        crate::ui::cards::row(cards, &widths, self.list_width, grip)
     }
 
     /// The card that has the keyboard, while one does and the row shows.
@@ -4229,7 +4286,7 @@ impl LauncherView {
     /// Asks the brain to change the row, then shows the row it saved, the focus on the card
     /// `follow` where it went (or kept on the row's last card when the focused card is gone);
     /// a refusal shows its sentence in the foot.
-    fn change_card(
+    pub(crate) fn change_card(
         &mut self,
         change: flashrail_core::widgets::row::RowChange,
         follow: Option<String>,
@@ -8295,6 +8352,43 @@ impl LauncherView {
             .absolute()
             .size_0()
         });
+        // While a gap in the widget row is held, every move and the release anywhere in the
+        // window are its, and the pointer keeps the resize cursor off the gap.
+        let row_held = self.row_drag.is_some().then(|| {
+            let view = cx.entity().downgrade();
+            gpui_kit::canvas(
+                |_, _, _| (),
+                move |_, _, window, _| {
+                    window.set_window_cursor_style(gpui_kit::CursorStyle::ResizeLeftRight);
+                    let moved = view.clone();
+                    window.on_mouse_event(move |event: &gpui_kit::MouseMoveEvent, phase, _, cx| {
+                        if phase != gpui_kit::DispatchPhase::Bubble {
+                            return;
+                        }
+                        let held = event.pressed_button == Some(MouseButton::Left);
+                        let x = f32::from(event.position.x);
+                        let _ = moved.update(cx, |view, cx| {
+                            guard("a gap in the widget row dragged", || {
+                                view.row_drag_moved(x, held, cx)
+                            })
+                        });
+                    });
+                    let up = view.clone();
+                    window.on_mouse_event(move |event: &gpui_kit::MouseUpEvent, phase, _, cx| {
+                        if phase != gpui_kit::DispatchPhase::Bubble
+                            || event.button != MouseButton::Left
+                        {
+                            return;
+                        }
+                        let _ = up.update(cx, |view, cx| {
+                            guard("a gap in the widget row let go", || view.row_drag_ended(cx))
+                        });
+                    });
+                },
+            )
+            .absolute()
+            .size_0()
+        });
         // The pointer moved in the window since the summon: what is under it counts again. Heard
         // by the window, whatever surface the move is over (a popover's scrim and the preview
         // strip take the pointer from the root), and only until the first move.
@@ -8713,7 +8807,8 @@ impl LauncherView {
             .children(permission_card)
             // Over everything, and taking no press.
             .children(tooltip)
-            .children(holding);
+            .children(holding)
+            .children(row_held);
         // What moved this frame asks for the next while the launcher is up, in front or not: a
         // change started in a window left on screen behind another runs to its end.
         self.tweens.end();

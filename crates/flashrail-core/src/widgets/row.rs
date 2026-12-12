@@ -1,6 +1,6 @@
 //! The widget row under the launcher's search field: twelve units wide, at most four cards, each
-//! card one of Raycast's sizes. Every change to the row goes through here, under the preferences
-//! lock, and leaves a row that can be drawn as it is.
+//! a whole number of units, at least [`NARROWEST`], together filling the row. Every change to the
+//! row goes through here, under the preferences lock, and leaves a row that can be drawn as it is.
 
 use crate::preferences::{RowCard, Widgets};
 
@@ -10,11 +10,11 @@ pub const UNITS: u8 = 12;
 /// The most cards the row holds.
 pub const MOST_CARDS: usize = 4;
 
-/// The widths a card may take, smallest first.
+/// The steps Make Larger and Make Smaller take, Raycast's sizes, smallest first.
 pub const SIZES: [u8; 6] = [3, 4, 6, 8, 9, 12];
 
-/// The widest card [`place`] gives a new card.
-pub const PLACED_AT_MOST: u8 = 6;
+/// The narrowest a card may be.
+pub const NARROWEST: u8 = SIZES[0];
 
 /// What a full row says when somebody asks for a fifth card.
 pub const FULL: &str = "The row is full. Remove a widget first.";
@@ -102,14 +102,9 @@ pub fn row_from_pins(pinned: &[String]) -> Vec<RowCard> {
     }
 }
 
-/// The largest allowed width no wider than `units`, and never under the smallest.
+/// `units` as a width a card may take.
 fn snapped(units: u8) -> u8 {
-    SIZES
-        .iter()
-        .rev()
-        .copied()
-        .find(|size| *size <= units)
-        .unwrap_or(SIZES[0])
+    units.clamp(NARROWEST, UNITS)
 }
 
 fn total(row: &[RowCard]) -> u8 {
@@ -126,26 +121,39 @@ fn wider(units: u8) -> Option<u8> {
     SIZES.iter().copied().find(|size| *size > units)
 }
 
-/// Makes the widest card (the rightmost of equals) one size narrower. False when every card is
-/// already at the smallest size.
+/// Makes the widest card (the rightmost of equals) one unit narrower. False when every card is
+/// already at [`NARROWEST`].
 fn shrink_widest(row: &mut [RowCard]) -> bool {
     let widest = row
         .iter()
         .enumerate()
-        .filter(|(_, one)| narrower(one.units).is_some())
+        .filter(|(_, one)| one.units > NARROWEST)
         .max_by_key(|(at, one)| (one.units, *at))
         .map(|(at, _)| at);
     match widest {
         Some(at) => {
-            row[at].units = narrower(row[at].units).unwrap_or(row[at].units);
+            row[at].units -= 1;
             true
         }
         None => false,
     }
 }
 
+/// Makes the narrowest card (the leftmost of equals) one unit wider.
+fn grow_narrowest(row: &mut [RowCard]) {
+    if let Some(at) = row
+        .iter()
+        .enumerate()
+        .min_by_key(|(at, one)| (one.units, *at))
+        .map(|(at, _)| at)
+    {
+        row[at].units += 1;
+    }
+}
+
 /// The row as it may be drawn: cards with ids this build knows, each once (the first kept), each
-/// at an allowed width, at most four, together no wider than the row. Never asks which
+/// at least [`NARROWEST`], at most four, together exactly as wide as the row (the widest give way
+/// when they are over, the narrowest grow when they are short). Never asks which
 /// extensions are installed: an uninstalled extension's card keeps its place until the extension
 /// returns or is removed.
 pub fn normalise(row: &[RowCard]) -> Vec<RowCard> {
@@ -160,6 +168,9 @@ pub fn normalise(row: &[RowCard]) -> Vec<RowCard> {
         kept.push(card(&one.id, snapped(one.units)));
     }
     while total(&kept) > UNITS && shrink_widest(&mut kept) {}
+    while !kept.is_empty() && total(&kept) < UNITS {
+        grow_narrowest(&mut kept);
+    }
     kept
 }
 
@@ -237,10 +248,9 @@ impl Refused {
     }
 }
 
-/// The row with `id` added at its end. A card already in the row stays where it is. While the
-/// row has fewer than four cards and less than the smallest width free, the widest card gives up
-/// one size; the new card takes the widest allowed size that fits, at most [`PLACED_AT_MOST`].
-/// Only a fifth card is refused.
+/// The row with `id` added at its end. A card already in the row stays where it is. The new card
+/// takes an even share of the row, the widest cards giving up a unit at a time to make it. Only a
+/// fifth card is refused.
 pub fn place(row: &[RowCard], id: &str) -> Result<Vec<RowCard>, Refused> {
     if !is_card_id(id) {
         return Err(Refused::Unknown);
@@ -252,46 +262,86 @@ pub fn place(row: &[RowCard], id: &str) -> Result<Vec<RowCard>, Refused> {
     if next.len() >= MOST_CARDS {
         return Err(Refused::Full);
     }
-    while UNITS - total(&next) < SIZES[0] {
+    let share = (UNITS / (next.len() as u8 + 1)).max(NARROWEST);
+    while UNITS - total(&next) < share {
         if !shrink_widest(&mut next) {
             return Err(Refused::Full);
         }
     }
     let free = UNITS - total(&next);
-    next.push(card(id, snapped(free.min(PLACED_AT_MOST))));
-    Ok(next)
+    next.push(card(id, free));
+    Ok(normalise(&next))
 }
 
-/// The row without `id`.
+/// The row without `id`, the others growing into its room.
 pub fn remove(row: &[RowCard], id: &str) -> Result<Vec<RowCard>, Refused> {
     let next = normalise(row);
     if !next.iter().any(|one| one.id == id) {
         return Err(Refused::Absent);
     }
-    Ok(next.into_iter().filter(|one| one.id != id).collect())
+    let rest: Vec<RowCard> = next.into_iter().filter(|one| one.id != id).collect();
+    Ok(normalise(&rest))
 }
 
-/// The row with `id` one allowed size wider (`larger`) or narrower, the next size that still
-/// fits. Unchanged when no size fits.
+/// The row with `id` one of [`SIZES`] wider (`larger`) or narrower. The units come from, or go
+/// to, its neighbours: the right one first, then the left, then the rest, none narrower than
+/// [`NARROWEST`]. Wider takes what the others can spare toward the next size; unchanged when they
+/// can spare nothing, or when the card is alone and so already the whole row.
 pub fn resize(row: &[RowCard], id: &str, larger: bool) -> Result<Vec<RowCard>, Refused> {
     let mut next = normalise(row);
     let at = next
         .iter()
         .position(|one| one.id == id)
         .ok_or(Refused::Absent)?;
-    let others = total(&next) - next[at].units;
-    let mut size = next[at].units;
-    let step = if larger { wider } else { narrower };
-    while let Some(candidate) = step(size) {
-        size = candidate;
-        if others + candidate <= UNITS {
-            next[at].units = candidate;
-            break;
+    if next.len() < 2 {
+        return Ok(next);
+    }
+    let order = neighbours(next.len(), at);
+    if larger {
+        let Some(target) = wider(next[at].units) else {
+            return Ok(next);
+        };
+        for from in order {
+            while next[at].units < target && next[from].units > NARROWEST {
+                next[from].units -= 1;
+                next[at].units += 1;
+            }
         }
-        if !larger {
-            break;
+    } else if let Some(target) = narrower(next[at].units) {
+        let freed = next[at].units - target;
+        next[at].units = target;
+        next[order[0]].units += freed;
+    }
+    Ok(next)
+}
+
+/// The cards other than `at` in a row of `len`, nearest first, the right one before the left.
+fn neighbours(len: usize, at: usize) -> Vec<usize> {
+    let mut out = Vec::with_capacity(len.saturating_sub(1));
+    for step in 1..len {
+        if at + step < len {
+            out.push(at + step);
+        }
+        if let Some(left) = at.checked_sub(step) {
+            out.push(left);
         }
     }
+    out
+}
+
+/// The row with the card `id` `units` wide and the card to its right taking the rest of what the
+/// two had, neither narrower than [`NARROWEST`]: the gap between them dragged.
+pub fn split(row: &[RowCard], id: &str, units: u8) -> Result<Vec<RowCard>, Refused> {
+    let mut next = normalise(row);
+    let at = next
+        .iter()
+        .position(|one| one.id == id)
+        .filter(|at| at + 1 < next.len())
+        .ok_or(Refused::Absent)?;
+    let pair = next[at].units + next[at + 1].units;
+    let left = units.clamp(NARROWEST, pair - NARROWEST);
+    next[at].units = left;
+    next[at + 1].units = pair - left;
     Ok(next)
 }
 
@@ -406,6 +456,8 @@ pub enum RowChange {
     Resize(String, bool),
     /// [`shift`] the card, left when `true`.
     Shift(String, bool),
+    /// [`split`] the card and the one to its right, the card this many units wide.
+    Split(String, u8),
 }
 
 impl RowChange {
@@ -416,6 +468,7 @@ impl RowChange {
             RowChange::Remove(id) => remove(row, id),
             RowChange::Resize(id, larger) => resize(row, id, *larger),
             RowChange::Shift(id, left) => shift(row, id, *left),
+            RowChange::Split(id, units) => split(row, id, *units),
         }
     }
 }
@@ -516,6 +569,45 @@ mod tests {
     fn normalise_leaves_a_row_that_fits_as_it_is() {
         let fits = row(&[(CLOCK, 4), (WEATHER, 8)]);
         assert_eq!(normalise(&fits), fits);
+        let odd = row(&[(CLOCK, 5), (WEATHER, 7)]);
+        assert_eq!(normalise(&odd), odd, "any whole width from the narrowest up");
+    }
+
+    #[test]
+    fn a_short_row_fills_the_narrowest_first() {
+        assert_eq!(
+            widths(&normalise(&row(&[(WEATHER, 4), ("ext:pokedex/pokemon-of-the-day", 6)]))),
+            named(&[(WEATHER, 6), ("ext:pokedex/pokemon-of-the-day", 6)])
+        );
+        assert_eq!(widths(&normalise(&row(&[(CLOCK, 3)]))), named(&[(CLOCK, 12)]));
+        assert_eq!(
+            widths(&remove(&row(&[(CLOCK, 3), (WEATHER, 3), (WORLD_CLOCK, 6)]), CLOCK).unwrap()),
+            named(&[(WEATHER, 6), (WORLD_CLOCK, 6)])
+        );
+    }
+
+    #[test]
+    fn a_dragged_gap_moves_units_between_the_two_cards_beside_it() {
+        let start = row(&[(CLOCK, 4), (WEATHER, 4), (WORLD_CLOCK, 4)]);
+        assert_eq!(
+            widths(&split(&start, WEATHER, 5).unwrap()),
+            named(&[(CLOCK, 4), (WEATHER, 5), (WORLD_CLOCK, 3)])
+        );
+        assert_eq!(
+            widths(&split(&start, CLOCK, 1).unwrap()),
+            named(&[(CLOCK, 3), (WEATHER, 5), (WORLD_CLOCK, 4)]),
+            "never narrower than three"
+        );
+        assert_eq!(
+            widths(&split(&start, CLOCK, 9).unwrap()),
+            named(&[(CLOCK, 5), (WEATHER, 3), (WORLD_CLOCK, 4)]),
+            "the neighbour keeps three"
+        );
+        assert_eq!(split(&start, WORLD_CLOCK, 5), Err(Refused::Absent), "nothing to its right");
+        assert_eq!(
+            RowChange::Split(CLOCK.into(), 6).apply(&start),
+            split(&start, CLOCK, 6)
+        );
     }
 
     #[test]
@@ -558,13 +650,15 @@ mod tests {
         );
         let again = place(&placed, WORLD_CLOCK).expect("a fourth card fits");
         assert_eq!(widths(&again).len(), 4);
-        assert!(total(&again) <= UNITS);
+        assert_eq!(total(&again), UNITS);
     }
 
     #[test]
-    fn placing_on_an_empty_row_takes_half_and_a_card_placed_twice_stays_put() {
+    fn placing_on_an_empty_row_takes_it_all_and_a_card_placed_twice_stays_put() {
         let placed = place(&[], WEATHER).expect("placed");
-        assert_eq!(widths(&placed), named(&[(WEATHER, 6)]));
+        assert_eq!(widths(&placed), named(&[(WEATHER, 12)]));
+        let second = place(&placed, CLOCK).expect("placed");
+        assert_eq!(widths(&second), named(&[(WEATHER, 6), (CLOCK, 6)]));
         assert_eq!(place(&placed, WEATHER), Ok(placed));
     }
 
@@ -577,18 +671,22 @@ mod tests {
     }
 
     #[test]
-    fn resize_steps_to_the_next_size_that_fits() {
-        let start = row(&[(CLOCK, 3), (WEATHER, 6)]);
+    fn resize_steps_through_the_sizes_trading_with_the_neighbours() {
+        let start = row(&[(CLOCK, 3), (WEATHER, 9)]);
         let up = resize(&start, CLOCK, true).expect("in the row");
-        assert_eq!(widths(&up), named(&[(CLOCK, 4), (WEATHER, 6)]));
+        assert_eq!(widths(&up), named(&[(CLOCK, 4), (WEATHER, 8)]));
         let up = resize(&up, CLOCK, true).expect("in the row");
         assert_eq!(widths(&up), named(&[(CLOCK, 6), (WEATHER, 6)]));
-        assert_eq!(resize(&up, CLOCK, true), Ok(up.clone()), "nothing wider fits");
-        let down = resize(&up, WEATHER, false).expect("in the row");
-        assert_eq!(widths(&down), named(&[(CLOCK, 6), (WEATHER, 4)]));
-        let floor = row(&[(CLOCK, 3)]);
-        assert_eq!(resize(&floor, CLOCK, false), Ok(floor.clone()));
-        assert_eq!(resize(&floor, WEATHER, true), Err(Refused::Absent));
+        let up = resize(&resize(&up, CLOCK, true).unwrap(), CLOCK, true).unwrap();
+        assert_eq!(widths(&up), named(&[(CLOCK, 9), (WEATHER, 3)]));
+        assert_eq!(resize(&up, CLOCK, true), Ok(up.clone()), "the neighbour can spare nothing");
+        let down = resize(&up, CLOCK, false).expect("in the row");
+        assert_eq!(widths(&down), named(&[(CLOCK, 8), (WEATHER, 4)]), "the freed unit goes right");
+        let last = resize(&down, WEATHER, false).expect("in the row");
+        assert_eq!(widths(&last), named(&[(CLOCK, 9), (WEATHER, 3)]), "the last card gives left");
+        let alone = row(&[(CLOCK, 12)]);
+        assert_eq!(resize(&alone, CLOCK, false), Ok(alone.clone()), "a lone card is the row");
+        assert_eq!(resize(&alone, WEATHER, true), Err(Refused::Absent));
     }
 
     #[test]
@@ -606,7 +704,7 @@ mod tests {
         let start = row(&[(CLOCK, 6), (WEATHER, 6)]);
         assert_eq!(
             widths(&remove(&start, CLOCK).expect("in the row")),
-            named(&[(WEATHER, 6)])
+            named(&[(WEATHER, 12)])
         );
         assert_eq!(remove(&start, WORLD_CLOCK), Err(Refused::Absent));
     }
@@ -646,16 +744,18 @@ mod tests {
             [
                 CardAction::Configure,
                 CardAction::MoveRight,
+                CardAction::MakeLarger,
                 CardAction::MakeSmaller,
                 CardAction::Remove
             ]
         );
-        let small = row(&[(CLOCK, 3)]);
+        let alone = normalise(&row(&[(CLOCK, 3)]));
         assert_eq!(
-            card_actions(&small, 0),
-            [CardAction::Configure, CardAction::MakeLarger, CardAction::Remove]
+            card_actions(&alone, 0),
+            [CardAction::Configure, CardAction::Remove],
+            "a lone card fills the row, so it is neither larger nor smaller"
         );
-        assert!(card_actions(&small, 1).is_empty());
+        assert!(card_actions(&alone, 1).is_empty());
         assert_eq!(CardAction::of("flashrail.card.remove"), Some(CardAction::Remove));
     }
 

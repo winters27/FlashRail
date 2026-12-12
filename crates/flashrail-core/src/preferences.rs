@@ -4602,7 +4602,7 @@ mod widget_row {
     #[test]
     fn a_null_row_is_repaired_and_an_empty_one_stays_empty() {
         let (_dir, file) = widgets_file(r#"{"pinned":["clock"],"row":null}"#);
-        assert_eq!(row_of(&Preferences::load(&file)), cards(&[("flashrail:clock", 3)]));
+        assert_eq!(row_of(&Preferences::load(&file)), cards(&[("flashrail:clock", 12)]));
         let (_dir, file) = widgets_file(r#"{"pinned":[],"row":[]}"#);
         let prefs = Preferences::load(&file);
         assert!(row_of(&prefs).is_empty(), "a row emptied on purpose stays empty");

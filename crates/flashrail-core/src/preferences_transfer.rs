@@ -2274,7 +2274,7 @@ mod tests {
     fn an_old_exports_pins_become_the_row_it_brings() {
         let patch = serde_json::json!({ "widgets": { "pinned": ["weather"] } });
         let (back, _) = apply(&with_a_row(), &patch).expect("it applies");
-        assert_eq!(row_ids(&back), [("flashrail:weather".to_string(), 6)]);
+        assert_eq!(row_ids(&back), [("flashrail:weather".to_string(), 12)]);
         let patch = serde_json::json!({ "widgets": { "seconds": true } });
         let (back, _) = apply(&with_a_row(), &patch).expect("it applies");
         assert_eq!(row_ids(&back), row_ids(&with_a_row()), "no pins: the row is kept");
@@ -2289,6 +2289,6 @@ mod tests {
         assert!(back.widgets.pinned.is_empty(), "the pins follow the row");
         let patch = serde_json::json!({ "widgets": { "row": null, "pinned": ["clock"] } });
         let (back, _) = apply(&with_a_row(), &patch).expect("it applies");
-        assert_eq!(row_ids(&back), [("flashrail:clock".to_string(), 3)]);
+        assert_eq!(row_ids(&back), [("flashrail:clock".to_string(), 12)]);
     }
 }

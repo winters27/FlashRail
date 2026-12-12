@@ -13,7 +13,7 @@ use flashrail_core::widgets::row::{CLOCK, WEATHER, WORLD_CLOCK};
 use flashrail_core::zones::Reading;
 use flashrail_core::exthost::view::ExtIcon;
 use gpui_kit::{
-    div, hsla, prelude::*, px, AnyElement, Div, FontWeight, Hsla, SharedString,
+    div, hsla, prelude::*, px, AnyElement, Div, FontWeight, Hsla, SharedString, Stateful,
 };
 
 use crate::ui::launcher::{RowColours, LIST_INSET};
@@ -43,19 +43,34 @@ pub const CARD_GLYPH: f32 = 14.0;
 /// The space between a tile's two lines, and between a glyph and its words.
 pub const CARD_LINE_GAP: f32 = 2.0;
 
-/// The row's units across.
-const UNITS: f32 = flashrail_core::widgets::row::UNITS as f32;
+/// How far the grip in a gap between two tiles reaches into each, for the pointer.
+pub const GRIP_REACH: f32 = 6.0;
+/// The line the grip shows under the pointer and while it is dragged.
+pub const GRIP_LENGTH: f32 = 24.0;
+pub const GRIP_WIDTH: f32 = 2.0;
+/// The grip's line under the pointer, and while it is held.
+pub const GRIP_HOVER: f32 = 0.5;
+pub const GRIP_HELD: f32 = 0.9;
+
+/// One unit's width plus a gap, across a row `width` wide whose cards take `whole` units: how far
+/// the pointer moves to give a card one more unit.
+pub fn unit_across(width: f32, whole: f32) -> f32 {
+    let whole = whole.max(1.0);
+    (width - (whole - 1.0) * CARD_GAP) / whole + CARD_GAP
+}
 
 /// Where each card of `units` sits across a row `width` wide: its left edge and its width. A card
-/// of `u` units spans `u` columns and the `u - 1` gaps between them, so cards of any widths line
-/// up with each other and with the list's slab.
-pub fn spans(width: f32, units: &[u8]) -> Vec<(f32, f32)> {
-    let column = (width - (UNITS - 1.0) * CARD_GAP) / UNITS;
+/// of `u` units spans `u` columns and the `u - 1` gaps between them, and the cards together fill
+/// the row whatever they add up to, so cards of any widths line up with each other and with the
+/// list's slab, and a card left out (its extension gone) leaves no hole.
+pub fn spans(width: f32, units: &[f32]) -> Vec<(f32, f32)> {
+    let whole: f32 = units.iter().sum::<f32>().max(1.0);
+    let column = unit_across(width, whole) - CARD_GAP;
     let mut at = 0.0;
     units
         .iter()
         .map(|units| {
-            let units = f32::from(*units);
+            let units = *units;
             let across = units * column + (units - 1.0) * CARD_GAP;
             let span = (at, across);
             at += across + CARD_GAP;
@@ -963,13 +978,32 @@ pub fn offset_words(minutes: i32) -> String {
     }
 }
 
-/// The row: `cards` laid on the twelve-unit grid across `width` (the list's slab), starting at
-/// the slab's left edge.
-pub fn row(cards: Vec<(RowCard, Div)>, width: f32) -> Div {
-    let units: Vec<u8> = cards.iter().map(|(card, _)| card.units).collect();
-    let spans = spans(width, &units);
+/// The row: `cards` laid `units` wide on the unit grid across `width` (the list's slab), starting
+/// at the slab's left edge, with `grip(at)` over the gap after card `at`.
+pub fn row(
+    cards: Vec<(RowCard, Div)>,
+    units: &[f32],
+    width: f32,
+    mut grip: impl FnMut(usize) -> Stateful<Div>,
+) -> Div {
+    let spans = spans(width, units);
+    let grips: Vec<Stateful<Div>> = spans
+        .iter()
+        .take(spans.len().saturating_sub(1))
+        .enumerate()
+        .map(|(at, (left, across))| {
+            let middle = LIST_INSET + left + across + CARD_GAP / 2.0;
+            grip(at)
+                .absolute()
+                .top(px(CARD_ROW_TOP))
+                .h(px(CARD_ROW_HEIGHT))
+                .left(px(middle - GRIP_REACH))
+                .w(px(GRIP_REACH * 2.0))
+        })
+        .collect();
     div()
         .debug_selector(|| "widget-row".to_string())
+        .relative()
         .h(px(ROW_BAND))
         .w_full()
         .flex_none()
@@ -983,6 +1017,7 @@ pub fn row(cards: Vec<(RowCard, Div)>, width: f32) -> Div {
                 .zip(spans)
                 .map(|((_, card), (_, across))| card.w(px(across))),
         )
+        .children(grips)
 }
 
 #[cfg(test)]
@@ -992,16 +1027,24 @@ mod tests {
     #[test]
     fn spans_line_up_on_twelve_columns_and_fill_the_row() {
         let width = 734.0;
-        let halves = spans(width, &[6, 6]);
+        let halves = spans(width, &[6.0, 6.0]);
         assert!((halves[1].0 + halves[1].1 - width).abs() < 0.01, "{halves:?}");
-        let quarters = spans(width, &[3, 3, 3, 3]);
+        let quarters = spans(width, &[3.0, 3.0, 3.0, 3.0]);
         assert!((quarters[3].0 + quarters[3].1 - width).abs() < 0.01, "{quarters:?}");
         assert!(
             (quarters[2].0 - halves[1].0).abs() < 0.01,
             "a card that starts at unit six starts at the same place whatever is beside it"
         );
-        let third = spans(width, &[4]);
+        let third = spans(width, &[4.0, 8.0]);
         assert!(third[0].1 > quarters[0].1 && third[0].1 < halves[0].1);
+        let alone = spans(width, &[6.0]);
+        assert!((alone[0].1 - width).abs() < 0.01, "a card left alone fills the row: {alone:?}");
+        let dragged = spans(width, &[4.5, 7.5]);
+        assert!((dragged[1].0 + dragged[1].1 - width).abs() < 0.01, "{dragged:?}");
+        assert!(
+            (unit_across(width, 12.0) - (halves[1].0 - halves[0].0) / 6.0).abs() < 0.01,
+            "a unit across is one column and one gap"
+        );
     }
 
     #[test]

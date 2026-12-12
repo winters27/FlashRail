@@ -168,7 +168,7 @@ fn a_cards_panel_offers_what_changes_it_and_removes_it(cx: &mut TestAppContext) 
     });
     assert_eq!(
         titles,
-        ["Configure Widget", "Move Left", "Make Smaller", "Remove Widget"]
+        ["Configure Widget", "Move Left", "Make Larger", "Make Smaller", "Remove Widget"]
     );
     launcher.typed("remove");
     launcher.pressed("enter");
@@ -203,7 +203,7 @@ fn chords_move_and_resize_the_focused_card_and_the_focus_follows(cx: &mut TestAp
     let widths = launcher.view.read_with(launcher.cx, |view, _| {
         view.row_cards().iter().map(|one| one.units).collect::<Vec<_>>()
     });
-    assert_eq!(widths, [6, 4]);
+    assert_eq!(widths, [8, 4], "the units the clock gave up go to its neighbour");
 }
 
 /// The launcher made compact, its window the folded row's height, and a frame drawn.
@@ -1068,4 +1068,50 @@ fn the_card_panel_gains_the_widgets_actions_when_they_arrive(cx: &mut TestAppCon
         view.panel().0.first().map(|one| one.title.clone())
     });
     assert_eq!(first.as_deref(), Some("Open in Pokédex"));
+}
+
+#[gpui::test]
+fn dragging_the_gap_between_two_cards_resizes_them_and_keeps_whole_units(cx: &mut TestAppContext) {
+    use flashrail_core::widgets::row::RowChange;
+    use flashrail_native::ui::cards::CARD_GAP;
+    let brain = brain_with(vec![card("flashrail:clock", 6), card("flashrail:weather", 6)]);
+    let mut launcher = open_over(cx, brain.clone());
+    let draw = |launcher: &mut Launcher| {
+        launcher.cx.run_until_parked();
+        launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    draw(&mut launcher);
+    let clock = launcher.cx.debug_bounds("card-0").expect("the clock");
+    let weather = launcher.cx.debug_bounds("card-1").expect("the weather");
+    let grip = launcher.cx.debug_bounds("row-grip-0").expect("a grip in the gap");
+    let middle = f32::from(grip.center().x);
+    assert!(middle > f32::from(clock.right()) && middle < f32::from(weather.left()));
+    let unit = (f32::from(weather.right()) - f32::from(clock.left()) + CARD_GAP) / 12.0;
+
+    let from = grip.center();
+    let to = gpui::point(from.x + gpui::px(unit * 2.2), from.y);
+    let none = gpui::Modifiers::none();
+    launcher.cx.simulate_mouse_move(from, None, none);
+    launcher.cx.simulate_mouse_down(from, gpui::MouseButton::Left, none);
+    launcher.cx.simulate_mouse_move(to, gpui::MouseButton::Left, none);
+    draw(&mut launcher);
+    let held = launcher.cx.debug_bounds("card-0").expect("the clock");
+    let grew = f32::from(held.size.width) - f32::from(clock.size.width);
+    assert!((grew - unit * 2.2).abs() < 1.0, "the card follows the pointer: {grew} for {unit}");
+
+    launcher.cx.simulate_mouse_up(to, gpui::MouseButton::Left, none);
+    draw(&mut launcher);
+    assert!(brain.calls().contains(&BrainCall::ChangeCard(RowChange::Split(
+        "flashrail:clock".into(),
+        8
+    ))));
+    let units = launcher.view.read_with(launcher.cx, |view, _| {
+        view.row_cards().iter().map(|one| one.units).collect::<Vec<_>>()
+    });
+    assert_eq!(units, [8, 4], "the nearest whole units are kept");
+    let settled = launcher.cx.debug_bounds("card-0").expect("the clock");
+    assert!(
+        (f32::from(settled.size.width) - f32::from(clock.size.width) - unit * 2.0).abs() < 1.0,
+        "and drawn"
+    );
 }
