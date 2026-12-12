@@ -85,21 +85,21 @@ pub const BACKDROP_BLUR: Option<f32> = None;
 pub const SHEET_OVER_BLACK: f32 = 54.0;
 pub const SHEET_OVER_WHITE: f32 = 146.0;
 
-/// Three strengths of the glass, lightest to darkest, for Brandon to pick from by eye; each
-/// keeps the prompt at 4.5:1 over a white and a black window with the default light. Over
-/// black they read about 21, 18 and 14 (the acrylic alone 54, C-e's 0.82 frost 24).
+/// Three strengths of the glass, lightest to darkest. The one drawn ([`GLASS_PICK`]) keeps every
+/// ink at 4.5:1 over a white and a black window under the drawn light; at 0.80 the prompt and a
+/// heading, in `--text-3`, are the closest (4.58:1 over white).
 pub const GLASS: [Glass; 3] = [
     Glass {
         tint: 0x111113,
-        opacity: 0.86,
+        opacity: 0.76,
     },
     Glass {
         tint: 0x0e0e10,
-        opacity: 0.90,
+        opacity: 0.80,
     },
     Glass {
         tint: 0x0b0b0d,
-        opacity: 0.94,
+        opacity: 0.86,
     },
 ];
 
@@ -126,7 +126,7 @@ pub const LIGHT: [Light; 3] = [
 ];
 
 /// The strengths drawn, as Brandon picked them from the shots (D286): the middle glass and the
-/// brightest, broadest light.
+/// brightest, broadest light; at 0.80 a fifth of the acrylic shows through the glass.
 pub const GLASS_PICK: usize = 1;
 pub const LIGHT_PICK: usize = 2;
 

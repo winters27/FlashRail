@@ -1589,7 +1589,7 @@
   --chin: #0d0d0f;
   --text-1: #f2f2f4;
   --text-2: #a8a8ae;
-  --text-3: #909096;
+  --text-3: #9c9ca2;
   --text-4: #5f5f66;
   --legend: #c4c4ca;
   --info-text: #d8d8dc;
@@ -1607,7 +1607,7 @@
      sheet, the light at the top bevel's head and its weaker reflection at
      the bottom, grain only inside that light, the bevel's run and fringe. */
   --glass-tint: #0e0e10;
-  --glass-opacity: 0.9;
+  --glass-opacity: 0.8;
   --light-intensity: 0.17;
   --light-position: 0.5;
   --light-spread: 250px;

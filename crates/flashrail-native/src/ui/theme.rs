@@ -321,7 +321,7 @@ pub fn spectral_of(m: crate::ui::material::Material) -> crate::ui::launcher::Spe
         slab: white(m.selected_opacity),
         slab_edge: white(m.selected_edge),
         material: m,
-        heading: hex(0x909096),
+        heading: hex(0x9c9ca2),
         legend: hex(0xc4c4ca),
         light: hex(0xffffff),
         tile: (hex(0x25252a), hex(0x1a1a1d)),

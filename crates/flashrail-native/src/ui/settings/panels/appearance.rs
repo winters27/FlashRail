@@ -100,7 +100,7 @@ fn render_theme_card(
                 s.selected_fill,
                 s.border,
                 gpui_kit::rgb(0xF2F2F4).into(),
-                gpui_kit::rgb(0x909096).into(),
+                gpui_kit::rgb(0x9c9ca2).into(),
                 s.light,
                 Some((s.fringe[0], s.fringe[3])),
             )
