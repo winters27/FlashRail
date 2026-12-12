@@ -594,19 +594,22 @@ pub fn force_foreground(hwnd: HWND) -> bool {
 }
 
 /// Makes `hwnd` the active window of its own thread when it is in front without being that, where
-/// typing reaches nothing: the state [`force_foreground`]'s attach can leave. Called on the
-/// window's own thread, which hears of it as a loss of the keyboard while still in front.
+/// typing reaches nothing: the state [`force_foreground`]'s attach can leave, sometimes with no
+/// message to say so. Called on the window's own thread. True when nothing was wrong.
 #[cfg(windows)]
 pub fn take_the_keyboard_in_front(hwnd: HWND) -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{SetActiveWindow, SetFocus};
     // SAFETY: reads the window in front, and makes a window of this thread its active one.
     unsafe {
-        if GetForegroundWindow() == hwnd && !holds_the_keyboard(hwnd) {
-            let _ = SetActiveWindow(hwnd);
-            let _ = SetFocus(Some(hwnd));
+        if GetForegroundWindow() != hwnd || holds_the_keyboard(hwnd) {
+            return true;
         }
+        let _ = SetActiveWindow(hwnd);
+        let _ = SetFocus(Some(hwnd));
     }
-    holds_the_keyboard(hwnd)
+    let holds = holds_the_keyboard(hwnd);
+    crate::say!("the launcher was in front without the keyboard; it has it now: {holds}");
+    false
 }
 
 /// Whether `hwnd` is the window in front and the active window of its own

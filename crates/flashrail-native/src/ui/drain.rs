@@ -929,6 +929,26 @@ fn is_own_window(window: HWND) -> bool {
     owner != 0 && owner == unsafe { GetCurrentProcessId() }
 }
 
+/// How long after a take-back the launcher `raw` is looked at again for the keyboard it has in
+/// front only ([`flashrail_core::summon::take_the_keyboard_in_front`]), in milliseconds.
+const SETTLES_MS: [u64; 5] = [20, 60, 150, 300, 500];
+
+fn settle_the_keyboard(raw: isize, cx: &mut AsyncApp) {
+    flashrail_core::summon::take_the_keyboard_in_front(hwnd(raw));
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        for ms in SETTLES_MS {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(ms))
+                .await;
+            if !is_visible(raw) {
+                return;
+            }
+            flashrail_core::summon::take_the_keyboard_in_front(hwnd(raw));
+        }
+    })
+    .detach();
+}
+
 /// The view's update, or `None` when the window has gone or GPUI cannot be updated.
 fn with_view<R>(
     presenter: &Presenter,
@@ -6763,9 +6783,6 @@ impl Ops for Effects<'_> {
         let front = unsafe { GetForegroundWindow() };
         let in_front = front.0 as isize == raw;
         let shown = raw != 0 && is_visible(raw) && !in_front;
-        if raw != 0 && in_front {
-            flashrail_core::summon::take_the_keyboard_in_front(hwnd(raw));
-        }
         // The keyboard gone to one of Flashrail's own windows (its tray menu, the capture
         // overlay) is not the person going elsewhere: the launcher stays as it was, and nothing
         // is counted.
@@ -6780,6 +6797,7 @@ impl Ops for Effects<'_> {
             flashrail_core::say!(
                 "a program took the keyboard by itself; the launcher took it back"
             );
+            settle_the_keyboard(raw, self.cx);
             return false;
         }
         if self.presenter.brain.blurred(stamp) {
