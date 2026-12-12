@@ -677,7 +677,8 @@ pub fn row(
 }
 
 /// `Toggle` switch: crisp Spectral monochrome pill switch with high-contrast OFF
-/// track inset well and distinct disabled-ON vs disabled-OFF rendering (R1).
+/// track inset well and distinct disabled-ON vs disabled-OFF rendering (R1). Switched, its knob
+/// glides across and its colours cross over ([`Glide`]).
 pub fn toggle(
     id: impl Into<ElementId>,
     checked: bool,
@@ -685,83 +686,207 @@ pub fn toggle(
     tokens: &SettingsTokens,
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let cb = Rc::new(on_toggle);
+    let on_toggle: Rc<dyn Fn(bool, &mut Window, &mut App)> = Rc::new(on_toggle);
     let next = !checked;
     let kbd_focused = if disabled {
         false
     } else {
-        let cb_kbd = cb.clone();
+        let cb_kbd = on_toggle.clone();
         register_kbd_control(
             Some(Rc::new(move |window, cx| cb_kbd(next, window, cx))),
             None,
         )
     };
-
-    let (track, thumb, border, mut shadows) = if disabled && checked {
+    let (on, off) = if disabled {
         (
-            tokens.switch_on_track.opacity(0.35),
-            tokens.switch_on_thumb.opacity(0.85),
-            tokens.control_border,
-            Vec::new(),
-        )
-    } else if disabled {
-        (
-            tokens.switch_off_track.opacity(0.45),
-            tokens.text_muted.opacity(0.55),
-            tokens.control_border,
-            Vec::new(),
-        )
-    } else if checked {
-        (
-            tokens.switch_on_track,
-            tokens.switch_on_thumb,
-            tokens.switch_on_track,
-            Vec::new(),
+            SwitchFace {
+                track: tokens.switch_on_track.opacity(0.35),
+                knob: tokens.switch_on_thumb.opacity(0.85),
+                border: tokens.control_border,
+                well: 0.0,
+            },
+            SwitchFace {
+                track: tokens.switch_off_track.opacity(0.45),
+                knob: tokens.text_muted.opacity(0.55),
+                border: tokens.control_border,
+                well: 0.0,
+            },
         )
     } else {
-        let well_shadow = BoxShadow {
-            color: if tokens.light {
-                gpui_kit::hsla(0.0, 0.0, 0.0, 0.14)
-            } else {
-                gpui_kit::hsla(0.0, 0.0, 0.0, 0.38)
-            },
-            offset: point(px(0.0), px(1.0)),
-            blur_radius: px(2.0),
-            spread_radius: px(0.0),
-            inset: true,
-        };
         (
-            tokens.switch_off_track,
-            tokens.switch_off_thumb,
-            tokens.switch_off_border,
-            vec![well_shadow],
+            SwitchFace {
+                track: tokens.switch_on_track,
+                knob: tokens.switch_on_thumb,
+                border: tokens.switch_on_track,
+                well: 0.0,
+            },
+            SwitchFace {
+                track: tokens.switch_off_track,
+                knob: tokens.switch_off_thumb,
+                border: tokens.switch_off_border,
+                well: if tokens.light { 0.14 } else { 0.38 },
+            },
         )
     };
-    if kbd_focused {
-        shadows.extend(focus_ring_shadows(tokens));
+    Switch {
+        id: id.into(),
+        checked,
+        disabled,
+        on,
+        off,
+        ring: if kbd_focused {
+            focus_ring_shadows(tokens)
+        } else {
+            Vec::new()
+        },
+        on_toggle,
+    }
+}
+
+/// How long a switch takes to cross, in milliseconds.
+pub const SWITCH_MS: f32 = 200.0;
+/// The knob, how far it travels, and how much longer it is drawn half way across.
+pub const SWITCH_KNOB: f32 = 14.0;
+pub const SWITCH_TRAVEL: f32 = 16.0;
+pub const SWITCH_STRETCH: f32 = 3.0;
+
+/// Where a switch is between off (0) and on (1). It is drawn at rest the first time, and a
+/// change part way across goes back from where the knob was.
+pub struct Glide {
+    on: bool,
+    from: f32,
+    since: Option<std::time::Instant>,
+}
+
+impl Glide {
+    pub fn at_rest(on: bool) -> Glide {
+        Glide {
+            on,
+            from: if on { 1.0 } else { 0.0 },
+            since: None,
+        }
     }
 
-    div()
-        .id(id)
-        .w(px(36.0))
-        .h(px(20.0))
-        .rounded(px(10.0))
-        .bg(track)
-        .border_1()
-        .border_color(border)
-        .when(!shadows.is_empty(), |this| this.shadow(shadows))
-        .px(px(2.0))
-        .flex()
-        .items_center()
-        .when(checked, |this| this.justify_end())
-        .when(!checked, |this| this.justify_start())
-        .when(!disabled, |this| {
-            this.cursor_pointer()
-                .on_click(move |_: &ClickEvent, window, cx| {
-                    guard("settings toggle click", || cb(next, window, cx))
-                })
-        })
-        .child(div().w(px(14.0)).h(px(14.0)).rounded(px(7.0)).bg(thumb))
+    /// The place at `now` for a switch that is `on`, and whether it is still moving; `reduced`,
+    /// it is across at once.
+    pub fn step(&mut self, on: bool, now: std::time::Instant, reduced: bool) -> (f32, bool) {
+        if on != self.on {
+            self.from = self.place(now);
+            self.on = on;
+            self.since = Some(now);
+        }
+        let across = |since: std::time::Instant| {
+            now.saturating_duration_since(since).as_secs_f32() * 1000.0 >= SWITCH_MS
+        };
+        if reduced || self.since.is_some_and(across) {
+            self.since = None;
+        }
+        (self.place(now), self.since.is_some())
+    }
+
+    fn place(&self, now: std::time::Instant) -> f32 {
+        let target = if self.on { 1.0 } else { 0.0 };
+        match self.since {
+            Some(since) => {
+                let t = now.saturating_duration_since(since).as_secs_f32() * 1000.0 / SWITCH_MS;
+                let eased = flashrail_core::launcher::motion::cubic_out(t.clamp(0.0, 1.0));
+                self.from + (target - self.from) * eased
+            }
+            None => target,
+        }
+    }
+}
+
+/// One end of a switch: its colours, and how dark the well its track is sunk in.
+#[derive(Clone, Copy)]
+struct SwitchFace {
+    track: Hsla,
+    knob: Hsla,
+    border: Hsla,
+    well: f32,
+}
+
+struct Switch {
+    id: ElementId,
+    checked: bool,
+    disabled: bool,
+    on: SwitchFace,
+    off: SwitchFace,
+    ring: Vec<BoxShadow>,
+    on_toggle: Rc<dyn Fn(bool, &mut Window, &mut App)>,
+}
+
+impl IntoElement for Switch {
+    type Element = gpui_kit::ViewElement<Self>;
+
+    fn into_element(self) -> Self::Element {
+        gpui_kit::ViewElement::new(self)
+    }
+}
+
+impl gpui_kit::RenderOnce for Switch {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Switch {
+            id,
+            checked,
+            disabled,
+            on,
+            off,
+            ring: mut shadows,
+            on_toggle,
+        } = self;
+        let now = cx.background_executor().now();
+        let reduced = cx.reduce_motion();
+        let glide = window.use_keyed_state(id.clone(), cx, |_, _| Glide::at_rest(checked));
+        let (place, moving) = glide.update(cx, |glide, _| glide.step(checked, now, reduced));
+        if moving {
+            window.request_animation_frame();
+        }
+        let between = |off: Hsla, on: Hsla| crate::ui::glaze::mixed(off, on, place);
+        let well = off.well + (on.well - off.well) * place;
+        if well > 0.0 {
+            shadows.insert(
+                0,
+                BoxShadow {
+                    color: gpui_kit::hsla(0.0, 0.0, 0.0, well),
+                    offset: point(px(0.0), px(1.0)),
+                    blur_radius: px(2.0),
+                    spread_radius: px(0.0),
+                    inset: true,
+                },
+            );
+        }
+        let stretch = SWITCH_STRETCH * 4.0 * place * (1.0 - place);
+        let name = format!("switch-knob-{id}");
+        div()
+            .id(id)
+            .w(px(36.0))
+            .h(px(20.0))
+            .rounded(px(10.0))
+            .bg(between(off.track, on.track))
+            .border_1()
+            .border_color(between(off.border, on.border))
+            .when(!shadows.is_empty(), |this| this.shadow(shadows))
+            .px(px(2.0))
+            .flex()
+            .items_center()
+            .when(!disabled, |this| {
+                this.cursor_pointer()
+                    .on_click(move |_: &ClickEvent, window, cx| {
+                        guard("settings toggle click", || on_toggle(!checked, window, cx))
+                    })
+            })
+            .child(
+                div()
+                    .debug_selector(move || name.clone())
+                    .flex_none()
+                    .ml(px((SWITCH_TRAVEL - stretch) * place))
+                    .w(px(SWITCH_KNOB + stretch))
+                    .h(px(SWITCH_KNOB))
+                    .rounded(px(SWITCH_KNOB / 2.0))
+                    .bg(between(off.knob, on.knob)),
+            )
+    }
 }
 
 /// One option inside a [`segmented`] control.
@@ -2466,6 +2591,29 @@ pub fn empty_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A switch is drawn at rest, crosses in [`SWITCH_MS`], goes back from where it was when it
+    /// is switched again part way, and is across at once with motion reduced.
+    #[test]
+    fn a_switch_glides_across_and_back_without_a_jump() {
+        let start = std::time::Instant::now();
+        let after = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let mut glide = Glide::at_rest(false);
+        assert_eq!(glide.step(false, start, false), (0.0, false));
+        assert_eq!(glide.step(true, start, false), (0.0, true));
+        let (part, moving) = glide.step(true, after(50), false);
+        assert!(moving && part > 0.3 && part < 0.9, "{part}");
+        let (back, moving) = glide.step(false, after(50), false);
+        assert!(
+            moving && (back - part).abs() < 0.001,
+            "{part} jumped to {back}"
+        );
+        assert_eq!(
+            glide.step(false, after(50 + SWITCH_MS as u64), false),
+            (0.0, false)
+        );
+        assert_eq!(glide.step(true, after(400), true), (1.0, false));
+    }
 
     #[test]
     fn windows_keycaps_never_emit_macos_symbols() {
