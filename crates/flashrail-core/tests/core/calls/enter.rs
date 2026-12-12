@@ -147,7 +147,7 @@ fn open() {
 
     let store = run(row("flashrail:store", "builtin", "Extension Store", ""))
         .expect("Extension Store opens natively");
-    assert_eq!(store.follow, Follow::OpenStore { updates: false });
+    assert_eq!(store.follow, Follow::OpenStore { updates: false, widgets: false });
 
     let store_upd = run(row(
         "flashrail:store-updates",
@@ -156,7 +156,14 @@ fn open() {
         "",
     ))
     .expect("Extension Store updates opens natively");
-    assert_eq!(store_upd.follow, Follow::OpenStore { updates: true });
+    assert_eq!(store_upd.follow, Follow::OpenStore { updates: true, widgets: false });
+
+    let widget_store = run(row("flashrail:store-widgets", "builtin", "Widget Store", ""))
+        .expect("the Widget Store opens natively");
+    assert_eq!(
+        widget_store.follow,
+        Follow::OpenStore { updates: false, widgets: true }
+    );
 
     let clipboard = run(row(
         "flashrail:clipboard",

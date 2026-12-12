@@ -609,6 +609,10 @@ pub struct Category {
     pub mark: &'static str,
 }
 
+/// The filter for extensions that put widgets in the launcher's row: listed first among the
+/// categories, though no listing carries it.
+pub const WIDGETS_CATEGORY: &str = "Widgets";
+
 /// The mark for a store category, by the name Raycast gives it.
 ///
 /// Raycast's store draws an icon beside each category and does not publish
@@ -618,6 +622,7 @@ pub struct Category {
 /// nothing, so a new one Raycast adds is still marked as a category.
 pub fn category_mark(name: &str) -> &'static str {
     match name.trim() {
+        WIDGETS_CATEGORY => "AppWindowGrid2x2",
         "Productivity" => "Rocket",
         "Developer Tools" => "Code",
         "Web" => "Globe",
@@ -761,6 +766,8 @@ pub fn browse(
         }
     }
 
+    let with_widgets = listings.iter().filter(|it| !it.widgets.is_empty()).count();
+
     let mut updates = 0;
     let mut hidden = 0;
     let mut scored: Vec<(
@@ -814,7 +821,12 @@ pub fn browse(
             continue;
         }
         if let Some(wanted) = &query.category {
-            if !listing.categories.iter().any(|it| it == wanted) {
+            let held = if wanted == WIDGETS_CATEGORY {
+                !listing.widgets.is_empty()
+            } else {
+                listing.categories.iter().any(|it| it == wanted)
+            };
+            if !held {
                 continue;
             }
         }
@@ -887,8 +899,10 @@ pub fn browse(
 
     Browse {
         rows,
-        categories: categories
+        categories: (with_widgets > 0)
+            .then_some((WIDGETS_CATEGORY, with_widgets))
             .into_iter()
+            .chain(categories)
             .map(|(name, count)| Category {
                 name: name.to_string(),
                 count,
@@ -965,7 +979,13 @@ fn best_match(
         return named;
     }
 
-    contains_fold(&listing.description, lowered).then_some(crate::registry::MatchClass::Elsewhere)
+    let about_widgets = !listing.widgets.is_empty()
+        && (lowered.starts_with("widget") || "widgets".starts_with(lowered) && lowered.len() >= 3);
+    let in_widget = listing.widgets.iter().any(|widget| {
+        contains_fold(&widget.title, lowered) || contains_fold(&widget.description, lowered)
+    });
+    (about_widgets || in_widget || contains_fold(&listing.description, lowered))
+        .then_some(crate::registry::MatchClass::Elsewhere)
 }
 
 // -------------------------------------------------------------------- state
@@ -1213,7 +1233,7 @@ mod tests {
         let used = [
             "Productivity", "Developer Tools", "Web", "Applications", "Fun", "Data", "Media",
             "AI Extensions", "Documentation", "Other", "Finance", "System", "Design Tools",
-            "Communication", "News", "Security",
+            "Communication", "News", "Security", WIDGETS_CATEGORY,
         ];
         let mut marks = std::collections::HashSet::new();
         for name in used {
@@ -1252,6 +1272,50 @@ mod tests {
 
     fn nothing(_: &str) -> Option<Origin> {
         None
+    }
+
+    fn with_widget(name: &str, widget: &str) -> Listing {
+        let mut one = listing(name, name, 1);
+        one.widgets = vec![ListedWidget {
+            name: "w".to_string(),
+            title: widget.to_string(),
+            description: "Your plan at a glance".to_string(),
+        }];
+        one
+    }
+
+    /// Somebody looking for widgets finds them: a filter that lists every extension with one,
+    /// first among the categories, and a search that reads widget names and the word itself.
+    #[test]
+    fn widgets_can_be_found_by_filter_and_by_search() {
+        let listings = [
+            listing("notes", "Notes", 50),
+            with_widget("quota", "Quota"),
+            with_widget("spotify", "Now Playing"),
+        ];
+        let names = |out: &Browse| out.rows.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+
+        let all = browse(&listings, &[], nothing, &Query::default(), 0);
+        assert_eq!(all.categories[0].name, WIDGETS_CATEGORY);
+        assert_eq!(all.categories[0].count, 2);
+
+        let filtered = Query {
+            category: Some(WIDGETS_CATEGORY.to_string()),
+            ..Query::default()
+        };
+        let mut shown = names(&browse(&listings, &[], nothing, &filtered, 0));
+        shown.sort();
+        assert_eq!(shown, ["quota", "spotify"]);
+
+        for typed in ["widget", "widgets", "wid", "now playing", "at a glance"] {
+            let query = Query {
+                text: typed.to_string(),
+                ..Query::default()
+            };
+            let found = names(&browse(&listings, &[], nothing, &query, 0));
+            assert!(!found.contains(&"notes".to_string()), "{typed}: {found:?}");
+            assert!(!found.is_empty(), "{typed} finds a widget");
+        }
     }
 
     /// The trap that would 404 every renamed extension.

@@ -1176,3 +1176,16 @@ fn enter_on_an_installed_listing_puts_its_widget_in_the_launcher(cx: &mut TestAp
         .read_with(launcher.cx, |view, _| view.status().to_string());
     assert_eq!(said, "Added Quota to the launcher");
 }
+
+#[gpui::test]
+fn the_widget_store_opens_on_the_extensions_that_bring_widgets(cx: &mut TestAppContext) {
+    let brain = Arc::new(FakeBrain::new());
+    let mut launcher = open_over(cx, brain);
+    summon(&mut launcher, Summon::Run("flashrail:store-widgets".into()));
+    launcher.cx.run_until_parked();
+    let category = launcher.view.read_with(launcher.cx, |view, _| match view.mode() {
+        LauncherMode::Store(store) => store.category.clone(),
+        _ => None,
+    });
+    assert_eq!(category.as_deref(), Some(flashrail_core::store::WIDGETS_CATEGORY));
+}

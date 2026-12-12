@@ -766,14 +766,34 @@ impl LauncherView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_store_on(updates, false, window, cx);
+    }
+
+    /// Opens the store on its updates, or on the extensions that come with `widgets`.
+    pub(crate) fn open_store_on(
+        &mut self,
+        updates: bool,
+        widgets: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.leave_current_mode(window, cx);
         self.panel = None;
         self.not_drawn = None;
         self.status.clear();
-        self.mode = LauncherMode::Store(StoreState::new(updates));
+        let mut state = StoreState::new(updates);
+        if widgets {
+            state.category = Some(flashrail_core::store::WIDGETS_CATEGORY.to_string());
+        }
+        self.mode = LauncherMode::Store(state);
+        let placeholder = if widgets {
+            "Search widgets..."
+        } else {
+            "Search the extension store..."
+        };
         self.field.update(cx, |field, cx| {
             field.set_value("", window, cx);
-            field.set_placeholder("Search the extension store...", window, cx);
+            field.set_placeholder(placeholder, window, cx);
             field.focus(window, cx);
         });
         self.store_reload_prefs_and_browse(cx);

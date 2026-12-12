@@ -2314,6 +2314,10 @@ impl LauncherView {
                 self.open_store(true, window, cx);
                 return;
             }
+            "flashrail:store-widgets" => {
+                self.open_store_on(false, true, window, cx);
+                return;
+            }
             "flashrail:ask" => {
                 self.brain
                     .open_ask(flashrail_core::commands::ai::AskOpen::Default);
@@ -5186,7 +5190,9 @@ impl LauncherView {
             ),
             Follow::OpenSaveWorkspace => self.open_save_workspace(window, cx),
             Follow::OpenWidgets => self.open_widgets(window, cx),
-            Follow::OpenStore { updates } => self.open_store(updates, window, cx),
+            Follow::OpenStore { updates, widgets } => {
+                self.open_store_on(updates, widgets, window, cx)
+            }
             Follow::OpenExtension(launch) => self.open_extension(launch, window, cx),
             Follow::FillQuicklink { id, title, link } => {
                 self.open_quicklink_prompt(id, title, link, window, cx)

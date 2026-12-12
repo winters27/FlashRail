@@ -268,8 +268,9 @@ pub enum Enter {
     SaveWorkspace,
     /// Opens the embedded Widgets board inside the launcher.
     Widgets,
-    /// Opens the embedded Extension Store inside the launcher.
-    Store { updates: bool },
+    /// Opens the embedded Extension Store inside the launcher: on its updates, or on the
+    /// extensions that come with widgets.
+    Store { updates: bool, widgets: bool },
     /// Opens the standalone AI Chat window.
     OpenAsk,
     /// Opens the standalone AI Chat window focused on saved conversations.
@@ -389,8 +390,9 @@ pub fn enter(row: &Row) -> Enter {
         "flashrail:controls" => return Enter::WindowControls,
         "flashrail:save-workspace" => return Enter::SaveWorkspace,
         "flashrail:widgets" => return Enter::Widgets,
-        "flashrail:store" => return Enter::Store { updates: false },
-        "flashrail:store-updates" => return Enter::Store { updates: true },
+        "flashrail:store" => return Enter::Store { updates: false, widgets: false },
+        "flashrail:store-updates" => return Enter::Store { updates: true, widgets: false },
+        "flashrail:store-widgets" => return Enter::Store { updates: false, widgets: true },
         "flashrail:ask" => return Enter::OpenAsk,
         "flashrail:conversations" => return Enter::OpenConversations,
         "flashrail:capture-area" => return Enter::Capture(Capture::Area),
@@ -1258,11 +1260,15 @@ mod tests {
         assert_eq!(enter(&of("flashrail:widgets", "builtin")), Enter::Widgets);
         assert_eq!(
             enter(&of("flashrail:store", "builtin")),
-            Enter::Store { updates: false }
+            Enter::Store { updates: false, widgets: false }
         );
         assert_eq!(
             enter(&of("flashrail:store-updates", "builtin")),
-            Enter::Store { updates: true }
+            Enter::Store { updates: true, widgets: false }
+        );
+        assert_eq!(
+            enter(&of("flashrail:store-widgets", "builtin")),
+            Enter::Store { updates: false, widgets: true }
         );
         assert_eq!(enter(&of("x", "script")), Enter::Script);
         assert_eq!(enter(&of("x", "script-arg")), Enter::Script);

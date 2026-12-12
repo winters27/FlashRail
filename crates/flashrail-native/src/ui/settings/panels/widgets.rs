@@ -91,7 +91,7 @@ fn extension_section(
             None,
             None,
             "None installed",
-            Some("Extensions from the Store that come with widgets add them here.".into()),
+            Some("Find widgets in the launcher: type Widget Store.".into()),
             div().into_any_element(),
             narrow,
             false,

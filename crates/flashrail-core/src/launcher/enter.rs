@@ -49,7 +49,7 @@ pub enum Follow {
     /// Open the embedded Widgets board inside the launcher.
     OpenWidgets,
     /// Open the embedded Extension Store inside the launcher.
-    OpenStore { updates: bool },
+    OpenStore { updates: bool, widgets: bool },
     /// Open a running Raycast extension view inside the launcher.
     OpenExtension(ExtensionLaunch),
     /// Borrow the search field to fill a quicklink's `{query}` placeholder.
@@ -377,9 +377,9 @@ pub async fn open(core: &'static Core, row: Row, query: String) -> Result<Opened
             count(core, &row, &query, true).await;
             Ok(Opened::said(String::new(), Follow::OpenWidgets))
         }
-        Enter::Store { updates } => {
+        Enter::Store { updates, widgets } => {
             count(core, &row, &query, true).await;
-            Ok(Opened::said(String::new(), Follow::OpenStore { updates }))
+            Ok(Opened::said(String::new(), Follow::OpenStore { updates, widgets }))
         }
         Enter::OpenAsk => {
             count(core, &row, &query, true).await;
