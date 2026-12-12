@@ -425,7 +425,7 @@ pub type RowOffsets = Rc<RefCell<HashMap<RowAnchor, f32>>>;
 /// deferred popover attaches cleanly to the trigger without clipping.
 pub type TriggerBounds = Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>;
 
-/// `Section` container: elevated `#1F1F25` group surface with `1 px` border,
+/// `Section` container: elevated `#1F1F21` group surface with `1 px` border,
 /// `1 px` inset top bevel, topic separation, and `1 px` inset row hairlines.
 pub fn section(
     title: impl Into<SharedString>,

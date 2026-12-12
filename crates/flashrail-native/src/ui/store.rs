@@ -483,16 +483,16 @@ struct LightboxPalette {
 
 fn lightbox_palette(colours: &RowColours) -> LightboxPalette {
     let scrim: Hsla = if colours.light {
-        gpui_kit::rgb(0x141418).into()
+        gpui_kit::rgb(0x141416).into()
     } else {
-        gpui_kit::rgb(0x101013).into()
+        gpui_kit::rgb(0x101012).into()
     };
     let nav_ink: Hsla = gpui_kit::rgb(0xF5F5F7).into();
     LightboxPalette {
         scrim,
-        stage_bg: gpui_kit::rgb(0x141418).into(),
+        stage_bg: gpui_kit::rgb(0x141416).into(),
         stage_border: nav_ink.opacity(0.16),
-        card_bg: gpui_kit::rgb(0x1C1C21).into(),
+        card_bg: gpui_kit::rgb(0x1C1C1E).into(),
         card_border: nav_ink.opacity(0.14),
         card_text: nav_ink,
         card_meta: nav_ink.opacity(0.70),

@@ -228,7 +228,7 @@ fn render_theme_card(
             t.section_bg
         }
     } else if selected {
-        gpui_kit::rgb(0x25252B).into()
+        gpui_kit::rgb(0x252527).into()
     } else if is_hovered {
         t.control_hover
     } else {

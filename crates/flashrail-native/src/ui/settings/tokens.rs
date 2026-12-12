@@ -167,62 +167,62 @@ impl SettingsTokens {
             frosted,
 
             // Calibrated smoked obsidian-graphite ladder (R1): clean elevation step
-            // from sidebar (#141418) -> canvas (#17171C) -> section tray (#1F1F25),
+            // from sidebar (#141416) -> canvas (#171719) -> section tray (#1F1F21),
             // scaling translucency smoothly with `glass_strength` (1.0 -> default frost, 0.0 -> solid).
             window_bg: if frosted {
-                hex_alpha(0x141418, 1.0 - 0.06 * g)
+                hex_alpha(0x141416, 1.0 - 0.06 * g)
             } else {
-                hex(0x141418)
+                hex(0x141416)
             },
             sidebar_bg: if frosted {
-                hex_alpha(0x141418, 1.0 - 0.10 * g)
+                hex_alpha(0x141416, 1.0 - 0.10 * g)
             } else {
-                hex(0x141418)
+                hex(0x141416)
             },
-            drawer_bg: hex(0x18181D),
-            sidebar_border: hex(0x27272E),
+            drawer_bg: hex(0x18181A),
+            sidebar_border: hex(0x272729),
             canvas_bg: if frosted {
-                hex_alpha(0x17171C, 1.0 - 0.02 * g)
+                hex_alpha(0x171719, 1.0 - 0.02 * g)
             } else {
-                hex(0x17171C)
+                hex(0x171719)
             },
-            section_bg: hex(0x1F1F25),
-            section_border: hex(0x2E2E36),
+            section_bg: hex(0x1F1F21),
+            section_border: hex(0x2E2E30),
             row_hairline: hsla(0., 0., 1., 0.055),
-            row_highlight: hex_alpha(0xF2F2F5, 0.11),
-            disclosure_bg: hex(0x1B1B20),
+            row_highlight: hex_alpha(0xF2F2F4, 0.11),
+            disclosure_bg: hex(0x1B1B1D),
 
-            control_bg: hex(0x27272E),
-            control_hover: hex(0x303038),
-            control_pressed: hex(0x383842),
+            control_bg: hex(0x272729),
+            control_hover: hex(0x303032),
+            control_pressed: hex(0x38383A),
             control_border: hsla(0., 0., 1., 0.085),
             control_border_lit: hsla(0., 0., 1., 0.16),
-            segmented_track: hex(0x27272E),
-            segmented_active_bg: hex(0x383842),
+            segmented_track: hex(0x272729),
+            segmented_active_bg: hex(0x38383A),
             segmented_active_border: hsla(0., 0., 0., 0.),
-            popover_bg: hex(0x232329),
-            popover_border: hex(0x36363F),
+            popover_bg: hex(0x232325),
+            popover_border: hex(0x363638),
             popover_shadow: hsla(0., 0., 0., 0.62),
             drawer_scrim: hex_alpha(0x09090B, 0.42),
 
-            nav_hover: hex(0x1E1E24),
-            nav_active: hex(0x26262C),
-            nav_pill: hex(0xF2F2F5),
+            nav_hover: hex(0x1E1E20),
+            nav_active: hex(0x262628),
+            nav_pill: hex(0xF2F2F4),
 
-            accent: hex(0xF2F2F5),
-            accent_text: hex(0x141418),
-            switch_on_track: hex(0xE4E4E7),
-            switch_on_thumb: hex(0x141418),
-            switch_off_track: hex(0x2E2E36),
-            switch_off_border: hex(0x5A5A63),
-            switch_off_thumb: hex(0xB2B2BA),
-            switch_disabled_track: hex(0x24242B),
+            accent: hex(0xF2F2F4),
+            accent_text: hex(0x141416),
+            switch_on_track: hex(0xE4E4E6),
+            switch_on_thumb: hex(0x141416),
+            switch_off_track: hex(0x2E2E30),
+            switch_off_border: hex(0x5A5A5C),
+            switch_off_thumb: hex(0xB2B2B4),
+            switch_disabled_track: hex(0x242426),
 
-            text_primary: hex(0xF2F2F5),
-            text_secondary: hex(0xB6B6BE),
-            text_muted: hex(0x9A9AA2),
+            text_primary: hex(0xF2F2F4),
+            text_secondary: hex(0xB2B2B8),
+            text_muted: hex(0xA4A4AA),
 
-            focus_ring: hex_alpha(0xF2F2F5, 0.85),
+            focus_ring: hex_alpha(0xF2F2F4, 0.85),
             focus_left: if full {
                 hex_alpha(0x7FE7FF, 0.22)
             } else {
@@ -234,8 +234,8 @@ impl SettingsTokens {
                 hsla(0., 0., 0., 0.)
             },
 
-            keycap_bg: hex(0x27272E),
-            keycap_border: hex(0x3B3B45),
+            keycap_bg: hex(0x272729),
+            keycap_border: hex(0x3B3B3D),
             keycap_text: hex(0xDDDDE4),
             top_bevel: hsla(0., 0., 1., 0.09),
             keycap_bevel: hsla(0., 0., 1., 0.16),
@@ -250,7 +250,7 @@ impl SettingsTokens {
             success_accent: hex(0x22C55E),
             success_text: hex(0x86EFAC),
             success_fill: hex(0x112418),
-            info_dot: hex(0xE4E4E7),
+            info_dot: hex(0xE4E4E6),
             close_hover: hex(0xC42B1C),
         }
     }
@@ -561,6 +561,53 @@ mod tests {
                 assert!(
                     contrast(t.success_text, t.success_fill) >= 4.5,
                     "{theme_choice:?} success_text on success_fill < 4.5:1"
+                );
+            }
+        }
+    }
+
+    /// Spectral's Settings greys are as neutral as the launcher's surfaces (`--surface: #111113`):
+    /// red and green equal, blue at most 2 above them, so the window does not read blue beside it.
+    #[test]
+    fn spectral_settings_greys_are_neutral_like_the_launcher() {
+        let look = Look::of(&Appearance {
+            theme: Theme::Spectral,
+            ..Appearance::default()
+        });
+        for frosted in [false, true] {
+            let t = SettingsTokens::of(&look, frosted);
+            let greys = [
+                ("window_bg", t.window_bg),
+                ("sidebar_bg", t.sidebar_bg),
+                ("drawer_bg", t.drawer_bg),
+                ("sidebar_border", t.sidebar_border),
+                ("canvas_bg", t.canvas_bg),
+                ("section_bg", t.section_bg),
+                ("section_border", t.section_border),
+                ("disclosure_bg", t.disclosure_bg),
+                ("control_bg", t.control_bg),
+                ("control_hover", t.control_hover),
+                ("control_pressed", t.control_pressed),
+                ("segmented_track", t.segmented_track),
+                ("segmented_active_bg", t.segmented_active_bg),
+                ("popover_bg", t.popover_bg),
+                ("popover_border", t.popover_border),
+                ("nav_hover", t.nav_hover),
+                ("nav_active", t.nav_active),
+                ("switch_off_track", t.switch_off_track),
+                ("switch_off_border", t.switch_off_border),
+                ("switch_off_thumb", t.switch_off_thumb),
+                ("switch_disabled_track", t.switch_disabled_track),
+                ("keycap_bg", t.keycap_bg),
+                ("keycap_border", t.keycap_border),
+            ];
+            for (name, grey) in greys {
+                let c = grey.to_rgb();
+                let [r, g, b] = [c.r, c.g, c.b].map(|v| (v * 255.0).round() as i32);
+                assert!(
+                    r == g && (0..=2).contains(&(b - r)),
+                    "{name} ({r}, {g}, {b}) leans blue by {} (frosted {frosted})",
+                    b - r.max(g)
                 );
             }
         }

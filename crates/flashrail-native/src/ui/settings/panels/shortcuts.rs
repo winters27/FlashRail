@@ -431,12 +431,12 @@ fn render_keymap(view: &SettingsView, cx: &mut Context<SettingsView>) -> Div {
     let bound_bg: gpui_kit::Hsla = if t.light {
         gpui_kit::rgb(0xE4E6EC).into()
     } else {
-        gpui_kit::rgb(0x34343D).into()
+        gpui_kit::rgb(0x343436).into()
     };
     let unbound_ink: gpui_kit::Hsla = if t.light {
         t.text_secondary
     } else {
-        gpui_kit::rgb(0xA4A4AE).into()
+        gpui_kit::rgb(0xA4A4AA).into()
     };
 
     let selected_key = view.panels.keymap_selected_key.clone();
