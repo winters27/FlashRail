@@ -1,4 +1,4 @@
-// Modified for Flashrail: H17. Pristine and patched hashes are in vendor/gpui.json.
+// Modified for Flashrail: H17, H18. Pristine and patched hashes are in vendor/gpui.json.
 use std::{
     slice,
     sync::{Arc, OnceLock},
@@ -1040,7 +1040,9 @@ impl DirectXRenderPipelines {
 impl DirectComposition {
     pub fn new(dxgi_device: &IDXGIDevice, hwnd: HWND) -> Result<Self> {
         let comp_device = get_comp_device(dxgi_device)?;
-        let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, false) }?;
+        // H18: the top of the window's two composition targets, so a window may lay Windows'
+        // host backdrop (a WinRT `DesktopWindowTarget`) in the bottom one, under what GPUI draws.
+        let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, true) }?;
         let comp_visual = unsafe { comp_device.CreateVisual() }?;
 
         Ok(Self {

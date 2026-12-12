@@ -1,0 +1,10 @@
+# H18: GPUI's composition target is the window's top one, leaving the bottom one free for a backdrop under it. Applied by scripts/vendor-gpui.mjs in the order H1, H2, H3, H4, H5, H6, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18.
+
+@@@ crate=gpui-pre-windows file=src/directx_renderer.rs
+<<<<<<< old
+        let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, false) }?;
+=======
+        // H18: the top of the window's two composition targets, so a window may lay Windows'
+        // host backdrop (a WinRT `DesktopWindowTarget`) in the bottom one, under what GPUI draws.
+        let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, true) }?;
+>>>>>>> new

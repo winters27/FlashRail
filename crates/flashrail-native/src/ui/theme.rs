@@ -858,8 +858,8 @@ mod tests {
     }
 
     /// Spectral's smoked glass keeps its inks readable over any desktop. The glass lies over
-    /// Windows' acrylic sheet, which reads as measured over a white and a black desktop
-    /// (`SHEET_OVER_WHITE`, `SHEET_OVER_BLACK`); the upper light adds its white where it falls.
+    /// Windows' host backdrop, the desktop blurred and unlifted, so over a white and a black
+    /// desktop it reads white and black (`SHEET_OVER_WHITE`, `SHEET_OVER_BLACK`); the upper light adds its white where it falls.
     /// Titles, the secondary words, a
     /// heading and the prompt hold at least 4.5:1 on the glass, each under the most light that
     /// falls on it, and the secondary words on the selected slab; for the glass Brandon picked with

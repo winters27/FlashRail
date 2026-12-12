@@ -57,6 +57,11 @@ zeno = "=0.3.3"
 # Constructs RenderImage frames straight from BGRA bytes without PNG round-trips.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp", "webp", "gif", "tiff", "ico"] }
 windows = { version = "0.62.2", features = [
+    "Foundation",
+    "System",
+    "UI_Composition",
+    "UI_Composition_Desktop",
+    "UI_ViewManagement",
     "Win32_Foundation",
     "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dwm",
@@ -70,6 +75,8 @@ windows = { version = "0.62.2", features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Variant",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Composition",
     "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
     "Win32_UI_Input",
@@ -82,6 +89,8 @@ windows = { version = "0.62.2", features = [
 # Named directly for `#[implement]` in the accessibility provider, at the version the
 # `windows` crate itself uses, so the two are one type.
 windows-core = "0.62.2"
+# Composition's vector type, which `windows` takes from this crate, at the version it uses.
+windows-numerics = "0.3.1"
 
 [dev-dependencies]
 # GPUI itself with its test platform, for the headless view tests (tests/views): the launcher's

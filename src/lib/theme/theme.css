@@ -1602,12 +1602,12 @@
   --spectral-magenta: #ff7ad9;
   --spectral-amber: #ffc46b;
   --spectral-red: #ff7a66;
-  /* The material (brief 2, section 10). Windows' acrylic blurs the desktop
-     and takes no strength for it; the page lays the smoked glass over its
-     sheet, the light at the top bevel's head and its weaker reflection at
+  /* The material (brief 2, section 10). In the native launcher Windows' host
+     backdrop blurs the desktop under the page, with no strength to set and no
+     luminosity layer; the page lays the smoked glass over it, the light at the top bevel's head and its weaker reflection at
      the bottom, grain only inside that light, the bevel's run and fringe. */
   --glass-tint: #0e0e10;
-  --glass-opacity: 0.72;
+  --glass-opacity: 0.85;
   --light-intensity: 0.11;
   --light-position: 0.5;
   --light-spread: 250px;

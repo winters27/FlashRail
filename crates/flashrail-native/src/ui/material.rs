@@ -1,11 +1,11 @@
 //! Spectral's optical material (brief 2, section 10): the tokens its six layers are drawn from,
 //! and where its light falls.
 //!
-//! 1. **The native backdrop**: Windows' acrylic, its blur of what is behind the window
-//!    (`Theme::material`). Windows takes no strength for it ([`BACKDROP_BLUR`]), and lays a
-//!    luminosity layer of its own ([`SHEET_OVER_BLACK`], [`SHEET_OVER_WHITE`]).
-//! 2. **Smoked glass**: [`Glass`], the page's own fill over that sheet, dense enough to take
-//!    the sheet's lift back out of a dark desktop, smooth, with no grain.
+//! 1. **The native backdrop**: Windows' host backdrop, its blur of what is behind the window,
+//!    in the window's bottom composition layer (`ui::host_backdrop`). Windows takes no strength
+//!    for it ([`BACKDROP_BLUR`]) and lifts nothing ([`SHEET_OVER_BLACK`], [`SHEET_OVER_WHITE`]).
+//! 2. **Smoked glass**: [`Glass`], the page's own fill over that sheet, dense enough that the
+//!    inks read over a white desktop, smooth, with no grain.
 //! 3. **Directional light**: [`Light`], soft white falling from the top bevel's head into the
 //!    glass ([`spill`]), and a much weaker reflection rising from the bottom bevel
 //!    ([`reflection`]).
@@ -74,32 +74,30 @@ pub struct Material {
     pub radii: Radii,
 }
 
-/// Layer 1's blur strength: Windows' acrylic (`DWMWA_SYSTEMBACKDROP_TYPE`) takes a kind and no
-/// radius, and its composition blur's accent policy a state, flags and a tint, so the blur is
-/// fixed.
+/// Layer 1's blur strength: Windows' host backdrop is blurred by DWM and takes no radius, so the
+/// blur is fixed.
 pub const BACKDROP_BLUR: Option<f32> = None;
 
-/// The acrylic sheet's luma over a black and over a white desktop, read from the display with
-/// the launcher active (2026-11-26, build 26300, dark mode): its luminosity layer lifts black
-/// to 54 and holds white to 146, and a near-black navy (#0D1220) reads (55, 60, 74).
-pub const SHEET_OVER_BLACK: f32 = 54.0;
-pub const SHEET_OVER_WHITE: f32 = 146.0;
+/// The host backdrop's luma over a black and over a white desktop: the desktop blurred, with no
+/// luminosity layer, so black stays black and white stays white.
+pub const SHEET_OVER_BLACK: f32 = 0.0;
+pub const SHEET_OVER_WHITE: f32 = 255.0;
 
 /// Three strengths of the glass, lightest to darkest. The one drawn ([`GLASS_PICK`]) keeps every
-/// ink at 4.5:1 over a white and a black window under the drawn light; at 0.72 the closest are
-/// the prompt in `--text-3` and a source in `--text-2` on the selected slab.
+/// ink at 4.5:1 over a white and a black window under the drawn light; at 0.85 the closest are
+/// the prompt in `--text-3` and a source in `--text-2` on the selected slab (4.65:1).
 pub const GLASS: [Glass; 3] = [
     Glass {
         tint: 0x111113,
-        opacity: 0.68,
+        opacity: 0.80,
     },
     Glass {
         tint: 0x0e0e10,
-        opacity: 0.72,
+        opacity: 0.85,
     },
     Glass {
         tint: 0x0b0b0d,
-        opacity: 0.80,
+        opacity: 0.90,
     },
 ];
 
@@ -126,8 +124,8 @@ pub const LIGHT: [Light; 3] = [
 ];
 
 /// The strengths drawn, as Brandon picked them from the shots (D286): the middle glass and the
-/// brightest, broadest light. At 0.72 over a quarter of the acrylic shows through the glass, and
-/// the light is soft enough to let the desktop read through where it falls.
+/// brightest, broadest light. At 0.85 the glass passes 15% of the desktop's range (acrylic's lift
+/// left 10% at 0.72), and the light is soft enough to let it read through where it falls.
 pub const GLASS_PICK: usize = 1;
 pub const LIGHT_PICK: usize = 2;
 

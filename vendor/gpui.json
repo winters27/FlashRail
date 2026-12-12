@@ -17,7 +17,8 @@
     "H14",
     "H15",
     "H16",
-    "H17"
+    "H17",
+    "H18"
   ],
   "crates": [
     {
@@ -639,7 +640,7 @@
         },
         "src/directx_renderer.rs": {
           "pristine": "d38ea8338ba50d36f0f362204e25fb52c52baf15b3d8c12ce08ba37378534690",
-          "patched": "1354406151519d61a100ab9389fe49c2c446f847b2c8dfc48da1b3c380f628a0"
+          "patched": "9123a2be61945e8ecdff1a4d5f2e6bfc80b2038e6b15b6cc31dfbe4efed03f34"
         },
         "src/dispatcher.rs": {
           "pristine": "a24daa0105ceadc2a4d50f0d1afab5a4af441a6a1254412d9811a04095f8cdd4",
@@ -1604,6 +1605,14 @@
       "kind": "replace",
       "old": "const BUFFER_COUNT: usize = 3;\n",
       "new": "const BUFFER_COUNT: usize = 3;\n/// H17: the step a composition swap chain's buffers are sized in, in device pixels.\nconst BUFFER_STEP: u32 = 64;\n"
+    },
+    {
+      "id": "H18",
+      "crate": "gpui-pre-windows",
+      "file": "src/directx_renderer.rs",
+      "kind": "replace",
+      "old": "        let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, false) }?;\n",
+      "new": "        // H18: the top of the window's two composition targets, so a window may lay Windows'\n        // host backdrop (a WinRT `DesktopWindowTarget`) in the bottom one, under what GPUI draws.\n        let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, true) }?;\n"
     }
   ]
 }

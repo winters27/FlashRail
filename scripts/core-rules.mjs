@@ -309,6 +309,19 @@ export const WINRT_ENTRIES = [
   { file: "crates/flashrail-core/src/radios.rs", fn: "set_radio" },
 ];
 
+/**
+ * The files that reach WinRT on the UI thread, each `{ file, paths }`: Windows' composition,
+ * which works only on the thread of the window it draws into. Activating these types and setting
+ * their properties is synchronous and in process; such a file names only the WinRT paths under
+ * `paths` and never waits on an operation (`.get()`, `.join()`, `.await`, `IAsync`).
+ */
+export const WINRT_UI_THREAD = [
+  {
+    file: "crates/flashrail-native/src/ui/host_backdrop.rs",
+    paths: ["UI::Composition", "UI::ViewManagement::UISettings", "System::DispatcherQueue"],
+  },
+];
+
 const WINRT_PATH = /\bwindows::(?!Win32\b|core\b)([A-Z][A-Za-z0-9_]*)/g;
 /** `use windows::{..}`: each item of the group is a path of its own. */
 const WINDOWS_GROUP = /\buse\s+windows\s*::\s*\{/g;
@@ -336,6 +349,8 @@ function groupItems(text, open) {
   }
   return items.map((one) => one.trim()).filter(Boolean);
 }
+const WINRT_FULL_PATH = /\bwindows::((?!Win32\b|core\b)[A-Z][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)/g;
+const WINRT_WAIT = /\.get\s*\(\s*\)|\.join\s*\(\s*\)|\.await\b|\bIAsync[A-Za-z]*/g;
 const WINRT_GUARD = /^\{\s*(?:if\s+)?(?:let\s+Err\s*\([^)]*\)\s*=\s*)?crate::com::winrt\s*\(/;
 
 /**
@@ -349,12 +364,27 @@ const WINRT_GUARD = /^\{\s*(?:if\s+)?(?:let\s+Err\s*\([^)]*\)\s*=\s*)?crate::com
  * `crate::com::winrt`; a stand-in for another system under the same name
  * reaches nothing and needs none. A sixth file reaching WinRT fails here.
  */
-export function winrtRules(files, entries = WINRT_ENTRIES) {
+export function winrtRules(files, entries = WINRT_ENTRIES, onUiThread = WINRT_UI_THREAD) {
   const found = [];
   const holders = new Set(entries.map((one) => one.file));
   for (const { path, text } of files) {
     if (path === COM || !/^crates\/flashrail-(core|native)\/src\//.test(path)) continue;
     const lexed = code(withoutTestItems(text));
+    const composition = onUiThread.find((one) => one.file === path);
+    if (composition) {
+      for (const hit of lexed.matchAll(WINRT_FULL_PATH)) {
+        if (!composition.paths.some((allowed) => hit[1].startsWith(allowed))) {
+          found.push(problem(path, lineOf(text, hit.index), `names windows::${hit[1]} on the UI thread, where only ${composition.paths.join(", ")} are named; anything else goes behind crate::com::winrt`));
+        }
+      }
+      for (const hit of lexed.matchAll(WINDOWS_GROUP)) {
+        found.push(problem(path, lineOf(text, hit.index), "imports a windows:: group on the UI thread, which hides its WinRT paths from this rule; import each path on its own line"));
+      }
+      for (const hit of lexed.matchAll(WINRT_WAIT)) {
+        found.push(problem(path, lineOf(text, hit.index), `waits on a WinRT operation (${hit[0]}) on the UI thread, which pumps the window's messages inside an update`));
+      }
+      continue;
+    }
     if (!holders.has(path)) {
       for (const hit of lexed.matchAll(WINRT_PATH)) {
         found.push(
@@ -400,8 +430,8 @@ export function winrtRules(files, entries = WINRT_ENTRIES) {
 }
 
 /** Every file `WINRT_ENTRIES` names is there, so a moved file cannot leave its entries unread. */
-export function winrtListed(present, entries = WINRT_ENTRIES) {
-  return [...new Set(entries.map((one) => one.file))]
+export function winrtListed(present, entries = WINRT_ENTRIES, onUiThread = WINRT_UI_THREAD) {
+  return [...new Set([...entries, ...onUiThread].map((one) => one.file))]
     .filter((file) => !present(file))
     .map((file) => problem(THIS, null, `WINRT_ENTRIES names ${file}, which is not there`));
 }
@@ -918,6 +948,13 @@ export function selfTests() {
   expect("Win32 in any file", winrtRules(rs("crates/flashrail-core/src/x.rs", "use windows::Win32::Foundation::HWND;\nuse windows::core::GUID;\n"), entry), false);
   expect("WinRT in com.rs", winrtRules(rs(COM, "use windows::Foundation::IAsyncAction;\n"), entry), false);
   expect("a WinRT entry file that moved", winrtListed(() => false, entry), true);
+  const drawn = "crates/flashrail-native/src/ui/glass.rs";
+  const onUi = [{ file: drawn, paths: ["UI::Composition", "System::DispatcherQueue"] }];
+  expect("composition named on the UI thread", winrtRules(rs(drawn, "use windows::UI::Composition::Compositor;\nuse windows::System::DispatcherQueueController;\nfn f() { let c = Compositor::new(); }\n"), entry, onUi), false);
+  expect("another WinRT path on the UI thread", winrtRules(rs(drawn, "use windows::UI::Composition::Compositor;\nuse windows::Media::Ocr::OcrEngine;\n"), entry, onUi), true);
+  expect("a WinRT wait on the UI thread", winrtRules(rs(drawn, "use windows::UI::Composition::Compositor;\nfn f() { let a = c.RequestCommitAsync()?.get()?; }\n"), entry, onUi), true);
+  expect("a windows group on the UI thread", winrtRules(rs(drawn, "use windows::{UI::Composition::Compositor};\n"), entry, onUi), true);
+  expect("a composition file that moved", winrtListed(() => false, [], onUi), true);
   expect("WinRT entry files all there", winrtListed(() => true, entry), false);
   expect("Command::new inside spawn_person", startRules(rs(HELPER, person), launches, []), false);
   expect("std Command::new elsewhere", startRules(rs("crates/flashrail-core/src/x.rs", "fn f() { std::process::Command::new(\"a\"); }"), launches, []), true);

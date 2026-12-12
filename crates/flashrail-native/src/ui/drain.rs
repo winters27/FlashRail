@@ -592,6 +592,7 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
                 Summon::Toggle { pressed_at } | Summon::Show { pressed_at } => Some(*pressed_at),
                 _ => None,
             };
+            glass_refreshed(presenter, cx);
             feed(driver, presenter, input, cx);
             presenter.pressed_at = None;
             // Shown, then told what more was asked: a view it does not draw yet is named in
@@ -995,6 +996,21 @@ fn backdrop_restyled(
     Some(apply(hwnd, after.backdrop, after.tint_alpha, after.theme))
 }
 
+/// The launcher's glass shown or hidden as Windows' effects now allow, and the view's surface
+/// solid wherever it is hidden: read at each summon, so a change to "Transparency effects",
+/// energy saver or the session is seen the next time the launcher comes up.
+fn glass_refreshed(presenter: &mut Presenter, cx: &mut AsyncApp) {
+    let shown = crate::ui::host_backdrop::refresh(presenter.hwnd, &presenter.look);
+    if presenter.hwnd == 0 || shown == presenter.backdrop_shown {
+        return;
+    }
+    presenter.backdrop_shown = shown;
+    let look = presenter.look;
+    with_view(presenter, cx, |view, _, cx| {
+        view.set_colours(theme::colours_shown(&look, shown), cx)
+    });
+}
+
 /// The look, applied to the window and the view; the window's backdrop only if it changed from
 /// `before`.
 fn restyle(presenter: &mut Presenter, before: &Look, cx: &mut AsyncApp) {
@@ -1003,7 +1019,10 @@ fn restyle(presenter: &mut Presenter, before: &Look, cx: &mut AsyncApp) {
         presenter.hwnd,
         before,
         &look,
-        &mut |hwnd, _, _, theme| flashrail_core::summon::apply_launcher_surface(hwnd, theme),
+        &mut |hwnd, _, _, theme| {
+            flashrail_core::summon::apply_launcher_surface(hwnd, theme)
+                | crate::ui::host_backdrop::refresh(hwnd, &look)
+        },
     ) {
         presenter.backdrop_shown = shown;
     }

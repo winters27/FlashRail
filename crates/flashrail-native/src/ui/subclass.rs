@@ -16,8 +16,10 @@
 //! - **`WM_SYSCHAR`** is answered here and goes no further. GPUI has no arm
 //!   for it and would hand it to `DefWindowProc`, which beeps, or opens the
 //!   window menu, for an Alt chord nothing handled.
-//! - **The window's end**, at `WM_NCDESTROY`: the drain is told, and the
-//!   subclass removes itself and frees what it held.
+//! - **A new size or scale**, at `WM_SIZE`: the glass under the page
+//!   (`host_backdrop`) is reshaped to the window, including its corner.
+//! - **The window's end**, at `WM_NCDESTROY`: the drain is told, the glass
+//!   is let go, and the subclass removes itself and frees what it held.
 //!
 //! Everything else goes straight on to the next procedure.
 
@@ -26,7 +28,7 @@ use std::sync::Arc;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_NCDESTROY, WM_SYSCHAR,
+    WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_NCDESTROY, WM_SIZE, WM_SYSCHAR,
 };
 
 use crate::shell::{Command, Sender};
@@ -98,9 +100,11 @@ unsafe extern "system" fn procedure(
                 let stamp = held.brain.stamp();
                 held.send.send(Command::Blur { stamp });
             }
+            WM_SIZE => crate::ui::host_backdrop::resized(hwnd.0 as isize),
             // Answered: nothing below this window acts on an Alt character.
             WM_SYSCHAR => return LRESULT(0),
             WM_NCDESTROY => {
+                crate::ui::host_backdrop::detach(hwnd.0 as isize);
                 held.send.send(Command::Destroyed {
                     hwnd: hwnd.0 as isize,
                 });

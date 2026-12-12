@@ -101,8 +101,11 @@ inline accent colours fail `npm run verify:source`.
 The look is Brandon's Spectral Monochrome (`DESIGN-DIRECTION-SPECTRAL.md`,
 D273, refined by brief 2, D282 to D287), the default theme: monochrome by
 foundation, spectral by interaction. The window is smoked glass laid over
-Windows' acrylic, marked dark for the compositor, with a solid surface as
-its fallback; opaque inks with one meaning each and no accent: selection
+Windows' host backdrop (the live blurred desktop, in the window's bottom
+composition layer under GPUI's, clipped to the 20 px corner:
+`ui/host_backdrop.rs`, vendor hunk H18), with a solid surface wherever
+Windows' transparency effects are off, in a remote session or in high
+contrast; opaque inks with one meaning each and no accent: selection
 is one flat slab, matches are white at a heavier weight. Light is a soft
 spill falling from the top bevel's head, a much weaker reflection along the
 bottom bevel, and 1px lit runs along both bevels splitting into a faint
@@ -114,7 +117,7 @@ themes stay selectable and keep their accent for selection, matches, focus
 and affirmative state.
 
 Restraint is the house style: no glow, bloom or blur beyond that one light
-and the compositor's own acrylic, 1px separators, no bordered chip
+and the compositor's own backdrop blur, 1px separators, no bordered chip
 buttons, no toast spam, and do not surface internal machinery as UI. Keys
 are spelled out as Windows prints them in quiet keycaps; no macOS symbols.
 

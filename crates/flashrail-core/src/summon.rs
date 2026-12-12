@@ -96,6 +96,19 @@ pub fn glass_shows(transparency: bool, remote: bool) -> bool {
     transparency && !remote
 }
 
+/// Whether the launcher's host backdrop (its live blurred glass) shows: a material was asked for
+/// (`material`, the theme's for the Backdrop preference), Windows draws advanced effects
+/// (`effects`: "Transparency effects", which energy saver also turns off), and the session is
+/// neither remote nor in high contrast. Otherwise the launcher's surface is solid.
+pub fn host_glass_shows(
+    material: Backdrop,
+    effects: bool,
+    remote: bool,
+    high_contrast: bool,
+) -> bool {
+    material != Backdrop::None && effects && !remote && !high_contrast
+}
+
 /// This session's "Transparency effects" setting and whether it is a remote one, read when a
 /// backdrop is applied (a summon never reads them).
 #[cfg(windows)]
@@ -1317,6 +1330,17 @@ mod tests {
         );
         assert!(!super::glass_shows(true, true), "a remote session");
         assert!(!super::glass_shows(false, true));
+    }
+
+    #[test]
+    fn the_launchers_glass_shows_only_with_a_material_and_effects_on() {
+        use super::{host_glass_shows, Backdrop};
+        assert!(host_glass_shows(Backdrop::Acrylic, true, false, false));
+        assert!(host_glass_shows(Backdrop::Blur, true, false, false), "any material asked for");
+        assert!(!host_glass_shows(Backdrop::None, true, false, false), "no material asked for");
+        assert!(!host_glass_shows(Backdrop::Acrylic, false, false, false), "effects off");
+        assert!(!host_glass_shows(Backdrop::Acrylic, true, true, false), "a remote session");
+        assert!(!host_glass_shows(Backdrop::Acrylic, true, false, true), "high contrast");
     }
 
     use super::{blocked_by, Blocked};
