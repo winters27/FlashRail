@@ -768,6 +768,35 @@ fn a_long_spectral_list(cx: &mut TestAppContext) -> Launcher<'_> {
     launcher
 }
 
+/// The list's fade under the foot lies along the window's whole foot, edge to edge, in Spectral
+/// and in Frost: it is the one child that reaches the window's two lower corners, and is rounded
+/// as they are.
+#[gpui::test]
+fn the_foot_fade_lies_along_the_windows_foot(cx: &mut TestAppContext) {
+    let mut launcher = a_long_spectral_list(cx);
+    for theme in [None, Some(Theme::Frost)] {
+        if let Some(theme) = theme {
+            restyled(
+                &mut launcher,
+                Appearance {
+                    theme,
+                    ..Appearance::default()
+                },
+            );
+        }
+        let glass = launcher.cx.debug_bounds("window-glass").expect("the glass");
+        let fade = launcher
+            .cx
+            .debug_bounds("list-fade-foot")
+            .expect("the foot fade");
+        assert_eq!(
+            (fade.left(), fade.right(), fade.bottom()),
+            (glass.left(), glass.right(), glass.bottom()),
+            "{theme:?}: the fade does not lie along the window's foot"
+        );
+    }
+}
+
 /// The scrollbar's thumb and track lie beside the rows, never over them: the selected row's slab
 /// and its kind label end before the track starts, in Spectral and in Frost (D287).
 #[gpui::test]

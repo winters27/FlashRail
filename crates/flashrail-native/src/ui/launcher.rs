@@ -6560,6 +6560,27 @@ fn window_light(
     (top, bottom)
 }
 
+/// The list's fade under the foot: rows running on under the capsules dissolve into `end` over
+/// [`FOOT_ROOM`], held at `end` for its last [`FADE_HELD`], drawn over the rows and under the
+/// thumb. It lies along the window's foot, so its two lower corners are the window's: GPUI
+/// clips a child to its parent's box and not to the parent's rounded corner.
+pub(crate) fn foot_fade(end: Hsla) -> gpui_kit::Div {
+    div()
+        .debug_selector(|| "list-fade-foot".to_string())
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .h(px(FOOT_ROOM))
+        .rounded_bl(px(WINDOW_RADIUS))
+        .rounded_br(px(WINDOW_RADIUS))
+        .bg(gpui_kit::linear_gradient(
+            180.,
+            gpui_kit::linear_color_stop(end.opacity(0.0), 0.),
+            gpui_kit::linear_color_stop(end, (FOOT_ROOM - FADE_HELD) / FOOT_ROOM),
+        ))
+}
+
 fn highlighted(title: &str, matched: &[usize], colour: Hsla) -> StyledText {
     let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
     for (at, (start, ch)) in title.char_indices().enumerate() {
@@ -7681,67 +7702,12 @@ impl LauncherView {
         if self.up {
             self.ask_ahead(cx);
         }
-        // Rows running on under the footer dissolve softly into the window's surface, the thumb
-        // drawn over the fade. Spectral fades into its smoked-glass fill over 22 px; other themes
-        // fade into the footer band as before (R1).
         if list::runs_under(&self.lines, self.scroll_top, self.viewport) {
-            let band = |top: f32, tall: f32| {
-                div()
-                    .debug_selector(|| "list-fade-foot".to_string())
-                    .absolute()
-                    .top(px(top))
-                    .left_0()
-                    .right_0()
-                    .h(px(tall))
+            let end = match self.colours.spectral {
+                Some(_) => self.colours.fill.opacity(1.0),
+                None => self.colours.fade,
             };
-            if self.colours.spectral.is_some() {
-                let surface_opaque = self.colours.fill.opacity(1.0);
-                let cap_h = FADE_HELD;
-                let grad_h = FOOT_ROOM - cap_h;
-                drawn.push(
-                    div()
-                        .debug_selector(|| "list-fade-foot".to_string())
-                        .absolute()
-                        .bottom(px(cap_h))
-                        .left_0()
-                        .right_0()
-                        .h(px(grad_h))
-                        .bg(gpui_kit::linear_gradient(
-                            180.,
-                            gpui_kit::linear_color_stop(surface_opaque.opacity(0.0), 0.),
-                            gpui_kit::linear_color_stop(surface_opaque.opacity(0.98), 1.),
-                        ))
-                        .into_any_element(),
-                );
-                drawn.push(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(cap_h))
-                        .bg(surface_opaque)
-                        .into_any_element(),
-                );
-            } else {
-                let end = self.colours.fade;
-                let clear = end.opacity(0.0);
-                let at = self.viewport;
-                drawn.push(
-                    band(at, FOOT_ROOM - FADE_HELD)
-                        .bg(gpui_kit::linear_gradient(
-                            180.,
-                            gpui_kit::linear_color_stop(clear, 0.),
-                            gpui_kit::linear_color_stop(end, 1.),
-                        ))
-                        .into_any_element(),
-                );
-                drawn.push(
-                    band(self.viewport + FOOT_ROOM - FADE_HELD, FADE_HELD)
-                        .bg(end)
-                        .into_any_element(),
-                );
-            }
+            drawn.push(foot_fade(end).into_any_element());
         }
         // Rows scrolled up under the search row fade into the window's surface there, as they
         // fade into the footer below: no row is cut by a hard edge.
@@ -10007,4 +9973,19 @@ fn magnifier(colour: Hsla) -> impl IntoElement {
         },
     )
     .size(px(LEAD_GLYPH))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{foot_fade, WINDOW_RADIUS};
+    use gpui_kit::{hsla, px, AbsoluteLength, Styled};
+
+    #[test]
+    fn the_foot_fade_is_rounded_as_the_window_at_its_two_lower_corners() {
+        let mut fade = foot_fade(hsla(0., 0., 0.06, 1.));
+        let corners = &fade.style().corner_radii;
+        let round = Some(AbsoluteLength::Pixels(px(WINDOW_RADIUS)));
+        assert_eq!((corners.bottom_left, corners.bottom_right), (round, round));
+        assert_eq!((corners.top_left, corners.top_right), (None, None));
+    }
 }
