@@ -556,3 +556,52 @@ fn form_dropdown_long_list_reveals_on_first_frame_and_supports_paste(cx: &mut Te
     });
     assert_eq!(pasted, "Option 15", "Ctrl+V must paste trimmed first line into dropdown filter");
 }
+
+#[gpui::test]
+fn detail_markdown_pictures_load_in_paragraphs_and_table_cells(cx: &mut TestAppContext) {
+    let brain = Arc::new(FakeBrain::new());
+    let tag = "https://cdn.example.com/392.png";
+    let cell = "https://cdn.example.com/390.png";
+    brain.set_ext_remote_image(tag, tiny_png(), "png");
+    brain.set_ext_remote_image(cell, tiny_png(), "png");
+    let mut launcher = open_over(cx, brain.clone());
+    let markdown = format!(
+        "# Infernape\n\n<img src=\"{tag}\" alt=\"392\" width=\"144\" height=\"144\" />\n\n\
+         | Chimchar |\n| --- |\n| ![390]({cell}) |\n"
+    );
+
+    let view = launcher.view.clone();
+    launcher.cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.open_extension(launch("s-md"), window, cx);
+            v.extension_ui_event(
+                UiEvent::Render {
+                    session: "s-md".into(),
+                    ops: json!([
+                        { "op": "create", "id": 1, "$t": "Detail", "props": { "markdown": markdown } },
+                        { "op": "append", "parent": 0, "child": 1 }
+                    ]),
+                },
+                cx,
+            );
+        });
+    });
+    drawn(&mut launcher);
+    drawn(&mut launcher);
+
+    for url in [tag, cell] {
+        let fetched = brain
+            .calls()
+            .into_iter()
+            .filter(|c| matches!(c, BrainCall::ExtensionRemoteImage(u) if u == url))
+            .count();
+        assert_eq!(fetched, 1, "{url} is fetched once");
+        let loaded = launcher.cx.read(|cx| match view.read(cx).mode() {
+            LauncherMode::Extension(ext) => {
+                matches!(ext.remote_images.get(url), Some(AssetSlot::Loaded(_)))
+            }
+            _ => false,
+        });
+        assert!(loaded, "{url} is loaded for drawing");
+    }
+}

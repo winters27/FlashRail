@@ -1,17 +1,36 @@
 //! Shared native GPUI renderer for Raycast `<Detail>` and `<List.Item.Detail>`.
 
 use flashrail_core::exthost::view::{metadata_of, prop_str, ElementNode, MetaRow};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use flashrail_core::exthost::view::ExtIconKind;
 use gpui_kit::{
-    div, hsla, prelude::*, px, AnyElement, ClickEvent, ClipboardItem, Context, FontWeight,
-    ScrollHandle, SharedString,
+    div, hsla, img, prelude::*, px, AnyElement, ClickEvent, ClipboardItem, Context, FontWeight,
+    Image, ObjectFit, ScrollHandle, SharedString,
 };
 use serde_json::json;
 
 use crate::ui::ask::markdown::{
     parse_blocks, render_heading_interactive, render_inline_interactive,
-    render_inline_muted_interactive, render_table_interactive, LinkOpener, MdBlock,
+    render_inline_muted_interactive, render_table_with, split_images, LinkOpener, MdBlock,
+    MdImage, MdPiece,
 };
-use crate::ui::extension::icon::{ext_color_hsla, render_ext_icon_resolved, tag_pill_palette};
+use crate::ui::extension::icon::{
+    ext_color_hsla, render_ext_icon_resolved, tag_pill_palette, ResolvedIconAsset,
+};
+
+/// A Markdown picture as far as it has loaded.
+enum Picture {
+    Shown(Arc<Image>),
+    Waiting,
+    Absent,
+}
+
+type Pictures = HashMap<String, Picture>;
+
+/// The side a picture takes while it loads, when the Markdown gives no size.
+const PICTURE_WAITING: f32 = 64.0;
 use crate::ui::guard::guard;
 use crate::ui::launcher::{LauncherView, RowColours};
 use crate::ui::settings::tokens::SettingsTokens;
@@ -52,11 +71,17 @@ impl LauncherView {
             });
         });
         let blocks = parse_blocks(&markdown);
+        let pictures = self.markdown_pictures(&blocks, colours.light, cx);
+        let look = MdLook {
+            tokens: &tokens,
+            mono_font: &mono_font,
+            pictures: &pictures,
+        };
         let md_els: Vec<AnyElement> = blocks
             .into_iter()
             .enumerate()
             .map(|(blk_idx, block)| {
-                render_md_block(scope, blk_idx, block, &tokens, &mono_font, Some(on_link.clone()), cx)
+                render_md_block(scope, blk_idx, block, &look, Some(on_link.clone()), cx)
             })
             .collect();
 
@@ -375,15 +400,139 @@ impl LauncherView {
     }
 }
 
+impl LauncherView {
+    /// Every picture the Markdown shows, through the same cached loader extension icons use.
+    fn markdown_pictures(&mut self, blocks: &[MdBlock], light: bool, cx: &mut Context<Self>) -> Pictures {
+        let mut pictures = Pictures::new();
+        let texts = blocks.iter().flat_map(|block| match block {
+            MdBlock::Paragraph(text) => vec![text.as_str()],
+            MdBlock::Table { rows, .. } => rows.iter().flatten().map(String::as_str).collect(),
+            _ => Vec::new(),
+        });
+        for text in texts {
+            for piece in split_images(text) {
+                let MdPiece::Image(image) = piece else {
+                    continue;
+                };
+                if pictures.contains_key(&image.src) {
+                    continue;
+                }
+                let source = serde_json::Value::String(image.src.clone());
+                let picture = match flashrail_core::exthost::view::icon_of(Some(&source), light) {
+                    Some(icon) if matches!(icon.kind, ExtIconKind::Image(_) | ExtIconKind::Asset(_)) => {
+                        match self.resolve_ext_icon_asset_state(&icon, cx) {
+                            ResolvedIconAsset::Loaded(pic) => Picture::Shown(pic),
+                            ResolvedIconAsset::Pending => Picture::Waiting,
+                            ResolvedIconAsset::None => Picture::Absent,
+                        }
+                    }
+                    _ => Picture::Absent,
+                };
+                pictures.insert(image.src, picture);
+            }
+        }
+        pictures
+    }
+}
+
+fn render_picture(image: &MdImage, pictures: &Pictures, tokens: &SettingsTokens) -> AnyElement {
+    match pictures.get(&image.src) {
+        Some(Picture::Shown(pic)) => img(pic.clone())
+            .flex_none()
+            .max_w_full()
+            .object_fit(ObjectFit::Contain)
+            .when_some(image.width, |el, w| el.w(px(w)))
+            .when_some(image.height, |el, h| el.h(px(h)))
+            .into_any_element(),
+        Some(Picture::Waiting) => {
+            let w = image.width.or(image.height).unwrap_or(PICTURE_WAITING);
+            let h = image.height.or(image.width).unwrap_or(PICTURE_WAITING);
+            div()
+                .flex_none()
+                .max_w_full()
+                .w(px(w))
+                .h(px(h))
+                .rounded(px(4.0))
+                .bg(tokens.control_bg)
+                .into_any_element()
+        }
+        _ if image.alt.trim().is_empty() => div().into_any_element(),
+        _ => div()
+            .text_size(px(12.0))
+            .text_color(tokens.text_muted)
+            .child(image.alt.clone())
+            .into_any_element(),
+    }
+}
+
+/// Text and pictures in their order: pictures side by side, wrapping, text between them as
+/// paragraphs. `None` when there are no pictures, so the caller draws the text as it always has.
+fn render_pieces(
+    id: &str,
+    text: &str,
+    tokens: &SettingsTokens,
+    mono_font: &SharedString,
+    on_link: Option<LinkOpener>,
+    pictures: &Pictures,
+) -> Option<AnyElement> {
+    let pieces = split_images(text);
+    if !pieces.iter().any(|piece| matches!(piece, MdPiece::Image(_))) {
+        return None;
+    }
+    let mut column = div().w_full().flex_none().flex().flex_col().gap(px(8.0));
+    let mut row: Vec<AnyElement> = Vec::new();
+    let take_row = |row: &mut Vec<AnyElement>| {
+        div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_end()
+            .gap(px(8.0))
+            .children(std::mem::take(row))
+    };
+    for (n, piece) in pieces.into_iter().enumerate() {
+        match piece {
+            MdPiece::Image(image) => row.push(render_picture(&image, pictures, tokens)),
+            MdPiece::Text(words) => {
+                if !row.is_empty() {
+                    column = column.child(take_row(&mut row));
+                }
+                column = column.child(render_inline_interactive(
+                    SharedString::from(format!("{id}-{n}")),
+                    &words,
+                    tokens,
+                    mono_font,
+                    on_link.clone(),
+                ));
+            }
+        }
+    }
+    if !row.is_empty() {
+        column = column.child(take_row(&mut row));
+    }
+    Some(column.into_any_element())
+}
+
+/// What every Markdown block is drawn with.
+struct MdLook<'a> {
+    tokens: &'a SettingsTokens,
+    mono_font: &'a SharedString,
+    pictures: &'a Pictures,
+}
+
 fn render_md_block(
     scope: &'static str,
     idx: usize,
     block: MdBlock,
-    tokens: &SettingsTokens,
-    mono_font: &SharedString,
+    look: &MdLook,
     on_link: Option<LinkOpener>,
     cx: &mut Context<LauncherView>,
 ) -> AnyElement {
+    let MdLook {
+        tokens,
+        mono_font,
+        pictures,
+    } = *look;
     match block {
         MdBlock::Heading { level, text } => {
             let (size, pt) = match level {
@@ -406,13 +555,12 @@ fn render_md_block(
                 ))
                 .into_any_element()
         }
-        MdBlock::Paragraph(text) => render_inline_interactive(
-            SharedString::from(format!("ext-md-{scope}-{idx}-p")),
-            &text,
-            tokens,
-            mono_font,
-            on_link,
-        ),
+        MdBlock::Paragraph(text) => {
+            let id = format!("ext-md-{scope}-{idx}-p");
+            render_pieces(&id, &text, tokens, mono_font, on_link.clone(), pictures).unwrap_or_else(
+                || render_inline_interactive(SharedString::from(id), &text, tokens, mono_font, on_link),
+            )
+        }
         MdBlock::BulletList(items) => div()
             .w_full()
             .flex_none()
@@ -510,13 +658,16 @@ fn render_md_block(
             .h(px(1.0))
             .bg(tokens.row_hairline)
             .into_any_element(),
-        MdBlock::Table { headers, rows } => render_table_interactive(
-            &format!("ext-md-{scope}-{idx}-tbl"),
-            &headers,
-            &rows,
-            tokens,
-            on_link,
-        ),
+        MdBlock::Table { headers, rows } => {
+            let prefix = format!("ext-md-{scope}-{idx}-tbl");
+            let mut cell_n = 0;
+            let cell_link = on_link.clone();
+            render_table_with(&prefix, &headers, &rows, tokens, on_link, &mut |text| {
+                cell_n += 1;
+                let id = format!("{prefix}-pic{cell_n}");
+                render_pieces(&id, text, tokens, mono_font, cell_link.clone(), pictures)
+            })
+        }
         MdBlock::CodeBlock { lang, code } => {
             let copy_code = code.clone();
             div()

@@ -347,6 +347,18 @@ pub fn parse_inline(text: &str) -> Vec<InlineSpan> {
                 }
             }
         }
+        if chars[i] == '_' {
+            if let Some((strong, inner, next_i)) = underscore_run(&chars, i) {
+                flush(&mut buf, &mut out);
+                out.push(if strong {
+                    InlineSpan::Bold(inner)
+                } else {
+                    InlineSpan::Italic(inner)
+                });
+                i = next_i;
+                continue;
+            }
+        }
         if chars[i] == '!' && chars.get(i + 1) == Some(&'[') {
             if let Some((alt, _url, next_i)) = parse_link(&chars, i + 1) {
                 flush(&mut buf, &mut out);
@@ -370,6 +382,213 @@ pub fn parse_inline(text: &str) -> Vec<InlineSpan> {
     }
     flush(&mut buf, &mut out);
     out
+}
+
+/// `_italic_` or `__bold__` starting at `at`, as Markdown reads them: only at a word's edge, so
+/// `snake_case_name` stays as it is. Gives whether it is bold, the text inside, and where
+/// reading continues.
+fn underscore_run(chars: &[char], at: usize) -> Option<(bool, String, usize)> {
+    let word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric());
+    if at > 0 && word(chars.get(at - 1)) {
+        return None;
+    }
+    let strong = chars.get(at + 1) == Some(&'_');
+    let mark = if strong { 2 } else { 1 };
+    let start = at + mark;
+    if chars.get(start).is_none_or(|c| c.is_whitespace() || *c == '_') {
+        return None;
+    }
+    let mut end = start + 1;
+    while end + mark <= chars.len() {
+        let closes = chars[end..end + mark].iter().all(|c| *c == '_')
+            && !chars[end - 1].is_whitespace()
+            && chars.get(end + mark) != Some(&'_')
+            && !word(chars.get(end + mark));
+        if closes {
+            return Some((strong, chars[start..end].iter().collect(), end + mark));
+        }
+        end += 1;
+    }
+    None
+}
+
+/// A picture in Markdown, written `![alt](src)` or as an HTML `<img>` tag. A size comes from the
+/// tag's `width` and `height`, or from Raycast's `raycast-width` and `raycast-height` on the URL.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MdImage {
+    pub src: String,
+    pub alt: String,
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+}
+
+/// One run of a paragraph: text, or a picture standing in it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MdPiece {
+    Text(String),
+    Image(MdImage),
+}
+
+/// The pictures in `text`, in order with the text around them. Text that is only spaces between
+/// two pictures is left out.
+pub fn split_images(text: &str) -> Vec<MdPiece> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some((before, image, after)) = next_image(rest) {
+        if !before.trim().is_empty() {
+            out.push(MdPiece::Text(before.trim().to_string()));
+        }
+        out.push(MdPiece::Image(image));
+        rest = after;
+    }
+    if !rest.trim().is_empty() {
+        out.push(MdPiece::Text(rest.trim().to_string()));
+    }
+    out
+}
+
+fn next_image(text: &str) -> Option<(&str, MdImage, &str)> {
+    let lower = text.to_ascii_lowercase();
+    let mut from = 0;
+    loop {
+        let markdown = text[from..].find("![").map(|at| at + from);
+        let tag = lower[from..].find("<img").map(|at| at + from);
+        let at = match (markdown, tag) {
+            (Some(m), Some(t)) => m.min(t),
+            (Some(m), None) => m,
+            (None, Some(t)) => t,
+            (None, None) => return None,
+        };
+        let found = if tag == Some(at) {
+            image_tag(&text[at..])
+        } else {
+            markdown_image(&text[at..])
+        };
+        if let Some((image, used)) = found {
+            return Some((&text[..at], image, &text[at + used..]));
+        }
+        from = at + 1;
+    }
+}
+
+fn markdown_image(text: &str) -> Option<(MdImage, usize)> {
+    let close = text.find("](")?;
+    let alt = text[2..close].to_string();
+    let open = close + 2;
+    let end = text[open..].find(')')? + open;
+    let target = text[open..end].trim();
+    let src = target
+        .split_whitespace()
+        .next()?
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .to_string();
+    let (width, height) = raycast_size(&src);
+    Some((
+        MdImage {
+            src,
+            alt,
+            width,
+            height,
+        },
+        end + 1,
+    ))
+}
+
+fn image_tag(text: &str) -> Option<(MdImage, usize)> {
+    if text
+        .as_bytes()
+        .get(4)
+        .is_some_and(|b| !b.is_ascii_whitespace() && *b != b'/' && *b != b'>')
+    {
+        return None;
+    }
+    let end = text.find('>')?;
+    let attrs = tag_attributes(&text[4..end]);
+    let attr = |name: &str| {
+        attrs
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+    };
+    let src = attr("src").filter(|src| !src.is_empty())?;
+    let length = |name: &str| {
+        attr(name)
+            .and_then(|value| value.trim().trim_end_matches("px").parse::<f32>().ok())
+            .filter(|value| value.is_finite() && *value > 0.0)
+    };
+    let (hint_width, hint_height) = raycast_size(&src);
+    Some((
+        MdImage {
+            alt: attr("alt").unwrap_or_default(),
+            width: length("width").or(hint_width),
+            height: length("height").or(hint_height),
+            src,
+        },
+        end + 1,
+    ))
+}
+
+fn tag_attributes(inside: &str) -> Vec<(String, String)> {
+    let chars: Vec<char> = inside.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        while i < chars.len() && (chars[i].is_whitespace() || chars[i] == '/') {
+            i += 1;
+        }
+        let name_start = i;
+        while i < chars.len() && !chars[i].is_whitespace() && chars[i] != '=' && chars[i] != '/' {
+            i += 1;
+        }
+        let name: String = chars[name_start..i].iter().collect();
+        if name.is_empty() {
+            break;
+        }
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        let mut value = String::new();
+        if chars.get(i) == Some(&'=') {
+            i += 1;
+            while i < chars.len() && chars[i].is_whitespace() {
+                i += 1;
+            }
+            match chars.get(i) {
+                Some(&quote) if quote == '"' || quote == '\'' => {
+                    i += 1;
+                    while i < chars.len() && chars[i] != quote {
+                        value.push(chars[i]);
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                _ => {
+                    while i < chars.len() && !chars[i].is_whitespace() {
+                        value.push(chars[i]);
+                        i += 1;
+                    }
+                }
+            }
+        }
+        out.push((name, value));
+    }
+    out
+}
+
+fn raycast_size(src: &str) -> (Option<f32>, Option<f32>) {
+    let Some((_, query)) = src.split_once('?') else {
+        return (None, None);
+    };
+    let read = |name: &str| {
+        query
+            .split(['&', '#'])
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(key, _)| *key == name)
+            .and_then(|(_, value)| value.parse::<f32>().ok())
+            .filter(|value| value.is_finite() && *value > 0.0)
+    };
+    (read("raycast-width"), read("raycast-height"))
 }
 
 fn find_double_star(slice: &[char]) -> Option<usize> {
@@ -909,6 +1128,18 @@ pub fn render_table_interactive(
     tokens: &SettingsTokens,
     on_link: Option<LinkOpener>,
 ) -> AnyElement {
+    render_table_with(id_prefix, headers, rows, tokens, on_link, &mut |_| None)
+}
+
+/// A table whose body cells `cell` may draw itself, given the cell's text; `None` draws the text.
+pub fn render_table_with(
+    id_prefix: &str,
+    headers: &[String],
+    rows: &[Vec<String>],
+    tokens: &SettingsTokens,
+    on_link: Option<LinkOpener>,
+    cell: &mut dyn FnMut(&str) -> Option<AnyElement>,
+) -> AnyElement {
     let mono = SharedString::from("Consolas");
     let col_count = headers
         .len()
@@ -964,26 +1195,22 @@ pub fn render_table_interactive(
             .flex()
             .items_center();
         for c in 0..col_count {
-            let cell = row.get(c).cloned().unwrap_or_default();
+            let text = row.get(c).cloned().unwrap_or_default();
             let cell_id = SharedString::from(format!("{id_prefix}-r{r_idx}-c{c}"));
-            line = line.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .child(render_inline_styled(
-                        Some(cell_id.into()),
-                        &cell,
-                        tokens,
-                        &mono,
-                        tokens.text_secondary,
-                        12.0,
-                        17.0,
-                        None,
-                        on_link.clone(),
-                    )),
-            );
+            let drawn = cell(&text).unwrap_or_else(|| {
+                render_inline_styled(
+                    Some(cell_id.into()),
+                    &text,
+                    tokens,
+                    &mono,
+                    tokens.text_secondary,
+                    12.0,
+                    17.0,
+                    None,
+                    on_link.clone(),
+                )
+            });
+            line = line.child(div().flex_1().min_w_0().px(px(10.0)).py(px(7.0)).child(drawn));
         }
         table = table.child(line);
     }
@@ -993,6 +1220,85 @@ pub fn render_table_interactive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn underscores_emphasise_only_at_word_edges() {
+        assert_eq!(
+            parse_inline("_Catch rate:_ 45"),
+            vec![
+                InlineSpan::Italic("Catch rate:".into()),
+                InlineSpan::Plain(" 45".into())
+            ]
+        );
+        assert_eq!(
+            parse_inline("a __strong__ word"),
+            vec![
+                InlineSpan::Plain("a ".into()),
+                InlineSpan::Bold("strong".into()),
+                InlineSpan::Plain(" word".into())
+            ]
+        );
+        for plain in ["snake_case_name", "_ spaced _", "trailing_", "a_b c_d"] {
+            assert_eq!(
+                parse_inline(plain),
+                vec![InlineSpan::Plain(plain.into())],
+                "{plain}"
+            );
+        }
+    }
+
+    #[test]
+    fn pictures_are_found_as_html_tags_and_as_markdown() {
+        let pieces = split_images(
+            r#"Before <img src="https://x.test/392.png" alt="392" width="144" height="144" /> after"#,
+        );
+        assert_eq!(
+            pieces,
+            vec![
+                MdPiece::Text("Before".into()),
+                MdPiece::Image(MdImage {
+                    src: "https://x.test/392.png".into(),
+                    alt: "392".into(),
+                    width: Some(144.0),
+                    height: Some(144.0),
+                }),
+                MdPiece::Text("after".into()),
+            ]
+        );
+
+        let pieces = split_images("![A cat](https://x.test/cat.gif?raycast-width=250) ![](pokeball.svg)");
+        assert_eq!(
+            pieces,
+            vec![
+                MdPiece::Image(MdImage {
+                    src: "https://x.test/cat.gif?raycast-width=250".into(),
+                    alt: "A cat".into(),
+                    width: Some(250.0),
+                    height: None,
+                }),
+                MdPiece::Image(MdImage {
+                    src: "pokeball.svg".into(),
+                    alt: String::new(),
+                    width: None,
+                    height: None,
+                }),
+            ]
+        );
+
+        assert_eq!(
+            split_images("<image> and <img> and plain"),
+            vec![MdPiece::Text("<image> and <img> and plain".into())]
+        );
+        assert_eq!(
+            split_images("<IMG SRC='a.png' WIDTH=40>"),
+            vec![MdPiece::Image(MdImage {
+                src: "a.png".into(),
+                alt: String::new(),
+                width: Some(40.0),
+                height: None,
+            })]
+        );
+    }
 
     #[test]
     fn parses_headings_lists_rules_and_unclosed_streaming_code_fences() {
