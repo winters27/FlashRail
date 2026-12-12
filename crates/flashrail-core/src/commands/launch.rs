@@ -196,6 +196,26 @@ pub async fn launch_with(
     })
 }
 
+/// The kept cards of `ids` that have one.
+pub fn saved_cards(
+    core: &'static Core,
+    ids: Vec<String>,
+) -> Vec<(String, crate::widgets::saved::Saved)> {
+    let data_dir = core.paths.data_dir();
+    ids.into_iter()
+        .filter_map(|id| crate::widgets::saved::load(data_dir, &id).map(|saved| (id, saved)))
+        .collect()
+}
+
+/// Keeps `saved` as the card `id`.
+pub fn save_card(
+    core: &'static Core,
+    id: String,
+    saved: crate::widgets::saved::Saved,
+) -> Result<(), String> {
+    crate::widgets::saved::save(core.paths.data_dir(), &id, &saved)
+}
+
 /// Every installed extension widget.
 pub fn installed_widgets(core: &'static Core) -> Vec<crate::widgets::installed::WidgetRecord> {
     let home = crate::store::extensions_home(core.paths.data_dir());

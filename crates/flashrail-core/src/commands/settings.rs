@@ -286,6 +286,19 @@ pub async fn change_card(
     change_row(core, move |row| change.apply(row)).await
 }
 
+/// Takes out of the widget row every extension card whose widget is no longer installed: after
+/// an uninstall, or an update that dropped a widget. Writes nothing when none is there.
+pub async fn prune_widget_row(core: &'static crate::core::Core) -> Result<(), String> {
+    let installed = crate::commands::launch::installed_widgets(core);
+    let current = core.prefs.inner.lock().await.widgets.row_or_pins();
+    if crate::widgets::row::pruned(&current, &installed) == current {
+        return Ok(());
+    }
+    change_row(core, move |row| Ok(crate::widgets::row::pruned(row, &installed)))
+        .await
+        .map(|_| ())
+}
+
 /// Changes the widget row under the preferences lock, against the row held then. A refused
 /// change leaves the row as it was and answers with its sentence.
 async fn change_row(

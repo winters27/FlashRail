@@ -434,12 +434,13 @@ impl LauncherView {
         cx.notify();
     }
 
-    /// The cards the row draws now: the saved row without extension cards whose extension has
-    /// no widget installed.
+    /// The cards the row draws now: the saved row without extension cards whose widget is not
+    /// installed.
     pub fn row_cards(&self) -> Vec<RowCard> {
-        flashrail_core::widgets::row::drawable(&self.widgets.prefs.row_or_pins(), |extension| {
-            self.widget_installed(extension)
-        })
+        flashrail_core::widgets::row::pruned(
+            &flashrail_core::widgets::row::drawable(&self.widgets.prefs.row_or_pins(), |_| true),
+            &self.widget_runs.installed,
+        )
     }
 
     /// Whether the row should show now (`widgets::row::shows`), once the saved row is known.
@@ -514,16 +515,31 @@ impl LauncherView {
         let gen = self.widgets.data_gen;
         let prefs_ans = self.brain.widgets_prefs();
         let installed_ans = self.brain.installed_widgets();
+        let brain = self.brain.clone();
         cx.spawn(async move |view, cx| {
             polled("load widgets prefs", async move {
                 let prefs = prefs_ans.await;
                 let installed = installed_ans.await;
+                let ids: Vec<String> = flashrail_core::widgets::row::pruned(
+                    &prefs.row_or_pins(),
+                    &installed,
+                )
+                .into_iter()
+                .map(|card| card.id)
+                .filter(|id| !flashrail_core::widgets::row::is_built_in(id))
+                .collect();
+                let kept = if ids.is_empty() {
+                    Vec::new()
+                } else {
+                    brain.saved_cards(ids).await
+                };
                 let _ = view.update(cx, |view, cx| {
                     if view.widgets.data_gen != gen {
                         return;
                     }
                     view.widgets.prefs = prefs;
                     view.widget_runs.installed = installed;
+                    view.take_kept_cards(kept);
                     view.widgets.loaded = true;
                     let was = view.widgets.shown;
                     view.settle(cx);

@@ -205,6 +205,32 @@ impl ViewTree {
         out
     }
 
+    /// The ops that build this tree from an empty one: each node created, then appended under
+    /// its parent, parents before children, children in order.
+    pub fn to_ops(&self) -> Value {
+        let mut ops = Vec::new();
+        let mut stack: Vec<(NodeId, NodeId)> = self
+            .root()
+            .map(|root| root.children.iter().rev().map(|c| (ROOT_ID, *c)).collect())
+            .unwrap_or_default();
+        while let Some((parent, id)) = stack.pop() {
+            match self.nodes.get(&id) {
+                Some(TreeNode::Element(el)) => {
+                    ops.push(serde_json::json!({
+                        "op": "create", "id": id, "$t": el.tag, "props": el.props
+                    }));
+                    stack.extend(el.children.iter().rev().map(|c| (id, *c)));
+                }
+                Some(TreeNode::Text(text)) => {
+                    ops.push(serde_json::json!({ "op": "createText", "id": id, "text": text.text }));
+                }
+                None => continue,
+            }
+            ops.push(serde_json::json!({ "op": "append", "parent": parent, "child": id }));
+        }
+        Value::Array(ops)
+    }
+
     pub fn apply_value(&mut self, ops: &Value) -> Result<(), String> {
         let parsed: Vec<Op> =
             serde_json::from_value(ops.clone()).map_err(|e| format!("invalid render ops: {e}"))?;

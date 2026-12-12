@@ -397,6 +397,9 @@ pub async fn store_install(core: &'static Core, name: String) -> Result<install:
 
     // The new commands are in the index file and nothing has read it yet.
     crate::reload_index(core);
+    if let Err(why) = crate::commands::settings::prune_widget_row(core).await {
+        crate::say!("the widget row kept a dropped widget's card: {why}");
+    }
 
     Ok(done)
 }

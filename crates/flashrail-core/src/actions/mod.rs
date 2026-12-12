@@ -3032,6 +3032,9 @@ impl Action for RemoveExtension {
 
         // Its commands are in the index and nothing has read it since.
         crate::reload_index(ctx.core);
+        if let Err(why) = crate::commands::settings::prune_widget_row(ctx.core).await {
+            crate::say!("the widget row kept {extension}'s cards: {why}");
+        }
 
         Ok(Outcome::done(if had {
             format!("Removed {}", object.title)

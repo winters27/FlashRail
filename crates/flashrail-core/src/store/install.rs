@@ -1133,6 +1133,7 @@ pub fn uninstall(
             .map_err(|err| format!("could not write {}: {err}", index.display()))?;
     }
     crate::widgets::installed::forget(&home, extension)?;
+    crate::widgets::saved::forget(data_dir, extension);
 
     Ok(had)
 }

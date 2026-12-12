@@ -15,6 +15,13 @@ use gpui_kit::{Context, Task};
 use crate::ui::guard::polled;
 use crate::ui::launcher::LauncherView;
 
+/// Milliseconds since the Unix epoch now.
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
+}
+
 /// How long runs outlive the row once it stops showing.
 pub const GRACE: Duration = Duration::from_secs(5);
 
@@ -117,12 +124,30 @@ impl Runs {
 }
 
 impl LauncherView {
-    /// Whether the extension `extension` has a widget installed.
-    pub(crate) fn widget_installed(&self, extension: &str) -> bool {
-        self.widget_runs
-            .installed
-            .iter()
-            .any(|record| record.extension == extension)
+    /// Shows the kept cards `kept` on the cards that have none yet, as checked when their run
+    /// finished.
+    pub(crate) fn take_kept_cards(&mut self, kept: Vec<(String, flashrail_core::widgets::saved::Saved)>) {
+        let light = self.colours.light;
+        let now_ms = unix_ms();
+        for (id, saved) in kept {
+            let name = flashrail_core::widgets::installed::find(&self.widget_runs.installed, &id)
+                .map(|record| record.title.clone())
+                .unwrap_or_else(|| flashrail_core::widgets::row::title_of(&id));
+            let run = self.widget_runs.by_card.entry(id).or_default();
+            if run.card.is_some() || run.session.is_some() {
+                continue;
+            }
+            let mut tree = ViewTree::new();
+            if tree.apply_value(&saved.ops).is_err() {
+                continue;
+            }
+            if let Ok(card) = card::of_tree(&tree, &name, light) {
+                let age = Duration::from_millis(now_ms.saturating_sub(saved.checked_at_ms));
+                run.checked_at = Instant::now().checked_sub(age);
+                run.card = Some(card);
+                run.tree = tree;
+            }
+        }
     }
 
     /// Starts a run for every extension card the showing row holds that is due, and cancels a
@@ -256,6 +281,15 @@ impl LauncherView {
                 match card::of_tree(&run.tree, &name, light) {
                     Ok(drawn) => {
                         let complete = drawn.complete();
+                        if complete && !run.drew_complete {
+                            self.brain.save_card(
+                                id.to_string(),
+                                flashrail_core::widgets::saved::Saved {
+                                    checked_at_ms: unix_ms(),
+                                    ops: run.tree.to_ops(),
+                                },
+                            );
+                        }
                         if complete {
                             run.checked_at = Some(Instant::now());
                             run.drew_complete = true;

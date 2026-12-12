@@ -731,3 +731,30 @@ fn a_first_run_still_loading_outlives_the_grace_until_its_timeout(cx: &mut TestA
     later(&mut launcher, 25);
     assert!(unloaded(&brain, "widget-1"), "until its timeout");
 }
+
+#[gpui::test]
+fn a_complete_card_is_kept_and_shows_from_the_first_summon_after_a_restart(cx: &mut TestAppContext) {
+    use flashrail_native::ui::brain::Brain;
+    let first = with_pokedex();
+    let kept = {
+        let mut launcher = open_over(cx, first.clone());
+        render(&mut launcher, "widget-1", stats_with_action());
+        first.kept_card(POKEDEX).expect("the complete card is kept")
+    };
+
+    let restarted = with_pokedex();
+    restarted.save_card(
+        POKEDEX.into(),
+        flashrail_core::widgets::saved::Saved {
+            checked_at_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64
+                - 10_000,
+            ops: kept.ops,
+        },
+    );
+    let mut launcher = open_over(cx, restarted.clone());
+    assert!(drawn(&mut launcher), "the kept card shows before any run");
+    assert_eq!(runs_asked(&restarted), 0, "inside its interval nothing runs");
+}

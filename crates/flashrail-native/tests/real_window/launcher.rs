@@ -1410,6 +1410,15 @@ impl Brain for Counting {
     fn run_widget(&self, id: String) -> Answer<Result<String, String>> {
         self.inner.run_widget(id)
     }
+    fn saved_cards(
+        &self,
+        ids: Vec<String>,
+    ) -> Answer<Vec<(String, flashrail_core::widgets::saved::Saved)>> {
+        self.inner.saved_cards(ids)
+    }
+    fn save_card(&self, id: String, saved: flashrail_core::widgets::saved::Saved) {
+        self.inner.save_card(id, saved)
+    }
     fn quit(&self) {
         self.inner.quit();
     }

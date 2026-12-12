@@ -163,6 +163,20 @@ pub fn normalise(row: &[RowCard]) -> Vec<RowCard> {
     kept
 }
 
+/// `row` without the extension cards whose widget is not in `installed`.
+pub fn pruned(
+    row: &[RowCard],
+    installed: &[crate::widgets::installed::WidgetRecord],
+) -> Vec<RowCard> {
+    row.iter()
+        .filter(|card| {
+            extension_of(&card.id).is_none()
+                || crate::widgets::installed::find(installed, &card.id).is_some()
+        })
+        .cloned()
+        .collect()
+}
+
 /// The cards that are drawn now: the normalised row without the cards of extensions that are
 /// not installed (`installed` answers by extension name). Built-in cards are always drawn.
 pub fn drawable(row: &[RowCard], installed: impl Fn(&str) -> bool) -> Vec<RowCard> {
@@ -441,6 +455,24 @@ mod tests {
 
     fn row(cards: &[(&str, u8)]) -> Vec<RowCard> {
         cards.iter().map(|(id, units)| card(id, *units)).collect()
+    }
+
+    #[test]
+    fn pruning_drops_extension_cards_whose_widget_is_gone() {
+        let installed = vec![crate::widgets::installed::WidgetRecord {
+            id: "ext:pokedex/random".into(),
+            ..Default::default()
+        }];
+        let before = row(&[
+            ("flashrail:clock", 3),
+            ("ext:pokedex/random", 3),
+            ("ext:pokedex/dropped", 3),
+            ("ext:github/notifications", 3),
+        ]);
+        assert_eq!(
+            widths(&pruned(&before, &installed)),
+            vec![("flashrail:clock".into(), 3), ("ext:pokedex/random".into(), 3)]
+        );
     }
 
     fn widths(row: &[RowCard]) -> Vec<(String, u8)> {

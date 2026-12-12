@@ -158,6 +158,13 @@ pub trait Brain: Send + Sync + 'static {
     fn installed_widgets(&self) -> Answer<Vec<flashrail_core::widgets::installed::WidgetRecord>>;
     /// Starts a run of the widget `id`: its session, or why it cannot run.
     fn run_widget(&self, id: String) -> Answer<Result<String, String>>;
+    /// The kept cards of `ids` that have one.
+    fn saved_cards(
+        &self,
+        ids: Vec<String>,
+    ) -> Answer<Vec<(String, flashrail_core::widgets::saved::Saved)>>;
+    /// Keeps `saved` as the card `id`, off the UI thread.
+    fn save_card(&self, id: String, saved: flashrail_core::widgets::saved::Saved);
     /// Quits Flashrail.
     fn quit(&self);
     /// What a summon's status line says before anything is done: the notice that Flashrail was
@@ -967,6 +974,35 @@ impl Brain for CoreBrain {
                 .flatten()
                 .unwrap_or(Err(STOPPING.to_string()))
         })
+    }
+
+    fn saved_cards(
+        &self,
+        ids: Vec<String>,
+    ) -> Answer<Vec<(String, flashrail_core::widgets::saved::Saved)>> {
+        let core = self.0;
+        let work = core.run(async move {
+            core.threads
+                .handle()
+                .spawn_blocking(move || flashrail_core::commands::launch::saved_cards(core, ids))
+                .await
+                .unwrap_or_default()
+        });
+        Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
+    }
+
+    fn save_card(&self, id: String, saved: flashrail_core::widgets::saved::Saved) {
+        let core = self.0;
+        let _ = core.run(async move {
+            let kept = core
+                .threads
+                .handle()
+                .spawn_blocking(move || flashrail_core::commands::launch::save_card(core, id, saved))
+                .await;
+            if let Ok(Err(why)) = kept {
+                flashrail_core::say!("{why}");
+            }
+        });
     }
 
     fn quit(&self) {
@@ -2238,6 +2274,7 @@ pub struct FakeBrain {
     widgets_prefs: Mutex<flashrail_core::preferences::Widgets>,
     installed_widgets: Mutex<Vec<flashrail_core::widgets::installed::WidgetRecord>>,
     widget_runs: Mutex<usize>,
+    saved_cards: Mutex<std::collections::HashMap<String, flashrail_core::widgets::saved::Saved>>,
     world_clocks: Mutex<Vec<(String, Option<flashrail_core::zones::Reading>)>>,
     weather: Mutex<Result<flashrail_core::weather::Weather, String>>,
     store_browse: Mutex<Result<flashrail_core::store::Browse, String>>,
@@ -2327,6 +2364,7 @@ impl Default for FakeBrain {
             workspace_windows: Mutex::new(4),
             installed_widgets: Mutex::new(Vec::new()),
             widget_runs: Mutex::new(0),
+            saved_cards: Mutex::new(std::collections::HashMap::new()),
             widgets_prefs: Mutex::new({
                 let mut widgets = flashrail_core::preferences::Widgets::default();
                 widgets.set_row(Vec::new());
@@ -2496,6 +2534,15 @@ impl FakeBrain {
         widgets: Vec<flashrail_core::widgets::installed::WidgetRecord>,
     ) {
         *self.installed_widgets.lock().unwrap_or_else(|p| p.into_inner()) = widgets;
+    }
+
+    /// The card kept as `id`, as [`FakeBrain::save_card`] last kept it.
+    pub fn kept_card(&self, id: &str) -> Option<flashrail_core::widgets::saved::Saved> {
+        self.saved_cards
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .cloned()
     }
 
     /// Sets the emoji ids returned as recently used by [`FakeBrain::emoji_recent`].
@@ -3328,6 +3375,25 @@ impl Brain for FakeBrain {
         let mut runs = self.widget_runs.lock().unwrap_or_else(|p| p.into_inner());
         *runs += 1;
         Box::pin(std::future::ready(Ok(format!("widget-{runs}"))))
+    }
+
+    fn saved_cards(
+        &self,
+        ids: Vec<String>,
+    ) -> Answer<Vec<(String, flashrail_core::widgets::saved::Saved)>> {
+        let kept = self.saved_cards.lock().unwrap_or_else(|p| p.into_inner());
+        let found = ids
+            .into_iter()
+            .filter_map(|id| kept.get(&id).cloned().map(|saved| (id, saved)))
+            .collect();
+        Box::pin(std::future::ready(found))
+    }
+
+    fn save_card(&self, id: String, saved: flashrail_core::widgets::saved::Saved) {
+        self.saved_cards
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(id, saved);
     }
 
     fn quit(&self) {
