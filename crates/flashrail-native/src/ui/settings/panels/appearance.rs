@@ -475,9 +475,9 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         RowAnchor::AppearanceBackdrop,
         "Backdrop",
         Some(if is_spectral {
-            "Spectral uses Windows Acrylic glass or a solid surface.".into()
+            "Settings, AI Chat and notes: Windows Acrylic glass or a solid surface. The launcher draws its own glass.".into()
         } else {
-            "Windows desktop material rendered behind the window.".into()
+            "Windows desktop material behind Settings, AI Chat and notes. The launcher draws its own glass.".into()
         }),
         segmented(
             "appearance-backdrop",

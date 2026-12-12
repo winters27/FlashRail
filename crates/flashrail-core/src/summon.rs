@@ -74,6 +74,7 @@ pub fn apply_launcher_surface(hwnd: isize, theme: crate::preferences::Theme) -> 
     #[cfg(windows)]
     {
         square_corners(hwnd);
+        popup_frame(hwnd);
         let window = Handle(hwnd);
         let _ = window_vibrancy::clear_acrylic(window);
         let _ = window_vibrancy::clear_blur(window);
@@ -278,6 +279,39 @@ fn round_corners(hwnd: isize) {
     match result {
         Ok(()) => println!("[flashrail] window corners rounded by DWM"),
         Err(err) => crate::say!("could not round window corners: {err}"),
+    }
+}
+
+/// Makes the window a popup with no caption or border, and has Windows work its frame out again:
+/// a window created with no style is given a caption, whose top edge DWM draws as a square 1 px
+/// line across a page that draws its own corners.
+#[cfg(windows)]
+fn popup_frame(hwnd: isize) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_BORDER, WS_CAPTION,
+        WS_DLGFRAME, WS_POPUP, WS_THICKFRAME,
+    };
+    let window = HWND(hwnd as *mut core::ffi::c_void);
+    // SAFETY: reads and rewrites the style of a window of this process, then asks Windows to
+    // recompute its frame without moving, sizing, ordering or activating it.
+    unsafe {
+        let style = GetWindowLongPtrW(window, GWL_STYLE) as u32;
+        let framed = WS_CAPTION.0 | WS_BORDER.0 | WS_DLGFRAME.0 | WS_THICKFRAME.0;
+        let popup = (style & !framed) | WS_POPUP.0;
+        if popup == style {
+            return;
+        }
+        let _ = SetWindowLongPtrW(window, GWL_STYLE, popup as isize);
+        let _ = SetWindowPos(
+            window,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
     }
 }
 
