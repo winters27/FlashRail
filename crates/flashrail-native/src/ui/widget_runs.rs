@@ -10,7 +10,7 @@ use flashrail_core::exthost::api::UiEvent;
 use flashrail_core::exthost::view::ViewTree;
 use flashrail_core::widgets::card::{self, Card, NotACard};
 use flashrail_core::widgets::installed::WidgetRecord;
-use gpui_kit::{Context, Task};
+use gpui_kit::{Context, InteractiveElement, IntoElement, ParentElement, Task};
 
 use crate::ui::guard::polled;
 use crate::ui::launcher::LauncherView;
@@ -422,6 +422,36 @@ impl LauncherView {
                 self.ext_images_to_drop.push(old);
             }
         }
+    }
+
+    /// The icon `icon` of the card `id` drawn `size` across: a Raycast glyph at once, a picture
+    /// once it has been read (with its tint and mask), nothing while it has not.
+    pub(crate) fn card_icon(
+        &self,
+        id: &str,
+        icon: &flashrail_core::exthost::view::ExtIcon,
+        size: f32,
+        icons: &std::cell::RefCell<crate::ui::icons::Icons>,
+    ) -> Option<gpui_kit::AnyElement> {
+        use crate::ui::extension::icon::{render_ext_icon_resolved, ResolvedIconAsset};
+        use flashrail_core::exthost::view::ExtIconKind;
+        let glyph_fallback = icon.fallback.as_deref().is_some_and(|fallback| {
+            !matches!(fallback.kind, ExtIconKind::Image(_) | ExtIconKind::Asset(_))
+        });
+        let asset = match (picture_key(id, icon), self.card_picture(id, icon)) {
+            (None, _) => ResolvedIconAsset::None,
+            (Some(_), Some(picture)) => ResolvedIconAsset::Loaded(picture),
+            (Some(_), None) if glyph_fallback => ResolvedIconAsset::None,
+            (Some(_), None) => return None,
+        };
+        let mut icons = icons.try_borrow_mut().ok()?;
+        let drawn = render_ext_icon_resolved(icon, size, "", asset, &mut icons, &self.colours);
+        Some(
+            gpui_kit::div()
+                .debug_selector(|| "card-icon".to_string())
+                .child(drawn)
+                .into_any_element(),
+        )
     }
 
     /// The picture the icon `icon` of the card `id` names, once read.

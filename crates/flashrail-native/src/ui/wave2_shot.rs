@@ -786,7 +786,7 @@ fn extension_shots() -> Vec<(&'static str, ShotPair)> {
                         json!({ "isLoading": false }),
                         &[
                             ("Widget.List.Item", json!({ "title": "Widget row", "subtitle": "#412", "icon": shot_picture("#7FE7FF") })),
-                            ("Widget.List.Item", json!({ "title": "Corners", "subtitle": "#398", "icon": shot_picture("#B79CFF") })),
+                            ("Widget.List.Item", json!({ "title": "Corners", "subtitle": "#398", "icon": { "source": "Star", "tintColor": "#FFC46B" } })),
                         ],
                     )),
                 ),

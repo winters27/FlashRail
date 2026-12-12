@@ -758,3 +758,23 @@ fn a_complete_card_is_kept_and_shows_from_the_first_summon_after_a_restart(cx: &
     assert!(drawn(&mut launcher), "the kept card shows before any run");
     assert_eq!(runs_asked(&restarted), 0, "inside its interval nothing runs");
 }
+
+#[gpui::test]
+fn a_cards_raycast_glyph_draws_without_any_picture_to_read(cx: &mut TestAppContext) {
+    let brain = with_pokedex();
+    let mut launcher = open_over(cx, brain.clone());
+    render(
+        &mut launcher,
+        "widget-1",
+        serde_json::json!([
+            { "op": "create", "id": 1, "$t": "Widget.List", "props": { "isLoading": false } },
+            { "op": "create", "id": 2, "$t": "Widget.List.Item", "props": { "title": "Starred", "icon": { "source": "Star" } } },
+            { "op": "append", "parent": 0, "child": 1 },
+            { "op": "append", "parent": 1, "child": 2 }
+        ]),
+    );
+    assert!(
+        launcher.cx.debug_bounds("card-icon").is_some(),
+        "the glyph is drawn beside its item"
+    );
+}

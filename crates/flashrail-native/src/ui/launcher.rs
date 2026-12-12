@@ -3963,7 +3963,19 @@ impl LauncherView {
 
     /// The widget row: Flashrail's own cards drawn from their feeds, laid on the slab's grid; the
     /// focused card ringed, a press on a card focusing it.
-    fn widget_row(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+    fn widget_row(&mut self, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let icons = std::cell::RefCell::new(std::mem::take(&mut self.icons));
+        let row = self.widget_row_with(&icons, cx);
+        self.icons = icons.into_inner();
+        row
+    }
+
+    /// [`Self::widget_row`], drawing extension cards' icons through `icons`.
+    fn widget_row_with(
+        &self,
+        icons: &std::cell::RefCell<crate::ui::icons::Icons>,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
         let inks = crate::ui::cards::inks(&self.colours);
         let feeds = crate::ui::cards::Feeds {
             world: &self.widgets.world,
@@ -3990,7 +4002,7 @@ impl LauncherView {
                         &inks,
                         &self.colours,
                         now_ms,
-                        &|icon| self.card_picture(&card.id, icon),
+                        &|icon, size| self.card_icon(&card.id, icon, size, icons),
                     ),
                 };
                 let face = crate::ui::cards::surface(&inks, false)
