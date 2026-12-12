@@ -365,7 +365,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         RowAnchor::GeneralStayOpen,
         "Stay open when an app takes over",
         Some(if hides {
-            "When an app opens and takes the focus by itself, the launcher stays up and keeps your typing. Clicking away still hides it.".into()
+            "Keeps the launcher and your typing when an app opens and grabs the focus. Clicking away still hides it.".into()
         } else {
             "Only needed while \u{201c}Hide when it loses focus\u{201d} is on.".into()
         }),
