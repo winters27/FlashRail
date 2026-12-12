@@ -1405,3 +1405,75 @@ async fn a_host_that_dies_is_not_handed_out_again() {
         "a load against a dead host has to fail rather than hang"
     );
 }
+
+/// A widget refreshing in the row is a run nobody started, so it puts no question to anybody:
+/// what it wanted reaches the row as the needs-permission notice instead, and the call is
+/// refused. An action somebody runs in it may ask, as any command's may.
+#[tokio::test]
+async fn a_quiet_run_asks_for_nothing_until_its_action_runs() {
+    let host = host_js();
+    assert!(host.exists(), "host bundle missing at {}", host.display());
+
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let (layer, _bridge, permits) = refusing(tx);
+    let exthost = ExtHost::spawn(&PathBuf::from("node"), &host, layer, &started)
+        .await
+        .expect("spawned the host");
+
+    let fixture = repo_root()
+        .join("host")
+        .join("test")
+        .join("fixture")
+        .join("widget-reads-clipboard.js");
+    let mut opts = LoadOptions::view(fixture.to_string_lossy(), "peek", "clipboard");
+    opts.launch_type = flashrail_core::exthost::LaunchType::Background;
+    opts.quiet = true;
+    let session = exthost.load(&opts).await.expect("loads");
+    let questions = || -> Vec<Vec<Capability>> {
+        permits
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|needs| needs.iter().any(needs_granting))
+            .cloned()
+            .collect()
+    };
+
+    let handler = wait_for(&mut events, "the card's action", |event| match event {
+        UiEvent::Render { ops, .. } => created_props(ops, "Action")
+            .and_then(|action| action.get("onAction")?.get("$handler")?.as_str().map(String::from)),
+        _ => None,
+    })
+    .await;
+
+    let wanted = wait_for(&mut events, "the needs-permission notice", |event| match event {
+        UiEvent::ShowToast { id, message, .. }
+            if id == flashrail_core::exthost::NEEDS_PERMISSION =>
+        {
+            Some(message.clone())
+        }
+        _ => None,
+    })
+    .await;
+    assert!(wanted.contains("clipboard"), "the notice names what it wanted: {wanted:?}");
+    assert!(questions().is_empty(), "a refresh put a question to nobody");
+
+    exthost
+        .activate_handler(&session, &handler, json!([]))
+        .await
+        .expect("the action ran");
+    let mut asked = Vec::new();
+    for _ in 0..50 {
+        asked = questions();
+        if !asked.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        asked,
+        vec![vec![Capability::ClipboardRead]],
+        "the action's read was asked about"
+    );
+}

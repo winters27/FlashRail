@@ -821,3 +821,45 @@ fn a_widgets_toast_from_a_refresh_says_nothing(cx: &mut TestAppContext) {
     toast(&mut launcher, "widget-1", "Refreshed");
     assert_eq!(status(&mut launcher), "");
 }
+
+#[gpui::test]
+fn a_card_that_needs_permission_asks_once_somebody_presses_it(cx: &mut TestAppContext) {
+    let brain = with_pokedex();
+    let mut launcher = open_over(cx, brain.clone());
+    let view = launcher.view.clone();
+    let notice = flashrail_core::exthost::api::UiEvent::ShowToast {
+        session: "widget-1".into(),
+        id: flashrail_core::exthost::NEEDS_PERMISSION.into(),
+        title: "Needs your permission".into(),
+        message: "read your clipboard, including its history".into(),
+        style: "failure".into(),
+        actions: serde_json::Value::Array(Vec::new()),
+    };
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.extension_ui_event(notice, cx)));
+    launcher.cx.run_until_parked();
+    let failure = launcher.view.read_with(launcher.cx, |view, _| {
+        view.widget_runs()
+            .by_card
+            .get(POKEDEX)
+            .and_then(|run| run.failure.clone())
+    });
+    assert_eq!(
+        failure.as_deref(),
+        Some(flashrail_core::widgets::installed::NEEDS_PERMISSION)
+    );
+    assert_eq!(status(&mut launcher), "", "the notice is the card's, not a toast");
+    let asked = |brain: &FakeBrain| {
+        brain
+            .calls()
+            .iter()
+            .any(|call| matches!(call, BrainCall::RunWidgetAsked(id) if id == POKEDEX))
+    };
+    assert!(!asked(&brain), "the row's own run is quiet");
+    launcher.pressed("up");
+    launcher.pressed("right");
+    launcher.pressed("enter");
+    assert!(unloaded(&brain, "widget-1"), "the quiet run ends");
+    assert!(asked(&brain), "and one that may ask starts");
+}

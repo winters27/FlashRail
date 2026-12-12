@@ -223,8 +223,9 @@ pub fn installed_widgets(core: &'static Core) -> Vec<crate::widgets::installed::
 }
 
 /// Starts a run of the widget `id` (`ext:<extension>/<widget>`): a view session in the
-/// background whose tree is the card. Answers the session, or why it cannot run.
-pub async fn run_widget(core: &'static Core, id: String) -> Result<String, String> {
+/// background whose tree is the card. Answers the session, or why it cannot run. A run nobody
+/// `asked` for is quiet ([`crate::exthost::LoadOptions::quiet`]).
+pub async fn run_widget(core: &'static Core, id: String, asked: bool) -> Result<String, String> {
     let data_dir = core.paths.data_dir().to_path_buf();
     let home = crate::store::extensions_home(&data_dir);
     let records = crate::widgets::installed::load(&home);
@@ -255,7 +256,8 @@ pub async fn run_widget(core: &'static Core, id: String) -> Result<String, Strin
         preferences,
     );
     opts.launch_type = crate::exthost::LaunchType::Background;
-    opts.asks = false;
+    opts.asks = true;
+    opts.quiet = !asked;
     let assets = home.join(&record.extension).join("assets");
     if assets.is_dir() {
         opts.assets_path = assets.to_string_lossy().replace('\\', "/");

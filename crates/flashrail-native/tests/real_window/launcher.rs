@@ -1407,8 +1407,8 @@ impl Brain for Counting {
     fn installed_widgets(&self) -> Answer<Vec<flashrail_core::widgets::installed::WidgetRecord>> {
         self.inner.installed_widgets()
     }
-    fn run_widget(&self, id: String) -> Answer<Result<String, String>> {
-        self.inner.run_widget(id)
+    fn run_widget(&self, id: String, asked: bool) -> Answer<Result<String, String>> {
+        self.inner.run_widget(id, asked)
     }
     fn saved_cards(
         &self,

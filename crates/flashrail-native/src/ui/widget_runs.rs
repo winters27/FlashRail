@@ -172,20 +172,20 @@ impl LauncherView {
             .filter(|id| self.widget_runs.due(id, now))
             .collect();
         for id in due {
-            self.start_run(id, cx);
+            self.start_run(id, false, cx);
         }
     }
 
     /// Asks the brain for a run of the card `id`. A failure it showed gives way to "Loading…";
     /// a card waiting on setup is checked again (the brain answers at once while it still is).
-    pub(crate) fn start_run(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(crate) fn start_run(&mut self, id: String, asked: bool, cx: &mut Context<Self>) {
         let run = self.widget_runs.by_card.entry(id.clone()).or_default();
         if run.session.is_some() || run.starting {
             return;
         }
         run.starting = true;
         run.failure = None;
-        let answer = self.brain.run_widget(id.clone());
+        let answer = self.brain.run_widget(id.clone(), asked);
         cx.spawn(async move |view, cx| {
             polled("start a widget run", async move {
                 let started = answer.await;
@@ -278,6 +278,15 @@ impl LauncherView {
             .and_then(|run| run.acted_at)
             .is_some_and(|at| at.elapsed() <= ANSWER_WINDOW);
         match &event {
+            UiEvent::ShowToast { id: toast, .. }
+                if toast == flashrail_core::exthost::NEEDS_PERMISSION =>
+            {
+                if let Some(run) = self.widget_runs.by_card.get_mut(id) {
+                    run.failure = Some(flashrail_core::widgets::installed::NEEDS_PERMISSION.to_string());
+                    cx.notify();
+                }
+                return;
+            }
             UiEvent::ShowToast { title, message, .. }
             | UiEvent::UpdateToast { title, message, .. } => {
                 if answering {
@@ -581,7 +590,7 @@ impl LauncherView {
             .get(&id)
             .is_some_and(|run| run.failure.is_some());
         if !failed {
-            self.start_run(id, cx);
+            self.start_run(id, false, cx);
         }
     }
 
@@ -635,6 +644,14 @@ impl LauncherView {
             )));
             return;
         }
+        if run.failure.as_deref() == Some(flashrail_core::widgets::installed::NEEDS_PERMISSION) {
+            if let Some(session) = run.session.take() {
+                let _ = self.brain.unload_extension(session);
+            }
+            run.starting = false;
+            self.start_run(id.to_string(), true, cx);
+            return;
+        }
         let first = run
             .card
             .as_ref()
@@ -644,7 +661,7 @@ impl LauncherView {
             (Some(session), Some(action)) => self.run_card_entry(session, action, cx),
             _ => {
                 run.press_waiting = true;
-                self.start_run(id.to_string(), cx);
+                self.start_run(id.to_string(), true, cx);
             }
         }
     }
@@ -715,6 +732,9 @@ impl LauncherView {
         match run.and_then(|r| r.failure.as_deref()) {
             Some(flashrail_core::widgets::installed::SETUP) => {
                 return Cow::Borrowed("Set Up Extension")
+            }
+            Some(flashrail_core::widgets::installed::NEEDS_PERMISSION) => {
+                return Cow::Borrowed("Continue")
             }
             Some(_) => return Cow::Borrowed("Try Again"),
             None => {}

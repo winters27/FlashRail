@@ -15,6 +15,9 @@ pub const LEAST_INTERVAL_SECS: u64 = 60;
 /// Why a widget did not start: a required setting is empty.
 pub const SETUP: &str = "Complete setup to see live data.";
 
+/// What a card says when its run wanted a permission it may ask for only when somebody uses it.
+pub const NEEDS_PERMISSION: &str = "Needs your permission";
+
 /// One installed widget, as the row and Manage Widgets read it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

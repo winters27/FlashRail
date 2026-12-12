@@ -52,6 +52,66 @@ struct Session {
     /// screen and is worth nothing once the launcher is not, while a no-view
     /// command is work in flight that unloads itself when it finishes.
     mode: CommandMode,
+    /// [`LoadOptions::quiet`].
+    quiet: bool,
+    /// Until when the session answers an action somebody ran in it.
+    answering_until: Option<std::time::Instant>,
+}
+
+impl Session {
+    /// Whether a permission this session wants may be asked for on a card now.
+    fn may_ask(&self) -> bool {
+        !self.quiet
+            || self
+                .answering_until
+                .is_some_and(|until| std::time::Instant::now() < until)
+    }
+}
+
+/// The id of the toast a quiet session's UI hears when it wanted a permission it could not ask
+/// for; its message says what it wanted, in the words a card would.
+pub const NEEDS_PERMISSION: &str = "flashrail:needs-permission";
+
+/// How long after an action is run in a session that session may ask for permissions.
+pub const ANSWERING_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What the call `method` from `session` wants that the session may not ask for now and does
+/// not hold, in plain words; `None` when the call may go on to be checked as usual.
+fn unaskable(
+    sessions: &Mutex<HashMap<String, Session>>,
+    api: &ApiLayer,
+    session: &str,
+    extension: &str,
+    method: &str,
+) -> Option<String> {
+    let may_ask = sessions
+        .lock()
+        .expect("sessions poisoned")
+        .get(session)
+        .is_none_or(Session::may_ask);
+    if may_ask {
+        return None;
+    }
+    let held = api.permits().held(extension);
+    let missing: Vec<&str> = permission::needed(method)?
+        .iter()
+        .filter(|need| permission::needs_granting(need) && !held.contains(need))
+        .map(permission::plainly)
+        .collect();
+    (!missing.is_empty()).then(|| missing.join(", "))
+}
+
+/// What a quiet session is told when it wanted `plainly` and could not ask.
+fn refused_quietly(api: &ApiLayer, session: &str, extension: &str, plainly: &str) {
+    crate::say!("{extension} wanted to {plainly} during a run nobody started; not asked");
+    api.emit(UiEvent::ShowToast {
+        session: session.to_string(),
+        id: NEEDS_PERMISSION.to_string(),
+        title: "Needs your permission".to_string(),
+        message: plainly.to_string(),
+        style: "failure".to_string(),
+        actions: Value::Array(Vec::new()),
+    });
 }
 
 /**
@@ -281,16 +341,33 @@ impl ExtHost {
                                 .unwrap_or_default()
                                 .to_string();
 
-                            let extension = sessions
+                            let found = sessions
                                 .lock()
                                 .expect("sessions poisoned")
                                 .get(&session_id)
-                                .map(|s| s.extension.clone());
+                                .map(|s| (s.extension.clone(), s.may_ask()));
 
-                            let Some(extension) = extension else {
+                            let Some((extension, may_ask)) = found else {
                                 crate::say!("a permission was asked for by unknown session {session_id}, dropped");
                                 continue;
                             };
+
+                            if !may_ask {
+                                let wanted = needs
+                                    .iter()
+                                    .map(permission::plainly)
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                refused_quietly(&api, &session_id, &extension, &wanted);
+                                let held = api.permits().held(&extension);
+                                let manager = manager.clone();
+                                tokio::spawn(async move {
+                                    if let Err(err) = manager.set_capabilities(&session_id, &held).await {
+                                        crate::say!("could not answer {extension}: {err}");
+                                    }
+                                });
+                                continue;
+                            }
 
                             let api = api.clone();
                             let manager = manager.clone();
@@ -367,6 +444,8 @@ impl ExtHost {
                 command: opts.command_name.clone(),
                 peer: peer.clone(),
                 mode: opts.mode,
+                quiet: opts.quiet,
+                answering_until: None,
             },
         );
 
@@ -389,10 +468,23 @@ impl ExtHost {
             let peer = peer.clone();
             let session_id = session_id.clone();
             let extension = opts.extension_id.clone();
+            let sessions = self.sessions.clone();
             tokio::spawn(async move {
                 while let Some(work) = incoming.recv().await {
                     match work {
                         Incoming::Request { id, method, params } => {
+                            if let Some(wanted) =
+                                unaskable(&sessions, &api, &session_id, &extension, &method)
+                            {
+                                refused_quietly(&api, &session_id, &extension, &wanted);
+                                peer.respond(
+                                    id,
+                                    Err(RpcError::internal(format!(
+                                        "{extension} may {wanted} only after somebody uses it"
+                                    ))),
+                                );
+                                continue;
+                            }
                             let result = api
                                 .dispatch(&session_id, &extension, &method, &params)
                                 .await;
@@ -428,8 +520,11 @@ impl ExtHost {
             .sessions
             .lock()
             .expect("sessions poisoned")
-            .get(session_id)
-            .map(|s| s.peer.clone())
+            .get_mut(session_id)
+            .map(|s| {
+                s.answering_until = Some(std::time::Instant::now() + ANSWERING_FOR);
+                s.peer.clone()
+            })
             .ok_or_else(|| RpcError::internal(format!("no such session: {session_id}")))?;
 
         peer.request(
@@ -763,7 +858,22 @@ mod letting_views_go {
             command: "only".to_string(),
             peer,
             mode,
+            quiet: false,
+            answering_until: None,
         }
+    }
+
+    #[test]
+    fn a_quiet_session_may_ask_only_while_it_answers_an_action() {
+        let mut quiet = session(CommandMode::View);
+        quiet.quiet = true;
+        assert!(!quiet.may_ask(), "a refresh asks nobody");
+        quiet.answering_until = Some(std::time::Instant::now() + ANSWERING_FOR);
+        assert!(quiet.may_ask(), "an action somebody ran may ask");
+        quiet.answering_until =
+            std::time::Instant::now().checked_sub(std::time::Duration::from_secs(1));
+        assert!(!quiet.may_ask(), "and only for a while");
+        assert!(session(CommandMode::View).may_ask(), "a command somebody opened always may");
     }
 
     /// A dismissal closes the screens, not the work.
@@ -794,6 +904,8 @@ mod reaching_what_is_running {
             command: "only".to_string(),
             peer,
             mode,
+            quiet: false,
+            answering_until: None,
         }
     }
 
@@ -843,6 +955,8 @@ mod what_is_running_costs {
             command: command.to_string(),
             peer,
             mode: CommandMode::View,
+            quiet: false,
+            answering_until: None,
         }
     }
 

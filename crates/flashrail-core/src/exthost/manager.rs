@@ -90,6 +90,12 @@ pub struct LoadOptions {
     /// gets the immediate refusal it can actually handle.
     #[serde(default)]
     pub asks: bool,
+    /// Asks only while the session answers an action somebody just ran in it: any other ask is
+    /// refused at once, with no card, and the UI hears [`super::NEEDS_PERMISSION`] instead. For
+    /// runs nobody started by hand, such as a widget refreshing in the row. Rust's own; never
+    /// sent to the host.
+    #[serde(skip)]
+    pub quiet: bool,
     /// The thing this command was run on, when it was run as an action.
     ///
     /// Absent for every ordinary launch, which is what somebody picking the
@@ -177,6 +183,7 @@ impl LoadOptions {
             launch_type: LaunchType::User,
             capabilities: Vec::new(),
             asks: true,
+            quiet: false,
             on: None,
             cwd: None,
         }

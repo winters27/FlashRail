@@ -684,7 +684,7 @@ impl ApiLayer {
         }
     }
 
-    fn emit(&self, event: UiEvent) {
+    pub(crate) fn emit(&self, event: UiEvent) {
         // A closed receiver means the UI is gone, which is not the extension's
         // problem and not worth failing its call over.
         let _ = self.events.send(event);

@@ -156,8 +156,9 @@ pub trait Brain: Send + Sync + 'static {
     ) -> Answer<Result<flashrail_core::commands::launch::LaunchedCommand, String>>;
     /// Every installed extension widget.
     fn installed_widgets(&self) -> Answer<Vec<flashrail_core::widgets::installed::WidgetRecord>>;
-    /// Starts a run of the widget `id`: its session, or why it cannot run.
-    fn run_widget(&self, id: String) -> Answer<Result<String, String>>;
+    /// Starts a run of the widget `id`: its session, or why it cannot run. Only a run somebody
+    /// `asked` for may ask for permissions outside an action.
+    fn run_widget(&self, id: String, asked: bool) -> Answer<Result<String, String>>;
     /// The kept cards of `ids` that have one.
     fn saved_cards(
         &self,
@@ -964,10 +965,11 @@ impl Brain for CoreBrain {
         Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
     }
 
-    fn run_widget(&self, id: String) -> Answer<Result<String, String>> {
+    fn run_widget(&self, id: String, asked: bool) -> Answer<Result<String, String>> {
         let core = self.0;
-        let work =
-            core.run(async move { flashrail_core::commands::launch::run_widget(core, id).await });
+        let work = core.run(async move {
+            flashrail_core::commands::launch::run_widget(core, id, asked).await
+        });
         Box::pin(async move {
             work.await
                 .ok()
@@ -2167,6 +2169,8 @@ pub enum BrainCall {
     ChangeCard(flashrail_core::widgets::row::RowChange),
     LaunchWith(String, String, flashrail_core::actions::Given),
     RunWidget(String),
+    /// A widget run somebody asked for, recorded after its [`BrainCall::RunWidget`].
+    RunWidgetAsked(String),
     WorldClockReadings,
     WeatherNow,
     StoreBrowse(String, bool),
@@ -3370,8 +3374,11 @@ impl Brain for FakeBrain {
         Box::pin(std::future::ready(widgets))
     }
 
-    fn run_widget(&self, id: String) -> Answer<Result<String, String>> {
+    fn run_widget(&self, id: String, asked: bool) -> Answer<Result<String, String>> {
         self.record(BrainCall::RunWidget(id.clone()));
+        if asked {
+            self.record(BrainCall::RunWidgetAsked(id.clone()));
+        }
         let mut runs = self.widget_runs.lock().unwrap_or_else(|p| p.into_inner());
         *runs += 1;
         Box::pin(std::future::ready(Ok(format!("widget-{runs}"))))
