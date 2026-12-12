@@ -321,7 +321,7 @@ pub fn spectral_of(m: crate::ui::material::Material) -> crate::ui::launcher::Spe
         slab: white(m.selected_opacity),
         slab_edge: white(m.selected_edge),
         material: m,
-        heading: hex(0x9c9ca2),
+        heading: hex(0xa4a4aa),
         legend: hex(0xc4c4ca),
         light: hex(0xffffff),
         tile: (hex(0x25252a), hex(0x1a1a1d)),
@@ -396,7 +396,7 @@ pub fn spectral_colours_with_glass(
     let white = |alpha| hsla(0., 0., 1., alpha);
     let surface = hex(SPECTRAL_SURFACE);
     let fade = step(0x0d0d0f, DARKER_STEP);
-    let (text_1, text_2) = (hex(0xf2f2f4), hex(0xa8a8ae));
+    let (text_1, text_2) = (hex(0xf2f2f4), hex(0xb2b2b8));
     let hover = step(0x1a1a1d, LIGHTER_STEP);
     let flat = |colour: Hsla| (colour, colour);
     RowColours {

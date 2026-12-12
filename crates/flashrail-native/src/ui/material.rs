@@ -86,39 +86,39 @@ pub const SHEET_OVER_BLACK: f32 = 54.0;
 pub const SHEET_OVER_WHITE: f32 = 146.0;
 
 /// Three strengths of the glass, lightest to darkest. The one drawn ([`GLASS_PICK`]) keeps every
-/// ink at 4.5:1 over a white and a black window under the drawn light; at 0.80 the prompt and a
-/// heading, in `--text-3`, are the closest (4.58:1 over white).
+/// ink at 4.5:1 over a white and a black window under the drawn light; at 0.72 the closest are
+/// the prompt in `--text-3` and a source in `--text-2` on the selected slab.
 pub const GLASS: [Glass; 3] = [
     Glass {
         tint: 0x111113,
-        opacity: 0.76,
+        opacity: 0.68,
     },
     Glass {
         tint: 0x0e0e10,
-        opacity: 0.80,
+        opacity: 0.72,
     },
     Glass {
         tint: 0x0b0b0d,
-        opacity: 0.86,
+        opacity: 0.80,
     },
 ];
 
 /// Three strengths of the upper light, softest and narrowest to brightest and broadest.
 pub const LIGHT: [Light; 3] = [
     Light {
-        intensity: 0.07,
+        intensity: 0.05,
         position: 0.5,
         spread: 150.0,
         falloff: 110.0,
     },
     Light {
-        intensity: 0.11,
+        intensity: 0.08,
         position: 0.5,
         spread: 200.0,
         falloff: 120.0,
     },
     Light {
-        intensity: 0.17,
+        intensity: 0.11,
         position: 0.5,
         spread: 250.0,
         falloff: 135.0,
@@ -126,7 +126,8 @@ pub const LIGHT: [Light; 3] = [
 ];
 
 /// The strengths drawn, as Brandon picked them from the shots (D286): the middle glass and the
-/// brightest, broadest light; at 0.80 a fifth of the acrylic shows through the glass.
+/// brightest, broadest light. At 0.72 over a quarter of the acrylic shows through the glass, and
+/// the light is soft enough to let the desktop read through where it falls.
 pub const GLASS_PICK: usize = 1;
 pub const LIGHT_PICK: usize = 2;
 
