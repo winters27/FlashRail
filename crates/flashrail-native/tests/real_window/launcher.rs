@@ -45,6 +45,7 @@ pub const CHILDREN: &[(&str, u32)] = &[
     ("a_destroyed_window_is_made_again", 0),
     ("a_window_gpui_removed_is_made_again", 0),
     ("clicking_away_dismisses_once", 0),
+    ("a_program_taking_the_keyboard_leaves_the_launcher_up", 0),
     (
         "a_summon_as_another_programs_window_appears_takes_the_keyboard",
         0,
@@ -1017,6 +1018,9 @@ impl Brain for Counting {
     }
     fn dismissing(&self) {
         self.inner.dismissing();
+    }
+    fn stays(&self, stamped: u64) -> bool {
+        self.inner.stays(stamped)
     }
     fn blurred(&self, stamped: u64) -> bool {
         // Asked by the blur guard with the launcher up and another program's window in front,
@@ -2135,6 +2139,9 @@ pub fn child(case: &str) {
         started: None,
         allow_capture: matches!(case, "shots" | "shots_light" | "shots_oilslick"),
     };
+    // A case that moves the keyboard elsewhere means a click there; the case about a program
+    // taking it turns this back on.
+    core.stay_open.set(false);
     let case_name = case.to_string();
     let _ = SHELL.set(shell.clone());
     let test = Case {
@@ -2163,6 +2170,9 @@ pub fn child(case: &str) {
                     a_window_gpui_removed_is_made_again(&test, cx).await
                 }
                 "clicking_away_dismisses_once" => clicking_away_dismisses_once(&test, cx).await,
+                "a_program_taking_the_keyboard_leaves_the_launcher_up" => {
+                    a_program_taking_the_keyboard_leaves_the_launcher_up(&test, cx).await
+                }
                 "a_summon_as_another_programs_window_appears_takes_the_keyboard" => {
                     a_summon_as_another_programs_window_appears(&test, cx).await
                 }
@@ -3105,6 +3115,47 @@ async fn clicking_away_dismisses_once(test: &Case, cx: &mut AsyncApp) {
         other,
         "the keyboard was taken back from where it went"
     );
+    drop(foreign);
+}
+
+/// A program that takes the keyboard by itself, with no press and no key of the person's, leaves
+/// the launcher up and in front with what was typed, and typing goes on in it; with the setting
+/// off the same loss puts it away.
+async fn a_program_taking_the_keyboard_leaves_the_launcher_up(test: &Case, cx: &mut AsyncApp) {
+    let foreign = Foreign::start(cx).await;
+    test.core.stay_open.set(true);
+    toggle(test, cx).await;
+    summoned(test, cx, 0).await;
+    type_into(launcher(test), "fi");
+    until(cx, "the text is in the field", |cx| field(cx).0 == "fi").await;
+
+    let lost = test.core.launcher.stamp();
+    flashrail_core::summon::force_foreground(hwnd(foreign.window));
+    assert_eq!(foreground(), foreign.window, "the keyboard was not taken");
+    until(cx, "the launcher takes the keyboard back", |_| {
+        launcher_has_the_keyboard(test)
+    })
+    .await;
+    pause(cx, 200).await;
+    assert!(shown(test), "the launcher was put away");
+    assert_eq!(
+        test.core.launcher.stamp(),
+        lost,
+        "a dismissal was counted for a launcher that stayed"
+    );
+    let (text, selected, focused) = field(cx);
+    assert_eq!(
+        (text.as_str(), selected, focused),
+        ("fi", 2..2, true),
+        "the field is not as it was: a letter now would not follow the text"
+    );
+    type_into(launcher(test), "r");
+    until(cx, "typing goes on", |cx| field(cx).0 == "fir").await;
+
+    test.core.stay_open.set(false);
+    flashrail_core::summon::force_foreground(hwnd(foreign.window));
+    until(cx, "with the setting off it is put away", |_| !shown(test)).await;
+    assert_eq!(foreground(), foreign.window);
     drop(foreign);
 }
 

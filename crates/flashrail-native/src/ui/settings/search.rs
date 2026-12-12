@@ -244,6 +244,7 @@ pub enum RowAnchor {
     GeneralShowInTray,
     GeneralNotes,
     GeneralDismissOnBlur,
+    GeneralStayOpen,
     GeneralSelectQuery,
     GeneralResetOnSummon,
     GeneralPrivateMode,
@@ -484,6 +485,7 @@ impl RowAnchor {
             ("general", "Show in the system tray") => GeneralShowInTray,
             ("general", "Notes") => GeneralNotes,
             ("general", "Hide when it loses focus") => GeneralDismissOnBlur,
+            ("general", "Stay open when an app takes over") => GeneralStayOpen,
             ("general", "Select the search text") => GeneralSelectQuery,
             ("general", "Return to the root list") => GeneralResetOnSummon,
             ("general", "Private mode") => GeneralPrivateMode,
@@ -724,6 +726,7 @@ impl RowAnchor {
             | GeneralShowInTray
             | GeneralNotes
             | GeneralDismissOnBlur
+            | GeneralStayOpen
             | GeneralSelectQuery
             | GeneralResetOnSummon
             | GeneralPrivateMode

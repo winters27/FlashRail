@@ -603,6 +603,7 @@ pub(crate) async fn change_preferences(
     // effect now instead of at the next start. The only writer of the
     // setting; see `summon::DismissOnBlur`.
     core.dismiss_on_blur.set(prefs.hotkey.dismiss_on_blur);
+    core.stay_open.set(prefs.hotkey.stay_open);
 
     // The theme belongs in this condition, not only in the call: the acrylic
     // sheet is tinted from the theme's canvas colour (see `Theme::tint`), so

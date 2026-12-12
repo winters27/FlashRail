@@ -25,6 +25,7 @@ pub mod guard;
 pub mod host_backdrop;
 pub mod icons;
 pub mod launcher;
+pub mod leaving;
 pub mod material;
 pub mod motion;
 pub mod note;

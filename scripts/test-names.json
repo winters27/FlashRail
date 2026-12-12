@@ -8415,6 +8415,7 @@
         "launcher::a_panic_in_the_fields_observer_ends_with_76",
         "launcher::a_panic_in_the_launchers_render_ends_with_76",
         "launcher::a_picker_is_unowned_with_the_launcher_away",
+        "launcher::a_program_taking_the_keyboard_leaves_the_launcher_up",
         "launcher::a_question_asked_hidden_summons_the_launcher",
         "launcher::a_question_hides_and_comes_back_with_the_launcher",
         "launcher::a_quit_ends_the_app_with_0",

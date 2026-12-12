@@ -134,6 +134,12 @@ pub const SETTINGS: &[Setting] = &[
     s(
         "general",
         "General",
+        "Stay open when an app takes over",
+        "focus steal launch start keep up blur hide closes",
+    ),
+    s(
+        "general",
+        "General",
         "Select the search text",
         "query summon replace typing",
     ),

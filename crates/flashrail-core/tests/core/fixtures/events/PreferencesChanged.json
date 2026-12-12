@@ -83,6 +83,7 @@
     "capture": "",
     "captureScreen": "",
     "dismissOnBlur": true,
+    "stayOpen": true,
     "selectQueryOnSummon": true,
     "resetOnSummon": false
   },

@@ -19,9 +19,11 @@ pub enum Input {
     Show,
     Hide,
     Toggle,
-    /// The window lost the keyboard at this dismissal count.
+    /// The window lost the keyboard at this dismissal count; `taken` when a program took it by
+    /// itself.
     Deactivate {
         stamp: u64,
+        taken: bool,
     },
     /// The blur guard said yes. Fed by the driver itself, after the guard.
     Blurred,
@@ -42,8 +44,9 @@ pub trait Ops {
     /// Counts the dismissal, runs what every dismissal runs, hides, hands the keyboard back.
     fn dismiss(&mut self);
     fn hide(&mut self, restore: bool);
-    /// Whether losing the keyboard at `stamp` dismisses; a yes has counted the dismissal.
-    fn blur_guard(&mut self, stamp: u64) -> bool;
+    /// Whether losing the keyboard at `stamp` dismisses; a yes has counted the dismissal. One
+    /// `taken` by a program may be taken back instead.
+    fn blur_guard(&mut self, stamp: u64, taken: bool) -> bool;
     /// Makes the window again, hidden; [`Input::Opened`] or [`Input::OpenFailed`] follows.
     fn recreate(&mut self);
     fn fail(&mut self);
@@ -138,8 +141,8 @@ impl Driver {
             Effect::Dismiss => ops.dismiss(),
             Effect::Hide { restore } => ops.hide(restore),
             Effect::BlurGuard => {
-                if let Input::Deactivate { stamp } = input {
-                    if ops.blur_guard(stamp) {
+                if let Input::Deactivate { stamp, taken } = input {
+                    if ops.blur_guard(stamp, taken) {
                         self.feed(Input::Blurred, ops);
                     }
                 }
@@ -191,7 +194,7 @@ mod tests {
                 .push(if restore { "hide, restore" } else { "hide" });
             self.foreground_is_launcher = false;
         }
-        fn blur_guard(&mut self, _stamp: u64) -> bool {
+        fn blur_guard(&mut self, _stamp: u64, _taken: bool) -> bool {
             self.done.push("blur guard");
             self.blur_dismisses
         }
@@ -270,6 +273,11 @@ mod tests {
         assert_eq!(driver.state(), State::Shown);
     }
 
+    const LOST: Input = Input::Deactivate {
+        stamp: 0,
+        taken: false,
+    };
+
     /// Losing the keyboard hides without handing it back when the guard says
     /// so, and changes nothing when it does not.
     #[test]
@@ -278,11 +286,11 @@ mod tests {
         let mut ops = Record::default();
         driver.feed(Input::Opened, &mut ops);
         driver.feed(Input::Show, &mut ops);
-        driver.feed(Input::Deactivate { stamp: 0 }, &mut ops);
+        driver.feed(LOST, &mut ops);
         assert_eq!(ops.done, ["summon", "blur guard"]);
         assert_eq!(driver.state(), State::Shown);
         ops.blur_dismisses = true;
-        driver.feed(Input::Deactivate { stamp: 0 }, &mut ops);
+        driver.feed(LOST, &mut ops);
         assert_eq!(ops.done, ["summon", "blur guard", "blur guard", "hide"]);
         assert_eq!(driver.state(), State::Hidden);
     }

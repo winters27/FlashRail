@@ -4,7 +4,8 @@
 //!   dismissal count is stamped at that moment and posted to the drain, which
 //!   runs the blur guard between GPUI's updates. GPUI's own activation
 //!   callback runs later, on its executor, by which time a dismissal may
-//!   already have moved the count on.
+//!   already have moved the count on. Who took it, a person or a program by
+//!   itself, is read at the same moment (`leaving`).
 //! - **The keyboard leaving this thread's windows for another thread's**, at
 //!   `WM_ACTIVATEAPP` with a false `wParam`: stamped and posted the same way.
 //!   When one of Flashrail's own windows (the tray menu's owner) had the
@@ -33,6 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::shell::{Command, Sender};
 use crate::ui::brain::Brain;
+use crate::ui::leaving::Acts;
 
 /// Tells this subclass apart from the brain's on the same window.
 const ID: usize = 0x5113;
@@ -41,13 +43,28 @@ const ID: usize = 0x5113;
 struct Held {
     send: Sender,
     brain: Arc<dyn Brain>,
+    acts: Acts,
+}
+
+impl Held {
+    /// The launcher `hwnd` lost the keyboard: the dismissal count and who took it, as they are
+    /// now, posted to the drain.
+    fn lost(&self, hwnd: HWND) {
+        let stamp = self.brain.stamp();
+        let taken = !self.acts.leaving(hwnd, stamp).by_the_person();
+        self.send.send(Command::Blur { stamp, taken });
+    }
 }
 
 /// Installs the subclass on the launcher's window `hwnd`, and answers whether it took.
 ///
 /// Called on the thread that owns the window, which `SetWindowSubclass` requires.
 pub fn install(hwnd: isize, send: Sender, brain: Arc<dyn Brain>) -> bool {
-    let held = Box::into_raw(Box::new(Held { send, brain }));
+    let held = Box::into_raw(Box::new(Held {
+        send,
+        brain,
+        acts: Acts::default(),
+    }));
     // SAFETY: a window of this process on this thread; the data is a leaked
     // box the procedure frees at WM_NCDESTROY, and installing under one id
     // twice replaces the first.
@@ -92,14 +109,8 @@ unsafe extern "system" fn procedure(
         // WM_NCDESTROY below frees, after its last use.
         let held = unsafe { &*(data as *const Held) };
         match message {
-            WM_ACTIVATE if is_deactivation(wparam.0) => {
-                let stamp = held.brain.stamp();
-                held.send.send(Command::Blur { stamp });
-            }
-            WM_ACTIVATEAPP if is_app_deactivation(wparam.0) => {
-                let stamp = held.brain.stamp();
-                held.send.send(Command::Blur { stamp });
-            }
+            WM_ACTIVATE if is_deactivation(wparam.0) => held.lost(hwnd),
+            WM_ACTIVATEAPP if is_app_deactivation(wparam.0) => held.lost(hwnd),
             WM_SIZE => crate::ui::host_backdrop::resized(hwnd.0 as isize),
             // Answered: nothing below this window acts on an Alt character.
             WM_SYSCHAR => return LRESULT(0),
@@ -113,7 +124,7 @@ unsafe extern "system" fn procedure(
                 // SAFETY: the subclass is gone, so nothing reaches `held` again.
                 drop(unsafe { Box::from_raw(data as *mut Held) });
             }
-            _ => {}
+            _ => held.acts.saw(message, wparam.0, || held.brain.stamp()),
         }
         // SAFETY: the arguments are the ones Windows handed in, unchanged.
         unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }

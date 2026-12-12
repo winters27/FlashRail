@@ -359,6 +359,34 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         false,
     );
 
+    let hides = prefs.hotkey.dismiss_on_blur;
+    let e_stay = cx.entity().downgrade();
+    let stay_row = view.row_anchor(
+        RowAnchor::GeneralStayOpen,
+        "Stay open when an app takes over",
+        Some(if hides {
+            "When an app opens and takes the focus by itself, the launcher stays up and keeps your typing. Clicking away still hides it.".into()
+        } else {
+            "Only needed while \u{201c}Hide when it loses focus\u{201d} is on.".into()
+        }),
+        toggle(
+            "general-stay-open",
+            prefs.hotkey.stay_open,
+            !hides,
+            &t,
+            move |next, _, cx| {
+                if let Some(v) = e_stay.upgrade() {
+                    v.update(cx, |view, cx| {
+                        view.update_prefs(|p| p.hotkey.stay_open = next, cx);
+                    });
+                }
+            },
+        )
+        .into_any_element(),
+        narrow,
+        !hides,
+    );
+
     let e_sel = cx.entity().downgrade();
     let select_row = view.row_anchor(
         RowAnchor::GeneralSelectQuery,
@@ -414,6 +442,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
             switcher_row.into_any_element(),
             double_tap_row.into_any_element(),
             dismiss_row.into_any_element(),
+            stay_row.into_any_element(),
             select_row.into_any_element(),
             reset_summon_row.into_any_element(),
         ],

@@ -87,6 +87,7 @@ fn set_preferences() {
     next.appearance.visible_rows = 5;
     next.appearance.backdrop = Backdrop::Blur;
     next.hotkey.dismiss_on_blur = false;
+    next.hotkey.stay_open = false;
     next.aliases = vec![flashrail_core::registry::Alias {
         alias: "ed".into(),
         command: "app:editor".into(),
@@ -117,6 +118,10 @@ fn set_preferences() {
     assert!(
         !core.dismiss_on_blur.wanted(),
         "clicking away no longer dismisses"
+    );
+    assert!(
+        !core.stay_open.wanted(),
+        "a program taking the keyboard is no longer refused"
     );
     assert!(
         !core.expander.wanted(),

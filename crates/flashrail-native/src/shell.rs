@@ -38,8 +38,9 @@ pub enum Command {
     Dismiss(Dismiss, Done),
     /// The launcher puts itself away, as Escape or a close would: the dismissal is counted here.
     Hide,
-    /// The launcher lost the keyboard at this dismissal count. Posted by the window's subclass.
-    Blur { stamp: u64 },
+    /// The launcher lost the keyboard at this dismissal count; `taken` when a program took it by
+    /// itself. Posted by the window's subclass.
+    Blur { stamp: u64, taken: bool },
     /// The launcher's window `hwnd` is being destroyed. Posted by the window's subclass.
     Destroyed { hwnd: isize },
     /// Size the launcher, then centre it again on its screen.
@@ -199,7 +200,9 @@ impl std::fmt::Debug for Command {
             Command::Summon(request) => write!(f, "Summon({request:?})"),
             Command::Dismiss(how, _) => write!(f, "Dismiss({how:?})"),
             Command::Hide => f.write_str("Hide"),
-            Command::Blur { stamp } => write!(f, "Blur {{ stamp: {stamp} }}"),
+            Command::Blur { stamp, taken } => {
+                write!(f, "Blur {{ stamp: {stamp}, taken: {taken} }}")
+            }
             Command::Destroyed { hwnd } => write!(f, "Destroyed {{ hwnd: {hwnd:#x} }}"),
             Command::Resize(size) => write!(f, "Resize({size:?})"),
             Command::Restyle(look) => write!(f, "Restyle({look:?})"),

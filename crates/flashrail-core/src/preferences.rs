@@ -103,6 +103,8 @@ pub struct Hotkey {
     pub capture_screen: String,
     /// Dismiss when the window loses focus.
     pub dismiss_on_blur: bool,
+    /// Stay up, and keep the keyboard, when a program takes the focus by itself.
+    pub stay_open: bool,
     /// Select the existing query on summon so typing replaces it.
     pub select_query_on_summon: bool,
     /// Return to the root list every time the launcher is summoned.
@@ -162,6 +164,7 @@ impl Default for Hotkey {
             capture: String::new(),
             capture_screen: String::new(),
             dismiss_on_blur: true,
+            stay_open: true,
             select_query_on_summon: true,
             reset_on_summon: false,
         }

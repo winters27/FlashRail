@@ -9,10 +9,10 @@
 //! dismisses it. Drawing, hiding and handing the focus back are the
 //! presenter's, reached only through [`crate::presenter::Shell`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::core::Core;
 use crate::preferences::Backdrop;
@@ -593,6 +593,22 @@ pub fn force_foreground(hwnd: HWND) -> bool {
     }
 }
 
+/// Makes `hwnd` the active window of its own thread when it is in front without being that, where
+/// typing reaches nothing: the state [`force_foreground`]'s attach can leave. Called on the
+/// window's own thread, which hears of it as a loss of the keyboard while still in front.
+#[cfg(windows)]
+pub fn take_the_keyboard_in_front(hwnd: HWND) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{SetActiveWindow, SetFocus};
+    // SAFETY: reads the window in front, and makes a window of this thread its active one.
+    unsafe {
+        if GetForegroundWindow() == hwnd && !holds_the_keyboard(hwnd) {
+            let _ = SetActiveWindow(hwnd);
+            let _ = SetFocus(Some(hwnd));
+        }
+    }
+    holds_the_keyboard(hwnd)
+}
+
 /// Whether `hwnd` is the window in front and the active window of its own
 /// thread, which is where the keyboard goes.
 #[cfg(windows)]
@@ -991,6 +1007,83 @@ impl DismissOnBlur {
     }
 }
 
+/// What the presenter read at the moment the launcher lost the keyboard: the signs that a person
+/// sent it elsewhere. With none of them, a program took it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Leaving {
+    /// A mouse button went down since the launcher last saw one, with the pointer off it.
+    pub pressed_elsewhere: bool,
+    /// Alt, Ctrl or a Windows key is down: Alt+Tab, or a chord of another program's.
+    pub chord_held: bool,
+    /// How long ago the launcher was pressed, or got Enter, a Windows key or a chord, since it
+    /// came up. What that opened may come forward for [`ACTED`].
+    pub acted: Option<Duration>,
+}
+
+/// How long after a press or Enter in the launcher a window coming forward is the person's doing.
+pub const ACTED: Duration = Duration::from_secs(3);
+
+impl Leaving {
+    /// Whether a person sent the keyboard elsewhere.
+    pub fn by_the_person(&self) -> bool {
+        self.pressed_elsewhere || self.chord_held || self.acted.is_some_and(|ago| ago <= ACTED)
+    }
+}
+
+/// Whether the launcher stays up when a program takes the keyboard by itself, and how often it
+/// has taken the keyboard back lately.
+///
+/// Its own value for the reason [`DismissOnBlur`] is: the blur guard asks it on the UI thread.
+/// An app starting takes the keyboard again and again as its window is made and shown: one plain
+/// window took it five times in 600 ms. So the launcher takes it back each time, up to
+/// [`StayOpen::MOST`] times in [`StayOpen::WITHIN`]. A program that goes on taking it wins, and
+/// the launcher is put away.
+pub struct StayOpen {
+    wanted: AtomicBool,
+    taken_back: Mutex<VecDeque<Instant>>,
+}
+
+impl StayOpen {
+    pub const MOST: usize = 24;
+    pub const WITHIN: Duration = Duration::from_secs(10);
+
+    pub fn new(wanted: bool) -> StayOpen {
+        StayOpen {
+            wanted: AtomicBool::new(wanted),
+            taken_back: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    /// The preference changed. Its only writer is the settings save.
+    pub fn set(&self, yes: bool) {
+        self.wanted.store(yes, Ordering::SeqCst);
+    }
+
+    /// What the preference says.
+    pub fn wanted(&self) -> bool {
+        self.wanted.load(Ordering::SeqCst)
+    }
+
+    /// Whether to take the keyboard back from a program that took it at `now`; a yes is counted.
+    pub fn takes_back(&self, now: Instant) -> bool {
+        if !self.wanted() {
+            return false;
+        }
+        let mut times = self.taken_back.lock().unwrap_or_else(|p| p.into_inner());
+        while times
+            .front()
+            .is_some_and(|then| now.duration_since(*then) > Self::WITHIN)
+        {
+            times.pop_front();
+        }
+        if times.len() >= Self::MOST {
+            return false;
+        }
+        times.push_back(now);
+        true
+    }
+}
+
 /// One hold on the launcher; dropping it lets go.
 pub struct Hold<'a> {
     blur: &'a DismissOnBlur,
@@ -1159,6 +1252,25 @@ pub fn blurred(core: &'static Core, stamped: u64) -> bool {
     core.launcher.advance();
     went_away(core);
     true
+}
+
+/// A program took the keyboard from the launcher by itself ([`Leaving`]); whether the launcher
+/// stays up and the presenter takes the keyboard back.
+///
+/// Only where the loss would dismiss it: a launcher that is held, or kept up by the setting,
+/// stays as [`blurred`] leaves it. A yes is counted against [`StayOpen::MOST`].
+pub fn stays(core: &'static Core, stamped: u64, now: Instant) -> bool {
+    core.launcher.stamp() == stamped
+        && core.dismiss_on_blur.dismisses()
+        && core.stay_open.takes_back(now)
+}
+
+/// Whether the window in front keeps the keyboard however it came by it: one of a program run as
+/// administrator, over which Windows hides the keys and buttons [`Leaving`] is read from, or one
+/// that owns the whole display.
+#[cfg(windows)]
+pub fn front_keeps_the_keyboard() -> bool {
+    foreground_is_elevated() || presenting()
 }
 
 /// Everything that has to happen however the launcher went away.
@@ -1459,5 +1571,59 @@ mod dismissal {
 
         blur.set(false);
         assert!(!blur.dismisses(), "turning it off still needs a restart");
+    }
+}
+
+#[cfg(test)]
+mod staying {
+    use super::{Leaving, StayOpen, ACTED};
+    use std::time::{Duration, Instant};
+
+    /// Each sign alone says a person left; a launcher nobody touched lately was robbed.
+    #[test]
+    fn a_person_leaves_by_a_press_a_chord_or_what_they_just_ran() {
+        let robbed = Leaving::default();
+        assert!(!robbed.by_the_person());
+        for left in [
+            Leaving {
+                pressed_elsewhere: true,
+                ..robbed
+            },
+            Leaving {
+                chord_held: true,
+                ..robbed
+            },
+            Leaving {
+                acted: Some(ACTED),
+                ..robbed
+            },
+        ] {
+            assert!(left.by_the_person(), "{left:?}");
+        }
+        let long_ago = Leaving {
+            acted: Some(ACTED + Duration::from_millis(1)),
+            ..robbed
+        };
+        assert!(!long_ago.by_the_person());
+    }
+
+    /// A program that goes on taking the keyboard wins after the last take-back, and the count
+    /// starts again once the first has aged out.
+    #[test]
+    fn the_keyboard_is_taken_back_a_few_times_and_no_more() {
+        let stay = StayOpen::new(true);
+        let start = Instant::now();
+        for n in 0..StayOpen::MOST {
+            assert!(stay.takes_back(start), "take-back {n}");
+        }
+        assert!(!stay.takes_back(start + StayOpen::WITHIN));
+        assert!(stay.takes_back(start + StayOpen::WITHIN + Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn turned_off_it_never_takes_the_keyboard_back() {
+        let stay = StayOpen::new(true);
+        stay.set(false);
+        assert!(!stay.takes_back(Instant::now()));
     }
 }

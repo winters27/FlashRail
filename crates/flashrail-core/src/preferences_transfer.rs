@@ -107,11 +107,12 @@ pub const PANELS: &[Panel] = &[
         // Double-tap modifier (`taps`) lives on General beside the summon keys.
         sections: &["general", "taps"],
         // The rows General draws from the hotkey section: the two keys that
-        // open the launcher and the three switches about what a summon does.
+        // open the launcher and the four switches about how it comes and goes.
         fields: &[
             ("hotkey", "open"),
             ("hotkey", "switcher"),
             ("hotkey", "dismissOnBlur"),
+            ("hotkey", "stayOpen"),
             ("hotkey", "selectQueryOnSummon"),
             ("hotkey", "resetOnSummon"),
         ],
@@ -1955,6 +1956,7 @@ mod tests {
         mine.hotkey.capture = "Ctrl+Alt+S".into();
         mine.hotkey.capture_screen = "Ctrl+Alt+D".into();
         mine.hotkey.dismiss_on_blur = !mine.hotkey.dismiss_on_blur;
+        mine.hotkey.stay_open = !mine.hotkey.stay_open;
         mine.hotkey.select_query_on_summon = !mine.hotkey.select_query_on_summon;
         mine.hotkey.reset_on_summon = !mine.hotkey.reset_on_summon;
         let fresh = Preferences::default();

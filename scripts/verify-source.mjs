@@ -5325,6 +5325,7 @@ if (tracked.status !== 0) {
   const FLASHRAIL_ONLY_SETTINGS = [
     "WinGet command-line tools",
     "Open Flashrail with the Windows key",
+    "Stay open when an app takes over",
     "Visual effects",
     "Window mode",
     "Show favorites in compact mode",

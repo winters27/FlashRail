@@ -143,6 +143,37 @@ fn dismiss() {
     assert_eq!(built.shell.calls(), vec![Call::Dismiss(Dismiss::Restore)]);
 }
 
+/// A program that takes the keyboard by itself leaves the launcher up where the loss would have
+/// dismissed it, until it has done it too often, and never when the setting is off.
+#[test]
+fn stays() {
+    use flashrail_core::summon::{stays, Holder, StayOpen};
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let now = std::time::Instant::now();
+    assert!(core.stay_open.wanted(), "staying open is the default");
+
+    let stamped = core.launcher.stamp();
+    assert!(stays(core, stamped, now));
+    assert_eq!(core.launcher.stamp(), stamped, "nothing was dismissed");
+    assert!(!stays(core, stamped + 1, now), "a stale loss is nobody's");
+
+    let held = core.dismiss_on_blur.hold(Holder::Capture);
+    assert!(!stays(core, stamped, now), "the capture overlay keeps the keyboard");
+    drop(held);
+
+    core.stay_open.set(false);
+    assert!(!stays(core, stamped, now), "turned off");
+    core.stay_open.set(true);
+    for _ in 1..StayOpen::MOST {
+        assert!(stays(core, stamped, now));
+    }
+    assert!(!stays(core, stamped, now), "a program that goes on taking it wins");
+    assert!(flashrail_core::summon::blurred(core, stamped), "and the launcher is put away");
+    settled(core);
+}
+
 /// A loss of focus dismisses when the setting says so, nothing holds the launcher,
 /// and no dismissal has happened since it was stamped.
 #[test]

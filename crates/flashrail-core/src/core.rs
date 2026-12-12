@@ -185,6 +185,8 @@ pub struct Core {
     pub fresh_jumplists: crate::state::Fresh<Vec<crate::jumplists::Recent>>,
     /// Whether clicking away dismisses the launcher, and what holds it on screen.
     pub dismiss_on_blur: crate::summon::DismissOnBlur,
+    /// Whether the launcher stays up when a program takes the keyboard by itself.
+    pub stay_open: crate::summon::StayOpen,
     /// The launcher's dismissals, its pending release, and its icon writes.
     pub launcher: crate::summon::Launcher,
     /// Which screen the launcher appears on, readable without waiting.
@@ -334,6 +336,7 @@ impl Core {
             }
             crate::summon::DismissOnBlur::new(wanted, forced_off)
         };
+        let stay_open = crate::summon::StayOpen::new(read.hotkey.stay_open);
         // Read on every summon, from a path that may not wait, so it is kept
         // as an atomic rather than behind the preferences lock.
         let placement = crate::placement::Placement::default();
@@ -449,6 +452,7 @@ impl Core {
             displays: crate::displays::Displays::windows(),
             fresh_jumplists: crate::state::Fresh::new(crate::jumplists::FRESH_FOR),
             dismiss_on_blur,
+            stay_open,
             launcher: crate::summon::Launcher::new(),
             placement,
             dictation_panel: crate::dictation::panel::PanelState::default(),

@@ -616,7 +616,9 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
             let _ = done.try_send(());
         }
         Command::Hide => feed(driver, presenter, Input::Hide, cx),
-        Command::Blur { stamp } => feed(driver, presenter, Input::Deactivate { stamp }, cx),
+        Command::Blur { stamp, taken } => {
+            feed(driver, presenter, Input::Deactivate { stamp, taken }, cx)
+        }
         Command::Destroyed { hwnd } => {
             // A window already let go, or one replaced since, is not news.
             if presenter.let_go(hwnd) {
@@ -6755,16 +6757,29 @@ impl Ops for Effects<'_> {
         self.hide_window(restore);
     }
 
-    fn blur_guard(&mut self, stamp: u64) -> bool {
+    fn blur_guard(&mut self, stamp: u64, taken: bool) -> bool {
         let raw = self.presenter.hwnd;
         // SAFETY: takes nothing and returns a handle or null.
         let front = unsafe { GetForegroundWindow() };
         let in_front = front.0 as isize == raw;
         let shown = raw != 0 && is_visible(raw) && !in_front;
+        if raw != 0 && in_front {
+            flashrail_core::summon::take_the_keyboard_in_front(hwnd(raw));
+        }
         // The keyboard gone to one of Flashrail's own windows (its tray menu, the capture
         // overlay) is not the person going elsewhere: the launcher stays as it was, and nothing
         // is counted.
         if !shown || is_own_window(front) {
+            return false;
+        }
+        if taken
+            && !flashrail_core::summon::front_keeps_the_keyboard()
+            && self.presenter.brain.stays(stamp)
+            && flashrail_core::summon::force_foreground(hwnd(raw))
+        {
+            flashrail_core::say!(
+                "a program took the keyboard by itself; the launcher took it back"
+            );
             return false;
         }
         if self.presenter.brain.blurred(stamp) {

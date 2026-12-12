@@ -69,6 +69,9 @@ pub trait Brain: Send + Sync + 'static {
     /// The launcher lost the keyboard at dismissal count `stamped`: whether that
     /// dismisses it. A yes has already counted the dismissal.
     fn blurred(&self, stamped: u64) -> bool;
+    /// A program took the keyboard by itself at dismissal count `stamped`: whether the launcher
+    /// stays up and takes it back.
+    fn stays(&self, stamped: u64) -> bool;
     /// The dismissal count now, stamped when the window loses the keyboard.
     fn stamp(&self) -> u64;
     /// Which screen a summon puts the launcher on.
@@ -574,6 +577,10 @@ impl Brain for CoreBrain {
 
     fn blurred(&self, stamped: u64) -> bool {
         flashrail_core::summon::blurred(self.0, stamped)
+    }
+
+    fn stays(&self, stamped: u64) -> bool {
+        flashrail_core::summon::stays(self.0, stamped, std::time::Instant::now())
     }
 
     fn stamp(&self) -> u64 {
@@ -3061,6 +3068,10 @@ impl Brain for FakeBrain {
     fn dismissing(&self) {
         self.record(BrainCall::Dismissing);
         self.advance();
+    }
+
+    fn stays(&self, _stamped: u64) -> bool {
+        false
     }
 
     fn blurred(&self, stamped: u64) -> bool {
