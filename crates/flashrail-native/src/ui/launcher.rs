@@ -212,9 +212,14 @@ pub const PILL_INSET: f32 = 12.0;
 pub const PILL_RADIUS: f32 = 12.0;
 /// The rule between the footer's two segments.
 pub const SPLIT_HEIGHT: f32 = 16.0;
+/// The narrowest and the widest the action panel is: between them it is as wide as its longest
+/// entry ([`panel_width`]), at least this far between an entry's words and its keys.
+pub const PANEL_NARROWEST: f32 = 240.0;
+pub const PANEL_WIDEST: f32 = 400.0;
+pub const PANEL_KEYS_GAP: f32 = 24.0;
 /// The Flashrail menu: its width, its inset from the window's edge and above the footer, its
 /// padding, its corners, an entry's height, text and glyph, a separator's margin.
-pub const MENU_WIDTH: f32 = 400.0;
+pub const MENU_WIDTH: f32 = 216.0;
 pub const MENU_EDGE: f32 = 8.0;
 pub const MENU_ABOVE: f32 = foot::foot_anchor();
 pub const MENU_PADDING: f32 = 4.0;
@@ -7874,10 +7879,28 @@ pub fn menu_height() -> f32 {
         + 2.0 * MENU_PADDING
 }
 
-/// A popover's width in a window `width` across: its own, or what the window leaves inside its
+/// A popover's width in a window `width` across: its `own`, or what the window leaves inside its
 /// edges when the screen made the launcher narrower than that.
-pub fn popover_width(width: f32) -> f32 {
-    MENU_WIDTH.min((width - 2.0 * MENU_EDGE).max(0.0))
+pub fn popover_width(own: f32, width: f32) -> f32 {
+    own.min((width - 2.0 * MENU_EDGE).max(0.0))
+}
+
+/// The action panel's width for entries whose words and keys are these wide: the longest one's,
+/// with its glyph and its insets, no narrower than [`PANEL_NARROWEST`] and no wider than
+/// [`PANEL_WIDEST`], where the words end in an ellipsis.
+pub fn panel_width(entries: impl Iterator<Item = (f32, f32)>) -> f32 {
+    let beside = 2.0 * (MENU_PADDING + CONTROL_INSET) + MENU_GLYPH_BOX + CHIN_INSET;
+    entries
+        .map(|(words, keys)| {
+            let keys = if keys > 0.0 {
+                PANEL_KEYS_GAP + keys
+            } else {
+                0.0
+            };
+            (beside + words + keys).ceil()
+        })
+        .fold(PANEL_NARROWEST, f32::max)
+        .min(PANEL_WIDEST)
 }
 
 /// A list row's corners, and so the selection slab's: Spectral's, or the other themes'.
@@ -8258,10 +8281,16 @@ impl LauncherView {
         self.menu_last = menu_drawn.as_ref().map(|drawn| drawn.shown);
         self.panel_last = panel_drawn.as_ref().map(|drawn| drawn.shown);
         let height = frame_height;
-        let across = popover_width(f32::from(window.viewport_size().width));
-        let menu = menu_drawn.map(|drawn| self.menu_element(drawn.state, drawn.shown, across, cx));
-        let action_panel = panel_drawn
-            .map(|drawn| self.panel_element(height, across, drawn.state, drawn.shown, cx));
+        let window_across = f32::from(window.viewport_size().width);
+        let menu = menu_drawn.map(|drawn| {
+            let across = popover_width(MENU_WIDTH, window_across);
+            self.menu_element(drawn.state, drawn.shown, across, cx)
+        });
+        let action_panel = panel_drawn.map(|drawn| {
+            let own = self.panel_fits(&drawn.state, window);
+            let across = popover_width(own, window_across);
+            self.panel_element(height, across, drawn.state, drawn.shown, cx)
+        });
         let ext_popovers = self.render_extension_popovers(height, &colours, cx);
         let selection_popover = self.render_selection_popover(colours, cx);
         let folder_browse_popover = self.render_folder_browse_popover(cx);
@@ -9373,6 +9402,40 @@ impl LauncherView {
         } else {
             MENU_RADIUS
         }
+    }
+
+    /// The width the panel `open` takes for every entry it lists, whatever its filter hides, so
+    /// typing in it never resizes it.
+    fn panel_fits(&self, open: &Panel, window: &Window) -> f32 {
+        let mut style = window.text_style();
+        style.font_family = self.face.family.clone();
+        style.font_features = self.face.features.clone();
+        style.font_weight = FontWeight::MEDIUM;
+        let wide = |text: &str, size: f32| {
+            let run = style.to_run(text.len());
+            let line = window.text_system().layout_line(text, px(size), &[run], None);
+            f32::from(line.width)
+        };
+        let spectral = self.colours.spectral.is_some();
+        panel_width(open.entries(&self.actions).iter().map(|entry| {
+            let caps = entry
+                .shortcut
+                .as_ref()
+                .map(panel::keycaps)
+                .unwrap_or_default();
+            let between = caps.len().saturating_sub(1) as f32;
+            let keys = if caps.is_empty() {
+                0.0
+            } else if spectral {
+                let legends: f32 = caps.iter().map(|key| wide(key, KEY_SIZE)).sum();
+                let pluses = between * (wide("+", KEY_SIZE) + 2.0 * KEY_PLUS_GAP);
+                (legends + pluses + 2.0 * (KEY_INSET + 1.0)).max(KEY_HEIGHT)
+            } else {
+                let each = |key: &String| (wide(key, CAP_SIZE) + 2.0 * CAP_INSET).max(CAP_WIDTH);
+                caps.iter().map(each).sum::<f32>() + between * MENU_CAP_GAP
+            };
+            (wide(&entry.title, MENU_TEXT), keys)
+        }))
     }
 
     /// The action panel over the window, at its bottom right, its scrim closing it.

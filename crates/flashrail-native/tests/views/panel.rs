@@ -526,3 +526,65 @@ fn the_panel_names_its_row_and_draws_a_closing_entry_in_the_danger_ink(cx: &mut 
         "Close Tab is not the one drawn in the danger ink"
     );
 }
+
+fn width_of(launcher: &mut Launcher, name: &'static str) -> f32 {
+    launcher.cx.update(|window, _| window.refresh());
+    launcher.cx.run_until_parked();
+    let found = launcher
+        .cx
+        .debug_bounds(name)
+        .unwrap_or_else(|| panic!("{name} is not drawn"));
+    f32::from(found.size.width)
+}
+
+/// The popovers are as wide as their words: the Flashrail menu its own narrow width with every
+/// entry whole, the action panel no wider than short actions need.
+#[gpui::test]
+fn the_popovers_are_as_wide_as_their_words(cx: &mut TestAppContext) {
+    use flashrail_native::ui::launcher::{MENU_WIDTH, PANEL_NARROWEST, PANEL_WIDEST};
+    let mut launcher = open_over(cx, brain());
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.toggle_menu(cx)));
+    let menu = width_of(&mut launcher, "flashrail-menu-surface");
+    assert_eq!(menu, MENU_WIDTH);
+    assert!(
+        menu < PANEL_NARROWEST,
+        "the Flashrail menu's few words in {menu}"
+    );
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.toggle_menu(cx)));
+
+    launcher.pressed("ctrl-k");
+    let short = width_of(&mut launcher, "action-panel");
+    assert!(
+        (PANEL_NARROWEST..PANEL_WIDEST).contains(&short),
+        "short actions in a panel {short} wide"
+    );
+}
+
+/// A long action widens the panel, up to its widest, and the panel keeps that width while its
+/// filter hides the entry that set it.
+#[gpui::test]
+fn the_panel_keeps_its_longest_actions_width_while_filtered(cx: &mut TestAppContext) {
+    use flashrail_native::ui::launcher::{PANEL_NARROWEST, PANEL_WIDEST};
+    let brain = brain();
+    let mut long = actions();
+    long[1].title = "Copy the path of the file that is selected here".to_string();
+    brain.set_actions(long, (String::new(), None));
+    let mut launcher = open_over(cx, brain);
+    launcher.pressed("ctrl-k");
+    let wide = width_of(&mut launcher, "action-panel");
+    assert!(
+        wide > PANEL_NARROWEST + 40.0 && wide <= PANEL_WIDEST,
+        "a long action in a panel {wide} wide"
+    );
+    launcher.typed("open");
+    assert_eq!(
+        width_of(&mut launcher, "action-panel"),
+        wide,
+        "typing in the filter resized the panel"
+    );
+}
