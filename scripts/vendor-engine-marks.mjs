@@ -1,7 +1,7 @@
 /**
  * Writes `crates/flashrail-native/src/ui/engines.rs` from the `simple-icons` npm package: the
  * marks of the built-in web search engines Flashrail offers (`websearch.rs` ENGINES), drawn as
- * vectors on a web search row's badge (D240, D283).
+ * vectors as a web search row's icon (`engine_art.rs`).
  *
  * The package is not a dependency. It was fetched once, at one pinned version, from the npm
  * registry (`npm pack simple-icons@16.37.0`) and unpacked into a folder of its own; this script

@@ -258,13 +258,16 @@ Simple Icons (https://simpleicons.org), by the Simple Icons contributors,
 released under CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/).
 
 The marks of DuckDuckGo, Google, Brave, Startpage, Wikipedia and YouTube,
-drawn as the small badge on a web search row. Each is a trademark of its
+drawn as the icon of a web search row, Google's G in its four colours and
+DuckDuckGo's duck with its beak and bow tie in theirs
+(crates/flashrail-native/src/ui/engine_art.rs). Each is a trademark of its
 owner, and CC0 waives only the contributors' copyright, not those trademarks:
 each is used to name the engine a search goes to, as the brands' own
 guidelines (linked from Simple Icons' data) allow, and no endorsement by any
 of them is implied. The path data was taken once from the simple-icons npm
 package at that version by scripts/vendor-engine-marks.mjs; the package is
-not a dependency. Bing has no mark in Simple Icons and wears a plain globe.
+not a dependency. Bing has no mark in Simple Icons and wears the browser's
+icon with a plain globe.
 
 --------------------------------------------------------------------------
 

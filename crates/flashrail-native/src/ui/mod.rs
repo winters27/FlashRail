@@ -12,6 +12,7 @@ pub mod drain;
 pub mod driver;
 pub mod emoji;
 pub mod cards;
+pub mod engine_art;
 pub mod engines;
 pub mod events;
 pub mod extension;

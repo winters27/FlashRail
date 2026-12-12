@@ -1126,66 +1126,93 @@ fn keycaps_are_one_quiet_cap_per_chord(cx: &mut TestAppContext) {
     );
 }
 
-/// A web search row wears its engine's badge at the icon's bottom right (D240 a, E7): the
-/// engine's mark from Simple Icons in its brand colour, or the primary ink where that colour
-/// would not read on the disc; a globe for an engine Simple Icons has no mark for (Bing) and for
-/// one of the person's own; Quick AI's row none. Every built-in engine but Bing has a mark, each
-/// a path the launcher's reader takes, from the version the notices name.
+/// A web search row's icon is its engine's logo, the size of any row's icon: Google's G in its
+/// four colours and the others in theirs on a white tile, DuckDuckGo's duck on its own disc. An
+/// engine with no logo to draw (Bing, one of the person's own) keeps the browser's icon under a
+/// globe badge; Quick AI's row has neither. Every built-in engine but Bing has a mark, each a
+/// path the launcher's reader takes, from the version the notices name.
 #[gpui::test]
-fn a_web_search_wears_its_engines_badge_and_a_custom_one_the_globe(cx: &mut TestAppContext) {
+fn a_web_search_wears_its_engines_logo_and_a_custom_one_the_globe(cx: &mut TestAppContext) {
+    use flashrail_native::ui::engine_art::art;
     use flashrail_native::ui::engines::{MARKS, VERSION};
-    use flashrail_native::ui::launcher::{badge_inks, badge_ring, BADGE, BADGE_INSET, TILE};
+    use flashrail_native::ui::launcher::{badge_ring, BADGE, BADGE_INSET, TILE};
     let web = |key: &str, title: &str| {
         let mut row = crate::row("websearch", title, "Web Searches", "Command");
         row.id = format!("fallback:{key}");
         row
     };
+    let custom = "custom:https://example.org/?q={query}";
     let rows = vec![
-        web("google", "Google Search"),
         web("bing", "Bing Search"),
-        web("custom:https://example.org/?q={query}", "Example Search"),
+        web("google", "Google Search"),
+        web("duckduckgo", "DuckDuckGo Search"),
+        web(custom, "Example Search"),
         web("quickAi", "Quick AI"),
     ];
     let mut launcher = open(cx, rows);
     spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
-    for key in ["google", "bing", "custom:https://example.org/?q={query}"] {
-        let selector: &'static str = Box::leak(format!("engine-badge-{key}").into_boxed_str());
-        let badge = launcher
-            .cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{key}: no badge"));
+    let mut drawn = |what: &str, key: &str| {
+        let selector: &'static str = Box::leak(format!("{what}-{key}").into_boxed_str());
+        launcher.cx.debug_bounds(selector)
+    };
+    for key in ["google", "duckduckgo"] {
+        let icon = drawn("engine-icon", key).unwrap_or_else(|| panic!("{key}: no logo"));
         assert_eq!(
-            f32::from(badge.size.width),
-            BADGE,
+            (f32::from(icon.size.width), f32::from(icon.size.height)),
+            (TILE, TILE),
+            "{key}: the logo is not the row's icon"
+        );
+        assert!(
+            drawn("engine-badge", key).is_none(),
+            "{key}: a badge as well"
+        );
+    }
+    for key in ["bing", custom] {
+        assert!(
+            drawn("engine-icon", key).is_none(),
+            "{key}: a logo it has not got"
+        );
+        let badge = drawn("engine-badge", key).unwrap_or_else(|| panic!("{key}: no globe"));
+        assert_eq!(
+            (f32::from(badge.size.width), f32::from(badge.size.height)),
+            (BADGE, BADGE),
             "{key}: the badge's size"
         );
-        assert_eq!(f32::from(badge.size.height), BADGE);
     }
-    assert!(
-        launcher.cx.debug_bounds("engine-badge-quickAi").is_none(),
-        "Quick AI wears an engine's badge"
-    );
-    // At the icon's bottom right: its centre BADGE_INSET inside the icon's corner.
-    let google = launcher
-        .cx
-        .debug_bounds("engine-badge-google")
-        .expect("Google's badge");
+    for what in ["engine-icon", "engine-badge"] {
+        assert!(
+            drawn(what, "quickAi").is_none(),
+            "Quick AI wears an engine's {what}"
+        );
+    }
+    // The globe at the icon's bottom right: its centre BADGE_INSET inside the icon's corner.
+    let globe = drawn("engine-badge", "bing").expect("Bing's globe");
     let row = launcher.cx.debug_bounds("slab").expect("the selected row");
-    let centre = f32::from(google.origin.x) + BADGE / 2.0;
+    let centre = f32::from(globe.origin.x) + BADGE / 2.0;
     let corner = f32::from(row.origin.x) + flashrail_native::ui::launcher::ROW_INSET + TILE;
     assert!(
         (centre - (corner - BADGE_INSET)).abs() < 0.5,
-        "the badge is not at the icon's bottom right: {google:?} in {row:?}"
+        "the badge is not at the icon's bottom right: {globe:?} in {row:?}"
     );
-    let colours = flashrail_native::ui::theme::row_colours(Theme::Spectral, 1.0);
-    let (_, ink, path) = badge_inks("google", colours);
-    assert_eq!(
-        ink,
-        gpui::rgb(0x4285f4).into(),
-        "Google's mark is not in its colour"
-    );
-    assert!(path.is_some());
+    let google = art("google").expect("Google's logo");
+    let colours: Vec<u32> = google.layers.iter().map(|(colour, _)| *colour).collect();
+    assert!(google.on_white);
+    assert_eq!(colours, [0x4285f4, 0x34a853, 0xfbbc05, 0xea4335]);
+    let duck = art("duckduckgo").expect("DuckDuckGo's logo");
+    assert!(!duck.on_white, "the duck's disc is its own ground");
+    assert_eq!(duck.layers.last().map(|(colour, _)| *colour), Some(0xde5833));
+    assert!(art("bing").is_none() && art(custom).is_none());
+    for (_, path) in MARKS
+        .iter()
+        .flat_map(|mark| art(mark.id).expect("a mark's art").layers)
+    {
+        assert!(
+            path.chars().all(|c| "MLCZ0123456789.,- ".contains(c)),
+            "a command the reader does not take: {path}"
+        );
+    }
     // Ringed in the ground it sits on: the slab over the glass on the selected row.
+    let colours = flashrail_native::ui::theme::row_colours(Theme::Spectral, 1.0);
     let s = colours.spectral.expect("Spectral");
     let glass = colours.fill.opacity(1.0);
     assert_eq!(badge_ring(colours, false), glass);
@@ -1194,19 +1221,6 @@ fn a_web_search_wears_its_engines_badge_and_a_custom_one_the_globe(cx: &mut Test
         flashrail_native::ui::theme::over(s.slab, glass),
         "the selected row's badge is ringed in the glass, a dark halo on the slab"
     );
-    let (_, ink, _) = badge_inks("wikipedia", colours);
-    assert_eq!(
-        ink, colours.text,
-        "Wikipedia's black mark is not lifted to the primary ink"
-    );
-    for globe in ["bing", "custom:https://example.org/?q={query}"] {
-        let (_, ink, path) = badge_inks(globe, colours);
-        assert_eq!(
-            (ink, path),
-            (colours.text_2, None),
-            "{globe} is not the globe"
-        );
-    }
     let unmarked: Vec<&str> = flashrail_core::websearch::ENGINES
         .iter()
         .map(|engine| engine.id)

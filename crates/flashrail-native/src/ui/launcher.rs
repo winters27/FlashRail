@@ -6815,53 +6815,53 @@ fn icon_box() -> gpui_kit::Div {
         .overflow_hidden()
 }
 
-/// An engine's badge: a disc this wide, its centre this far inside the icon's bottom-right
-/// corner, ringed this thick in the window's own colour so it reads cut out of the icon; the
-/// engine's mark this wide on it.
+/// A web search row's icon: its engine's logo (`engine_art`), as vectors, so no picture of it is
+/// kept in the window's atlas.
+fn engine_icon(
+    engine: &str,
+    art: crate::ui::engine_art::EngineArt,
+    colours: RowColours,
+) -> gpui_kit::Div {
+    let named = engine.to_string();
+    let radius = if colours.spectral.is_some() {
+        SPECTRAL_TILE_RADIUS
+    } else {
+        TILE_RADIUS
+    };
+    let share = art.share;
+    div()
+        .debug_selector(move || format!("engine-icon-{named}"))
+        .size(px(TILE))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(radius))
+        .when(art.on_white, |this| this.bg(gpui_kit::white()))
+        .child(
+            gpui_kit::canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    for (colour, d) in &art.layers {
+                        if let Some(drawn) = mark_path(d, bounds) {
+                            window.paint_path(drawn, gpui_kit::rgb(*colour));
+                        }
+                    }
+                },
+            )
+            .size(px(TILE * share)),
+        )
+}
+
+/// A globe badge, for a search engine with no logo to draw: a disc this wide, its centre this
+/// far inside the browser icon's bottom-right corner, ringed this thick in the window's own
+/// colour so it reads cut out of the icon; the globe this wide on it.
 pub const BADGE: f32 = 14.0;
 pub const BADGE_INSET: f32 = 3.0;
 pub const BADGE_RING: f32 = 1.5;
 pub const BADGE_MARK: f32 = 9.0;
 
-/// WCAG's contrast between two opaque colours.
-fn contrast_of(a: Hsla, b: Hsla) -> f32 {
-    let luminance = |colour: Hsla| {
-        let rgb = colour.to_rgb();
-        let linear = |c: f32| {
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
-    };
-    let (a, b) = (luminance(a), luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
-}
-
-/// The disc an engine's badge is drawn on, and the ink its mark takes there: the brand's colour
-/// where it reads at 3:1 on the disc, else the primary ink (Wikipedia's black); a plain globe in
-/// the secondary ink for an engine with no mark of its own (`None`: Bing, an engine of the
-/// person's own).
-pub fn badge_inks(engine: &str, colours: RowColours) -> (Hsla, Hsla, Option<&'static str>) {
-    let disc = colours.spectral.map_or(colours.menu_fill, |s| s.elevated);
-    let disc = disc.opacity(1.0);
-    match crate::ui::engines::mark(engine) {
-        Some(mark) => {
-            let brand: Hsla = gpui_kit::rgb(mark.colour).into();
-            let ink = if contrast_of(brand, disc) >= 3.0 {
-                brand
-            } else {
-                colours.text
-            };
-            (disc, ink, Some(mark.path))
-        }
-        None => (disc, colours.text_2, None),
-    }
-}
-
-/// The ring round an engine's badge: the ground the badge sits on, so it reads as cut out of
+/// The ring round a globe badge: the ground the badge sits on, so it reads as cut out of
 /// the icon rather than outlined: the glass, or the selected slab over it.
 pub fn badge_ring(colours: RowColours, selected: bool) -> Hsla {
     let glass = colours.fill.opacity(1.0);
@@ -6872,11 +6872,12 @@ pub fn badge_ring(colours: RowColours, selected: bool) -> Hsla {
     }
 }
 
-/// A web search row's engine badge (D240 a, E7): the engine's mark from Simple Icons drawn as a
-/// vector on a small disc at the browser icon's bottom right, or a globe for an engine with no
-/// mark; no picture in the window's atlas.
-fn engine_badge(engine: &str, colours: RowColours, selected: bool) -> gpui_kit::Div {
-    let (disc, ink, path) = badge_inks(engine, colours);
+/// The badge of a web search whose engine has no logo to draw (Bing, an engine of the person's
+/// own): a globe in the secondary ink on a small disc at the browser icon's bottom right.
+fn globe_badge(engine: &str, colours: RowColours, selected: bool) -> gpui_kit::Div {
+    let disc = colours.spectral.map_or(colours.menu_fill, |s| s.elevated);
+    let disc = disc.opacity(1.0);
+    let ink = colours.text_2;
     let ring = badge_ring(colours, selected);
     let at = TILE - BADGE_INSET - BADGE / 2.0;
     let named = engine.to_string();
@@ -6896,14 +6897,7 @@ fn engine_badge(engine: &str, colours: RowColours, selected: bool) -> gpui_kit::
         .child(
             gpui_kit::canvas(
                 |_, _, _| (),
-                move |bounds, _, window, _| match path {
-                    Some(d) => {
-                        if let Some(drawn) = mark_path(d, bounds) {
-                            window.paint_path(drawn, ink);
-                        }
-                    }
-                    None => paint_globe(bounds, ink, window),
-                },
+                move |bounds, _, window, _| paint_globe(bounds, ink, window),
             )
             .size(px(BADGE_MARK)),
         )
@@ -7056,10 +7050,27 @@ fn row_icon(row: &Row) -> Icon {
     row.icon.clone()
 }
 
+/// The search engine a web search row goes to, by its id; none for any other row and for Quick
+/// AI's.
+fn engine_of(row: &Row) -> Option<&str> {
+    use flashrail_core::websearch::{QUICK_AI, ROW_PREFIX};
+    (row.mode == "websearch")
+        .then(|| row.id.strip_prefix(ROW_PREFIX))
+        .flatten()
+        .filter(|engine| *engine != QUICK_AI)
+}
+
 impl LauncherView {
     /// The icon slot of the row at `index`, its file icon's arrival counted for the summon's
     /// line and its fade.
     fn icon_slot(&mut self, index: usize, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let logo = engine_of(&self.rows[index])
+            .and_then(|engine| Some((engine, crate::ui::engine_art::art(engine)?)));
+        if let Some((engine, art)) = logo {
+            return engine_icon(engine, art, self.colours)
+                .relative()
+                .top(px(TILE_DROP));
+        }
         let icon = row_icon(&self.rows[index]);
         let file = match &icon {
             Icon::File { path, .. } if self.up => Some(path.clone()),
@@ -7087,14 +7098,7 @@ impl LauncherView {
         let slot = icon_box().relative().top(px(TILE_DROP));
         let row = &self.rows[index];
         let bare = false;
-        // A web search wears its engine's badge at the browser icon's bottom right (D240 a),
-        // outside the icon's own clip.
-        let engine = (row.mode == "websearch")
-            .then(|| row.id.strip_prefix(flashrail_core::websearch::ROW_PREFIX))
-            .flatten()
-            .filter(|key| *key != flashrail_core::websearch::QUICK_AI)
-            .map(str::to_string);
-        if let Some(engine) = engine {
+        if let Some(engine) = engine_of(row).map(str::to_string) {
             let colours = self.colours;
             let selected = index == self.selected;
             let drawn = self.icon_drawn(icon, icon_box(), bare, cx);
@@ -7104,7 +7108,7 @@ impl LauncherView {
                 .relative()
                 .top(px(TILE_DROP))
                 .child(drawn)
-                .child(engine_badge(&engine, colours, selected));
+                .child(globe_badge(&engine, colours, selected));
         }
         self.icon_drawn(icon, slot, bare, cx)
     }
