@@ -1126,7 +1126,11 @@ fn sample_browse() -> Browse {
                 }),
                 blocked: None,
                 source_url: "https://github.com/raycast/extensions/tree/main/extensions/github".to_string(),
-                widgets: Vec::new(),
+                widgets: vec![flashrail_core::store::ListedWidget {
+                    name: "my-pull-requests".to_string(),
+                    title: "My Pull Requests".to_string(),
+                    description: "Your open pull requests and the reviews they wait on".to_string(),
+                }],
                 native: false,
             },
             StoreRow {
