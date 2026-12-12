@@ -308,6 +308,9 @@ pub const EMPTY_PADDING_Y: f32 = 24.0;
 /// A card panel entry's id for the widget's own action at the index after it.
 const WIDGET_ACTION: &str = "widget-action-";
 
+/// How strongly a card is drawn while what it shows is old and its refreshes are failing.
+const STALE_CARD: f32 = 0.55;
+
 /// The launcher window's corner (`--launcher-window-radius`), drawn by the page: Windows rounds
 /// the launcher not at all (`summon::apply_launcher_surface`), and the glass, its rim and the
 /// widget tiles nested in it follow this.
@@ -4005,8 +4008,10 @@ impl LauncherView {
                         &|icon, size| self.card_icon(&card.id, icon, size, icons),
                     ),
                 };
+                let stale = self.card_stale(&card.id);
                 let face = crate::ui::cards::surface(&inks, false)
                     .debug_selector(move || format!("card-{at}"))
+                    .when(stale, |face| face.opacity(STALE_CARD))
                     .when(focused == Some(at), |face| {
                         face.debug_selector(|| "card-focused".to_string())
                             .border_color(inks.ring)
@@ -4158,6 +4163,21 @@ impl LauncherView {
             }),
             ..Panel::default()
         });
+    }
+
+    /// Opens the card `id`'s action panel again when it is open without the widget's own actions
+    /// and its run has now drawn some.
+    pub(crate) fn refresh_card_panel(&mut self, id: &str, cx: &mut Context<Self>) {
+        let lacking = self.panel.as_ref().and_then(|panel| panel.card.as_ref()).is_some_and(|card| {
+            card.id == id && !card.entries.iter().any(|e| e.id.starts_with(WIDGET_ACTION))
+        });
+        if !lacking || self.card_entries(id).is_empty() {
+            return;
+        }
+        if let Some(at) = self.row_cards().iter().position(|card| card.id == id) {
+            self.open_card_panel(at);
+            cx.notify();
+        }
     }
 
     /// Runs a card panel's entry `entry` on the card `id`.

@@ -283,13 +283,26 @@ pub async fn change_card(
     core: &'static crate::core::Core,
     change: crate::widgets::row::RowChange,
 ) -> Result<preferences::Widgets, String> {
-    change_row(core, move |row| change.apply(row)).await
+    let installed = installed_widgets_off_thread(core).await;
+    change_row(core, move |row| {
+        change.apply(&crate::widgets::row::pruned(row, &installed))
+    })
+    .await
+}
+
+/// Every installed extension widget, read on a blocking thread.
+async fn installed_widgets_off_thread(
+    core: &'static crate::core::Core,
+) -> Vec<crate::widgets::installed::WidgetRecord> {
+    tokio::task::spawn_blocking(move || crate::commands::launch::installed_widgets(core))
+        .await
+        .unwrap_or_default()
 }
 
 /// Takes out of the widget row every extension card whose widget is no longer installed: after
 /// an uninstall, or an update that dropped a widget. Writes nothing when none is there.
 pub async fn prune_widget_row(core: &'static crate::core::Core) -> Result<(), String> {
-    let installed = crate::commands::launch::installed_widgets(core);
+    let installed = installed_widgets_off_thread(core).await;
     let current = core.prefs.inner.lock().await.widgets.row_or_pins();
     if crate::widgets::row::pruned(&current, &installed) == current {
         return Ok(());

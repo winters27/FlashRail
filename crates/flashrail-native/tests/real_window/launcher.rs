@@ -1419,6 +1419,9 @@ impl Brain for Counting {
     fn save_card(&self, id: String, saved: flashrail_core::widgets::saved::Saved) {
         self.inner.save_card(id, saved)
     }
+    fn widget_answering(&self, session: String) {
+        self.inner.widget_answering(session)
+    }
     fn quit(&self) {
         self.inner.quit();
     }

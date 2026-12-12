@@ -510,6 +510,14 @@ impl ExtHost {
     }
 
     /// Fires an extension callback by the handler id carried in its props.
+    /// Opens the session's window to ask for permissions ([`ANSWERING_FOR`]), as activating a
+    /// handler in it does.
+    pub fn answer_for(&self, session_id: &str) {
+        if let Some(session) = self.sessions.lock().expect("sessions poisoned").get_mut(session_id) {
+            session.answering_until = Some(std::time::Instant::now() + ANSWERING_FOR);
+        }
+    }
+
     pub async fn activate_handler(
         &self,
         session_id: &str,

@@ -377,6 +377,9 @@ pub async fn apply(core: &'static Core, only: Option<String>) {
     // applied extension would be that, five times, to learn something that was
     // already true after the first.
     crate::reload_index(core);
+    if let Err(why) = crate::commands::settings::prune_widget_row(core).await {
+        crate::say!("the widget row kept a dropped widget's card: {why}");
+    }
 
     announce(core, updates.read(&data_dir));
 }

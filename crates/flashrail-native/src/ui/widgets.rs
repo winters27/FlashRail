@@ -516,6 +516,13 @@ impl LauncherView {
         let prefs_ans = self.brain.widgets_prefs();
         let installed_ans = self.brain.installed_widgets();
         let brain = self.brain.clone();
+        let drawn: std::collections::HashSet<String> = self
+            .widget_runs
+            .by_card
+            .iter()
+            .filter(|(_, run)| run.card.is_some())
+            .map(|(id, _)| id.clone())
+            .collect();
         cx.spawn(async move |view, cx| {
             polled("load widgets prefs", async move {
                 let prefs = prefs_ans.await;
@@ -527,6 +534,7 @@ impl LauncherView {
                 .into_iter()
                 .map(|card| card.id)
                 .filter(|id| !flashrail_core::widgets::row::is_built_in(id))
+                .filter(|id| !drawn.contains(id))
                 .collect();
                 let kept = if ids.is_empty() {
                     Vec::new()
@@ -539,7 +547,7 @@ impl LauncherView {
                     }
                     view.widgets.prefs = prefs;
                     view.widget_runs.installed = installed;
-                    view.take_kept_cards(kept);
+                    view.take_kept_cards(kept, cx);
                     view.widgets.loaded = true;
                     let was = view.widgets.shown;
                     view.settle(cx);

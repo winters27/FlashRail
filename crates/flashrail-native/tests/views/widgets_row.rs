@@ -839,15 +839,9 @@ fn a_card_that_needs_permission_asks_once_somebody_presses_it(cx: &mut TestAppCo
         .cx
         .update(|_, cx| view.update(cx, |view, cx| view.extension_ui_event(notice, cx)));
     launcher.cx.run_until_parked();
-    let failure = launcher.view.read_with(launcher.cx, |view, _| {
-        view.widget_runs()
-            .by_card
-            .get(POKEDEX)
-            .and_then(|run| run.failure.clone())
-    });
     assert_eq!(
-        failure.as_deref(),
-        Some(flashrail_core::widgets::installed::NEEDS_PERMISSION)
+        needs(&mut launcher).as_deref(),
+        Some("Needs permission to read your clipboard, including its history")
     );
     assert_eq!(status(&mut launcher), "", "the notice is the card's, not a toast");
     let asked = |brain: &FakeBrain| {
@@ -862,4 +856,216 @@ fn a_card_that_needs_permission_asks_once_somebody_presses_it(cx: &mut TestAppCo
     launcher.pressed("enter");
     assert!(unloaded(&brain, "widget-1"), "the quiet run ends");
     assert!(asked(&brain), "and one that may ask starts");
+}
+
+fn needs(launcher: &mut Launcher) -> Option<String> {
+    launcher.view.read_with(launcher.cx, |view, _| {
+        view.widget_runs()
+            .by_card
+            .get(POKEDEX)
+            .and_then(|run| run.needs.clone())
+    })
+}
+
+fn deliver(launcher: &mut Launcher, event: flashrail_core::exthost::api::UiEvent) {
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.extension_ui_event(event, cx)));
+    launcher.cx.run_until_parked();
+}
+
+fn needs_notice(session: &str) -> flashrail_core::exthost::api::UiEvent {
+    flashrail_core::exthost::api::UiEvent::ShowToast {
+        session: session.into(),
+        id: flashrail_core::exthost::NEEDS_PERMISSION.into(),
+        title: "Needs your permission".into(),
+        message: "read your clipboard, including its history".into(),
+        style: "failure".into(),
+        actions: serde_json::Value::Array(Vec::new()),
+    }
+}
+
+fn refused_stats() -> serde_json::Value {
+    serde_json::json!([
+        { "op": "remove", "parent": 0, "child": 1 },
+        { "op": "create", "id": 21, "$t": "Widget.Stats", "props": { "isLoading": false } },
+        { "op": "create", "id": 22, "$t": "Widget.Stats.Item", "props": { "title": "Clipboard", "value": "refused" } },
+        { "op": "append", "parent": 0, "child": 21 },
+        { "op": "append", "parent": 21, "child": 22 }
+    ])
+}
+
+#[gpui::test]
+fn a_card_that_needs_permission_says_so_over_whatever_it_drew_and_is_not_kept(
+    cx: &mut TestAppContext,
+) {
+    let brain = with_pokedex();
+    let mut launcher = open_over(cx, brain.clone());
+    render(&mut launcher, "widget-1", loading_stats());
+    deliver(&mut launcher, needs_notice("widget-1"));
+    render(&mut launcher, "widget-1", refused_stats());
+    assert!(needs(&mut launcher).is_some(), "the extension's own error state does not clear it");
+    assert!(
+        brain.kept_card(POKEDEX).is_none(),
+        "a card drawn without what it needed is not kept"
+    );
+    let shown_needs = launcher.view.read_with(launcher.cx, |view, _| {
+        matches!(
+            view.card_shown(POKEDEX),
+            flashrail_native::ui::cards::Shown::Failed { words, .. } if words.contains("clipboard")
+        )
+    });
+    assert!(shown_needs, "the card says what it needs");
+}
+
+#[gpui::test]
+fn enter_on_a_card_whose_quiet_run_is_live_lets_that_run_ask(cx: &mut TestAppContext) {
+    let brain = with_pokedex();
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.pressed("up");
+    launcher.pressed("right");
+    launcher.pressed("enter");
+    assert!(
+        brain
+            .calls()
+            .iter()
+            .any(|call| matches!(call, BrainCall::WidgetAnswering(s) if s == "widget-1")),
+        "the press opens the live run's window to ask"
+    );
+}
+
+#[gpui::test]
+fn a_press_the_run_never_answers_says_so(cx: &mut TestAppContext) {
+    let brain = with_pokedex();
+    let mut launcher = open_over(cx, brain.clone());
+    render(&mut launcher, "widget-1", loading_stats());
+    launcher.pressed("up");
+    launcher.pressed("right");
+    launcher.pressed("enter");
+    assert!(status(&mut launcher).starts_with("Opening"), "the press is acknowledged at once");
+    later(&mut launcher, 31);
+    assert!(
+        status(&mut launcher).ends_with("didn't respond. Try again."),
+        "got {:?}",
+        status(&mut launcher)
+    );
+}
+
+#[gpui::test]
+fn a_run_somebody_pressed_for_can_say_why_it_failed(cx: &mut TestAppContext) {
+    let brain = with_pokedex();
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.pressed("up");
+    launcher.pressed("right");
+    launcher.pressed("enter");
+    toast(&mut launcher, "widget-1", "Invalid token");
+    assert_eq!(status(&mut launcher), "Invalid token");
+}
+
+#[gpui::test]
+fn a_toast_shown_for_an_action_still_updates_after_the_window(cx: &mut TestAppContext) {
+    let brain = with_pokedex();
+    let mut launcher = open_over(cx, brain.clone());
+    render(&mut launcher, "widget-1", stats_with_action());
+    launcher.pressed("up");
+    launcher.pressed("right");
+    launcher.pressed("enter");
+    toast(&mut launcher, "widget-1", "Marking as read");
+    launcher
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(12));
+    deliver(
+        &mut launcher,
+        flashrail_core::exthost::api::UiEvent::HideToast {
+            session: "widget-1".into(),
+            id: "t1".into(),
+        },
+    );
+    assert_eq!(status(&mut launcher), "", "the toast it showed is taken down");
+    deliver(
+        &mut launcher,
+        flashrail_core::exthost::api::UiEvent::ShowToast {
+            session: "widget-1".into(),
+            id: "t2".into(),
+            title: "Refreshed".into(),
+            message: String::new(),
+            style: "success".into(),
+            actions: serde_json::Value::Array(Vec::new()),
+        },
+    );
+    assert_eq!(status(&mut launcher), "", "a new toast after the window is a refresh's");
+}
+
+#[gpui::test]
+fn a_kept_cards_pictures_show_before_any_run_draws(cx: &mut TestAppContext) {
+    use flashrail_native::ui::brain::Brain;
+    let picture = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><circle cx='4' cy='4' r='4' fill='red'/></svg>";
+    let ops = serde_json::json!([
+        { "op": "create", "id": 1, "$t": "Widget.List", "props": { "isLoading": false } },
+        { "op": "create", "id": 2, "$t": "Widget.List.Item", "props": { "title": "Infernape", "icon": picture } },
+        { "op": "append", "parent": 0, "child": 1 },
+        { "op": "append", "parent": 1, "child": 2 }
+    ]);
+    let brain = with_pokedex();
+    brain.save_card(
+        POKEDEX.into(),
+        flashrail_core::widgets::saved::Saved {
+            checked_at_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64,
+            ops,
+        },
+    );
+    let mut launcher = open_over(cx, brain.clone());
+    assert!(launcher.cx.debug_bounds("card-icon").is_some(), "the picture is drawn from the kept card");
+}
+
+#[gpui::test]
+fn an_old_card_whose_refresh_fails_is_drawn_as_old(cx: &mut TestAppContext) {
+    use flashrail_native::ui::brain::Brain;
+    let brain = with_pokedex();
+    let interval = pokedex().interval_secs;
+    brain.save_card(
+        POKEDEX.into(),
+        flashrail_core::widgets::saved::Saved {
+            checked_at_ms: (std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64)
+                .saturating_sub(interval * 3 * 1000),
+            ops: stats_with_action(),
+        },
+    );
+    let mut launcher = open_over(cx, brain.clone());
+    let stale = |launcher: &mut Launcher| {
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.card_stale(POKEDEX))
+    };
+    assert!(!stale(&mut launcher), "old, but its refresh has not failed");
+    deliver(
+        &mut launcher,
+        flashrail_core::exthost::api::UiEvent::Crashed {
+            session: "widget-1".into(),
+            reason: "offline".into(),
+        },
+    );
+    assert!(stale(&mut launcher));
+}
+
+#[gpui::test]
+fn the_card_panel_gains_the_widgets_actions_when_they_arrive(cx: &mut TestAppContext) {
+    let brain = with_pokedex();
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.pressed("up");
+    launcher.pressed("right");
+    launcher.pressed("ctrl-k");
+    render(&mut launcher, "widget-1", stats_with_action());
+    let first = launcher.view.read_with(launcher.cx, |view, _| {
+        view.panel().0.first().map(|one| one.title.clone())
+    });
+    assert_eq!(first.as_deref(), Some("Open in Pokédex"));
 }

@@ -40,6 +40,14 @@ pub async fn activate_handler(
         .map_err(|e| e.to_string())
 }
 
+/// Lets the session `session` ask for permissions for a while, as an action run in it would:
+/// somebody pressed its card and is waiting on it.
+pub async fn widget_answering(core: &'static Core, session: String) {
+    if let Some(host) = running_host(&core.host).await {
+        host.answer_for(&session);
+    }
+}
+
 /// A picture out of a running extension's own `assets`, as a data URI.
 ///
 /// A view writes `icon: "files.png"` and means the file beside its code. The

@@ -1243,3 +1243,62 @@ fn action_shortcuts() {
         Some(("Copy".to_string(), "Ctrl+Alt+Shift+C".to_string(), true))
     );
 }
+
+/// A card whose widget is no longer installed holds no place: placing another drops it first,
+/// so a row that draws three cards never answers that it is full.
+#[test]
+fn placing_a_card_drops_the_cards_of_widgets_that_are_gone_first() {
+    use flashrail_core::preferences::RowCard;
+    use flashrail_core::widgets::row::{RowChange, CLOCK, WEATHER, WORLD_CLOCK};
+
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let card = |id: &str| RowCard {
+        id: id.to_string(),
+        units: 3,
+    };
+    let mut next = quiet(&built);
+    next.widgets
+        .set_row(vec![card(CLOCK), card(WEATHER), card("ext:gone/one"), card("ext:gone/two")]);
+    core.threads
+        .handle()
+        .block_on(flashrail_core::commands::settings::set_preferences(core, next))
+        .expect("the save runs");
+
+    let placed = core
+        .threads
+        .handle()
+        .block_on(flashrail_core::commands::settings::change_card(
+            core,
+            RowChange::Place(WORLD_CLOCK.to_string()),
+        ))
+        .expect("the ghosts made room");
+
+    let ids: Vec<String> = placed.row_or_pins().into_iter().map(|card| card.id).collect();
+    assert_eq!(ids, [CLOCK, WEATHER, WORLD_CLOCK]);
+}
+
+/// What a clipboard-reading widget shows may be clipboard text, which a clipboard clear would
+/// not reach on disk, so its card is never kept; other widgets' are.
+#[test]
+fn a_widget_that_may_read_the_clipboard_keeps_no_card_on_disk() {
+    use flashrail_core::widgets::saved::{load, Saved};
+
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    core.grants
+        .grant(core, "peek", &[flashrail_core::action::Capability::ClipboardRead]);
+    let saved = Saved {
+        checked_at_ms: 1,
+        ops: serde_json::json!([]),
+    };
+    flashrail_core::commands::launch::save_card(core, "ext:peek/clip".into(), saved.clone())
+        .expect("answers");
+    flashrail_core::commands::launch::save_card(core, "ext:other/w".into(), saved)
+        .expect("answers");
+    let data = core.paths.data_dir();
+    assert!(load(data, "ext:peek/clip").is_none(), "not written");
+    assert!(load(data, "ext:other/w").is_some(), "written");
+}

@@ -10,7 +10,7 @@ use flashrail_core::exthost::api::UiEvent;
 use flashrail_core::exthost::view::ViewTree;
 use flashrail_core::widgets::card::{self, Card, NotACard};
 use flashrail_core::widgets::installed::WidgetRecord;
-use gpui_kit::{Context, InteractiveElement, IntoElement, ParentElement, Task};
+use gpui_kit::{Context, InteractiveElement, IntoElement, ParentElement, Styled, Task};
 
 use crate::ui::guard::polled;
 use crate::ui::launcher::LauncherView;
@@ -55,8 +55,33 @@ pub struct CardRun {
     pub checked_at: Option<Instant>,
     /// Enter was pressed before the card had actions: run the first once they arrive.
     pub press_waiting: bool,
-    /// When one of the card's own actions was last run.
+    /// When one of the card's own actions was last run, or somebody pressed it to start a run.
     pub acted_at: Option<Instant>,
+    /// What the card's quiet run wanted and could not ask for, as the card says it; cleared only
+    /// when a run that may ask starts.
+    pub needs: Option<String>,
+    /// The live or starting run may ask for permissions.
+    pub asked: bool,
+    /// Enter landed while a quiet run was starting: let it ask once it answers.
+    pub promote: bool,
+    /// When this card was last kept on disk.
+    pub saved_at: Option<Instant>,
+    /// The last run ended without drawing a complete card.
+    pub run_failed: bool,
+    /// The ids of toasts shown in answer to an action, whose updates and hides still count.
+    pub toasts: Vec<String>,
+}
+
+/// How often a live run's complete card is kept on disk again after its first.
+pub const KEEP_EVERY: Duration = Duration::from_secs(30);
+
+/// What a card says when its run wanted the permission `wanted` (in plain words).
+pub fn needs_words(wanted: &str) -> String {
+    if wanted.is_empty() {
+        flashrail_core::widgets::installed::NEEDS_PERMISSION.to_string()
+    } else {
+        format!("Needs permission to {wanted}")
+    }
 }
 
 /// The most pictures the row keeps decoded.
@@ -132,14 +157,19 @@ impl Runs {
 impl LauncherView {
     /// Shows the kept cards `kept` on the cards that have none yet, as checked when their run
     /// finished.
-    pub(crate) fn take_kept_cards(&mut self, kept: Vec<(String, flashrail_core::widgets::saved::Saved)>) {
+    pub(crate) fn take_kept_cards(
+        &mut self,
+        kept: Vec<(String, flashrail_core::widgets::saved::Saved)>,
+        cx: &mut Context<Self>,
+    ) {
         let light = self.colours.light;
         let now_ms = unix_ms();
+        let mut shown = Vec::new();
         for (id, saved) in kept {
             let name = flashrail_core::widgets::installed::find(&self.widget_runs.installed, &id)
                 .map(|record| record.title.clone())
                 .unwrap_or_else(|| flashrail_core::widgets::row::title_of(&id));
-            let run = self.widget_runs.by_card.entry(id).or_default();
+            let run = self.widget_runs.by_card.entry(id.clone()).or_default();
             if run.card.is_some() || run.session.is_some() {
                 continue;
             }
@@ -152,7 +182,11 @@ impl LauncherView {
                 run.checked_at = Instant::now().checked_sub(age);
                 run.card = Some(card);
                 run.tree = tree;
+                shown.push(id);
             }
+        }
+        for id in shown {
+            self.fetch_card_pictures(&id, cx);
         }
     }
 
@@ -185,6 +219,11 @@ impl LauncherView {
         }
         run.starting = true;
         run.failure = None;
+        run.asked = asked;
+        if asked {
+            run.needs = None;
+            run.promote = false;
+        }
         let answer = self.brain.run_widget(id.clone(), asked);
         cx.spawn(async move |view, cx| {
             polled("start a widget run", async move {
@@ -213,6 +252,10 @@ impl LauncherView {
                 run.session = Some(session.clone());
                 run.drew_complete = false;
                 run.tree.reset();
+                if std::mem::take(&mut run.promote) {
+                    run.asked = true;
+                    self.brain.widget_answering(session.clone());
+                }
                 self.time_out_run(id.to_string(), session.clone(), Instant::now(), cx);
                 let early = self
                     .early_ext_events
@@ -225,8 +268,11 @@ impl LauncherView {
                 }
             }
             Err(words) => {
-                run.failure = Some(words);
-                run.press_waiting = false;
+                let pressed = std::mem::take(&mut run.press_waiting);
+                run.failure = Some(words.clone());
+                if pressed && run.card.is_some() {
+                    self.status = words;
+                }
             }
         }
         cx.notify();
@@ -247,12 +293,16 @@ impl LauncherView {
                         return;
                     }
                     run.session = None;
-                    run.press_waiting = false;
+                    let pressed = std::mem::take(&mut run.press_waiting);
+                    run.run_failed = true;
                     run.tree.reset();
                     if run.card.is_none() {
                         run.failure = Some(TIMED_OUT.to_string());
                     }
                     let _ = view.brain.unload_extension(session);
+                    if pressed {
+                        view.status = didnt_respond(&view.widget_runs.installed, &id);
+                    }
                     cx.notify();
                 });
             })
@@ -276,20 +326,34 @@ impl LauncherView {
             .by_card
             .get(id)
             .and_then(|run| run.acted_at)
-            .is_some_and(|at| at.elapsed() <= ANSWER_WINDOW);
+            .is_some_and(|at| cx.background_executor().now().saturating_duration_since(at) <= ANSWER_WINDOW);
         match &event {
-            UiEvent::ShowToast { id: toast, .. }
+            UiEvent::ShowToast { id: toast, message, .. }
                 if toast == flashrail_core::exthost::NEEDS_PERMISSION =>
             {
-                if let Some(run) = self.widget_runs.by_card.get_mut(id) {
-                    run.failure = Some(flashrail_core::widgets::installed::NEEDS_PERMISSION.to_string());
-                    cx.notify();
+                let Some(run) = self.widget_runs.by_card.get_mut(id) else {
+                    return;
+                };
+                run.needs = Some(needs_words(message));
+                if std::mem::take(&mut run.press_waiting) {
+                    self.continue_with_permission(id, cx);
                 }
+                cx.notify();
                 return;
             }
-            UiEvent::ShowToast { title, message, .. }
-            | UiEvent::UpdateToast { title, message, .. } => {
-                if answering {
+            UiEvent::ShowToast { id: toast, title, message, .. }
+            | UiEvent::UpdateToast { id: toast, title, message, .. } => {
+                let ours = self
+                    .widget_runs
+                    .by_card
+                    .get(id)
+                    .is_some_and(|run| run.toasts.contains(toast));
+                if answering || ours {
+                    if let Some(run) = self.widget_runs.by_card.get_mut(id) {
+                        if !run.toasts.contains(toast) {
+                            run.toasts.push(toast.clone());
+                        }
+                    }
                     self.status = if message.is_empty() {
                         title.clone()
                     } else {
@@ -306,8 +370,13 @@ impl LauncherView {
                 }
                 return;
             }
-            UiEvent::HideToast { .. } => {
-                if answering {
+            UiEvent::HideToast { id: toast, .. } => {
+                let ours = self.widget_runs.by_card.get_mut(id).is_some_and(|run| {
+                    let had = run.toasts.contains(toast) || toast.is_empty();
+                    run.toasts.retain(|shown| shown != toast && !toast.is_empty());
+                    had
+                });
+                if answering || ours {
                     self.status.clear();
                     cx.notify();
                 }
@@ -337,7 +406,12 @@ impl LauncherView {
                 match card::of_tree(&run.tree, &name, light) {
                     Ok(drawn) => {
                         let complete = drawn.complete();
-                        if complete && !run.drew_complete {
+                        let keep = complete
+                            && run.needs.is_none()
+                            && (!run.drew_complete
+                                || run.saved_at.is_none_or(|at| at.elapsed() >= KEEP_EVERY));
+                        if keep {
+                            run.saved_at = Some(Instant::now());
                             self.brain.save_card(
                                 id.to_string(),
                                 flashrail_core::widgets::saved::Saved {
@@ -349,6 +423,7 @@ impl LauncherView {
                         if complete {
                             run.checked_at = Some(Instant::now());
                             run.drew_complete = true;
+                            run.run_failed = false;
                         }
                         run.failure = None;
                         let showing_complete = run.card.as_ref().is_some_and(Card::complete);
@@ -369,9 +444,13 @@ impl LauncherView {
                 if run.press_waiting && ready {
                     run.press_waiting = false;
                     if self.focused_card_id().as_deref() == Some(id) {
+                        if self.status == waiting_words(&self.widget_runs.installed, id) {
+                            self.status.clear();
+                        }
                         self.press_card(id, cx);
                     }
                 }
+                self.refresh_card_panel(id, cx);
                 self.fetch_card_pictures(id, cx);
                 self.arm_widgets_tick(cx);
                 cx.notify();
@@ -379,9 +458,13 @@ impl LauncherView {
             UiEvent::Crashed { .. } => {
                 run.session = None;
                 run.starting = false;
-                run.press_waiting = false;
+                run.run_failed = true;
+                let pressed = std::mem::take(&mut run.press_waiting);
                 if run.card.is_none() {
                     run.failure = Some("Couldn't refresh".to_string());
+                }
+                if pressed {
+                    self.status = didnt_respond(&self.widget_runs.installed, id);
                 }
                 cx.notify();
             }
@@ -494,11 +577,21 @@ impl LauncherView {
         let glyph_fallback = icon.fallback.as_deref().is_some_and(|fallback| {
             !matches!(fallback.kind, ExtIconKind::Image(_) | ExtIconKind::Asset(_))
         });
-        let asset = match (picture_key(id, icon), self.card_picture(id, icon)) {
+        let key = picture_key(id, icon);
+        let asset = match (&key, self.card_picture(id, icon)) {
             (None, _) => ResolvedIconAsset::None,
             (Some(_), Some(picture)) => ResolvedIconAsset::Loaded(picture),
             (Some(_), None) if glyph_fallback => ResolvedIconAsset::None,
-            (Some(_), None) => return None,
+            (Some(key), None) => {
+                let missing = matches!(self.widget_runs.pictures.get(key), Some(Picture::Missing));
+                return (!missing).then(|| {
+                    gpui_kit::div()
+                        .size(gpui_kit::px(size))
+                        .flex_none()
+                        .debug_selector(|| "card-icon-pending".to_string())
+                        .into_any_element()
+                });
+            }
         };
         let mut icons = icons.try_borrow_mut().ok()?;
         let drawn = render_ext_icon_resolved(icon, size, "", asset, &mut icons, &self.colours);
@@ -595,10 +688,20 @@ impl LauncherView {
     }
 
     /// What the extension card `id` shows now.
-    pub(crate) fn card_shown(&self, id: &str) -> crate::ui::cards::Shown<'_> {
+    pub fn card_shown(&self, id: &str) -> crate::ui::cards::Shown<'_> {
         let title = flashrail_core::widgets::installed::find(&self.widget_runs.installed, id)
             .map_or("Widget", |record| record.title.as_str());
         match self.widget_runs.by_card.get(id) {
+            Some(CardRun {
+                needs: Some(words),
+                ..
+            }) => crate::ui::cards::Shown::Failed { title, words },
+            Some(CardRun {
+                failure: Some(words),
+                ..
+            }) if words == flashrail_core::widgets::installed::SETUP => {
+                crate::ui::cards::Shown::Failed { title, words }
+            }
             Some(CardRun {
                 card: Some(drawn),
                 session,
@@ -644,12 +747,8 @@ impl LauncherView {
             )));
             return;
         }
-        if run.failure.as_deref() == Some(flashrail_core::widgets::installed::NEEDS_PERMISSION) {
-            if let Some(session) = run.session.take() {
-                let _ = self.brain.unload_extension(session);
-            }
-            run.starting = false;
-            self.start_run(id.to_string(), true, cx);
+        if run.needs.is_some() {
+            self.continue_with_permission(id, cx);
             return;
         }
         let first = run
@@ -659,11 +758,57 @@ impl LauncherView {
             .and_then(|c| c.actions.first().cloned());
         match (run.session.clone(), first) {
             (Some(session), Some(action)) => self.run_card_entry(session, action, cx),
-            _ => {
+            (session, _) => {
                 run.press_waiting = true;
-                self.start_run(id.to_string(), true, cx);
+                run.acted_at = Some(cx.background_executor().now());
+                match session {
+                    Some(session) if !run.asked => {
+                        run.asked = true;
+                        self.brain.widget_answering(session);
+                    }
+                    Some(_) => {}
+                    None if run.starting && !run.asked => run.promote = true,
+                    None => self.start_run(id.to_string(), true, cx),
+                }
+                if self
+                    .widget_runs
+                    .by_card
+                    .get(id)
+                    .is_some_and(|run| run.card.is_some())
+                {
+                    self.status = waiting_words(&self.widget_runs.installed, id);
+                }
+                cx.notify();
             }
         }
+    }
+
+    /// Ends the card `id`'s quiet run and starts one that may ask for what it wanted.
+    fn continue_with_permission(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(run) = self.widget_runs.by_card.get_mut(id) else {
+            return;
+        };
+        if let Some(session) = run.session.take() {
+            let _ = self.brain.unload_extension(session);
+        }
+        run.starting = false;
+        run.acted_at = Some(cx.background_executor().now());
+        self.start_run(id.to_string(), true, cx);
+    }
+
+    /// Whether the card `id` shows a card older than twice its interval whose last run failed.
+    pub fn card_stale(&self, id: &str) -> bool {
+        let Some(record) = flashrail_core::widgets::installed::find(&self.widget_runs.installed, id)
+        else {
+            return false;
+        };
+        self.widget_runs.by_card.get(id).is_some_and(|run| {
+            run.run_failed
+                && run.card.is_some()
+                && run.checked_at.is_some_and(|at| {
+                    at.elapsed() >= Duration::from_secs(record.interval_secs.saturating_mul(2))
+                })
+        })
     }
 
     /// Runs one of a card's own actions in its live session.
@@ -675,7 +820,7 @@ impl LauncherView {
     ) {
         if let Some(id) = self.widget_runs.card_of(&session) {
             if let Some(run) = self.widget_runs.by_card.get_mut(&id) {
-                run.acted_at = Some(Instant::now());
+                run.acted_at = Some(cx.background_executor().now());
             }
         }
         let answer = match action.handler.clone() {
@@ -729,15 +874,15 @@ impl LauncherView {
             return Cow::Borrowed(flashrail_core::widgets::row::CardAction::Configure.title());
         }
         let run = self.widget_runs.by_card.get(&card.id);
+        if run.is_some_and(|r| r.needs.is_some()) {
+            return Cow::Borrowed("Review Permission");
+        }
         match run.and_then(|r| r.failure.as_deref()) {
             Some(flashrail_core::widgets::installed::SETUP) => {
                 return Cow::Borrowed("Set Up Extension")
             }
-            Some(flashrail_core::widgets::installed::NEEDS_PERMISSION) => {
-                return Cow::Borrowed("Continue")
-            }
-            Some(_) => return Cow::Borrowed("Try Again"),
-            None => {}
+            Some(_) if run.is_some_and(|r| r.card.is_none()) => return Cow::Borrowed("Try Again"),
+            _ => {}
         }
         match run
             .and_then(|r| r.card.as_ref())
@@ -758,6 +903,23 @@ impl LauncherView {
             .map(|c| c.actions.iter().filter(|a| a.is_runnable()).cloned().collect())
             .unwrap_or_default()
     }
+}
+
+/// The title of the widget `id`, as the row names it.
+fn widget_title(installed: &[WidgetRecord], id: &str) -> String {
+    flashrail_core::widgets::installed::find(installed, id)
+        .map(|record| record.title.clone())
+        .unwrap_or_else(|| flashrail_core::widgets::row::title_of(id))
+}
+
+/// What the status line says while Enter waits on the card `id`'s run.
+fn waiting_words(installed: &[WidgetRecord], id: &str) -> String {
+    flashrail_core::launcher::footer::opening(&widget_title(installed, id))
+}
+
+/// What the status line says when the run Enter waited on ended without answering.
+fn didnt_respond(installed: &[WidgetRecord], id: &str) -> String {
+    format!("{} didn't respond. Try again.", widget_title(installed, id))
 }
 
 #[cfg(test)]

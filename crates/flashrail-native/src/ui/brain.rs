@@ -166,6 +166,8 @@ pub trait Brain: Send + Sync + 'static {
     ) -> Answer<Vec<(String, flashrail_core::widgets::saved::Saved)>>;
     /// Keeps `saved` as the card `id`, off the UI thread.
     fn save_card(&self, id: String, saved: flashrail_core::widgets::saved::Saved);
+    /// Lets the widget run `session` ask for permissions for a while: somebody pressed its card.
+    fn widget_answering(&self, session: String);
     /// Quits Flashrail.
     fn quit(&self);
     /// What a summon's status line says before anything is done: the notice that Flashrail was
@@ -991,6 +993,13 @@ impl Brain for CoreBrain {
                 .unwrap_or_default()
         });
         Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
+    }
+
+    fn widget_answering(&self, session: String) {
+        let core = self.0;
+        let _ = core.run(async move {
+            flashrail_core::commands::extensions::widget_answering(core, session).await;
+        });
     }
 
     fn save_card(&self, id: String, saved: flashrail_core::widgets::saved::Saved) {
@@ -2171,6 +2180,8 @@ pub enum BrainCall {
     RunWidget(String),
     /// A widget run somebody asked for, recorded after its [`BrainCall::RunWidget`].
     RunWidgetAsked(String),
+    /// [`Brain::widget_answering`] on a session.
+    WidgetAnswering(String),
     WorldClockReadings,
     WeatherNow,
     StoreBrowse(String, bool),
@@ -3394,6 +3405,10 @@ impl Brain for FakeBrain {
             .filter_map(|id| kept.get(&id).cloned().map(|saved| (id, saved)))
             .collect();
         Box::pin(std::future::ready(found))
+    }
+
+    fn widget_answering(&self, session: String) {
+        self.record(BrainCall::WidgetAnswering(session));
     }
 
     fn save_card(&self, id: String, saved: flashrail_core::widgets::saved::Saved) {

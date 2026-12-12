@@ -207,12 +207,21 @@ pub fn saved_cards(
         .collect()
 }
 
-/// Keeps `saved` as the card `id`.
+/// Keeps `saved` as the card `id`, unless its extension may read the clipboard: what such a
+/// card shows may be clipboard text, which a clipboard clear would not reach on disk.
 pub fn save_card(
     core: &'static Core,
     id: String,
     saved: crate::widgets::saved::Saved,
 ) -> Result<(), String> {
+    let reads_clipboard = crate::widgets::row::extension_of(&id).is_some_and(|(extension, _)| {
+        core.grants
+            .held(extension)
+            .contains(&crate::action::Capability::ClipboardRead)
+    });
+    if reads_clipboard {
+        return Ok(());
+    }
     crate::widgets::saved::save(core.paths.data_dir(), &id, &saved)
 }
 
