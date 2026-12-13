@@ -2181,7 +2181,7 @@ checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 
 [[package]]
 name = "flashrail-core"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "arboard",
  "arc-swap",
@@ -2236,7 +2236,7 @@ dependencies = [
 
 [[package]]
 name = "flashrail-index"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "flashrail-index",
  "flashrail-match",
@@ -2247,14 +2247,14 @@ dependencies = [
 
 [[package]]
 name = "flashrail-match"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "ignore",
 ]
 
 [[package]]
 name = "flashrail-native"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "async-channel",
  "embed-resource",
@@ -2279,7 +2279,7 @@ dependencies = [
 
 [[package]]
 name = "flashrail-supervisor"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "embed-resource",
  "windows 0.62.2",

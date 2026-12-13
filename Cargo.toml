@@ -12,7 +12,7 @@ exclude = ["src-tauri"]
 # The one version. `package.json` is the source and `scripts/versions.mjs`
 # keeps this copy and the lock's in step with it.
 [workspace.package]
-version = "0.4.8"
+version = "0.5.0"
 
 # Incremental compilation is off because it does not work on this crate.
 #
