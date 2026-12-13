@@ -172,6 +172,11 @@ fn winrt_is_never_reached_from_the_ui_thread() {
             flashrail_core::media::next(),
             Err("the media controls: refused on the UI thread".to_string())
         );
+        assert_eq!(
+            flashrail_core::media::previous(),
+            Err("the media controls: refused on the UI thread".to_string())
+        );
+        assert_eq!(flashrail_core::media::Widget::default().read(), Ok(None));
         assert!(flashrail_core::radios::radios().is_empty());
         assert_eq!(
             flashrail_core::radios::set_radio("wifi", true),

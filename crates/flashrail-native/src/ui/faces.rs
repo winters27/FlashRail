@@ -121,19 +121,54 @@ pub fn cover(title: &str, size: f32, light: bool) -> Canvas<()> {
     let (_, deep) = next.ends(light);
     pen::picture(size, 16.0, move |pen| {
         square(pen, 3.4, shade(lit, deep));
-        let white = rgb(0xffffff).into();
-        pen.disc((6.0, 11.0), 1.45, white);
-        pen.disc((10.8, 10.0), 1.45, white);
-        pen.lines(
-            0.75,
-            &[
-                ((7.05, 10.9), (7.05, 5.2)),
-                ((11.85, 9.9), (11.85, 4.2)),
-            ],
-            white,
-        );
-        pen.lines(1.35, &[((7.35, 5.4), (11.55, 4.5))], white);
+        draw_note(pen, rgb(0xffffff).into());
     })
+}
+
+/// Two beamed quavers.
+fn draw_note(pen: &mut Pen, ink: gpui_kit::Background) {
+    pen.disc((6.0, 11.0), 1.45, ink);
+    pen.disc((10.8, 10.0), 1.45, ink);
+    pen.lines(
+        0.75,
+        &[((7.05, 10.9), (7.05, 5.2)), ((11.85, 9.9), (11.85, 4.2))],
+        ink,
+    );
+    pen.lines(1.35, &[((7.35, 5.4), (11.55, 4.5))], ink);
+}
+
+/// The cover's place with nothing playing: a grey square and its note.
+pub fn quiet_cover(size: f32, light: bool) -> Canvas<()> {
+    let (ground, note) = if light {
+        (shade(0xe6e7ea, 0xd8dade), 0x8c9098)
+    } else {
+        (shade(0x343538, 0x28292c), 0x8e9096)
+    };
+    pen::picture(size, 16.0, move |pen| {
+        square(pen, 3.4, ground);
+        draw_note(pen, rgb(note).into());
+    })
+}
+
+/// A cover's colour as an ink that reads on a tile: its hue kept, its lightness set by the tile;
+/// `plain` for one without a hue.
+pub fn lit([red, green, blue]: [u8; 3], light: bool, plain: Hsla) -> Hsla {
+    let tone: Hsla = gpui_kit::Rgba {
+        r: f32::from(red) / 255.0,
+        g: f32::from(green) / 255.0,
+        b: f32::from(blue) / 255.0,
+        a: 1.0,
+    }
+    .into();
+    let spread = red.max(green).max(blue) - red.min(green).min(blue);
+    if spread < 18 {
+        return plain;
+    }
+    Hsla {
+        s: tone.s.clamp(0.55, 0.9),
+        l: if light { 0.42 } else { 0.7 },
+        ..tone
+    }
 }
 
 /// The whole square, its corners `radius` round.
@@ -171,6 +206,16 @@ mod tests {
         assert!(by_day(17 * 60 + 59));
         assert!(!by_day(18 * 60));
         assert!(!by_day(24 * 60 + 10), "past midnight is the next night");
+    }
+
+    #[test]
+    fn a_covers_colour_keeps_its_hue_and_reads_on_either_tile() {
+        let plain = gpui_kit::white();
+        let dark = lit([60, 10, 40], false, plain);
+        let pale = lit([60, 10, 40], true, plain);
+        assert_eq!((dark.l, pale.l), (0.7, 0.42));
+        assert_eq!(dark.h, pale.h);
+        assert_eq!(lit([120, 122, 125], false, plain), plain, "a grey cover has no hue");
     }
 
     #[test]

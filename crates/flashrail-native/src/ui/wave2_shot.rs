@@ -9,7 +9,7 @@
 //! 2. `02_processes_dark`       Processes with RAM bars, Window badges & Ctrl+K drawer (Spectral Dark)
 //! 3. `03_controls_light`       Press On Screen (Window Controls) with kind pills (Frost Light)
 //! 4. `04_save_workspace_dark`  Save Workspace naming prompt + open window count card (Spectral Dark)
-//! 5. `05_widgets_board_dark`   Widgets 2-column glass tile board (Clock, World Clock, Weather) (Spectral Dark)
+//! 5. `05_widgets_board_dark`   Widgets 2-column glass tile board (Clock, World Clock, Weather, Now Playing) (Spectral Dark)
 //! 6. `06_widgets_chin_light`   Root launcher with live pinned Widgets chin strip (Frost Light)
 //! 7. `07_store_browse_dark`    Extension Store browse list with scopes, categories & badges (Spectral Dark)
 //! 8. `08_store_review_light`   Extension Store capability review screen before install (Frost Light)
@@ -232,6 +232,21 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     .timer(Duration::from_millis(420))
                     .await;
                 record("05_widgets_board_dark");
+                let _ = win.update(cx, |_, window, cx| {
+                    view.update(cx, |v: &mut LauncherView, cx| {
+                        let tab = flashrail_core::launcher::keys::KeyInput {
+                            key: "Tab".into(),
+                            shift: true,
+                            ..Default::default()
+                        };
+                        v.widgets_key(&tab, window, cx);
+                        v.widgets_key(&tab, window, cx);
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+                record("05b_widgets_board_last_dark");
 
                 // 06: Root launcher with live pinned Widgets chin strip (Frost Light)
                 apply_theme(light_look, cx);
@@ -561,6 +576,28 @@ pub fn run_redesign(args: &[OsString]) -> Result<(), String> {
                 pause(350, cx).await;
                 record("24_own_light");
                 apply_theme(dark_look, cx);
+                for (name, row, track) in playing_rows() {
+                    let mut prefs = fake_task.widgets_prefs_now();
+                    prefs.set_row(
+                        row.iter()
+                            .map(|(id, units)| flashrail_core::preferences::RowCard {
+                                id: id.to_string(),
+                                units: *units,
+                            })
+                            .collect(),
+                    );
+                    fake_task.set_widgets_prefs(prefs);
+                    fake_task.set_media(Ok(track));
+                    let _ = win.update(cx, |_, _, cx| {
+                        view.update(cx, |v: &mut LauncherView, cx| v.refresh_widgets(cx));
+                    });
+                    if name.ends_with("light") {
+                        apply_theme(light_look, cx);
+                    }
+                    pause(1300, cx).await;
+                    record(name);
+                }
+                apply_theme(dark_look, cx);
                 let records: Vec<_> = extension_shots()
                     .iter()
                     .flat_map(|(_, pair)| pair.iter().map(|(id, _)| shot_record(id)))
@@ -701,6 +738,76 @@ fn own_rows() -> Vec<(&'static str, Vec<(&'static str, u8)>)> {
         ("22_own_thirds", vec![(CLOCK, 4), (WORLD_CLOCK, 4), (WEATHER, 4)]),
         ("23_own_quarters", vec![(CLOCK, 3), (WORLD_CLOCK, 3), (WEATHER, 6)]),
     ]
+}
+
+/// A row of Now Playing, and what plays in it.
+type PlayingRow = (
+    &'static str,
+    Vec<(&'static str, u8)>,
+    Option<flashrail_core::media::Track>,
+);
+
+/// Now Playing at each width, then paused, without a cover, live, and with nothing on.
+fn playing_rows() -> Vec<PlayingRow> {
+    use flashrail_core::widgets::row::{CLOCK, NOW_PLAYING, WEATHER};
+    let on = playing_track();
+    let paused = flashrail_core::media::Track {
+        playing: false,
+        ..on.clone()
+    };
+    let plain = flashrail_core::media::Track {
+        title: "A very long video title that could never fit in the row it is given here".into(),
+        artist: "A channel with quite a long name".into(),
+        cover: None,
+        can_next: false,
+        can_previous: false,
+        ..on.clone()
+    };
+    let live = flashrail_core::media::Track {
+        title: "Morning radio".into(),
+        artist: "Twitch".into(),
+        duration: None,
+        ..on.clone()
+    };
+    let halves = vec![(NOW_PLAYING, 6), (CLOCK, 6)];
+    let quarters = vec![(NOW_PLAYING, 3), (CLOCK, 3), (WEATHER, 6)];
+    vec![
+        ("25_playing_wide", vec![(NOW_PLAYING, 12)], Some(on.clone())),
+        ("26_playing_eight", vec![(NOW_PLAYING, 8), (CLOCK, 4)], Some(on.clone())),
+        ("27_playing_half", halves.clone(), Some(on.clone())),
+        ("28_playing_five", vec![(NOW_PLAYING, 5), (WEATHER, 7)], Some(on.clone())),
+        ("28b_playing_quarter", quarters.clone(), Some(on.clone())),
+        ("28c_paused_quarter", quarters, Some(paused.clone())),
+        ("28d_paused_half", halves.clone(), Some(paused)),
+        ("28e_plain_half", halves.clone(), Some(plain)),
+        ("28f_live_wide", vec![(NOW_PLAYING, 12)], Some(live)),
+        ("28g_nothing_half", halves.clone(), None),
+        ("29_playing_light", halves, Some(on)),
+    ]
+}
+
+/// A song with a cover of its own: a low sun over the sea.
+pub(crate) fn playing_track() -> flashrail_core::media::Track {
+    let side = flashrail_core::media::cover::SIDE;
+    let picture = image::RgbImage::from_fn(side, side, |x, y| {
+        let (across, down) = (x as f32 / side as f32, y as f32 / side as f32);
+        let from_sun = ((across - 0.5).powi(2) + (down - 0.52).powi(2)).sqrt();
+        let mix = |top: f32, foot: f32| top + (foot - top) * (down / 0.66).min(1.0);
+        if down > 0.66 {
+            let lane = (across - 0.5).abs() < 0.16 && (y / 4) % 2 == 0;
+            return image::Rgb(if lane { [255, 190, 120] } else { [52, 24, 78] });
+        }
+        if from_sun < 0.24 {
+            return image::Rgb([255, 214, 130]);
+        }
+        image::Rgb([mix(84.0, 250.0) as u8, mix(38.0, 104.0) as u8, mix(138.0, 110.0) as u8])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    let _ = picture.write_to(&mut png, image::ImageFormat::Png);
+    flashrail_core::media::Track {
+        cover: flashrail_core::media::cover::Cover::from_picture(&png.into_inner()).map(Arc::new),
+        ..crate::ui::cards::sample_track(crate::ui::media::unix_ms())
+    }
 }
 
 /// Three cities' clocks as they stand now.
@@ -1022,6 +1129,7 @@ fn seeded_brain() -> FakeBrain {
             .collect(),
     );
 
+    brain.set_media(Ok(Some(playing_track())));
     brain.set_weather(Ok(Weather {
         place: "San Francisco".to_string(),
         temperature: 64.0,

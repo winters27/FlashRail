@@ -1,12 +1,13 @@
 //! Flashrail's own tiles. The clock: the time, the days around today and a face. The world clock:
 //! a face for each city, pale by day and navy by night. The weather: the sky now and over the
-//! hours to come.
+//! hours to come. What is playing is in `playing`.
 
 use flashrail_core::weather::Weather;
-use flashrail_core::widgets::row::{CLOCK, WEATHER, WORLD_CLOCK};
+use flashrail_core::widgets::row::{CLOCK, NOW_PLAYING, WEATHER, WORLD_CLOCK};
 use flashrail_core::zones::Reading;
 use gpui_kit::{div, prelude::*, px, white, AnyElement, Div, FontWeight};
 
+use super::playing::{now_playing, Playing};
 use super::{
     beside, has_right_side, label, line, reading, rule, sides, stack, title, waiting, CardInks,
     CARD_COLUMN_SIZE, CARD_FACE, CARD_LINE_GAP, CARD_PAD, CARD_PICTURE,
@@ -22,6 +23,9 @@ pub struct Feeds<'a> {
     pub weather_loading: bool,
     pub place_named: bool,
     pub seconds: bool,
+    pub playing: &'a Playing,
+    /// Milliseconds since the Unix epoch.
+    pub now: f64,
 }
 
 /// A picture of the sky, over its words or an hour's reading.
@@ -88,6 +92,7 @@ pub fn built_in(id: &str, units: u8, inks: &CardInks, feeds: &Feeds) -> Option<V
     match id {
         CLOCK => Some(vec![clock(inks, units, feeds.seconds, local_now())]),
         WORLD_CLOCK => Some(world_clock(inks, units, feeds.world)),
+        NOW_PLAYING => Some(now_playing(inks, units, feeds.playing, feeds.now)),
         WEATHER => {
             let nothing = |why: &str| {
                 let sky = sky::picture(Sky::Partly, CARD_PICTURE, inks.light);

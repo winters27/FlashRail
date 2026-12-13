@@ -106,3 +106,29 @@ fn report_what_a_keystroke_that_is_not_asking_costs() {
         spent / 1000
     );
 }
+
+/// What the Now Playing widget would draw, and what each reading costs it.
+#[test]
+#[ignore = "reads what is playing on this machine"]
+fn report_the_widgets_track() {
+    let widget = flashrail_core::media::Widget::default();
+    for reading in 0..7 {
+        let start = std::time::Instant::now();
+        let track = widget.read().expect("nothing else is reading");
+        let cost = start.elapsed();
+        match &track {
+            Some(track) => println!(
+                "{reading}: {cost:?} playing {} at {:.1} of {:?}, next {} previous {}, cover {:?}, a title of {} letters",
+                track.playing,
+                track.position,
+                track.duration,
+                track.can_next,
+                track.can_previous,
+                track.cover.as_ref().map(|cover| cover.tone),
+                track.title.chars().count(),
+            ),
+            None => println!("{reading}: {cost:?} nothing is playing"),
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}

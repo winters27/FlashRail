@@ -343,6 +343,18 @@ const SHOTS: &[ShotSpec] = &[
         screenshot_more_open: false,
     },
     ShotSpec {
+        name: "18h_widgets_playing_dark",
+        panel: PanelId::Widgets,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 1020,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: Some(RowAnchor::WidgetsNowPlaying),
+        screenshot_more_open: false,
+    },
+    ShotSpec {
         name: "18c_widgets_world_dark",
         panel: PanelId::Widgets,
         theme: Theme::Spectral,
@@ -892,6 +904,7 @@ fn seeded_preview_brain() -> Arc<FakeSettingsBrain> {
             longitude: -122.42,
         };
         s.zones = crate::ui::wave2_shot::zones();
+        s.playing = Some(crate::ui::wave2_shot::playing_track());
         s.weather = Some(flashrail_core::weather::Weather {
             place: String::new(),
             temperature: 64.0,

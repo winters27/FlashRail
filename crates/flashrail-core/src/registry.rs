@@ -516,7 +516,7 @@ pub fn builtins() -> Vec<CommandRecord> {
             "widgets",
             "widgets",
             "Widgets",
-            "The clock, a world clock, and the weather",
+            "The clock, a world clock, the weather, and what is playing",
             &[
                 "widget",
                 "clock",

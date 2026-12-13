@@ -5326,6 +5326,7 @@ if (tracked.status !== 0) {
     "WinGet command-line tools",
     "Open Flashrail with the Windows key",
     "Stay open when an app takes over",
+    "Now playing",
     "Visual effects",
     "Window mode",
     "Show favorites in compact mode",

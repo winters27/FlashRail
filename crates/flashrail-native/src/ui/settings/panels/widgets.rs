@@ -4,7 +4,9 @@
 
 use gpui_kit::{div, prelude::*, px, AnyElement, Context, Div, FontWeight, SharedString, Window};
 
-use flashrail_core::widgets::row::{RowChange, CLOCK, FULL, MOST_CARDS, WEATHER, WORLD_CLOCK};
+use flashrail_core::widgets::row::{
+    RowChange, CLOCK, FULL, MOST_CARDS, NOW_PLAYING, WEATHER, WORLD_CLOCK,
+};
 
 use crate::ui::guard::polled;
 use crate::ui::settings::controls::{
@@ -42,6 +44,7 @@ pub fn widget_of(anchor: RowAnchor) -> Option<&'static str> {
         RowAnchor::WidgetsClock => Some(CLOCK),
         RowAnchor::WidgetsWorldClock | RowAnchor::WidgetsWorldClockCities => Some(WORLD_CLOCK),
         RowAnchor::WidgetsWeather | RowAnchor::WidgetsWeatherPlace => Some(WEATHER),
+        RowAnchor::WidgetsNowPlaying => Some(NOW_PLAYING),
         _ => None,
     }
 }
@@ -135,6 +138,10 @@ fn opened_header(view: &SettingsView, id: &str, cx: &mut Context<SettingsView>) 
         WORLD_CLOCK => "Read from Windows' own time zones, with nothing sent anywhere.".to_string(),
         WEATHER => {
             "Only the place you name here is ever sent. FlashRail never asks Windows where you are."
+                .to_string()
+        }
+        NOW_PLAYING => {
+            "Whatever your keyboard's media keys control: Spotify, a video in a browser, most players."
                 .to_string()
         }
         _ => widget_stage::about(installed, id),
@@ -252,6 +259,14 @@ fn opened(
         CLOCK => clock(view, fit, cx),
         WORLD_CLOCK => world_clock(view, fit, cx),
         WEATHER => weather(view, fit, cx),
+        NOW_PLAYING => vec![in_row(
+            view,
+            NOW_PLAYING,
+            Some(RowAnchor::WidgetsNowPlaying),
+            "The song or video that is on. Enter plays and pauses it.",
+            fit,
+            cx,
+        )],
         _ => extension(view, id, fit, cx),
     }
 }

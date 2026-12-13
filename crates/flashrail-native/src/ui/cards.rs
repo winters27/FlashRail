@@ -7,11 +7,14 @@
 //! tight levels of text then say exactly.
 
 mod own;
+mod playing;
 mod templates;
 
 pub use own::{built_in, cities_across, hours_across, offset_words, Feeds, CARD_GLYPH};
 pub(crate) use own::{days, hours, minute_there};
 pub use own::clock_shows_face;
+pub(crate) use playing::now_playing;
+pub use playing::{buttons_across, cover_picture, sample_track, OnPress, Playing};
 pub use templates::{
     arc_points, columns_across, extension, gauges_across, ring_arc, row_columns_across,
     spark_points, Shown, CARD_BAR, CARD_ITEM_ICON, CARD_SPARK,

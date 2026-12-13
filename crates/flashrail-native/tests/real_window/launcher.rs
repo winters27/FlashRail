@@ -1634,6 +1634,12 @@ impl Brain for Counting {
     fn weather_now(&self) -> Answer<Result<flashrail_core::weather::Weather, String>> {
         self.inner.weather_now()
     }
+    fn media_now(&self) -> Answer<flashrail_native::ui::media::Read> {
+        self.inner.media_now()
+    }
+    fn media_press(&self, press: flashrail_core::media::Press) -> Answer<Result<(), String>> {
+        self.inner.media_press(press)
+    }
     fn store_browse(
         &self,
         query: flashrail_core::store::Query,

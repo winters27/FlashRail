@@ -310,6 +310,13 @@ pub const SETTINGS: &[Setting] = &[
     m(
         "widgets",
         "Widgets",
+        "Now playing",
+        "pin widget launcher music song media spotify play pause next track",
+        "mark:media",
+    ),
+    m(
+        "widgets",
+        "Widgets",
         "World clock cities",
         "world clock city time zone abroad tokyo london timezone",
         "mark:clock",

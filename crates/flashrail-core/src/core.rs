@@ -70,6 +70,8 @@ pub struct Core {
     pub fresh_volume: crate::state::Fresh<Vec<crate::app_volume::Session>>,
     /// What is playing, from the last reading.
     pub fresh_media: crate::state::Fresh<Option<crate::media::NowPlaying>>,
+    /// What the Now Playing widget keeps between its readings.
+    pub media_widget: crate::media::Widget,
     /// The terminal profiles this machine offers, from the last reading.
     pub fresh_terminals: crate::state::Fresh<Vec<crate::terminals::Profile>>,
     /// The switches Windows has (mute, dark mode, the radios), from the last reading.
@@ -409,6 +411,7 @@ impl Core {
             window_reader: crate::windowing::Reader::default(),
             fresh_volume: crate::state::Fresh::new(crate::app_volume::FRESH_FOR),
             fresh_media: crate::state::Fresh::new(crate::media::FRESH_FOR),
+            media_widget: crate::media::Widget::default(),
             fresh_terminals: crate::state::Fresh::new(crate::terminals::FRESH_FOR),
             fresh_live: crate::state::Fresh::new(crate::system::FRESH_FOR),
             fresh_processes: crate::state::Fresh::new(crate::processes::FRESH_FOR),

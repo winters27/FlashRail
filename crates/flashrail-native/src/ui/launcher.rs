@@ -317,6 +317,13 @@ pub const EMPTY_PADDING_Y: f32 = 24.0;
 /// A card panel entry's id for the widget's own action at the index after it.
 const WIDGET_ACTION: &str = "widget-action-";
 
+/// The action panel's ids for the Now Playing widget's buttons.
+const MEDIA_ACTIONS: [(flashrail_core::media::Press, &str); 3] = [
+    (flashrail_core::media::Press::Toggle, "media-action-toggle"),
+    (flashrail_core::media::Press::Next, "media-action-next"),
+    (flashrail_core::media::Press::Previous, "media-action-previous"),
+];
+
 /// How strongly a card is drawn while what it shows is old and its refreshes are failing.
 const STALE_CARD: f32 = 0.55;
 
@@ -758,7 +765,7 @@ pub struct LauncherView {
     /// GPUI sends no exit event as the pointer leaves the window and keeps the last point
     /// inside as where it is, and a summon finds the point of the last press before the hide.
     pointer_moved: bool,
-    pointer_here: bool,
+    pub(crate) pointer_here: bool,
     /// Ctrl is held: the rows Ctrl and a digit reach show their digit (D217 g).
     ctrl_held: bool,
     under_pointer: Option<usize>,
@@ -4010,17 +4017,18 @@ impl LauncherView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
         let inks = crate::ui::cards::inks(&self.colours);
+        let now_ms = crate::ui::media::unix_ms();
+        let playing = self.playing_now(cx);
         let feeds = crate::ui::cards::Feeds {
             world: &self.widgets.world,
             weather: self.widgets.weather.as_ref(),
             weather_loading: self.widgets.weather_loading,
             place_named: !self.widgets.prefs.place.name.is_empty(),
             seconds: self.widgets.prefs.seconds,
+            playing: &playing,
+            now: now_ms,
         };
         let focused = self.card_focused();
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0.0, |since| since.as_millis() as f64);
         let shown = self.row_cards();
         let widths = self.row_widths(&shown);
         let cards = shown
@@ -4188,14 +4196,60 @@ impl LauncherView {
         true
     }
 
-    /// A card's primary action: Flashrail's own cards open their settings, an extension's runs
-    /// its first action.
+    /// A card's primary action: Now Playing plays and pauses, Flashrail's other cards open their
+    /// settings, an extension's runs its first action.
     fn open_card(&mut self, id: &str, cx: &mut Context<Self>) {
-        if flashrail_core::widgets::row::is_built_in(id) {
-            self.brain.open_settings(Some(format!("widgets:{id}")));
+        if self.plays(id).is_some() {
+            self.press_media(flashrail_core::media::Press::Toggle, cx);
+        } else if flashrail_core::widgets::row::is_built_in(id) {
+            self.set_up_card(id);
         } else {
             self.press_card(id, cx);
         }
+    }
+
+    /// Opens the settings of Flashrail's own card `id`.
+    fn set_up_card(&mut self, id: &str) {
+        self.brain.open_settings(Some(format!("widgets:{id}")));
+    }
+
+    /// The track the card `id` plays and pauses, when it is Now Playing and one is on.
+    pub(crate) fn plays(&self, id: &str) -> Option<&flashrail_core::media::Track> {
+        (id == flashrail_core::widgets::row::NOW_PLAYING)
+            .then_some(self.widgets.media.playing.track.as_ref())
+            .flatten()
+    }
+
+    /// What the card `id` offers while a track is on: the player's buttons that would do something.
+    fn media_entries(&self, id: &str) -> Vec<panel::Entry> {
+        use flashrail_core::media::Press;
+        let Some(track) = self.plays(id) else {
+            return Vec::new();
+        };
+        MEDIA_ACTIONS
+            .into_iter()
+            .filter(|(press, _)| match press {
+                Press::Toggle => true,
+                Press::Next => track.can_next,
+                Press::Previous => track.can_previous,
+            })
+            .map(|(press, id)| {
+                let (title, icon) = match press {
+                    Press::Toggle if track.playing => ("Pause", "Pause"),
+                    Press::Toggle => ("Play", "Play"),
+                    Press::Next => ("Next Track", "Forward"),
+                    Press::Previous => ("Previous Track", "Rewind"),
+                };
+                panel::Entry {
+                    id: id.to_string(),
+                    title: title.to_string(),
+                    icon,
+                    primary: press == Press::Toggle,
+                    shortcut: None,
+                    danger: false,
+                }
+            })
+            .collect()
     }
 
     /// Opens the action panel on the card at `at`: the changes that would do something to it,
@@ -4206,8 +4260,9 @@ impl LauncherView {
         let Some(card) = cards.get(at) else {
             return;
         };
+        let media = self.media_entries(&card.id);
         let own = self.card_entries(&card.id);
-        let has_own = !own.is_empty();
+        let has_own = !own.is_empty() || !media.is_empty();
         let own = own.into_iter().enumerate().map(|(at, action)| panel::Entry {
             id: format!("{WIDGET_ACTION}{at}"),
             title: action.title.clone(),
@@ -4216,7 +4271,9 @@ impl LauncherView {
             shortcut: None,
             danger: action.destructive,
         });
-        let entries = own
+        let entries = media
+            .into_iter()
+            .chain(own)
             .chain(card_actions(&cards, at).into_iter().map(|action| panel::Entry {
                 id: action.id().to_string(),
                 title: action.title().to_string(),
@@ -4262,6 +4319,10 @@ impl LauncherView {
     /// Runs a card panel's entry `entry` on the card `id`.
     fn run_card_action(&mut self, id: &str, entry: &str, cx: &mut Context<Self>) {
         use flashrail_core::widgets::row::CardAction;
+        if let Some((press, _)) = MEDIA_ACTIONS.into_iter().find(|(_, named)| *named == entry) {
+            self.press_media(press, cx);
+            return;
+        }
         if let Some(at) = entry
             .strip_prefix(WIDGET_ACTION)
             .and_then(|at| at.parse::<usize>().ok())
@@ -4296,7 +4357,7 @@ impl LauncherView {
                             Some(widget),
                         )));
                 }
-                None => self.open_card(id, cx),
+                None => self.set_up_card(id),
             },
         }
     }

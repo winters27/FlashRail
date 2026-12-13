@@ -16,7 +16,7 @@ use flashrail_core::weather::{Hour, Weather};
 use flashrail_core::widgets::card::Card;
 use flashrail_core::widgets::installed::WidgetRecord;
 use flashrail_core::widgets::row::{
-    self, RowChange, CLOCK, FULL, MOST_CARDS, WEATHER, WORLD_CLOCK,
+    self, RowChange, CLOCK, FULL, MOST_CARDS, NOW_PLAYING, WEATHER, WORLD_CLOCK,
 };
 use flashrail_core::zones::Reading;
 use gpui_kit::{
@@ -87,6 +87,7 @@ pub struct WidgetPage {
     world: Vec<(String, Option<Reading>)>,
     weather: Option<Result<Weather, String>>,
     weather_loading: bool,
+    media: crate::ui::media::Media,
     /// The extensions' widgets as they last drew themselves.
     drawn: HashMap<String, Card>,
     /// Pictures those name, by `picture_key`: `None` while one is read or when it cannot be.
@@ -102,6 +103,7 @@ impl WidgetPage {
     /// The page is left: nothing ticks or is held, and the pictures are handed over to be let go.
     pub fn left(&mut self) -> Vec<Arc<Image>> {
         self.tick = None;
+        self.media.follow = None;
         self.held = None;
         self.open = None;
         self.pictures.drain().filter_map(|(_, kept)| kept).collect()
@@ -122,6 +124,7 @@ pub fn about(installed: &[WidgetRecord], id: &str) -> String {
         CLOCK => "The time and date here".into(),
         WORLD_CLOCK => "The time in other cities".into(),
         WEATHER => "Now and the next few hours".into(),
+        NOW_PLAYING => "The song or video that is on".into(),
         _ => installed
             .iter()
             .find(|record| record.id == id)
@@ -146,7 +149,7 @@ pub fn city_line(view: &SettingsView, city: &str) -> SharedString {
 
 /// Every widget there is: Flashrail's own, then the installed extensions'.
 fn offered(installed: &[WidgetRecord]) -> Vec<String> {
-    [CLOCK, WORLD_CLOCK, WEATHER]
+    [CLOCK, WORLD_CLOCK, WEATHER, NOW_PLAYING]
         .into_iter()
         .map(str::to_string)
         .chain(installed.iter().map(|record| record.id.clone()))
@@ -247,6 +250,47 @@ pub fn refresh(view: &mut SettingsView, cx: &mut Context<SettingsView>) {
     .detach();
     refresh_readings(view, cx);
     arm_tick(view, cx);
+    follow_media(view, cx);
+}
+
+/// Reads what is playing for as long as the page is the one shown.
+fn follow_media(view: &mut SettingsView, cx: &mut Context<SettingsView>) {
+    if view.panels.widget_page.media.follow.is_some() {
+        return;
+    }
+    view.panels.widget_page.media.follow = Some(cx.spawn(async move |weak, cx| {
+        polled("settings what is playing", async move {
+            loop {
+                let asked = weak.update(cx, |view, _| {
+                    if view.active_panel() != PanelId::Widgets {
+                        view.panels.widget_page.media.follow = None;
+                        return None;
+                    }
+                    Some(view.brain.media_now())
+                });
+                let Ok(Some(read)) = asked else {
+                    return;
+                };
+                let read = read.await;
+                let next = weak.update(cx, |view, cx| {
+                    let media = &mut view.panels.widget_page.media;
+                    let taken = media.take(read, media.presses, std::time::Instant::now());
+                    if let Some(cover) = taken.gone {
+                        cx.drop_image(cover, None);
+                    }
+                    if taken.redraw {
+                        cx.notify();
+                    }
+                    taken.next
+                });
+                let Ok(next) = next else {
+                    return;
+                };
+                cx.background_executor().timer(next).await;
+            }
+        })
+        .await
+    }));
 }
 
 /// Reads the cities' clocks and the weather again.
@@ -516,6 +560,11 @@ fn inside(
     } else {
         Vec::new()
     };
+    let now = crate::ui::media::unix_ms();
+    let stand_in_song = (sample && page.media.playing.track.is_none()).then(|| cards::Playing {
+        track: Some(cards::sample_track(now)),
+        ..cards::Playing::default()
+    });
     let feeds = Feeds {
         world: if stand_in_world.is_empty() {
             &page.world
@@ -526,6 +575,8 @@ fn inside(
         weather_loading: page.weather_loading,
         place_named: named || stand_in_weather.is_some(),
         seconds: widgets.seconds,
+        playing: stand_in_song.as_ref().unwrap_or(&page.media.playing),
+        now,
     };
     if let Some(content) = cards::built_in(id, units, inks, &feeds) {
         return content;
@@ -544,9 +595,6 @@ fn inside(
         },
         None => Shown::Failed { title: &name, words },
     };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0.0, |since| since.as_millis() as f64);
     let own = installed
         .iter()
         .find(|record| record.id == id)
@@ -1232,7 +1280,7 @@ mod tests {
             ..Default::default()
         }];
         let ids = offered(&installed);
-        assert_eq!(ids, [CLOCK, WORLD_CLOCK, WEATHER, "ext:pokedex/random"]);
+        assert_eq!(ids, [CLOCK, WORLD_CLOCK, WEATHER, NOW_PLAYING, "ext:pokedex/random"]);
         assert_eq!(title(&installed, "ext:pokedex/random"), "Random Pokémon");
         assert_eq!(about(&installed, "ext:pokedex/random"), "Pokédex");
         assert_eq!(title(&installed, WEATHER), "Weather");

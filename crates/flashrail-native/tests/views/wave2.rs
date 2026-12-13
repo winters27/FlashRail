@@ -324,8 +324,8 @@ fn widgets_board_supports_keyboard_pinning_and_stays_quiet_when_hidden(cx: &mut 
     assert!(
         !launcher.calls()[before..]
             .iter()
-            .any(|c| matches!(c, BrainCall::WeatherNow | BrainCall::WorldClockReadings)),
-        "hidden widgets board must not fetch weather or world clocks"
+            .any(|c| matches!(c, BrainCall::WeatherNow | BrainCall::WorldClockReadings | BrainCall::MediaNow)),
+        "hidden widgets board must not fetch weather, world clocks or what is playing"
     );
 
     launcher.pressed("escape");

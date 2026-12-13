@@ -2737,6 +2737,25 @@ pub async fn weather_now(core: &'static Core) -> Result<crate::weather::Weather,
     core.forecast.at(&place, fahrenheit).await
 }
 
+/// What is playing, for the Now Playing widget; refused while nothing is on screen to show it.
+pub async fn media_now(core: &'static Core) -> Result<Option<crate::media::Track>, String> {
+    if !crate::summon::anything_visible(core) {
+        return Err("Nothing is on screen to show what is playing in.".to_string());
+    }
+    tokio::task::spawn_blocking(move || core.media_widget.read())
+        .await
+        .map_err(|err| format!("could not read what is playing: {err}"))?
+}
+
+/// A press on the Now Playing widget.
+pub async fn media_press(core: &'static Core, pressed: crate::media::Press) -> Result<(), String> {
+    let done = tokio::task::spawn_blocking(move || crate::media::press(pressed))
+        .await
+        .map_err(|err| format!("could not reach the player: {err}"))?;
+    crate::media::forget(&core.fresh_media);
+    done
+}
+
 /// Counts how many open windows would be captured by [`save_workspace`] right now.
 pub fn workspace_window_count() -> usize {
     let works: Vec<crate::windowing::Rect> = crate::windowing::monitors()

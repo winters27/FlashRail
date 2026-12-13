@@ -288,6 +288,7 @@ pub enum RowAnchor {
     WidgetsWeather,
     WidgetsWeatherPlace,
     WidgetsWorldClockCities,
+    WidgetsNowPlaying,
 
     // Sources (Applications)
     SourcesShortcuts,
@@ -529,6 +530,7 @@ impl RowAnchor {
             ("widgets", "Weather") => WidgetsWeather,
             ("widgets", "Where the weather is for") => WidgetsWeatherPlace,
             ("widgets", "World clock cities") => WidgetsWorldClockCities,
+            ("widgets", "Now playing") => WidgetsNowPlaying,
 
             // Sources
             ("sources", "Start Menu, Desktop and taskbar") => SourcesShortcuts,
@@ -766,7 +768,8 @@ impl RowAnchor {
             | WidgetsWorldClock
             | WidgetsWeather
             | WidgetsWeatherPlace
-            | WidgetsWorldClockCities => PanelId::Widgets,
+            | WidgetsWorldClockCities
+            | WidgetsNowPlaying => PanelId::Widgets,
 
             SourcesShortcuts
             | SourcesPackagedApps

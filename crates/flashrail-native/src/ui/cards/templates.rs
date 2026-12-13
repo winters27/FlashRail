@@ -336,7 +336,7 @@ fn line_charts(inks: &CardInks, units: u8, charts: &[Chart], tint: &Tint) -> Vec
 }
 
 /// Seconds as minutes and seconds.
-fn minutes(seconds: f64) -> String {
+pub(super) fn minutes(seconds: f64) -> String {
     let whole = seconds.max(0.0) as u64;
     format!("{}:{:02}", whole / 60, whole % 60)
 }
@@ -418,7 +418,7 @@ fn track(ink: Hsla) -> Hsla {
 }
 
 /// A thin bar `fill` of the way across.
-fn bar(fill: f32, ink: Hsla) -> Div {
+pub(super) fn bar(fill: f32, ink: Hsla) -> Div {
     div()
         .w_full()
         .h(px(CARD_BAR))

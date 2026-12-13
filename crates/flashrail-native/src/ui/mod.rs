@@ -27,6 +27,7 @@ pub mod icons;
 pub mod launcher;
 pub mod leaving;
 pub mod material;
+pub mod media;
 pub mod motion;
 pub mod note;
 pub mod paint;

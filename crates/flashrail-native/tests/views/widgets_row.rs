@@ -12,7 +12,7 @@ use gpui::TestAppContext;
 
 use crate::{open_over, row, Launcher};
 
-fn card(id: &str, units: u8) -> RowCard {
+pub(crate) fn card(id: &str, units: u8) -> RowCard {
     RowCard {
         id: id.into(),
         units,
@@ -20,7 +20,7 @@ fn card(id: &str, units: u8) -> RowCard {
 }
 
 /// A brain whose saved row is `cards`, its place Seattle, with a list of three applications.
-fn brain_with(cards: Vec<RowCard>) -> Arc<FakeBrain> {
+pub(crate) fn brain_with(cards: Vec<RowCard>) -> Arc<FakeBrain> {
     let brain = Arc::new(FakeBrain::new());
     brain.set_rows(vec![
         row("app", "Alpha", "", "Application"),
@@ -427,7 +427,7 @@ fn drawn(launcher: &mut Launcher) -> bool {
     })
 }
 
-fn hide(launcher: &mut Launcher) {
+pub(crate) fn hide(launcher: &mut Launcher) {
     let view = launcher.view.clone();
     launcher
         .cx
@@ -624,7 +624,7 @@ fn a_cards_picture_is_read_once_when_its_run_names_it(cx: &mut TestAppContext) {
     assert_eq!(reads, 1, "read once, then kept");
 }
 
-fn later(launcher: &mut Launcher, seconds: u64) {
+pub(crate) fn later(launcher: &mut Launcher, seconds: u64) {
     launcher
         .cx
         .executor()
@@ -632,7 +632,7 @@ fn later(launcher: &mut Launcher, seconds: u64) {
     launcher.cx.run_until_parked();
 }
 
-fn summon(launcher: &mut Launcher) {
+pub(crate) fn summon(launcher: &mut Launcher) {
     let view = launcher.view.clone();
     launcher
         .cx
@@ -796,7 +796,7 @@ fn toast(launcher: &mut Launcher, session: &str, title: &str) {
     launcher.cx.run_until_parked();
 }
 
-fn status(launcher: &mut Launcher) -> String {
+pub(crate) fn status(launcher: &mut Launcher) -> String {
     launcher
         .view
         .read_with(launcher.cx, |view, _| view.status().to_string())

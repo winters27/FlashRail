@@ -302,6 +302,8 @@ export const WINRT_ENTRIES = [
   { file: "crates/flashrail-core/src/media.rs", fn: "now_playing" },
   { file: "crates/flashrail-core/src/media.rs", fn: "play_pause" },
   { file: "crates/flashrail-core/src/media.rs", fn: "next" },
+  { file: "crates/flashrail-core/src/media.rs", fn: "previous" },
+  { file: "crates/flashrail-core/src/media.rs", fn: "track" },
   { file: "crates/flashrail-core/src/ocr.rs", fn: "read_bgra" },
   { file: "crates/flashrail-core/src/ocr.rs", fn: "read_text_rgba" },
   { file: "crates/flashrail-core/src/ocr.rs", fn: "read_words" },

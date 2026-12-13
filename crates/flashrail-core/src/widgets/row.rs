@@ -23,11 +23,16 @@ pub const FULL: &str = "The row is full. Remove a widget first.";
 pub const CLOCK: &str = "flashrail:clock";
 pub const WORLD_CLOCK: &str = "flashrail:worldclock";
 pub const WEATHER: &str = "flashrail:weather";
+pub const NOW_PLAYING: &str = "flashrail:nowplaying";
 
 /// The built-in cards with the names `pinned` gives them, and the width each takes when an old
 /// file's pins become a row.
-const BUILT_IN: [(&str, &str, u8); 3] =
-    [(CLOCK, "clock", 3), (WORLD_CLOCK, "worldclock", 3), (WEATHER, "weather", 6)];
+const BUILT_IN: [(&str, &str, u8); 4] = [
+    (CLOCK, "clock", 3),
+    (WORLD_CLOCK, "worldclock", 3),
+    (WEATHER, "weather", 6),
+    (NOW_PLAYING, "nowplaying", 6),
+];
 
 /// The row a fresh install, or an upgrade with nothing pinned, starts with.
 pub fn default_row() -> Vec<RowCard> {
@@ -63,6 +68,7 @@ pub fn title_of(id: &str) -> String {
         CLOCK => "Clock".to_string(),
         WORLD_CLOCK => "World Clock".to_string(),
         WEATHER => "Weather".to_string(),
+        NOW_PLAYING => "Now Playing".to_string(),
         other => extension_of(other)
             .map(|(_, widget)| widget.replace('-', " "))
             .unwrap_or_else(|| other.to_string()),

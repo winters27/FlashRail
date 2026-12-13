@@ -941,6 +941,9 @@ impl LauncherView {
         else {
             return Cow::Borrowed("Open");
         };
+        if let Some(track) = self.plays(&card.id) {
+            return Cow::Borrowed(if track.playing { "Pause" } else { "Play" });
+        }
         if flashrail_core::widgets::row::is_built_in(&card.id) {
             return Cow::Borrowed(flashrail_core::widgets::row::CardAction::Configure.title());
         }

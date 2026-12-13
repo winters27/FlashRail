@@ -332,6 +332,10 @@ pub trait Brain: Send + Sync + 'static {
     ) -> Answer<Result<Vec<(String, Option<flashrail_core::zones::Reading>)>, String>>;
     /// Fetches current weather for the configured place (refused when hidden).
     fn weather_now(&self) -> Answer<Result<flashrail_core::weather::Weather, String>>;
+    /// Reads what is playing, for the Now Playing widget (refused when hidden).
+    fn media_now(&self) -> Answer<crate::ui::media::Read>;
+    /// Does what was pressed on the Now Playing widget.
+    fn media_press(&self, press: flashrail_core::media::Press) -> Answer<Result<(), String>>;
 
     /// Browses the Raycast-compatible Extension Store catalog.
     fn store_browse(
@@ -1713,6 +1717,28 @@ impl Brain for CoreBrain {
         })
     }
 
+    fn media_now(&self) -> Answer<crate::ui::media::Read> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::system::media_now(core));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn media_press(&self, press: flashrail_core::media::Press) -> Answer<Result<(), String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::system::media_press(core, press));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
     fn store_browse(
         &self,
         query: flashrail_core::store::Query,
@@ -2191,6 +2217,8 @@ pub enum BrainCall {
     WidgetAnswering(String),
     WorldClockReadings,
     WeatherNow,
+    MediaNow,
+    MediaPress(flashrail_core::media::Press),
     StoreBrowse(String, bool),
     StorePrepare(String),
     StoreInstall(String),
@@ -2299,6 +2327,8 @@ pub struct FakeBrain {
     saved_cards: Mutex<std::collections::HashMap<String, flashrail_core::widgets::saved::Saved>>,
     world_clocks: Mutex<Vec<(String, Option<flashrail_core::zones::Reading>)>>,
     weather: Mutex<Result<flashrail_core::weather::Weather, String>>,
+    media: Mutex<crate::ui::media::Read>,
+    media_press: Mutex<Result<(), String>>,
     store_browse: Mutex<Result<flashrail_core::store::Browse, String>>,
     store_gallery: Mutex<Vec<String>>,
     store_preparation: Mutex<Option<flashrail_core::store::install::Preparation>>,
@@ -2393,6 +2423,8 @@ impl Default for FakeBrain {
                 widgets
             }),
             world_clocks: Mutex::new(Vec::new()),
+            media: Mutex::new(Ok(None)),
+            media_press: Mutex::new(Ok(())),
             weather: Mutex::new(Err(
                 "No place is set. Choose one in Settings under Widgets.".to_string(),
             )),
@@ -2653,6 +2685,16 @@ impl FakeBrain {
         clocks: Vec<(String, Option<flashrail_core::zones::Reading>)>,
     ) {
         *self.world_clocks.lock().unwrap_or_else(|p| p.into_inner()) = clocks;
+    }
+
+    /// What the player reports from here on.
+    pub fn set_media(&self, read: crate::ui::media::Read) {
+        *self.media.lock().unwrap_or_else(|p| p.into_inner()) = read;
+    }
+
+    /// How the player answers a press from here on.
+    pub fn set_media_press(&self, answer: Result<(), String>) {
+        *self.media_press.lock().unwrap_or_else(|p| p.into_inner()) = answer;
     }
 
     pub fn set_weather(&self, weather: Result<flashrail_core::weather::Weather, String>) {
@@ -4027,6 +4069,22 @@ impl Brain for FakeBrain {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         Box::pin(std::future::ready(res))
+    }
+
+    fn media_now(&self) -> Answer<crate::ui::media::Read> {
+        self.record(BrainCall::MediaNow);
+        let read = self.media.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        Box::pin(std::future::ready(read))
+    }
+
+    fn media_press(&self, press: flashrail_core::media::Press) -> Answer<Result<(), String>> {
+        self.record(BrainCall::MediaPress(press));
+        let answer = self
+            .media_press
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(answer))
     }
 
     fn store_browse(

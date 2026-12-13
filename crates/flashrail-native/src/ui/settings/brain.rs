@@ -188,6 +188,8 @@ pub trait SettingsBrain: Send + Sync + 'static {
     fn world_clock_readings(&self) -> Answer<Result<Vec<(String, Option<ZoneReading>)>, String>>;
     /// The weather at the saved place.
     fn weather_now(&self) -> Answer<Result<Weather, String>>;
+    /// What is playing, for the Now Playing widget.
+    fn media_now(&self) -> Answer<crate::ui::media::Read>;
     /// The last cards the extensions' widgets `ids` drew, those that have one.
     fn saved_cards(&self, ids: Vec<String>) -> Answer<Vec<(String, SavedCard)>>;
     /// A picture a widget's card names by its address: its bytes and their kind.
@@ -761,6 +763,12 @@ impl SettingsBrain for CoreSettingsBrain {
         Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
     }
 
+    fn media_now(&self) -> Answer<crate::ui::media::Read> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::system::media_now(core));
+        Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
+    }
+
     fn saved_cards(&self, ids: Vec<String>) -> Answer<Vec<(String, SavedCard)>> {
         let core = self.0;
         let work = core.run(async move {
@@ -1176,6 +1184,7 @@ fn default_update_state() -> UpdateState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsCall {
     WeatherNow,
+    MediaNow,
     GetPreferences,
     SetPreferences,
     FlipOpenBinding(OpenBinding),
@@ -1233,6 +1242,7 @@ pub struct FakeSettingsState {
     /// The cities whose clock can be read, by the name they are saved under.
     pub zones: Vec<ZoneReading>,
     pub weather: Option<Weather>,
+    pub playing: Option<flashrail_core::media::Track>,
     pub saved_cards: Vec<(String, SavedCard)>,
     /// Picture files by their path.
     pub pictures: std::collections::HashMap<String, Vec<u8>>,
@@ -1294,6 +1304,7 @@ impl Default for FakeSettingsState {
             installed_widgets: Vec::new(),
             zones: Vec::new(),
             weather: None,
+            playing: None,
             saved_cards: Vec::new(),
             pictures: std::collections::HashMap::new(),
             store_pins: Vec::new(),
@@ -1924,6 +1935,14 @@ impl SettingsBrain for FakeSettingsBrain {
                 .ok_or_else(|| "could not reach the forecast".to_string())
         });
         Box::pin(std::future::ready(read))
+    }
+
+    fn media_now(&self) -> Answer<crate::ui::media::Read> {
+        let read = self.with_state(|s| {
+            s.calls.push(SettingsCall::MediaNow);
+            s.playing.clone()
+        });
+        Box::pin(std::future::ready(Ok(read)))
     }
 
     fn saved_cards(&self, ids: Vec<String>) -> Answer<Vec<(String, SavedCard)>> {

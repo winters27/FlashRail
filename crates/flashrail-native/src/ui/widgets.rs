@@ -1,6 +1,6 @@
 //! Embedded native GPUI **Widgets** board (`flashrail:widgets`).
 //!
-//! Renders the 3 built-in widgets (`clock`, `worldclock`, `weather`) in a
+//! Renders the built-in widgets (`clock`, `worldclock`, `weather`, `nowplaying`) in a
 //! 2-column glass tile board with per-tile Pin/Unpin controls and full keyboard
 //! navigation (`Tab` / arrows / `Enter` / `Space`). The visible-only tick task is owned by
 //! [`WidgetsCache`] and dropped immediately on `put_away` so a hidden launcher
@@ -27,6 +27,7 @@ use crate::ui::launcher::{chord_caps, CapSeat, LauncherMode, LauncherView, RowCo
 pub const WIDGET_CLOCK: &str = "clock";
 pub const WIDGET_WORLD: &str = "worldclock";
 pub const WIDGET_WEATHER: &str = "weather";
+pub const WIDGET_PLAYING: &str = "nowplaying";
 
 /// The board's clock face, a city's, a day's column, and the hours its weather shows across how
 /// wide a strip.
@@ -36,7 +37,9 @@ const BOARD_DAY: f32 = 41.0;
 const BOARD_HOURS: usize = 5;
 const BOARD_HOURS_WIDTH: f32 = 264.0;
 
-const WIDGET_IDS: [&str; 3] = [WIDGET_CLOCK, WIDGET_WORLD, WIDGET_WEATHER];
+const WIDGET_IDS: [&str; 4] = [WIDGET_CLOCK, WIDGET_WORLD, WIDGET_WEATHER, WIDGET_PLAYING];
+/// The tiles, then "Configure in Settings".
+const BOARD_STOPS: usize = WIDGET_IDS.len() + 1;
 
 /// Shared live widget data held on [`LauncherView`] so both the widget row
 /// and the embedded Widgets board read the exact same readings.
@@ -52,6 +55,9 @@ pub struct WidgetsCache {
     pub world: Vec<(String, Option<Reading>)>,
     pub weather: Option<Result<Weather, String>>,
     pub weather_loading: bool,
+    pub media: crate::ui::media::Media,
+    /// The Now Playing button the pointer is on.
+    pub media_over: Option<flashrail_core::media::Press>,
     pub tick_gen: u64,
     pub tick_task: Option<Task<()>>,
     pub data_gen: u64,
@@ -60,13 +66,23 @@ pub struct WidgetsCache {
 }
 
 /// Interactive hover/keyboard focus state while [`LauncherMode::Widgets`] is open.
-/// `focused`: `0` = Clock, `1` = World Clock, `2` = Weather, `3` = Configure in Settings.
+/// `focused`: `0` = Clock, `1` = World Clock, `2` = Weather, `3` = Now Playing, `4` = Configure in Settings.
 #[derive(Default)]
 pub struct WidgetsBoardState {
     pub focused: usize,
+    pub scroll: gpui_kit::ScrollHandle,
     pub hovered_tile: Option<&'static str>,
     pub hovered_pin: Option<&'static str>,
     pub hovered_settings: bool,
+}
+
+impl WidgetsBoardState {
+    /// Scrolls the focused tile's line into view.
+    fn show_focused(&self) {
+        if self.focused < WIDGET_IDS.len() {
+            self.scroll.scroll_to_item(self.focused.saturating_sub(1));
+        }
+    }
 }
 
 /// Snapshot of local wall-clock time computed without external timezone crates.
@@ -290,6 +306,20 @@ fn tile_header_glyph(id: &'static str, colour: Hsla) -> impl IntoElement {
                     b.line_to(at(8.8, 7.0));
                     b.line_to(at(7.0, 12.1));
                 }
+                WIDGET_PLAYING => {
+                    b.move_to(at(4.6, 10.6));
+                    b.line_to(at(4.6, 3.4));
+                    b.line_to(at(11.4, 2.0));
+                    b.line_to(at(11.4, 9.2));
+                    b.move_to(at(4.6, 10.6));
+                    b.line_to(at(3.0, 12.0));
+                    b.line_to(at(2.0, 10.9));
+                    b.line_to(at(4.6, 9.6));
+                    b.move_to(at(11.4, 9.2));
+                    b.line_to(at(9.8, 10.6));
+                    b.line_to(at(8.8, 9.5));
+                    b.line_to(at(11.4, 8.2));
+                }
                 _ => {
                     // Monochrome cloud silhouette.
                     b.move_to(at(3.6, 10.6));
@@ -507,6 +537,108 @@ impl LauncherView {
             // Core `Forecast::at` caches by lat/lon+unit for 10 min and retries errors.
             self.refresh_weather(cx);
         }
+        self.follow_media(cx);
+    }
+
+    /// Whether a Now Playing widget is drawn, so what is playing is worth reading.
+    fn draws_media(&self) -> bool {
+        self.up
+            && (matches!(self.mode, LauncherMode::Widgets(_))
+                || self.row_wants(row_ids::NOW_PLAYING))
+    }
+
+    /// Reads what is playing for as long as a Now Playing widget is drawn.
+    fn follow_media(&mut self, cx: &mut Context<Self>) {
+        if !self.draws_media() || self.widgets.media.follow.is_some() {
+            return;
+        }
+        self.widgets.media.follow = Some(cx.spawn(async move |view, cx| {
+            polled("follow what is playing", async move {
+                loop {
+                    let asked = view.update(cx, |view, _| {
+                        if !view.draws_media() {
+                            view.widgets.media.follow = None;
+                            return None;
+                        }
+                        Some((view.widgets.media.presses, view.brain.media_now()))
+                    });
+                    let Ok(Some((presses, read))) = asked else {
+                        return;
+                    };
+                    let read = read.await;
+                    let next = view.update(cx, |view, cx| {
+                        let taken =
+                            view.widgets.media.take(read, presses, std::time::Instant::now());
+                        if let Some(cover) = taken.gone {
+                            cx.drop_image(cover, None);
+                        }
+                        if taken.redraw {
+                            cx.notify();
+                        }
+                        taken.next
+                    });
+                    let Ok(next) = next else {
+                        return;
+                    };
+                    cx.background_executor().timer(next).await;
+                }
+            })
+            .await
+        }));
+    }
+
+    /// Does what was pressed on the Now Playing widget; a refusal shows in the foot.
+    pub(crate) fn press_media(
+        &mut self,
+        press: flashrail_core::media::Press,
+        cx: &mut Context<Self>,
+    ) {
+        self.widgets
+            .media
+            .pressed(press, std::time::Instant::now(), crate::ui::media::unix_ms());
+        self.status.clear();
+        cx.notify();
+        let answer = self.brain.media_press(press);
+        cx.spawn(async move |view, cx| {
+            polled("a press on what is playing", async move {
+                let answer = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    if let Err(why) = answer {
+                        view.widgets.media.refused();
+                        view.status = why;
+                    }
+                    view.widgets.media.follow = None;
+                    view.follow_media(cx);
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// What the Now Playing widget draws, its buttons pressing the player.
+    pub(crate) fn playing_now(&self, cx: &mut Context<Self>) -> cards::Playing {
+        let pressing = cx.entity().downgrade();
+        let pointing = cx.entity().downgrade();
+        cards::Playing {
+            press: Some(std::rc::Rc::new(move |press, _, cx| {
+                let _ = pressing.update(cx, |view, cx| view.press_media(press, cx));
+            })),
+            over: self.widgets.media_over.filter(|_| self.pointer_here),
+            on_over: Some(std::rc::Rc::new(move |press, over, _, cx| {
+                let _ = pointing.update(cx, |view, cx| {
+                    let held = &mut view.widgets.media_over;
+                    if over {
+                        *held = Some(press);
+                    } else if *held == Some(press) {
+                        *held = None;
+                    }
+                    cx.notify();
+                });
+            })),
+            ..self.widgets.media.playing.clone()
+        }
     }
 
     /// Reads the widget preferences again, then the feeds the board or the row draws, strictly
@@ -659,6 +791,8 @@ impl LauncherView {
     pub(crate) fn stop_widgets_tick(&mut self) {
         self.widgets.tick_gen = self.widgets.tick_gen.wrapping_add(1);
         self.widgets.tick_task = None;
+        self.widgets.media.follow = None;
+        self.widgets.media_over = None;
     }
 
     fn toggle_widget_pin(&mut self, id: &'static str, cx: &mut Context<Self>) {
@@ -713,24 +847,27 @@ impl LauncherView {
             "Tab" if !input.ctrl && !input.alt && !input.meta => {
                 if let LauncherMode::Widgets(s) = &mut self.mode {
                     s.focused = if input.shift {
-                        (s.focused + 3) % 4
+                        (s.focused + BOARD_STOPS - 1) % BOARD_STOPS
                     } else {
-                        (s.focused + 1) % 4
+                        (s.focused + 1) % BOARD_STOPS
                     };
+                    s.show_focused();
                     cx.notify();
                 }
                 true
             }
             "ArrowRight" | "ArrowDown" if plain => {
                 if let LauncherMode::Widgets(s) = &mut self.mode {
-                    s.focused = (s.focused + 1) % 4;
+                    s.focused = (s.focused + 1) % BOARD_STOPS;
+                    s.show_focused();
                     cx.notify();
                 }
                 true
             }
             "ArrowLeft" | "ArrowUp" if plain => {
                 if let LauncherMode::Widgets(s) = &mut self.mode {
-                    s.focused = (s.focused + 3) % 4;
+                    s.focused = (s.focused + BOARD_STOPS - 1) % BOARD_STOPS;
+                    s.show_focused();
                     cx.notify();
                 }
                 true
@@ -757,9 +894,9 @@ impl LauncherView {
         colours: RowColours,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (focused, hovered_tile, hovered_pin, hovered_settings) = match &self.mode {
+        let (focused, hovered_tile, hovered_pin, hovered_settings, scroll) = match &self.mode {
             LauncherMode::Widgets(s) => {
-                (s.focused, s.hovered_tile, s.hovered_pin, s.hovered_settings)
+                (s.focused, s.hovered_tile, s.hovered_pin, s.hovered_settings, s.scroll.clone())
             }
             _ => return div().into_any_element(),
         };
@@ -795,6 +932,7 @@ impl LauncherView {
 
             div()
                 .id(SharedString::from(format!("widget-tile-{id}")))
+                .debug_selector(move || format!("widget-tile-{id}"))
                 .flex_1()
                 .min_w(px(260.0))
                 .min_h(px(min_height))
@@ -1149,11 +1287,25 @@ impl LauncherView {
         let clock_tile = make_tile(0, WIDGET_CLOCK, "Clock", 148.0, clock_content, cx);
         let world_tile = make_tile(1, WIDGET_WORLD, "World Clock", 148.0, world_content, cx);
         let weather_tile = make_tile(2, WIDGET_WEATHER, "Weather", 122.0, weather_content, cx);
+        let playing = self.playing_now(cx);
+        let playing_content = div()
+            .w_full()
+            .children(cards::now_playing(
+                &inks,
+                flashrail_core::widgets::row::UNITS,
+                &playing,
+                crate::ui::media::unix_ms(),
+            ))
+            .into_any_element();
+        let playing_tile =
+            make_tile(3, WIDGET_PLAYING, "Now Playing", 96.0, playing_content, cx);
 
         let body = div()
             .id("widgets-board")
             .flex_1()
             .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
             .w_full()
             .p(px(16.0))
             .flex()
@@ -1162,14 +1314,16 @@ impl LauncherView {
             .child(
                 div()
                     .w_full()
+                    .flex_none()
                     .flex()
                     .gap(px(12.0))
                     .child(clock_tile)
                     .child(world_tile),
             )
-            .child(div().w_full().flex().gap(px(12.0)).child(weather_tile));
+            .child(div().w_full().flex_none().flex().gap(px(12.0)).child(weather_tile))
+            .child(div().w_full().flex_none().flex().gap(px(12.0)).child(playing_tile));
 
-        let settings_focused = focused == 3;
+        let settings_focused = focused == WIDGET_IDS.len();
         let chin = foot::spacer(foot::split_controls(
             &colours,
             ("widgets-foot", "widgets-keys"),
