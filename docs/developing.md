@@ -15,8 +15,8 @@ extension host and the checks); `npm run verify` also needs Python with
 npm install
 npm --prefix host install
 npm run host:build
-cargo build -p flashrail-supervisor -p flashrail-native
-./target/debug/flashrail.exe
+cargo build --workspace --release --all-features
+./target/release/flashrail.exe
 ```
 
 `flashrail.exe` is the background process; it starts `flashrail-app.exe`, the
@@ -32,9 +32,6 @@ interface falls back to Segoe UI Variable until `npm run fonts` picks it up.
 Building offline is not, because a packaged copy can only carry the face that
 was on disk when it was built, so `npm run build` stops rather than ship
 without it. See [resources/NOTICE](../resources/NOTICE).
-
-Optional at runtime: [Everything](https://www.voidtools.com/) for file search.
-Without it the launcher offers to install it, and everything else still works.
 
 ## Verifying
 

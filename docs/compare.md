@@ -16,6 +16,20 @@ Pro plan. FlashRail runs extensions from that same store, on Windows only.
 | Programs running | 2 | 10 |
 | Space on disk | 215 MB | 543 MB |
 
+| | FlashRail | Raycast for Windows |
+| --- | --- | --- |
+| Price | Free | Free, or $10 a month for Pro |
+| Source code | Open | Closed |
+| Raycast extensions | Many, from the same store | All of them |
+| Your own AI key, or AI on your PC | Free | Needs Pro |
+| Speech to text | Free, no word limit | 2,000 words free, then Pro |
+| Clipboard history | As long as you like | 3 months free, then Pro |
+| Themes | Eight, free | Custom themes need Pro |
+| Mac version | No | Yes |
+
+Raycast's side is from its [pricing page](https://www.raycast.com/pricing) and
+manual on 12 December 2026.
+
 Choose **FlashRail** if you want open source, your own AI key or a local model
 without paying, unlimited speech to text, or something light.
 

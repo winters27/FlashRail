@@ -21,39 +21,20 @@ available.
 
 ## 0.5.0
 
-Sill is now **FlashRail**, rebuilt from the ground up as a native Windows app
-with no browser inside. It opens in about 28 ms and uses about 70 MB of memory
-at rest with your whole PC listed.
+Sill is now **FlashRail**: a new native Windows app, with no browser inside.
 
-- **File search:** FlashRail keeps its own list of every file, so Everything is
-  no longer needed. It puts the file you most likely want first, forgives
-  typos, and never asks for administrator rights.
-- **Widgets:** A row under the search bar holds a clock, world clock, weather,
-  what's playing, and any widget your extensions bring. Drag the gap between
-  two to change their width.
-- **Extensions:** Raycast extensions are drawn natively. The store has a
-  Widgets filter, and each extension asks before it uses the internet, your
-  files or other programs. Some still only work on a Mac.
-- **Dictation:** Parakeet and Cohere Transcribe run on your own PC. Setup is
-  one download with a progress bar and a Cancel button.
-- **Screenshots:** New capture, markup, scrolling capture, screen recording and
-  pinning, plus copying the text out of a picture.
-- **Web search:** Perplexity, Ecosia, Kagi, Qwant, Google Maps, Reddit, GitHub
-  and Stack Overflow join the list, each with its own switch.
-- **Look:** A new default theme, Spectral, with smoked glass over your desktop.
-  The earlier themes are still there.
-- **First run:** A short welcome helps you pick your shortcut, look and widgets.
-- **Install and updates:** One setup file, no questions and no administrator
-  password. When a newer version is out, an Update button appears at the bottom
-  of the launcher and installs it in one click.
+- **Files:** Finds them by itself, so Everything is no longer needed.
+- **Widgets:** Clock, weather, music and more under the search bar.
+- **Extensions:** Raycast extensions and their widgets, from the same store.
+- **Dictation:** Parakeet and Cohere Transcribe, running on your PC.
+- **Screenshots:** New markup, scrolling capture, recording and pinning.
+- **Updates:** One click on the Update button in the launcher.
 
-**Installing:** Windows may say it "protected your PC", because the setup file
-isn't signed with a paid certificate yet. Choose **More info**, then **Run
+If Windows says it "protected your PC", choose **More info**, then **Run
 anyway**.
 
-**Coming from Sill:** FlashRail installs beside Sill and starts with fresh
-settings. Once you're happy with it, remove Sill from Windows' installed apps so
-the two don't both answer the same shortcut.
+**Coming from Sill?** FlashRail installs beside it with fresh settings. Remove
+Sill from Windows' installed apps when you're ready.
 
 ## 0.4.8
 
