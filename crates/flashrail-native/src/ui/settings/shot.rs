@@ -891,16 +891,7 @@ fn seeded_preview_brain() -> Arc<FakeSettingsBrain> {
             latitude: 37.77,
             longitude: -122.42,
         };
-        s.zones = [("London", "18:42", 480), ("Tokyo", "02:42", 1020)]
-            .into_iter()
-            .map(|(city, clock, offset_minutes)| flashrail_core::zones::Reading {
-                city: city.into(),
-                key: String::new(),
-                clock: clock.into(),
-                weekday: String::new(),
-                offset_minutes,
-            })
-            .collect();
+        s.zones = crate::ui::wave2_shot::zones();
         s.weather = Some(flashrail_core::weather::Weather {
             place: String::new(),
             temperature: 64.0,
@@ -948,6 +939,13 @@ fn seeded_preview_brain() -> Arc<FakeSettingsBrain> {
                 ..Default::default()
             },
         ];
+        for record in &mut s.installed_widgets {
+            record.entrypoint = format!("C:/shots/{}/widgets/{}.js", record.extension, record.name);
+            record.icon = Some("icon.png".into());
+        }
+        s.pictures = crate::ui::wave2_shot::shot_icons(&s.installed_widgets)
+            .into_iter()
+            .collect();
         s.installed_extensions = vec![Installed {
             extension: "github".into(),
             title: "GitHub".into(),

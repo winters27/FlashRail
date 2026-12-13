@@ -582,7 +582,7 @@ fn a_pressure_trim_kept_for_the_hide_is_dropped_when_memory_recovers(cx: &mut Te
 }
 
 /// A 64-pixel PNG of one color.
-fn square_png() -> Vec<u8> {
+pub(crate) fn square_png() -> Vec<u8> {
     let mut square = tiny_skia::Pixmap::new(64, 64).expect("a pixmap");
     square.fill(tiny_skia::Color::from_rgba8(30, 60, 90, 255));
     square.encode_png().expect("a PNG")

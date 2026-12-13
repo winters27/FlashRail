@@ -2,10 +2,9 @@
 //! filled shapes on a 16-unit box (an amber sun and moon, a soft cloud, blue rain, pale snow, a
 //! bolt), so it stays sharp at any size and scale.
 
-use gpui_kit::{
-    canvas, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, Background, Bounds,
-    Canvas, PathBuilder, Pixels, Point, Window,
-};
+use gpui_kit::{point, px, rgb, Background, Canvas, PathBuilder};
+
+use crate::ui::pen::{self, shade, Pen};
 
 /// What the sky is doing, as far as its picture goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,14 +45,6 @@ pub fn hour_words(hour: u8) -> String {
         late => (late - 12, "PM"),
     };
     format!("{shown} {half}")
-}
-
-fn shade(top: u32, foot: u32) -> Background {
-    linear_gradient(
-        180.0,
-        linear_color_stop(rgb(top), 0.0),
-        linear_color_stop(rgb(foot), 1.0),
-    )
 }
 
 /// The colours of a picture on a dark or a light tile: a cloud pale on the one is grey on the
@@ -108,51 +99,7 @@ const RAYS: [(f32, f32); 8] = [
     (-DIAGONAL, -DIAGONAL),
 ];
 
-/// Where a picture is drawn: its box, and one sixteenth of it.
-struct Pen<'a> {
-    bounds: Bounds<Pixels>,
-    unit: Pixels,
-    window: &'a mut Window,
-}
-
 impl Pen<'_> {
-    fn at(&self, x: f32, y: f32) -> Point<Pixels> {
-        point(
-            self.bounds.origin.x + self.unit * x,
-            self.bounds.origin.y + self.unit * y,
-        )
-    }
-
-    fn round(&self, radius: f32) -> Point<Pixels> {
-        point(self.unit * radius, self.unit * radius)
-    }
-
-    fn fill(&mut self, path: PathBuilder, ink: Background) {
-        if let Ok(path) = path.build() {
-            self.window.paint_path(path, ink);
-        }
-    }
-
-    fn disc(&mut self, (x, y): (f32, f32), radius: f32, ink: Background) {
-        let mut path = PathBuilder::fill();
-        path.move_to(self.at(x - radius, y));
-        path.arc_to(self.round(radius), px(0.0), false, true, self.at(x + radius, y));
-        path.arc_to(self.round(radius), px(0.0), false, true, self.at(x - radius, y));
-        path.close();
-        self.fill(path, ink);
-    }
-
-    fn lines(&mut self, width: f32, lines: &[((f32, f32), (f32, f32))], ink: Background) {
-        for ((from_x, from_y), (to_x, to_y)) in lines {
-            let mut path = PathBuilder::stroke(self.unit * width);
-            path.move_to(self.at(*from_x, *from_y));
-            path.line_to(self.at(*to_x, *to_y));
-            self.fill(path, ink);
-            self.disc((*from_x, *from_y), width / 2.0, ink);
-            self.disc((*to_x, *to_y), width / 2.0, ink);
-        }
-    }
-
     fn sun(&mut self, (x, y): (f32, f32), size: f32, inks: &Inks) {
         let rays: Vec<_> = RAYS
             .iter()
@@ -201,7 +148,7 @@ impl Pen<'_> {
         path.move_to(self.at(start.0, start.1));
         for (rx, ry, to) in corners {
             path.arc_to(
-                point(self.unit * rx * size, self.unit * ry * size),
+                point(self.across(rx * size), self.across(ry * size)),
                 px(0.0),
                 false,
                 true,
@@ -268,20 +215,7 @@ impl Pen<'_> {
 
 /// The picture of `sky`, `size` square, for a dark or a `light` tile.
 pub fn picture(sky: Sky, size: f32, light: bool) -> Canvas<()> {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let unit = bounds.size.width / 16.0;
-            Pen {
-                bounds,
-                unit,
-                window,
-            }
-            .draw(sky, &inks(light));
-        },
-    )
-    .size(px(size))
-    .flex_none()
+    pen::picture(size, 16.0, move |pen| pen.draw(sky, &inks(light)))
 }
 
 #[cfg(test)]

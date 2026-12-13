@@ -14,17 +14,27 @@ use flashrail_core::widgets::row::{self as row_ids, Shown};
 use flashrail_core::weather::Weather;
 use flashrail_core::zones::Reading;
 use gpui_kit::{
-    canvas, div, hsla, point, prelude::*, px, relative, AnyElement, ClickEvent, Context,
+    canvas, div, hsla, point, prelude::*, px, AnyElement, ClickEvent, Context,
     FontWeight, Hsla, PathBuilder, SharedString, Task, Window,
 };
 
-use crate::ui::guard::{guard, polled};
+use crate::ui::cards;
+use crate::ui::faces;
 use crate::ui::foot;
+use crate::ui::guard::{guard, polled};
 use crate::ui::launcher::{chord_caps, CapSeat, LauncherMode, LauncherView, RowColours};
 
 pub const WIDGET_CLOCK: &str = "clock";
 pub const WIDGET_WORLD: &str = "worldclock";
 pub const WIDGET_WEATHER: &str = "weather";
+
+/// The board's clock face, a city's, a day's column, and the hours its weather shows across how
+/// wide a strip.
+const BOARD_FACE: f32 = 52.0;
+const BOARD_CITY_FACE: f32 = 22.0;
+const BOARD_DAY: f32 = 41.0;
+const BOARD_HOURS: usize = 5;
+const BOARD_HOURS_WIDTH: f32 = 264.0;
 
 const WIDGET_IDS: [&str; 3] = [WIDGET_CLOCK, WIDGET_WORLD, WIDGET_WEATHER];
 
@@ -64,9 +74,40 @@ pub struct LocalNow {
     pub time_short: String,
     pub time_with_seconds: String,
     pub date_label: String,
-    pub day_progress: f32,
     pub minute_of_day: u32,
+    pub second: u32,
     pub seconds_to_next_minute: u64,
+    /// The seven days around today, today in the middle: each one's weekday, Sunday 0, and its
+    /// day of the month.
+    pub days: [(u8, u32); 7],
+}
+
+fn days_in(year: i32, month: u32) -> u32 {
+    match month {
+        4 | 6 | 9 | 11 => 30,
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        _ => 31,
+    }
+}
+
+/// The seven days around `day` of `month`, whose weekday is `weekday`.
+fn days_around(year: i32, month: u32, day: u32, weekday: u8) -> [(u8, u32); 7] {
+    let before = if month == 1 {
+        31
+    } else {
+        days_in(year, month - 1)
+    };
+    let here = days_in(year, month);
+    std::array::from_fn(|at| {
+        let falls = (weekday + 4 + at as u8) % 7;
+        let date = match day + at as u32 {
+            late if late > here + 3 => late - 3 - here,
+            early if early <= 3 => before + early - 3,
+            date => date - 3,
+        };
+        (falls, date)
+    })
 }
 
 #[cfg(windows)]
@@ -110,8 +151,14 @@ pub fn local_now() -> LocalNow {
         time_short: format!("{hour12}:{min:02} {suffix}"),
         time_with_seconds: format!("{hour12}:{min:02}:{sec:02} {suffix}"),
         date_label: format!("{weekday}, {month} {}", st.wDay),
-        day_progress: (minute_of_day as f32 / 1440.0).clamp(0.0, 1.0),
         minute_of_day,
+        second: sec,
+        days: days_around(
+            i32::from(st.wYear),
+            u32::from(st.wMonth),
+            u32::from(st.wDay),
+            st.wDayOfWeek as u8,
+        ),
         seconds_to_next_minute: (60u64.saturating_sub(sec as u64)).max(1),
     }
 }
@@ -122,8 +169,9 @@ pub fn local_now() -> LocalNow {
         time_short: "12:00 PM".into(),
         time_with_seconds: "12:00:00 PM".into(),
         date_label: "Today".into(),
-        day_progress: 0.5,
         minute_of_day: 720,
+        second: 0,
+        days: days_around(2026, 1, 4, 0),
         seconds_to_next_minute: 60,
     }
 }
@@ -716,6 +764,7 @@ impl LauncherView {
             _ => return div().into_any_element(),
         };
         let now = local_now();
+        let inks = cards::inks(&colours);
         let prefs = self.widgets.prefs.clone();
         let world = self.widgets.world.clone();
         let weather = self.widgets.weather.clone();
@@ -872,39 +921,38 @@ impl LauncherView {
             .gap(px(8.0))
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(28.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(colours.text)
-                            .child(clock_time),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(colours.meta)
-                            .child(now.date_label.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .mt(px(4.0))
                     .w_full()
-                    .h(px(3.5))
-                    .rounded(px(2.0))
-                    .bg(subtle_surface(&colours))
-                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .justify_between()
                     .child(
                         div()
-                            .w(relative(now.day_progress.clamp(0.02, 1.0)))
-                            .h_full()
-                            .rounded(px(2.0))
-                            .bg(colours.accent),
-                    ),
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(28.0))
+                                    .line_height(px(32.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(colours.text)
+                                    .child(clock_time),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(colours.meta)
+                                    .child(now.date_label.clone()),
+                            ),
+                    )
+                    .child(faces::dial(
+                        now.minute_of_day,
+                        prefs.seconds.then_some(now.second),
+                        BOARD_FACE,
+                        colours.light,
+                    )),
             )
+            .child(cards::days(&inks, &now.days, BOARD_DAY))
             .into_any_element();
 
         // 2. World Clock tile.
@@ -944,10 +992,26 @@ impl LauncherView {
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(colours.text)
-                                .child(city.clone()),
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .children(reading.as_ref().map(|there| {
+                                    let minute = cards::minute_there(
+                                        now.minute_of_day,
+                                        there.offset_minutes,
+                                    );
+                                    faces::dial(minute, None, BOARD_CITY_FACE, colours.light)
+                                }))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(colours.text)
+                                        .child(city.clone()),
+                                ),
                         )
                         .child(
                             div()
@@ -992,8 +1056,14 @@ impl LauncherView {
         let weather_content = match weather {
             Some(Ok(w)) => {
                 let (word, sky) = crate::ui::sky::of_code(w.code, w.is_day);
-                div()
-                    .w_full()
+                let hours = (!w.hours.is_empty()).then(|| {
+                    cards::hours(&inks, &w, BOARD_HOURS)
+                        .flex_none()
+                        .w(px(BOARD_HOURS_WIDTH))
+                });
+                let now = div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
@@ -1042,7 +1112,14 @@ impl LauncherView {
                                         w.low.round()
                                     )),
                             ),
-                    )
+                    );
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(24.0))
+                    .child(now)
+                    .children(hours)
                     .into_any_element()
             }
             Some(Err(why)) => div()
@@ -1179,5 +1256,36 @@ impl LauncherView {
             .child(body)
             .child(chin)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dates(year: i32, month: u32, day: u32, weekday: u8) -> Vec<u32> {
+        days_around(year, month, day, weekday)
+            .iter()
+            .map(|(_, date)| *date)
+            .collect()
+    }
+
+    #[test]
+    fn the_days_around_today_run_across_the_ends_of_months() {
+        assert_eq!(dates(2026, 12, 12, 6), [9, 10, 11, 12, 13, 14, 15]);
+        assert_eq!(dates(2026, 12, 30, 3), [27, 28, 29, 30, 31, 1, 2]);
+        assert_eq!(dates(2027, 1, 1, 5), [29, 30, 31, 1, 2, 3, 4]);
+        assert_eq!(dates(2027, 3, 1, 1), [26, 27, 28, 1, 2, 3, 4]);
+        assert_eq!(dates(2028, 2, 28, 1), [25, 26, 27, 28, 29, 1, 2], "a leap year");
+        assert_eq!(dates(2027, 1, 4, 1), [1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn today_keeps_its_weekday_in_the_middle() {
+        let week: Vec<u8> = days_around(2026, 12, 12, 6)
+            .iter()
+            .map(|(weekday, _)| *weekday)
+            .collect();
+        assert_eq!(week, [3, 4, 5, 6, 0, 1, 2]);
     }
 }

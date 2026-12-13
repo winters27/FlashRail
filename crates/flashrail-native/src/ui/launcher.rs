@@ -4034,9 +4034,9 @@ impl LauncherView {
                     Some(content) => content,
                     None => crate::ui::cards::extension(
                         self.card_shown(&card.id),
+                        self.own_picture(&card.id).as_ref(),
                         card.units,
-                        &inks,
-                        &self.colours,
+                        (&inks, &self.colours),
                         now_ms,
                         &|icon, size| self.card_icon(&card.id, icon, size, icons),
                     ),

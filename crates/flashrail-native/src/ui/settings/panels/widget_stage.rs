@@ -16,7 +16,7 @@ use flashrail_core::weather::{Hour, Weather};
 use flashrail_core::widgets::card::Card;
 use flashrail_core::widgets::installed::WidgetRecord;
 use flashrail_core::widgets::row::{
-    self, RowChange, CLOCK, FULL, MOST_CARDS, NARROWEST, WEATHER, WORLD_CLOCK,
+    self, RowChange, CLOCK, FULL, MOST_CARDS, WEATHER, WORLD_CLOCK,
 };
 use flashrail_core::zones::Reading;
 use gpui_kit::{
@@ -41,7 +41,7 @@ use crate::ui::launcher::{
 use crate::ui::settings::controls::{focus_ring_shadows, register_kbd_control, section_bare};
 use crate::ui::settings::search::PanelId;
 use crate::ui::settings::SettingsView;
-use crate::ui::widget_runs::{card_icons, picture_key};
+use crate::ui::widget_runs::{card_icons, on_disk, picture_key};
 use crate::ui::widgets::{local_now, RowDrag};
 
 /// The stage's room around the launcher, and the launcher's own width with the room for it.
@@ -156,9 +156,7 @@ fn offered(installed: &[WidgetRecord]) -> Vec<String> {
 /// The units a card `units` wide in the launcher is drawn for on a row `across` wide, so a
 /// narrower stage drops what would not fit instead of squeezing it.
 fn drawn_units(units: f32, across: f32) -> u8 {
-    (units * (across / SLAB).min(1.0))
-        .round()
-        .max(f32::from(NARROWEST)) as u8
+    (units * (across / SLAB).min(1.0)).round().max(1.0) as u8
 }
 
 /// The change that carries the widget at `at` toward the pointer at `x` across the row: one
@@ -177,13 +175,15 @@ fn toward(spans: &[(f32, f32)], at: usize, x: f32) -> Option<bool> {
 
 /// Readings a gallery card shows for a widget nobody has set up yet.
 fn sample_world() -> Vec<(String, Option<Reading>)> {
-    [("London", "18:30", 0), ("Tokyo", "02:30", 540), ("New York", "13:30", -300)]
+    let here = local_now().minute_of_day;
+    [("London", 480), ("Tokyo", 1020), ("New York", 180)]
         .into_iter()
-        .map(|(city, clock, offset_minutes)| {
+        .map(|(city, offset_minutes)| {
+            let minute = cards::minute_there(here, offset_minutes);
             let there = Reading {
                 city: city.into(),
                 key: String::new(),
-                clock: clock.into(),
+                clock: format!("{}:{:02}", minute / 60, minute % 60),
                 weekday: String::new(),
                 offset_minutes,
             };
@@ -289,22 +289,26 @@ pub fn refresh_readings(view: &mut SettingsView, cx: &mut Context<SettingsView>)
     .detach();
 }
 
-/// Reads the pictures the drawn cards name by an address.
+/// Where the picture `icon` of `record` is read from: its address, or its asset's file.
+fn address_of(record: &WidgetRecord, icon: &ExtIcon) -> Option<(String, String)> {
+    let address = match &icon.kind {
+        ExtIconKind::Image(address) => address.clone(),
+        ExtIconKind::Asset(named) => record.asset(named)?,
+        _ => return None,
+    };
+    Some((picture_key(&record.id, icon)?, address))
+}
+
+/// Reads the pictures the widgets and their drawn cards name.
 fn read_pictures(view: &mut SettingsView, cx: &mut Context<SettingsView>) {
     let page = &view.panels.widget_page;
-    let wanted: Vec<(String, String)> = page
-        .drawn
-        .iter()
-        .flat_map(|(id, card)| {
-            card_icons(card)
-                .into_iter()
-                .filter_map(move |icon| match &icon.kind {
-                    ExtIconKind::Image(address) => Some((picture_key(id, icon)?, address.clone())),
-                    _ => None,
-                })
-        })
-        .filter(|(key, _)| !page.pictures.contains_key(key))
-        .collect();
+    let mut wanted: HashMap<String, String> = HashMap::new();
+    for record in &view.panels.installed_widgets {
+        let drawn = page.drawn.get(&record.id).map(card_icons);
+        let named = drawn.into_iter().flatten().cloned().chain(record.picture());
+        wanted.extend(named.filter_map(|icon| address_of(record, &icon)));
+    }
+    wanted.retain(|key, _| !page.pictures.contains_key(key));
     for (key, address) in wanted {
         if address.to_ascii_lowercase().starts_with("data:") {
             let picture = decode_data_uri_image(&address);
@@ -312,7 +316,11 @@ fn read_pictures(view: &mut SettingsView, cx: &mut Context<SettingsView>) {
             continue;
         }
         view.panels.widget_page.pictures.insert(key.clone(), None);
-        let answer = view.brain.card_picture(address);
+        let answer = if on_disk(&address) {
+            view.brain.own_picture(address)
+        } else {
+            view.brain.card_picture(address)
+        };
         cx.spawn(async move |weak, cx| {
             polled("settings widget picture", async move {
                 let read = answer.await;
@@ -539,9 +547,18 @@ fn inside(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |since| since.as_millis() as f64);
-    cards::extension(shown, units, inks, colours, now, &|icon, size| {
-        card_icon(page, id, icon, size, icons, colours)
-    })
+    let own = installed
+        .iter()
+        .find(|record| record.id == id)
+        .and_then(WidgetRecord::picture);
+    cards::extension(
+        shown,
+        own.as_ref(),
+        units,
+        (inks, colours),
+        now,
+        &|icon, size| card_icon(page, id, icon, size, icons, colours),
+    )
 }
 
 /// The launcher's inks for the theme Settings wears.
@@ -1201,7 +1218,7 @@ mod tests {
     fn a_narrow_stage_draws_a_widget_as_a_narrower_one() {
         assert_eq!(drawn_units(6.0, SLAB), 6);
         assert_eq!(drawn_units(6.0, SLAB * 0.8), 5);
-        assert_eq!(drawn_units(3.0, SLAB * 0.5), NARROWEST);
+        assert_eq!(drawn_units(3.0, SLAB * 0.72), 2, "narrower than the launcher has");
         assert_eq!(drawn_units(6.0, SLAB * 2.0), 6, "never wider than it is");
     }
 

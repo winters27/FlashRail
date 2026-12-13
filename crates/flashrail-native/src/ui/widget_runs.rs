@@ -116,6 +116,11 @@ pub fn picture_key(card: &str, icon: &flashrail_core::exthost::view::ExtIcon) ->
     }
 }
 
+/// Whether `address` names a file on this machine, read as an extension's own picture is.
+pub fn on_disk(address: &str) -> bool {
+    address.as_bytes().get(1) == Some(&b':')
+}
+
 /// Every icon a card draws.
 pub fn card_icons(card: &Card) -> Vec<&flashrail_core::exthost::view::ExtIcon> {
     use flashrail_core::widgets::card::Template;
@@ -188,6 +193,23 @@ impl LauncherView {
         for id in shown {
             self.fetch_card_pictures(&id, cx);
         }
+        self.fetch_own_pictures(cx);
+    }
+
+    /// Starts reading the own picture of every extension widget in the row.
+    fn fetch_own_pictures(&mut self, cx: &mut Context<Self>) {
+        for card in self.row_cards() {
+            if let Some(own) = self.own_picture(&card.id) {
+                if let Some(key) = picture_key(&card.id, &own) {
+                    self.fetch_picture(key, own.kind, None, cx);
+                }
+            }
+        }
+    }
+
+    /// The widget's own picture, which leads its card when the card brings none.
+    pub(crate) fn own_picture(&self, id: &str) -> Option<flashrail_core::exthost::view::ExtIcon> {
+        flashrail_core::widgets::installed::find(&self.widget_runs.installed, id)?.picture()
     }
 
     /// Starts a run for every extension card the showing row holds that is due, and cancels a
@@ -499,49 +521,57 @@ impl LauncherView {
                 card_icons(card)
                     .into_iter()
                     .filter_map(|icon| Some((picture_key(id, icon)?, icon.kind.clone())))
-                    .filter(|(key, _)| !self.widget_runs.pictures.contains_key(key))
                     .collect()
             })
             .unwrap_or_default();
         for (key, kind) in wanted {
-            let answer = match kind {
-                ExtIconKind::Image(src) if src.to_ascii_lowercase().starts_with("data:") => {
-                    let picture = match crate::ui::extension::icon::decode_data_uri_image(&src) {
-                        Some(image) => Picture::Loaded(image),
-                        None => Picture::Missing,
-                    };
-                    self.keep_picture(key, picture);
-                    continue;
-                }
-                ExtIconKind::Image(src) => self.brain.extension_remote_image(src),
-                ExtIconKind::Asset(name) => match session.clone() {
-                    Some(session) => self.brain.extension_asset_raw(session, name),
-                    None => continue,
-                },
-                _ => continue,
-            };
-            self.keep_picture(key.clone(), Picture::Pending);
-            cx.spawn(async move |view, cx| {
-                polled("a widget card's picture", async move {
-                    let read = answer.await;
-                    let _ = view.update(cx, |view, cx| {
-                        let picture = match read {
-                            Ok(Some((bytes, kind))) => {
-                                match crate::ui::extension::icon::decode_asset_image(bytes, &kind) {
-                                    Some(image) => Picture::Loaded(image),
-                                    None => Picture::Missing,
-                                }
-                            }
-                            _ => Picture::Missing,
-                        };
-                        view.keep_picture(key, picture);
-                        cx.notify();
-                    });
-                })
-                .await
-            })
-            .detach();
+            self.fetch_picture(key, kind, session.clone(), cx);
         }
+    }
+
+    /// Starts reading the picture `kind` names, unless it is kept under `key` already; an asset
+    /// is read from the run `session`.
+    fn fetch_picture(
+        &mut self,
+        key: String,
+        kind: flashrail_core::exthost::view::ExtIconKind,
+        session: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::ui::extension::icon::{decode_asset_image, decode_data_uri_image};
+        use flashrail_core::exthost::view::ExtIconKind;
+        if self.widget_runs.pictures.contains_key(&key) {
+            return;
+        }
+        let kept = |image: Option<_>| image.map_or(Picture::Missing, Picture::Loaded);
+        let answer = match (kind, session) {
+            (ExtIconKind::Image(src), _) if src.to_ascii_lowercase().starts_with("data:") => {
+                self.keep_picture(key, kept(decode_data_uri_image(&src)));
+                return;
+            }
+            (ExtIconKind::Image(src), _) if on_disk(&src) => {
+                let read = self.brain.icon(src);
+                Box::pin(async move { Ok(read.await?.map(|png| (png, "png".to_string()))) })
+            }
+            (ExtIconKind::Image(src), _) => self.brain.extension_remote_image(src),
+            (ExtIconKind::Asset(name), Some(session)) => {
+                self.brain.extension_asset_raw(session, name)
+            }
+            _ => return,
+        };
+        self.keep_picture(key.clone(), Picture::Pending);
+        cx.spawn(async move |view, cx| {
+            polled("a widget card's picture", async move {
+                let read = answer.await.ok().flatten();
+                let _ = view.update(cx, |view, cx| {
+                    let image = read.and_then(|(bytes, kind)| decode_asset_image(bytes, &kind));
+                    view.keep_picture(key, kept(image));
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
     }
 
     /// Keeps `picture` under `key`, letting the oldest go past [`PICTURES_KEPT`].

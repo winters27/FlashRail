@@ -192,6 +192,8 @@ pub trait SettingsBrain: Send + Sync + 'static {
     fn saved_cards(&self, ids: Vec<String>) -> Answer<Vec<(String, SavedCard)>>;
     /// A picture a widget's card names by its address: its bytes and their kind.
     fn card_picture(&self, url: String) -> Answer<Option<(Vec<u8>, String)>>;
+    /// An extension's own picture, the file at `path`, and its kind.
+    fn own_picture(&self, path: String) -> Answer<Option<(Vec<u8>, String)>>;
     fn store_pins(&self) -> Answer<Result<Vec<Pinned>, String>>;
     fn store_uninstall(&self, extension: String) -> Answer<Result<String, String>>;
     fn extension_resources(&self) -> Answer<Result<Vec<ExtensionCost>, String>>;
@@ -779,6 +781,15 @@ impl SettingsBrain for CoreSettingsBrain {
         Box::pin(async move { work.await.ok().flatten().and_then(Result::ok).flatten() })
     }
 
+    fn own_picture(&self, path: String) -> Answer<Option<(Vec<u8>, String)>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::system::app_icon_png(core, path));
+        Box::pin(async move {
+            let png = work.await.ok().flatten().and_then(Result::ok).flatten()?;
+            Some((png, "png".to_string()))
+        })
+    }
+
     fn store_pins(&self) -> Answer<Result<Vec<Pinned>, String>> {
         let core = self.0;
         let work = core.run(flashrail_core::commands::store::store_pins(core));
@@ -1223,6 +1234,8 @@ pub struct FakeSettingsState {
     pub zones: Vec<ZoneReading>,
     pub weather: Option<Weather>,
     pub saved_cards: Vec<(String, SavedCard)>,
+    /// Picture files by their path.
+    pub pictures: std::collections::HashMap<String, Vec<u8>>,
     pub store_pins: Vec<Pinned>,
     pub extension_costs: Vec<ExtensionCost>,
     pub extension_grants: Vec<GrantedTo>,
@@ -1282,6 +1295,7 @@ impl Default for FakeSettingsState {
             zones: Vec::new(),
             weather: None,
             saved_cards: Vec::new(),
+            pictures: std::collections::HashMap::new(),
             store_pins: Vec::new(),
             extension_costs: Vec::new(),
             extension_grants: Vec::new(),
@@ -1925,6 +1939,11 @@ impl SettingsBrain for FakeSettingsBrain {
 
     fn card_picture(&self, _: String) -> Answer<Option<(Vec<u8>, String)>> {
         Box::pin(std::future::ready(None))
+    }
+
+    fn own_picture(&self, path: String) -> Answer<Option<(Vec<u8>, String)>> {
+        let kept = self.with_state(|s| s.pictures.get(&path).cloned());
+        Box::pin(std::future::ready(kept.map(|png| (png, "png".to_string()))))
     }
 
     fn store_pins(&self) -> Answer<Result<Vec<Pinned>, String>> {

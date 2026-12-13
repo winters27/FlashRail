@@ -1149,3 +1149,48 @@ fn a_narrow_weather_card_shows_no_hours(cx: &mut TestAppContext) {
     assert!(launcher.cx.debug_bounds("card-1").is_some());
     assert!(launcher.cx.debug_bounds("weather-hours").is_none());
 }
+
+#[gpui::test]
+fn a_clock_half_the_row_wide_shows_the_days_around_today(cx: &mut TestAppContext) {
+    let half = brain_with(vec![card("flashrail:clock", 6), card("flashrail:weather", 6)]);
+    let mut launcher = open_over(cx, half);
+    let days = launcher.cx.debug_bounds("clock-days").expect("the days");
+    let tile = launcher.cx.debug_bounds("card-0").expect("the clock");
+    assert!(days.left() > tile.left() && days.right() < tile.right());
+}
+
+#[gpui::test]
+fn a_quarter_clock_keeps_to_its_time_and_face(cx: &mut TestAppContext) {
+    let quarter = brain_with(vec![card("flashrail:clock", 3), card("flashrail:weather", 9)]);
+    let mut launcher = open_over(cx, quarter);
+    assert!(launcher.cx.debug_bounds("card-0").is_some());
+    assert!(launcher.cx.debug_bounds("clock-days").is_none());
+}
+
+#[gpui::test]
+fn a_widget_without_a_picture_of_its_own_is_led_by_its_extensions(cx: &mut TestAppContext) {
+    let brain = brain_with(vec![card(POKEDEX, 12)]);
+    let record = flashrail_core::widgets::installed::WidgetRecord {
+        entrypoint: "C:/ext/pokedex/widgets/pokemon-of-the-day.js".into(),
+        icon: Some("icon.png".into()),
+        ..pokedex()
+    };
+    brain.set_installed_widgets(vec![record]);
+    brain.set_icon("C:/ext/pokedex/assets/icon.png", Ok(Some(crate::list::square_png())));
+    let mut launcher = open_over(cx, brain.clone());
+    later(&mut launcher, 1);
+    let asked = |brain: &FakeBrain| {
+        brain
+            .calls()
+            .iter()
+            .filter(|call| {
+                matches!(call, BrainCall::Icon(path) if path == "C:/ext/pokedex/assets/icon.png")
+            })
+            .count()
+    };
+    assert_eq!(asked(&brain), 1);
+    assert!(launcher.cx.debug_bounds("card-icon").is_some(), "drawn");
+    hide(&mut launcher);
+    summon(&mut launcher);
+    assert_eq!(asked(&brain), 1, "read once, then kept");
+}

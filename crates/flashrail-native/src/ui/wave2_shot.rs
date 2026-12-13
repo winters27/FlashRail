@@ -540,12 +540,35 @@ pub fn run_redesign(args: &[OsString]) -> Result<(), String> {
                 pause(500, cx).await;
                 record("10_compact_row_light");
                 apply_theme(dark_look, cx);
-                fake_task.set_installed_widgets(
-                    extension_shots()
-                        .iter()
-                        .flat_map(|(_, pair)| pair.iter().map(|(id, _)| shot_record(id)))
-                        .collect(),
-                );
+                for (name, row) in own_rows() {
+                    let mut prefs = fake_task.widgets_prefs_now();
+                    prefs.set_row(
+                        row.iter()
+                            .map(|(id, units)| flashrail_core::preferences::RowCard {
+                                id: id.to_string(),
+                                units: *units,
+                            })
+                            .collect(),
+                    );
+                    fake_task.set_widgets_prefs(prefs);
+                    let _ = win.update(cx, |_, _, cx| {
+                        view.update(cx, |v: &mut LauncherView, cx| v.refresh_widgets(cx));
+                    });
+                    pause(350, cx).await;
+                    record(name);
+                }
+                apply_theme(light_look, cx);
+                pause(350, cx).await;
+                record("24_own_light");
+                apply_theme(dark_look, cx);
+                let records: Vec<_> = extension_shots()
+                    .iter()
+                    .flat_map(|(_, pair)| pair.iter().map(|(id, _)| shot_record(id)))
+                    .collect();
+                for (file, png) in shot_icons(&records) {
+                    fake_task.set_icon(&file, Ok(Some(png)));
+                }
+                fake_task.set_installed_widgets(records);
                 for (name, pair) in extension_shots() {
                     let mut prefs = fake_task.widgets_prefs_now();
                     prefs.set_row(
@@ -584,6 +607,10 @@ pub fn run_redesign(args: &[OsString]) -> Result<(), String> {
                     });
                     pause(400, cx).await;
                     record(name);
+                    apply_theme(light_look, cx);
+                    pause(300, cx).await;
+                    record(&format!("{name}_light"));
+                    apply_theme(dark_look, cx);
                 }
                 let _ = win.update(cx, |_, window, cx| {
                     view.update(cx, |v: &mut LauncherView, cx| v.put_away(window, cx));
@@ -636,8 +663,62 @@ fn shot_record(id: &str) -> flashrail_core::widgets::installed::WidgetRecord {
         name: name.to_string(),
         title: name.replace('-', " "),
         interval_secs: 600,
+        entrypoint: format!("C:/shots/{extension}/widgets/{name}.js"),
+        icon: Some("icon.png".to_string()),
         ..Default::default()
     }
+}
+
+/// The pictures of the extensions `records` name, by the file each is read from.
+pub(crate) fn shot_icons(
+    records: &[flashrail_core::widgets::installed::WidgetRecord],
+) -> Vec<(String, Vec<u8>)> {
+    const PAIRS: [([u8; 3], [u8; 3]); 5] = [
+        ([88, 101, 242], [255, 255, 255]),
+        ([239, 83, 80], [255, 244, 240]),
+        ([30, 185, 110], [235, 255, 244]),
+        ([255, 152, 0], [255, 250, 235]),
+        ([38, 45, 60], [124, 196, 255]),
+    ];
+    records
+        .iter()
+        .filter_map(|record| {
+            let (ground, middle) = PAIRS[record.extension.len() % PAIRS.len()];
+            let file = record.asset(record.icon.as_deref()?)?;
+            Some((file, render_badge_png(64, ground, middle)))
+        })
+        .collect()
+}
+
+/// Rows of Flashrail's own cards at the widths that change what they show.
+fn own_rows() -> Vec<(&'static str, Vec<(&'static str, u8)>)> {
+    use flashrail_core::widgets::row::{CLOCK, WEATHER, WORLD_CLOCK};
+    vec![
+        ("18_own_halves", vec![(CLOCK, 6), (WORLD_CLOCK, 6)]),
+        ("19_own_wide_clock", vec![(CLOCK, 12)]),
+        ("20_own_wide_world", vec![(WORLD_CLOCK, 12)]),
+        ("21_own_wide_weather", vec![(WEATHER, 12)]),
+        ("22_own_thirds", vec![(CLOCK, 4), (WORLD_CLOCK, 4), (WEATHER, 4)]),
+        ("23_own_quarters", vec![(CLOCK, 3), (WORLD_CLOCK, 3), (WEATHER, 6)]),
+    ]
+}
+
+/// Three cities' clocks as they stand now.
+pub(crate) fn zones() -> Vec<flashrail_core::zones::Reading> {
+    let here = crate::ui::widgets::local_now();
+    [("London", 480), ("Tokyo", 1020), ("New York", 180)]
+        .into_iter()
+        .map(|(city, offset_minutes)| {
+            let minute = crate::ui::cards::minute_there(here.minute_of_day, offset_minutes);
+            flashrail_core::zones::Reading {
+                city: city.to_string(),
+                key: String::new(),
+                clock: format!("{:02}:{:02}", minute / 60, minute % 60),
+                weekday: "Sun".to_string(),
+                offset_minutes,
+            }
+        })
+        .collect()
 }
 
 /// A widget's render: `top` with `props`, holding `items`.
@@ -934,38 +1015,12 @@ fn seeded_brain() -> FakeBrain {
     prefs.clocks = vec!["London".to_string(), "Tokyo".to_string(), "New York".to_string()];
     brain.set_widgets_prefs(prefs);
 
-    brain.set_world_clocks(vec![
-        (
-            "London".to_string(),
-            Some(flashrail_core::zones::Reading {
-                city: "London".to_string(),
-                key: "GMT Standard Time".to_string(),
-                clock: "18:42".to_string(),
-                weekday: "Wed".to_string(),
-                offset_minutes: 480,
-            }),
-        ),
-        (
-            "Tokyo".to_string(),
-            Some(flashrail_core::zones::Reading {
-                city: "Tokyo".to_string(),
-                key: "Tokyo Standard Time".to_string(),
-                clock: "02:42".to_string(),
-                weekday: "Thu".to_string(),
-                offset_minutes: 960,
-            }),
-        ),
-        (
-            "New York".to_string(),
-            Some(flashrail_core::zones::Reading {
-                city: "New York".to_string(),
-                key: "Eastern Standard Time".to_string(),
-                clock: "13:42".to_string(),
-                weekday: "Wed".to_string(),
-                offset_minutes: 180,
-            }),
-        ),
-    ]);
+    brain.set_world_clocks(
+        zones()
+            .into_iter()
+            .map(|there| (there.city.clone(), Some(there)))
+            .collect(),
+    );
 
     brain.set_weather(Ok(Weather {
         place: "San Francisco".to_string(),

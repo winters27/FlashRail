@@ -32,6 +32,8 @@ pub mod note;
 pub mod paint;
 pub mod placed;
 pub mod settings;
+pub mod faces;
+pub(crate) mod pen;
 pub mod sky;
 pub mod store;
 pub mod subclass;

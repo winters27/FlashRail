@@ -44,6 +44,28 @@ pub struct WidgetRecord {
     pub declared: Vec<Preference>,
 }
 
+impl WidgetRecord {
+    /// The file of the asset `named` in this widget's extension, beside its `widgets` folder.
+    pub fn asset(&self, named: &str) -> Option<String> {
+        let extension = Path::new(&self.entrypoint).parent()?.parent()?;
+        is_plain_relative(named).then(|| {
+            let file = extension.join("assets").join(named);
+            file.to_string_lossy().replace('\\', "/")
+        })
+    }
+
+    /// The widget's own picture: its icon's file.
+    pub fn picture(&self) -> Option<crate::exthost::view::ExtIcon> {
+        use crate::exthost::view::{ExtIcon, ExtIconKind, IconMask};
+        Some(ExtIcon {
+            kind: ExtIconKind::Image(self.asset(self.icon.as_deref()?)?),
+            tint: None,
+            mask: IconMask::RoundedRectangle,
+            fallback: None,
+        })
+    }
+}
+
 /// The widget index's path under the extensions home.
 pub fn index_file(home: &Path) -> PathBuf {
     home.join("widgets.json")
@@ -229,6 +251,23 @@ mod tests {
         assert_eq!(merged, vec![other.clone()]);
         let merged = replaced(merged, "pokedex", vec![one.clone()]);
         assert_eq!(merged.len(), 2);
+    }
+
+    #[test]
+    fn a_widgets_picture_is_its_icon_in_its_extensions_assets() {
+        use crate::exthost::view::ExtIconKind;
+        let record = WidgetRecord {
+            entrypoint: "C:/ext/pokedex/widgets/random.js".into(),
+            icon: Some("icon.png".into()),
+            ..Default::default()
+        };
+        let picture = record.picture().expect("it names one");
+        assert_eq!(
+            picture.kind,
+            ExtIconKind::Image("C:/ext/pokedex/assets/icon.png".into())
+        );
+        assert_eq!(record.asset("../../secret.png"), None);
+        assert_eq!(WidgetRecord::default().picture(), None);
     }
 
     #[test]
