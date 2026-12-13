@@ -109,7 +109,7 @@ A program that lists every file on your PC has to survive crashes and power cuts
 
 | Simulated PCs | Things that happened to them | Crashes and power cuts | Searches checked | Wrong answers |
 | ---: | ---: | ---: | ---: | ---: |
-| 6,000 | 6,000,000 | 257,851 | 261,282,976 | **0** |
+| 10,000 | 10,000,000 | 429,444 | 435,394,345 | **0** |
 
 <sub>Run on 12 December 2026 against this version. Another 5,800 automatic tests cover the rest of the app.</sub>
 

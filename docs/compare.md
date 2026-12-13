@@ -98,10 +98,10 @@ can be repeated and fixed.
 
 | 12 December 2026 | |
 | --- | ---: |
-| Simulated PCs | 6,000 |
-| Steps taken on them | 6,000,000 |
-| Crashes and power cuts | 257,851 |
-| Searches checked | 261,282,976 |
+| Simulated PCs | 10,000 |
+| Steps taken on them | 10,000,000 |
+| Crashes and power cuts | 429,444 |
+| Searches checked | 435,394,345 |
 | Wrong answers | 0 |
 | Histories of changed folder settings, checked apart | 500,000 |
 
