@@ -6964,6 +6964,8 @@
         "calls::update::announce",
         "calls::update::check",
         "calls::update::constants",
+        "calls::update::install",
+        "calls::update::install_at",
         "calls::update::parse_latest",
         "calls::update::state",
         "calls::windowing::recent_records",
@@ -9011,6 +9013,7 @@
         "tests::quoting_survives_the_crt_parse",
         "tests::the_old_test_instance_variable_alone_refuses_a_development_start",
         "tests::the_real_identity_uses_v048s_names_and_roaming_folder",
+        "tests::the_shipped_folders_are_the_ones_the_installer_writes",
         "tests::thresholds_take_overrides_only_in_development"
       ]
     },
