@@ -124,12 +124,6 @@ jobs:
         run: |
           Get-PSDrive -PSProvider FileSystem | Where-Object Used | ForEach-Object { "{0}: {1:N1} GB free, {2:N1} GB used" -f $_.Name, ($_.Free / 1GB), ($_.Used / 1GB) }
 
-      # ort-sys 2.0.0-rc.13 assumes the pre-1.100 flat build-dir depth (ancestors().nth(3))
-      # when symlinking DirectML.dll into examples/ and deps/; pre-create them for Cargo 1.100+.
-      - name: Prepare ort-sys build directories for Cargo 1.100 layout
-        shell: bash
-        run: mkdir -p target/debug/build/deps target/debug/build/examples
-
       # bash because gate:views is a shell script; it is git-bash on this image.
       #
       # FLASHRAIL_BUILT_INDEX, so the two tests above fail rather than skip if the

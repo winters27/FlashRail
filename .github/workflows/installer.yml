@@ -41,6 +41,9 @@ jobs:
 
       - name: Build the programs
         run: cargo build --workspace --release --locked --all-features
+        env:
+          # The build stops without the interface font instead of drawing with the system's.
+          FLASHRAIL_FONT: required
 
       - name: Install NSIS
         run: choco install nsis --version=3.11 --no-progress -y

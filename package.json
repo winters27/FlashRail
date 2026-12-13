@@ -36,7 +36,7 @@
     "host:test": "npm --prefix host test",
     "fonts": "node scripts/fetch-fonts.mjs",
     "node:fetch": "node scripts/fetch-node.mjs",
-    "postinstall": "node scripts/fetch-fonts.mjs && node scripts/fetch-node.mjs",
+    "postinstall": "node scripts/build-folders.mjs && node scripts/fetch-fonts.mjs && node scripts/fetch-node.mjs",
     "verify:tree": "node scripts/verify-tree.mjs",
     "verify:rust": "cargo test --workspace --locked --all-features --no-fail-fast",
     "verify:rust:fast": "node scripts/deps-gate.mjs && node scripts/lock-diff.mjs && cargo check --workspace --all-targets --all-features --locked && cargo test --workspace --locked --all-features --lib",
