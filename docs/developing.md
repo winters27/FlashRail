@@ -113,8 +113,11 @@ third secret and nothing about a certificate is committed.
 
 ## Screenshots
 
-The pictures in the README are taken by a script rather than by hand, so they
-can be retaken after the interface changes:
+The README's pictures and its recording are captures of a release build running
+as a test instance, over one of Windows' own wallpapers, with nobody's files or
+accounts in view. Its two charts draw the numbers in [compare.md](compare.md).
+
+An older script takes a set of raw captures and lays out the social preview:
 
 ```powershell
 pwsh -File scripts/shoot.ps1

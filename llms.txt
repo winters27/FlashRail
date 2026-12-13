@@ -1,0 +1,26 @@
+# FlashRail
+
+> FlashRail is a free, open-source launcher and command palette for Windows 11, written in Rust. It is an alternative to Raycast: it runs extensions and widgets from Raycast's store, searches apps and every file on the PC, and includes clipboard history, screenshots, window management, system-wide speech to text that runs locally, and AI with your own key or a local model.
+
+Facts:
+
+- Platform: Windows 11. No Mac, Linux or Windows 10 version.
+- License: AGPL-3.0-only. Price: free, with no paid plan.
+- Language: Rust, drawn with GPUI. No Electron and no web view. Raycast extensions run in Node.
+- Status: in daily use, no installer yet. It is built from source. The releases on the repository are Sill 0.4.8, the older app FlashRail replaces.
+- At rest (12 December 2026, one PC): 69.5 MB of memory and 2 processes, against 403.5 MB and 10 for Raycast 2.16.2.
+- File search (same 530,000 files): one word in 0.12 ms, against 9.25 ms for Everything 1.4.1.
+- Speech to text: types into any app. Runs on the PC with Parakeet, Cohere Transcribe or Whisper, or through an OpenAI, Groq or OpenRouter key.
+- AI: OpenAI, Anthropic, Google, xAI and OpenRouter keys, Claude Code, Ollama, or any server that speaks OpenAI's API. Optional.
+- Not every Raycast extension works. Support is listed name by name in docs/extensions.md.
+- Independent project, not affiliated with Raycast.
+
+## Docs
+
+- [README](README.md): what it does, with pictures and comparisons
+- [Comparisons](docs/compare.md): Raycast, Everything, PowerToys Run and Flow Launcher, and how each number was measured
+- [User guide](docs/guide.md): every feature
+- [Extensions](docs/extensions.md): which parts of Raycast's extension API work
+- [MCP](docs/mcp.md): tools for AI models, and FlashRail as an MCP server
+- [Developing](docs/developing.md): building, testing and measuring
+- [Contributing](CONTRIBUTING.md): how the code is arranged

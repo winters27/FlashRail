@@ -1,158 +1,121 @@
 <!-- markdownlint-disable MD013 MD033 MD041 -->
 <p align="center">
-  <img src="docs/media/logo.png" width="112" alt="FlashRail">
+  <img src="docs/media/logo.png" width="96" alt="FlashRail logo">
 </p>
 
 <h1 align="center">FlashRail</h1>
 
 <p align="center">
-  <strong>The open-source Raycast alternative for Windows.</strong>
+  <strong>The open-source Raycast alternative for Windows.</strong><br>
+  Open apps, find files, run Raycast extensions, ask your own AI, and talk instead of typing.<br>
+  Free. A native Rust app, with no browser hiding inside.
 </p>
 
 <p align="center">
-  Raycast's extensions and their widgets included. Your own AI, if you want one.<br>
-  Native Rust from the search index to the pixels, with no browser inside.
+  <img src="docs/media/hero.webp" width="100%"
+    alt="FlashRail in use: it opens with a clock, weather and an extension's widget, finds Terminal, switches dark mode, answers 18% of 240, then runs the Pokédex extension from Raycast's store">
 </p>
 
-<p align="center">
-  <a href="https://github.com/winters27/FlashRail/actions/workflows/verify.yml"><img
-    src="https://img.shields.io/github/actions/workflow/status/winters27/FlashRail/verify.yml?branch=main&label=verify"
-    alt="verify"></a>
-  <a href="LICENSE"><img
-    src="https://img.shields.io/github/license/winters27/FlashRail"
-    alt="AGPL-3.0"></a>
-  <a href="https://github.com/winters27/FlashRail/stargazers"><img
-    src="https://img.shields.io/github/stars/winters27/FlashRail?style=flat"
-    alt="stars"></a>
-  <img src="https://img.shields.io/badge/native-Rust%20%2B%20GPUI-CE422B?logo=rust&logoColor=white"
-    alt="Native Rust and GPUI">
-  <img src="https://img.shields.io/badge/Windows-11-0078D4?logo=windows11&logoColor=white"
-    alt="Windows 11">
-</p>
+<p align="center"><sub>Recorded on a real Windows 11 desktop, at normal speed.</sub></p>
 
-<p align="center">
-  <a href="#build-it">Build it</a>
-  &nbsp;·&nbsp;
-  <a href="docs/guide.md">Guide</a>
-  &nbsp;·&nbsp;
-  <a href="docs/extensions.md">Extensions</a>
-  &nbsp;·&nbsp;
-  <a href="docs/mcp.md">MCP</a>
-  &nbsp;·&nbsp;
-  <a href="CONTRIBUTING.md">Contributing</a>
-</p>
+<table align="center">
+  <tr>
+    <td align="center"><h3>28 ms</h3>from pressing the key<br>to being open</td>
+    <td align="center"><h3>34 ms</h3>from typing a letter<br>to the finished list</td>
+    <td align="center"><h3>70 MB</h3>of memory at rest,<br>with your whole PC listed</td>
+    <td align="center"><h3>$0</h3>for all of it,<br>with no paid plan</td>
+  </tr>
+</table>
 
-<p align="center">
-  <img src="docs/media/hero.png" width="860"
-    alt="FlashRail's welcome, with the launcher and its widgets: a clock, the weather and the song that is playing">
-</p>
+## Lighter than Raycast
 
-Tap the **Windows key**, type, press Enter. FlashRail finds apps, files, open
-windows, settings and clipboard history, and then does something with them:
-rename the file, tile the window, paste the third thing you copied, ask a
-question, run an extension. Win + E, Win + R and the rest keep working.
+<img src="docs/media/numbers.png" width="100%"
+  alt="In the background for five minutes: memory, FlashRail 70 MB and Raycast 404 MB. Processor time, 0.1 and 2.9 seconds. Programs running, 2 and 10. Space on disk, 215 and 543 MB">
 
-> [!NOTE]
-> FlashRail has no installer yet. It runs every day on real machines, and for
-> now you [build it yourself](#build-it). The releases on this repository are
-> **Sill**, the earlier app FlashRail replaces.
+| | FlashRail | Raycast for Windows |
+| --- | --- | --- |
+| **Price** | Free | Free, or $10 a month for Pro |
+| **Source code** | Open | Closed |
+| **Raycast extensions** | Many, from the same store | All of them |
+| **Use your own AI key** | Free | Needs Pro |
+| **AI running on your own PC** | Free | Needs Pro |
+| **Speech to text** | Free, no word limit | 2,000 words free, then Pro |
+| **Clipboard history** | As long as you like | 3 months free, then Pro |
+| **Themes** | Eight, free | Custom themes need Pro |
+| **Widgets** | Yes | Yes |
+| **Installer** | Not yet, you build it | Yes |
+| **Mac version** | No | Yes |
 
-## Raycast's extensions, on Windows
+<sub>Raycast's side is from its <a href="https://www.raycast.com/pricing">pricing page</a> and manual on 12 December 2026.</sub>
 
-<img src="docs/media/extension.png" width="620"
-  alt="An extension's grid of colours drawn in the launcher, with its action and shortcut along the bottom">
+## Faster than Everything
 
-Search Raycast's own store from the launcher and install from there. Each
-command runs in a Node worker of its own, and what it describes is drawn by
-FlashRail's native lists, grids, forms and details, with the same keys as
-everything else.
+<img src="docs/media/everything.png" width="100%"
+  alt="Finding files: one word in the same 530,000 files, FlashRail 0.1 ms and Everything 9.3 ms. Several words, 2.2 and 9.3 ms. Typing a letter until the list is finished, 34 and 101 ms. Memory with the whole PC listed, 70 and 520 MB">
 
-- **Widgets too.** An extension's widgets sit in your row beside the built-in
-  ones.
-- **You decide what they touch.** An extension asks before it uses the network,
-  your files or other programs, and you can take any of it back.
-- **Scripts as well.** Raycast script commands in PowerShell, cmd, bash or
-  Python run as they are.
+FlashRail keeps its own list of every file on your PC and puts the one you most likely want at the top. It forgives typos, and it never needs administrator rights.
 
-Not every extension works. Some need macOS, and part of the API is not here
-yet. [The extension guide](docs/extensions.md) lists support name by name, and
-the build fails if that list stops matching the code.
+It leaves junk folders out unless you ask for them, so on our PC it lists 1.5 million files where Everything lists 6.3 million. If you want every last system file, Everything is still great at that. [How we measured](docs/compare.md).
 
-## Widgets under the search bar
+## Talk instead of typing
 
-<img src="docs/media/widgets.png" width="860"
-  alt="Choosing widgets: the launcher's row on top, and a clock, world clock, weather and now playing to pick from">
+<img src="docs/media/dictation.png" width="100%"
+  alt="FlashRail's Dictation settings, with two speech models that run on your PC, and cloud transcription under More engines">
 
-A clock, a world clock, the weather, and what is playing with its cover and
-buttons, plus whatever your extensions bring. Drag to move them, drag the gap to
-resize them. They show until you type.
+Press a shortcut in **any app**, speak, and your words are typed where your cursor is. It's built in: pick a speech model once and you're set.
+
+- **Private by default.** A speech model runs on your own PC, so your voice never leaves it. Once it has downloaded (520 MB or 640 MB), it works offline.
+- **Pick your model.** Parakeet and Cohere Transcribe for speed, or four sizes of Whisper.
+- **Or use your own key.** OpenAI, Groq, OpenRouter, or a server you run.
+- **No word limit, no subscription.** You can also look back through everything you've said.
+
+## Raycast's extensions and widgets
+
+<img src="docs/media/extension.png" width="100%"
+  alt="The Pokédex extension from Raycast's store running in FlashRail">
+
+This is the Pokédex extension straight from Raycast's store, running in FlashRail. Browse the store from the launcher, pick one, and install it there.
+
+Each extension has to ask before it uses the internet, your files or other programs. Some only work on a Mac, and a few features are still missing. [See what works](docs/extensions.md).
+
+<img src="docs/media/widgets.png" width="100%"
+  alt="FlashRail's widgets: a clock with the week, a world clock with London and Tokyo, and the weather for the next hours">
+
+Widgets sit right under the search bar: clock, world clock, weather, what's playing, and any widget your extensions bring.
 
 ## Your own AI, if you want it
 
-<img src="docs/media/chat.png" width="860"
-  alt="The chat window: a question about code, the file the model read, and its answer with a code block">
+Type a question, press Tab, and read the answer right there. Longer chats get their own window.
 
-Type a question, press Tab, and it is answered in the launcher. A chat window
-holds the longer ones.
+Use a key from **OpenAI, Anthropic, Google, xAI or OpenRouter**, your **Claude Code** login, or a model on your own PC through **Ollama** or **LM Studio**. It asks before it changes anything on your PC. Don't want AI? Leave it off, and it stays out of your way.
 
-- Use your own key for **OpenAI, Anthropic, Google Gemini, xAI or OpenRouter**,
-  any server that speaks OpenAI's API, your **Claude Code** install, or a local
-  model through **Ollama**.
-- Windows encrypts the keys on your PC.
-- The model can read what you share with it. Anything that changes your machine
-  waits for you to approve it.
-- [MCP servers](docs/mcp.md) add their tools to the action panel, and FlashRail
-  can be an MCP server itself.
-
-Leave it off and nothing about the rest changes.
-
-## Fast, and quiet
-
-FlashRail keeps its own index of your drives instead of asking Windows Search.
-On a drive holding 1,461,118 files and folders, the index answers in:
-
-| Query | Half of them within | 95% within |
-| --- | ---: | ---: |
-| One word | 0.03 ms | 0.21 ms |
-| Several words | 0.35 ms | 0.74 ms |
-| A word with a typo | 0.51 ms | 0.98 ms |
-| An extension filter | 0.02 ms | 0.12 ms |
-
-A new file can be found about 41 ms after it is written. Hidden, the launcher
-woke the processor zero times and wrote nothing to disk over the five seconds
-measured.
-
-<sub>Release build, one Windows 11 PC, 9 December 2026, 20 results a query. The
-times are the index's own, before drawing. The harness is
-<a href="crates/flashrail-index/tests/f17_measure.rs">f17_measure.rs</a>.</sub>
-
-## Everything else it does
-
-<img src="docs/media/capture.png" width="620"
-  alt="Picking an area of the screen, with drawing tools beside it and Pin, Save, Record and Copy under it">
+## Everything else in the box
 
 | | |
 | --- | --- |
-| **Screenshots** | Pick an area, draw on it, pin it, record it, read its text or a QR code, or scroll a long page into one picture |
-| **Clipboard** | Text, images and files, searchable and pinnable. What password managers mark as confidential is never kept, and text that looks like a secret is skipped |
-| **Dictation** | Hold a key and talk. Speech is turned into text on your PC, or by a service you choose |
-| **Windows** | Switch, tile and move open windows, and save whole arrangements as workspaces |
-| **Text** | Snippets that expand as you type, quicklinks, emoji, and reading aloud |
-| **Answers** | Sums, units, dates and colours, as you type them |
-| **Controls** | Volume per app, audio output, Wi-Fi, Bluetooth and dark mode |
+| **Screenshots** | Grab an area, draw on it, record it, copy the text in it, or capture a whole scrolling page |
+| **Clipboard** | Find anything you copied. Passwords from password managers are never saved |
+| **Windows** | Switch, snap and arrange your open windows, and bring back whole layouts |
+| **Typing** | Short words that expand into long text, emoji, and reading aloud |
+| **Quick answers** | Sums, percentages, units, dates and colors as you type |
+| **Controls** | Volume for each app, Wi-Fi, Bluetooth and dark mode |
 
-## Make it yours
+<img src="docs/media/themes.png" width="100%"
+  alt="FlashRail's Appearance settings with its themes: Spectral, Frost, Frost Light, Oilslick, Graphite, Ember and more">
 
-<img src="docs/media/themes.png" width="860"
-  alt="Eight themes to choose from, each shown as a small launcher, and a switch between the expanded and compact window">
+## Tested by breaking it
 
-Eight themes, a full window or just the search bar, and every shortcut can be
-changed. Press `?` on an empty search field to see the ones you have.
+A program that lists every file on your PC has to survive crashes and power cuts. So we run FlashRail's file search through thousands of simulated PCs that keep failing on purpose.
 
-## Build it
+| Simulated PCs | Things that happened to them | Crashes and power cuts | Searches checked | Wrong answers |
+| ---: | ---: | ---: | ---: | ---: |
+| 6,000 | 6,000,000 | 257,851 | 261,282,976 | **0** |
 
-You need Windows 11, Node 20 or newer, the Visual Studio C++ build tools, and
-[rustup](https://rustup.rs), which fetches the compiler this repository pins.
+<sub>Run on 12 December 2026 against this version. Another 5,800 automatic tests cover the rest of the app.</sub>
+
+## Get it
+
+There's no installer yet, so for now you build it yourself. You need Windows 11, [Node](https://nodejs.org) 20 or newer, the [Visual Studio C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) and [Rust](https://rustup.rs).
 
 ```powershell
 git clone https://github.com/winters27/FlashRail
@@ -164,37 +127,31 @@ cargo build --release -p flashrail-supervisor -p flashrail-native
 .\target\release\flashrail.exe
 ```
 
-`flashrail.exe` stays in the background and starts the launcher,
-`flashrail-app.exe`. The first start walks you through the key that opens it,
-the look, and your widgets. [Developing FlashRail](docs/developing.md) covers
-testing and measuring.
+Then tap the **Windows key**. A short welcome helps you pick your shortcut, look and widgets. Win + E, Win + R and the rest still work as before.
 
-## Ask for things from outside
+The downloads on the Releases page are **Sill**, the older app FlashRail replaces.
 
-```text
-flashrail://run/flashrail.launch?target=C:\Users\me\Notes
-flashrail run flashrail.file.recycle C:\Users\me\old.txt
-```
+## Common questions
 
-Anything that changes your machine shows the whole action and its target, and
-waits for your yes.
+**Is there an open-source alternative to Raycast for Windows?**
+Yes, FlashRail. It's a free launcher for Windows 11 that runs extensions from Raycast's own store.
 
-## Contributing
+**Is there a launcher written in Rust?**
+FlashRail is. The search, the windows and everything you see are Rust. There's no Electron and no web page inside. Extensions run in Node, because that's what Raycast extensions are written for.
 
-Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) is the
-architecture, and it is short. Changes pass `npm run verify`.
+**Can it replace Everything, PowerToys Run or Flow Launcher?**
+For opening apps and finding files, yes. It also does clipboard history, screenshots, window layouts, speech to text and AI in the same place.
 
-FlashRail is the app in `crates/`. `src-tauri/` and `src/` hold Sill 0.4.8, the
-earlier version, kept as it was.
+**Does it send my data anywhere?**
+Your files, clipboard and voice stay on your PC. Something only goes out when you use a feature that needs it, like a web search, an extension, the weather or a cloud AI you set up, and when FlashRail checks for an update.
 
-## License
+**Does it work on Windows 10, Mac or Linux?**
+Not today. Windows 11 only.
 
-FlashRail, and Sill from 0.4.0, are licensed under
-[AGPL-3.0-only](LICENSE). Sill up to 0.3.0 remains under the MIT License.
-Third-party terms are in [resources/NOTICE](resources/NOTICE).
+## More
 
-FlashRail is an independent project. It is not affiliated with or endorsed by
-Raycast, whose name and store belong to Raycast Technologies. The pictures on
-this page use sample data.
+[User guide](docs/guide.md) · [Extensions](docs/extensions.md) · [Comparisons and how we measured](docs/compare.md) · [AI tools (MCP)](docs/mcp.md) · [Building and testing](docs/developing.md) · [Contributing](CONTRIBUTING.md)
+
+Free under the [AGPL-3.0 license](LICENSE). Third-party licenses are in [resources/NOTICE](resources/NOTICE). FlashRail is independent and isn't connected to or endorsed by Raycast, voidtools or Nintendo, whose names and artwork belong to them.
 
 Copyright (c) 2026 Brandon Winters.
