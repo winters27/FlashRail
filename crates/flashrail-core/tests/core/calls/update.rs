@@ -115,6 +115,105 @@ fn check() {
     }
 }
 
+/// A key made for this case alone, and its signature of `PAYLOAD` as
+/// `FlashRail-99.0.0-setup.exe`, both as `tauri signer` writes them.
+const TEST_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlFNDA3MkIxQ0ZFMDkwODEKUldTQmtPRFBzWEpBbmdjRThMdkp3NnZIcTg1d1pjbytFRXBrK1BJeWxTcGFJU0lxT0MxNXpNTXEK";
+const TEST_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTQmtPRFBzWEpBbm1PQnk1MDRkU1Bxa25HUkFLdGJMaXlzektWOWpZbDlYWklzQlYybE83QVdIT3ZvVEovbllqdXNmd0VIM2JUNC9MMTg0bGVqT3ZCWFFHSU9VckwvVVFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTU5MjkwCWZpbGU6Rmxhc2hSYWlsLTk5LjAuMC1zZXR1cC5leGUKTHYzWWs0OGpkZDcwWWU1T29sNDRDOW93RlBNZ24rTU51V1ZZNU1MOFdNZm1WK2h3UzFuWktXU2VIWUJxMVJzcHZIRVppTmJzVEl3MmxUMDFycGdJRHc9PQo=";
+const PAYLOAD: &[u8] = b"the next FlashRail";
+
+/// A server on this machine with one release on it, signed for 99.0.0, whose setup program is
+/// `payload`; its address. It answers until the process ends.
+fn release(version: &str, payload: &'static [u8]) -> String {
+    use std::io::{BufRead, BufReader, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let base = format!("http://{}", listener.local_addr().expect("its address"));
+    let latest = serde_json::json!({
+        "version": version,
+        "platforms": { "windows-x86_64": { "signature": TEST_SIGNATURE, "url": format!("{base}/setup.exe") } },
+    })
+    .to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.expect("a request");
+            let mut asked = String::new();
+            let mut reader = BufReader::new(stream.try_clone().expect("the stream"));
+            reader.read_line(&mut asked).expect("what is asked for");
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|read| read > 2) {
+                line.clear();
+            }
+            let body = if asked.contains("/setup.exe") { payload } else { latest.as_bytes() };
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            stream.write_all(head.as_bytes()).expect("the answer");
+            stream.write_all(body).expect("the answer");
+        }
+    });
+    format!("{base}/latest.json")
+}
+
+/// The update on offer is downloaded, proved to be ours and run; anything else is thrown away,
+/// never run, and the offer stays.
+#[test]
+fn install() {
+    let run = |version: &str, payload: &'static [u8]| {
+        let temp = crate::support::data_dir();
+        let built = crate::support::core_in(temp.path());
+        let core = built.core;
+        let address = release(version, payload);
+        let runtime = core.threads.handle();
+        runtime.block_on(flashrail_core::update::check_at(core, &[&address], true));
+        let offered = core.updates.read().0;
+        let ran = runtime.block_on(flashrail_core::update::install_at(core, &[&address], TEST_KEY));
+        let folder = temp.path().join("update");
+        let left = std::fs::read_dir(&folder).map_or(0, |files| files.count());
+        let started: Vec<_> = built
+            .platform
+            .calls()
+            .into_iter()
+            .filter(|call| matches!(call, flashrail_core::platform::PlatformCall::Start { .. }))
+            .collect();
+        (ran, offered, core.updates.read().0, started, folder, left)
+    };
+
+    let (ran, _, now, started, folder, left) = run("99.0.0", PAYLOAD);
+    assert_eq!(ran, Ok(()));
+    assert_eq!(now, Progress::Ready { version: "99.0.0".into() });
+    assert_eq!(left, 1);
+    assert_eq!(
+        started,
+        vec![flashrail_core::platform::PlatformCall::Start {
+            program: folder.join("FlashRail-99.0.0-setup.exe").to_string_lossy().into_owned(),
+            parameters: "/UPDATE".into(),
+        }]
+    );
+
+    let refused = Err("the download is not a genuine FlashRail, so it was discarded".to_string());
+    for (version, payload, what) in [
+        ("99.0.0", &b"the next FlashRai1"[..], "a changed setup program"),
+        ("99.1.0", PAYLOAD, "an older setup program offered as a newer one"),
+    ] {
+        let (ran, offered, now, started, _, left) = run(version, payload);
+        assert_eq!(ran, refused, "{what}");
+        assert_eq!(now, offered, "{what}: the offer stays");
+        assert!(started.is_empty(), "{what} was run");
+        assert_eq!(left, 0, "{what} was left on the disk");
+    }
+}
+
+/// With nothing on offer, pressing the button downloads nothing.
+#[test]
+fn install_at() {
+    let temp = crate::support::data_dir();
+    let core = crate::support::core_in(temp.path()).core;
+    let ran = core
+        .threads
+        .handle()
+        .block_on(flashrail_core::update::install_at(core, &[], TEST_KEY));
+    assert_eq!(ran, Err("there is no update to install".to_string()));
+    assert_eq!(core.updates.read().0, Progress::Unknown);
+}
+
 /// The three keys of today's release, and a description with no Windows build refused.
 #[test]
 fn parse_latest() {
@@ -128,6 +227,10 @@ fn parse_latest() {
                 "windows-x86_64-msi".into(),
                 "windows-x86_64-nsis".into()
             ],
+            setup: flashrail_core::update::Setup {
+                url: "https://example.invalid/Flashrail_99.0.0_x64_en-US.msi".into(),
+                signature: "s".into(),
+            },
         })
     );
     assert_eq!(

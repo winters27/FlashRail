@@ -221,10 +221,16 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
             view.panel_button("about-restart-update", "Restart now", move |_, cx| {
                 if let Some(v) = e_restart.upgrade() {
                     v.update(cx, |view, cx| {
+                        view.panels.about_error = None;
                         let brain = view.brain.clone();
-                        cx.spawn(async move |_, _| {
+                        cx.spawn(async move |weak, cx| {
                             polled("settings about restart update", async move {
-                                brain.restart_for_update().await;
+                                if let Err(err) = brain.restart_for_update().await {
+                                    let _ = weak.update(cx, |view, cx| {
+                                        view.panels.about_error = Some(err.into());
+                                        cx.notify();
+                                    });
+                                }
                             })
                             .await
                         })

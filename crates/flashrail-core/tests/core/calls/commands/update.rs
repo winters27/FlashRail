@@ -52,25 +52,30 @@ fn check_for_update() {
     assert_eq!(core.updates.read(), (downloading, false));
 }
 
-/// This build installs nothing itself, and says where the newer one is.
+/// A copy that was built rather than installed replaces nothing, and says where the newer one is.
 #[test]
 fn install_update() {
     let temp = crate::support::data_dir();
     let core = core_in(temp.path()).core;
 
     assert_eq!(
-        core.threads.handle().block_on(commands::install_update()),
-        Err("Flashrail cannot install its own updates in this build; the newer version is on its releases page".to_string())
+        core.threads.handle().block_on(commands::install_update(core)),
+        Err("this copy was built, not installed; the newer version is on its releases page".to_string())
     );
 }
 
-/// The presenter is asked to restart Flashrail, and nothing else.
+/// With no setup program downloaded there is nothing to run, and Flashrail stays open.
 #[test]
 fn restart_for_update() {
     let temp = crate::support::data_dir();
     let built = core_in(temp.path());
 
-    commands::restart_for_update(built.core);
+    let ran = built
+        .core
+        .threads
+        .handle()
+        .block_on(commands::restart_for_update(built.core));
 
-    assert_eq!(built.shell.calls(), vec![Call::Restart]);
+    assert_eq!(ran, Err("there is no update to install".to_string()));
+    assert_eq!(built.shell.calls(), Vec::<Call>::new());
 }

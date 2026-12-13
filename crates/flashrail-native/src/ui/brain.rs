@@ -828,11 +828,16 @@ impl Brain for CoreBrain {
         let core = self.0;
         match press {
             UpdatePress::Restart => {
-                flashrail_core::commands::update::restart_for_update(core);
-                Box::pin(std::future::ready(Ok(())))
+                let work = core.run(flashrail_core::commands::update::restart_for_update(core));
+                Box::pin(async move {
+                    work.await
+                        .ok()
+                        .flatten()
+                        .unwrap_or(Err(STOPPING.to_string()))
+                })
             }
             UpdatePress::Install => {
-                let work = core.run(flashrail_core::commands::update::install_update());
+                let work = core.run(flashrail_core::commands::update::install_update(core));
                 Box::pin(async move {
                     work.await
                         .ok()

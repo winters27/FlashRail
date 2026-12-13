@@ -31,18 +31,14 @@ pub async fn check_for_update(core: &'static Core, force: bool) {
 /// Returns an error the caller can show, but the state is announced either
 /// way: the chin is watching `flashrail://update-changed` and would otherwise sit
 /// on "downloading" after a failure that only the caller heard about.
-pub async fn install_update() -> Result<(), String> {
-    update::install()
+pub async fn install_update(core: &'static Core) -> Result<(), String> {
+    update::install(core).await
 }
 
-/// Closes Flashrail and starts it again, for an update already installed.
+/// Runs the setup program already downloaded.
 ///
-/// The presenter's restart ends this process, which is why this takes no
-/// result: a caller waiting on it would wait for a process that is gone. The
-/// window treats it as fire and forget for the same reason.
-///
-/// Reached only from the `ready` state. On Windows the installer usually takes
-/// the process down itself, so this is the path for the case where it did not.
-pub fn restart_for_update(core: &'static Core) {
-    core.shell.restart();
+/// Reached only from the `ready` state, which setup normally ends by closing
+/// Flashrail, so this is the path for the case where it did not.
+pub async fn restart_for_update(core: &'static Core) -> Result<(), String> {
+    update::run_setup(core).await
 }

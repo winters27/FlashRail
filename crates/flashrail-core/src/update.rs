@@ -26,6 +26,7 @@
 //! release notes; the bytes arrive when the button is pressed, and the chin
 //! shows them arriving.
 
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -115,6 +116,8 @@ struct Held {
     /// A failure counts, or a machine with no network would ask again on every
     /// single summon and make the launcher wait on a socket each time.
     asked_at: Option<Instant>,
+    /// The verified setup program a download left, for the button that runs it again.
+    setup: Option<PathBuf>,
 }
 
 impl Default for Updates {
@@ -123,6 +126,7 @@ impl Default for Updates {
             inner: Mutex::new(Held {
                 progress: Progress::Unknown,
                 asked_at: None,
+                setup: None,
             }),
         }
     }
@@ -177,6 +181,20 @@ impl Updates {
         }
 
         held.asked_at.is_none_or(|at| at.elapsed() >= GOOD_FOR)
+    }
+
+    /// Takes the offered update to download, or `None` when there is none to take or a press
+    /// before this one already took it.
+    fn take_offer(&self) -> Option<(String, Option<String>)> {
+        let mut held = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let Progress::Available { version, notes } = held.progress.clone() else {
+            return None;
+        };
+        held.progress = Progress::Downloading {
+            version: version.clone(),
+            percent: None,
+        };
+        Some((version, notes))
     }
 
     fn asked_now(&self) {
@@ -238,6 +256,16 @@ pub struct Release {
     pub notes: Option<String>,
     /// The platform keys it has a build for, sorted.
     pub platforms: Vec<String>,
+    /// The setup program for this platform.
+    pub setup: Setup,
+}
+
+/// A setup program to download, and what proves it is ours.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct Setup {
+    pub url: String,
+    /// The signature file's text in base64, as `tauri signer sign` writes it.
+    pub signature: String,
 }
 
 /// Reads `latest.json`: a version, optional notes, and a build for Windows.
@@ -254,13 +282,17 @@ pub fn parse_latest(text: &str) -> Result<Release, String> {
         .map_err(|err| format!("the release description is not readable: {err}"))?;
     let mut platforms: Vec<String> = latest.platforms.keys().cloned().collect();
     platforms.sort();
-    if !platforms.iter().any(|one| one == WINDOWS_PLATFORM) {
-        return Err("the newest release has no build for Windows".to_string());
-    }
+    let setup = latest
+        .platforms
+        .get(WINDOWS_PLATFORM)
+        .ok_or("the newest release has no build for Windows")?;
+    let setup = serde_json::from_value(setup.clone())
+        .map_err(|err| format!("the release's build for Windows is not readable: {err}"))?;
     Ok(Release {
         version: latest.version.trim().trim_start_matches('v').to_string(),
         notes: latest.notes.filter(|notes| !notes.trim().is_empty()),
         platforms,
+        setup,
     })
 }
 
@@ -361,9 +393,18 @@ pub async fn check_at(core: &'static Core, endpoints: &[&str], force: bool) {
                 notes: release.notes,
             },
         ),
-        Ok(_) => announce(core, Progress::UpToDate),
+        Ok(_) => {
+            // The newest one is running, so the setup program that brought it is done with.
+            let _ = std::fs::remove_dir_all(downloads(core));
+            announce(core, Progress::UpToDate);
+        }
         Err(why) => announce(core, Progress::Failed { why }),
     }
+}
+
+/// Where an update is downloaded to.
+fn downloads(core: &Core) -> PathBuf {
+    core.paths.data_dir().join("update")
 }
 
 /// The first endpoint's description that answers, or why none did.
@@ -388,15 +429,139 @@ async fn fetch(endpoints: &[&str]) -> Result<String, String> {
     Err(last)
 }
 
-/// Downloading and running an installer is the native installer's, which this build does not have.
+/// Downloads the update on offer, checks its signature and runs its setup program, which closes
+/// this Flashrail, replaces it and opens the new one.
 ///
-/// The offer stays as it was, so both surfaces keep showing the newer
-/// version; the reason goes to the caller, which has somewhere to put it.
-pub fn install() -> Result<(), String> {
-    Err(format!(
-        "{PRODUCT_NAME} cannot install its own updates in this build; the newer \
-         version is on its releases page"
-    ))
+/// A failure puts the offer back, so both surfaces keep showing the newer version; the reason goes
+/// to the caller, which has somewhere to put it.
+pub async fn install(core: &'static Core) -> Result<(), String> {
+    if !core.paths.install().installed() {
+        return Err("this copy was built, not installed; the newer version is on its releases page".to_string());
+    }
+    install_at(core, &UPDATER_ENDPOINTS, UPDATER_PUBKEY).await
+}
+
+/// [`install`] from the given endpoints against the given key, so a case can answer from this
+/// machine with a key of its own.
+pub async fn install_at(core: &'static Core, endpoints: &[&str], key: &str) -> Result<(), String> {
+    let Some((version, notes)) = core.updates.take_offer() else {
+        return Err("there is no update to install".to_string());
+    };
+    core.bus.publish::<UpdateChanged>(Progress::Downloading {
+        version: version.clone(),
+        percent: None,
+    });
+    let ran = match download(core, endpoints, key).await {
+        Ok((version, setup)) => {
+            core.updates.inner.lock().unwrap_or_else(|e| e.into_inner()).setup = Some(setup);
+            announce(core, Progress::Ready { version });
+            run_setup(core).await
+        }
+        Err(why) => Err(why),
+    };
+    if ran.is_err() {
+        announce(core, Progress::Available { version, notes });
+    }
+    ran
+}
+
+/// The newest release's setup program on this disk, with its version, once its signature holds.
+async fn download(
+    core: &'static Core,
+    endpoints: &[&str],
+    key: &str,
+) -> Result<(String, PathBuf), String> {
+    let Release { version, setup, .. } = parse_latest(&fetch(endpoints).await?)?;
+    if !is_newer(&version, &current()) {
+        return Err("the newer version is no longer offered".to_string());
+    }
+    let folder = downloads(core);
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).map_err(|err| format!("no room for the download: {err}"))?;
+    let name = format!("FlashRail-{version}-setup.exe");
+    let file = folder.join(&name);
+
+    let shown = version.clone();
+    crate::dictation::fetch::download_to(
+        &crate::dictation::fetch::client(),
+        &setup.url,
+        &file,
+        |arrived, total| {
+            announce(
+                core,
+                Progress::Downloading {
+                    version: shown.clone(),
+                    percent: (total > 0).then(|| (arrived * 100 / total).min(100) as u8),
+                },
+            );
+        },
+    )
+    .await
+    .map_err(|err| err.to_string())?;
+
+    let (key, checked) = (key.to_string(), file.clone());
+    let genuine = tokio::task::spawn_blocking(move || verify(&checked, &name, &setup.signature, &key))
+        .await
+        .unwrap_or_else(|err| Err(err.to_string()));
+    if let Err(why) = genuine {
+        crate::say!("the update was refused: {why}");
+        let _ = std::fs::remove_dir_all(&folder);
+        return Err("the download is not a genuine FlashRail, so it was discarded".to_string());
+    }
+    Ok((version, file))
+}
+
+/// Whether `file` is the one we signed under the name `name`. The name is inside what was signed,
+/// so an older setup program cannot be offered as a newer one.
+fn verify(file: &Path, name: &str, signature: &str, key: &str) -> Result<(), String> {
+    use base64::Engine;
+    use std::io::Read;
+
+    let text = |encoded: &str| -> Result<String, String> {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded.trim())
+            .map_err(|err| err.to_string())?;
+        String::from_utf8(bytes).map_err(|err| err.to_string())
+    };
+    let key = minisign_verify::PublicKey::decode(&text(key)?).map_err(|err| err.to_string())?;
+    let signature =
+        minisign_verify::Signature::decode(&text(signature)?).map_err(|err| err.to_string())?;
+
+    let mut verifier = key.verify_stream(&signature).map_err(|err| err.to_string())?;
+    let mut file = std::fs::File::open(file).map_err(|err| err.to_string())?;
+    let mut block = vec![0; 1 << 20];
+    loop {
+        match file.read(&mut block).map_err(|err| err.to_string())? {
+            0 => break,
+            read => verifier.update(&block[..read]),
+        }
+    }
+    verifier.finalize().map_err(|err| err.to_string())?;
+
+    let signed_as = signature
+        .trusted_comment()
+        .split('\t')
+        .find_map(|field| field.strip_prefix("file:"));
+    if signed_as != Some(name) {
+        return Err(format!("signed as {signed_as:?}, offered as {name}"));
+    }
+    Ok(())
+}
+
+/// Runs the verified setup program. It closes this Flashrail itself.
+pub async fn run_setup(core: &'static Core) -> Result<(), String> {
+    let setup = core
+        .updates
+        .inner
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .setup
+        .clone()
+        .ok_or("there is no update to install")?;
+    tokio::task::spawn_blocking(move || core.platform.start(&setup.to_string_lossy(), "/UPDATE"))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
 }
 
 /// The state, for a window that has just opened and wants to draw.

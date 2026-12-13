@@ -251,7 +251,7 @@ pub trait SettingsBrain: Send + Sync + 'static {
     fn update_state(&self) -> Answer<UpdateState>;
     fn check_for_update(&self, force: bool) -> Answer<()>;
     fn install_update(&self) -> Answer<Result<(), String>>;
-    fn restart_for_update(&self) -> Answer<()>;
+    fn restart_for_update(&self) -> Answer<Result<(), String>>;
 }
 
 /// Real Settings brain backed by the running `&'static Core`.
@@ -1025,15 +1025,14 @@ impl SettingsBrain for CoreSettingsBrain {
 
     fn install_update(&self) -> Answer<Result<(), String>> {
         let core = self.0;
-        let work = core.run(flashrail_core::commands::update::install_update());
+        let work = core.run(flashrail_core::commands::update::install_update(core));
         Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
     }
 
-    fn restart_for_update(&self) -> Answer<()> {
-        let work = self.blocking(flashrail_core::commands::update::restart_for_update);
-        Box::pin(async move {
-            let _ = work.await;
-        })
+    fn restart_for_update(&self) -> Answer<Result<(), String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::update::restart_for_update(core));
+        Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
     }
 
     fn list_record_mics(&self) -> Answer<Result<MicList, String>> {
@@ -2151,9 +2150,9 @@ impl SettingsBrain for FakeSettingsBrain {
         Box::pin(std::future::ready(Ok(())))
     }
 
-    fn restart_for_update(&self) -> Answer<()> {
+    fn restart_for_update(&self) -> Answer<Result<(), String>> {
         self.with_state(|s| s.calls.push(SettingsCall::RestartForUpdate));
-        Box::pin(std::future::ready(()))
+        Box::pin(std::future::ready(Ok(())))
     }
 
     fn list_record_mics(&self) -> Answer<Result<MicList, String>> {

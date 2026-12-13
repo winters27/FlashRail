@@ -124,6 +124,7 @@ skrifa = "=0.44.0"
 zeno = "=0.3.3"
 unicode-segmentation = "1.13.3"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp", "webp", "gif", "tiff", "ico"] }
+minisign-verify = "0.2"
 
 [dev-dependencies]
 # A paused clock for the cases that drive what sleeps (`start_paused`): the same tokio, one
