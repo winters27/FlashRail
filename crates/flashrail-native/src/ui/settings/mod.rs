@@ -4,6 +4,7 @@
 pub mod brain;
 pub mod controls;
 pub mod events;
+pub mod onboarding;
 pub mod panels;
 pub mod search;
 pub mod shot;
@@ -42,7 +43,7 @@ use gpui_kit::{
 use crate::ui::grain::{specks as grain_specks, Speck};
 use crate::ui::guard::{guard, polled};
 use crate::ui::icons::Icons;
-use crate::ui::material::{bevel, fringe as split_fringe, spill, Glow, Run};
+use crate::ui::material::{bevel, fringe as split_fringe, spill, Glow, Material, Run};
 use crate::ui::settings::brain::SettingsBrain;
 use crate::ui::settings::controls::{
     anchor_wrapper, capture_windows_chord, chord_parts, confirm_button, empty_state,
@@ -127,7 +128,7 @@ pub struct ActiveRecorder {
 }
 
 /// Cached top-spill grain specks for Spectral Monochrome (strictly `y = 0..88 px`).
-struct SettingsGrain {
+pub(crate) struct SettingsGrain {
     width: u32,
     scale_bits: u32,
     specks: Arc<[Speck]>,
@@ -209,9 +210,18 @@ pub fn open_settings_window(
     let face = theme::typeface(look.font, loaded);
     let initial_section = section.map(str::to_string);
     let view_brain = brain.clone();
+    let mut options = settings_options(work_logical, display_id, cx);
+    if section == Some(onboarding::WELCOME) {
+        let (width, height) = fit(onboarding::WELCOME_SIZE, work_logical, SETTINGS_LEAST);
+        options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
+            display_id,
+            size(px(width as f32), px(height as f32)),
+            cx,
+        )));
+    }
 
     let (window, view) = gpui_kit::open_window(
-        settings_options(work_logical, display_id, cx),
+        options,
         cx,
         |window, cx| {
             hwnd = crate::ui::hwnd_of(window).unwrap_or(0);
@@ -334,6 +344,7 @@ pub struct SettingsView {
     loaded: Loaded,
     frosted: bool,
     pub(crate) reduce_motion: bool,
+    pub(crate) onboarding: Option<onboarding::Onboarding>,
 
     active: PanelId,
     pub(crate) prefs: Preferences,
@@ -494,6 +505,7 @@ impl SettingsView {
             loaded: Loaded::default(),
             frosted,
             reduce_motion: cx.reduce_motion(),
+            onboarding: None,
             active: PanelId::General,
             prefs: Preferences::default(),
             last_saved_prefs: Preferences::default(),
@@ -640,6 +652,11 @@ impl SettingsView {
     /// Currently active panel.
     pub fn active_panel(&self) -> PanelId {
         self.active
+    }
+
+    /// The welcome, while it is open.
+    pub fn welcome(&self) -> Option<&onboarding::Onboarding> {
+        self.onboarding.as_ref()
     }
 
     /// The widget whose settings the Widgets page shows, when it is not showing the gallery.
@@ -2717,6 +2734,7 @@ impl SettingsView {
         self.prefs_loaded = true;
         self.panels.custom_url_needs_sync = true;
         self.sync_look_from_prefs();
+        onboarding::read_words(self, cx);
         if files_changed {
             if self.active_panel() == PanelId::Files {
                 panels::refresh_drives(self, cx);
@@ -2980,7 +2998,12 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if section == onboarding::WELCOME {
+            onboarding::open(self, false, window, cx);
+            return;
+        }
         if let Some((panel, anchor)) = PanelId::resolve_deep_link(section) {
+            self.onboarding = None;
             self.select_panel(panel, anchor, window, cx);
             if panel == PanelId::Extensions {
                 panels::refresh_extensions(self, cx);
@@ -3367,6 +3390,10 @@ impl SettingsView {
                     }
                 }
             }
+        }
+
+        if self.onboarding.is_some() {
+            return onboarding::key(self, &input, window, cx);
         }
 
         // Tier 3: Open narrow drawer closes on Esc.
@@ -3801,79 +3828,13 @@ impl SettingsView {
         if self.look.theme != Theme::Spectral {
             return None;
         }
-        let m = settings_material();
-        let s = theme::spectral_of(m);
-        let top_glows = spill(&m, width);
-        let width_px = (width * scale).round().max(1.0) as u32;
-        let max_rows = (TOP_SPILL_HEIGHT * scale).round().max(1.0) as u32;
-        let scale_bits = scale.to_bits();
-
-        let needs_rebuild = self
-            .grain
-            .as_ref()
-            .is_none_or(|g| g.width != width_px || g.scale_bits != scale_bits);
-        if needs_rebuild {
-            let specks = grain_specks(
-                &top_glows,
-                m.light.intensity,
-                &m,
-                width_px,
-                0..max_rows,
-                scale,
-            );
-            self.grain = Some(SettingsGrain {
-                width: width_px,
-                scale_bits,
-                specks: Arc::from(specks),
-            });
-        }
-
-        let grain_layer = self.grain.as_ref().map(|g| {
-            let specks = g.specks.clone();
-            let grain_side = m.grain_scale;
-            canvas(
-                |_, _, _| (),
-                move |_, _, window, _| {
-                    let side = px(grain_side.max(1.0).round() / scale);
-                    for speck in specks.iter() {
-                        let ink = if speck.light { 1.0 } else { 0.0 };
-                        let at = point(px(speck.x as f32 / scale), px(speck.y as f32 / scale));
-                        window.paint_quad(gpui_kit::fill(
-                            Bounds::new(at, size(side, side)),
-                            gpui_kit::hsla(0.0, 0.0, ink, speck.alpha * 0.90),
-                        ));
-                    }
-                },
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .w_full()
-            .h(px(TOP_SPILL_HEIGHT))
-        });
-
-        let white = s.light;
-        let mut band = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .w_full()
-            .h(px(TOP_SPILL_HEIGHT))
-            .overflow_hidden();
-
-        for glow in &top_glows {
-            band = band.child(settings_glow_element(glow, white));
-        }
-        if let Some(grain_el) = grain_layer {
-            band = band.child(grain_el);
-        }
-        for run in bevel(&m, width, 1.0)
-            .iter()
-            .chain(split_fringe(&m, width, 1.0).iter())
-        {
-            band = band.child(settings_bevel_element(&s, run, scale));
-        }
-        Some(band)
+        Some(spectral_light(
+            &mut self.grain,
+            &settings_material(),
+            width,
+            TOP_SPILL_HEIGHT,
+            scale,
+        ))
     }
 
     pub(crate) fn is_hovered(&self, key: &str) -> bool {
@@ -3896,6 +3857,7 @@ impl SettingsView {
     /// and standard 46x36 px Min / Max / Close caption buttons (M7).
     fn render_titlebar(&self, narrow: bool, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = self.tokens;
+        let welcoming = self.onboarding.is_some();
         let maximized = window.is_maximized();
         let hovered = self.pointer_here.clone();
 
@@ -3986,7 +3948,7 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .when(narrow, |this| {
+                    .when(narrow && !welcoming, |this| {
                         this.child(
                             div()
                                 .id("settings-drawer-toggle")
@@ -4040,22 +4002,24 @@ impl SettingsView {
                             .items_center()
                             .gap(px(7.0))
                             .window_control_area(WindowControlArea::Drag)
-                            .child(
-                                div()
-                                    .size(px(13.0))
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(crate::ui::launcher::mark_vector(t.text_muted, 13.0)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(t.text_secondary)
-                                    .child(SETTINGS_WINDOW_TITLE),
-                            ),
+                            .when(!welcoming, |this| {
+                                this.child(
+                                    div()
+                                        .size(px(13.0))
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(crate::ui::launcher::mark_vector(t.text_muted, 13.0)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(t.text_secondary)
+                                        .child(SETTINGS_WINDOW_TITLE),
+                                )
+                            }),
                     ),
             )
             .child(
@@ -4076,6 +4040,7 @@ impl SettingsView {
                     .left_0()
                     .right_0()
                     .h(px(1.0))
+                    .when(welcoming, |line| line.invisible())
                     .flex()
                     .child(
                         div()
@@ -4601,6 +4566,9 @@ impl SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         guard("settings render", || {
+            if self.onboarding.is_some() {
+                return onboarding::render(self, window, cx);
+            }
             let t = self.tokens;
             let viewport = window.viewport_size();
             let width = f32::from(viewport.width).max(320.0);
@@ -4870,6 +4838,88 @@ fn settings_glow_element(glow: &Glow, white: Hsla) -> Div {
             spread_radius: px(0.0),
             inset: false,
         }])
+}
+
+/// A material's light falling from the window's top edge over `tall` points: its spill, the grain
+/// inside it (worked out once for a width and kept in `grain`) and its lit, split bevel.
+pub(crate) fn spectral_light(
+    grain: &mut Option<SettingsGrain>,
+    m: &Material,
+    width: f32,
+    tall: f32,
+    scale: f32,
+) -> Div {
+    let s = theme::spectral_of(*m);
+    let top_glows = spill(m, width);
+    let width_px = (width * scale).round().max(1.0) as u32;
+    let max_rows = (tall * scale).round().max(1.0) as u32;
+    let scale_bits = scale.to_bits();
+
+    let needs_rebuild = grain
+        .as_ref()
+        .is_none_or(|g| g.width != width_px || g.scale_bits != scale_bits);
+    if needs_rebuild {
+        let specks = grain_specks(
+            &top_glows,
+            m.light.intensity,
+            m,
+            width_px,
+            0..max_rows,
+            scale,
+        );
+        *grain = Some(SettingsGrain {
+            width: width_px,
+            scale_bits,
+            specks: Arc::from(specks),
+        });
+    }
+
+    let grain_layer = grain.as_ref().map(|g| {
+        let specks = g.specks.clone();
+        let grain_side = m.grain_scale;
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let side = px(grain_side.max(1.0).round() / scale);
+                for speck in specks.iter() {
+                    let ink = if speck.light { 1.0 } else { 0.0 };
+                    let at = point(px(speck.x as f32 / scale), px(speck.y as f32 / scale));
+                    window.paint_quad(gpui_kit::fill(
+                        Bounds::new(at, size(side, side)),
+                        gpui_kit::hsla(0.0, 0.0, ink, speck.alpha * 0.90),
+                    ));
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h(px(tall))
+    });
+
+    let white = s.light;
+    let mut band = div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h(px(tall))
+        .overflow_hidden();
+
+    for glow in &top_glows {
+        band = band.child(settings_glow_element(glow, white));
+    }
+    if let Some(grain_el) = grain_layer {
+        band = band.child(grain_el);
+    }
+    for run in bevel(m, width, 1.0)
+        .iter()
+        .chain(split_fringe(m, width, 1.0).iter())
+    {
+        band = band.child(settings_bevel_element(&s, run, scale));
+    }
+    band
 }
 
 fn settings_bevel_element(s: &crate::ui::launcher::Spectral, run: &Run, scale: f32) -> Div {

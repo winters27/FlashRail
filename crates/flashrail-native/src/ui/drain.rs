@@ -103,6 +103,7 @@ use crate::ui::driver::{Driver, Input, Ops};
 use crate::ui::fold;
 use crate::ui::guard::guard;
 use crate::ui::launcher::LauncherView;
+use crate::ui::settings::onboarding::{self, WELCOME, WELCOME_SIZE};
 use crate::ui::settings::{
     brain::CoreSettingsBrain, events::SettingsEvents, open_settings_window, OpenedSettings,
 };
@@ -581,6 +582,10 @@ fn readiness(presenter: &Presenter, command: &Command, cx: &mut AsyncApp) -> Rea
 /// Applies one command.
 fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &mut AsyncApp) {
     match command {
+        Command::Summon(Summon::Welcome) => {
+            close_tray_menu(presenter, false);
+            open_or_focus_settings(presenter, Some(WELCOME.to_string()), cx);
+        }
         Command::Summon(request) => {
             close_tray_menu(presenter, false);
             let input = match request {
@@ -1210,6 +1215,7 @@ fn open_or_focus_settings(presenter: &mut Presenter, section: Option<String>, cx
     let send_on_close = presenter.send.clone();
     let look = presenter.look;
     let loaded = presenter.loaded;
+    let welcoming = section.as_deref() == Some(WELCOME);
     let brain: Arc<dyn crate::ui::settings::brain::SettingsBrain> =
         Arc::new(CoreSettingsBrain(core));
     let opened = cx.update(|cx| {
@@ -1263,7 +1269,11 @@ fn open_or_focus_settings(presenter: &mut Presenter, section: Option<String>, cx
             // never open on the wrong monitor or scale (M2).
             if let Some(a) = area {
                 let (log_w, log_h) = flashrail_core::commands::settings::fit(
-                    flashrail_core::commands::settings::SETTINGS_SIZE,
+                    if welcoming {
+                        WELCOME_SIZE
+                    } else {
+                        flashrail_core::commands::settings::SETTINGS_SIZE
+                    },
                     work_logical,
                     flashrail_core::commands::settings::SETTINGS_LEAST,
                 );
@@ -1289,6 +1299,11 @@ fn open_or_focus_settings(presenter: &mut Presenter, section: Option<String>, cx
             // SAFETY: shows our newly opened Settings window outside any GPUI update.
             let _ = unsafe { ShowWindow(hwnd(s_hwnd), SW_SHOW) };
             let _ = flashrail_core::summon::force_foreground(hwnd(s_hwnd));
+            if welcoming {
+                if let Some(opened) = presenter.settings.as_ref() {
+                    opened.view.update(cx, onboarding::restart);
+                }
+            }
         }
         Err(why) => {
             events.unsubscribe();

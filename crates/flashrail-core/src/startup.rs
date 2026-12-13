@@ -297,7 +297,7 @@ fn summon_answer(core: &'static Core, prefs: &Preferences) {
     let windows_key = prefs.hotkey.windows_key();
     core.shell.run_on_main(Box::new(move || {
         crate::report_summon_trouble(core, &summon, windows_key);
-        if core.first_run.owed() {
+        if core.first_run.take() {
             crate::summon::show_welcome(core);
         }
     }));
@@ -407,7 +407,7 @@ pub(crate) fn first_settings(
     prefs: &Preferences,
     state: &crate::state::PrefsState,
 ) {
-    if !first.owed() || !first.unwritten() {
+    if !first.unwritten() {
         return;
     }
     if let Err(err) = state.save(prefs, crate::state::AS_BUILT) {

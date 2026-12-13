@@ -30,6 +30,12 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         env!("CARGO_PKG_VERSION").to_string()
     };
 
+    let weak = cx.entity().downgrade();
+    let see_welcome = view.panel_button("about-welcome", "See the welcome", move |window, cx| {
+        let _ = weak.update(cx, |view, cx| {
+            crate::ui::settings::onboarding::open(view, true, window, cx)
+        });
+    });
     let hero = div()
         .relative()
         .w_full()
@@ -81,7 +87,9 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text_primary)
                         .child("FlashRail"),
-                ),
+                )
+                .child(div().flex_1())
+                .child(see_welcome),
         )
         .child(
             div()

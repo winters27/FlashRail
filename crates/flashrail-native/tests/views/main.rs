@@ -33,6 +33,7 @@ mod settings_advanced_panels;
 mod settings_core_panels;
 mod settings_productivity_panels;
 mod settings_shell;
+mod settings_welcome;
 mod tab;
 mod wave1;
 mod wave2;

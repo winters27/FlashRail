@@ -12,7 +12,6 @@ use flashrail_core::launcher::marks::{letter, Icon};
 use flashrail_core::launcher::rows::Row;
 use flashrail_core::preferences::{Appearance, Theme};
 use flashrail_core::presenter::Look;
-use flashrail_core::welcome::{greeting, Facts};
 use gpui_kit::{App, AppContext, AsyncApp};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
@@ -137,27 +136,9 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                 record(raw_hwnd, "02_switcher_light");
 
                 apply_theme(dark_look, cx);
-                fake.set_welcome(Some(sample_welcome(false)));
-                let _ = win.update(cx, |_, window, cx| {
-                    view.update(cx, |v: &mut LauncherView, cx| v.open_welcome(window, cx));
-                });
-                cx.background_executor()
-                    .timer(Duration::from_millis(360))
-                    .await;
-                record(raw_hwnd, "03_welcome_dark");
-
-                fake.set_welcome(Some(sample_welcome(true)));
-                let _ = win.update(cx, |_, window, cx| {
-                    view.update(cx, |v: &mut LauncherView, cx| v.open_welcome(window, cx));
-                });
-                cx.background_executor()
-                    .timer(Duration::from_millis(360))
-                    .await;
-                record(raw_hwnd, "04_welcome_taken_dark");
-
                 let _ = win.update(cx, |_, window, cx| {
                     view.update(cx, |v: &mut LauncherView, cx| {
-                        v.open_key_sheet(true, window, cx)
+                        v.open_key_sheet(window, cx)
                     });
                 });
                 cx.background_executor()
@@ -343,16 +324,6 @@ fn sample_bands() -> [f32; COUNT] {
     out
 }
 
-fn sample_welcome(taken: bool) -> flashrail_core::welcome::Welcome {
-    greeting(&Facts {
-        windows_key: !taken,
-        summon: "Alt+Space",
-        summon_taken: taken,
-        tray: true,
-        roots: vec!["C:\\Users\\Brandon".into(), "D:\\Projects".into()],
-    })
-}
-
 fn seeded_brain() -> FakeBrain {
     let brain = FakeBrain::new();
     let rows = vec![
@@ -399,7 +370,6 @@ fn seeded_brain() -> FakeBrain {
     ];
     brain.set_switcher_windows(rows);
     brain.set_window_preview("1001", sample_preview_png());
-    brain.set_welcome(Some(sample_welcome(false)));
     brain.set_key_sheet(vec![
         KeySection {
             title: OPENING,

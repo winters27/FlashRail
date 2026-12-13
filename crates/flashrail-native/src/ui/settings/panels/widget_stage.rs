@@ -1056,14 +1056,68 @@ pub fn gallery(view: &mut SettingsView, across: f32, cx: &mut Context<SettingsVi
     drawn
 }
 
-fn gallery_with(
+/// FlashRail's own widgets, offered as the gallery offers them.
+pub fn own_widgets(view: &mut SettingsView, across: f32, cx: &mut Context<SettingsView>) -> Div {
+    let icons = RefCell::new(std::mem::take(&mut view.icons));
+    let offers = offers(view, &offered(&[]), across, &icons, cx);
+    view.icons = icons.into_inner();
+    offers
+}
+
+/// The launcher as it opens, `wide` across, with a clock, the weather and a song in its row: a
+/// picture of it, not a row to work on.
+pub fn portrait(view: &mut SettingsView, wide: f32, _cx: &mut Context<SettingsView>) -> Div {
+    let icons = RefCell::new(std::mem::take(&mut view.icons));
+    let colours = colours_of(view);
+    let inks = cards::inks(&colours);
+    let slab = wide - 2.0 * (LAUNCHER_EDGE + LIST_INSET);
+    let shown = [(CLOCK, 3), (WEATHER, 6), (NOW_PLAYING, 3)].map(|(id, units)| RowCard {
+        id: id.to_string(),
+        units,
+    });
+    let widths = RowDrag::widths(None, &shown);
+    let tiles: Vec<(RowCard, Div)> = shown
+        .iter()
+        .map(|card| {
+            let units = drawn_units(f32::from(card.units), slab);
+            let tile = cards::surface(&inks, false).children(inside(
+                view,
+                &card.id,
+                units,
+                true,
+                (&inks, &colours),
+                &icons,
+            ));
+            (card.clone(), tile)
+        })
+        .collect();
+    view.icons = icons.into_inner();
+    div()
+        .debug_selector(|| "launcher-portrait".to_string())
+        .w(px(wide))
+        .rounded(px(WINDOW_RADIUS))
+        .bg(colours.fill)
+        .border_1()
+        .border_color(colours.hairline_strong)
+        .shadow(popover_shadow(&colours))
+        .flex()
+        .flex_col()
+        .pb(px(LIST_INSET))
+        .child(search_bar(&colours))
+        .child(cards::row(tiles, &widths, slab, |at| {
+            div().id(("portrait-gap", at))
+        }))
+}
+
+/// `ids` drawn as the row would draw each, a press putting it in or taking it out.
+fn offers(
     view: &SettingsView,
+    ids: &[String],
     across: f32,
     icons: &RefCell<Icons>,
     cx: &mut Context<SettingsView>,
 ) -> Div {
-    let two = across >= TWO_COLUMNS_FROM;
-    let each = if two {
+    let each = if across >= TWO_COLUMNS_FROM {
         (across - OFFER_GAP) / 2.0
     } else {
         across
@@ -1076,10 +1130,32 @@ fn gallery_with(
         .map(|card| card.id)
         .collect();
     let full = in_row.len() >= MOST_CARDS;
-    let offers = offered(&view.panels.installed_widgets)
-        .into_iter()
-        .map(|id| offer(view, &id, each, in_row.contains(&id), full, icons, cx))
+    let drawn = ids
+        .iter()
+        .map(|id| offer(view, id, each, in_row.contains(id), full, icons, cx))
         .collect::<Vec<_>>();
+    div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .gap(px(OFFER_GAP))
+        .children(drawn)
+}
+
+fn gallery_with(
+    view: &SettingsView,
+    across: f32,
+    icons: &RefCell<Icons>,
+    cx: &mut Context<SettingsView>,
+) -> Div {
+    let full = view.prefs.widgets.row_or_pins().len() >= MOST_CARDS;
+    let offers = offers(
+        view,
+        &offered(&view.panels.installed_widgets),
+        across,
+        icons,
+        cx,
+    );
     let words: SharedString = if full {
         FULL.into()
     } else {
@@ -1089,12 +1165,7 @@ fn gallery_with(
     section_bare(
         "All widgets",
         Some(words),
-        div()
-            .w_full()
-            .flex()
-            .flex_wrap()
-            .gap(px(OFFER_GAP))
-            .children(offers),
+        offers,
         &t,
     )
     .child(

@@ -1,5 +1,4 @@
-//! Headless GPUI tests for Wave 4A: Window Switcher, First-Run Welcome, KeySheet,
-//! standalone Note window, and floating Dictation pill.
+//! Headless GPUI tests for Wave 4A: Window Switcher, standalone Note window, and floating Dictation pill.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -9,11 +8,9 @@ use flashrail_core::bus::Bus;
 use flashrail_core::dictation::panel::{
     DictationBands, DictationHidden, DictationStatus, PanelStatus,
 };
-use flashrail_core::keysheet::{KeyLine, KeySection, OPENING};
 use flashrail_core::launcher::rows::Row;
 use flashrail_core::preferences::Appearance;
 use flashrail_core::presenter::{Look, Summon};
-use flashrail_core::welcome::{greeting, Does, Facts};
 use flashrail_native::ui::brain::{BrainCall, FakeBrain};
 use flashrail_native::ui::dictation::{DictationEvents, DictationView, COUNT};
 use flashrail_native::ui::launcher::LauncherMode;
@@ -92,77 +89,6 @@ fn switcher_searches_previews_focuses_and_forgets_on_escape(cx: &mut TestAppCont
     launcher.pressed("escape");
     launcher.cx.run_until_parked();
     assert!(launcher.calls().contains(&BrainCall::ForgetWindowPreviews));
-}
-
-#[gpui::test]
-fn welcome_opens_keysheet_and_finishes_to_root(cx: &mut TestAppContext) {
-    let brain = Arc::new(FakeBrain::new());
-    let sample = greeting(&Facts {
-        windows_key: true,
-        summon: "Alt+Space",
-        summon_taken: false,
-        tray: true,
-        roots: vec!["C:\\Users\\Test".into()],
-    });
-    let show_keys_idx = sample
-        .steps
-        .iter()
-        .position(|s| s.does == Does::ShowKeys)
-        .expect("welcome includes ShowKeys step");
-    let finish_idx = sample
-        .steps
-        .iter()
-        .position(|s| s.does == Does::Finish)
-        .expect("welcome includes Finish step");
-
-    brain.set_welcome(Some(sample));
-    brain.set_key_sheet(vec![KeySection {
-        title: OPENING,
-        keys: vec![KeyLine {
-            chord: "Win".into(),
-            does: "Open FlashRail".into(),
-            changed: false,
-            contested: false,
-            refused: false,
-        }],
-    }]);
-    let mut launcher = open_over(cx, brain);
-
-    let view = launcher.view.clone();
-    launcher.cx.update(|window, cx| {
-        view.update(cx, |v, cx| v.summoned_for(&Summon::Welcome, window, cx))
-    });
-    launcher.cx.run_until_parked();
-    assert!(launcher.view.read_with(launcher.cx, |v, _| matches!(
-        v.mode(),
-        LauncherMode::Welcome(s) if s.welcome.is_some()
-    )));
-
-    for _ in 0..show_keys_idx {
-        launcher.pressed("down");
-    }
-    launcher.pressed("enter");
-    launcher.cx.run_until_parked();
-    assert!(launcher.view.read_with(launcher.cx, |v, _| matches!(
-        v.mode(),
-        LauncherMode::KeySheet(s) if !s.sections.is_empty() && s.return_to_welcome.is_some()
-    )));
-
-    launcher.pressed("escape");
-    launcher.cx.run_until_parked();
-    assert!(launcher.view.read_with(launcher.cx, |v, _| matches!(
-        v.mode(),
-        LauncherMode::Welcome(s) if s.welcome.is_some() && s.selected == show_keys_idx
-    )));
-
-    for _ in show_keys_idx..finish_idx {
-        launcher.pressed("down");
-    }
-    launcher.pressed("enter");
-    launcher.cx.run_until_parked();
-    assert!(launcher
-        .view
-        .read_with(launcher.cx, |v, _| matches!(v.mode(), LauncherMode::Root)));
 }
 
 #[gpui::test]

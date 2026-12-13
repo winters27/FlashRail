@@ -22,7 +22,8 @@
 //! Every decision here is about words, and words are the part worth pinning
 //! down with a test. `greeting` takes facts and returns prose, so "a refused
 //! key is never something the welcome tells you to press" is an assertion
-//! rather than a hope. The window draws what comes back and decides nothing.
+//! rather than a hope. The window draws what comes back (its
+//! `Shortcut` step, `ui/settings/onboarding.rs`) and decides nothing.
 
 use serde::Serialize;
 
@@ -31,37 +32,6 @@ use serde::Serialize;
 pub struct Said {
     pub headline: String,
     pub body: String,
-}
-
-/// What choosing a row on the welcome does.
-///
-/// Every one of these is something the launcher can already do. There is no
-/// second action framework here and nothing this can run that is not reachable
-/// another way, which is rule 15: a welcome is a shortcut to existing
-/// behaviour, not a place where new behaviour hides.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Does {
-    /// Open Settings on the row that sets the key that opens Flashrail.
-    ChooseKey,
-    /// Open Settings on the folders file search covers.
-    ChooseFolders,
-    /// Show every key Flashrail answers to.
-    ShowKeys,
-    /// Put the welcome away and search.
-    Finish,
-}
-
-/// One row of the welcome: what it offers, and what pressing Enter does.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Step {
-    /// Stable, so the row keyed by it is the row that changes when the welcome
-    /// is asked again after somebody has fixed something.
-    pub id: &'static str,
-    pub title: String,
-    pub subtitle: String,
-    pub does: Does,
 }
 
 /// The whole welcome, as the window draws it.
@@ -77,8 +47,6 @@ pub struct Welcome {
     pub summon_taken: bool,
     /// What the icon in the notification area is.
     pub tray: Said,
-    /// Things worth doing now, in the order they matter.
-    pub steps: Vec<Step>,
 }
 
 /// What the machine says about itself, which is all this decides from.
@@ -97,8 +65,6 @@ pub struct Facts<'a> {
     pub summon_taken: bool,
     /// Whether the icon in the notification area is on.
     pub tray: bool,
-    /// The folders Flashrail indexes itself, as they would be shown.
-    pub roots: Vec<String>,
 }
 
 /// The words of the welcome, for one particular machine on one particular day.
@@ -116,16 +82,14 @@ pub fn greeting(facts: &Facts<'_>) -> Welcome {
         opening,
         summon_taken: taken,
         tray: tray(facts.tray),
-        steps: steps(facts, if facts.windows_key { "Win" } else { chord }, taken),
     }
 }
 
 /// How Flashrail is opened when the Windows key does it.
 fn windows_key_opening() -> Said {
     Said {
-        headline: "Tap the Windows key to open Flashrail".to_string(),
-        body: "Tap it again to put Flashrail away. Win + E, Win + R and every other Windows key \
-               shortcut still work as they always have."
+        headline: "Tap the Windows key to open FlashRail".to_string(),
+        body: "Tap it again to put it away. Win + E, Win + R and the rest still work as always."
             .to_string(),
     }
 }
@@ -138,8 +102,8 @@ fn windows_key_opening() -> Said {
 fn opening(chord: &str, taken: bool) -> Said {
     if chord.is_empty() {
         return Said {
-            headline: "No key opens Flashrail yet".to_string(),
-            body: "Choose one below and Flashrail is one press away from wherever you are."
+            headline: "No key opens FlashRail yet".to_string(),
+            body: "Choose one below and FlashRail is one press away from wherever you are."
                 .to_string(),
         };
     }
@@ -150,19 +114,18 @@ fn opening(chord: &str, taken: bool) -> Said {
     // should know where to look.
     if taken {
         return Said {
-            headline: format!("Press {chord} to open Flashrail"),
+            headline: format!("Press {chord} to open FlashRail"),
             body: format!(
-                "Another program had already asked Windows for {chord}, so Flashrail takes it \
-                 through its own keyboard hook instead, ahead of that program. If the key \
-                 does nothing, choose a different one below."
+                "Another program has {chord} too, so FlashRail takes it first, through its own \
+                 keyboard hook. If the key does nothing, choose a different one below."
             ),
         };
     }
 
     Said {
-        headline: format!("Press {chord} to open Flashrail"),
-        body: "Press it again to put Flashrail away. There is no taskbar button, so Flashrail stays out \
-               of the way until you ask for it."
+        headline: format!("Press {chord} to open FlashRail"),
+        body: "Press it again to put it away. FlashRail has no taskbar button, so it stays out of \
+               the way until you ask for it."
             .to_string(),
     }
 }
@@ -175,104 +138,16 @@ fn opening(chord: &str, taken: bool) -> Said {
 fn tray(shown: bool) -> Said {
     if shown {
         return Said {
-            headline: "The icon in the notification area is Flashrail".to_string(),
-            body: "Click it to open the launcher and right click it for a menu. Its label is \
-                   also where Flashrail says so when something it tried to do did not work."
-                .to_string(),
+            headline: "FlashRail's icon is in the notification area".to_string(),
+            body: "Click it to open the launcher, or right click it for a menu.".to_string(),
         };
     }
 
     Said {
-        headline: "Flashrail has no icon anywhere".to_string(),
+        headline: "FlashRail has no icon anywhere".to_string(),
         body: "The notification area icon is turned off, so a key is the only way in and \
-               nothing on screen says Flashrail is running."
+               nothing on screen says FlashRail is running."
             .to_string(),
-    }
-}
-
-/// The rows, in the order somebody needs them.
-///
-/// A way in comes first when there is not one, because nothing below it can be
-/// reached until that is fixed.
-fn steps(facts: &Facts<'_>, chord: &str, taken: bool) -> Vec<Step> {
-    let mut steps = Vec::new();
-
-    if taken || chord.is_empty() {
-        steps.push(Step {
-            id: "key",
-            title: if taken {
-                "Choose a key that is free".to_string()
-            } else {
-                "Choose the key that opens Flashrail".to_string()
-            },
-            subtitle: "Settings opens on the row that sets it, and the new key takes effect \
-                       straight away."
-                .to_string(),
-            does: Does::ChooseKey,
-        });
-    }
-
-    steps.push(folders(&facts.roots));
-
-    steps.push(Step {
-        id: "keys",
-        title: "See every key Flashrail answers to".to_string(),
-        // Rather than printing them here. A list on this page would be a list
-        // to keep up to date, and the reference is built from the keys that
-        // actually run.
-        subtitle: "Built from the keys that really are bound, so nothing on it is a key that \
-                   does nothing."
-            .to_string(),
-        does: Does::ShowKeys,
-    });
-
-    steps.push(Step {
-        id: "start",
-        title: "Start searching".to_string(),
-        subtitle: "Escape does the same.".to_string(),
-        does: Does::Finish,
-    });
-
-    steps
-}
-
-/// What Flashrail indexes of its own, and where to change it.
-fn folders(roots: &[String]) -> Step {
-    if roots.is_empty() {
-        return Step {
-            id: "folders",
-            title: "Choose what Flashrail searches".to_string(),
-            subtitle:
-                "Flashrail is not indexing any folders of its own yet, so typing a file name \
-                       finds nothing."
-                    .to_string(),
-            does: Does::ChooseFolders,
-        };
-    }
-
-    let verb = if roots.len() == 1 { "is" } else { "are" };
-    Step {
-        id: "folders",
-        title: "Choose which folders Flashrail searches".to_string(),
-        subtitle: format!(
-            "{} {verb} indexed to start with. Add more, or point Flashrail somewhere else, in Settings.",
-            listed(roots)
-        ),
-        does: Does::ChooseFolders,
-    }
-}
-
-/// One, two or many folders, written the way a sentence would write them.
-///
-/// A raw debug list of paths in the middle of a sentence reads as a fault
-/// rather than as an answer, and a home folder is one path on nearly every
-/// machine, so the common case is the short one.
-fn listed(roots: &[String]) -> String {
-    match roots {
-        [] => String::new(),
-        [one] => one.clone(),
-        [one, two] => format!("{one} and {two}"),
-        [one, rest @ ..] => format!("{one} and {} more", rest.len()),
     }
 }
 
@@ -299,7 +174,6 @@ mod tests {
             summon: "Alt+Space",
             summon_taken: false,
             tray: true,
-            roots: vec![r"C:\Users\someone".to_string()],
         }
     }
 
@@ -316,18 +190,11 @@ mod tests {
             });
             assert_eq!(
                 welcome.opening.headline,
-                "Tap the Windows key to open Flashrail"
+                "Tap the Windows key to open FlashRail"
             );
             assert!(
                 !welcome.summon_taken,
                 "{summon:?}: a refused chord marked the line"
-            );
-            assert!(
-                welcome
-                    .steps
-                    .iter()
-                    .all(|step| step.does != Does::ChooseKey),
-                "{summon:?}: the welcome asked for a key with the Windows key working"
             );
         }
     }
@@ -337,22 +204,13 @@ mod tests {
     /// The assertions below are about what a reader is told, and a reader does
     /// not know which field a sentence came out of.
     fn everything_said(welcome: &Welcome) -> String {
-        let mut text = format!(
+        format!(
             "{} {} {} {}",
             welcome.opening.headline,
             welcome.opening.body,
             welcome.tray.headline,
             welcome.tray.body
-        );
-
-        for step in &welcome.steps {
-            text.push(' ');
-            text.push_str(&step.title);
-            text.push(' ');
-            text.push_str(&step.subtitle);
-        }
-
-        text
+        )
     }
 
     /// **The one that matters.**
@@ -372,7 +230,7 @@ mod tests {
 
         assert!(
             said.contains("Press Alt+Space"),
-            "the key still opens Flashrail: {:?}",
+            "the key still opens FlashRail: {:?}",
             refused.opening
         );
         assert!(said.contains("keyboard hook"), "and the reader is told how");
@@ -400,24 +258,6 @@ mod tests {
         assert!(refused.summon_taken);
     }
 
-    /// And fixing it leads the list, because nothing below it can be reached.
-    #[test]
-    fn a_refused_key_puts_choosing_another_one_first() {
-        let refused = greeting(&Facts {
-            summon_taken: true,
-            ..facts()
-        });
-
-        assert_eq!(refused.steps[0].does, Does::ChooseKey);
-    }
-
-    /// A key that works needs no row about keys at all.
-    #[test]
-    fn a_key_that_works_is_not_a_thing_to_go_and_fix() {
-        let works = greeting(&facts());
-        assert!(!works.steps.iter().any(|step| step.does == Does::ChooseKey));
-    }
-
     /// An empty key is not a refused one, and the two do not read the same.
     ///
     /// "Alt+Space belongs to another application" with no key set would name a
@@ -431,9 +271,8 @@ mod tests {
             ..facts()
         });
 
-        assert_eq!(none.opening.headline, "No key opens Flashrail yet");
+        assert_eq!(none.opening.headline, "No key opens FlashRail yet");
         assert!(!none.summon_taken, "an empty key cannot have been taken");
-        assert_eq!(none.steps[0].does, Does::ChooseKey);
     }
 
     /// The tray is explained, and what it says depends on whether it is there.
@@ -448,93 +287,6 @@ mod tests {
         });
         assert_ne!(hidden.tray, shown.tray);
         assert!(hidden.tray.headline.contains("no icon"));
-    }
-
-    /// Nothing on the welcome installs anything.
-    ///
-    /// The row this replaces used to run `winget install voidtools.Everything`
-    /// while its subtitle talked about Flashrail's own index, so choosing it opened
-    /// a console installing software the row never mentioned. A first run is
-    /// the last screen that should be able to do that.
-    #[test]
-    fn no_row_offers_to_install_anything() {
-        let welcome = greeting(&facts());
-        let said = everything_said(&welcome).to_lowercase();
-        assert!(!said.contains("install"), "{said}");
-    }
-
-    /// The folders row names what is indexed rather than claiming in general.
-    #[test]
-    fn the_folders_row_names_what_is_actually_indexed() {
-        let one = greeting(&facts());
-        let row = one
-            .steps
-            .iter()
-            .find(|step| step.id == "folders")
-            .expect("a row about folders");
-
-        assert!(row.subtitle.contains(r"C:\Users\someone"), "{row:?}");
-
-        let none = greeting(&Facts {
-            roots: Vec::new(),
-            ..facts()
-        });
-        let row = none
-            .steps
-            .iter()
-            .find(|step| step.id == "folders")
-            .expect("a row about folders");
-
-        assert!(row.subtitle.contains("not indexing any folders"), "{row:?}");
-    }
-
-    #[test]
-    fn several_folders_are_a_sentence_rather_than_a_list() {
-        assert_eq!(listed(&[]), "");
-        assert_eq!(listed(&["a".to_string()]), "a");
-        assert_eq!(listed(&["a".to_string(), "b".to_string()]), "a and b");
-        assert_eq!(
-            listed(&["a".to_string(), "b".to_string(), "c".to_string()]),
-            "a and 2 more"
-        );
-    }
-
-    /// Every row does something, and leaving is one of them.
-    ///
-    /// A read-only line in a list somebody is arrowing through is a row that
-    /// swallows Enter, which reads as the launcher having stopped responding.
-    #[test]
-    fn every_row_does_something_and_the_last_one_leaves() {
-        let welcome = greeting(&facts());
-        assert!(!welcome.steps.is_empty());
-        assert_eq!(
-            welcome.steps.last().map(|step| step.does),
-            Some(Does::Finish)
-        );
-    }
-
-    /// Two rows with one id would blank the whole list.
-    ///
-    /// The window keys the rows by id, and a duplicate key in a keyed `{#each}`
-    /// throws rather than drawing twice, so the welcome would render as
-    /// nothing at all.
-    #[test]
-    fn no_two_rows_share_an_id() {
-        for taken in [true, false] {
-            for roots in [Vec::new(), vec!["one".to_string()]] {
-                let welcome = greeting(&Facts {
-                    summon_taken: taken,
-                    roots: roots.clone(),
-                    ..facts()
-                });
-
-                let mut ids: Vec<&str> = welcome.steps.iter().map(|step| step.id).collect();
-                let count = ids.len();
-                ids.sort_unstable();
-                ids.dedup();
-                assert_eq!(ids.len(), count, "{ids:?}");
-            }
-        }
     }
 
     /// The settings window is not opened over the top of the welcome.

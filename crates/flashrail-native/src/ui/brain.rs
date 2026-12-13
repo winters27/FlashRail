@@ -369,11 +369,6 @@ pub trait Brain: Send + Sync + 'static {
     /// Drops cached switcher window thumbnails.
     fn forget_window_previews(&self);
 
-    /// First-run welcome prose built from real hotkey registration facts.
-    fn welcome(
-        &self,
-        again: bool,
-    ) -> Answer<Result<Option<flashrail_core::welcome::Welcome>, String>>;
     /// Live keyboard shortcut reference assembled from registered bindings.
     fn key_sheet(&self) -> Answer<Result<Vec<flashrail_core::keysheet::KeySection>, String>>;
 
@@ -1853,20 +1848,6 @@ impl Brain for CoreBrain {
         flashrail_core::commands::search::forget_previews(self.0);
     }
 
-    fn welcome(
-        &self,
-        again: bool,
-    ) -> Answer<Result<Option<flashrail_core::welcome::Welcome>, String>> {
-        let core = self.0;
-        let work = core.run(flashrail_core::commands::settings::welcome(core, again));
-        Box::pin(async move {
-            work.await
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| Err(STOPPING.to_string()))
-        })
-    }
-
     fn key_sheet(&self) -> Answer<Result<Vec<flashrail_core::keysheet::KeySection>, String>> {
         let core = self.0;
         let work = core.run(flashrail_core::commands::settings::keyboard_reference(core));
@@ -2226,7 +2207,6 @@ pub enum BrainCall {
     SearchWindows(String),
     WindowPreview(String),
     ForgetWindowPreviews,
-    Welcome(bool),
     KeySheet,
     ActivateHandler(String, String, Option<serde_json::Value>),
     PerformBuiltin(String, String, serde_json::Value),
@@ -2336,7 +2316,6 @@ pub struct FakeBrain {
     store_windows_only: Mutex<bool>,
     switcher_windows: Mutex<Vec<Row>>,
     window_previews: Mutex<std::collections::HashMap<String, Vec<u8>>>,
-    welcome_data: Mutex<Option<flashrail_core::welcome::Welcome>>,
     key_sheet_data: Mutex<Vec<flashrail_core::keysheet::KeySection>>,
     ext_assets: Mutex<std::collections::HashMap<String, (Vec<u8>, String)>>,
     ext_remote_images: Mutex<std::collections::HashMap<String, (Vec<u8>, String)>>,
@@ -2443,7 +2422,6 @@ impl Default for FakeBrain {
             store_windows_only: Mutex::new(true),
             switcher_windows: Mutex::new(Vec::new()),
             window_previews: Mutex::new(std::collections::HashMap::new()),
-            welcome_data: Mutex::new(None),
             key_sheet_data: Mutex::new(Vec::new()),
             ext_assets: Mutex::new(std::collections::HashMap::new()),
             ext_remote_images: Mutex::new(std::collections::HashMap::new()),
@@ -2489,11 +2467,6 @@ impl FakeBrain {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(id.into(), png);
-    }
-
-    /// Sets the first-run welcome returned by [`FakeBrain::welcome`].
-    pub fn set_welcome(&self, welcome: Option<flashrail_core::welcome::Welcome>) {
-        *self.welcome_data.lock().unwrap_or_else(|p| p.into_inner()) = welcome;
     }
 
     /// Sets the keyboard reference sections returned by [`FakeBrain::key_sheet`].
@@ -4224,19 +4197,6 @@ impl Brain for FakeBrain {
 
     fn forget_window_previews(&self) {
         self.record(BrainCall::ForgetWindowPreviews);
-    }
-
-    fn welcome(
-        &self,
-        again: bool,
-    ) -> Answer<Result<Option<flashrail_core::welcome::Welcome>, String>> {
-        self.record(BrainCall::Welcome(again));
-        let data = self
-            .welcome_data
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        Box::pin(std::future::ready(Ok(data)))
     }
 
     fn key_sheet(&self) -> Answer<Result<Vec<flashrail_core::keysheet::KeySection>, String>> {

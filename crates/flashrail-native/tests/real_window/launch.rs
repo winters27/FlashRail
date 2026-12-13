@@ -389,9 +389,10 @@ pub fn a_restart_manager_shutdown_ends_the_pair_and_starts_nothing() {
     drop(front);
 }
 
-/// Puts a fresh pair at rest: a fresh test instance's first start welcomes with the launcher in
-/// front, the start's reads end on another thread in either order with it, and the case's window
-/// then takes the keyboard back, which puts the launcher away, until no window of the app shows.
+/// Puts a fresh pair at rest: a fresh test instance's first start welcomes in a window of its own
+/// in front, the start's reads end on another thread in either order with it, and the case's
+/// window then takes the keyboard back and the welcome is closed, until no window of the app
+/// shows.
 fn to_rest(copy: &Copy, front: &crate::front::Front, app: u32) {
     assert!(
         within(CAP, || in_front_of(app)),
@@ -400,6 +401,9 @@ fn to_rest(copy: &Copy, front: &crate::front::Front, app: u32) {
     copy.wait_app_log("the start's reads are done");
     if let Err(why) = front.retake(crate::front::BOUND) {
         panic!("the case's window did not come back in front: {why}");
+    }
+    for shown in visible_windows_of(app) {
+        close(shown);
     }
     assert!(
         within(CAP, || visible_windows_of(app).is_empty()),
@@ -455,6 +459,21 @@ fn in_front_of(pid: u32) -> bool {
         GetWindowThreadProcessId(front, Some(&mut owner));
         owner == pid && IsWindowVisible(front).as_bool()
     }
+}
+
+/// Asks the window to close, as its own close button does.
+fn close(window: isize) {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    // SAFETY: posts a message to a top-level window; one already gone is refused.
+    let _ = unsafe {
+        PostMessageW(
+            Some(HWND(window as *mut c_void)),
+            WM_CLOSE,
+            WPARAM(0),
+            LPARAM(0),
+        )
+    };
 }
 
 /// The top-level windows of process `pid` that are visible and that Windows draws (not cloaked).

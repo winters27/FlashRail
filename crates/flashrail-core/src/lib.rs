@@ -1147,12 +1147,9 @@ impl FirstRun {
     /// Whether a welcome is owed, and takes it if one is.
     ///
     /// False while the summon key has not been asked for: not "no welcome",
-    /// but "not yet", and the window asks again when Rust says the launcher
-    /// was opened for this.
+    /// but "not yet".
     ///
-    /// Taken rather than read, so the welcome is handed over once. The window
-    /// asks on mount and on the event, and only one of those two should put a
-    /// welcome on screen.
+    /// Taken rather than read, so the welcome is handed over once.
     pub fn take(&self) -> bool {
         use std::sync::atomic::Ordering;
 

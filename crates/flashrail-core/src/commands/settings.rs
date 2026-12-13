@@ -1431,35 +1431,17 @@ pub async fn reference_sections(
 /// open somebody's first minute with Flashrail by telling them to press a key that
 /// does nothing.
 ///
-/// ## Why `None` is not "no welcome"
-///
-/// Tauri creates the launcher's window before the `setup` hook that registers
-/// that key, so this can be called before the answer exists. `None` then means
-/// "not yet": the window asks on mount and again when Rust says the launcher
-/// was opened for this, and `FirstRun` hands the welcome to whichever of those
-/// arrives second.
-///
-/// `again` is for a welcome that is already on screen. The rows offer to fix
-/// the very things the words above them describe, so coming back from Settings
-/// with a working key should not leave the page still saying it is taken.
-pub async fn welcome(
-    core: &'static crate::core::Core,
-    again: bool,
-) -> Result<Option<crate::welcome::Welcome>, String> {
+/// `None` is "not yet": the key has not been offered to Windows, so nothing is
+/// known of it. The welcome asks as it opens and again whenever a preference
+/// changes, since the key is chosen on the page that says these words.
+pub async fn welcome(core: &'static crate::core::Core) -> Option<crate::welcome::Welcome> {
     let (first, prefs) = (&core.first_run, &core.prefs);
 
     if !first.answerable() {
-        return Ok(None);
+        return None;
     }
 
-    // Taken exactly once, and only when this is the question that puts a
-    // welcome on screen. Refreshing one that is already up must not consume
-    // anything, and must not depend on there being anything left to consume.
-    if !again && !first.take() {
-        return Ok(None);
-    }
-
-    let (windows_key, summon, tray, roots) = {
+    let (windows_key, summon, tray) = {
         let current = prefs.inner.lock().await;
         let summon: String = current
             .hotkey
@@ -1471,23 +1453,18 @@ pub async fn welcome(
             current.hotkey.windows_key(),
             summon,
             current.general.show_in_tray,
-            current.files.indexed_roots(),
         )
     };
 
     let conflicts: &crate::HotkeyConflicts = &core.hotkeys.conflicts;
     let summon_taken = conflicts.all().iter().any(|key| key == &summon);
 
-    Ok(Some(crate::welcome::greeting(&crate::welcome::Facts {
+    Some(crate::welcome::greeting(&crate::welcome::Facts {
         windows_key,
         summon: &summon,
         summon_taken,
         tray,
-        roots: roots
-            .iter()
-            .map(|root| root.display().to_string())
-            .collect(),
-    })))
+    }))
 }
 
 /// The terminal profiles this machine offers.

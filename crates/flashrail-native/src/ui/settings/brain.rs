@@ -153,6 +153,10 @@ pub trait SettingsBrain: Send + Sync + 'static {
     fn ai_usage(&self) -> Answer<Vec<Usage>>;
     fn ai_usage_reset(&self, provider: String) -> Answer<Vec<Usage>>;
     fn open_ask(&self) -> Answer<Result<(), String>>;
+    /// How FlashRail is opened and where its icon is, once Windows has answered for the key.
+    fn welcome(&self) -> Answer<Option<flashrail_core::welcome::Welcome>>;
+    /// Puts the launcher on screen, on `command` if one is named.
+    fn open_launcher(&self, command: Option<String>);
     /// Whether the native shell can actually open the AI Chat window (`Window::Ask`).
     fn can_open_ask(&self) -> bool {
         false
@@ -598,6 +602,16 @@ impl SettingsBrain for CoreSettingsBrain {
         let work =
             self.blocking(move |core| flashrail_core::commands::ai::ai_usage_reset(core, provider));
         Box::pin(async move { work.await.unwrap_or_default() })
+    }
+
+    fn welcome(&self) -> Answer<Option<flashrail_core::welcome::Welcome>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::settings::welcome(core));
+        Box::pin(async move { work.await.ok().flatten().flatten() })
+    }
+
+    fn open_launcher(&self, command: Option<String>) {
+        flashrail_core::summon::show_with(self.0, command);
     }
 
     fn open_ask(&self) -> Answer<Result<(), String>> {
@@ -1215,6 +1229,7 @@ pub enum SettingsCall {
     EndHotkeyCapture(u64),
     InstallLocalDictation(String),
     StopLocalDictationInstall,
+    OpenLauncher(Option<String>),
 }
 
 /// Mutable in-memory state behind [`FakeSettingsBrain`].
@@ -1785,6 +1800,23 @@ impl SettingsBrain for FakeSettingsBrain {
 
     fn ai_usage_reset(&self, _provider: String) -> Answer<Vec<Usage>> {
         Box::pin(std::future::ready(Vec::new()))
+    }
+
+    fn welcome(&self) -> Answer<Option<flashrail_core::welcome::Welcome>> {
+        let said = self.with_state(|s| {
+            let chord = s.prefs.hotkey.open_chords().next().unwrap_or_default();
+            flashrail_core::welcome::greeting(&flashrail_core::welcome::Facts {
+                windows_key: s.prefs.hotkey.windows_key(),
+                summon: chord,
+                summon_taken: s.conflicts.iter().any(|taken| taken == chord),
+                tray: s.prefs.general.show_in_tray,
+            })
+        });
+        Box::pin(std::future::ready(Some(said)))
+    }
+
+    fn open_launcher(&self, command: Option<String>) {
+        self.with_state(|s| s.calls.push(SettingsCall::OpenLauncher(command)));
     }
 
     fn open_ask(&self) -> Answer<Result<(), String>> {

@@ -146,7 +146,34 @@ pub fn settings_material() -> Material {
     }
 }
 
+/// The welcome's light: the broadest the house draws, at its full fringe.
+pub fn welcome_material() -> Material {
+    Material {
+        light: Light {
+            intensity: 0.30,
+            spread: 470.0,
+            falloff: 520.0,
+            ..MATERIAL.light
+        },
+        bottom_reflection: 0.0,
+        spectral_intensity: 0.56,
+        spectral_spread: 110.0,
+        grain_intensity: 0.10,
+        ..MATERIAL
+    }
+}
+
 impl SettingsTokens {
+    /// What the welcome's light falls on: the launcher's dark glass where there is such a light,
+    /// the window's own ground in the other themes.
+    pub fn welcome_ground(&self) -> Hsla {
+        match self.theme {
+            Theme::Spectral if self.frosted => hex_alpha(0x0E0E10, 0.90),
+            Theme::Spectral => hex(0x111113),
+            _ => self.window_bg,
+        }
+    }
+
     /// Derives all Settings visual tokens from the active [`Look`] and whether
     /// the OS backdrop is actually showing (`frosted`).
     pub fn of(look: &Look, frosted: bool) -> Self {

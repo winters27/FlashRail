@@ -1680,12 +1680,6 @@ impl Brain for Counting {
     fn forget_window_previews(&self) {
         self.inner.forget_window_previews()
     }
-    fn welcome(
-        &self,
-        again: bool,
-    ) -> Answer<Result<Option<flashrail_core::welcome::Welcome>, String>> {
-        self.inner.welcome(again)
-    }
     fn key_sheet(&self) -> Answer<Result<Vec<flashrail_core::keysheet::KeySection>, String>> {
         self.inner.key_sheet()
     }

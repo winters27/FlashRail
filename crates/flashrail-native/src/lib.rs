@@ -311,7 +311,6 @@ fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
                                 ui::launcher::LauncherMode::Store(_) => {
                                     view.store_preferences_changed(cx)
                                 }
-                                ui::launcher::LauncherMode::Welcome(_) => view.welcome_refresh(cx),
                                 ui::launcher::LauncherMode::LayoutPicker(_) => {
                                     view.layout_picker_refresh(cx)
                                 }

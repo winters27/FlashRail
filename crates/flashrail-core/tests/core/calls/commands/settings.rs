@@ -911,7 +911,7 @@ fn export_preferences() {
         .any(|call| matches!(call, Call::Dialog(_))));
 }
 
-/// No welcome until the summon key was asked for; then once, naming the key, and again on request.
+/// No words of welcome until the summon key was asked for; then they name the key.
 #[test]
 fn welcome() {
     let temp = crate::support::data_dir();
@@ -920,28 +920,17 @@ fn welcome() {
     let runtime = core.threads.handle();
 
     assert!(
-        matches!(runtime.block_on(settings::welcome(core, false)), Ok(None)),
+        runtime.block_on(settings::welcome(core)).is_none(),
         "not yet"
     );
     flashrail_core::hotkey_host::start(core, &flashrail_core::preferences::Preferences::default());
     built.shell.run_pending();
 
     let welcome = runtime
-        .block_on(settings::welcome(core, false))
-        .expect("read")
-        .expect("a first run is welcomed");
+        .block_on(settings::welcome(core))
+        .expect("Windows has answered for the key");
     assert!(!welcome.summon_taken);
-    assert!(
-        matches!(runtime.block_on(settings::welcome(core, false)), Ok(None)),
-        "handed over once"
-    );
-    assert!(
-        runtime
-            .block_on(settings::welcome(core, true))
-            .expect("read")
-            .is_some(),
-        "a welcome already on screen is refreshed"
-    );
+    assert!(welcome.opening.headline.contains("Windows key"));
 }
 
 /// Saves `change` over the core's preferences with every hotkey off.

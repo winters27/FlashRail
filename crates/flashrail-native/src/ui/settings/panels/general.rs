@@ -19,14 +19,21 @@ pub const KEY_SUMMON: &str = "general.summon";
 /// Key identifier used by the Window switcher hotkey `KeyRecorder`.
 pub const KEY_SWITCHER: &str = "general.switcher";
 
-/// Renders the General panel with all 13 `RowAnchor`s painted cleanly.
-pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>) -> Div {
+/// What the welcome asks about opening FlashRail, as this page asks it.
+pub(crate) fn opening_rows(
+    view: &SettingsView,
+    narrow: bool,
+    cx: &mut Context<SettingsView>,
+) -> Vec<AnyElement> {
+    let [windows_key, summon] = open_rows(view, narrow, cx);
+    vec![windows_key, summon, open_at_login(view, narrow, cx)]
+}
+
+fn open_at_login(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>) -> AnyElement {
     let t = view.tokens;
     let prefs = &view.prefs;
-
-    // ----------------------------------------------------------------- Startup
     let e_login = cx.entity().downgrade();
-    let open_at_login = view.row_anchor(
+    view.row_anchor(
         RowAnchor::GeneralOpenAtLogin,
         "Open at login",
         Some("Start FlashRail automatically when you sign in to Windows.".into()),
@@ -46,42 +53,18 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         .into_any_element(),
         narrow,
         false,
-    );
+    )
+    .into_any_element()
+}
 
-    let e_tray = cx.entity().downgrade();
-    let show_in_tray = view.row_anchor(
-        RowAnchor::GeneralShowInTray,
-        "Show in the system tray",
-        Some("Keep a FlashRail icon in the Windows notification area.".into()),
-        toggle(
-            "general-show-in-tray",
-            prefs.general.show_in_tray,
-            false,
-            &t,
-            move |next, _, cx| {
-                if let Some(v) = e_tray.upgrade() {
-                    v.update(cx, |view, cx| {
-                        view.update_prefs(|p| p.general.show_in_tray = next, cx);
-                    });
-                }
-            },
-        )
-        .into_any_element(),
-        narrow,
-        false,
-    );
-
-    let startup_section = section(
-        "Startup",
-        None,
-        vec![
-            open_at_login.into_any_element(),
-            show_in_tray.into_any_element(),
-        ],
-        &t,
-    );
-
-    // ----------------------------------------------------------------- Opening
+/// The Windows key, and the chord beside it.
+fn open_rows(
+    view: &SettingsView,
+    narrow: bool,
+    cx: &mut Context<SettingsView>,
+) -> [AnyElement; 2] {
+    let t = view.tokens;
+    let prefs = &view.prefs;
     let win_key_on = prefs.hotkey.windows_key();
     let current_chord = prefs.hotkey.open_chords().next().unwrap_or("").to_string();
     let summon_conflict = view.recorder_note_for(KEY_SUMMON).or_else(|| {
@@ -214,7 +197,55 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         narrow,
         false,
     );
+    [
+        windows_key_row.into_any_element(),
+        summon_row.into_any_element(),
+    ]
+}
 
+/// Renders the General panel with all 13 `RowAnchor`s painted cleanly.
+pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>) -> Div {
+    let t = view.tokens;
+    let prefs = &view.prefs;
+
+    // ----------------------------------------------------------------- Startup
+    let at_login = open_at_login(view, narrow, cx);
+    let e_tray = cx.entity().downgrade();
+    let show_in_tray = view.row_anchor(
+        RowAnchor::GeneralShowInTray,
+        "Show in the system tray",
+        Some("Keep a FlashRail icon in the Windows notification area.".into()),
+        toggle(
+            "general-show-in-tray",
+            prefs.general.show_in_tray,
+            false,
+            &t,
+            move |next, _, cx| {
+                if let Some(v) = e_tray.upgrade() {
+                    v.update(cx, |view, cx| {
+                        view.update_prefs(|p| p.general.show_in_tray = next, cx);
+                    });
+                }
+            },
+        )
+        .into_any_element(),
+        narrow,
+        false,
+    );
+
+    let startup_section = section(
+        "Startup",
+        None,
+        vec![
+            at_login,
+            show_in_tray.into_any_element(),
+        ],
+        &t,
+    );
+
+    // ----------------------------------------------------------------- Opening
+    let win_key_on = prefs.hotkey.windows_key();
+    let [windows_key_row, summon_row] = open_rows(view, narrow, cx);
     let switcher_recording = view
         .recording_key()
         .is_some_and(|r| r.key.as_ref() == KEY_SWITCHER);
@@ -437,8 +468,8 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         "Opening",
         Some("Shortcuts and behavior when summoning the launcher.".into()),
         vec![
-            windows_key_row.into_any_element(),
-            summon_row.into_any_element(),
+            windows_key_row,
+            summon_row,
             switcher_row.into_any_element(),
             double_tap_row.into_any_element(),
             dismiss_row.into_any_element(),

@@ -1205,12 +1205,8 @@ pub fn show_with(core: &'static Core, command: Option<String>) {
     });
 }
 
-/// Shows the launcher on the welcome, the first time Flashrail runs here.
-///
-/// The request is not the only way the view finds out, and it must not be.
-/// The view may still be loading when this is asked. It asks on its own as
-/// well, and `FirstRun` hands the welcome to whichever of the two arrives
-/// after the summon key has been registered.
+/// Shows the welcome, the first time Flashrail runs here: a window of its own, not the launcher,
+/// so it is still there after a look at something else.
 pub fn show_welcome(core: &'static Core) {
     core.shell.summon(Summon::Welcome);
 }

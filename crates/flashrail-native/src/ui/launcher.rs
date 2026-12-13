@@ -559,8 +559,7 @@ pub enum LauncherMode {
     Widgets(crate::ui::widgets::WidgetsBoardState),
     Store(crate::ui::store::StoreState),
     Switcher(crate::ui::switcher::SwitcherState),
-    Welcome(crate::ui::welcome::WelcomeState),
-    KeySheet(crate::ui::welcome::KeySheetState),
+    KeySheet(crate::ui::key_sheet::KeySheetState),
     Extension(Box<crate::ui::extension::ExtensionState>),
     Prompt(crate::ui::wave4c::PromptState),
     ScriptOutput(crate::ui::wave4c::ScriptOutputState),
@@ -1087,7 +1086,7 @@ impl LauncherView {
                             LauncherMode::Widgets(_) => {}
                             LauncherMode::Store(_) => view.store_query_changed(cx),
                             LauncherMode::Switcher(_) => view.switcher_query_changed(cx),
-                            LauncherMode::Welcome(_) | LauncherMode::KeySheet(_) => {}
+                            LauncherMode::KeySheet(_) => {}
                             LauncherMode::Extension(_) => view.extension_query_changed(cx),
                             LauncherMode::Prompt(_) => view.prompt_query_changed(cx),
                             LauncherMode::ScriptOutput(_) => {}
@@ -2100,9 +2099,6 @@ impl LauncherView {
                 return;
             }
         }
-        if self.key_sheet_return_to_welcome(cx) {
-            return;
-        }
         self.exit_subview_to_root(window, cx);
     }
 
@@ -2253,9 +2249,6 @@ impl LauncherView {
                     self.store_browse_now(false, cx);
                 }
             }
-            LauncherMode::Welcome(_) => {
-                self.welcome_refresh(cx);
-            }
             LauncherMode::FolderBrowse(_) => {
                 self.folder_browse_reload(None, cx);
             }
@@ -2280,10 +2273,6 @@ impl LauncherView {
         match request {
             flashrail_core::presenter::Summon::Switcher => {
                 self.open_switcher(window, cx);
-                return;
-            }
-            flashrail_core::presenter::Summon::Welcome => {
-                self.open_welcome(window, cx);
                 return;
             }
             flashrail_core::presenter::Summon::ActOn(objects) => {
@@ -2614,9 +2603,6 @@ impl LauncherView {
                     state.hovered_tile = None;
                     state.hovered_pin = None;
                     state.hovered_settings = false;
-                }
-                LauncherMode::Welcome(state) => {
-                    state.hovered = None;
                 }
                 LauncherMode::Extension(state) => {
                     state.actions_open = false;
@@ -6151,7 +6137,6 @@ impl LauncherView {
             LauncherMode::Widgets(_) => return self.widgets_key(&input, window, cx),
             LauncherMode::Store(_) => return self.store_key(&input, window, cx),
             LauncherMode::Switcher(_) => return self.switcher_key(&input, window, cx),
-            LauncherMode::Welcome(_) => return self.welcome_key(&input, window, cx),
             LauncherMode::KeySheet(_) => return self.key_sheet_key(&input, window, cx),
             LauncherMode::Extension(_) => return self.extension_key(&input, window, cx),
             LauncherMode::Prompt(_) => return self.prompt_key(&input, window, cx),
@@ -6292,7 +6277,7 @@ impl LauncherView {
             }
             KeyAction::Tab => self.tab_pressed(cx),
             KeyAction::KeySheet => {
-                self.open_key_sheet(false, window, cx);
+                self.open_key_sheet(window, cx);
             }
             KeyAction::PressHotkey(accelerator) => self.brain.press_hotkey(accelerator),
         }
@@ -8570,8 +8555,6 @@ impl LauncherView {
                 },
             ),
             LauncherMode::Switcher(_) => Some("Windows"),
-            LauncherMode::Welcome(_) => Some("Search"),
-            LauncherMode::KeySheet(s) if s.return_to_welcome.is_some() => Some("Welcome"),
             LauncherMode::KeySheet(_) => Some("Search"),
             LauncherMode::Extension(ext) => Some(if ext.nav_depth > 1 { "Back" } else { "Search" }),
             LauncherMode::Prompt(p) => Some(p.kind.crumb_label()),
@@ -8590,7 +8573,7 @@ impl LauncherView {
             LauncherMode::Widgets(_) => None,
             LauncherMode::Store(_) => Some(self.render_store_header_right(colours, cx)),
             LauncherMode::Switcher(_) => Some(self.render_switcher_header_right(&colours, cx)),
-            LauncherMode::Welcome(_) | LauncherMode::KeySheet(_) => None,
+            LauncherMode::KeySheet(_) => None,
             LauncherMode::Extension(_) => Some(self.render_extension_header_right(&colours, cx)),
             LauncherMode::FolderBrowse(_) => Some(self.draw_folder_browse_header_controls(cx)),
             LauncherMode::Prompt(_)
@@ -8608,7 +8591,6 @@ impl LauncherView {
             LauncherMode::Widgets(_) => Some(self.render_widgets_board(colours, cx)),
             LauncherMode::Store(_) => Some(self.render_store(viewport, colours, cx)),
             LauncherMode::Switcher(_) => Some(self.render_switcher(viewport, &colours, window, cx)),
-            LauncherMode::Welcome(_) => Some(self.render_welcome(viewport, &colours, cx)),
             LauncherMode::KeySheet(_) => Some(self.render_key_sheet(viewport, &colours, cx)),
             LauncherMode::Extension(_) => {
                 Some(self.render_extension(viewport, window_width, &colours, window, cx))
@@ -8625,7 +8607,6 @@ impl LauncherView {
             LauncherMode::Emoji(_) => Some(self.draw_emoji_chin(cx)),
             LauncherMode::Clipboard(_) => Some(self.draw_clipboard_chin(cx)),
             LauncherMode::Switcher(_) => Some(self.render_switcher_chin(&colours, cx)),
-            LauncherMode::Welcome(_) => Some(self.render_welcome_chin(&colours, cx)),
             LauncherMode::KeySheet(_) => Some(self.render_key_sheet_chin(&colours, cx)),
             LauncherMode::Extension(_) => Some(self.render_extension_chin(&colours, cx)),
             LauncherMode::FolderBrowse(_) => Some(self.draw_folder_browse_chin(cx)),
@@ -8775,7 +8756,6 @@ impl LauncherView {
                             LauncherMode::Store(s) if s.opened.is_some() => {
                                 Some("Extension details".to_string())
                             }
-                            LauncherMode::Welcome(_) => Some("Welcome to FlashRail".to_string()),
                             LauncherMode::KeySheet(_) => Some("Keyboard shortcuts".to_string()),
                             LauncherMode::Extension(ext) => ext.static_header_title(),
                             LauncherMode::ScriptOutput(s) => Some(s.title.clone()),

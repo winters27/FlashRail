@@ -36,6 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 use crate::ui::drain::{place_window_between_updates, show_window_between_updates};
 use crate::ui::guard::polled;
 use crate::ui::settings::brain::FakeSettingsBrain;
+use crate::ui::settings::onboarding::{self, Step};
 use crate::ui::settings::search::{PanelId, RowAnchor};
 use crate::ui::settings::{open_settings_window, FocusZone, SettingsView};
 use crate::ui::theme;
@@ -414,7 +415,214 @@ const SHOTS: &[ShotSpec] = &[
         anchor: None,
         screenshot_more_open: false,
     },
+    ShotSpec {
+        name: "20a_welcome_dark",
+        panel: PanelId::Widgets,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 780,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "20p_welcome_opening_dark",
+        panel: PanelId::Widgets,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 780,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "20b_shortcut_dark",
+        panel: PanelId::Widgets,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 780,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "20c_look_dark",
+        panel: PanelId::Widgets,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 780,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "20d_widgets_dark",
+        panel: PanelId::Widgets,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 780,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "20e_more_dark",
+        panel: PanelId::Widgets,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 780,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "20f_shortcut_taken_dark",
+        panel: PanelId::Widgets,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 780,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "20g_widgets_city_dark",
+        panel: PanelId::Widgets,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 780,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "20h_welcome_narrow_dark",
+        panel: PanelId::Widgets,
+        theme: Theme::Spectral,
+        width: 640,
+        height: 640,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "20i_more_narrow_dark",
+        panel: PanelId::Widgets,
+        theme: Theme::Spectral,
+        width: 640,
+        height: 640,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "20j_welcome_light",
+        panel: PanelId::Widgets,
+        theme: Theme::FrostLight,
+        width: 1040,
+        height: 780,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "20k_shortcut_light",
+        panel: PanelId::Widgets,
+        theme: Theme::FrostLight,
+        width: 1040,
+        height: 780,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "20l_look_light",
+        panel: PanelId::Widgets,
+        theme: Theme::FrostLight,
+        width: 1040,
+        height: 780,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "20m_widgets_light",
+        panel: PanelId::Widgets,
+        theme: Theme::FrostLight,
+        width: 1040,
+        height: 780,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "20n_more_light",
+        panel: PanelId::Widgets,
+        theme: Theme::FrostLight,
+        width: 1040,
+        height: 780,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "20o_look_ember",
+        panel: PanelId::Widgets,
+        theme: Theme::Ember,
+        width: 1040,
+        height: 780,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
+    },
 ];
+
+/// The step of the welcome a capture shows, when it shows one.
+fn welcome_step(shot: &str) -> Option<Step> {
+    let shown = shot.strip_prefix("20")?;
+    Step::ALL.into_iter().find(|step| {
+        let name = match step {
+            Step::Welcome => "_welcome_",
+            Step::Shortcut => "_shortcut_",
+            Step::Look => "_look_",
+            Step::Widgets => "_widgets_",
+            Step::More => "_more_",
+        };
+        shown.contains(name)
+    })
+}
 
 /// Runs the standalone Settings visual screenshot capture pass and exits cleanly.
 pub fn run(args: &[OsString]) -> Result<(), String> {
@@ -595,6 +803,30 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                                 cx,
                             );
                             view.set_focus_zone_for_preview(want_focus, cx);
+                            if let Some(step) = welcome_step(shot_name) {
+                                let taken = shot_name.contains("taken");
+                                brain.with_state(|s| {
+                                    s.prefs.hotkey.open = if taken {
+                                        vec!["Alt+Space".into()]
+                                    } else {
+                                        vec!["Win".into(), "Alt+Space".into()]
+                                    };
+                                    s.conflicts = if taken {
+                                        vec!["Alt+Space".into()]
+                                    } else {
+                                        Vec::new()
+                                    };
+                                    view.prefs.hotkey = s.prefs.hotkey.clone();
+                                });
+                                if shot_name.contains("opening") {
+                                    onboarding::open(view, false, window, cx);
+                                } else {
+                                    onboarding::show(view, step, window, cx);
+                                }
+                                view.panels.widget_page.open = shot_name
+                                    .contains("city")
+                                    .then(|| flashrail_core::widgets::row::WORLD_CLOCK.to_string());
+                            }
                         });
                         window.refresh();
                     });

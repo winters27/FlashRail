@@ -2,6 +2,8 @@
 //! themes), Chroma, Font, Material (Backdrop / Depth / Glass / Visual Effects),
 //! and Window layout controls with live re-skinning.
 
+use std::rc::Rc;
+
 use flashrail_core::preferences::{Backdrop, Effects, InterfaceFont, SummonOn, Theme, WindowMode};
 use gpui_kit::{
     div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, ClickEvent, Context, Div,
@@ -10,8 +12,8 @@ use gpui_kit::{
 
 use crate::ui::guard::guard;
 use crate::ui::settings::controls::{
-    section, section_bare, segmented, select_trigger, slider, toggle, top_bevel_shadow,
-    SegmentedOption, SelectOption,
+    focus_ring_shadows, register_kbd_control, section, section_bare, segmented, select_trigger,
+    slider, toggle, top_bevel_shadow, SegmentedOption, SelectOption,
 };
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::tokens::{CONTROL_RADIUS, SECTION_RADIUS};
@@ -85,6 +87,7 @@ fn render_theme_card(
     view: &SettingsView,
     meta: &ThemeMeta,
     selected: bool,
+    named_only: bool,
     cx: &mut Context<SettingsView>,
 ) -> AnyElement {
     let t = view.tokens;
@@ -285,13 +288,15 @@ fn render_theme_card(
                             .text_color(t.text_primary)
                             .child(meta.name),
                     )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(t.text_secondary)
-                            .truncate()
-                            .child(meta.note),
-                    ),
+                    .when(!named_only, |words| {
+                        words.child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(t.text_secondary)
+                                .truncate()
+                                .child(meta.note),
+                        )
+                    }),
             )
             .when(selected, |this| {
                 this.child(
@@ -315,6 +320,95 @@ fn render_theme_card(
     .into_any_element()
 }
 
+/// The themes as the welcome offers them: the same cards by name, `columns` across, each one a
+/// stop for the keyboard.
+pub(crate) fn welcome_themes(
+    view: &SettingsView,
+    columns: usize,
+    cx: &mut Context<SettingsView>,
+) -> Div {
+    let t = view.tokens;
+    let chosen = view.prefs.appearance.theme;
+    let rows = THEME_CARDS.chunks(columns).map(|metas| {
+        let cards = metas.iter().map(|meta| {
+            let theme = meta.id;
+            let weak = cx.entity().downgrade();
+            let focused = register_kbd_control(
+                Some(Rc::new(move |_, cx| {
+                    let _ = weak.update(cx, |view, cx| {
+                        view.update_prefs(|p| p.appearance.theme = theme, cx)
+                    });
+                })),
+                None,
+            );
+            div()
+                .flex_1()
+                .min_w_0()
+                .rounded(px(SECTION_RADIUS))
+                .when(focused, |card| card.shadow(focus_ring_shadows(&t)))
+                .child(render_theme_card(view, meta, chosen == theme, true, cx))
+        });
+        div().w_full().flex().gap(px(12.0)).children(cards.collect::<Vec<_>>())
+    });
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .children(rows.collect::<Vec<_>>())
+}
+
+/// Whether the launcher opens whole or as its search bar.
+pub(crate) fn window_mode_row(
+    view: &SettingsView,
+    narrow: bool,
+    cx: &mut Context<SettingsView>,
+) -> Div {
+    let t = view.tokens;
+    let app = &view.prefs.appearance;
+    let mode_val = match app.window_mode {
+        WindowMode::Expanded => "expanded",
+        WindowMode::Compact => "compact",
+    };
+    let mode_opts = [
+        SegmentedOption {
+            value: "expanded".into(),
+            label: "Expanded".into(),
+        },
+        SegmentedOption {
+            value: "compact".into(),
+            label: "Compact".into(),
+        },
+    ];
+    let e_mode = cx.entity().downgrade();
+    view.row_anchor(
+        RowAnchor::AppearanceWindowMode,
+        "Window mode",
+        Some("Compact shows only the search bar until you start typing.".into()),
+        segmented(
+            "appearance-window-mode",
+            &mode_opts,
+            mode_val,
+            false,
+            &t,
+            move |chosen, _, cx| {
+                let mode = match chosen.as_ref() {
+                    "compact" => WindowMode::Compact,
+                    _ => WindowMode::Expanded,
+                };
+                if let Some(v) = e_mode.upgrade() {
+                    v.update(cx, |view, cx| {
+                        view.update_prefs(|p| p.appearance.window_mode = mode, cx);
+                    });
+                }
+            },
+        )
+        .into_any_element(),
+        narrow,
+        false,
+    )
+}
+
 /// Renders the Appearance panel with all 12 `RowAnchor`s painted cleanly.
 pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>) -> Div {
     let t = view.tokens;
@@ -324,7 +418,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let mut grid = div().w_full().flex().flex_col().gap(px(10.0));
     if narrow {
         for meta in &THEME_CARDS {
-            grid = grid.child(render_theme_card(view, meta, app.theme == meta.id, cx));
+            grid = grid.child(render_theme_card(view, meta, app.theme == meta.id, false, cx));
         }
     } else {
         for pair in THEME_CARDS.chunks(2) {
@@ -334,6 +428,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
                     view,
                     meta,
                     app.theme == meta.id,
+                    false,
                     cx,
                 )));
             }
@@ -625,48 +720,6 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     );
 
     // ----------------------------------------------------------------- Window
-    let mode_val = match app.window_mode {
-        WindowMode::Expanded => "expanded",
-        WindowMode::Compact => "compact",
-    };
-    let mode_opts = [
-        SegmentedOption {
-            value: "expanded".into(),
-            label: "Expanded".into(),
-        },
-        SegmentedOption {
-            value: "compact".into(),
-            label: "Compact".into(),
-        },
-    ];
-    let e_mode = cx.entity().downgrade();
-    let mode_row = view.row_anchor(
-        RowAnchor::AppearanceWindowMode,
-        "Window mode",
-        Some("Compact shows only the search bar until you start typing.".into()),
-        segmented(
-            "appearance-window-mode",
-            &mode_opts,
-            mode_val,
-            false,
-            &t,
-            move |chosen, _, cx| {
-                let mode = match chosen.as_ref() {
-                    "compact" => WindowMode::Compact,
-                    _ => WindowMode::Expanded,
-                };
-                if let Some(v) = e_mode.upgrade() {
-                    v.update(cx, |view, cx| {
-                        view.update_prefs(|p| p.appearance.window_mode = mode, cx);
-                    });
-                }
-            },
-        )
-        .into_any_element(),
-        narrow,
-        false,
-    );
-
     let e_favs = cx.entity().downgrade();
     let compact_favs_row = view.row_anchor(
         RowAnchor::AppearanceCompactFavorites,
@@ -804,7 +857,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
         "Window",
         None,
         vec![
-            mode_row.into_any_element(),
+            window_mode_row(view, narrow, cx).into_any_element(),
             compact_favs_row.into_any_element(),
             visible_rows.into_any_element(),
             window_width.into_any_element(),

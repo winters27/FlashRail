@@ -80,6 +80,32 @@ pub fn render(
     }
 }
 
+/// The Widgets step of the welcome: the row worked on in place, over FlashRail's own widgets or
+/// the settings of the one just opened.
+pub(crate) fn welcome(
+    view: &mut SettingsView,
+    across: f32,
+    narrow: bool,
+    compact: bool,
+    cx: &mut Context<SettingsView>,
+) -> Div {
+    let fit = Fit {
+        narrow,
+        stacked: narrow || compact,
+    };
+    let page = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(widget_stage::stage(view, across, cx));
+    match view.panels.widget_page.open.clone() {
+        Some(id) => page
+            .child(opened_header(view, &id, cx))
+            .child(tray(opened(view, &id, fit, cx), None, &view.tokens)),
+        None => page.child(widget_stage::own_widgets(view, across, cx)),
+    }
+}
+
 fn shown_switch(view: &SettingsView, fit: Fit, cx: &mut Context<SettingsView>) -> Div {
     let weak = cx.entity().downgrade();
     let switch = toggle(
