@@ -21,7 +21,9 @@ What it writes, under `crates/flashrail-native/res/`:
   empty list's at 32.
 - `brand/png/<name>-<size>.png`: every image the icons hold, to look at.
 
-and `docs/media/logo.png` (512 px, the metal mark on its plate) for the README.
+and `docs/media/logo.png` (512 px, the metal mark on its plate) for the README, and
+`packaging/art/setup-<percent>.png`, what stands behind the installer's words at each display
+scale: the mark under a soft white light that falls from the top edge, grain only inside the light.
 
 **The small sizes are fitted to the pixel grid.** At 16 px the strokes are about two pixels and
 the gaps under one, which antialiasing smears into one gray block. So below 64 px each stroke's
@@ -183,6 +185,47 @@ def mark_svg(size, strokes, stops, gradient, fill, plate, snap):
             f'<path fill="{paint}" d="{d}"/></svg>')
 
 
+SETUP_SCALES = [100, 125, 150, 175, 200, 300]
+SETUP_GROUND = "#111113"
+
+
+def setup_svg(percent, strokes, stops, gradient):
+    """The installer window's picture, 420 by 280 at 100 %. Below 140 it is the plain ground, the
+    color `packaging/installer.nsi` draws its words on."""
+    s = percent / 100
+    width, height = round(420 * s), round(280 * s)
+    box = round(76 * s)
+    left, top = round((width - box) / 2), round(56 * s)
+    at = fitted(width, box, left, top, False)
+    x1, y1 = at(gradient[0], gradient[1])
+    x2, y2 = at(gradient[2], gradient[3])
+    metal = "".join(f'<stop offset="{o}" stop-color="{c}"/>' for o, c in stops)
+    fall = "".join(
+        f'<stop offset="{step / 10:.1f}" stop-color="#fff" stop-opacity="{(1 - step / 10) ** 2.2:.4f}"/>'
+        for step in range(11)
+    )
+    edge = "".join(
+        f'<stop offset="{o}" stop-color="#fff" stop-opacity="{a}"/>'
+        for o, a in ((0, 0.05), (0.2, 0.10), (0.5, 0.85), (0.8, 0.10), (1, 0.05))
+    )
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}"><defs>'
+        f'<linearGradient id="m" gradientUnits="userSpaceOnUse" x1="{x1:.2f}" y1="{y1:.2f}" x2="{x2:.2f}" y2="{y2:.2f}">{metal}</linearGradient>'
+        f'<radialGradient id="f" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" '
+        f'gradientTransform="translate({width / 2:.2f} {-14 * s:.2f}) scale({200 * s:.2f} {140 * s:.2f})">{fall}</radialGradient>'
+        f'<linearGradient id="e" x1="0" y1="0" x2="1" y2="0">{edge}</linearGradient>'
+        f'<filter id="g" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">'
+        f'<feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" seed="7"/>'
+        f'<feColorMatrix type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0 0  2.6 0 0 0 -1.05"/></filter>'
+        f'<mask id="lit"><rect width="{width}" height="{height}" fill="url(#f)"/></mask></defs>'
+        f'<rect width="{width}" height="{height}" fill="{SETUP_GROUND}"/>'
+        f'<rect width="{width}" height="{height}" fill="url(#f)" opacity="0.30"/>'
+        f'<g mask="url(#lit)"><rect width="{width}" height="{height}" filter="url(#g)" opacity="0.30"/></g>'
+        f'<rect width="{width}" height="{max(1, round(s))}" fill="url(#e)"/>'
+        f'<path fill="url(#m)" d="{path_data(strokes, at)}"/></svg>'
+    )
+
+
 def render(svg):
     return bytes(resvg_py.svg_to_bytes(svg_string=svg))
 
@@ -230,6 +273,8 @@ def outputs():
         files[f"crates/flashrail-native/res/brand/{name}"] = path.encode("ascii")
 
     files["docs/media/logo.png"] = render(mark_svg(512, strokes, stops, gradient, "metal", True, False))
+    for percent in SETUP_SCALES:
+        files[f"packaging/art/setup-{percent}.png"] = render(setup_svg(percent, strokes, stops, gradient))
     return files
 
 

@@ -1,0 +1,62 @@
+# Builds the installer and tries it: installs on a clean runner, starts FlashRail from where it
+# landed, installs over the top while it runs, then removes it and checks nothing was left.
+#
+# Run it from the Actions tab for a setup program to try; `release.yml` calls it for a release.
+name: installer
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            host/package-lock.json
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: installer
+
+      # Fetches the Node runtime and the interface font on the way.
+      - run: npm ci
+      - run: npm --prefix host ci
+      - run: npm run host:build
+
+      - name: Build the programs
+        run: cargo build --workspace --release --locked --all-features
+
+      - name: Install NSIS
+        run: choco install nsis --version=3.11 --no-progress -y
+
+      - name: Build the installer
+        run: npm run installer
+
+      - name: The package carries every notice and licence
+        run: node scripts/third-party.mjs --package target/installer/stage
+
+      - name: Install, update and remove it
+        shell: pwsh
+        run: ./scripts/try-installer.ps1 -Setup (Get-Item target/installer/*-setup.exe).FullName -DeleteMyData
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: target/installer/*-setup.exe
+          if-no-files-found: error

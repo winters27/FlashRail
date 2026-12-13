@@ -54,14 +54,6 @@
       "path": "src/lib/components/glyphs.ts"
     },
     {
-      "file": "scripts/verify-bundle.mjs",
-      "path": "src-tauri"
-    },
-    {
-      "file": "scripts/verify-bundle.mjs",
-      "path": "src/lib/theme/fonts/Satoshi-Variable.woff2"
-    },
-    {
       "file": "scripts/verify-exe.mjs",
       "path": "src/lib/theme/fonts/Satoshi-Variable.woff2"
     },
@@ -203,10 +195,6 @@
     },
     {
       "file": "scripts/versions.mjs",
-      "path": "src-tauri/tauri.conf.json"
-    },
-    {
-      "file": "scripts/windows-signing.mjs",
       "path": "src-tauri/tauri.conf.json"
     }
   ],

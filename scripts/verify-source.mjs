@@ -3393,7 +3393,7 @@ for (const file of walked(CORE_SRC)) {
  * The uninstaller takes everything Flashrail actually leaves behind.
  *
  * `leavings.rs` is Flashrail's own list of what it writes outside its install
- * directory, and `installer/hooks.nsh` is what the uninstaller does about it.
+ * directory, and `packaging/installer.nsi` is what the uninstaller does about it.
  * They are one fact written twice, in two languages, and nothing in either
  * file makes them agree.
  *
@@ -3407,7 +3407,7 @@ for (const file of walked(CORE_SRC)) {
  */
 {
   const LIST = pin("crates/flashrail-core/src/leavings.rs");
-  const HOOKS = pin("packaging/hooks.nsh");
+  const HOOKS = pin("packaging/installer.nsi");
 
   if (PINNED.has(LIST) && PINNED.has(HOOKS)) {
     const list = readFileSync(LIST, "utf8");
@@ -3439,7 +3439,7 @@ for (const file of walked(CORE_SRC)) {
 
     // And the other way: the hooks must not remove something nothing claims.
     for (const removed of [...hooks.matchAll(/RMDir \/r "([^"]+)"/g)].map((m) => m[1])) {
-      if (!places.includes(removed)) {
+      if (removed !== "$INSTDIR" && !places.includes(removed)) {
         fail(
           HOOKS,
           lineOf(hooks, hooks.indexOf(removed)),

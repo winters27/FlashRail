@@ -38,7 +38,7 @@
     "node:fetch": "node scripts/fetch-node.mjs",
     "postinstall": "node scripts/fetch-fonts.mjs && node scripts/fetch-node.mjs",
     "verify:tree": "node scripts/verify-tree.mjs",
-    "verify:rust": "cargo test --workspace --locked --all-features",
+    "verify:rust": "cargo test --workspace --locked --all-features --no-fail-fast",
     "verify:rust:fast": "node scripts/deps-gate.mjs && node scripts/lock-diff.mjs && cargo check --workspace --all-targets --all-features --locked && cargo test --workspace --locked --all-features --lib",
     "verify:names": "node scripts/test-names.mjs && node scripts/test-names-baseline.mjs",
     "verify:bodies": "node scripts/command-bodies.mjs",
@@ -60,8 +60,8 @@
     "benchmark": "node scripts/benchmark-page.mjs",
     "benchmark:take": "node scripts/measure-checks.mjs",
     "icons:vendor": "node scripts/vendor-phosphor.mjs",
-    "verify:bundle": "node scripts/verify-bundle.mjs",
     "changelog": "node scripts/changelog.mjs",
+    "installer": "node scripts/build-installer.mjs",
     "version:set": "node scripts/set-version.mjs",
     "verify:web": "vitest run --reporter=dot",
     "release": "node scripts/release.mjs"

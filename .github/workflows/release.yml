@@ -1,29 +1,17 @@
-# A tag becomes an installer.
+# A tag becomes a release.
 #
-# `npm run release 0.2.0` bumps every version in the tree, tags and pushes.
-# This builds Sill on a clean Windows runner, attaches the NSIS setup and the
-# MSI with the CHANGELOG section for that version as the body, waits for the
-# `verify` run started by the same push, and publishes if it passed.
-#
-# It is drafted first and published last, rather than published outright. The
-# manifest has to be rewritten before anybody can read it, and a build that
-# cannot show `verify` green leaves a draft rather than a release: an installed
-# Sill treats whatever is published as the newest there is, so publishing is
-# the step that has to be earned.
-#
-# `workflow_dispatch` does the same build and creates no release. That is the
-# rehearsal, and it exists because a release pipeline nobody has run is a
-# guess. Run it once before the first real tag.
+# `npm run release 0.5.0` bumps every version in the tree, tags and pushes. This checks what is
+# cheap, drafts the release with the CHANGELOG section for that version, has `installer.yml` build
+# the setup program and try it, waits for the `verify` run the same push started, and publishes
+# only if that passed. Anything that fails leaves a draft.
 name: release
 
 on:
   push:
     tags:
       - "v*"
-  workflow_dispatch:
 
-# Never cancelled. A half-finished release build leaves a draft release with
-# some of its assets, which is worse than paying for the whole run.
+# Never cancelled: a half-finished release leaves a draft with some of its files.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -33,25 +21,16 @@ permissions:
 
 jobs:
   release:
-    runs-on: windows-latest
-    # A release build compiles the whole tree optimised and then runs WiX and
-    # NSIS over it. `verify` takes 45 on a cold cache doing less than this.
-    timeout-minutes: 90
-
-    env:
-      # Read in `if:` below to decide whether signing can happen at all.
-      # A secrets expression cannot be used in a step condition; an env one can.
-      WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
 
     steps:
-      # No release until the native app ships. v0.4.8 stays the latest
-      # release while the native app is built, so a tag or a rehearsal stops
-      # here, in seconds, before anything is compiled or drafted. A job added
-      # to this file needs `needs: release`, which verify:source checks, so it
-      # waits on this step instead of running beside it. The step goes when
-      # the native app's first release is cut.
+      # No release until the native app ships: a tag stops here, before anything is drafted or
+      # compiled. Every other job needs this one, which verify:source checks. The step goes, with
+      # the refusal in scripts/release.mjs, when the native app's first release is cut.
       - name: No release until the native app ships
-        shell: bash
         run: |
           echo "no release until the native app ships: v0.4.8 stays the latest release until then"
           exit 1
@@ -61,311 +40,79 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            host/package-lock.json
-
-      # The compiler rust-toolchain.toml pins, installed before the cache step so
-      # the cache is keyed on it and the release is built with it. With no name,
-      # rustup installs the toolchain the file names.
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-
-      # Everything cheap happens before anything expensive. A tag that does not
-      # match the version, or a changelog nobody wrote, should cost seconds
-      # rather than an hour of compiling followed by a release that cannot be
-      # published.
 
       - name: The tag and the version are the same number
         id: version
-        shell: bash
         run: |
           version=$(node -p "require('./package.json').version")
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-          if [ "${{ github.event_name }}" != "push" ]; then
-            echo "rehearsal for $version, no tag to check"
-            exit 0
-          fi
-
-          tagged="${GITHUB_REF_NAME#v}"
-          if [ "$tagged" != "$version" ]; then
-            echo "::error::tag ${GITHUB_REF_NAME} against package.json $version." \
-              "Run \`npm run version:set $tagged\`, commit, and move the tag."
+          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME against package.json $version"
             exit 1
           fi
-          echo "$GITHUB_REF_NAME matches package.json"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      # Every other version in the tree is a copy that cannot read package.json,
-      # and `verify:source` is what refuses to let them drift. Run before the
-      # build rather than only in `verify`, because the number this produces is
-      # the one printed on the installer.
-      - name: Every version in the tree agrees
-        run: node scripts/verify-source.mjs
-
-      # What Sill costs is the pitch, so a release goes out with a page saying
-      # so and that page has to be current. This regenerates it from the
-      # measurements in the repository and fails if the result differs from
-      # what is committed, which is what stops a number being edited in.
-      #
-      # It takes no readings. The ones that need a display and a machine
-      # nobody is using cannot be taken here at all, and the page says which
-      # rows those are and which machine they came from. What a release checks
-      # is that the published page is the one the recorded measurements make.
       - name: The published cost page matches the measurements
         run: node scripts/benchmark-page.mjs --check
 
-      # The release body, written by a person, extracted rather than generated.
-      # A generated list of commit subjects is not release notes: half of them
-      # are merges and most name the mechanism rather than what changed for
-      # anybody using it. `npm run changelog` prints the diff to write from.
-      - name: The changelog section for this version
-        id: notes
-        shell: bash
+      - name: Draft the release with this version's changelog section
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if ! node scripts/changelog.mjs extract "${{ steps.version.outputs.version }}" > notes.md; then
-            if [ "${{ github.event_name }}" = "push" ]; then exit 1; fi
-            echo "::warning::no changelog section yet. A real tag would stop here."
-            printf 'Rehearsal build. No release notes.\n' > notes.md
+          node scripts/changelog.mjs extract "${{ steps.version.outputs.version }}" > notes.md
+          if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+              --title "FlashRail ${{ steps.version.outputs.version }}" --notes-file notes.md
           fi
 
-          # A heredoc, because release notes are many lines and a step output
-          # is one by default. The delimiter is long enough not to occur in
-          # prose about a launcher.
-          {
-            echo "body<<SILL_RELEASE_NOTES_a3f1"
-            cat notes.md
-            echo "SILL_RELEASE_NOTES_a3f1"
-          } >> "$GITHUB_OUTPUT"
+  installer:
+    needs: release
+    uses: ./.github/workflows/installer.yml
 
-          cat notes.md
+  publish:
+    needs: [release, installer]
+    runs-on: windows-latest
+    timeout-minutes: 60
 
-      # The release itself, made here rather than by the action further down.
-      #
-      # `tauri-action` creates one when it cannot find a draft for the tag, and
-      # that call started answering 403 "Resource not accessible by
-      # integration" on a token whose own job log reads `Contents: write`. The
-      # same POST from a step in this workflow answers 201, which is what the
-      # probe run was written to establish, so the permission is real and the
-      # action's route to it is what is not working. Three attempts at one tag
-      # failed there, after the whole build, with the installers already made.
-      #
-      # Making it here also puts the one call that can be refused among the
-      # cheap checks rather than an hour downstream of them, and leaves the
-      # action with only the upload, which is the half that has never failed.
-      - name: The draft this release fills
-        if: github.event_name == 'push'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci --ignore-scripts
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: out
+
+      # `latest.json` is what an installed copy reads to learn there is a newer one. The signature
+      # is made with the key whose public half is `UPDATER_PUBKEY` in `update.rs`.
+      - name: Sign the setup program and describe the release
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          tag="${{ github.ref_name }}"
-
-          # Drafts are included, which is the state this leaves it in, so a
-          # re-run of a build finds its own draft rather than making a second.
-          if gh release view "$tag" > /dev/null 2>&1; then
-            echo "a release for $tag already exists"
-            exit 0
-          fi
-
-          gh release create "$tag" --draft             --title "Sill ${{ steps.version.outputs.version }}"             --notes-file notes.md
-          echo "drafted $tag"
-
-      - run: npm ci
-      - run: npm --prefix host ci
-
-      # Not optional, and not covered by anything else here. `tauri.conf.json`
-      # names `../host/dist/host.js` and `../host/node_modules/@esbuild/
-      # win32-x64/esbuild.exe` as bundle resources, so a build without this
-      # step fails on a missing resource. `verify` never noticed because its
-      # host tests build the host on their way past.
-      - name: The extension host, which the installer carries
-        run: npm run host:build
-
-      # The last cheap thing before the expensive thing.
-      #
-      # `bundle.resources` is read at the very end of a release build, so a
-      # missing file there costs the whole compile and then fails. This asks
-      # from the config, in the time it takes to stat three paths.
-      #
-      # It also checks the interface font, which is not in the repository:
-      # Satoshi's licence forbids distributing the file through one, so
-      # `postinstall` above fetched it per machine. `npm run build`, which
-      # `tauri build` runs as its beforeBuildCommand, fetches it again with
-      # `--required` and stops if it cannot, because a packaged copy can only
-      # carry the face that was on disk when it was built. That stop is
-      # correct and it is also fifty minutes late.
-      - name: Everything the installer carries is on disk
-        run: node scripts/verify-bundle.mjs
-
-      # Signing, from here down, does nothing until the two secrets exist.
-      # WINDOWS_CERTIFICATE is a base64 `.pfx` and WINDOWS_CERTIFICATE_PASSWORD
-      # its password. Until then these steps are skipped and the installers go
-      # out unsigned, which SmartScreen will warn about and which is still a
-      # release.
-      - name: Import the signing certificate
-        id: certificate
-        if: env.WINDOWS_CERTIFICATE != ''
-        shell: pwsh
-        env:
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-        run: |
-          # RUNNER_TEMP and not the workspace: a `.pfx` inside the checkout is
-          # one careless later step away from being an artifact.
-          #
-          # A plain string and not the object New-Item returns. A DirectoryInfo
-          # interpolates as whatever path it was constructed with, which is a
-          # detail nobody should be relying on to find a certificate.
-          $dir = Join-Path $env:RUNNER_TEMP 'signing'
-          New-Item -ItemType Directory -Force -Path $dir | Out-Null
-
-          Set-Content -Path "$dir\certificate.b64" -Value $env:WINDOWS_CERTIFICATE
-          certutil -decode "$dir\certificate.b64" "$dir\certificate.pfx"
-          # A native command failing does not stop a pwsh step on its own, and
-          # the next thing that happens would be an error about a missing file.
-          if ($LASTEXITCODE -ne 0) { throw "certutil could not decode WINDOWS_CERTIFICATE" }
-          Remove-Item "$dir\certificate.b64"
-
-          # And an exit code is not enough on its own: certutil answers 0 for
-          # input that is not base64 at all, writing whatever it made of it. A
-          # PKCS#12 file is an ASN.1 SEQUENCE, so it starts 0x30 0x82. Checked
-          # here rather than left to Import-PfxCertificate, whose answer to a
-          # file of nonsense is a message about a password.
-          #
-          # Length first. A short or empty secret decodes to a file with no
-          # second byte, and indexing past the end of it is an error about a
-          # null array, which says nothing about a certificate.
-          $bytes = [System.IO.File]::ReadAllBytes("$dir\certificate.pfx")
-          if ($bytes.Length -lt 2 -or $bytes[0] -ne 0x30 -or $bytes[1] -ne 0x82) {
-            throw "WINDOWS_CERTIFICATE did not decode to a .pfx. Set it to the output of ``base64 -w0 certificate.pfx``"
-          }
-
-          $password = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -Force -AsPlainText
-          $imported = Import-PfxCertificate -FilePath "$dir\certificate.pfx" `
-            -CertStoreLocation Cert:\CurrentUser\My -Password $password
-          Remove-Item "$dir\certificate.pfx"
-
-          # A `.pfx` usually carries its issuing chain, and only one of those
-          # has the private key. Signing with an intermediate's thumbprint
-          # fails with a message about the certificate rather than about this.
-          $leaf = $imported | Where-Object { $_.HasPrivateKey } | Select-Object -First 1
-          if (-not $leaf) { throw "the imported certificate has no private key" }
-
-          "thumbprint=$($leaf.Thumbprint)" >> $env:GITHUB_OUTPUT
-
-      # The thumbprint identifies one certificate in one machine's store, so it
-      # cannot live in the committed config: every build on a machine without
-      # that certificate would fail. It is written here, for this build only.
-      - name: Point the bundler at it
-        if: env.WINDOWS_CERTIFICATE != ''
-        run: node scripts/windows-signing.mjs ${{ steps.certificate.outputs.thumbprint }}
-
-      - uses: tauri-apps/tauri-action@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Signs `latest.json` and each bundle, so an installed Sill will
-          # accept them. The public half is compiled into the application from
-          # `tauri.conf.json`; this half exists only here. Whatever can answer
-          # for the update URL gets to run code on somebody's machine, and this
-          # signature is the only thing standing in the way: a checksum would
-          # not do, because it would come from the same host as the download.
-          #
-          # Missing on a fork, and a fork should not be able to sign anything
-          # an installed Sill trusts. The build still produces installers; it
-          # just produces no manifest, which is the safe half to lose.
+          GH_TOKEN: ${{ github.token }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-        with:
-          # Empty on a rehearsal, which is what makes it build and stop.
-          tagName: ${{ github.event_name == 'push' && github.ref_name || '' }}
-          releaseName: ${{ github.event_name == 'push' && format('Sill {0}', steps.version.outputs.version) || '' }}
-          releaseBody: ${{ steps.notes.outputs.body }}
-          # The draft above already exists, so this finds it and uploads. Kept
-          # true because it describes what the release is at this point, and
-          # the action reads it when deciding what to look for.
-          releaseDraft: true
-          prerelease: false
-          # On as of P7-02. `latest.json` is what an installed Sill reads to
-          # learn there is a newer one, and it is uploaded to the release the
-          # updater's endpoint points at. Signed, or the application refuses
-          # it, which is the whole design.
-          uploadUpdaterJson: true
-          # So a rehearsal has something to download, and so a failed upload to
-          # a release still leaves the installers somewhere.
-          uploadWorkflowArtifacts: true
-          # `bundle.targets` is "all", which on Windows means these two. Named
-          # here so what comes out of a release is stated rather than inherited.
-          #
-          # `tauri.release.conf.json` turns on `createUpdaterArtifacts`, and it
-          # is an overlay rather than a line in `tauri.conf.json` because that
-          # setting makes the bundler refuse to finish without the signing key.
-          # The key exists here and nowhere else, so in the base config it would
-          # break `npm run tauri build` on any machine and in any fork.
-          #
-          # It is also what the action reads to decide whether updater artifacts
-          # exist. Without it the bundler still wrote the `.zip` and its `.sig`,
-          # the action listed all eight files, kept the two installers, threw
-          # away every signature and skipped the manifest. A release with no
-          # `latest.json` is one no installed Sill can ever see.
-          args: --bundles nsis,msi --config src-tauri/tauri.release.conf.json
-
-      # `tauri-action` writes `latest.json` while the release is still a draft,
-      # and a draft's assets have no public download link, so it falls back to
-      # `api.github.com/.../releases/assets/<id>`. Those are rate limited to
-      # sixty unauthenticated requests an hour for a whole address: two people
-      # behind one connection, and an update fails with a 403 naming nothing
-      # anybody could act on. A download link has no such limit, and resolves
-      # the moment the release is published, which is before anything reads it.
-      #
-      # Listing the releases rather than asking for the tag, because the REST
-      # API does not return drafts by tag name and this runs while it is one.
-      - name: The manifest points at download links, not API links
-        if: github.event_name == 'push'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
-          tag="${{ github.ref_name }}"
+          setup="FlashRail-${{ needs.release.outputs.version }}-setup.exe"
+          npx tauri signer sign "out/$setup"
+          gh release view "$GITHUB_REF_NAME" --json body --jq .body > out/notes.md
+          node scripts/release-manifest.mjs "${{ needs.release.outputs.version }}" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$setup" \
+            "out/$setup.sig" out/notes.md > out/latest.json
+          gh release upload "$GITHUB_REF_NAME" "out/$setup" out/latest.json --clobber
 
-          gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
-            --jq "[.[] | select(.tag_name == \"$tag\")][0] | {assets: [.assets[] | {id, name, url}]}" \
-            > assets.json
-
-          gh release download "$tag" --pattern latest.json --clobber
-          node scripts/manifest-urls.mjs latest.json assets.json "$GITHUB_REPOSITORY" "$tag"
-          gh release upload "$tag" latest.json --clobber
-
-      # The tests, which started from the same push and run beside this one.
-      #
-      # A release build takes the best part of an hour and `verify` a quarter
-      # of it, so this has almost always already finished. Almost: a cold cache
-      # or a queue can put it behind, and the answer is worth waiting for.
-      # Failing here leaves the draft exactly as it is, with every asset on it,
-      # so a fixed tree and a moved tag is the whole recovery.
       - name: The tests passed on this commit
-        if: github.event_name == 'push'
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: node scripts/wait-for-verify.mjs "$GITHUB_REPOSITORY" "$GITHUB_SHA"
 
-      # Published only now: after the manifest points somewhere usable and
-      # after the tests have said so. `--latest` is what the updater endpoint
-      # resolves through, so this is the line that puts a new Sill in front of
-      # every installed one.
       - name: Publish
-        if: github.event_name == 'push'
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          gh release edit "${{ github.ref_name }}" --draft=false --latest
-          echo "published ${{ github.ref_name }}"
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest

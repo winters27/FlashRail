@@ -72,44 +72,47 @@ not match that output.
 npm run benchmark
 ```
 
-## Releasing
+## The installer
 
-A tag builds the installers. Pushing `v0.2.0` runs
-[`.github/workflows/release.yml`](../.github/workflows/release.yml) on a
-Windows runner and attaches the NSIS setup and the MSI to a draft release.
-
-```bash
-npm run version:set 0.2.0     # every file that holds a version number
-npm run changelog -- research # the diff, to write the entry from
-# write the `## 0.2.0` section of CHANGELOG.md, then commit
-git tag v0.2.0 && git push origin v0.2.0
+```powershell
+cargo build --workspace --release --all-features
+npm run host:build
+npm run installer
 ```
 
-The version lives in `package.json` and nowhere else by hand.
-`src-tauri/tauri.conf.json` reads it, which is why its `version` is a path
-rather than a number; `Cargo.toml`, `host/package.json` and three lock files
-carry copies that `npm run verify:source` refuses to let drift.
+That writes `target/installer/FlashRail-<version>-setup.exe`. It needs
+[NSIS 3](https://nsis.sourceforge.io) (`winget install NSIS.NSIS`). The script
+is [`packaging/installer.nsi`](../packaging/installer.nsi), and it carries
+Microsoft's C++ runtime files because a fresh Windows may not have them.
 
-The changelog is written, not generated. `npm run changelog -- research`
-prints where the work went, what appeared and went away, the new IPC surface
-and every commit body, and the workflow refuses to build a tag whose section
-is missing.
+It installs for one person, without administrator rights, into
+`%LOCALAPPDATA%\Programs\FlashRail`. `/S` installs or removes silently.
 
-Run the workflow from the Actions tab with no tag for a rehearsal: it builds
-everything and creates no release.
+`scripts/try-installer.ps1` installs a setup program for real, installs it
+again over the running copy, removes it and checks nothing was left. It uses
+your own FlashRail, so your settings are kept unless you pass `-DeleteMyData`.
+The `installer` workflow does the same on a clean machine, and running it from
+the Actions tab gives you a setup program to try.
 
-**Signing needs two repository secrets**, under Settings > Secrets and
-variables > Actions:
+The setup program is not signed with a certificate, so Windows SmartScreen
+warns the first people who download each version.
 
-| Secret | What it is |
-| --- | --- |
-| `WINDOWS_CERTIFICATE` | A code-signing `.pfx`, base64 encoded: `base64 -w0 certificate.pfx` |
-| `WINDOWS_CERTIFICATE_PASSWORD` | The password that `.pfx` was exported with |
+## Releasing
 
-Until both exist the signing steps are skipped and the installers go out
-unsigned, which SmartScreen warns about on first run. The certificate
-thumbprint is derived on the runner from the certificate itself, so there is no
-third secret and nothing about a certificate is committed.
+```bash
+npm run changelog -- research # the diff, to write the entry from
+# write the `## 0.5.0` section of CHANGELOG.md, then commit
+npm run release 0.5.0
+```
+
+That checks the tree, sets the version everywhere it is written, tags and
+pushes. [`release.yml`](../.github/workflows/release.yml) then drafts the
+release, builds and tries the installer, and publishes it once `verify` has
+passed on the same commit.
+
+The version lives in `package.json` and nowhere else by hand; `npm run
+verify:source` refuses to let a copy drift. The changelog is written, not
+generated, and a tag whose section is missing stops in seconds.
 
 ## Screenshots
 

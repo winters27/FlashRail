@@ -100,7 +100,7 @@ fn every_development_source_exists() {
 
 #[test]
 fn an_installed_program_reads_beside_itself() {
-    let exe = Path::new(r"C:\Users\someone\AppData\Local\Flashrail");
+    let exe = Path::new(r"C:\Users\someone\AppData\Local\Programs\FlashRail");
     let paths = Paths::new(PathBuf::from(r"C:\data"), Install::Shipped, exe, &workspace_root());
     assert_eq!(paths.resource("node/node.exe"), Some(exe.join("node/node.exe")));
     assert_eq!(

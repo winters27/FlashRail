@@ -109,7 +109,8 @@ pub mod code {
 /// Where this exe lives decides what it may do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Install {
-    /// The installer's folder: `%LOCALAPPDATA%\Flashrail` (NSIS) or `%ProgramFiles%\Flashrail` (MSI).
+    /// The installer's folder, `%LOCALAPPDATA%\Programs\FlashRail`, or `%ProgramFiles%\Flashrail`.
+    /// Never `%LOCALAPPDATA%\FlashRail`: the recorder keeps unfinished recordings there.
     Shipped,
     /// `%LOCALAPPDATA%\FlashrailNative`, where `npm run native:dev-install` copies both exes.
     DevInstall,
@@ -233,7 +234,7 @@ impl Candidates {
         let mut shipped = Vec::new();
         let mut dev_install = Vec::new();
         if let Some(local) = &f.local {
-            shipped.push(norm(local.join("Flashrail")));
+            shipped.push(norm(local.join("Programs").join("FlashRail")));
             dev_install.push(norm(local.join("FlashrailNative")));
         }
         if let Some(pf) = &f.program_files {
@@ -622,7 +623,7 @@ mod tests {
     fn candidates() -> Candidates {
         Candidates {
             shipped: vec![
-                r"c:\users\x\appdata\local\flashrail".into(),
+                r"c:\users\x\appdata\local\programs\flashrail".into(),
                 r"c:\program files\flashrail".into(),
             ],
             dev_install: vec![r"c:\users\x\appdata\local\flashrailnative".into()],
@@ -659,7 +660,14 @@ mod tests {
         let c = candidates();
         let none = |_: &str| None;
         let id = |p: &str| identity_from(Some(Path::new(p)), &c, &f, &none).install;
-        assert_eq!(id(r"\\?\C:\Users\X\AppData\Local\Flashrail"), Install::Shipped);
+        assert_eq!(
+            id(r"\\?\C:\Users\X\AppData\Local\Programs\FlashRail"),
+            Install::Shipped
+        );
+        assert_eq!(
+            id(r"C:\Users\x\AppData\Local\FlashRail"),
+            Install::Development
+        );
         assert_eq!(id(r"C:\PROGRAM FILES\Flashrail\"), Install::Shipped);
         assert_eq!(
             id(r"C:\Users\x\AppData\Local\FlashrailNative"),
@@ -669,6 +677,19 @@ mod tests {
         assert_eq!(
             identity_from(None, &c, &f, &none).install,
             Install::Development
+        );
+    }
+
+    #[test]
+    fn the_shipped_folders_are_the_ones_the_installer_writes() {
+        let nowhere = Folders {
+            local: Some(PathBuf::from(r"Q:\x\Local")),
+            program_files: Some(PathBuf::from(r"Q:\Programs")),
+            ..folders()
+        };
+        assert_eq!(
+            Candidates::from_folders(&nowhere).shipped,
+            [r"q:\x\local\programs\flashrail", r"q:\programs\flashrail"]
         );
     }
 
