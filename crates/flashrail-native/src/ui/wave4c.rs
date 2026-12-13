@@ -26,7 +26,7 @@ use crate::ui::glaze;
 use crate::ui::guard::{guard, polled};
 use crate::ui::icons::Icons;
 use crate::ui::launcher::{
-    chord_caps, popover_shadow, LauncherMode, LauncherView, RowColours, CONTROL_INSET,
+    chord_caps, popover_shadow, CapSeat, LauncherMode, LauncherView, RowColours, CONTROL_INSET,
     CONTROL_RADIUS, MENU_GLYPH_BOX, MENU_ITEM, MENU_PADDING, MENU_TEXT, ROW_HEIGHT,
     SEPARATOR_MARGIN_Y, SPECTRAL_TILE_RADIUS, TILE,
 };
@@ -345,21 +345,21 @@ fn subtle_row_hover(colours: &RowColours) -> Hsla {
     }
 }
 
-fn keycaps(keys: &[&str], colours: RowColours, raised: bool) -> gpui_kit::Div {
+fn keycaps(keys: &[&str], colours: RowColours, seat: CapSeat) -> gpui_kit::Div {
     let owned: Vec<String> = keys.iter().map(|s| (*s).to_string()).collect();
     div()
         .flex()
         .items_center()
         .gap(px(4.0))
-        .children(chord_caps(&owned, colours, raised))
+        .children(chord_caps(&owned, colours, seat))
 }
 
-fn keycaps_owned(keys: &[String], colours: RowColours, raised: bool) -> gpui_kit::Div {
+fn keycaps_owned(keys: &[String], colours: RowColours, seat: CapSeat) -> gpui_kit::Div {
     div()
         .flex()
         .items_center()
         .gap(px(4.0))
-        .children(chord_caps(keys, colours, raised))
+        .children(chord_caps(keys, colours, seat))
 }
 
 fn wave4c_chin(
@@ -386,7 +386,7 @@ fn wave4c_chin(
         right_row = right_row.child(item);
     }
 
-    foot::spacer(foot::split_row(
+    foot::spacer(foot::split_controls(
         colours,
         ("w4c-foot", "w4c-keys"),
         div()
@@ -1804,20 +1804,14 @@ impl LauncherView {
             format!("{} \u{b7} {}", kind.crumb_label(), heading)
         };
 
-        let primary_btn = div()
+        let primary_btn = foot::control()
             .id("wave4c-prompt-primary")
-            .h(px(26.0))
-            .px(px(6.0))
-            .rounded(px(6.0))
             .bg(if hovered_primary {
                 subtle_row_hover(&colours)
             } else {
                 hsla(0.0, 0.0, 0.0, 0.0)
             })
             .cursor_pointer()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
             .on_hover(cx.listener(|view, over: &bool, _, cx| {
                 guard("hover wave4c prompt primary", || {
                     if let LauncherMode::Prompt(s) = &mut view.mode {
@@ -1838,7 +1832,7 @@ impl LauncherView {
                     .text_color(colours.text)
                     .child(verb),
             )
-            .child(keycaps(&["Enter"], colours, false))
+            .child(keycaps(&["Enter"], colours, CapSeat::Foot))
             .into_any_element();
 
         div()
@@ -2400,20 +2394,14 @@ impl LauncherView {
         if running {
             let allow_exit = cancelling;
             right_actions.push(
-                div()
+                foot::control()
                     .id("wave4c-script-stop")
-                    .h(px(26.0))
-                    .px(px(6.0))
-                    .rounded(px(6.0))
                     .bg(if hovered_action == Some(0) {
                         err_hover
                     } else {
                         hsla(0.0, 0.0, 0.0, 0.0)
                     })
                     .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
                     .on_hover(cx.listener(|view, over: &bool, _, cx| {
                         guard("hover stop script", || {
                             if let LauncherMode::ScriptOutput(s) = &mut view.mode {
@@ -2445,26 +2433,21 @@ impl LauncherView {
                             .text_color(err_fg)
                             .child(if cancelling { "Leave" } else { "Stop" }),
                     )
-                    .child(keycaps(&["Esc"], colours, false))
+                    .child(keycaps(&["Esc"], colours, CapSeat::Foot))
                     .into_any_element(),
             );
         }
         if needs_script_settings {
             right_actions.push(
-                div()
+                foot::control()
                     .id("wave4c-script-settings")
-                    .h(px(26.0))
-                    .px(px(6.0))
-                    .rounded(px(6.0))
+                    .px(px(CONTROL_INSET))
                     .bg(if hovered_action == Some(3) {
                         subtle_row_hover(&colours)
                     } else {
                         hsla(0.0, 0.0, 0.0, 0.0)
                     })
                     .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
                     .on_hover(cx.listener(|view, over: &bool, _, cx| {
                         guard("hover script settings", || {
                             if let LauncherMode::ScriptOutput(s) = &mut view.mode {
@@ -2494,20 +2477,14 @@ impl LauncherView {
         }
         if !running && can_copy {
             right_actions.push(
-                div()
+                foot::control()
                     .id("wave4c-script-copy")
-                    .h(px(26.0))
-                    .px(px(6.0))
-                    .rounded(px(6.0))
                     .bg(if hovered_action == Some(1) {
                         subtle_row_hover(&colours)
                     } else {
                         hsla(0.0, 0.0, 0.0, 0.0)
                     })
                     .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
                     .on_hover(cx.listener(|view, over: &bool, _, cx| {
                         guard("hover copy script output", || {
                             if let LauncherMode::ScriptOutput(s) = &mut view.mode {
@@ -2531,26 +2508,20 @@ impl LauncherView {
                             .text_color(colours.text)
                             .child("Copy"),
                     )
-                    .child(keycaps(&["Ctrl", "C"], colours, false))
+                    .child(keycaps(&["Ctrl", "C"], colours, CapSeat::Foot))
                     .into_any_element(),
             );
         }
         if !running {
             right_actions.push(
-                div()
+                foot::control()
                     .id("wave4c-script-rerun")
-                    .h(px(26.0))
-                    .px(px(6.0))
-                    .rounded(px(6.0))
                     .bg(if hovered_action == Some(2) {
                         subtle_row_hover(&colours)
                     } else {
                         hsla(0.0, 0.0, 0.0, 0.0)
                     })
                     .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
                     .on_hover(cx.listener(|view, over: &bool, _, cx| {
                         guard("hover rerun script", || {
                             if let LauncherMode::ScriptOutput(s) = &mut view.mode {
@@ -2583,7 +2554,7 @@ impl LauncherView {
                             .text_color(colours.text)
                             .child("Run Again"),
                     )
-                    .child(keycaps(&["Ctrl", "R"], colours, false))
+                    .child(keycaps(&["Ctrl", "R"], colours, CapSeat::Foot))
                     .into_any_element(),
             );
         }
@@ -3225,20 +3196,14 @@ impl LauncherView {
         let mut right_actions = Vec::new();
         if !rows.is_empty() {
             right_actions.push(
-                div()
+                foot::control()
                     .id("wave4c-move-cta")
-                    .h(px(26.0))
-                    .px(px(6.0))
-                    .rounded(px(6.0))
                     .bg(if hovered_cta {
                         subtle_row_hover(&colours)
                     } else {
                         hsla(0.0, 0.0, 0.0, 0.0)
                     })
                     .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
                     .on_hover(cx.listener(|view, over: &bool, _, cx| {
                         guard("hover move cta", || {
                             if let LauncherMode::MoveDestination(st) = &mut view.mode {
@@ -3259,7 +3224,7 @@ impl LauncherView {
                             .text_color(colours.text)
                             .child("Move Here"),
                     )
-                    .child(keycaps(&["Enter"], colours, false))
+                    .child(keycaps(&["Enter"], colours, CapSeat::Foot))
                     .into_any_element(),
             );
         }
@@ -3732,20 +3697,14 @@ impl LauncherView {
         let mut right_actions = Vec::new();
         if show_cta {
             right_actions.push(
-                div()
+                foot::control()
                     .id("wave4c-layout-cta")
-                    .h(px(26.0))
-                    .px(px(6.0))
-                    .rounded(px(6.0))
                     .bg(if hovered_cta {
                         subtle_row_hover(&colours)
                     } else {
                         hsla(0.0, 0.0, 0.0, 0.0)
                     })
                     .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
                     .on_hover(cx.listener(|view, over: &bool, _, cx| {
                         guard("hover layout cta", || {
                             if let LauncherMode::LayoutPicker(st) = &mut view.mode {
@@ -3766,7 +3725,7 @@ impl LauncherView {
                             .text_color(colours.text)
                             .child(cta_label),
                     )
-                    .child(keycaps(&["Enter"], colours, false))
+                    .child(keycaps(&["Enter"], colours, CapSeat::Foot))
                     .into_any_element(),
             );
         }
@@ -4633,20 +4592,14 @@ impl LauncherView {
         let mut right_actions = Vec::new();
         if !filtered.is_empty() {
             right_actions.push(
-                div()
+                foot::control()
                     .id("wave4c-sel-primary-btn")
-                    .h(px(26.0))
-                    .px(px(6.0))
-                    .rounded(px(6.0))
                     .bg(if hovered_primary {
                         subtle_row_hover(&colours)
                     } else {
                         hsla(0.0, 0.0, 0.0, 0.0)
                     })
                     .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
                     .on_hover(cx.listener(|view, over: &bool, _, cx| {
                         guard("hover selection primary", || {
                             if let LauncherMode::Selection(st) = &mut view.mode {
@@ -4667,15 +4620,12 @@ impl LauncherView {
                             .text_color(colours.text)
                             .child(primary_label),
                     )
-                    .child(keycaps(&["Enter"], colours, false))
+                    .child(keycaps(&["Enter"], colours, CapSeat::Foot))
                     .into_any_element(),
             );
             right_actions.push(
-                div()
+                foot::control()
                     .id("wave4c-sel-actions-btn")
-                    .h(px(26.0))
-                    .px(px(6.0))
-                    .rounded(px(6.0))
                     .bg(if panel_open {
                         colours.chip
                     } else if hovered_actions_btn {
@@ -4684,9 +4634,6 @@ impl LauncherView {
                         hsla(0.0, 0.0, 0.0, 0.0)
                     })
                     .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
                     .on_hover(cx.listener(|view, over: &bool, _, cx| {
                         guard("hover selection actions", || {
                             if let LauncherMode::Selection(st) = &mut view.mode {
@@ -4718,7 +4665,7 @@ impl LauncherView {
                             })
                             .child("Actions"),
                     )
-                    .child(keycaps_owned(&actions_keys, colours, false))
+                    .child(keycaps_owned(&actions_keys, colours, CapSeat::Foot))
                     .into_any_element(),
             );
         }
@@ -4895,7 +4842,7 @@ impl LauncherView {
                                 ),
                         )
                         .when(!caps.is_empty(), |row| {
-                            row.child(keycaps_owned(&caps, colours, true))
+                            row.child(keycaps_owned(&caps, colours, CapSeat::Raised))
                         })
                         .into_any_element(),
                 );

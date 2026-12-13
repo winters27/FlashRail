@@ -13,18 +13,18 @@ use gpui_kit::{
 
 use crate::ui::guard::{guard, polled};
 use crate::ui::foot;
-use crate::ui::launcher::{chord_caps, LauncherMode, LauncherView, RowColours};
+use crate::ui::launcher::{chord_caps, CapSeat, LauncherMode, LauncherView, RowColours};
 
 const KEYSHEET_STEP_PX: f32 = 48.0;
 const KEYSHEET_PAGE_PX: f32 = 220.0;
 
-fn caps_for(chord: &str, colours: RowColours, raised: bool) -> AnyElement {
+fn caps_for(chord: &str, colours: RowColours, seat: CapSeat) -> AnyElement {
     let keys = footer::keycaps(chord);
     div()
         .flex()
         .items_center()
         .gap(px(3.0))
-        .children(chord_caps(&keys, colours, raised))
+        .children(chord_caps(&keys, colours, seat))
         .into_any_element()
 }
 
@@ -442,7 +442,7 @@ impl LauncherView {
                                     .text_color(colours.meta)
                                     .child("Choose"),
                             )
-                            .child(caps_for("Enter", *colours, false)),
+                            .child(caps_for("Enter", *colours, CapSeat::Foot)),
                     )
                     .child(
                         div()
@@ -462,7 +462,7 @@ impl LauncherView {
                                     .text_color(colours.meta)
                                     .child("Start searching"),
                             )
-                            .child(caps_for("Esc", *colours, false)),
+                            .child(caps_for("Esc", *colours, CapSeat::Foot)),
                     ),
         )
         .into_any_element()
@@ -726,7 +726,7 @@ impl LauncherView {
                             .text_color(colours.meta)
                             .child(if back_to_welcome { "Back" } else { "Close" }),
                     )
-                    .child(caps_for("Esc", *colours, false)),
+                    .child(caps_for("Esc", *colours, CapSeat::Foot)),
         )
         .into_any_element()
     }
@@ -845,7 +845,7 @@ impl LauncherView {
                                     )
                                 }),
                         )
-                        .child(caps_for(&line.chord, *colours, false))
+                        .child(caps_for(&line.chord, *colours, CapSeat::Row))
                         .into_any_element(),
                 );
             }

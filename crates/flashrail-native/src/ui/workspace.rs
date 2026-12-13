@@ -11,7 +11,7 @@ use gpui_kit::{
 
 use crate::ui::guard::{guard, polled};
 use crate::ui::foot;
-use crate::ui::launcher::{chord_caps, LauncherMode, LauncherView, RowColours};
+use crate::ui::launcher::{chord_caps, CapSeat, LauncherMode, LauncherView, RowColours};
 
 /// State for the embedded Save Workspace naming prompt.
 #[derive(Default)]
@@ -377,7 +377,7 @@ impl LauncherView {
                                     .text_color(colours.text)
                                     .child("Save"),
                             )
-                            .children(chord_caps(&["Enter".to_string()], colours, false)),
+                            .children(chord_caps(&["Enter".to_string()], colours, CapSeat::Foot)),
                     )
                     .child(
                         div()
@@ -390,7 +390,7 @@ impl LauncherView {
                                     .text_color(colours.meta)
                                     .child("Cancel"),
                             )
-                            .children(chord_caps(&["Esc".to_string()], colours, false)),
+                            .children(chord_caps(&["Esc".to_string()], colours, CapSeat::Foot)),
                     ),
         ));
 

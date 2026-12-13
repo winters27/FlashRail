@@ -19,7 +19,7 @@ use gpui_kit::{
 use crate::ui::guard::{guard, polled};
 use crate::ui::icons::Held;
 use crate::ui::foot;
-use crate::ui::launcher::{chord_caps, LauncherMode, LauncherView, RowColours};
+use crate::ui::launcher::{chord_caps, CapSeat, LauncherMode, LauncherView, RowColours};
 
 const ROW_HEIGHT: f32 = 44.0;
 const ROW_GAP: f32 = 2.0;
@@ -263,17 +263,17 @@ fn monogram_for(row: &Row) -> SharedString {
     SharedString::from(ch.to_string())
 }
 
-fn caps_for(chord: &str, colours: RowColours, raised: bool) -> AnyElement {
+fn caps_for(chord: &str, colours: RowColours, seat: CapSeat) -> AnyElement {
     let keys = footer::keycaps(chord);
     div()
         .flex()
         .items_center()
         .gap(px(3.0))
-        .children(chord_caps(&keys, colours, raised))
+        .children(chord_caps(&keys, colours, seat))
         .into_any_element()
 }
 
-fn shortcut_caps(shortcut: &Shortcut, colours: RowColours, raised: bool) -> AnyElement {
+fn shortcut_caps(shortcut: &Shortcut, colours: RowColours, seat: CapSeat) -> AnyElement {
     let mut parts: Vec<String> = shortcut
         .modifiers
         .iter()
@@ -284,7 +284,7 @@ fn shortcut_caps(shortcut: &Shortcut, colours: RowColours, raised: bool) -> AnyE
         })
         .collect();
     parts.push(shortcut.key.to_ascii_uppercase());
-    caps_for(&parts.join("+"), colours, raised)
+    caps_for(&parts.join("+"), colours, seat)
 }
 
 impl LauncherView {
@@ -856,7 +856,7 @@ impl LauncherView {
                                     .text_color(colours.meta)
                                     .child("Switch"),
                             )
-                            .child(caps_for("Enter", *colours, false)),
+                            .child(caps_for("Enter", *colours, CapSeat::Foot)),
                     )
                     .child(
                         div()
@@ -879,7 +879,7 @@ impl LauncherView {
                             .child(caps_for(
                                 &footer::actions_chord(&self.keys.navigation),
                                 *colours,
-                                false,
+                                CapSeat::Foot,
                             )),
                     ),
         )
@@ -1402,7 +1402,7 @@ impl LauncherView {
                                     .child(action.title.clone()),
                             )
                             .when_some(action.shortcut.clone(), |el, chord| {
-                                el.child(shortcut_caps(&chord, *colours, true))
+                                el.child(shortcut_caps(&chord, *colours, CapSeat::Raised))
                             })
                             .into_any_element(),
                     );

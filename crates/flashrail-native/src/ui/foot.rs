@@ -4,7 +4,7 @@
 
 use gpui_kit::{div, prelude::*, px, Div};
 
-use crate::ui::launcher::RowColours;
+use crate::ui::launcher::{RowColours, CONTROL_INSET};
 
 /// The room the foot takes at the window's bottom: a capsule and the margin under it, plus the
 /// gap a list keeps above the capsules.
@@ -22,6 +22,9 @@ pub const CAPSULE_CONTROL_HEIGHT: f32 = CAPSULE_HEIGHT - 2.0 * CAPSULE_PAD;
 pub const CAPSULE_CONTROL_RADIUS: f32 = CAPSULE_RADIUS - CAPSULE_PAD;
 /// The side inset of plain words in a capsule.
 pub const CAPSULE_WORDS_INSET: f32 = 9.0;
+/// The room a control leaves beside a keycap at its end, so the cap follows the capsule's round
+/// end as closely as it does the capsule's top and foot.
+pub const CAPSULE_KEY_INSET: f32 = 0.0;
 
 /// How far above the window's bottom a popover opened from the foot sits.
 pub const fn foot_anchor() -> f32 {
@@ -85,21 +88,51 @@ pub fn words() -> Div {
         .whitespace_nowrap()
 }
 
-/// A view's foot as two capsules: `left` (what the view is about, its status) and `right` (the
-/// keys it offers), each set as words in its capsule; `left` gives way first.
+/// A pressable control in a capsule: words, then the keycap that does the same, its corners the
+/// capsule's less the inset.
+pub fn control() -> Div {
+    div()
+        .flex_none()
+        .h(px(CAPSULE_CONTROL_HEIGHT))
+        .pl(px(CONTROL_INSET))
+        .pr(px(CAPSULE_KEY_INSET))
+        .rounded(px(CAPSULE_CONTROL_RADIUS))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+}
+
+/// A view's foot as two capsules: `left` (what the view is about, its status) as words, and
+/// `right` (the keys it offers) as words each followed by its keycap; `left` gives way first.
 pub fn split_row(
     colours: &RowColours,
-    (left_name, right_name): (&'static str, &'static str),
+    names: (&'static str, &'static str),
     left: impl IntoElement,
     right: impl IntoElement,
 ) -> Div {
+    let keys = words().pl(px(CONTROL_INSET)).pr(px(CAPSULE_KEY_INSET));
+    two(colours, names, left, keys.child(right))
+}
+
+/// [`split_row`] for a view whose keys are [`control`]s, each with its own inset.
+pub fn split_controls(
+    colours: &RowColours,
+    names: (&'static str, &'static str),
+    left: impl IntoElement,
+    right: impl IntoElement,
+) -> Div {
+    two(colours, names, left, words().px_0().child(right))
+}
+
+fn two(
+    colours: &RowColours,
+    (left_name, right_name): (&'static str, &'static str),
+    left: impl IntoElement,
+    keys: Div,
+) -> Div {
     row()
         .child(side(colours, left_name).child(words().child(left)))
-        .child(
-            capsule(colours, right_name)
-                .flex_none()
-                .child(words().child(right)),
-        )
+        .child(capsule(colours, right_name).flex_none().child(keys))
 }
 
 /// The foot laid over the window's bottom, for the root list that runs on under it: `light` (the
@@ -150,6 +183,20 @@ mod tests {
         assert_eq!(CAPSULE_CONTROL_HEIGHT + 2.0 * CAPSULE_PAD, CAPSULE_HEIGHT);
         assert_eq!(CAPSULE_CONTROL_RADIUS + CAPSULE_PAD, CAPSULE_RADIUS);
         assert_eq!(CAPSULE_RADIUS * 2.0, CAPSULE_HEIGHT);
+    }
+
+    #[test]
+    fn a_keycap_follows_the_shape_it_sits_in() {
+        use crate::ui::launcher::{CapSeat, CAP_HEIGHT, KEY_HEIGHT, KEY_RADIUS, TILE_RADIUS};
+        for (tall, squared) in [(KEY_HEIGHT, KEY_RADIUS), (CAP_HEIGHT, TILE_RADIUS)] {
+            let around = (CAPSULE_HEIGHT - tall) / 2.0;
+            assert_eq!(
+                CapSeat::Foot.corner(tall, squared) + around,
+                CAPSULE_RADIUS
+            );
+            assert_eq!(CapSeat::Row.corner(tall, squared), squared);
+            assert_eq!(CapSeat::Raised.corner(tall, squared), squared);
+        }
     }
 
     #[test]

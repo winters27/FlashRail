@@ -21,7 +21,7 @@ use gpui_kit::{
 
 use crate::ui::guard::{guard, polled};
 use crate::ui::foot;
-use crate::ui::launcher::{chord_caps, LauncherMode, LauncherView, RowColours};
+use crate::ui::launcher::{chord_caps, CapSeat, LauncherMode, LauncherView, RowColours};
 
 const LIST_WIDTH: f32 = 268.0;
 const HEADING_H: f32 = 24.0;
@@ -2365,8 +2365,8 @@ impl LauncherView {
             String::new()
         };
 
-        let enter_caps = chord_caps(&["Enter".to_string()], colours, false);
-        let action_caps = chord_caps(&["Ctrl".to_string(), "K".to_string()], colours, false);
+        let enter_caps = chord_caps(&["Enter".to_string()], colours, CapSeat::Foot);
+        let action_caps = chord_caps(&["Ctrl".to_string(), "K".to_string()], colours, CapSeat::Foot);
 
         foot::split_row(
             &colours,

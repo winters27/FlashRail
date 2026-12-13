@@ -20,7 +20,7 @@ use gpui_kit::{
 
 use crate::ui::guard::{guard, polled};
 use crate::ui::foot;
-use crate::ui::launcher::{chord_caps, LauncherMode, LauncherView, RowColours};
+use crate::ui::launcher::{chord_caps, CapSeat, LauncherMode, LauncherView, RowColours};
 
 pub const WIDGET_CLOCK: &str = "clock";
 pub const WIDGET_WORLD: &str = "worldclock";
@@ -1222,7 +1222,7 @@ impl LauncherView {
             .child(div().w_full().flex().gap(px(12.0)).child(weather_tile));
 
         let settings_focused = focused == 3;
-        let chin = foot::spacer(foot::split_row(
+        let chin = foot::spacer(foot::split_controls(
             &colours,
             ("widgets-foot", "widgets-keys"),
             div()
@@ -1249,9 +1249,9 @@ impl LauncherView {
                     .child(
                         div()
                             .id("widgets-open-settings")
-                            .h(px(24.0))
-                            .px(px(9.0))
-                            .rounded(px(6.0))
+                            .h(px(foot::CAPSULE_CONTROL_HEIGHT))
+                            .px(px(10.0))
+                            .rounded(px(foot::CAPSULE_CONTROL_RADIUS))
                             .bg(if hovered_settings || settings_focused {
                                 colours.hover
                             } else {
@@ -1295,7 +1295,7 @@ impl LauncherView {
                                     .text_color(colours.meta)
                                     .child("Back"),
                             )
-                            .children(chord_caps(&["Esc".to_string()], colours, false)),
+                            .children(chord_caps(&["Esc".to_string()], colours, CapSeat::Foot)),
                     ),
         ));
 

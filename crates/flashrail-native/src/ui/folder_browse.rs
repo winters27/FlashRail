@@ -22,8 +22,8 @@ use crate::ui::glaze;
 use crate::ui::guard::{guard, polled};
 use crate::ui::icons::Held;
 use crate::ui::launcher::{
-    chord_caps, popover_shadow, LauncherMode, LauncherView, RowColours, CONTROL_INSET,
-    CONTROL_RADIUS, MENU_GLYPH_BOX, MENU_ITEM, MENU_PADDING, MENU_TEXT,
+    chord_caps, popover_shadow, CapSeat, LauncherMode, LauncherView, RowColours, CONTROL_INSET,
+    MENU_GLYPH_BOX, MENU_ITEM, MENU_PADDING, MENU_TEXT,
 };
 use crate::ui::wave4c::ReturnTarget;
 
@@ -3285,7 +3285,7 @@ impl LauncherView {
         };
         let actions_chord = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
 
-        foot::split_row(
+        foot::split_controls(
             &colours,
             ("fb-foot", "fb-keys"),
             left_el,
@@ -3296,14 +3296,8 @@ impl LauncherView {
                     .gap(px(8.0))
                     .when(has_selection, |this| {
                         this.child(
-                            div()
+                            foot::control()
                                 .id("fb-chin-open")
-                                .h(px(24.0))
-                                .px(px(CONTROL_INSET))
-                                .rounded(px(CONTROL_RADIUS))
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
                                 .cursor_pointer()
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::MEDIUM)
@@ -3314,19 +3308,13 @@ impl LauncherView {
                                     })
                                 }))
                                 .child(primary_label)
-                                .children(chord_caps(&[footer::legend("Enter")], colours, false)),
+                                .children(chord_caps(&[footer::legend("Enter")], colours, CapSeat::Foot)),
                         )
                     })
                     .when(has_parent, |this| {
                         this.child(
-                            div()
+                            foot::control()
                                 .id("fb-chin-up")
-                                .h(px(24.0))
-                                .px(px(CONTROL_INSET))
-                                .rounded(px(CONTROL_RADIUS))
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
                                 .cursor_pointer()
                                 .text_size(px(12.0))
                                 .text_color(colours.footer)
@@ -3339,21 +3327,15 @@ impl LauncherView {
                                 .children(chord_caps(
                                     &[footer::legend("Backspace")],
                                     colours,
-                                    false,
+                                    CapSeat::Foot,
                                 )),
                         )
                     })
                     .when(has_selection, |this| {
                         this.child(div().w(px(1.0)).h(px(14.0)).bg(colours.hairline_strong))
                             .child(
-                                div()
+                                foot::control()
                                     .id("fb-chin-actions")
-                                    .h(px(24.0))
-                                    .px(px(CONTROL_INSET))
-                                    .rounded(px(CONTROL_RADIUS))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
                                     .cursor_pointer()
                                     .text_size(px(12.0))
                                     .text_color(colours.footer)
@@ -3368,7 +3350,7 @@ impl LauncherView {
                                             .flex()
                                             .items_center()
                                             .gap(px(3.0))
-                                            .children(chord_caps(&actions_chord, colours, false)),
+                                            .children(chord_caps(&actions_chord, colours, CapSeat::Foot)),
                                     ),
                             )
                     }),
@@ -3510,7 +3492,7 @@ impl LauncherView {
                                 .flex()
                                 .items_center()
                                 .gap(px(3.0))
-                                .children(chord_caps(&caps, colours, true)),
+                                .children(chord_caps(&caps, colours, CapSeat::Raised)),
                         )
                     })
                     .into_any_element(),

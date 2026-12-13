@@ -1101,6 +1101,7 @@ fn the_field_leads_with_the_mark_and_the_menu_button_is_a_menu_glyph(cx: &mut Te
 /// and every hint pairs its cap with its words (D274).
 #[gpui::test]
 fn keycaps_are_one_quiet_cap_per_chord(cx: &mut TestAppContext) {
+    use flashrail_native::ui::launcher::{chord_caps, CapSeat};
     let rows = vec![crate::row("app", "Firefox", "", "Application")];
     let mut launcher = open(cx, rows);
     spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
@@ -1112,16 +1113,30 @@ fn keycaps_are_one_quiet_cap_per_chord(cx: &mut TestAppContext) {
         "a keycap is {expected} px tall"
     );
     assert!(f32::from(cap.size.width) >= expected);
+    let capsule = launcher
+        .cx
+        .debug_bounds("footer-keys")
+        .expect("the footer's keys");
+    assert!(
+        launcher.cx.debug_bounds("footer-actions").is_none(),
+        "the capsule holds more than the Enter hint"
+    );
+    let beside = f32::from(cap.origin.x - capsule.origin.x);
+    let over = f32::from(cap.origin.y - capsule.origin.y);
+    assert!(
+        (beside - over).abs() < 0.5,
+        "the key is {beside} px from the capsule's round end and {over} px from its top"
+    );
     let chord = ["Ctrl".to_string(), "K".to_string()];
     let colours = flashrail_native::ui::theme::row_colours(Theme::Spectral, 1.0);
     assert_eq!(
-        flashrail_native::ui::launcher::chord_caps(&chord, colours, false).len(),
+        chord_caps(&chord, colours, CapSeat::Foot).len(),
         1,
         "a chord is more than one cap"
     );
     let frost = flashrail_native::ui::theme::row_colours(Theme::Frost, 1.0);
     assert_eq!(
-        flashrail_native::ui::launcher::chord_caps(&chord, frost, false).len(),
+        chord_caps(&chord, frost, CapSeat::Foot).len(),
         2
     );
 }

@@ -43,7 +43,7 @@ use crate::ui::extension::list::ensure_list_item_visible;
 use crate::ui::foot;
 use crate::ui::guard::{guard, polled};
 use crate::ui::launcher::{
-    chord_caps, popover_shadow, LauncherMode, LauncherView, RowColours, SEARCH_HEIGHT,
+    chord_caps, popover_shadow, CapSeat, LauncherMode, LauncherView, RowColours, SEARCH_HEIGHT,
 };
 
 const HUD_DURATION: Duration = Duration::from_millis(2200);
@@ -2926,9 +2926,9 @@ impl LauncherView {
                 render_ext_icon_resolved(&ic, 15.0, &entry.title, asset, &mut self.icons, colours)
             });
             let caps = if let Some(sc) = entry.shortcut.as_ref() {
-                chord_caps(&shortcut_keys(sc), *colours, true)
+                chord_caps(&shortcut_keys(sc), *colours, CapSeat::Raised)
             } else if idx == 0 && entry.submenu.is_empty() && entry.is_runnable() {
-                chord_caps(&["Enter".to_string()], *colours, true)
+                chord_caps(&["Enter".to_string()], *colours, CapSeat::Raised)
             } else {
                 Vec::new()
             };
@@ -3487,9 +3487,9 @@ impl LauncherView {
         };
 
         if is_crashed {
-            let enter_caps = chord_caps(&["Enter".to_string()], *colours, false);
-            let reload_caps = chord_caps(&["Ctrl".to_string(), "R".to_string()], *colours, false);
-            return foot::split_row(
+            let enter_caps = chord_caps(&["Enter".to_string()], *colours, CapSeat::Foot);
+            let reload_caps = chord_caps(&["Ctrl".to_string(), "R".to_string()], *colours, CapSeat::Foot);
+            return foot::split_controls(
                 colours,
                 ("ext-foot", "ext-keys"),
                 div()
@@ -3504,15 +3504,9 @@ impl LauncherView {
                         .items_center()
                         .gap(px(10.0))
                         .child(
-                            div()
+                            foot::control()
                                 .id("ext-chin-crash-back")
-                                .h(px(26.0))
-                                .px(px(6.0))
-                                .rounded(px(6.0))
                                 .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
                                 .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
                                     guard("chin crash back", || {
                                         view.exit_subview_to_root(window, cx);
@@ -3529,15 +3523,9 @@ impl LauncherView {
                         )
                         .child(div().w(px(1.0)).h(px(14.0)).bg(colours.hairline_strong))
                         .child(
-                            div()
+                            foot::control()
                                 .id("ext-chin-crash-retry")
-                                .h(px(26.0))
-                                .px(px(6.0))
-                                .rounded(px(6.0))
                                 .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
                                 .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
                                     guard("chin crash retry", || {
                                         view.extension_relaunch_crashed(window, cx);
@@ -3561,7 +3549,6 @@ impl LauncherView {
             && toast
                 .as_ref()
                 .is_some_and(|t| !t.message.is_empty() && !t.actions.is_empty());
-        let has_toast = !show_notice && toast.is_some();
 
         let left_slot: AnyElement = if let Some(msg) = notice {
             let ink = if notice_is_error {
@@ -3697,27 +3684,23 @@ impl LauncherView {
         };
 
         let primary_caps = if is_form {
-            chord_caps(&["Ctrl".to_string(), "Enter".to_string()], *colours, false)
+            chord_caps(&["Ctrl".to_string(), "Enter".to_string()], *colours, CapSeat::Foot)
         } else {
-            chord_caps(&["Enter".to_string()], *colours, false)
+            chord_caps(&["Enter".to_string()], *colours, CapSeat::Foot)
         };
         let actions_caps = chord_caps(
             &footer::keycaps(&footer::actions_chord(&self.keys.navigation)),
             *colours,
-            false,
+            CapSeat::Foot,
         );
 
-        foot::split_row(
+        foot::split_controls(
             colours,
             ("ext-foot", "ext-keys"),
             left_slot,
             div()
                 .flex()
                 .items_center()
-                .gap(px(12.0))
-                .when(has_toast, |d| {
-                    d.child(div().w(px(1.0)).h(px(14.0)).flex_none().bg(colours.hairline_strong))
-                })
                 .child(
                 div()
                     .flex_none()
@@ -3727,15 +3710,9 @@ impl LauncherView {
                     .when(!compact_right_for_toast, |d| {
                         d.when_some(primary_title, |d, label| {
                             d.child(
-                                div()
+                                foot::control()
                                     .id("ext-chin-primary")
-                                    .h(px(26.0))
-                                    .px(px(6.0))
-                                    .rounded(px(6.0))
                                     .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
                                     .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
                                         guard("click extension primary action", || {
                                             view.extension_run_primary_action(window, cx);
@@ -3756,20 +3733,14 @@ impl LauncherView {
                         })
                     })
                     .child(
-                        div()
+                        foot::control()
                             .id("ext-chin-actions")
-                            .h(px(26.0))
-                            .px(px(6.0))
-                            .rounded(px(6.0))
                             .bg(if actions_open {
                                 colours.chip
                             } else {
                                 hsla(0.0, 0.0, 0.0, 0.0)
                             })
                             .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
                             .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
                                 guard("toggle extension action panel", || {
                                     if let LauncherMode::Extension(ext) = &mut view.mode {

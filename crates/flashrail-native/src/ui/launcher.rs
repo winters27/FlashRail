@@ -89,6 +89,10 @@ pub const KEY_HEIGHT: f32 = 22.0;
 pub const KEY_INSET: f32 = 7.0;
 pub const KEY_SIZE: f32 = 12.0;
 pub const KEY_PLUS_GAP: f32 = 4.0;
+/// The side padding a keycap with round ends has over a squared one.
+pub const ROUND_CAP_ROOM: f32 = 2.0;
+/// The room after the rule between two of the foot's hints, over [`foot::CAPSULE_GAP`].
+const SPLIT_AFTER: f32 = 4.0;
 /// How far above the search row's line the upper light's grain fades out.
 pub const GRAIN_FADE: f32 = 16.0;
 /// How long the summon's light takes to rise, in milliseconds (SECTION-CE 5.3).
@@ -3423,7 +3427,7 @@ impl LauncherView {
                             .pl(px(ASKER_GAP))
                             .opacity(shown)
                             .child(
-                                keycap_on("Tab", colours, true)
+                                keycap_on("Tab", colours, CapSeat::Raised)
                                     .debug_selector(|| "ai-chip-tab".to_string())
                                     .child(style_probe("ai-chip-tab", &self.styles)),
                             );
@@ -3562,7 +3566,7 @@ impl LauncherView {
             )
             .when(control.tab, |this| {
                 this.child(
-                    quiet_cap(&[footer::legend("Tab")], &s)
+                    quiet_cap(&[footer::legend("Tab")], &s, CapSeat::Raised)
                         .debug_selector(|| "ai-chip-tab".to_string()),
                 )
             })
@@ -5984,7 +5988,14 @@ impl LauncherView {
             foot::capsule(&colours, "footer-keys")
                 .flex_none()
                 .child(choose)
-                .child(div().w(px(1.)).h(px(SPLIT_HEIGHT)).flex_none().bg(split))
+                .child(
+                    div()
+                        .w(px(1.))
+                        .h(px(SPLIT_HEIGHT))
+                        .mr(px(SPLIT_AFTER))
+                        .flex_none()
+                        .bg(split),
+                )
                 .child(enter),
         )
     }
@@ -6652,30 +6663,55 @@ fn keycap_face(light: bool, raised: bool) -> Option<Arc<gpui_kit::Image>> {
     .clone()
 }
 
-/// A keycap reading `text`, on the footer's band.
-pub fn keycap(text: impl Into<SharedString>, colours: RowColours) -> gpui_kit::Div {
-    keycap_on(text, colours, false)
+/// What a keycap sits in, which sets its corners, and its shadow outside Spectral.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapSeat {
+    /// A foot capsule: the cap's ends are as round as the capsule's.
+    Foot,
+    /// A row of the list or a page: squared, as the row is.
+    Row,
+    /// A raised surface with squared corners: a popover, the AI chip.
+    Raised,
+}
+
+impl CapSeat {
+    /// The corners of a cap `height` tall that is `squared` anywhere but in a capsule.
+    pub fn corner(self, height: f32, squared: f32) -> f32 {
+        match self {
+            Self::Foot => height / 2.0,
+            Self::Row | Self::Raised => squared,
+        }
+    }
+
+    /// A cap's side padding: `squared`, and [`ROUND_CAP_ROOM`] more where its ends are round.
+    fn inset(self, squared: f32) -> f32 {
+        match self {
+            Self::Foot => squared + ROUND_CAP_ROOM,
+            Self::Row | Self::Raised => squared,
+        }
+    }
 }
 
 /// A chord's keys as the theme draws them: in Spectral one quiet cap for the whole chord, its
 /// keys joined by a quieter `+` (D274); elsewhere one raised keycap a key.
-pub fn chord_caps(keys: &[String], colours: RowColours, raised: bool) -> Vec<gpui_kit::Div> {
+pub fn chord_caps(keys: &[String], colours: RowColours, seat: CapSeat) -> Vec<gpui_kit::Div> {
     match colours.spectral {
-        Some(s) if !keys.is_empty() => vec![quiet_cap(keys, &s)],
+        Some(s) if !keys.is_empty() => vec![quiet_cap(keys, &s, seat)],
         _ => keys
             .iter()
-            .map(|key| keycap_on(key.clone(), colours, raised))
+            .map(|key| keycap_on(key.clone(), colours, seat))
             .collect(),
     }
 }
 
 /// Spectral's keycap (SECTION-CE 2.3): one cap a chord, 20 px tall and at least as wide (an
-/// arrow or a lone letter exactly square), 7 px either side of its legend, corners of 4; its
-/// face `--elevated` inside a 1 px `--border` ring lit along its top by `--edge-lit`; no drop,
-/// no gradient. The legend is 12 px at 500 in `--legend`; between a chord's keys a `+` in
-/// `--text-3` at 400 with 4 px either side.
-pub fn quiet_cap(keys: &[String], s: &Spectral) -> gpui_kit::Div {
+/// arrow or a lone letter exactly square), 7 px either side of its legend, corners of 4, or
+/// round ends and 9 px in a foot capsule; its face `--elevated` inside a 1 px `--border` ring
+/// lit along its top by `--edge-lit`; no drop, no gradient. The legend is 12 px at 500 in
+/// `--legend`; between a chord's keys a `+` in `--text-3` at 400 with 4 px either side.
+pub fn quiet_cap(keys: &[String], s: &Spectral, seat: CapSeat) -> gpui_kit::Div {
     let square = keys.len() == 1 && keys[0].chars().count() == 1;
+    let corner = seat.corner(KEY_HEIGHT, KEY_RADIUS);
     let mut legend = div().flex().items_center();
     for (at, key) in keys.iter().enumerate() {
         if at > 0 {
@@ -6695,12 +6731,12 @@ pub fn quiet_cap(keys: &[String], s: &Spectral) -> gpui_kit::Div {
         .relative()
         .h(px(KEY_HEIGHT))
         .min_w(px(KEY_HEIGHT))
-        .when(!square, |this| this.px(px(KEY_INSET)))
+        .when(!square, |this| this.px(px(seat.inset(KEY_INSET))))
         .when(square, |this| this.w(px(KEY_HEIGHT)))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(KEY_RADIUS))
+        .rounded(px(corner))
         .bg(s.elevated)
         .border_1()
         .border_color(s.border)
@@ -6713,25 +6749,27 @@ pub fn quiet_cap(keys: &[String], s: &Spectral) -> gpui_kit::Div {
             div()
                 .absolute()
                 .top(px(-1.))
-                .left(px(KEY_RADIUS))
-                .right(px(KEY_RADIUS))
+                .left(px(corner))
+                .right(px(corner))
                 .h(px(1.))
                 .bg(s.edge_lit),
         )
         .child(legend)
 }
 
-/// A keycap reading `text`, on the footer's band or on a `raised` surface (the AI chip, a
-/// popover), whose face on the light theme is lighter so the key reads raised there too.
+/// A keycap reading `text`, shaped for its `seat`; on a raised one its face on the light theme
+/// is lighter, so the key reads raised there too.
 pub fn keycap_on(
     text: impl Into<SharedString>,
     colours: RowColours,
-    raised: bool,
+    seat: CapSeat,
 ) -> gpui_kit::Div {
     let text: SharedString = text.into();
     if let Some(s) = colours.spectral {
-        return quiet_cap(&[text.to_string()], &s);
+        return quiet_cap(&[text.to_string()], &s, seat);
     }
+    let raised = seat == CapSeat::Raised;
+    let corner = seat.corner(CAP_HEIGHT, TILE_RADIUS);
     // A lone arrow is drawn from a symbol font whose glyph sits small and low at the cap's
     // text size, so it is drawn larger, on a line the cap's own height; so is a lone mark of
     // punctuation (the comma of `Ctrl ,`), which at the cap's size reads as an empty key.
@@ -6744,12 +6782,16 @@ pub fn keycap_on(
         .flex_none()
         .min_w(px(CAP_WIDTH))
         .h(px(CAP_HEIGHT))
-        .px(px(CAP_INSET))
+        .px(px(if text.chars().count() == 1 {
+            CAP_INSET
+        } else {
+            seat.inset(CAP_INSET)
+        }))
         .flex()
         .items_center()
         .justify_center()
         .relative()
-        .rounded(px(TILE_RADIUS))
+        .rounded(px(corner))
         .shadow(vec![glaze::shadow(
             if raised {
                 colours.keycap_drop_raised
@@ -6770,7 +6812,7 @@ pub fn keycap_on(
                 .top_0()
                 .left_0()
                 .size_full()
-                .rounded(px(TILE_RADIUS))
+                .rounded(px(corner))
                 .object_fit(ObjectFit::Fill)
         }))
         .child(
@@ -6779,7 +6821,7 @@ pub fn keycap_on(
                 .top_0()
                 .left_0()
                 .size_full()
-                .rounded(px(TILE_RADIUS))
+                .rounded(px(corner))
                 .shadow(vec![
                     edge(colours.keycap_lit, 0., 1.),
                     edge(colours.keycap_shade, 0., -1.),
@@ -7531,7 +7573,7 @@ impl LauncherView {
             row.kind.clone()
         };
         let badge = numeric.then(|| {
-            let badge = keycap(format!("{}", index + 1), colours)
+            let badge = keycap_on(format!("{}", index + 1), colours, CapSeat::Row)
                 .debug_selector(move || format!("badge-{index}"));
             if toggled {
                 badge.ml(px(CAP_GAP))
@@ -7561,7 +7603,7 @@ impl LauncherView {
                             .flex()
                             .gap(px(MENU_CAP_GAP))
                             .mr(px(SHORTCUT_GAP))
-                            .children(chord_caps(&footer::keycaps(chord), colours, false)),
+                            .children(chord_caps(&footer::keycaps(chord), colours, CapSeat::Row)),
                     )
                 })
                 .when(row.update, |this| {
@@ -8951,7 +8993,8 @@ impl LauncherView {
             .debug_selector(move || id.to_string())
             .flex_none()
             .h(px(CAPSULE_CONTROL_HEIGHT))
-            .px(px(CONTROL_INSET))
+            .pl(px(CONTROL_INSET))
+            .pr(px((CAPSULE_CONTROL_HEIGHT - CAP_HEIGHT) / 2.0))
             .flex()
             .items_center()
             .gap(px(CHIN_INSET))
@@ -8963,7 +9006,10 @@ impl LauncherView {
                 guard("a press on the footer", || pressed(view, cx))
             }))
             .child(words)
-            .children(caps.into_iter().map(|cap| keycap(cap, colours)))
+            .children(
+                caps.into_iter()
+                    .map(|cap| keycap_on(cap, colours, CapSeat::Foot)),
+            )
     }
 
     /// One of Spectral's key hints in the footer (D274): the key's quiet cap, then what it does
@@ -8988,7 +9034,8 @@ impl LauncherView {
             .debug_selector(move || id.to_string())
             .flex_none()
             .h(px(CAPSULE_CONTROL_HEIGHT))
-            .px(px(CONTROL_INSET))
+            .pl(px(foot::CAPSULE_KEY_INSET))
+            .pr(px(CONTROL_INSET))
             .flex()
             .items_center()
             .gap(px(CHIN_INSET))
@@ -9001,10 +9048,10 @@ impl LauncherView {
             .children(
                 if keys.len() > 1 && keys.iter().all(|key| key.chars().count() == 1) {
                     keys.iter()
-                        .flat_map(|key| chord_caps(std::slice::from_ref(key), colours, false))
+                        .flat_map(|key| chord_caps(std::slice::from_ref(key), colours, CapSeat::Foot))
                         .collect()
                 } else {
-                    chord_caps(&keys, colours, false)
+                    chord_caps(&keys, colours, CapSeat::Foot)
                 },
             )
             .child(div().whitespace_nowrap().child(words));
@@ -9162,6 +9209,7 @@ impl LauncherView {
                 .debug_selector(|| "footer-split".to_string())
                 .w(px(1.))
                 .h(px(SPLIT_HEIGHT))
+                .mr(px(SPLIT_AFTER))
                 .flex_none()
                 .bg(s.border)
         };
@@ -9628,7 +9676,7 @@ impl LauncherView {
                             .flex_none()
                             .flex()
                             .gap(px(MENU_CAP_GAP))
-                            .children(chord_caps(&caps, colours, true)),
+                            .children(chord_caps(&caps, colours, CapSeat::Raised)),
                     )
                     .into_any_element(),
             );
@@ -9903,7 +9951,7 @@ impl LauncherView {
                                     .map(|key| footer::legend(key))
                                     .collect::<Vec<_>>(),
                                 colours,
-                                true,
+                                CapSeat::Raised,
                             )),
                     )
                     .into_any_element(),

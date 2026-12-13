@@ -17,7 +17,7 @@ use gpui_kit::{
 
 use crate::ui::guard::{guard, polled};
 use crate::ui::foot;
-use crate::ui::launcher::{chord_caps, LauncherMode, LauncherView, RowColours};
+use crate::ui::launcher::{chord_caps, CapSeat, LauncherMode, LauncherView, RowColours};
 
 const ROW_HEIGHT: f32 = 44.0;
 const ROW_GAP: f32 = 2.0;
@@ -1521,7 +1521,7 @@ impl LauncherView {
                                     .text_color(colours.text)
                                     .child(enter_verb),
                             )
-                            .children(chord_caps(&["Enter".to_string()], colours, false)),
+                            .children(chord_caps(&["Enter".to_string()], colours, CapSeat::Foot)),
                     )
                     .when(kind.has_actions(), |row| {
                         row.child(
@@ -1542,7 +1542,7 @@ impl LauncherView {
                                         .text_color(colours.meta)
                                         .child("Actions"),
                                 )
-                                .children(chord_caps(&actions_caps, colours, false)),
+                                .children(chord_caps(&actions_caps, colours, CapSeat::Foot)),
                         )
                     }),
         ));

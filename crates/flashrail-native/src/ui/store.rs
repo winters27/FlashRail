@@ -37,7 +37,7 @@ use gpui_kit::{
 use crate::ui::extension::icon::{render_phosphor_mark, validate_raster_bytes_with_dims};
 use crate::ui::guard::{guard, polled};
 use crate::ui::foot;
-use crate::ui::launcher::{chord_caps, LauncherMode, LauncherView, RowColours};
+use crate::ui::launcher::{chord_caps, CapSeat, LauncherMode, LauncherView, RowColours};
 
 const ROW_HEIGHT: f32 = 58.0;
 const ROW_GAP: f32 = 3.0;
@@ -3101,7 +3101,7 @@ impl LauncherView {
                                     .text_color(colours.text)
                                     .child("Run"),
                             )
-                            .children(chord_caps(&["Enter".to_string()], colours, false)),
+                            .children(chord_caps(&["Enter".to_string()], colours, CapSeat::Foot)),
                     )
                 })
                 .child(
@@ -3127,7 +3127,7 @@ impl LauncherView {
                                 .text_color(colours.meta)
                                 .child("Close"),
                         )
-                        .children(chord_caps(&["Esc".to_string()], colours, false)),
+                        .children(chord_caps(&["Esc".to_string()], colours, CapSeat::Foot)),
                 )
                 .into_any_element()
         } else {
@@ -3157,7 +3157,7 @@ impl LauncherView {
                                     .text_color(colours.text)
                                     .child("Open"),
                             )
-                            .children(chord_caps(&["Enter".to_string()], colours, false)),
+                            .children(chord_caps(&["Enter".to_string()], colours, CapSeat::Foot)),
                     )
                 })
                 .when(has_drawer_actions, |r| {
@@ -3188,7 +3188,7 @@ impl LauncherView {
                                     .text_color(colours.meta)
                                     .child("Actions"),
                             )
-                            .children(chord_caps(&actions_caps, colours, false)),
+                            .children(chord_caps(&actions_caps, colours, CapSeat::Foot)),
                     )
                 })
                 .into_any_element()
@@ -4445,8 +4445,8 @@ impl LauncherView {
                                         .flex()
                                         .items_center()
                                         .gap(px(3.0))
-                                        .children(chord_caps(&["←".to_string()], colours, false))
-                                        .children(chord_caps(&["→".to_string()], colours, false)),
+                                        .children(chord_caps(&["←".to_string()], colours, CapSeat::Foot))
+                                        .children(chord_caps(&["→".to_string()], colours, CapSeat::Foot)),
                                 ),
                         )
                     })
@@ -4471,7 +4471,7 @@ impl LauncherView {
                                         .text_color(colours.text)
                                         .child("Retry"),
                                 )
-                                .children(chord_caps(&["R".to_string()], colours, false)),
+                                .children(chord_caps(&["R".to_string()], colours, CapSeat::Foot)),
                         )
                     })
                     .child(
@@ -4497,7 +4497,7 @@ impl LauncherView {
                                     .text_color(colours.text)
                                     .child("Close"),
                             )
-                            .children(chord_caps(&["Esc".to_string()], colours, false)),
+                            .children(chord_caps(&["Esc".to_string()], colours, CapSeat::Foot)),
                     ),
         ))
         .into_any_element()
@@ -4628,7 +4628,7 @@ impl LauncherView {
                                     .text_color(colours.text)
                                     .child("Run"),
                             )
-                            .children(chord_caps(&["Enter".to_string()], colours, false)),
+                            .children(chord_caps(&["Enter".to_string()], colours, CapSeat::Foot)),
                     )
                 })
                 .child(
@@ -4654,7 +4654,7 @@ impl LauncherView {
                                 .text_color(colours.meta)
                                 .child("Close"),
                         )
-                        .children(chord_caps(&["Esc".to_string()], colours, false)),
+                        .children(chord_caps(&["Esc".to_string()], colours, CapSeat::Foot)),
                 )
                 .into_any_element()
         } else {
@@ -4704,7 +4704,7 @@ impl LauncherView {
                                     .text_color(colours.text)
                                     .child(enter_label),
                             )
-                            .children(chord_caps(&["Enter".to_string()], colours, false)),
+                            .children(chord_caps(&["Enter".to_string()], colours, CapSeat::Foot)),
                     )
                 })
                 .when(has_drawer_actions, |r| {
@@ -4739,7 +4739,7 @@ impl LauncherView {
                                     .text_color(colours.meta)
                                     .child("Actions"),
                             )
-                            .children(chord_caps(&actions_caps, colours, false)),
+                            .children(chord_caps(&actions_caps, colours, CapSeat::Foot)),
                     )
                 })
                 .child(
@@ -4763,7 +4763,7 @@ impl LauncherView {
                                 .text_color(colours.meta)
                                 .child("Back"),
                         )
-                        .children(chord_caps(&["Esc".to_string()], colours, false)),
+                        .children(chord_caps(&["Esc".to_string()], colours, CapSeat::Foot)),
                 )
                 .into_any_element()
         };
@@ -5165,7 +5165,7 @@ impl LauncherView {
                 .into_any_element()
         };
 
-        let chin = foot::spacer(foot::split_row(
+        let chin = foot::spacer(foot::split_controls(
             &colours,
             ("store-review-foot", "store-review-keys"),
             left_status,
@@ -5173,13 +5173,14 @@ impl LauncherView {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(px(6.0))
                     .child(
                         div()
                             .id("store-review-cancel")
-                            .h(px(26.0))
-                            .px(px(9.0))
-                            .rounded(px(6.0))
+                            .h(px(foot::CAPSULE_CONTROL_HEIGHT))
+                            .pl(px(10.0))
+                            .pr(px(3.0))
+                            .rounded(px(foot::CAPSULE_CONTROL_RADIUS))
                             .bg(subtle_surface(&colours))
                             .border_1()
                             .border_color(colours.hairline)
@@ -5196,8 +5197,8 @@ impl LauncherView {
                             .child(
                                 div()
                                     .h(px(16.0))
-                                    .px(px(4.0))
-                                    .rounded(px(3.5))
+                                    .px(px(6.0))
+                                    .rounded(px(8.0))
                                     .bg(colours.chip)
                                     .border_1()
                                     .border_color(colours.hairline)
@@ -5212,9 +5213,10 @@ impl LauncherView {
                     .child(
                         div()
                             .id("store-review-install")
-                            .h(px(26.0))
-                            .px(px(11.0))
-                            .rounded(px(6.0))
+                            .h(px(foot::CAPSULE_CONTROL_HEIGHT))
+                            .pl(px(11.0))
+                            .pr(px(if can_install { 4.0 } else { 11.0 }))
+                            .rounded(px(foot::CAPSULE_CONTROL_RADIUS))
                             .bg(if can_install {
                                 cta_bg
                             } else {
@@ -5237,8 +5239,8 @@ impl LauncherView {
                                 el.child(
                                     div()
                                         .h(px(16.0))
-                                        .px(px(4.0))
-                                        .rounded(px(3.5))
+                                        .px(px(6.0))
+                                        .rounded(px(8.0))
                                         .bg(cta_fg.opacity(0.16))
                                         .flex()
                                         .items_center()
