@@ -27,14 +27,6 @@ jobs:
       version: ${{ steps.version.outputs.version }}
 
     steps:
-      # No release until the native app ships: a tag stops here, before anything is drafted or
-      # compiled. Every other job needs this one, which verify:source checks. The step goes, with
-      # the refusal in scripts/release.mjs, when the native app's first release is cut.
-      - name: No release until the native app ships
-        run: |
-          echo "no release until the native app ships: v0.4.8 stays the latest release until then"
-          exit 1
-
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4

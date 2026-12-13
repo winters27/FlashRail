@@ -31,17 +31,6 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-/*
- * No release until the native app ships.
- *
- * v0.4.8 stays the latest release while the native app is built, and
- * everything below commits, tags and pushes before CI has said a word. So
- * this refuses before it runs anything; these lines go with the guard in
- * release.yml when the native app's first release is cut.
- */
-console.error("no release until the native app ships: v0.4.8 stays the latest release until then");
-process.exit(1);
-
 const args = process.argv.slice(2);
 const dryRun = args.includes("--dry-run");
 const version = args.find((arg) => !arg.startsWith("-"));

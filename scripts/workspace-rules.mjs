@@ -4,8 +4,7 @@
  * The move to a Cargo workspace left a set of mistakes that compile: a path
  * into the old `src-tauri` layout that a measuring script still reads, a
  * profile written in a member that cargo ignores with only a warning, a `-p`
- * that makes cargo resolve features differently from every other run, a
- * release job that runs before anything is ready to release.
+ * that makes cargo resolve features differently from every other run.
  *
  * Each rule is a function over text, so a planted fault is as easy to hand it
  * as the real tree. `selfTests` plants the fault each rule exists for and
@@ -42,8 +41,6 @@ const TAURI = "src-" + "tauri";
 const APP = "flashrail-" + "app";
 
 const THIS = "scripts/workspace-rules.mjs";
-const RELEASE_YML = ".github/workflows/release.yml";
-const RELEASE_MJS = "scripts/release.mjs";
 export const FROZEN_READS = "scripts/frozen-reads.json";
 
 const lineOf = (text, at) => text.slice(0, at).split("\n").length;
@@ -292,76 +289,6 @@ export function binaries(meta) {
 }
 
 /*
- * No release before the native app ships.
- *
- * GitHub runs jobs without `needs` in parallel, so a guard only holds the jobs
- * that wait for it, and `release.mjs` tags and pushes before CI ever runs.
- */
-export const GUARD_NAME = "No release until the native app ships";
-const REFUSAL = /console\.error\(\s*"no release until the native app ships[^"]*"\s*\);\s*\r?\nprocess\.exit\(1\);/;
-
-export function releaseGuard(yml, mjs) {
-  const found = [];
-  const lines = yml.split(/\r?\n/);
-  const jobsAt = lines.findIndex((line) => /^jobs:\s*$/.test(line));
-
-  if (jobsAt === -1) {
-    found.push(problem(RELEASE_YML, null, "has no jobs: table for the guard to stand in"));
-  } else {
-    const jobs = [];
-    for (let at = jobsAt + 1; at < lines.length; at += 1) {
-      if (/^\S/.test(lines[at])) break;
-      const name = lines[at].match(/^  ([A-Za-z0-9_-]+):\s*$/);
-      if (name) jobs.push({ name: name[1], start: at });
-    }
-    jobs.forEach((job, k) => {
-      const end = k + 1 < jobs.length ? jobs[k + 1].start : lines.length;
-      job.body = lines.slice(job.start + 1, end);
-    });
-
-    const release = jobs.find((job) => job.name === "release");
-    if (!release) {
-      found.push(problem(RELEASE_YML, null, "has no release job for the guard to stand in"));
-    } else {
-      const stepsAt = release.body.findIndex((line) => /^    steps:\s*$/.test(line));
-      const first = stepsAt === -1 ? -1 : release.body.findIndex((line, at) => at > stepsAt && /^      - /.test(line));
-      const item = [];
-      if (first !== -1) {
-        item.push(release.body[first]);
-        for (let at = first + 1; at < release.body.length; at += 1) {
-          if (/^      - /.test(release.body[at]) || /^    \S/.test(release.body[at])) break;
-          item.push(release.body[at]);
-        }
-      }
-      const step = item.join("\n");
-      if (!step.includes(`name: ${GUARD_NAME}`) || !/\bexit 1\b/.test(step)) {
-        found.push(problem(RELEASE_YML, release.start + 1, `the release job's first step is not the "${GUARD_NAME}" step that exits 1`));
-      }
-    }
-
-    for (const job of jobs) {
-      if (job.name === "release") continue;
-      const at = job.body.findIndex((line) => /^    needs:/.test(line));
-      let needs = at === -1 ? "" : job.body[at].replace(/^    needs:/, "");
-      for (let next = at + 1; at !== -1 && next < job.body.length && /^      - /.test(job.body[next]); next += 1) {
-        needs += ` ${job.body[next]}`;
-      }
-      if (!/\brelease\b/.test(needs)) {
-        found.push(problem(RELEASE_YML, job.start + 1, `job ${job.name} does not need release, so it runs beside the guard instead of after it`));
-      }
-    }
-  }
-
-  const refusal = mjs.search(REFUSAL);
-  const firstRun = mjs.search(/\b(?:execFileSync|spawnSync|execSync|spawn)\(/);
-  if (refusal === -1 || (firstRun !== -1 && firstRun < refusal)) {
-    found.push(problem(RELEASE_MJS, null, 'does not refuse with "no release until the native app ships" and exit 1 before it runs anything'));
-  }
-
-  return found;
-}
-
-/*
  * No `-p` or `--package` on a cargo command line.
  *
  * A `-p` run resolves features for that package alone, so it builds a graph
@@ -585,8 +512,6 @@ export function workspaceProblems() {
     found.push(...binaries(JSON.parse(meta.stdout)));
   }
 
-  found.push(...releaseGuard(readText(RELEASE_YML), readText(RELEASE_MJS)));
-
   const workflows = (tracked([".github/workflows"]) ?? []).filter((path) => path.endsWith(".yml"));
   found.push(...packageFlag(["package.json", ...workflows].map((path) => ({ path, text: readText(path) }))));
 
@@ -685,15 +610,6 @@ export function selfTests() {
   expect("binaries: clean", binaries(meta([pkg("flashrail-supervisor", ["flashrail", "flashrail-fake-app"]), pkg("flashrail-native", [APP])])), false);
   expect("binaries: two of one name", binaries(meta([pkg("flashrail-supervisor", ["flashrail"]), pkg("flashrail-native", ["flashrail"])])), true);
   expect("binaries: one named sill", binaries(meta([pkg("flashrail-supervisor", ["sill"])])), true);
-
-  // The release guard over a planted workflow and release script.
-  const guard = `      - name: ${GUARD_NAME}\n        shell: bash\n        run: exit 1\n`;
-  const yml = (first, extraJob) => `jobs:\n  release:\n    runs-on: windows-latest\n    steps:\n${first}      - uses: actions/checkout@v4\n${extraJob}`;
-  const mjs = 'import { execFileSync } from "node:child_process";\n\nconsole.error("no release until the native app ships: x");\nprocess.exit(1);\n\nexecFileSync("git", []);\n';
-  expect("release guard: clean", releaseGuard(yml(guard, "  later:\n    needs: release\n    runs-on: x\n"), mjs), false);
-  expect("release guard: guard not first", releaseGuard(`jobs:\n  release:\n    steps:\n      - uses: actions/checkout@v4\n${guard}`, mjs), true);
-  expect("release guard: a job that does not wait", releaseGuard(yml(guard, "  later:\n    runs-on: x\n"), mjs), true);
-  expect("release guard: script refuses too late", releaseGuard(yml(guard, ""), 'execFileSync("git", []);\nconsole.error("no release until the native app ships: x");\nprocess.exit(1);\n'), true);
 
   // The -p rule.
   expect("-p: package.json", packageFlag([{ path: "package.json", text: '{"scripts":{"a":"cargo test -p flashrail-core"}}' }]), true);
