@@ -629,7 +629,10 @@ export function listedFiles(launches, exists) {
 }
 
 /** The rules over the real tree, and how many files each walk read. */
-/** A lock's packages, `name version source` sorted one per line: what changes when the graph does. */
+/**
+ * A lock's packages, `name version source` sorted one per line: what changes when the graph does.
+ * The workspace's own crates go by name alone, so a release's version bump is not a change.
+ */
 export function lockPackages(lockText) {
   const rows = [];
   let current = null;
@@ -645,7 +648,8 @@ export function lockPackages(lockText) {
       if (field) current[field[1]] = field[2];
     }
   }
-  return rows.map((one) => `${one.name} ${one.version} ${one.source ?? ""}`).sort().join("\n");
+  const version = (one) => (!one.source && one.name.startsWith("flashrail-") ? "" : one.version);
+  return rows.map((one) => `${one.name} ${version(one)} ${one.source ?? ""}`).sort().join("\n");
 }
 
 /**
@@ -924,6 +928,9 @@ export function selfTests() {
   expect("crate spawns read from this lock", crateSpawnsCurrent(lockA, readAt(lockA)), false);
   expect("crate spawns read from this lock with CRLF", crateSpawnsCurrent(lockA.replace(/\n/g, "\r\n"), readAt(lockA)), false);
   expect("crate spawns read from another lock", crateSpawnsCurrent(lockB, readAt(lockA)), true);
+  const own = `${lockA}\n[[package]]\nname = "flashrail-core"\nversion = "0.1.0"\n`;
+  expect("crate spawns after a version bump", crateSpawnsCurrent(own.replace("0.1.0", "0.2.0"), readAt(own)), false);
+  expect("crate spawns after a new crate of our own", crateSpawnsCurrent(own, readAt(lockA)), true);
   expect("crate spawns with no lock stamp", crateSpawnsCurrent(lockA, { read: {} }), true);
 
   expect("CoCreateInstance in com.rs", comRules(rs(COM, "unsafe { CoCreateInstance(class, None, context) }")), false);

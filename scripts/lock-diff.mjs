@@ -9,7 +9,8 @@
  * `webview2-com*`, `windows` and every `windows-*` crate may not move at all, and a new
  * version of one beside them is allowed only as a listed `additions` entry; an unchanged
  * (name, version) may not change its source or checksum, but a crate `vendored`
- * names may move from the registry to its path copy under vendor/; and a `[patch]` that
+ * names may move from the registry to its path copy under vendor/; the workspace's own
+ * crates move together at a release and need no entry; and a `[patch]` that
  * matched nothing, which cargo reports only as a warning while it quietly
  * builds the registry copy, fails here.
  *
@@ -40,6 +41,11 @@ export function isProtected(name) {
     name === "windows" ||
     name.startsWith("windows-")
   );
+}
+
+/** A workspace crate still in `packages` at another version, which is what a release's bump does. */
+function releaseBump(one, packages) {
+  return !one.source && one.name.startsWith("flashrail-") && packages.some((other) => other.name === one.name && !other.source);
 }
 
 /** The `[[package]]` blocks of a lock, and whether it has `[[patch.unused]]`. */
@@ -107,6 +113,7 @@ export function compare(before, after, moves) {
     }
     const allowed =
       named ||
+      releaseBump(one, after.packages) ||
       moved.some((entry) => entry.name === one.name && entry.from === one.version && now.has(`${one.name} ${entry.to}`)) ||
       renames.some((entry) => entry.from === one.name && now.has(`${entry.to} ${one.version}`));
     if (!allowed) found.push(`${name} left the lock, and scripts/lock-moves.json does not name it`);
@@ -197,6 +204,9 @@ export function selfTests() {
     ["a checksum change", compare(base, lock([["serde", "1.0.0", reg, "zz"], ["windows", "0.62.2", reg, "bb"], ["flashrail", "0.4.8"]]), none), true],
     ["a listed rename", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["windows", "0.62.2", reg, "bb"], ["flashrail-core", "0.4.8"]]), { ...none, renames: [{ name: "flashrail", from: "flashrail", to: "flashrail-core", reason: "x" }] }), false],
     ["an unlisted rename", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["windows", "0.62.2", reg, "bb"], ["flashrail-core", "0.4.8"]]), none), true],
+    ["a release's version bump", compare(lock([["flashrail-core", "0.4.8"]]), lock([["flashrail-core", "0.5.0"]]), none), false],
+    ["a workspace crate gone", compare(lock([["flashrail-core", "0.4.8"]]), lock([]), none), true],
+    ["a registry crate under a workspace name moved", compare(lock([["flashrail-core", "0.4.8", reg, "aa"]]), lock([["flashrail-core", "0.5.0", reg, "bb"]]), none), true],
     ["patch.unused", compare(base, lock(base.packages.map((one) => [one.name, one.version, one.source, one.checksum]), true), none), true],
     ["vendored from the registry", vendored(lock([["gpui-pre", "0.3.12", reg, "ee"]]), [{ name: "gpui-pre", version: "0.3.12" }]), true],
     ["vendored at another version", vendored(lock([["gpui-pre", "0.3.13"]]), [{ name: "gpui-pre", version: "0.3.12" }]), true],
