@@ -19,8 +19,8 @@ Pro plan. FlashRail runs extensions from that same store, on Windows only.
 Choose **FlashRail** if you want open source, your own AI key or a local model
 without paying, unlimited speech to text, or something light.
 
-Choose **Raycast** if you need every extension to work, a Mac version, shared
-team features, or an installer today.
+Choose **Raycast** if you need every extension to work, a Mac version or shared
+team features.
 
 ## FlashRail and Everything
 

@@ -12,6 +12,10 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/winters27/FlashRail/releases/latest"><strong>Download for Windows 11</strong></a> · <a href="docs/guide.md">User guide</a> · <a href="docs/compare.md">Comparisons</a>
+</p>
+
+<p align="center">
   <img src="docs/media/hero.webp" width="100%"
     alt="FlashRail in use: it opens with a clock, weather and an extension's widget, finds Terminal, switches dark mode, answers 18% of 240, then runs the Pokédex extension from Raycast's store">
 </p>
@@ -43,7 +47,6 @@
 | **Clipboard history** | As long as you like | 3 months free, then Pro |
 | **Themes** | Eight, free | Custom themes need Pro |
 | **Widgets** | Yes | Yes |
-| **Installer** | Not yet, you build it | Yes |
 | **Mac version** | No | Yes |
 
 <sub>Raycast's side is from its <a href="https://www.raycast.com/pricing">pricing page</a> and manual on 12 December 2026.</sub>
@@ -115,7 +118,19 @@ A program that lists every file on your PC has to survive crashes and power cuts
 
 ## Get it
 
-There's no installer yet, so for now you build it yourself. You need Windows 11, [Node](https://nodejs.org) 20 or newer, the [Visual Studio C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) and [Rust](https://rustup.rs).
+**[Download FlashRail for Windows 11](https://github.com/winters27/FlashRail/releases/latest)**, then open the `setup` file. There are no questions to answer and no administrator password: it installs in about ten seconds and opens.
+
+Tap the **Windows key** to use it. A short welcome helps you pick your shortcut, look and widgets. Win + E, Win + R and the rest still work as before.
+
+> [!NOTE]
+> Windows may say it "protected your PC", because the installer isn't signed with a paid certificate yet. Choose **More info**, then **Run anyway**.
+
+Don't like it? Remove it from Windows' installed apps. It asks whether to keep your settings, and leaves nothing running behind.
+
+<details>
+<summary>Build it yourself</summary>
+
+You need [Node](https://nodejs.org) 20 or newer, the [Visual Studio C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) and [Rust](https://rustup.rs).
 
 ```powershell
 git clone https://github.com/winters27/FlashRail
@@ -123,13 +138,13 @@ cd FlashRail
 npm install
 npm --prefix host install
 npm run host:build
-cargo build --release -p flashrail-supervisor -p flashrail-native
+cargo build --workspace --release --all-features
 .\target\release\flashrail.exe
 ```
 
-Then tap the **Windows key**. A short welcome helps you pick your shortcut, look and widgets. Win + E, Win + R and the rest still work as before.
+`npm run installer` makes the setup file. See [Building and testing](docs/developing.md).
 
-The downloads on the Releases page are **Sill**, the older app FlashRail replaces.
+</details>
 
 ## Common questions
 

@@ -7,7 +7,7 @@ Facts:
 - Platform: Windows 11. No Mac, Linux or Windows 10 version.
 - License: AGPL-3.0-only. Price: free, with no paid plan.
 - Language: Rust, drawn with GPUI. No Electron and no web view. Raycast extensions run in Node.
-- Status: in daily use, no installer yet. It is built from source. The releases on the repository are Sill 0.4.8, the older app FlashRail replaces.
+- Install: a setup program on https://github.com/winters27/FlashRail/releases/latest. It needs no administrator rights. Releases up to 0.4.8 are Sill, the older app FlashRail replaces.
 - At rest (12 December 2026, one PC): 69.5 MB of memory and 2 processes, against 403.5 MB and 10 for Raycast 2.16.2.
 - File search (same 530,000 files): one word in 0.12 ms, against 9.25 ms for Everything 1.4.1.
 - Speech to text: types into any app. Runs on the PC with Parakeet, Cohere Transcribe or Whisper, or through an OpenAI, Groq or OpenRouter key.
