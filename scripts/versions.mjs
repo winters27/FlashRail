@@ -20,7 +20,7 @@
  * uses the first and `npm run version:set` uses the second, so the list of
  * places cannot drift from the tool that maintains it.
  */
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
@@ -48,6 +48,9 @@ const path = (file) => join(root, file);
 const lockEntry = (name) =>
   new RegExp(`(\\[\\[package\\]\\]\\r?\\nname = "${name}"\\r?\\nversion = ")([^"]+)(")`);
 
+/** Every crate in the workspace, read from its folder so a new one is never left behind. */
+const CRATES = readdirSync(path("crates")).sort();
+
 /*
  * A copy that has to agree, in the order somebody would edit them.
  *
@@ -62,7 +65,7 @@ const COPIES = [
     read: (text) => text.match(/^version = "([^"]+)"$/m)?.[1] ?? null,
     write: (text, version) => text.replace(/^version = "[^"]+"$/m, `version = "${version}"`),
   },
-  ...["flashrail-core", "flashrail-native", "flashrail-supervisor"].map((name) => ({
+  ...CRATES.map((name) => ({
     file: "Cargo.lock",
     what: `the lock file's copy of ${name}'s version`,
     read: (text) => text.match(lockEntry(name))?.[2] ?? null,
