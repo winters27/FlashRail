@@ -71,6 +71,18 @@ pub fn goldens() -> PathBuf {
         .join("persisted_shapes")
 }
 
+/// The default settings' export, naming v0.4.8 as the app that wrote it: the one field that
+/// follows the version, so the rest is compared byte for byte at every release.
+pub fn settings_export() -> String {
+    let written =
+        flashrail_core::preferences_transfer::to_json(&flashrail_core::preferences::Preferences::default())
+            .expect("a settings export");
+    let app = |version: &str| format!("\"app\": \"{version}\"");
+    let ours = app(env!("CARGO_PKG_VERSION"));
+    assert_eq!(written.matches(&ours).count(), 1, "the export names the version that wrote it");
+    written.replace(&ours, &app("0.4.8"))
+}
+
 /// Copies one written file into `into` under `name`, byte for byte.
 fn keep_in(into: &Path, from: &Path, name: &str) {
     let bytes = std::fs::read(from)
@@ -550,7 +562,7 @@ pub fn capture(into: &Path) {
 
     keep_text(
         "export.flashrail-settings.json",
-        &flashrail_core::preferences_transfer::to_json(&Preferences::default()).expect("a settings export"),
+        &settings_export(),
     );
     keep_text("export.quicklinks.json", &flashrail_core::quicklinks::transfer::to_json(&[link]));
     keep_text("export.snippets.json", &flashrail_core::snippets::transfer::to_json(&[snippet]));

@@ -268,9 +268,8 @@ fn screenshot_preferences_keep_v048_wire_shape_and_round_trip_via_transfer() {
         "Preferences::default() drifted from v0.4.8 golden"
     );
 
-    let default_export = preferences_transfer::to_json(&Preferences::default())
-        .expect("export default")
-        .replace("\r\n", "\n");
+    let default_export =
+        crate::persisted_shapes_capture::settings_export().replace("\r\n", "\n");
     let golden_export = include_str!("../fixtures/persisted_shapes/export.flashrail-settings.json")
         .replace("\r\n", "\n");
     assert_eq!(

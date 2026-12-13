@@ -45,6 +45,13 @@ fn set_environment(home: &Path, xdg: Option<&Path>, global: Option<&Path>, syste
     std::env::set_var("GIT_CONFIG_SYSTEM", system);
 }
 
+/// The folder's whole name: the temp folder may be spelled with an 8.3 name, which git rules
+/// read from the disk never are.
+fn whole(folder: &Path) -> PathBuf {
+    let named = std::fs::canonicalize(folder).expect("the folder's whole name");
+    PathBuf::from(named.to_str().expect("a name in Unicode").trim_start_matches(r"\\?\"))
+}
+
 // ------------------------------------------------------------------ fixtures
 
 fn file(name: &str, kib: u32) -> Node {
@@ -385,7 +392,7 @@ fn model_equals_today() {
     let mut answered = 0;
     for seed in 0..20u64 {
         let dir = tempfile::tempdir().expect("a temp folder");
-        let at = dir.path().to_path_buf();
+        let at = whole(dir.path());
         let (model, roots, excluded) = fixture_model(seed, &at);
         set_environment(&at.join("home"), None, None, &at.join("system-gitconfig"));
         let catalog = today(&roots, &excluded);
@@ -557,7 +564,7 @@ fn rule_inputs_match_ignore() {
     let mut inputs_found = 0;
     for seed in 0..8u64 {
         let dir = tempfile::tempdir().expect("a temp folder");
-        let at = dir.path().to_path_buf();
+        let at = whole(dir.path());
         let (model, roots, excluded) = fixture_model(seed + 100, &at);
         drop(model);
         // A sentinel in every folder, so every rule a folder's entries consult has one to hide.

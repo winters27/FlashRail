@@ -51,7 +51,9 @@ impl TempDir {
         static SEQ: AtomicUsize = AtomicUsize::new(1);
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
-        let path = std::env::temp_dir().join(format!("flashrail-f14-{tag}-{pid}-{n}"));
+        let temp = std::fs::canonicalize(std::env::temp_dir()).expect("the temp folder's whole name");
+        let temp = temp.to_str().expect("a name in Unicode").trim_start_matches(r"\\?\");
+        let path = Path::new(temp).join(format!("flashrail-f14-{tag}-{pid}-{n}"));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).expect("create temp dir");
         Self { path }

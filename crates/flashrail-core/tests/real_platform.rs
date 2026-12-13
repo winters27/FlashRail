@@ -6,8 +6,9 @@
 //! itself onto a new window station and desktop before it touches the
 //! clipboard. A window station has a clipboard of its own, so nothing here
 //! reads or replaces the person's. The child checks that before its first
-//! write, by the clipboard's change count, and stops if the count is the
-//! person's; the parent checks afterwards that the person's count did not move.
+//! write: only `WinSta0` is ever the person's, and it stops if it is still on
+//! it. The parent checks afterwards that the person's change count did not
+//! move, where there is a person: a build agent runs on a service's station.
 //!
 //! The opener, the tray icon, the microphone and a window's controls are not
 //! here: on a window station of its own there is no taskbar to put an icon in,
@@ -23,13 +24,19 @@ use flashrail_core::platform::{ClipboardImage, Platform, RealPlatform};
 
 /// Set in the child to the one case it runs.
 const CASE: &str = "FLASHRAIL_REAL_PLATFORM_CASE";
-/// The person's clipboard change count, handed to the child.
-const THEIRS: &str = "FLASHRAIL_REAL_PLATFORM_THEIRS";
 
 #[link(name = "user32")]
 extern "system" {
     fn CreateWindowStationW(name: *const u16, flags: u32, access: u32, attributes: *const c_void) -> isize;
+    fn GetProcessWindowStation() -> isize;
     fn SetProcessWindowStation(station: isize) -> i32;
+    fn GetUserObjectInformationW(
+        object: isize,
+        index: i32,
+        info: *mut c_void,
+        bytes: u32,
+        needed: *mut u32,
+    ) -> i32;
     fn CreateDesktopW(
         name: *const u16,
         device: *const u16,
@@ -57,9 +64,29 @@ const WINSTA_ALL_ACCESS: u32 = 0x37F;
 const GENERIC_ALL: u32 = 0x1000_0000;
 const GMEM_MOVEABLE: u32 = 0x0002;
 const CF_HDROP: u32 = 15;
+const UOI_NAME: i32 = 2;
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Whether this process is on the window station a signed-in person uses, by its name.
+fn on_the_persons_station() -> bool {
+    let mut name = [0u16; 256];
+    let mut needed = 0;
+    // SAFETY: this process's own station, and a buffer with its size in bytes.
+    let read = unsafe {
+        GetUserObjectInformationW(
+            GetProcessWindowStation(),
+            UOI_NAME,
+            name.as_mut_ptr().cast(),
+            std::mem::size_of_val(&name) as u32,
+            &mut needed,
+        )
+    };
+    assert_ne!(read, 0, "this window station has no name: {}", std::io::Error::last_os_error());
+    let end = name.iter().position(|&unit| unit == 0).unwrap_or(name.len());
+    String::from_utf16_lossy(&name[..end]).eq_ignore_ascii_case("WinSta0")
 }
 
 /// The desktop this child moved onto, for a thread of its own to join.
@@ -86,15 +113,9 @@ fn isolate() {
     assert_ne!(unsafe { SetThreadDesktop(desktop) }, 0, "{}", std::io::Error::last_os_error());
     let _ = DESKTOP.set(desktop);
 
-    let theirs: u32 = std::env::var(THEIRS)
-        .ok()
-        .and_then(|n| n.parse().ok())
-        .expect("the parent passed the person's count");
-    // SAFETY: no arguments.
-    let ours = unsafe { GetClipboardSequenceNumber() };
     assert!(
-        theirs != 0 && ours != theirs,
-        "the clipboard here counts {ours}, the person's {theirs}: not a clipboard of the case's own, so nothing is written"
+        !on_the_persons_station(),
+        "still on the person's window station, so nothing is written"
     );
 }
 
@@ -112,8 +133,7 @@ fn isolated(case: &str, body: impl FnOnce()) {
     spec.args([case, "--exact", "--nocapture", "--test-threads=1"])
         .stdout(flashrail_core::helper::Io::Piped)
         .stderr(flashrail_core::helper::Io::Piped)
-        .env(CASE, case)
-        .env(THEIRS, theirs.to_string());
+        .env(CASE, case);
     let child = flashrail_core::helper::spawn_helper(None, None, &spec).expect("the case's own process");
     let output = child
         .wait_with_output(Duration::from_secs(60))
@@ -129,7 +149,9 @@ fn isolated(case: &str, body: impl FnOnce()) {
     let after = unsafe { GetClipboardSequenceNumber() };
     // A copy the person made in these seconds would move it too, and is
     // worth a second look either way.
-    assert_eq!(after, theirs, "the person's clipboard changed while the case ran");
+    if on_the_persons_station() {
+        assert_eq!(after, theirs, "the person's clipboard changed while the case ran");
+    }
 }
 
 /// Puts a list of files on this window station's clipboard, as Explorer's copy does.
