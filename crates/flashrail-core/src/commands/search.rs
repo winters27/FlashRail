@@ -1396,8 +1396,8 @@ pub struct KnownBrowser {
 /// Pages a browser remembers, visited or saved.
 ///
 /// Separate from `search_commands` for the same reason files are: it reads
-/// files that belong to other programs and are large, so the window asks for it
-/// behind a debounce and lets what Flashrail already knows appear first.
+/// files that belong to other programs and are large, so what Flashrail already knows
+/// appears first.
 ///
 /// Copies live under Flashrail's own data directory rather than in the system
 /// temporary folder. They are derived from somebody's browsing history, and
@@ -1815,14 +1815,12 @@ fn vouched_within(
 
 /// Both of the slow sources, asked once and answered together.
 ///
-/// Two commands before, awaited one after the other, so a keystroke that got
-/// past the debounce cost two round trips and the browser search did not start
-/// until the file search had finished. They run at the same time now, and the
-/// window appends one answer instead of two.
+/// Files, tabs and pages are asked for at once and never wait for each other. A browser's
+/// history is read one search at a time, and a search the next keystroke has replaced by its
+/// turn reads nothing.
 ///
-/// Still separate from `search_commands`, and deliberately: one spawns a
-/// process and the other copies a browser's history, so the window shows what
-/// the index knows first and lets these arrive after.
+/// Separate from `search_commands`: the window shows what the registry knows first and lets
+/// these arrive after.
 ///
 /// The files are handed to `files_first` the moment the file search ends, ahead of the pages and
 /// tabs, so whatever waits for them (Enter on a typed address, CB2B M4) never waits on a

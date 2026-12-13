@@ -2391,10 +2391,7 @@ pub fn search_in(
      * Copies belonging to profiles that no longer exist are deleted here.
      *
      * On every search rather than on a timer, and with no "not more than once
-     * an hour" to remember. It is a directory listing of a handful of files,
-     * it only runs behind the debounce that already holds this whole search
-     * back, and the throttle it replaces was a static mutable of exactly the
-     * kind rule 2 forbids. Cheaper to do than to remember not to do.
+     * an hour" to remember. It is a directory listing of a handful of files.
      */
     sweep(scratch, &copies_for(found, scratch), KEEP_ORPHANS_FOR);
 

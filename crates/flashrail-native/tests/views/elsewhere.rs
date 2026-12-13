@@ -1,5 +1,5 @@
-//! Below the commands: the file-search row in the same paint, then a moment later what was found
-//! outside the index, then the offers.
+//! Below the commands: the file-search row in the same paint, then, as they answer, what was found
+//! outside the index and the offers.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,7 +40,7 @@ fn asked_elsewhere(launcher: &Launcher) -> Vec<BrainCall> {
 }
 
 #[gpui::test]
-fn the_file_search_row_comes_with_the_commands_and_the_rest_after_120_ms(cx: &mut TestAppContext) {
+fn the_files_and_the_offers_are_asked_for_without_a_wait(cx: &mut TestAppContext) {
     let found = vec![row("file", "fire.txt", "C:\\fire.txt", "File")];
     let mut launcher = open_over(cx, brain(Ok(found)));
     assert!(
@@ -48,14 +48,6 @@ fn the_file_search_row_comes_with_the_commands_and_the_rest_after_120_ms(cx: &mu
         "a summon asks whether files can be searched"
     );
     launcher.typed("f");
-    assert_eq!(
-        launcher.ids(),
-        ["app:Firefox", "file-setup:Reading your files"],
-        "the file-search row is drawn with the commands"
-    );
-    later(&mut launcher, 119);
-    assert_eq!(asked_elsewhere(&launcher), [], "asked before 120 ms");
-    later(&mut launcher, 1);
     assert_eq!(
         asked_elsewhere(&launcher),
         [
@@ -307,19 +299,25 @@ fn a_blank_query_gets_only_its_commands(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_query_replaced_within_120_ms_is_never_looked_for_elsewhere(cx: &mut TestAppContext) {
-    let mut launcher = open_over(cx, brain(Ok(Vec::new())));
+fn files_that_answer_a_query_already_replaced_are_never_shown(cx: &mut TestAppContext) {
+    let stale = vec![row("file", "fire.txt", "C:\\fire.txt", "File")];
+    let brain = brain(Ok(stale));
+    brain.hold_elsewhere();
+    let mut launcher = open_over(cx, brain.clone());
     launcher.typed("f");
-    later(&mut launcher, 60);
-    launcher.typed("i");
-    later(&mut launcher, 200);
     assert_eq!(
-        asked_elsewhere(&launcher),
-        [
-            BrainCall::Elsewhere("fi".into()),
-            BrainCall::Offers("fi".into())
-        ]
+        launcher.ids(),
+        ["app:Firefox", "file-setup:Reading your files"],
+        "the file-search row is drawn with the commands"
     );
+    let fresh = vec![row("file", "fi.txt", "C:\\fi.txt", "File")];
+    brain.set_elsewhere(Ok(fresh), Vec::new(), None);
+    launcher.typed("i");
+    brain.let_asks_go();
+    launcher.cx.run_until_parked();
+    let ids = launcher.ids();
+    assert!(ids.contains(&"file:fi.txt".to_string()), "{ids:?}");
+    assert!(!ids.contains(&"file:fire.txt".to_string()), "{ids:?}");
 }
 
 #[gpui::test]
@@ -705,18 +703,17 @@ fn exact_folder_match_leads_above_weak_results_and_web_search(cx: &mut TestAppCo
     );
 }
 
-/// Pressing Enter before the 120 ms `elsewhere::DELAY` expires on a query with 0 root matches
-/// wakes file/fallback lookup immediately (0 ms) and opens the promoted exact folder (or Web
-/// Search if no exact file matches), while Escape before files land cancels the held Enter.
+/// Enter right after a query with 0 root matches opens the promoted exact folder (or Web Search
+/// if no exact file matches), while Escape before files land cancels the held Enter.
 #[gpui::test]
-fn fast_enter_before_120_ms_wakes_elsewhere_and_opens_exact_folder(cx: &mut TestAppContext) {
+fn fast_enter_opens_the_exact_folder(cx: &mut TestAppContext) {
     use flashrail_core::launcher::elsewhere::{fallbacks, file_row};
 
     let commands = flashrail_core::websearch::commands(
         &flashrail_core::preferences::Search::default().fallbacks,
     );
 
-    // 1. Exact folder present: fast Enter at 20 ms wakes lookup immediately and opens `C:\hiyori`.
+    // 1. Exact folder present: fast Enter opens `C:\hiyori`.
     let brain = Arc::new(FakeBrain::new());
     brain.set_rows(Vec::new());
     let exact_folder = file_row(&flashrail_core::files::FileHit {
@@ -736,10 +733,10 @@ fn fast_enter_before_120_ms_wakes_elsewhere_and_opens_exact_folder(cx: &mut Test
     assert_eq!(
         opened(&launcher),
         [BrainCall::Open(exact_folder.id.clone(), "hiyori".into())],
-        "fast Enter before 120 ms must wake lookup and open the exact folder without a second Enter"
+        "fast Enter must open the exact folder without a second Enter"
     );
 
-    // 2. No exact file: fast Enter at 20 ms waits past ordinary files for Web Search and opens row 0.
+    // 2. No exact file: fast Enter passes ordinary files and opens Web Search at row 0.
     let brain_web = Arc::new(FakeBrain::new());
     brain_web.set_rows(Vec::new());
     let prefix_file = file_row(&flashrail_core::files::FileHit {
@@ -784,7 +781,7 @@ fn fast_enter_before_120_ms_wakes_elsewhere_and_opens_exact_folder(cx: &mut Test
         "Escape before files land must cancel held Enter"
     );
 
-    // 4. Non-actionable `file-setup` notice as the only row before 120 ms still wakes offers on Enter.
+    // 4. A non-actionable `file-setup` notice never takes the Enter from the offers.
     let brain_gap = Arc::new(FakeBrain::new());
     brain_gap.set_rows(Vec::new());
     let web_gap = fallbacks("hiyori", &commands, None);
@@ -801,7 +798,7 @@ fn fast_enter_before_120_ms_wakes_elsewhere_and_opens_exact_folder(cx: &mut Test
     assert_eq!(
         opened(&launcher_gap),
         [BrainCall::Open(web_gap[0].id.clone(), "hiyori".into())],
-        "fast Enter on a sole non-actionable file-setup notice must wake and open Web Search"
+        "fast Enter beside a non-actionable file-setup notice must open Web Search"
     );
 }
 
@@ -844,7 +841,8 @@ fn multi_folder_typed_address_follows_shallowest_and_noop_arrow_keeps_top(cx: &m
         [BrainCall::Open(shallow.id.clone(), "paint.net".into())]
     );
 
-    // 2. No-op Down press on a 1-row weak list does not chase the weak row to row 1 at 120 ms.
+    // 2. No-op Down press on a 1-row weak list does not chase the weak row to row 1 when the
+    //    files land.
     let brain2 = Arc::new(FakeBrain::new());
     brain2.set_rows(vec![row(
         "setting",
@@ -867,10 +865,12 @@ fn multi_folder_typed_address_follows_shallowest_and_noop_arrow_keeps_top(cx: &m
         fallbacks("hiyori", &commands, None),
         None,
     );
-    let mut launcher2 = open_over(cx, brain2);
+    brain2.hold_elsewhere();
+    let mut launcher2 = open_over(cx, brain2.clone());
     launcher2.typed("hiyori");
     launcher2.pressed("down");
-    later(&mut launcher2, 120);
+    brain2.let_asks_go();
+    launcher2.cx.run_until_parked();
     assert_eq!(launcher2.ids()[0], hiyori.id);
     assert_eq!(
         launcher2.selected(),

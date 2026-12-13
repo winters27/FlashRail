@@ -3,20 +3,15 @@
 //! and the offers to open what was typed as an address or a path, then the fallback commands.
 //!
 //! The order is v0.4.8's: the commands as they were ranked; then, in the same paint, the
-//! file-search row when files cannot be searched; then, [`DELAY`] after the commands answered,
-//! the files, the tabs and the pages, in that order; then the offers, the fallback commands'
-//! section always last because it answers anything (D235 a). A blank query gets none of it.
-
-use std::time::Duration;
+//! file-search row when files cannot be searched; then, as soon as they answer, the files, the
+//! tabs and the pages, in that order; then the offers, the fallback commands' section always last
+//! because it answers anything (D235 a). What answers after the rows below it are on screen lands
+//! where nothing in view moves. A blank query gets none of it.
 
 use crate::browsers::Hit;
 use crate::files::{FileHit, Missing};
 use crate::launcher::rows::{row, Row};
 use crate::registry::SearchResult;
-
-/// How long after the commands answer the slower sources are asked, so a query already
-/// replaced by the next keystroke never asks them.
-pub const DELAY: Duration = Duration::from_millis(120);
 
 /// Whether `query` gets anything below its commands: something other than spaces was typed.
 pub fn wanted(query: &str) -> bool {

@@ -593,11 +593,9 @@ pub struct LauncherView {
     open_when_files: Option<(u64, String)>,
     /// The search whose files and fallback offers have not finished arriving yet.
     elsewhere_pending: Option<u64>,
-    /// An Enter pressed on an empty root list while `elsewhere_pending` is active: wakes the
-    /// debounce timer at once and opens row 0 (promoted exact file/folder or Web Search).
+    /// An Enter pressed on an empty root list while `elsewhere_pending` is active: opens row 0
+    /// (promoted exact file/folder or Web Search) once they land.
     open_when_elsewhere: Option<u64>,
-    /// One-shot wake handle for the active `elsewhere::DELAY` debounce timer.
-    elsewhere_wake: Option<(u64, async_channel::Sender<()>)>,
     /// A typed address a file of its name moved down before any offer was on screen, kept for
     /// the offers of that search to put back among them (CB3 M5).
     address_aside: Option<(u64, Row)>,
@@ -1159,7 +1157,6 @@ impl LauncherView {
             open_when_files: None,
             elsewhere_pending: None,
             open_when_elsewhere: None,
-            elsewhere_wake: None,
             address_aside: None,
             ctrl_reader: ctrl_down,
             moves_when_shown: Vec::new(),
@@ -2477,9 +2474,7 @@ impl LauncherView {
         self.open_when_shown = None;
         self.open_when_files = None;
         self.elsewhere_pending = None;
-        self.open_when_elsewhere = None;
-        self.elsewhere_wake = None;
-        self.file_index_debounce = None;
+        self.open_when_elsewhere = None;        self.file_index_debounce = None;
         self.file_index_stale_elsewhere = None;
         // A Ctrl let go while the window was away sends it nothing.
         self.ctrl_held = false;
@@ -4551,9 +4546,7 @@ impl LauncherView {
         self.open_when_shown = None;
         self.open_when_files = None;
         self.elsewhere_pending = None;
-        self.open_when_elsewhere = None;
-        self.elsewhere_wake = None;
-        self.file_index_debounce = None;
+        self.open_when_elsewhere = None;        self.file_index_debounce = None;
         self.file_index_stale_elsewhere = None;
         self.address_aside = None;
         let query = self.query(cx);
@@ -4644,14 +4637,6 @@ impl LauncherView {
             | self.open_when_elsewhere.take().is_some();
         if held {
             cx.notify();
-        }
-    }
-
-    fn wake_elsewhere(&mut self) {
-        if let Some((sid, tx)) = self.elsewhere_wake.take() {
-            if sid == self.searched {
-                let _ = tx.try_send(());
-            }
         }
     }
 
@@ -4788,10 +4773,7 @@ impl LauncherView {
                                     view.show(next, view.showing.clone(), cx);
                                 }
                             }
-                        } else if !settled
-                            && view.elsewhere_pending == Some(view.searched)
-                            && view.elsewhere_wake.is_none()
-                        {
+                        } else if !settled && view.elsewhere_pending == Some(view.searched) {
                             // `brain.elsewhere()` already started and may have read an older file
                             // snapshot; schedule one silent refresh once `look_elsewhere` settles.
                             view.file_index_stale_elsewhere = Some(view.searched);
@@ -4867,29 +4849,16 @@ impl LauncherView {
         .detach();
     }
 
-    /// A moment after search `id`'s commands answered, while it is still the latest: the files
+    /// As soon as search `id`'s commands answered, while it is still the latest: the files
     /// and tabs found outside the index below them, then the offers below those, asked from what
     /// was typed alone, and the remembered pages above the offers (D250): with the rest when they
     /// have answered by then, else where they land without moving what is in view, so neither
     /// the tabs nor the offers wait on a summon's update of the history copies.
     fn look_elsewhere(&mut self, id: u64, query: String, cx: &mut Context<Self>) {
-        let (wake_tx, wake_rx) = async_channel::bounded::<()>(1);
-        self.elsewhere_wake = Some((id, wake_tx));
         cx.spawn(async move |view, cx| {
             polled("the search outside the index", async move {
-                let mut timer = std::pin::pin!(cx.background_executor().timer(elsewhere::DELAY));
-                let mut wake = std::pin::pin!(wake_rx.recv());
-                std::future::poll_fn(|cx| {
-                    use std::future::Future;
-                    if timer.as_mut().poll(cx).is_ready() || wake.as_mut().poll(cx).is_ready() {
-                        std::task::Poll::Ready(())
-                    } else {
-                        std::task::Poll::Pending
-                    }
-                })
-                .await;
                 let current = |view: &LauncherView| view.searched == id;
-                // Begun only on a launcher that is up (CB4C M3): one put away within the delay
+                // Begun only on a launcher that is up (CB4C M3): one put away before this runs
                 // asks nothing, so no history is copied or read while it is hidden.
                 let Ok(Some((looking, offers))) = view.update(cx, |view, _| {
                     if !current(view) || !view.up {
@@ -4900,13 +4869,6 @@ impl LauncherView {
                             view.open_when_elsewhere = None;
                         }
                         return None;
-                    }
-                    if view
-                        .elsewhere_wake
-                        .as_ref()
-                        .is_some_and(|(sid, _)| *sid == id)
-                    {
-                        view.elsewhere_wake = None;
                     }
                     Some((
                         view.brain.elsewhere(query.clone()),
@@ -5162,9 +5124,7 @@ impl LauncherView {
         }
         let Some(row) = self.rows.get(self.selected).cloned() else {
             if self.elsewhere_pending == Some(self.searched) {
-                self.open_when_elsewhere = Some(self.searched);
-                self.wake_elsewhere();
-                cx.notify();
+                self.open_when_elsewhere = Some(self.searched);                cx.notify();
             }
             return;
         };
@@ -5172,19 +5132,15 @@ impl LauncherView {
             && elsewhere::wanted(&self.showing)
             && self.files_landed != Some(self.searched)
         {
-            self.open_when_files = Some((self.searched, row.id.clone()));
-            self.wake_elsewhere();
-            cx.notify();
+            self.open_when_files = Some((self.searched, row.id.clone()));            cx.notify();
             return;
         }
         // The notice that the files are being read has nothing for Enter to do; if fallback
-        // offers / files are still pending for this query, wake them so Enter opens row 0 once
-        // offers land above the notice.
+        // offers / files are still pending for this query, Enter opens row 0 once offers land
+        // above the notice.
         if footer::open_word(Some(&row)).is_none() {
             if row.mode == "file-setup" && self.elsewhere_pending == Some(self.searched) {
-                self.open_when_elsewhere = Some(self.searched);
-                self.wake_elsewhere();
-                cx.notify();
+                self.open_when_elsewhere = Some(self.searched);                cx.notify();
             }
             return;
         }
