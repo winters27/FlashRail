@@ -129,7 +129,8 @@ jobs:
       # FLASHRAIL_BUILT_INDEX, so the two tests above fail rather than skip if the
       # step before this one ever stops producing an index. A skip nobody sees
       # is how they came to prove nothing in the first place.
-      - run: npm run verify
+      - name: Every stage of npm run verify
+        run: node scripts/verify-every-stage.mjs
         shell: bash
         env:
           FLASHRAIL_BUILT_INDEX: required
