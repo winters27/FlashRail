@@ -1795,12 +1795,14 @@ impl LauncherView {
             ])
             .text_color(words)
             .whitespace_nowrap()
-            .child(pill.words);
+            .child(pill.words.clone());
         if !pressable {
             return face.into_any_element();
         }
         let face = face
             .id("update-pill")
+            .role(Role::Button)
+            .aria_label(pill.words)
             .debug_selector(|| "update-pill".to_string())
             .cursor_pointer()
             // A press and its release on the pill, as v0.4.8's `onclick`: a press dragged off
