@@ -48,8 +48,10 @@ use flashrail_core::store::updates::Standing as ExtensionUpdatesStanding;
 use flashrail_core::system_shortcuts::PrintScreenStatus;
 use flashrail_core::timing::Report as TimingReport;
 use flashrail_core::update::{Progress as UpdateProgress, UpdateState};
-use flashrail_core::weather::Place;
+use flashrail_core::weather::{Place, Weather};
 use flashrail_core::websearch::Engine as SearchEngine;
+use flashrail_core::widgets::saved::Saved as SavedCard;
+use flashrail_core::zones::Reading as ZoneReading;
 
 use crate::ui::brain::Answer;
 
@@ -182,6 +184,14 @@ pub trait SettingsBrain: Send + Sync + 'static {
     fn installed_extensions(&self) -> Answer<Result<Vec<Installed>, String>>;
     /// The extensions' widgets installed, for the Widgets panel.
     fn installed_widgets(&self) -> Answer<Vec<flashrail_core::widgets::installed::WidgetRecord>>;
+    /// The clocks of the world clock's saved cities, for the Widgets panel's preview.
+    fn world_clock_readings(&self) -> Answer<Result<Vec<(String, Option<ZoneReading>)>, String>>;
+    /// The weather at the saved place.
+    fn weather_now(&self) -> Answer<Result<Weather, String>>;
+    /// The last cards the extensions' widgets `ids` drew, those that have one.
+    fn saved_cards(&self, ids: Vec<String>) -> Answer<Vec<(String, SavedCard)>>;
+    /// A picture a widget's card names by its address: its bytes and their kind.
+    fn card_picture(&self, url: String) -> Answer<Option<(Vec<u8>, String)>>;
     fn store_pins(&self) -> Answer<Result<Vec<Pinned>, String>>;
     fn store_uninstall(&self, extension: String) -> Answer<Result<String, String>>;
     fn extension_resources(&self) -> Answer<Result<Vec<ExtensionCost>, String>>;
@@ -737,6 +747,38 @@ impl SettingsBrain for CoreSettingsBrain {
         Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
     }
 
+    fn world_clock_readings(&self) -> Answer<Result<Vec<(String, Option<ZoneReading>)>, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::system::world_clock_readings(core));
+        Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
+    }
+
+    fn weather_now(&self) -> Answer<Result<Weather, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::system::weather_now(core));
+        Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
+    }
+
+    fn saved_cards(&self, ids: Vec<String>) -> Answer<Vec<(String, SavedCard)>> {
+        let core = self.0;
+        let work = core.run(async move {
+            core.threads
+                .handle()
+                .spawn_blocking(move || flashrail_core::commands::launch::saved_cards(core, ids))
+                .await
+                .unwrap_or_default()
+        });
+        Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
+    }
+
+    fn card_picture(&self, url: String) -> Answer<Option<(Vec<u8>, String)>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::extensions::extension_remote_image(
+            core, url,
+        ));
+        Box::pin(async move { work.await.ok().flatten().and_then(Result::ok).flatten() })
+    }
+
     fn store_pins(&self) -> Answer<Result<Vec<Pinned>, String>> {
         let core = self.0;
         let work = core.run(flashrail_core::commands::store::store_pins(core));
@@ -1122,6 +1164,7 @@ fn default_update_state() -> UpdateState {
 /// Recorded calls on [`FakeSettingsBrain`] for headless `#[gpui::test]` assertions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsCall {
+    WeatherNow,
     GetPreferences,
     SetPreferences,
     FlipOpenBinding(OpenBinding),
@@ -1176,6 +1219,10 @@ pub struct FakeSettingsState {
     pub piper_voices: Vec<VoiceStatus>,
     pub installed_extensions: Vec<Installed>,
     pub installed_widgets: Vec<flashrail_core::widgets::installed::WidgetRecord>,
+    /// The cities whose clock can be read, by the name they are saved under.
+    pub zones: Vec<ZoneReading>,
+    pub weather: Option<Weather>,
+    pub saved_cards: Vec<(String, SavedCard)>,
     pub store_pins: Vec<Pinned>,
     pub extension_costs: Vec<ExtensionCost>,
     pub extension_grants: Vec<GrantedTo>,
@@ -1232,6 +1279,9 @@ impl Default for FakeSettingsState {
             piper_voices: Vec::new(),
             installed_extensions: Vec::new(),
             installed_widgets: Vec::new(),
+            zones: Vec::new(),
+            weather: None,
+            saved_cards: Vec::new(),
             store_pins: Vec::new(),
             extension_costs: Vec::new(),
             extension_grants: Vec::new(),
@@ -1830,6 +1880,51 @@ impl SettingsBrain for FakeSettingsBrain {
     fn installed_widgets(&self) -> Answer<Vec<flashrail_core::widgets::installed::WidgetRecord>> {
         let items = self.with_state(|s| s.installed_widgets.clone());
         Box::pin(std::future::ready(items))
+    }
+
+    fn world_clock_readings(&self) -> Answer<Result<Vec<(String, Option<ZoneReading>)>, String>> {
+        let read = self.with_state(|s| {
+            let known = s.zones.clone();
+            s.prefs
+                .widgets
+                .clocks
+                .iter()
+                .map(|city| {
+                    let there = known.iter().find(|zone| zone.city == *city).cloned();
+                    (city.clone(), there)
+                })
+                .collect()
+        });
+        Box::pin(std::future::ready(Ok(read)))
+    }
+
+    fn weather_now(&self) -> Answer<Result<Weather, String>> {
+        let read = self.with_state(|s| {
+            s.calls.push(SettingsCall::WeatherNow);
+            s.weather
+                .clone()
+                .map(|weather| Weather {
+                    place: s.prefs.widgets.place.name.clone(),
+                    ..weather
+                })
+                .ok_or_else(|| "could not reach the forecast".to_string())
+        });
+        Box::pin(std::future::ready(read))
+    }
+
+    fn saved_cards(&self, ids: Vec<String>) -> Answer<Vec<(String, SavedCard)>> {
+        let kept = self.with_state(|s| {
+            s.saved_cards
+                .iter()
+                .filter(|(id, _)| ids.contains(id))
+                .cloned()
+                .collect()
+        });
+        Box::pin(std::future::ready(kept))
+    }
+
+    fn card_picture(&self, _: String) -> Answer<Option<(Vec<u8>, String)>> {
+        Box::pin(std::future::ready(None))
     }
 
     fn store_pins(&self) -> Answer<Result<Vec<Pinned>, String>> {

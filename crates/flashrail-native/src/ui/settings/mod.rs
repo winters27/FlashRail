@@ -53,7 +53,7 @@ use crate::ui::settings::controls::{
 use crate::ui::settings::search::{search_settings, PanelId, RowAnchor, SearchMatch, SidebarGroup};
 use crate::ui::settings::tokens::{
     icon_rgba, settings_material, SettingsTokens, BREAKPOINT_MEDIUM, BREAKPOINT_NARROW,
-    CAPTION_BUTTON_WIDTH, CONTENT_MAX_WIDTH, CONTROL_HEIGHT, CONTROL_HEIGHT_COMPACT,
+    CAPTION_BUTTON_WIDTH, CONTENT_MAX_WIDTH, CONTENT_STAGE_WIDTH, CONTROL_HEIGHT, CONTROL_HEIGHT_COMPACT,
     CONTROL_RADIUS, SIDEBAR_WIDTH_MEDIUM, SIDEBAR_WIDTH_WIDE, TITLEBAR_HEIGHT, TOP_SPILL_HEIGHT,
 };
 use crate::ui::theme::{self, Loaded, Typeface};
@@ -84,7 +84,12 @@ pub enum PostSaveRefresh {
     Shortcuts,
     Dictation,
     Drives,
+    Widgets,
 }
+
+/// The room either side of a page, and in a narrow window.
+const CONTENT_PAD: f32 = 28.0;
+const CONTENT_PAD_NARROW: f32 = 16.0;
 
 /// Duration a jumped-to row keeps its subtle highlight pulse.
 const HIGHLIGHT_PULSE_DURATION: Duration = Duration::from_millis(1500);
@@ -635,6 +640,11 @@ impl SettingsView {
     /// Currently active panel.
     pub fn active_panel(&self) -> PanelId {
         self.active
+    }
+
+    /// The widget whose settings the Widgets page shows, when it is not showing the gallery.
+    pub fn opened_widget(&self) -> Option<&str> {
+        self.panels.widget_page.open.as_deref()
     }
 
     /// Active preferences snapshot.
@@ -1532,6 +1542,9 @@ impl SettingsView {
                                                 refreshed_drives = true;
                                                 panels::refresh_drives(view, cx);
                                             }
+                                            PostSaveRefresh::Widgets => {
+                                                panels::widget_stage::refresh_readings(view, cx);
+                                            }
                                         }
                                     }
                                     if !refreshed_drives && files_changed {
@@ -1600,6 +1613,9 @@ impl SettingsView {
         self.dirty_prefs = false;
         self.panels.clear_dirty_and_errors();
         self.sync_look_from_prefs();
+        if self.active_panel() == PanelId::Widgets {
+            panels::widget_stage::refresh_readings(self, cx);
+        }
         if self.active_panel() == PanelId::Files {
             panels::refresh_drives(self, cx);
         } else {
@@ -1697,6 +1713,9 @@ impl SettingsView {
     pub(crate) fn flush_weather_place(&mut self, cx: &mut Context<Self>) {
         if self.stage_weather_place(cx) {
             self.dirty_prefs = false;
+            if !self.post_save_refresh.contains(&PostSaveRefresh::Widgets) {
+                self.post_save_refresh.push(PostSaveRefresh::Widgets);
+            }
             self.schedule_save(cx);
             cx.notify();
         }
@@ -2692,6 +2711,9 @@ impl SettingsView {
         let files_changed = self.prefs.files != prefs.files;
         self.prefs = prefs.clone();
         self.last_saved_prefs = prefs;
+        if self.active_panel() == PanelId::Widgets {
+            panels::widget_stage::refresh_readings(self, cx);
+        }
         self.prefs_loaded = true;
         self.panels.custom_url_needs_sync = true;
         self.sync_look_from_prefs();
@@ -2863,6 +2885,15 @@ impl SettingsView {
         self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
         self.scroll_sidebar_to_active(panel);
         self.pending_scroll_scheduled = false;
+        if panel == PanelId::Widgets {
+            self.panels.widget_page.open = anchor
+                .and_then(panels::widgets::widget_of)
+                .map(str::to_string);
+        } else {
+            for picture in self.panels.widget_page.left() {
+                crate::ui::launcher::let_go_picture(picture, window, cx);
+            }
+        }
         panels::ensure_loaded(self, panel, cx);
         if panel == PanelId::Screenshot {
             if anchor.is_some_and(RowAnchor::in_more_recording_options) {
@@ -2955,6 +2986,9 @@ impl SettingsView {
                 panels::refresh_extensions(self, cx);
             }
             if let Some((prefix, rest)) = section.trim().split_once(':') {
+                if panel == PanelId::Widgets {
+                    self.panels.widget_page.open = Some(rest.to_string());
+                }
                 if prefix.eq_ignore_ascii_case("extensions") {
                     let slug = rest.split(':').next().unwrap_or("").trim();
                     if !slug.is_empty() {
@@ -3157,6 +3191,9 @@ impl SettingsView {
             return (None, None);
         }
         self.closed = true;
+        for picture in self.panels.widget_page.left() {
+            crate::ui::launcher::let_go_picture(picture, window, cx);
+        }
         self.recording_key = None;
         self.stop_hook_capture();
         if self.prefs_loaded {
@@ -3441,6 +3478,15 @@ impl SettingsView {
         {
             self.reset_armed = None;
             self.armed_action = None;
+            cx.notify();
+            return true;
+        }
+
+        if matches!(key_lower.as_str(), "escape" | "esc")
+            && self.active == PanelId::Widgets
+            && self.panels.widget_page.open.take().is_some()
+        {
+            window.focus(&self.focus_handle, cx);
             cx.notify();
             return true;
         }
@@ -4622,10 +4668,21 @@ impl Render for SettingsView {
                 FocusZone::Panel(i) => Some(i),
                 _ => None,
             };
+            let widest = if self.active == PanelId::Widgets {
+                CONTENT_STAGE_WIDTH
+            } else {
+                CONTENT_MAX_WIDTH
+            };
+            let across = if narrow {
+                width - 2.0 * CONTENT_PAD_NARROW
+            } else {
+                width - sidebar_width - 2.0 * CONTENT_PAD
+            }
+            .min(widest);
             let body = if self.prefs_loaded {
                 let _kbd_scope =
                     ScopedKbdRegistry::enter(self.kbd_controls.clone(), focused_panel_idx);
-                panels::render_panel(self, narrow, compact, cx)
+                panels::render_panel(self, across, narrow, compact, cx)
             } else {
                 self.kbd_controls.borrow_mut().clear();
                 div()
@@ -4703,7 +4760,7 @@ impl Render for SettingsView {
                                 }
                             })
                         }))
-                        .px(px(if narrow { 16.0 } else { 28.0 }))
+                        .px(px(if narrow { CONTENT_PAD_NARROW } else { CONTENT_PAD }))
                         .py(px(20.0))
                         .flex()
                         .flex_col()
@@ -4711,7 +4768,7 @@ impl Render for SettingsView {
                         .child(
                             div()
                                 .w_full()
-                                .max_w(px(CONTENT_MAX_WIDTH))
+                                .max_w(px(widest))
                                 .flex_shrink_0()
                                 .pb(px(36.0))
                                 .flex()

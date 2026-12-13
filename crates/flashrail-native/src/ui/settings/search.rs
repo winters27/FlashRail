@@ -220,6 +220,9 @@ impl PanelId {
         if trimmed.starts_with("extensions:") {
             return Some((PanelId::Extensions, Some(RowAnchor::ExtensionsInstalled)));
         }
+        if trimmed.starts_with("widgets:") {
+            return Some((PanelId::Widgets, None));
+        }
         PanelId::ALL
             .into_iter()
             .find(|panel| panel.id() == trimmed)

@@ -278,6 +278,7 @@ fn widgets_board_supports_keyboard_pinning_and_stays_quiet_when_hidden(cx: &mut 
         code: 3,
         is_day: true,
         unit: 'F',
+        hours: Vec::new(),
     }));
     let mut launcher = open_over(cx, brain);
 

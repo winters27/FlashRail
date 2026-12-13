@@ -658,6 +658,19 @@ fn widget_ops(
     serde_json::Value::Array(ops)
 }
 
+/// What a widget showing a repository's numbers renders.
+pub(crate) fn repo_stats() -> serde_json::Value {
+    use serde_json::json;
+    widget_ops(
+        "Widget.Stats",
+        json!({ "isLoading": false }),
+        &[
+            ("Widget.Stats.Item", json!({ "title": "Stars", "value": "12.4k" })),
+            ("Widget.Stats.Item", json!({ "title": "Forks", "value": "1,208" })),
+        ],
+    )
+}
+
 type ShotPair = Vec<(&'static str, Option<serde_json::Value>)>;
 
 /// Rows of two extension cards each, one per template, and what each one's run renders.
@@ -675,14 +688,7 @@ fn extension_shots() -> Vec<(&'static str, ShotPair)> {
             vec![
                 (
                     "ext:github/repo-stats",
-                    Some(widget_ops(
-                        "Widget.Stats",
-                        json!({ "isLoading": false }),
-                        &[
-                            ("Widget.Stats.Item", json!({ "title": "Stars", "value": "12.4k" })),
-                            ("Widget.Stats.Item", json!({ "title": "Forks", "value": "1,208" })),
-                        ],
-                    )),
+                    Some(repo_stats()),
                 ),
                 (
                     "ext:system-monitor/usage",
@@ -970,6 +976,7 @@ fn seeded_brain() -> FakeBrain {
         code: 2,
         is_day: true,
         unit: 'F',
+        hours: hours(),
     }));
 
     brain.set_store_ready(true);
@@ -1290,4 +1297,17 @@ fn sample_preparation() -> Preparation {
         refused: vec![],
         not_enforced: "Unmediated capabilities run directly in Node and are not blocked by FlashRail.",
     }
+}
+
+/// An afternoon turning to a clear night with a shower between.
+pub(crate) fn hours() -> Vec<flashrail_core::weather::Hour> {
+    [(14, 64.0, 2), (15, 63.0, 3), (16, 61.0, 61), (17, 59.0, 1), (18, 57.0, 0), (19, 56.0, 0), (20, 55.0, 2)]
+        .into_iter()
+        .map(|(hour, temperature, code)| flashrail_core::weather::Hour {
+            hour,
+            temperature,
+            code,
+            is_day: hour < 17,
+        })
+        .collect()
 }

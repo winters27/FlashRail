@@ -361,11 +361,20 @@ pub const PREVIEW_PICTURE_RADIUS: f32 = 5.0;
 /// texture atlas.
 fn let_go(shown: Shown, window: &mut Window, cx: &mut gpui_kit::App) {
     if let Some(image) = shown.picture().cloned() {
-        if let Some(render) = image.clone().get_render_image(window, cx) {
-            cx.drop_image(render, Some(window));
-        }
-        image.remove_asset(cx);
+        let_go_picture(image, window, cx);
     }
+}
+
+/// Lets `image` go from GPUI's image cache and every window's texture atlas.
+pub(crate) fn let_go_picture(
+    image: Arc<gpui_kit::Image>,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) {
+    if let Some(render) = image.clone().get_render_image(window, cx) {
+        cx.drop_image(render, Some(window));
+    }
+    image.remove_asset(cx);
 }
 
 /// The colours the launcher draws in, from the theme.
@@ -4183,7 +4192,7 @@ impl LauncherView {
     /// its first action.
     fn open_card(&mut self, id: &str, cx: &mut Context<Self>) {
         if flashrail_core::widgets::row::is_built_in(id) {
-            self.brain.open_settings(Some("widgets".to_string()));
+            self.brain.open_settings(Some(format!("widgets:{id}")));
         } else {
             self.press_card(id, cx);
         }

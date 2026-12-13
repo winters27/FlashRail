@@ -40,6 +40,7 @@ fn brain_with(cards: Vec<RowCard>) -> Arc<FakeBrain> {
         code: 3,
         is_day: true,
         unit: 'F',
+        hours: hours(),
     }));
     brain
 }
@@ -150,7 +151,7 @@ fn enter_on_a_built_in_card_opens_its_settings(cx: &mut TestAppContext) {
     launcher.pressed("enter");
     assert!(brain
         .calls()
-        .contains(&BrainCall::OpenSettings(Some("widgets".into()))));
+        .contains(&BrainCall::OpenSettings(Some("widgets:flashrail:clock".into()))));
 }
 
 #[gpui::test]
@@ -1114,4 +1115,37 @@ fn dragging_the_gap_between_two_cards_resizes_them_and_keeps_whole_units(cx: &mu
         (f32::from(settled.size.width) - f32::from(clock.size.width) - unit * 2.0).abs() < 1.0,
         "and drawn"
     );
+}
+
+fn hours() -> Vec<flashrail_core::weather::Hour> {
+    (13..20)
+        .map(|hour| flashrail_core::weather::Hour {
+            hour,
+            temperature: 60.0,
+            code: 1,
+            is_day: hour < 17,
+        })
+        .collect()
+}
+
+/// The weather card gives its hours room once it is half the row, and none when it is narrow or
+/// the service sent none.
+#[gpui::test]
+fn a_wide_weather_card_shows_the_hours_to_come(cx: &mut TestAppContext) {
+    let wide = brain_with(vec![card("flashrail:clock", 6), card("flashrail:weather", 6)]);
+    let mut launcher = open_over(cx, wide);
+    let strip = launcher.cx.debug_bounds("weather-hours").expect("the hours");
+    let tile = launcher.cx.debug_bounds("card-1").expect("the weather card");
+    assert!(
+        strip.origin.x + strip.size.width <= tile.origin.x + tile.size.width,
+        "the hours stay inside the tile: {strip:?} in {tile:?}"
+    );
+}
+
+#[gpui::test]
+fn a_narrow_weather_card_shows_no_hours(cx: &mut TestAppContext) {
+    let narrow = brain_with(vec![card("flashrail:clock", 8), card("flashrail:weather", 4)]);
+    let mut launcher = open_over(cx, narrow);
+    assert!(launcher.cx.debug_bounds("card-1").is_some());
+    assert!(launcher.cx.debug_bounds("weather-hours").is_none());
 }

@@ -128,40 +128,6 @@ pub fn local_now() -> LocalNow {
     }
 }
 
-/// Weather icon kind for monochrome vector rendering (never full-color Windows emoji).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WeatherKind {
-    Sun,
-    Moon,
-    PartlyCloudy,
-    Cloud,
-    Fog,
-    Rain,
-    Snow,
-    Storm,
-}
-
-/// Maps WMO weather interpretation codes to a concise condition word and vector glyph kind.
-pub fn weather_words(code: u8, is_day: bool) -> (&'static str, WeatherKind) {
-    match code {
-        0 => (
-            if is_day { "Clear" } else { "Clear night" },
-            if is_day {
-                WeatherKind::Sun
-            } else {
-                WeatherKind::Moon
-            },
-        ),
-        1..=3 => ("Partly cloudy", WeatherKind::PartlyCloudy),
-        45 | 48 => ("Fog", WeatherKind::Fog),
-        51..=57 => ("Drizzle", WeatherKind::Rain),
-        61..=67 | 80..=82 => ("Rain", WeatherKind::Rain),
-        71..=77 | 85..=86 => ("Snow", WeatherKind::Snow),
-        95..=99 => ("Thunderstorm", WeatherKind::Storm),
-        _ => ("Cloudy", WeatherKind::Cloud),
-    }
-}
-
 fn card_surface(colours: &RowColours) -> Hsla {
     if colours.light {
         hsla(0.0, 0.0, 1.0, 0.74)
@@ -301,121 +267,6 @@ fn tile_header_glyph(id: &'static str, colour: Hsla) -> impl IntoElement {
     .flex_none()
 }
 
-/// Crisp monochrome vector weather glyph matching Spectral Monochrome Dark & Frost Light.
-pub(crate) fn weather_glyph(kind: WeatherKind, size: f32, colour: Hsla) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let unit = bounds.size.width / 16.0;
-            let at = |x: f32, y: f32| point(bounds.origin.x + unit * x, bounds.origin.y + unit * y);
-            let mut b = PathBuilder::stroke(unit * 1.45);
-            let draw_cloud = |b: &mut PathBuilder, dy: f32| {
-                b.move_to(at(3.6, 11.4 + dy));
-                b.line_to(at(12.4, 11.4 + dy));
-                b.line_to(at(14.0, 9.8 + dy));
-                b.line_to(at(14.0, 8.0 + dy));
-                b.line_to(at(12.2, 6.4 + dy));
-                b.line_to(at(10.4, 4.2 + dy));
-                b.line_to(at(7.2, 4.2 + dy));
-                b.line_to(at(5.6, 6.4 + dy));
-                b.line_to(at(3.8, 6.6 + dy));
-                b.line_to(at(2.2, 8.2 + dy));
-                b.line_to(at(2.2, 10.0 + dy));
-                b.close();
-            };
-            match kind {
-                WeatherKind::Sun => {
-                    b.move_to(at(6.2, 4.8));
-                    b.line_to(at(9.8, 4.8));
-                    b.line_to(at(11.2, 6.2));
-                    b.line_to(at(11.2, 9.8));
-                    b.line_to(at(9.8, 11.2));
-                    b.line_to(at(6.2, 11.2));
-                    b.line_to(at(4.8, 9.8));
-                    b.line_to(at(4.8, 6.2));
-                    b.close();
-                    for (x1, y1, x2, y2) in [
-                        (8.0, 1.6, 8.0, 3.2),
-                        (8.0, 12.8, 8.0, 14.4),
-                        (1.6, 8.0, 3.2, 8.0),
-                        (12.8, 8.0, 14.4, 8.0),
-                        (3.4, 3.4, 4.5, 4.5),
-                        (11.5, 11.5, 12.6, 12.6),
-                        (12.6, 3.4, 11.5, 4.5),
-                        (4.5, 11.5, 3.4, 12.6),
-                    ] {
-                        b.move_to(at(x1, y1));
-                        b.line_to(at(x2, y2));
-                    }
-                }
-                WeatherKind::Moon => {
-                    b.move_to(at(10.8, 2.8));
-                    b.line_to(at(6.8, 3.8));
-                    b.line_to(at(4.2, 6.8));
-                    b.line_to(at(4.4, 10.6));
-                    b.line_to(at(7.4, 13.0));
-                    b.line_to(at(11.6, 12.4));
-                    b.line_to(at(13.0, 10.4));
-                    b.line_to(at(9.8, 10.2));
-                    b.line_to(at(8.0, 8.2));
-                    b.line_to(at(8.4, 5.2));
-                    b.close();
-                }
-                WeatherKind::PartlyCloudy => {
-                    // Sun rays peeking top-left + cloud in front.
-                    b.move_to(at(5.0, 1.8));
-                    b.line_to(at(5.0, 3.2));
-                    b.move_to(at(1.8, 5.0));
-                    b.line_to(at(3.2, 5.0));
-                    b.move_to(at(2.6, 2.6));
-                    b.line_to(at(3.6, 3.6));
-                    b.move_to(at(4.0, 5.4));
-                    b.line_to(at(4.8, 4.0));
-                    b.line_to(at(6.8, 4.0));
-                    draw_cloud(&mut b, 1.4);
-                }
-                WeatherKind::Cloud => {
-                    draw_cloud(&mut b, 0.4);
-                }
-                WeatherKind::Fog => {
-                    for y in [4.5, 8.0, 11.5] {
-                        b.move_to(at(2.4, y));
-                        b.line_to(at(13.6, y));
-                    }
-                }
-                WeatherKind::Rain => {
-                    draw_cloud(&mut b, -1.2);
-                    for x in [5.2, 8.4, 11.4] {
-                        b.move_to(at(x, 11.6));
-                        b.line_to(at(x - 1.0, 14.2));
-                    }
-                }
-                WeatherKind::Snow => {
-                    draw_cloud(&mut b, -1.2);
-                    for x in [5.0, 8.2, 11.4] {
-                        b.move_to(at(x, 12.0));
-                        b.line_to(at(x, 14.0));
-                        b.move_to(at(x - 1.0, 13.0));
-                        b.line_to(at(x + 1.0, 13.0));
-                    }
-                }
-                WeatherKind::Storm => {
-                    draw_cloud(&mut b, -1.4);
-                    b.move_to(at(8.6, 10.6));
-                    b.line_to(at(6.6, 13.0));
-                    b.line_to(at(8.8, 13.0));
-                    b.line_to(at(7.4, 15.2));
-                }
-            }
-            if let Ok(path) = b.build() {
-                window.paint_path(path, colour);
-            }
-        },
-    )
-    .size(px(size))
-    .flex_none()
-}
-
 /// A gap in the widget row the pointer holds: the card left of it, where the pointer took it, the
 /// card's width then, what the card and its right neighbour share, how far one unit is across,
 /// and the card's width where the pointer has it now.
@@ -428,6 +279,51 @@ pub struct RowDrag {
     pub pair: u8,
     pub unit: f32,
     pub now: f32,
+}
+
+impl RowDrag {
+    /// The gap after card `at` of a row drawn `across` wide, taken at `x`.
+    pub fn taken(cards: &[RowCard], at: usize, x: f32, across: f32) -> Option<Self> {
+        let (left, right) = (cards.get(at)?, cards.get(at + 1)?);
+        let whole: f32 = cards.iter().map(|card| f32::from(card.units)).sum();
+        Some(Self {
+            at,
+            id: left.id.clone(),
+            from_x: x,
+            left: left.units,
+            pair: left.units + right.units,
+            unit: crate::ui::cards::unit_across(across, whole),
+            now: f32::from(left.units),
+        })
+    }
+
+    /// Follows the pointer to `x`. Answers whether that changed a width.
+    pub fn follow(&mut self, x: f32) -> bool {
+        let narrowest = f32::from(flashrail_core::widgets::row::NARROWEST);
+        let now = (f32::from(self.left) + (x - self.from_x) / self.unit)
+            .clamp(narrowest, f32::from(self.pair) - narrowest);
+        let moved = now != self.now;
+        self.now = now;
+        moved
+    }
+
+    /// What letting go here changes: whole units, nearest where the pointer left the gap.
+    pub fn change(&self) -> Option<flashrail_core::widgets::row::RowChange> {
+        let units = self.now.round() as u8;
+        (units != self.left)
+            .then(|| flashrail_core::widgets::row::RowChange::Split(self.id.clone(), units))
+    }
+
+    /// The widths `cards` are drawn at: the saved ones, but the two beside a gap the pointer
+    /// holds where the pointer has them.
+    pub fn widths(held: Option<&Self>, cards: &[RowCard]) -> Vec<f32> {
+        let mut widths: Vec<f32> = cards.iter().map(|card| f32::from(card.units)).collect();
+        if let Some(drag) = held.filter(|drag| drag.at + 1 < cards.len()) {
+            widths[drag.at] = drag.now;
+            widths[drag.at + 1] = f32::from(drag.pair) - drag.now;
+        }
+        widths
+    }
 }
 
 impl LauncherView {
@@ -448,38 +344,17 @@ impl LauncherView {
         cx.notify();
     }
 
-    /// The cards the row draws now: the saved row without extension cards whose widget is not
-    /// installed.
-    /// The widths the row is drawn at: the saved ones, but the two beside a gap the pointer holds
-    /// where the pointer has them.
+    /// The widths the row is drawn at ([`RowDrag::widths`]).
     pub fn row_widths(&self, cards: &[RowCard]) -> Vec<f32> {
-        let mut widths: Vec<f32> = cards.iter().map(|card| f32::from(card.units)).collect();
-        if let Some(drag) = &self.row_drag {
-            if drag.at + 1 < widths.len() {
-                widths[drag.at] = drag.now;
-                widths[drag.at + 1] = f32::from(drag.pair) - drag.now;
-            }
-        }
-        widths
+        RowDrag::widths(self.row_drag.as_ref(), cards)
     }
 
     /// A press on the gap after card `at`, `x` across the window: the gap is taken.
     pub fn row_drag_started(&mut self, at: usize, x: f32, cx: &mut gpui_kit::Context<Self>) {
-        let cards = self.row_cards();
-        let (Some(left), Some(right)) = (cards.get(at), cards.get(at + 1)) else {
-            return;
-        };
-        let whole: f32 = cards.iter().map(|card| f32::from(card.units)).sum();
-        self.row_drag = Some(RowDrag {
-            at,
-            id: left.id.clone(),
-            from_x: x,
-            left: left.units,
-            pair: left.units + right.units,
-            unit: crate::ui::cards::unit_across(self.list_width, whole),
-            now: f32::from(left.units),
-        });
-        cx.notify();
+        if let Some(drag) = RowDrag::taken(&self.row_cards(), at, x, self.list_width) {
+            self.row_drag = Some(drag);
+            cx.notify();
+        }
     }
 
     /// The pointer moved with a gap taken (`x` across the window), or let go of it.
@@ -491,11 +366,7 @@ impl LauncherView {
             self.row_drag_ended(cx);
             return;
         }
-        let narrowest = f32::from(flashrail_core::widgets::row::NARROWEST);
-        let now = (f32::from(drag.left) + (x - drag.from_x) / drag.unit)
-            .clamp(narrowest, f32::from(drag.pair) - narrowest);
-        if now != drag.now {
-            drag.now = now;
+        if drag.follow(x) {
             cx.notify();
         }
     }
@@ -507,17 +378,17 @@ impl LauncherView {
             return;
         };
         cx.notify();
-        let units = drag.now.round() as u8;
-        if units == drag.left {
+        let Some(change) = drag.change() else {
             return;
-        }
-        let change = flashrail_core::widgets::row::RowChange::Split(drag.id.clone(), units);
+        };
         if let Ok(row) = change.apply(&self.widgets.prefs.row_or_pins()) {
             self.widgets.prefs.set_row(row);
         }
         self.change_card(change, None, cx);
     }
 
+    /// The cards the row draws now: the saved row without extension cards whose widget is not
+    /// installed.
     pub fn row_cards(&self) -> Vec<RowCard> {
         flashrail_core::widgets::row::pruned(
             &flashrail_core::widgets::row::drawable(&self.widgets.prefs.row_or_pins(), |_| true),
@@ -1120,7 +991,7 @@ impl LauncherView {
         // 3. Weather tile.
         let weather_content = match weather {
             Some(Ok(w)) => {
-                let (word, kind) = weather_words(w.code, w.is_day);
+                let (word, sky) = crate::ui::sky::of_code(w.code, w.is_day);
                 div()
                     .w_full()
                     .flex()
@@ -1139,7 +1010,7 @@ impl LauncherView {
                                     .text_color(colours.text)
                                     .child(format!("{:.0}°{}", w.temperature.round(), w.unit)),
                             )
-                            .child(weather_glyph(kind, 18.0, colours.text))
+                            .child(crate::ui::sky::picture(sky, 20.0, colours.light))
                             .child(
                                 div()
                                     .pt(px(2.0))

@@ -319,11 +319,83 @@ const SHOTS: &[ShotSpec] = &[
         screenshot_more_open: false,
     },
     ShotSpec {
-        name: "18_widgets_extensions_dark",
+        name: "18_widgets_gallery_dark",
         panel: PanelId::Widgets,
         theme: Theme::Spectral,
         width: 1040,
-        height: 1700,
+        height: 1180,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "18b_widgets_weather_dark",
+        panel: PanelId::Widgets,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 1020,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: Some(RowAnchor::WidgetsWeather),
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "18c_widgets_world_dark",
+        panel: PanelId::Widgets,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 1020,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: Some(RowAnchor::WidgetsWorldClock),
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "18d_widgets_empty_dark",
+        panel: PanelId::Widgets,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 1180,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "18e_widgets_narrow_dark",
+        panel: PanelId::Widgets,
+        theme: Theme::Spectral,
+        width: 640,
+        height: 1180,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor: None,
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "18f_widgets_focused_dark",
+        panel: PanelId::Widgets,
+        theme: Theme::Spectral,
+        width: 1040,
+        height: 760,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: Some(2),
+        anchor: None,
+        screenshot_more_open: false,
+    },
+    ShotSpec {
+        name: "18g_widgets_gallery_light",
+        panel: PanelId::Widgets,
+        theme: Theme::FrostLight,
+        width: 1040,
+        height: 1180,
         drawer_open: false,
         search_query: None,
         focus_panel_control: None,
@@ -491,6 +563,14 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                                     cx,
                                 );
                             }
+                            if target_panel == PanelId::Widgets {
+                                let row = if shot_name.starts_with("18d") {
+                                    Vec::new()
+                                } else {
+                                    widgets_row()
+                                };
+                                view.update_prefs(|p| p.widgets.set_row(row), cx);
+                            }
                             view.panels.dictation_install = shot_name
                                 .starts_with("08d_dictation_installing")
                                 .then(installing_preview);
@@ -650,6 +730,18 @@ fn installing_preview() -> crate::ui::settings::panels::dictation::InstallRun {
     run
 }
 
+/// The clock, the weather and an extension's widget: one card of each kind.
+fn widgets_row() -> Vec<flashrail_core::preferences::RowCard> {
+    use flashrail_core::widgets::row::{CLOCK, WEATHER};
+    [(CLOCK, 3), (WEATHER, 6), ("ext:github/repo-stats", 3)]
+        .into_iter()
+        .map(|(id, units)| flashrail_core::preferences::RowCard {
+            id: id.into(),
+            units,
+        })
+        .collect()
+}
+
 fn seeded_preview_brain() -> Arc<FakeSettingsBrain> {
     let brain = Arc::new(FakeSettingsBrain::new());
     brain.with_state(|s| {
@@ -791,7 +883,52 @@ fn seeded_preview_brain() -> Arc<FakeSettingsBrain> {
             installed: true,
             bytes: 63_201_294,
         }];
+        s.prefs.widgets.in_root = true;
+        s.prefs.widgets.clocks = vec!["London".into(), "Tokyo".into()];
+        s.prefs.widgets.place = flashrail_core::weather::Place {
+            name: "San Francisco".into(),
+            region: "California".into(),
+            latitude: 37.77,
+            longitude: -122.42,
+        };
+        s.zones = [("London", "18:42", 480), ("Tokyo", "02:42", 1020)]
+            .into_iter()
+            .map(|(city, clock, offset_minutes)| flashrail_core::zones::Reading {
+                city: city.into(),
+                key: String::new(),
+                clock: clock.into(),
+                weekday: String::new(),
+                offset_minutes,
+            })
+            .collect();
+        s.weather = Some(flashrail_core::weather::Weather {
+            place: String::new(),
+            temperature: 64.0,
+            feels_like: 63.0,
+            high: 69.0,
+            low: 53.0,
+            code: 2,
+            is_day: true,
+            unit: 'F',
+            hours: crate::ui::wave2_shot::hours(),
+        });
+        s.saved_cards = vec![(
+            "ext:github/repo-stats".into(),
+            flashrail_core::widgets::saved::Saved {
+                checked_at_ms: 0,
+                ops: crate::ui::wave2_shot::repo_stats(),
+            },
+        )];
         s.installed_widgets = vec![
+            flashrail_core::widgets::installed::WidgetRecord {
+                id: "ext:github/repo-stats".into(),
+                extension: "github".into(),
+                extension_title: "GitHub".into(),
+                name: "repo-stats".into(),
+                title: "Repository Stats".into(),
+                description: "Stars and forks of a repository".into(),
+                ..Default::default()
+            },
             flashrail_core::widgets::installed::WidgetRecord {
                 id: "ext:pokedex/random".into(),
                 extension: "pokedex".into(),

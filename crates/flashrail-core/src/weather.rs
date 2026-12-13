@@ -57,6 +57,45 @@ pub struct Weather {
     pub is_day: bool,
     /// `F` or `C`, so the window does not have to guess what it was given.
     pub unit: char,
+    /// The hours after this one, in order. Empty when the service sent none.
+    pub hours: Vec<Hour>,
+}
+
+/// The sky at one hour to come.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Hour {
+    /// The hour where the place is, 0 to 23.
+    pub hour: u8,
+    pub temperature: f64,
+    pub code: u8,
+    pub is_day: bool,
+}
+
+/// How many hours a reading carries: the one it is now, which the current conditions answer
+/// for, and those to come.
+const HOURS_ASKED: usize = 10;
+
+/// The hours to come in a forecast's answer. The service starts at the hour it is, whose place
+/// the current conditions take. An hour whose time cannot be read is left out.
+fn hours_to_come(hourly: &serde_json::Value) -> Vec<Hour> {
+    let Some(times) = hourly["time"].as_array() else {
+        return Vec::new();
+    };
+    times
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter_map(|(at, time)| {
+            let hour = time.as_str()?.split_once('T')?.1.get(..2)?.parse().ok()?;
+            Some(Hour {
+                hour,
+                temperature: hourly["temperature_2m"][at].as_f64()?,
+                code: hourly["weather_code"][at].as_u64()? as u8,
+                is_day: hourly["is_day"][at].as_u64().unwrap_or(1) == 1,
+            })
+        })
+        .collect()
 }
 
 /// Finds a place by name.
@@ -161,6 +200,7 @@ async fn fetch(place: &Place, fahrenheit: bool) -> Result<Weather, String> {
     let url = format!(
         "https://api.open-meteo.com/v1/forecast?latitude={:.4}&longitude={:.4}\
          &current=temperature_2m,weather_code,is_day,apparent_temperature\
+         &hourly=temperature_2m,weather_code,is_day&forecast_hours={HOURS_ASKED}\
          &daily=temperature_2m_max,temperature_2m_min\
          &temperature_unit={unit}&timezone=auto&forecast_days=1",
         place.latitude, place.longitude
@@ -194,6 +234,7 @@ async fn fetch(place: &Place, fahrenheit: bool) -> Result<Weather, String> {
         // The service answers 1 or 0 rather than a boolean.
         is_day: current["is_day"].as_u64().unwrap_or(1) == 1,
         unit: if fahrenheit { 'F' } else { 'C' },
+        hours: hours_to_come(&body["hourly"]),
     })
 }
 
@@ -235,6 +276,22 @@ mod tests {
     fn an_accented_name_goes_as_its_bytes() {
         assert_eq!(urlencoding("Zürich"), "Z%C3%BCrich");
         assert_eq!(urlencoding("São Paulo"), "S%C3%A3o%20Paulo");
+    }
+
+    /// The answer starts at the hour it is, runs past midnight, and may miss a reading.
+    #[test]
+    fn the_hours_to_come_leave_out_this_one_and_what_cannot_be_read() {
+        let hourly = serde_json::json!({
+            "time": ["2026-12-12T22:00", "2026-12-12T23:00", "2026-12-13T00:00", "soon", "2026-12-13T02:00"],
+            "temperature_2m": [50.2, 49.1, 48.0, 47.0, null],
+            "weather_code": [0, 1, 61, 0, 0],
+            "is_day": [0, 0, 0, 0, 0],
+        });
+        let hours = hours_to_come(&hourly);
+        let read: Vec<_> = hours.iter().map(|h| (h.hour, h.temperature, h.code)).collect();
+        assert_eq!(read, [(23, 49.1, 1), (0, 48.0, 61)]);
+        assert!(hours.iter().all(|h| !h.is_day));
+        assert!(hours_to_come(&serde_json::Value::Null).is_empty());
     }
 
     /// Nothing typed is a message rather than a request for nowhere.

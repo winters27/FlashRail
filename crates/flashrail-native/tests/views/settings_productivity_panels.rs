@@ -575,10 +575,8 @@ fn print_screen_hook_capture_binds_screenshot_and_opens_windows_settings(cx: &mu
     );
 }
 
-#[gpui::test]
-fn the_widgets_panel_lists_an_extensions_widget_and_its_switch_puts_it_in_the_row(
-    cx: &mut TestAppContext,
-) {
+/// The Widgets page open over `row`, with one extension's widget installed.
+fn open_widgets_page<'a>(cx: &'a mut TestAppContext, row: &[(&str, u8)]) -> ProductivityHarness<'a> {
     let brain = Arc::new(FakeSettingsBrain::new());
     brain.with_state(|state| {
         state.installed_widgets = vec![flashrail_core::widgets::installed::WidgetRecord {
@@ -589,6 +587,14 @@ fn the_widgets_panel_lists_an_extensions_widget_and_its_switch_puts_it_in_the_ro
             title: "Random Pokémon".into(),
             ..Default::default()
         }];
+        state.prefs.widgets.set_row(
+            row.iter()
+                .map(|(id, units)| flashrail_core::preferences::RowCard {
+                    id: (*id).into(),
+                    units: *units,
+                })
+                .collect(),
+        );
     });
     let harness = open_productivity_harness(cx, brain);
     harness.cx.update(|window, cx| {
@@ -598,32 +604,211 @@ fn the_widgets_panel_lists_an_extensions_widget_and_its_switch_puts_it_in_the_ro
     });
     harness.cx.run_until_parked();
     harness.cx.update(|window, cx| window.draw(cx).clear(cx));
-    for _ in 0..6 {
+    harness
+}
+
+fn redraw(harness: &mut ProductivityHarness) {
+    harness.cx.run_until_parked();
+    harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn middle_of(harness: &mut ProductivityHarness, probe: &'static str) -> gpui::Point<gpui::Pixels> {
+    harness
+        .cx
+        .debug_bounds(probe)
+        .unwrap_or_else(|| panic!("{probe} is drawn"))
+        .center()
+}
+
+/// Presses `probe` and drags it `by` across before letting go.
+fn drag_across(harness: &mut ProductivityHarness, probe: &'static str, by: f32) {
+    let from = middle_of(harness, probe);
+    let to = gpui::point(from.x + px(by), from.y);
+    harness
+        .cx
+        .simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    redraw(harness);
+    for step in 1..=4 {
+        let at = gpui::point(from.x + (to.x - from.x) * (step as f32 / 4.0), from.y);
+        harness
+            .cx
+            .simulate_mouse_move(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+        redraw(harness);
+    }
+    harness
+        .cx
+        .simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    redraw(harness);
+}
+
+fn row_of(harness: &ProductivityHarness) -> Vec<(String, u8)> {
+    harness.view.read_with(&*harness.cx, |view, _| {
+        view.prefs()
+            .widgets
+            .row_or_pins()
+            .into_iter()
+            .map(|card| (card.id, card.units))
+            .collect()
+    })
+}
+
+fn opened_widget(harness: &ProductivityHarness) -> Option<String> {
+    harness
+        .view
+        .read_with(&*harness.cx, |view, _| view.opened_widget().map(str::to_string))
+}
+
+fn scroll_down(harness: &mut ProductivityHarness) {
+    for _ in 0..4 {
         harness.cx.simulate_event(gpui::ScrollEvent {
             position: gpui::point(px(800.0), px(500.0)),
             delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-600.0))),
             ..Default::default()
         });
-        harness.cx.run_until_parked();
+        redraw(harness);
     }
-    harness.cx.update(|window, cx| window.draw(cx).clear(cx));
-    let switch = harness
-        .cx
-        .debug_bounds("widgets-ext-ext:pokedex/random")
-        .expect("the installed widget has a row with a switch");
+}
+
+#[gpui::test]
+fn a_press_in_the_gallery_puts_a_widget_in_the_row_and_another_takes_it_out(
+    cx: &mut TestAppContext,
+) {
+    let mut harness = open_widgets_page(cx, &[("flashrail:clock", 12)]);
+    scroll_down(&mut harness);
+    let offer = middle_of(&mut harness, "widget-offer-ext:pokedex/random");
+    harness.cx.simulate_click(offer, gpui::Modifiers::none());
+    redraw(&mut harness);
     assert!(
-        f32::from(switch.origin.y) < 840.0,
-        "the switch is on screen once scrolled to: {switch:?}"
+        row_of(&harness)
+            .iter()
+            .any(|(id, _)| id == "ext:pokedex/random"),
+        "the press added it: {:?}",
+        row_of(&harness)
     );
+    assert_eq!(opened_widget(&harness), None, "it needs no setting up");
+    let offer = middle_of(&mut harness, "widget-offer-ext:pokedex/random");
+    harness.cx.simulate_click(offer, gpui::Modifiers::none());
+    redraw(&mut harness);
+    assert_eq!(row_of(&harness), [("flashrail:clock".to_string(), 12)]);
+}
+
+#[gpui::test]
+fn a_widget_with_nothing_to_show_yet_opens_its_settings_as_it_goes_in(cx: &mut TestAppContext) {
+    let mut harness = open_widgets_page(cx, &[("flashrail:clock", 12)]);
+    scroll_down(&mut harness);
+    let offer = middle_of(&mut harness, "widget-offer-flashrail:weather");
+    harness.cx.simulate_click(offer, gpui::Modifiers::none());
+    redraw(&mut harness);
+    assert_eq!(row_of(&harness).len(), 2);
+    assert_eq!(opened_widget(&harness).as_deref(), Some("flashrail:weather"));
+    assert!(
+        !harness.brain.calls().contains(&SettingsCall::WeatherNow),
+        "no forecast is asked for before a place is named"
+    );
+}
+
+#[gpui::test]
+fn a_full_row_takes_no_more_widgets(cx: &mut TestAppContext) {
+    let full = [
+        ("flashrail:clock", 3),
+        ("flashrail:worldclock", 3),
+        ("flashrail:weather", 3),
+        ("ext:other/one", 3),
+    ];
+    let mut harness = open_widgets_page(cx, &full);
+    scroll_down(&mut harness);
+    let offer = middle_of(&mut harness, "widget-offer-ext:pokedex/random");
+    harness.cx.simulate_click(offer, gpui::Modifiers::none());
+    redraw(&mut harness);
+    assert_eq!(row_of(&harness).len(), 4);
+    assert!(!row_of(&harness)
+        .iter()
+        .any(|(id, _)| id == "ext:pokedex/random"));
+}
+
+#[gpui::test]
+fn a_widget_on_the_stage_opens_when_pressed_and_moves_when_dragged(cx: &mut TestAppContext) {
+    let row = [("flashrail:clock", 6), ("ext:pokedex/random", 6)];
+    let mut harness = open_widgets_page(cx, &row);
+    let clock = middle_of(&mut harness, "stage-widget-0");
+    harness.cx.simulate_click(clock, gpui::Modifiers::none());
+    redraw(&mut harness);
+    assert_eq!(opened_widget(&harness).as_deref(), Some("flashrail:clock"));
+    harness.cx.simulate_click(clock, gpui::Modifiers::none());
+    redraw(&mut harness);
+    assert_eq!(opened_widget(&harness), None, "a second press closes it");
+
+    drag_across(&mut harness, "stage-widget-0", 400.0);
+    let ids: Vec<String> = row_of(&harness).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(ids, ["ext:pokedex/random", "flashrail:clock"]);
+    assert_eq!(opened_widget(&harness), None, "a drag is not a press");
+}
+
+#[gpui::test]
+fn the_gap_between_two_widgets_on_the_stage_resizes_them(cx: &mut TestAppContext) {
+    let row = [("flashrail:clock", 6), ("ext:pokedex/random", 6)];
+    let mut harness = open_widgets_page(cx, &row);
+    drag_across(&mut harness, "stage-gap-0", -120.0);
+    let units: Vec<u8> = row_of(&harness).into_iter().map(|(_, units)| units).collect();
+    assert_eq!(units.iter().sum::<u8>(), 12, "the row stays whole: {units:?}");
+    assert!(units[0] < 6, "the left one gave way: {units:?}");
+}
+
+#[gpui::test]
+fn a_widgets_corner_button_takes_it_out(cx: &mut TestAppContext) {
+    let row = [("flashrail:clock", 6), ("ext:pokedex/random", 6)];
+    let mut harness = open_widgets_page(cx, &row);
+    let over = middle_of(&mut harness, "stage-widget-1");
     harness
         .cx
-        .simulate_click(switch.center(), gpui::Modifiers::none());
-    harness.cx.run_until_parked();
-    let row = harness.brain.prefs().widgets.row_or_pins();
-    assert!(
-        row.iter().any(|card| card.id == "ext:pokedex/random"),
-        "the switch put the widget in the row: {row:?}"
-    );
+        .simulate_mouse_move(over, None, gpui::Modifiers::none());
+    redraw(&mut harness);
+    let corner = middle_of(&mut harness, "stage-remove-1");
+    harness.cx.simulate_click(corner, gpui::Modifiers::none());
+    redraw(&mut harness);
+    assert_eq!(row_of(&harness), [("flashrail:clock".to_string(), 12)]);
+    assert_eq!(opened_widget(&harness), None);
+}
+
+#[gpui::test]
+fn a_searched_widget_setting_opens_the_widget_that_holds_it(cx: &mut TestAppContext) {
+    let mut harness = open_widgets_page(cx, &[("flashrail:clock", 12)]);
+    harness.cx.update(|window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.select_panel(
+                PanelId::Widgets,
+                Some(RowAnchor::WidgetsWeatherPlace),
+                window,
+                cx,
+            )
+        });
+    });
+    redraw(&mut harness);
+    assert_eq!(opened_widget(&harness).as_deref(), Some("flashrail:weather"));
+}
+
+/// Enter in the city search names the place, and the forecast for it is read once it is saved.
+#[gpui::test]
+fn enter_in_the_weathers_city_search_sets_the_place_and_reads_its_weather(
+    cx: &mut TestAppContext,
+) {
+    let mut harness = open_widgets_page(cx, &[("flashrail:weather", 12)]);
+    let tile = middle_of(&mut harness, "stage-widget-0");
+    harness.cx.simulate_click(tile, gpui::Modifiers::none());
+    redraw(&mut harness);
+    let field = middle_of(&mut harness, "widgets-weather-search");
+    harness.cx.simulate_click(field, gpui::Modifiers::none());
+    redraw(&mut harness);
+    harness.cx.simulate_input("Oslo");
+    harness.cx.simulate_keystrokes("enter");
+    redraw(&mut harness);
+    harness
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    redraw(&mut harness);
+    assert_eq!(harness.brain.prefs().widgets.place.name, "Oslo");
+    assert!(harness.brain.calls().contains(&SettingsCall::WeatherNow));
 }
 
 /// Every engine has a row with its switch; switched on it is offered, its row stays where it was,

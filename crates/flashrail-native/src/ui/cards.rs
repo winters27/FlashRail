@@ -17,7 +17,8 @@ use gpui_kit::{
 };
 
 use crate::ui::launcher::{RowColours, LIST_INSET};
-use crate::ui::widgets::{local_now, weather_glyph, weather_words};
+use crate::ui::sky::{self, Sky};
+use crate::ui::widgets::local_now;
 
 /// A tile's height.
 pub const CARD_ROW_HEIGHT: f32 = 60.0;
@@ -38,8 +39,19 @@ pub const CARD_READING_SIZE: f32 = 24.0;
 pub const CARD_LABEL_SIZE: f32 = 12.0;
 /// A column's reading in a tile of columns (the world clock's cities).
 pub const CARD_COLUMN_SIZE: f32 = 15.0;
-/// The weather glyph beside its words.
-pub const CARD_GLYPH: f32 = 14.0;
+/// A picture of the sky, over its words or an hour's reading.
+pub const CARD_GLYPH: f32 = 16.0;
+/// The weather card's words and range, on a tight line so three lines fit the tile.
+const WEATHER_LINE: f32 = 14.0;
+/// The narrowest weather card with the sky in words beside its picture.
+const WEATHER_WORDS_FROM: u8 = 4;
+/// An hour's column: the least it takes, the room it has over that, its text and its line.
+const HOUR_COLUMN: f32 = 34.0;
+const HOUR_AIR: f32 = 1.1;
+const HOUR_SIZE: f32 = 11.5;
+const HOUR_LINE: f32 = 13.0;
+/// The hairline before the hours.
+const HOURS_RULE: f32 = 36.0;
 /// The space between a tile's two lines, and between a glyph and its words.
 pub const CARD_LINE_GAP: f32 = 2.0;
 
@@ -88,6 +100,8 @@ pub struct CardInks {
     pub ring: Hsla,
     pub text: Hsla,
     pub meta: Hsla,
+    /// The tile is light, so a picture on it is drawn in its deeper colours.
+    pub light: bool,
 }
 
 /// A theme's tile inks: Spectral's lifted graphite face and a crisp ring in its text ink; the
@@ -104,6 +118,7 @@ pub fn inks(colours: &RowColours) -> CardInks {
             ring: colours.text.opacity(0.85),
             text: colours.text,
             meta: colours.meta,
+            light: colours.light,
         },
         None if colours.light => CardInks {
             face: hsla(0.0, 0.0, 1.0, 0.74),
@@ -111,6 +126,7 @@ pub fn inks(colours: &RowColours) -> CardInks {
             ring: colours.accent_bright.opacity(0.85),
             text: colours.text,
             meta: colours.meta,
+            light: colours.light,
         },
         None => CardInks {
             face: hsla(0.0, 0.0, 1.0, 0.065),
@@ -118,6 +134,7 @@ pub fn inks(colours: &RowColours) -> CardInks {
             ring: colours.accent.opacity(0.85),
             text: colours.text,
             meta: colours.meta,
+            light: colours.light,
         },
     }
 }
@@ -242,6 +259,101 @@ fn short_date(day: &str, date: &str) -> String {
     }
 }
 
+/// How many hours to come a weather card `units` wide shows beside what it is now.
+pub fn hours_across(units: u8) -> usize {
+    match units {
+        0..=5 => 0,
+        6 => 2,
+        7..=8 => 4,
+        9..=10 => 5,
+        _ => 7,
+    }
+}
+
+/// A column of the weather card's hours: when, the sky's picture, and how warm.
+fn hour_column(inks: &CardInks, when: String, sky: Sky, warm: f64, now: bool) -> Div {
+    let ink = if now { inks.text } else { inks.meta };
+    div()
+        .flex_1()
+        .min_w(px(HOUR_COLUMN))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(CARD_LINE_GAP))
+        .child(line(HOUR_SIZE, FontWeight::MEDIUM, ink, when).line_height(px(HOUR_LINE)))
+        .child(sky::picture(sky, CARD_GLYPH, inks.light))
+        .child(
+            line(HOUR_SIZE, FontWeight::MEDIUM, inks.text, format!("{:.0}°", warm.round()))
+                .line_height(px(HOUR_LINE)),
+        )
+}
+
+/// The weather card: how warm and where, then the sky's picture over its words and the day's
+/// range, then, with the room for it, the hours from now on past a hairline.
+fn weather(inks: &CardInks, units: u8, w: &Weather) -> AnyElement {
+    let (words, sky) = sky::of_code(w.code, w.is_day);
+    let town = w.place.split(", ").next().unwrap_or_default().to_string();
+    let range = label(
+        inks,
+        format!("H:{:.0}° L:{:.0}°", w.high.round(), w.low.round()),
+    )
+    .line_height(px(WEATHER_LINE));
+    let mut about = vec![div().child(sky::picture(sky, CARD_GLYPH, inks.light))];
+    if units >= WEATHER_WORDS_FROM {
+        about.push(title(inks, words).line_height(px(WEATHER_LINE)));
+    }
+    about.push(range);
+    let hours = hours_across(units).min(w.hours.len());
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(CARD_PAD))
+        .child(
+            stack(
+                false,
+                vec![
+                    reading(inks, format!("{:.0}°", w.temperature.round())),
+                    label(inks, town),
+                ],
+            )
+            .flex_shrink(1.),
+        )
+        .child(stack(true, about).flex_none().when(hours > 0, |this| this.ml_auto()))
+        .when(hours > 0, |this| {
+            let now = hour_column(inks, "Now".into(), sky, w.temperature, true);
+            let later = w.hours.iter().take(hours).map(|hour| {
+                hour_column(
+                    inks,
+                    sky::hour_words(hour.hour),
+                    sky::of_code(hour.code, hour.is_day).1,
+                    hour.temperature,
+                    false,
+                )
+            });
+            this.child(
+                div()
+                    .flex_none()
+                    .w(px(1.0))
+                    .h(px(HOURS_RULE))
+                    .bg(inks.meta.opacity(0.22)),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "weather-hours".to_string())
+                    .flex_none()
+                    .w(px(HOUR_COLUMN * (hours as f32 + 1.0) * HOUR_AIR))
+                    .flex()
+                    .items_center()
+                    .child(now)
+                    .children(later),
+            )
+        })
+        .into_any_element()
+}
+
 /// The content of a built-in card `units` wide, or `None` for a card this module does not draw.
 pub fn built_in(id: &str, units: u8, inks: &CardInks, feeds: &Feeds) -> Option<Vec<AnyElement>> {
     let wide = has_right_side(units);
@@ -312,41 +424,7 @@ pub fn built_in(id: &str, units: u8, inks: &CardInks, feeds: &Feeds) -> Option<V
         }),
         WEATHER => Some(match (feeds.place_named, feeds.weather) {
             (false, _) => waiting(inks, "Weather", "Set your place in Settings"),
-            (true, Some(Ok(w))) => {
-                let (words, kind) = weather_words(w.code, w.is_day);
-                vec![sides(
-                    stack(
-                        false,
-                        vec![
-                            reading(inks, format!("{:.0}°", w.temperature.round())),
-                            label(inks, w.place.clone()),
-                        ],
-                    ),
-                    Some(if wide {
-                        stack(
-                            true,
-                            vec![
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(CARD_LINE_GAP * 2.0))
-                                    .min_w_0()
-                                    .child(weather_glyph(kind, CARD_GLYPH, inks.text))
-                                    .child(title(inks, words)),
-                                label(
-                                    inks,
-                                    format!("H:{:.0}° L:{:.0}°", w.high.round(), w.low.round()),
-                                ),
-                            ],
-                        )
-                    } else {
-                        stack(
-                            true,
-                            vec![div().child(weather_glyph(kind, CARD_GLYPH + 4.0, inks.text))],
-                        )
-                    }),
-                )]
-            }
+            (true, Some(Ok(w))) => vec![weather(inks, units, w)],
             (true, Some(Err(_))) => waiting(inks, "Weather", "Couldn't refresh"),
             (true, None) => waiting(
                 inks,
@@ -980,8 +1058,8 @@ pub fn offset_words(minutes: i32) -> String {
 
 /// The row: `cards` laid `units` wide on the unit grid across `width` (the list's slab), starting
 /// at the slab's left edge, with `grip(at)` over the gap after card `at`.
-pub fn row(
-    cards: Vec<(RowCard, Div)>,
+pub fn row<Tile: Styled + IntoElement>(
+    cards: Vec<(RowCard, Tile)>,
     units: &[f32],
     width: f32,
     mut grip: impl FnMut(usize) -> Stateful<Div>,

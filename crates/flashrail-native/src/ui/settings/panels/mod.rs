@@ -23,6 +23,7 @@ pub mod snippets;
 pub mod sources;
 pub mod tts;
 pub mod websearch;
+pub mod widget_stage;
 pub mod widgets;
 
 use std::collections::HashMap;
@@ -151,6 +152,7 @@ pub struct PanelsState {
     pub weather_dirty: bool,
     pub weather_error: Option<SharedString>,
     pub installed_widgets: Vec<flashrail_core::widgets::installed::WidgetRecord>,
+    pub widget_page: widget_stage::WidgetPage,
 
     // Screenshot
     pub screenshot_imgur_input: Entity<InputState>,
@@ -577,6 +579,36 @@ impl PanelsState {
                         view.panels.quicklink_error = None;
                         cx.notify();
                     }
+                })
+            },
+        );
+
+        let widget_city_sub = cx.subscribe_in(
+            &widget_city_input,
+            window,
+            |view: &mut SettingsView, _, event: &InputEvent, window, cx| {
+                guard("settings widget city input", || match event {
+                    InputEvent::PressEnter { .. } => widgets::add_city(view, window, cx),
+                    InputEvent::Change => {
+                        view.panels.weather_error = None;
+                        cx.notify();
+                    }
+                    InputEvent::Focus | InputEvent::Blur => {}
+                })
+            },
+        );
+
+        let weather_search_sub = cx.subscribe_in(
+            &weather_search_input,
+            window,
+            |view: &mut SettingsView, _, event: &InputEvent, window, cx| {
+                guard("settings weather search input", || match event {
+                    InputEvent::PressEnter { .. } => widgets::find_place(view, window, cx),
+                    InputEvent::Change => {
+                        view.panels.weather_error = None;
+                        cx.notify();
+                    }
+                    InputEvent::Focus | InputEvent::Blur => {}
                 })
             },
         );
@@ -1260,6 +1292,7 @@ impl PanelsState {
             weather_dirty: false,
             weather_error: None,
             installed_widgets: Vec::new(),
+            widget_page: widget_stage::WidgetPage::default(),
             screenshot_imgur_input,
             screenshot_imgur_revealed: false,
             screenshot_url_input,
@@ -1399,6 +1432,8 @@ impl PanelsState {
                 snippet_content_sub,
                 quicklink_name_sub,
                 quicklink_link_sub,
+                widget_city_sub,
+                weather_search_sub,
                 weather_name_sub,
                 weather_lat_sub,
                 weather_lon_sub,
@@ -1657,9 +1692,10 @@ impl PanelsState {
     }
 }
 
-/// Exhaustively renders the active Settings panel across all 21 [`PanelId`]s.
+/// Exhaustively renders the active Settings panel, `across` wide, for all 21 [`PanelId`]s.
 pub fn render_panel(
     view: &mut SettingsView,
+    across: f32,
     narrow: bool,
     compact: bool,
     cx: &mut Context<SettingsView>,
@@ -1675,7 +1711,7 @@ pub fn render_panel(
         PanelId::Snippets => snippets::render(view, narrow, compact, cx),
         PanelId::Quicklinks => quicklinks::render(view, narrow, compact, cx),
         PanelId::Emoji => emoji::render(view, narrow, cx),
-        PanelId::Widgets => widgets::render(view, narrow, compact, cx),
+        PanelId::Widgets => widgets::render(view, across, narrow, compact, cx),
         PanelId::Screenshot => screenshot::render(view, narrow, compact, cx),
         PanelId::Ai => ai::render(view, narrow, compact, cx),
         PanelId::Dictation => dictation::render(view, narrow, compact, cx),
@@ -1708,7 +1744,7 @@ pub fn ensure_loaded(view: &mut SettingsView, panel: PanelId, cx: &mut Context<S
             view.panels.clipboard_loaded = true;
             refresh_clipboard(view, cx);
         }
-        PanelId::Widgets => refresh_widget_list(view, cx),
+        PanelId::Widgets => widget_stage::refresh(view, cx),
         PanelId::Snippets if !view.panels.snippets_loaded => {
             view.panels.snippets_loaded = true;
             refresh_snippets(view, cx);
@@ -2004,22 +2040,6 @@ pub fn refresh_tts(view: &SettingsView, cx: &mut Context<SettingsView>) {
             let voices = brain.piper_voices().await;
             let _ = weak.update(cx, |view, cx| {
                 view.panels.piper_voices = voices;
-                cx.notify();
-            });
-        })
-        .await
-    })
-    .detach();
-}
-
-/// Reads the extensions' widgets installed, each time the Widgets panel opens.
-pub fn refresh_widget_list(view: &SettingsView, cx: &mut Context<SettingsView>) {
-    let answer = view.brain.installed_widgets();
-    cx.spawn(async move |weak, cx| {
-        polled("settings installed widgets", async move {
-            let installed = answer.await;
-            let _ = weak.update(cx, |view, cx| {
-                view.panels.installed_widgets = installed;
                 cx.notify();
             });
         })

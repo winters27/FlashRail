@@ -24,6 +24,8 @@ pub const SIDEBAR_WIDTH_MEDIUM: f32 = 188.0;
 pub const BREAKPOINT_MEDIUM: f32 = 900.0;
 pub const BREAKPOINT_NARROW: f32 = 740.0;
 pub const CONTENT_MAX_WIDTH: f32 = 668.0;
+/// The Widgets page, wide enough to show the launcher at its own size.
+pub const CONTENT_STAGE_WIDTH: f32 = 800.0;
 pub const SECTION_GAP: f32 = 18.0;
 pub const SECTION_RADIUS: f32 = 8.0;
 pub const ROW_PAD_X: f32 = 14.0;

@@ -455,6 +455,42 @@ fn section_shell(
     footer: Option<AnyElement>,
     tokens: &SettingsTokens,
 ) -> Div {
+    let tray = tray(rows, footer, tokens);
+
+    div()
+        .w_full()
+        .mb(px(SECTION_GAP))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .pb(px(6.0))
+                .px(px(2.0))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tokens.text_secondary)
+                        .child(title.into()),
+                )
+                .when_some(description, |this, desc| {
+                    this.child(
+                        div()
+                            .text_size(px(11.5))
+                            .line_height(px(16.0))
+                            .text_color(tokens.text_muted)
+                            .child(desc),
+                    )
+                }),
+        )
+        .child(tray)
+}
+
+/// The elevated tray of a section on its own, for a page that heads its rows itself.
+pub fn tray(rows: Vec<AnyElement>, footer: Option<AnyElement>, tokens: &SettingsTokens) -> Div {
     let mut tray = div()
         .relative()
         .w_full()
@@ -490,40 +526,7 @@ fn section_shell(
             );
         }
     }
-    if let Some(footer_el) = footer {
-        tray = tray.child(footer_el);
-    }
-
-    div()
-        .w_full()
-        .mb(px(SECTION_GAP))
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .pb(px(6.0))
-                .px(px(2.0))
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(tokens.text_secondary)
-                        .child(title.into()),
-                )
-                .when_some(description, |this, desc| {
-                    this.child(
-                        div()
-                            .text_size(px(11.5))
-                            .line_height(px(16.0))
-                            .text_color(tokens.text_muted)
-                            .child(desc),
-                    )
-                }),
-        )
-        .child(tray)
+    tray.children(footer)
 }
 
 /// Bare section container without an outer bordered tray so already-bordered
