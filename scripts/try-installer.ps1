@@ -72,18 +72,31 @@ $null = Register-ScheduledTask -TaskPath '\Flashrail\' -TaskName 'try-installer'
 $null = New-Item -ItemType Directory -Force $recordings
 
 if ($DeleteMyData) {
-  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-  Start-Process (Join-Path $folder 'uninstall.exe')
-  $find = {
-    param($under, $name)
-    $named = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), $name
-    $under.FindFirst([Windows.Automation.TreeScope]::Descendants, $named)
+  Add-Type -Namespace Win32 -Name Window -MemberDefinition @"
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string text);
+    [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
+"@
+  $none = [IntPtr]::Zero
+  $button = {
+    param([string]$Text)
+    $window = $none
+    while (($window = [Win32.Window]::FindWindowExW($none, $window, '#32770', 'Remove FlashRail')) -ne $none) {
+      $page = $none
+      while (($page = [Win32.Window]::FindWindowExW($window, $page, '#32770', [NullString]::Value)) -ne $none) {
+        $found = [Win32.Window]::FindWindowExW($page, $none, 'Button', $Text)
+        if ($found -ne $none) { return $found }
+      }
+    }
+    return $none
   }
-  $screen = [Windows.Automation.AutomationElement]::RootElement
-  Assert (Wait-Until { & $find $screen 'Delete my settings and history too' }) 'it asks what to do with the settings'
-  $box = & $find $screen 'Delete my settings and history too'
-  $box.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
-  (& $find $screen 'Remove').GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+  $click = 0xF5
+  $isTicked = 0xF0
+  Start-Process (Join-Path $folder 'uninstall.exe')
+  Assert (Wait-Until { (& $button 'Remove') -ne $none }) 'it asks what to do with the settings'
+  $box = & $button 'Delete my settings and history too'
+  $null = [Win32.Window]::SendMessageW($box, $click, $none, $none)
+  Assert ([Win32.Window]::SendMessageW($box, $isTicked, $none, $none) -eq 1) 'its box to delete them can be ticked'
+  $null = [Win32.Window]::SendMessageW((& $button 'Remove'), $click, $none, $none)
 } else {
   Start-Process (Join-Path $folder 'uninstall.exe') '/S'
 }
