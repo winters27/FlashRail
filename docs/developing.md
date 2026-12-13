@@ -13,6 +13,7 @@ extension host and the checks); `npm run verify` also needs Python with
 
 ```bash
 npm install
+npm --prefix host install
 npm run host:build
 cargo build -p flashrail-supervisor -p flashrail-native
 ./target/debug/flashrail.exe

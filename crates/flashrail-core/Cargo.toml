@@ -5,8 +5,8 @@ description = "Open-source Windows launcher and command palette"
 authors = ["Brandon Winters"]
 edition = "2021"
 license = "AGPL-3.0-only"
-repository = "https://github.com/winters27/Sill"
-homepage = "https://github.com/winters27/Sill"
+repository = "https://github.com/winters27/FlashRail"
+homepage = "https://github.com/winters27/FlashRail"
 keywords = ["windows", "launcher", "command-palette", "productivity", "tauri"]
 categories = ["gui"]
 

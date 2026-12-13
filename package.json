@@ -1,7 +1,7 @@
 {
   "name": "flashrail",
   "version": "0.4.8",
-  "description": "Open-source Windows launcher and command palette for search, automation, dictation, AI, and Raycast extensions",
+  "description": "The open-source Raycast alternative for Windows: native Rust, with Raycast's extensions and widgets",
   "keywords": [
     "windows",
     "launcher",
@@ -12,16 +12,17 @@
     "clipboard-manager",
     "speech-to-text",
     "ai",
-    "tauri",
+    "raycast-alternative",
+    "gpui",
     "rust"
   ],
-  "homepage": "https://github.com/winters27/Sill#readme",
+  "homepage": "https://github.com/winters27/FlashRail#readme",
   "bugs": {
-    "url": "https://github.com/winters27/Sill/issues"
+    "url": "https://github.com/winters27/FlashRail/issues"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/winters27/Sill.git"
+    "url": "https://github.com/winters27/FlashRail.git"
   },
   "type": "module",
   "scripts": {
