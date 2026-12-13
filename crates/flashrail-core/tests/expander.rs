@@ -52,6 +52,20 @@ fn quiet_core_in(data: &std::path::Path) -> support::Built {
 /// Hook cases that install the dictation hook take turns: it is one per process.
 static ONE_HOOK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Puts the hook in as a settings save does: something wants it, then it is armed. A hook nothing
+/// wants takes itself out as soon as it is in.
+fn put_in(core: &'static Core) {
+    core.expander.set_enabled(true);
+    arm(core);
+}
+
+/// Takes the hook out as a settings save does: nothing wants it, then it is stopped. One still
+/// wanted goes on through a stop.
+fn take_out(expander: &Expander) {
+    expander.set_enabled(false);
+    stop(expander);
+}
+
 /// Waits for `done`; the 20 s only turns a state that never comes into a failure.
 fn until(done: impl Fn() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -89,10 +103,10 @@ fn switching_expansion_off_takes_the_hook_out_rather_than_muting_it() {
     let expander = &core.expander;
     assert!(!armed(&expander), "armed before anything started it");
 
-    arm(core);
+    put_in(core);
     assert!(settle(&expander, true), "the hook never went in");
 
-    stop(&expander);
+    take_out(expander);
     assert!(settle(&expander, false), "the hook is still installed");
 }
 
@@ -104,13 +118,13 @@ fn arming_twice_does_not_start_two_hooks() {
     let (_data, core) = fresh_core();
     let expander = &core.expander;
 
-    arm(core);
+    put_in(core);
     assert!(settle(&expander, true));
 
-    arm(core);
-    arm(core);
+    put_in(core);
+    put_in(core);
 
-    stop(&expander);
+    take_out(expander);
     assert!(
         settle(&expander, false),
         "one stop did not undo it, so more than one was started"
@@ -138,15 +152,15 @@ fn it_can_be_started_again_after_being_stopped() {
     let (_data, core) = fresh_core();
     let expander = &core.expander;
 
-    arm(core);
+    put_in(core);
     assert!(settle(&expander, true));
-    stop(&expander);
+    take_out(expander);
     assert!(settle(&expander, false));
 
-    arm(core);
+    put_in(core);
     assert!(settle(&expander, true), "it would not start a second time");
 
-    stop(&expander);
+    take_out(expander);
     assert!(settle(&expander, false));
 }
 
@@ -170,7 +184,7 @@ fn the_hook_reports_installation_and_keystrokes_separately() {
     let (installed, before) = facts(&expander);
     assert!(!installed, "nothing is installed yet");
 
-    arm(core);
+    put_in(core);
     assert!(settle(&expander, true));
 
     let (installed, after) = facts(&expander);
@@ -181,7 +195,7 @@ fn the_hook_reports_installation_and_keystrokes_separately() {
          earlier one to see whether keys are still arriving"
     );
 
-    stop(&expander);
+    take_out(expander);
     assert!(settle(&expander, false));
 
     let (installed, _) = facts(&expander);
@@ -313,7 +327,7 @@ mod calls {
                 troubles(core)
             );
 
-            stop(&core.expander);
+            take_out(&core.expander);
             assert!(settle(&core.expander, false));
         }
 
