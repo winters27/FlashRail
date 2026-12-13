@@ -125,6 +125,8 @@ Tap the **Windows key** to use it. A short welcome helps you pick your shortcut,
 > [!NOTE]
 > Windows may say it "protected your PC", because the installer isn't signed with a paid certificate yet. Choose **More info**, then **Run anyway**.
 
+When there's a new version, an **Update** button appears at the bottom of the launcher. One click downloads it, checks it really came from here, and reopens FlashRail on the new version.
+
 Don't like it? Remove it from Windows' installed apps. It asks whether to keep your settings, and leaves nothing running behind.
 
 <details>

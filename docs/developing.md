@@ -20,8 +20,7 @@ cargo build -p flashrail-supervisor -p flashrail-native
 ```
 
 `flashrail.exe` is the background process; it starts `flashrail-app.exe`, the
-launcher. Flashrail has no installer or release yet. The frozen Sill v0.4.8,
-the latest release, builds with the
+launcher. The frozen Sill v0.4.8 builds with the
 [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/):
 `npm run tauri dev`, and `npm run tauri build` for its installer.
 
