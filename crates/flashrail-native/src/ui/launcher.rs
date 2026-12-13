@@ -679,8 +679,6 @@ pub struct LauncherView {
     file_index_stale_elsewhere: Option<u64>,
     /// The update pill, drawn where the status line is while it says nothing.
     update: Option<footer::UpdatePill>,
-    /// Whether the update pill is drawn at all.
-    pill_drawn: bool,
     /// Windows asks for less motion: the popovers appear and go at once.
     reduce_motion: bool,
     /// Compact mode, when the preference asks for it: the bar alone while the field is empty.
@@ -1199,7 +1197,6 @@ impl LauncherView {
             file_index_debounce: None,
             file_index_stale_elsewhere: None,
             update,
-            pill_drawn: false,
             reduce_motion,
             compact: None,
             open_height: 0.0,
@@ -1428,15 +1425,7 @@ impl LauncherView {
     pub fn update_pill_shown(&self) -> Option<&footer::UpdatePill> {
         self.update
             .as_ref()
-            .filter(|_| self.pill_drawn && self.status.is_empty())
-    }
-
-    /// Draws the update pill, or stops: it is not drawn until Flashrail installs and updates as the
-    /// native app, as pressing it would install or restart into the web launcher; a case that
-    /// takes a picture of it asks for it.
-    pub fn draw_update_pill(&mut self, drawn: bool, cx: &mut Context<Self>) {
-        self.pill_drawn = drawn;
-        cx.notify();
+            .filter(|_| self.status.is_empty())
     }
 
     /// Where an update stands changed.

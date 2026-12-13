@@ -7193,8 +7193,6 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     put_away(test, cx, "hidden").await;
     toggle(test, cx).await;
     summoned(test, cx, 2).await;
-    // The pill is not drawn until SHIP; the pictures of it ask for it.
-    on_view(cx, |view, _, cx| view.draw_update_pill(true, cx));
     for (name, progress) in [
         (
             "18-update-pill-available",
@@ -7223,7 +7221,6 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     }
     on_view(cx, |view, _, cx| {
         view.set_update(&flashrail_core::update::Progress::Unknown, cx);
-        view.draw_update_pill(false, cx);
     });
     // The AI chip with somebody set up to answer, and a question typed: its mark, the model and
     // the Tab key. Every shot before it has the chip asking for a setup.

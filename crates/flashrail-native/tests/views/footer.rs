@@ -290,22 +290,6 @@ fn the_update_pill_gives_way_to_the_status_line_and_its_press_failing_says_why(
         })
     };
     let view = launcher.view.clone();
-    // Not drawn until the native app installs and updates itself, and a press does nothing.
-    assert_eq!(shown(&mut launcher), None, "the pill is drawn before SHIP");
-    launcher
-        .cx
-        .update(|_, cx| view.update(cx, |view, cx| view.press_update(cx)));
-    launcher.cx.run_until_parked();
-    assert!(
-        !brain
-            .calls()
-            .iter()
-            .any(|call| matches!(call, BrainCall::StartUpdate(_))),
-        "a pill not drawn was pressed"
-    );
-    launcher
-        .cx
-        .update(|_, cx| view.update(cx, |view, cx| view.draw_update_pill(true, cx)));
     assert_eq!(shown(&mut launcher).as_deref(), Some("Update to 0.5.0"));
     launcher
         .cx
@@ -422,9 +406,6 @@ fn the_update_pill_back_after_the_status_line_is_not_lit_by_a_pointer_that_left(
     brain.set_rows(vec![row("app", "Firefox", "", "Application")]);
     let mut launcher = open_over(cx, brain);
     let view = launcher.view.clone();
-    launcher
-        .cx
-        .update(|_, cx| view.update(cx, |view, cx| view.draw_update_pill(true, cx)));
     for _ in 0..3 {
         lit_fill(&mut launcher, "update-pill");
     }
@@ -883,9 +864,6 @@ fn the_update_pill_lights_under_the_pointer_and_not_off_the_window(cx: &mut Test
     brain.set_rows(vec![row("app", "Firefox", "", "Application")]);
     let mut launcher = open_over(cx, brain);
     let view = launcher.view.clone();
-    launcher
-        .cx
-        .update(|_, cx| view.update(cx, |view, cx| view.draw_update_pill(true, cx)));
     let fill = |launcher: &mut Launcher| {
         launcher
             .cx
