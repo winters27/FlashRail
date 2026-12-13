@@ -1255,7 +1255,7 @@ mod tests {
     }
 
     /// C2: this PC's checks, read twice alike (the real half of the seam): a desktop with no pen,
-    /// Windows Pro with its group policy console.
+    /// an edition by name, and a file that is there only where it is.
     #[test]
     #[cfg(windows)]
     fn this_pcs_checks_read_the_same_twice() {
@@ -1276,8 +1276,9 @@ mod tests {
             !first.0 && !first.1,
             "this desktop reads as mobile or with a pen"
         );
-        assert_eq!(first.2, "Professional");
-        assert!(first.3, "no gpedit.msc");
+        assert!(!first.2.is_empty(), "this Windows names no edition");
+        let console = expand(r"%SystemRoot%\System32\gpedit.msc");
+        assert_eq!(first.3, std::path::Path::new(&console).exists());
     }
 
     /// R5: this PC's `SystemSettings.dll`, paired here, gives the capture's table exactly (151

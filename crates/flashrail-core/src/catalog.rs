@@ -3684,7 +3684,9 @@ mod tests {
         };
         let excluded = format!(r"{}\Scratch", short.display());
         let found = spellings(&excluded, &[]);
-        let wanted = long.join("Scratch");
+        let whole = std::fs::canonicalize(&long).expect("the folder's own name");
+        let whole = whole.to_str().unwrap().trim_start_matches(r"\\?\");
+        let wanted = Path::new(whole).join("Scratch");
         assert!(
             found.iter().any(|one| one
                 .to_str()
