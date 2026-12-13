@@ -8627,20 +8627,20 @@
         "compact::the_settings_chord_in_the_bar_opens_the_fold_and_names_the_view",
         "elsewhere::a_blank_query_gets_only_its_commands",
         "elsewhere::a_failed_search_elsewhere_says_so_and_the_offers_still_come",
-        "elsewhere::a_query_replaced_within_120_ms_is_never_looked_for_elsewhere",
         "elsewhere::a_typed_address_moved_below_a_file_lands_with_the_offers",
         "elsewhere::an_enter_held_for_the_files_is_dropped_when_the_launcher_is_put_away",
         "elsewhere::an_enter_held_for_the_files_is_dropped_when_the_selection_moves",
         "elsewhere::enter_on_a_typed_address_waits_for_the_files",
         "elsewhere::exact_folder_match_leads_above_weak_results_and_web_search",
-        "elsewhere::fast_enter_before_120_ms_wakes_elsewhere_and_opens_exact_folder",
+        "elsewhere::fast_enter_opens_the_exact_folder",
         "elsewhere::file_index_changed_refreshes_files_in_place_without_flashing_or_re_searching",
+        "elsewhere::files_that_answer_a_query_already_replaced_are_never_shown",
         "elsewhere::late_tabs_land_below_a_list_of_one_group",
         "elsewhere::late_tabs_under_tabs_in_view_land_below_everything",
         "elsewhere::multi_folder_typed_address_follows_shallowest_and_noop_arrow_keeps_top",
         "elsewhere::starting_file_search_asks_again_whether_files_can_be_searched",
         "elsewhere::tabs_read_late_land_below_the_rows_on_screen",
-        "elsewhere::the_file_search_row_comes_with_the_commands_and_the_rest_after_120_ms",
+        "elsewhere::the_files_and_the_offers_are_asked_for_without_a_wait",
         "elsewhere::the_row_under_the_pointer_stays_put_when_tabs_land",
         "elsewhere::the_tabs_and_the_offers_never_wait_for_the_pages",
         "elsewhere::web_search_appears_after_main_results_and_above_files",
@@ -10315,6 +10315,21 @@
       "binary": "flashrail-native/test/views",
       "name": "wave4a::welcome_opens_keysheet_and_finishes_to_root",
       "reason": "the welcome is five steps in the Settings window (views: settings_welcome), so the launcher's list of welcome rows this tested is gone"
+    },
+    {
+      "binary": "flashrail-native/test/views",
+      "name": "elsewhere::a_query_replaced_within_120_ms_is_never_looked_for_elsewhere",
+      "reason": "files, tabs and pages are asked for as soon as the commands answer, so there is no 120 ms wait left to test"
+    },
+    {
+      "binary": "flashrail-native/test/views",
+      "name": "elsewhere::fast_enter_before_120_ms_wakes_elsewhere_and_opens_exact_folder",
+      "reason": "files, tabs and pages are asked for as soon as the commands answer, so there is no 120 ms wait left to test"
+    },
+    {
+      "binary": "flashrail-native/test/views",
+      "name": "elsewhere::the_file_search_row_comes_with_the_commands_and_the_rest_after_120_ms",
+      "reason": "files, tabs and pages are asked for as soon as the commands answer, so there is no 120 ms wait left to test"
     }
   ]
 }
