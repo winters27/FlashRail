@@ -481,7 +481,7 @@ impl DictationView {
     }
 
     fn accent_color(&self) -> Hsla {
-        theme::accent_bright(theme::palette(self.look.theme))
+        theme::accent_bright(theme::voice_palette(self.look.theme))
     }
 
     fn label(&self, colour: Hsla, words: impl Into<gpui_kit::SharedString>) -> gpui_kit::Div {
@@ -546,7 +546,7 @@ impl Render for DictationView {
                 return div().size_full().into_any_element();
             }
 
-            let palette = theme::palette(self.look.theme);
+            let palette = theme::voice_palette(self.look.theme);
             let glass = theme::glaze(palette);
             let label_color = self.accent_color();
             let confirm_text = format!("Press {} again to discard", self.cancel_key);

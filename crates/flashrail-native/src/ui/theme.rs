@@ -593,16 +593,35 @@ pub fn accent_bright(p: Palette) -> Hsla {
     gpui_kit::rgb(p.accent_bright).into()
 }
 
-/// The dictation pill's face, its top and its foot: `.sill-glaze` on `--glaze-base:
-/// var(--shade-5)`, the glaze's tint mixed into a deep shade and the light off its top over
-/// that. It is the one glazed surface with nothing under it but the desktop, so it keeps its own
-/// deep base, the same on every theme.
+/// Spectral's accent and its brightest step as the assistant's orb and the dictation pill draw
+/// them: Frost's (`#97b1b9`, `#c8e0e8`, which Sill's Spectral inherited for its orb) turned to
+/// the grey of the same luminance, with Spectral's two points of blue.
+const SPECTRAL_VOICE: (u32, u32) = (0xadadaf, 0xdbdbdd);
+
+/// The palette the assistant's orb and the dictation pill draw in: the theme's own, except on
+/// Spectral, whose accent is near white for selection and would blow the orb out to a white
+/// disc; there they keep Sill's lightness without its hue.
+pub fn voice_palette(theme: flashrail_core::preferences::Theme) -> Palette {
+    let own = palette(theme);
+    match theme {
+        flashrail_core::preferences::Theme::Spectral => Palette {
+            accent: SPECTRAL_VOICE.0,
+            accent_bright: SPECTRAL_VOICE.1,
+            ..own
+        },
+        _ => own,
+    }
+}
+
+/// The dictation pill's face, its top and its foot. Dark, it is `.sill-glaze` on `--glaze-base:
+/// var(--shade-5)`: the glaze's tint mixed into a deep shade and the light off its top over that,
+/// the one glazed surface with nothing under it but the desktop. Light, the face is pale:
+/// Sill's white-over-black came out mid grey, under which the pill's red words fell below 4.5:1.
 pub fn pill_face(p: Palette) -> (Hsla, Hsla) {
-    let base = hsla(0., 0., 0., 0.86);
     let tinted = if p.light {
-        mix(hsla(0., 0., 1., 1.), 0.4, base)
+        hsla(0., 0., 0.94, 0.96)
     } else {
-        mix(accent(p, 1.0), 0.06, base)
+        mix(accent(p, 1.0), 0.06, hsla(0., 0., 0., 0.86))
     };
     sheen(p.light, tinted)
 }

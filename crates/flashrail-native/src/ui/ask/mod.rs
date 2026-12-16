@@ -79,8 +79,12 @@ that changes something stops to ask you first.";
 const OPENING_TITLE: f32 = 20.0;
 const OPENING_BODY: f32 = 13.0;
 const OPENING_BODY_LINE: f32 = 20.8;
-const OPENING_BODY_WIDTH: f32 = 440.0;
-const OPENING_GRID_WIDTH: f32 = 540.0;
+const OPENING_BODY_WIDTH: f32 = 462.0;
+const OPENING_GRID_WIDTH: f32 = 550.0;
+const OPENER_QUESTION: f32 = 12.0;
+const OPENER_QUESTION_LINE: f32 = 16.0;
+const OPENER_REACH: f32 = 10.0;
+const OPENER_REACH_LINE: f32 = 14.0;
 const OPENER_TILE: f32 = 26.0;
 const OPENER_GLYPH: f32 = 16.0;
 const OPENER_RADIUS: f32 = 8.0;
@@ -152,21 +156,22 @@ const PULSE_SECONDS: f32 = 1.4;
 const WORKING_GAP: f32 = 8.0;
 /// How far a working line under an answer sits up toward it: a mark on that answer, not the
 /// next thing in the conversation.
-const WORKING_TRAIL: f32 = 8.0;
+const WORKING_TRAIL: f32 = 2.0;
 
-/// "Thinking" with a band of light crossing it, `elapsed` seconds into the turn, and three
-/// dots breathing in turn; `calm` holds both still. `quiet` is the ink the band rises from,
-/// `lit` the ink at its crest, as Sill's `--shimmer-ink` runs `--text-3` to `--text-1`.
-fn working_words(elapsed: f32, calm: bool, quiet: Hsla, lit: Hsla) -> gpui_kit::StyledText {
-    const WORD: &str = "Thinking";
-    let letters = WORD.len() as f32;
+type Highlights = Vec<(std::ops::Range<usize>, gpui_kit::HighlightStyle)>;
+
+/// `word`'s letters as a band of light crossing it finds them, `elapsed` seconds into the turn;
+/// `calm` holds it still. `quiet` is the ink the band rises from, `lit` the ink at its crest,
+/// as Sill's `--shimmer-ink` runs `--text-3` to `--text-1`.
+fn swept(word: &str, elapsed: f32, calm: bool, quiet: Hsla, lit: Hsla) -> Highlights {
+    let letters = word.len() as f32;
     let head = if calm {
         f32::NAN
     } else {
         ((elapsed / SHIMMER_SECONDS).fract() * 2.0 - 0.5) * letters
     };
-    let mut highlights: Vec<(std::ops::Range<usize>, gpui_kit::HighlightStyle)> = Vec::new();
-    for (at, _) in WORD.char_indices() {
+    let mut highlights = Highlights::new();
+    for (at, _) in word.char_indices() {
         let from = (at as f32 + 0.5 - head).abs() / (letters * 0.35);
         let crest = if calm { 0.0 } else { (1.0 - from).clamp(0.0, 1.0) };
         let colour = if calm {
@@ -182,6 +187,19 @@ fn working_words(elapsed: f32, calm: bool, quiet: Hsla, lit: Hsla) -> gpui_kit::
             },
         ));
     }
+    highlights
+}
+
+/// A live label, `word`, with light crossing it while it is true.
+fn swept_words(word: &str, elapsed: f32, calm: bool, quiet: Hsla, lit: Hsla) -> gpui_kit::StyledText {
+    gpui_kit::StyledText::new(SharedString::from(word.to_string()))
+        .with_highlights(swept(word, elapsed, calm, quiet, lit))
+}
+
+/// "Thinking" swept by light, then three dots breathing in turn; `calm` holds both still.
+fn working_words(elapsed: f32, calm: bool, quiet: Hsla, lit: Hsla) -> gpui_kit::StyledText {
+    const WORD: &str = "Thinking";
+    let mut highlights = swept(WORD, elapsed, calm, quiet, lit);
     let mut text = String::from(WORD);
     for dot in 0..3 {
         let start = text.len();
@@ -255,23 +273,19 @@ fn quiet_head(
         .child(chevron_glyph(open, if hovered { t.text_secondary } else { t.text_muted }))
 }
 
-/// Crisp 10 x 10 dp vector chevron for Thinking disclosure headers.
+/// Sill's 10 x 10 dp disclosure chevron: pointing down while closed, turned over to point up
+/// while open.
 fn chevron_glyph(expanded: bool, colour: Hsla) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
             let unit = bounds.size.width / 10.0;
             let at = |x: f32, y: f32| point(bounds.origin.x + unit * x, bounds.origin.y + unit * y);
-            let mut stroke = PathBuilder::stroke(unit * 1.35);
-            if expanded {
-                stroke.move_to(at(2.0, 3.5));
-                stroke.line_to(at(5.0, 6.8));
-                stroke.line_to(at(8.0, 3.5));
-            } else {
-                stroke.move_to(at(3.5, 2.0));
-                stroke.line_to(at(6.8, 5.0));
-                stroke.line_to(at(3.5, 8.0));
-            }
+            let mut stroke = PathBuilder::stroke(unit * 1.4);
+            let (ends, tip) = if expanded { (6.5, 3.5) } else { (3.5, 6.5) };
+            stroke.move_to(at(2.0, ends));
+            stroke.line_to(at(5.0, tip));
+            stroke.line_to(at(8.0, ends));
             if let Ok(path) = stroke.build() {
                 window.paint_path(path, colour);
             }
@@ -693,10 +707,20 @@ impl AskView {
         }
     }
 
+    /// Where the light crossing a live label stands, in seconds into the turn, and whether it
+    /// holds still: it moves only while the orb churns.
+    fn sweep_clock(&self) -> (f32, bool) {
+        let elapsed = self
+            .thinking_started_at
+            .map(|at| at.elapsed().as_secs_f32())
+            .unwrap_or_else(|| self.orb.borrow().clock.time());
+        (elapsed, self.orb_motion() != orb::Motion::Live)
+    }
+
     /// The orb, `size` logical pixels across, in the theme's colours.
     fn render_orb(&self, size: f32) -> AnyElement {
         self.orb_shown.set(true);
-        let colours = orb::Colours::of(theme::palette(self.look.theme));
+        let colours = orb::Colours::of(theme::voice_palette(self.look.theme));
         let image = self
             .orb
             .borrow_mut()
@@ -1084,9 +1108,15 @@ impl AskView {
             self.refresh_conversations(cx);
         }
         if applied_stream && near_bottom {
-            self.transcript_scroll.scroll_to_bottom();
+            self.follow_the_answer();
         }
         cx.notify();
+    }
+
+    /// What a piece of a streaming answer does for a reader already at the bottom: keeps the
+    /// newest line, and the orb working under it, in view.
+    pub(crate) fn follow_the_answer(&self) {
+        self.transcript_scroll.scroll_to_bottom();
     }
 
     fn close_live_thinking(&mut self) {
@@ -2204,9 +2234,14 @@ impl AskView {
                     let open = thinking_now
                         ^ self.expanded_thinking.contains(&(turn_key, part_idx));
                     let label = match ms {
-                        _ if thinking_now => "Thinking".to_string(),
-                        Some(d) => format!("Thought for {:.1} s", *d as f64 / 1000.0),
-                        None => "Thought about it".to_string(),
+                        _ if thinking_now => {
+                            let (elapsed, calm) = self.sweep_clock();
+                            swept_words("Thinking", elapsed, calm, t.text_muted, t.text_primary)
+                                .into_any_element()
+                        }
+                        Some(d) => format!("Thought for {:.1} s", *d as f64 / 1000.0)
+                            .into_any_element(),
+                        None => "Thought about it".into_any_element(),
                     };
                     let btn_key = SharedString::from(format!("think-{turn_key}-{part_idx}"));
                     let hovered = self.is_hovered(&btn_key);
@@ -3031,7 +3066,8 @@ impl AskView {
                             .gap(px(1.0))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(px(OPENER_QUESTION))
+                                    .line_height(px(OPENER_QUESTION_LINE))
                                     .text_color(t.text_primary)
                                     .whitespace_nowrap()
                                     .overflow_hidden()
@@ -3040,7 +3076,8 @@ impl AskView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.5))
+                                    .text_size(px(OPENER_REACH))
+                                    .line_height(px(OPENER_REACH_LINE))
                                     .text_color(t.text_muted)
                                     .child(*reaches),
                             ),
@@ -3511,11 +3548,7 @@ impl AskView {
                     let live_parts =
                         self.render_parts(usize::MAX, &self.streaming_parts, true, cx);
                     let writing = !self.streaming_parts.is_empty();
-                    let elapsed = self
-                        .thinking_started_at
-                        .map(|at| at.elapsed().as_secs_f32())
-                        .unwrap_or_else(|| self.orb.borrow().clock.time());
-                    let calm = self.orb_motion() != orb::Motion::Live;
+                    let (elapsed, calm) = self.sweep_clock();
                     transcript_items.push(
                         div()
                             .id("ask-streaming-turn")

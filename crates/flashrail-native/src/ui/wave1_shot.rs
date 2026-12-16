@@ -263,7 +263,7 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     .await;
                 record(a_hwnd, "07_ask_transcript_dark");
 
-                let _ =a_win.update(cx, |_, _, cx| {
+                let _ = a_win.update(cx, |_, _, cx| {
                     a_view.update(cx, |v: &mut AskView, cx| {
                         v.turns.push(Turn {
                             role: "user".into(),
@@ -281,18 +281,34 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     .await;
                 record(a_hwnd, "07b_ask_thinking_dark");
 
-                let _ =a_win.update(cx, |_, _, cx| {
+                let _ = a_win.update(cx, |_, _, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.streaming_parts = vec![Part::Thinking {
+                            text: "The light theme draws the same path with darker ink.".into(),
+                            ms: None,
+                        }];
+                        v.follow_the_answer();
+                        cx.notify();
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(700))
+                    .await;
+                record(a_hwnd, "07c_ask_thinking_live_dark");
+
+                let _ = a_win.update(cx, |_, _, cx| {
                     a_view.update(cx, |v: &mut AskView, cx| {
                         v.streaming_parts = vec![Part::Text {
                             text: "The same path works on the light theme; only the ink".into(),
                         }];
+                        v.follow_the_answer();
                         cx.notify();
                     });
                 });
                 cx.background_executor()
                     .timer(Duration::from_millis(600))
                     .await;
-                record(a_hwnd, "07c_ask_writing_dark");
+                record(a_hwnd, "07d_ask_writing_dark");
                 let _ = a_win.update(cx, |_, _, cx| {
                     a_view.update(cx, |v: &mut AskView, cx| {
                         v.streaming = false;

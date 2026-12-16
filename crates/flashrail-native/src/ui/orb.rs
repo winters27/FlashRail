@@ -364,13 +364,33 @@ mod tests {
 
     #[test]
     fn spectral_draws_a_colourless_orb() {
-        let colours = Colours::of(crate::ui::theme::palette(Theme::Spectral));
+        let colours = Colours::of(crate::ui::theme::voice_palette(Theme::Spectral));
         let side = 48;
         let bgra = paint(side, 9.0, 0.0, colours);
         for pixel in bgra.chunks_exact(4).filter(|p| p[3] > 0) {
             let spread = pixel[..3].iter().max().unwrap() - pixel[..3].iter().min().unwrap();
             assert!(spread <= 6, "a spectral orb pixel leans to a hue: {pixel:?}");
         }
+    }
+
+    fn mean_light(theme: Theme) -> f32 {
+        let colours = Colours::of(crate::ui::theme::voice_palette(theme));
+        let bgra = paint(64, 9.0, 0.0, colours);
+        let solid: Vec<&[u8]> = bgra.chunks_exact(4).filter(|p| p[3] == 255).collect();
+        let sum: u32 = solid
+            .iter()
+            .map(|p| p[..3].iter().map(|&c| c as u32).sum::<u32>())
+            .sum();
+        sum as f32 / (solid.len() * 3) as f32
+    }
+
+    #[test]
+    fn spectral_orb_is_as_light_as_sills_glass_not_a_white_disc() {
+        let (spectral, frost) = (mean_light(Theme::Spectral), mean_light(Theme::Frost));
+        assert!(
+            (spectral - frost).abs() <= frost * 0.08,
+            "Spectral's orb averages {spectral:.0}, Sill's {frost:.0}"
+        );
     }
 
     #[test]
