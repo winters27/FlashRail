@@ -1,7 +1,7 @@
 //! Dev/review visual screenshot capture mode for Wave 1 native views (`--wave1-shot [out_dir]`).
 //!
-//! Launches real GPU-rendered GPUI windows (`LauncherView` in Emoji & Clipboard
-//! modes, and standalone `AskView`) seeded with rich in-memory fixtures (zero
+//! Launches real GPU-rendered GPUI windows (`LauncherView` in Emoji, Clipboard and
+//! compact Answer modes, and standalone `AskView`) seeded with rich in-memory fixtures (zero
 //! writes to real user data) and writes real PNG captures via
 //! `flashrail_core::capture::window` across Spectral Monochrome Dark and Frost
 //! Light themes.
@@ -11,8 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use flashrail_core::ai::approval::Asking;
-use flashrail_core::ai::chat::{Spent, Summary, Turn};
+use flashrail_core::ai::approval::{AiAsking, Asking};
+use flashrail_core::ai::chat::{
+    AiDone, AiSaid, AiUsed, AiUsing, Finished, Spent, Step, Summary, Turn, Used,
+};
 use flashrail_core::ai::openai::Part;
 use flashrail_core::clipboard::commands::RawDetail;
 use flashrail_core::clipboard::kind::Kind;
@@ -20,7 +22,7 @@ use flashrail_core::clipboard::monitor::Skipped;
 use flashrail_core::clipboard::store::{Collection, Entry};
 use flashrail_core::commands::ai::AskOpen;
 use flashrail_core::preferences::{Appearance, Theme};
-use flashrail_core::presenter::Look;
+use flashrail_core::presenter::{Compact, LauncherSize, Look};
 use gpui_kit::{App, AsyncApp};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
@@ -29,10 +31,21 @@ use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 use crate::ui::ask::brain::{AskBrain, FakeAskBrain};
 use crate::ui::ask::{open_ask_window, AskView};
 use crate::ui::brain::{Brain, FakeBrain};
-use crate::ui::drain::{place_window_between_updates, show_window_between_updates};
+use crate::ui::drain::{
+    place_client_between_updates, place_window_between_updates, show_window_between_updates,
+};
 use crate::ui::guard::polled;
 use crate::ui::launcher::LauncherView;
 use crate::ui::theme;
+
+/// What the compact launcher is asked in the answer shots, and its answer in two pieces: what
+/// has arrived while it is still writing, and the rest.
+const ANSWER_QUESTION: &str = "What is taking up space in my Downloads folder?";
+const ANSWER_WORDS: [&str; 2] = [
+    "Your **Downloads** folder holds 9.8 GB. The largest files:\n\n1. `ubuntu-24.04-desktop-amd64.iso`, 5.7 GB\n2. `holiday-photos-2026.zip`, 2.1 GB\n",
+    "3. `screen-recording-12-01.mkv`, 880 MB\n4. `Flashrail-0.5.0-setup.exe`, 96 MB\n\nThe ISO and the installer are safe to delete once you have used them.",
+];
+const APPROVAL_QUESTION: &str = "Turn my speakers down to 30%";
 
 pub fn run(args: &[OsString]) -> Result<(), String> {
     let out_dir = args
@@ -119,6 +132,7 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
         let a_win = opened_ask.window;
         let a_view = opened_ask.view.clone();
         let failures_task = failures_run.clone();
+        let fake_task = fake_launcher.clone();
 
         cx.spawn(async move |cx: &mut AsyncApp| {
             polled("wave1 screenshot capture", async move {
@@ -224,6 +238,131 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     .timer(Duration::from_millis(420))
                     .await;
                 record(l_hwnd, "05_clipboard_color_light");
+
+                // 05c-05h: a compact launcher answering in place, the stream published on the
+                // fake AI brain's bus as the core publishes it. Each is taken twice: the window
+                // alone, which nothing on screen can cover, and from the screen (`_glass`), where
+                // the compositor's glass is in the picture.
+                let record_screen = |hwnd: isize, name: &str| {
+                    record(hwnd, name);
+                    let dest = out_dir.join(format!("{name}_glass.png"));
+                    match capture_screen_png(hwnd, 16, &dest) {
+                        Ok((w, h)) => println!("wave1-shot: {} ({w}x{h})", dest.display()),
+                        Err(why) => failures_task
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .push(format!("{name}: {why}")),
+                    }
+                };
+                let ask_bus = fake_task.fake_ask().bus.clone();
+                let compact = LauncherSize {
+                    width: 750.0,
+                    height: 475.0,
+                    compact: Some(Compact { favorites: false }),
+                };
+                let shown_dark = flashrail_core::summon::apply_backdrop(
+                    l_hwnd,
+                    dark_look.backdrop,
+                    dark_look.tint_alpha,
+                    dark_look.theme,
+                );
+                cx.update(|cx| theme::apply(dark_look, loaded, cx));
+                let _ = l_win.update(cx, |_, window, cx| {
+                    l_view.update(cx, |v: &mut LauncherView, cx| {
+                        v.set_colours(theme::colours_shown(&dark_look, shown_dark), cx);
+                        v.set_look(dark_look, theme::typeface(dark_look.font, loaded), cx);
+                        v.exit_subview_to_root(window, cx);
+                        v.set_size(compact, cx);
+                        v.open_answer(ANSWER_QUESTION.into(), window, cx);
+                    });
+                });
+                place_client_between_updates(l_hwnd, 750, 475);
+                show_window_between_updates(l_hwnd);
+                cx.background_executor()
+                    .timer(Duration::from_millis(900))
+                    .await;
+                record_screen(l_hwnd, "05c_compact_answering_dark");
+
+                ask_bus.publish::<AiUsing>(Step {
+                    id: "s1".into(),
+                    tool: "list_directory".into(),
+                    subject: "Downloads".into(),
+                });
+                ask_bus.publish::<AiUsed>(Used {
+                    id: "s1".into(),
+                    ok: true,
+                });
+                ask_bus.publish::<AiSaid>(ANSWER_WORDS[0].into());
+                cx.background_executor()
+                    .timer(Duration::from_millis(700))
+                    .await;
+                record_screen(l_hwnd, "05d_compact_writing_dark");
+
+                ask_bus.publish::<AiSaid>(ANSWER_WORDS[1].into());
+                ask_bus.publish::<AiDone>(Finished::default());
+                cx.background_executor()
+                    .timer(Duration::from_millis(600))
+                    .await;
+                record_screen(l_hwnd, "05e_compact_answered_dark");
+
+                let shown_light = flashrail_core::summon::apply_backdrop(
+                    l_hwnd,
+                    light_look.backdrop,
+                    light_look.tint_alpha,
+                    light_look.theme,
+                );
+                cx.update(|cx| theme::apply(light_look, loaded, cx));
+                let _ = l_win.update(cx, |_, _, cx| {
+                    l_view.update(cx, |v: &mut LauncherView, cx| {
+                        v.set_colours(theme::colours_shown(&light_look, shown_light), cx);
+                        v.set_look(light_look, theme::typeface(light_look.font, loaded), cx);
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(600))
+                    .await;
+                record_screen(l_hwnd, "05f_compact_answered_light");
+
+                let _ = l_win.update(cx, |_, window, cx| {
+                    l_view.update(cx, |v: &mut LauncherView, cx| {
+                        v.exit_subview_to_root(window, cx);
+                        v.open_answer(APPROVAL_QUESTION.into(), window, cx);
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(900))
+                    .await;
+                record_screen(l_hwnd, "05g_compact_answering_light");
+
+                ask_bus.publish::<AiAsking>(Some(Asking {
+                    id: "ask:7".into(),
+                    title: "Set the volume".into(),
+                    subject: "Speakers to 30%".into(),
+                    touches: "Changes this machine's sound".into(),
+                    instead: None,
+                    lasting: None,
+                }));
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+                let _ = l_win.update(cx, |_, _, cx| {
+                    l_view.update(cx, |v: &mut LauncherView, cx| {
+                        if let Some(answer) = v.answer_view().cloned() {
+                            answer.update(cx, |a: &mut AskView, cx| {
+                                a.mark_approval_settled_for_test();
+                                cx.notify();
+                            });
+                        }
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                record_screen(l_hwnd, "05h_compact_approval_light");
+
+                let _ = l_win.update(cx, |_, window, cx| {
+                    l_view.update(cx, |v: &mut LauncherView, cx| v.exit_subview_to_root(window, cx));
+                });
 
                 // Close launcher window before shooting standalone Ask window.
                 let _ = l_win.update(cx, |_, window, cx| {
@@ -356,7 +495,8 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
     Ok(())
 }
 
-fn capture_window_png(raw_hwnd: isize, path: &Path) -> Result<(u32, u32), String> {
+/// The window's bounds as DWM draws them, else as Windows places it.
+fn window_rect(raw_hwnd: isize) -> Result<RECT, String> {
     let h = HWND(raw_hwnd as *mut core::ffi::c_void);
     let mut rect = RECT::default();
     // SAFETY: local RECT written by DwmGetWindowAttribute / GetWindowRect.
@@ -372,7 +512,29 @@ fn capture_window_png(raw_hwnd: isize, path: &Path) -> Result<(u32, u32), String
             GetWindowRect(h, &mut rect).map_err(|e| format!("GetWindowRect: {e}"))?;
         }
     }
+    Ok(rect)
+}
 
+/// The window as the screen shows it, `pad` pixels of what is around it included, so the
+/// compositor's glass, rim and corners are in the picture.
+fn capture_screen_png(raw_hwnd: isize, pad: i32, path: &Path) -> Result<(u32, u32), String> {
+    let rect = window_rect(raw_hwnd)?;
+    let privacy = flashrail_core::privacy::Privacy::default();
+    let allowed = flashrail_core::privacy::allow(&privacy)?;
+    let shot = flashrail_core::capture::region(
+        &allowed,
+        rect.left - pad,
+        rect.top - pad,
+        (rect.right - rect.left) + 2 * pad,
+        (rect.bottom - rect.top) + 2 * pad,
+    )?;
+    let png = shot.to_png()?;
+    std::fs::write(path, png).map_err(|e| format!("write {} failed: {e}", path.display()))?;
+    Ok((shot.width as u32, shot.height as u32))
+}
+
+fn capture_window_png(raw_hwnd: isize, path: &Path) -> Result<(u32, u32), String> {
+    let rect = window_rect(raw_hwnd)?;
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
     if width <= 0 || height <= 0 {
