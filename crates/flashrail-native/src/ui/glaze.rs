@@ -59,6 +59,9 @@ pub struct Glaze {
     pub unset: (Hsla, Hsla),
     /// A tooltip's face: the popover's base with the tint mixed in, the light over it.
     pub card: (Hsla, Hsla),
+    /// The AI Chat composer's face: the panel's faint tint with the accent's mixed in, the light
+    /// over it, so the card lifts off the pane without becoming a slab on it.
+    pub panel: (Hsla, Hsla),
     /// A popover's face: its base lifted, the light over it.
     pub menu: (Hsla, Hsla),
     /// The dark line outside a control: its silhouette.

@@ -28,7 +28,7 @@ use flashrail_core::presenter::Look;
 use gpui_kit::base::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::{
     canvas, div, hsla, point, prelude::*, px, size, AnyElement, AnyWindowHandle, App, Bounds,
-    BoxShadow, ClickEvent, Context, Entity, EntityInputHandler, Focusable, FontWeight, Hsla,
+    ClickEvent, Context, Entity, EntityInputHandler, Focusable, FontWeight, Hsla,
     KeystrokeEvent, MouseButton, MouseDownEvent, PathBuilder, ScrollHandle, SharedString,
     Subscription, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds,
     WindowControlArea, WindowKind, WindowOptions,
@@ -98,6 +98,41 @@ const OPENER_QUESTION: f32 = 12.0;
 const OPENER_QUESTION_LINE: f32 = 16.0;
 const OPENER_REACH: f32 = 10.0;
 const OPENER_REACH_LINE: f32 = 14.0;
+
+/// Sill's composer: the room around its card, the card's corner and the depth the rim and the
+/// highlight are banded over, the words and their line, the round buttons and their glyphs, the
+/// stop square, the chips' height, the provider mark, the label and meta sizes, the cost dot,
+/// and how much of an attachment's name shows.
+const DOCK_TOP: f32 = 12.0;
+const DOCK_SIDE: f32 = 24.0;
+const DOCK_BOTTOM: f32 = 20.0;
+const COMPOSER_RADIUS: f32 = 12.0;
+const COMPOSER_DEPTH: f32 = 96.0;
+const COMPOSER_TEXT: f32 = 13.0;
+const COMPOSER_LINE: f32 = 19.5;
+const COMPOSER_MIN: f32 = 38.0;
+const ROUND: f32 = 30.0;
+const ROUND_GLYPH: f32 = 15.0;
+const STOP_SQUARE: f32 = 9.0;
+const CHIP_HEIGHT: f32 = 24.0;
+const CHIP_MARK: f32 = 12.0;
+const LABEL_TEXT: f32 = 11.0;
+const META_TEXT: f32 = 12.0;
+const MICRO_TEXT: f32 = 10.0;
+const TALLY_DOT: f32 = 6.0;
+const CARRIED_NAME: f32 = 180.0;
+
+/// A size somebody would say out loud.
+fn said_size(bytes: usize) -> String {
+    const MB: usize = 1024 * 1024;
+    if bytes >= MB {
+        format!("{:.1} MB", bytes as f64 / MB as f64)
+    } else if bytes >= 1024 {
+        format!("{} KB", (bytes as f64 / 1024.0).round() as u64)
+    } else {
+        format!("{bytes} bytes")
+    }
+}
 const OPENER_TILE: f32 = 26.0;
 const OPENER_GLYPH: f32 = 16.0;
 const OPENER_RADIUS: f32 = 8.0;
@@ -592,6 +627,7 @@ pub struct AskView {
     orb: std::cell::RefCell<orb::Face>,
     /// Whether the orb was drawn in the frame being built, so a face no longer shown lets go.
     orb_shown: std::cell::Cell<bool>,
+    placeholder_said: &'static str,
     /// The openers' glyphs and the provider's mark, drawn once per size and ink.
     icons: std::cell::RefCell<crate::ui::icons::Icons>,
     /// Windows' "Animation effects" is off: the orb is one still picture.
@@ -712,6 +748,7 @@ impl AskView {
             hovered_turn: None,
             orb: std::cell::RefCell::new(orb::Face::default()),
             orb_shown: std::cell::Cell::new(false),
+            placeholder_said: "Ask anything...",
             icons: std::cell::RefCell::new(crate::ui::icons::Icons::default()),
             reduce_motion: flashrail_core::session::read().reduce_motion,
             window_active: window.is_window_active(),
@@ -1880,12 +1917,20 @@ impl AskView {
         false
     }
 
-    fn format_tally(&self) -> Option<String> {
+    /// What the conversation has cost, as Sill's tally reads it: the tokens, then the money,
+    /// then how fast it came. Empty before anything has been spent.
+    pub fn tally(&self) -> Vec<String> {
         let s = self.spent;
         if s.answers == 0 && s.input == 0 && s.output == 0 {
-            return None;
+            return Vec::new();
         }
         let mut parts = Vec::new();
+        let total_tok = s.input + s.output;
+        if total_tok >= 1000 {
+            parts.push(format!("{:.1}k tok", total_tok as f64 / 1000.0));
+        } else if total_tok > 0 {
+            parts.push(format!("{total_tok} tok"));
+        }
         if let Some(cost) = s.cost {
             if cost < 0.01 {
                 parts.push(format!("${cost:.4}"));
@@ -1893,18 +1938,12 @@ impl AskView {
                 parts.push(format!("${cost:.2}"));
             }
         }
-        let total_tok = s.input + s.output;
-        if total_tok >= 1000 {
-            parts.push(format!("{:.1}k tok", total_tok as f64 / 1000.0));
-        } else if total_tok > 0 {
-            parts.push(format!("{total_tok} tok"));
-        }
         if let Some(rate) = s.rate {
             if rate >= 1.0 {
                 parts.push(format!("{:.0} tok/s", rate));
             }
         }
-        (!parts.is_empty()).then(|| parts.join(" · "))
+        parts
     }
 
     fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1921,7 +1960,6 @@ impl AskView {
         } else {
             "Set up AI".to_string()
         };
-        let tally = self.format_tally();
 
         let cap_btn = |id: &'static str,
                        area: WindowControlArea,
@@ -2087,21 +2125,6 @@ impl AskView {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .when_some(tally, |row, text| {
-                        row.child(
-                            div()
-                                .mr(px(10.0))
-                                .px(px(7.0))
-                                .py(px(2.0))
-                                .rounded(px(5.0))
-                                .bg(t.section_bg)
-                                .border_1()
-                                .border_color(t.section_border)
-                                .text_size(px(10.5))
-                                .text_color(t.text_muted)
-                                .child(text),
-                        )
-                    })
                     .child(cap_btn(
                         "ask-cap-min",
                         WindowControlArea::Min,
@@ -3343,114 +3366,166 @@ impl AskView {
             .into_any_element()
     }
 
+    /// What the composer says while it is empty, as Sill's did: a card up is answered first,
+    /// an answer on its way is waited for, and a chat with turns takes a follow-up.
+    pub fn composer_placeholder(&self) -> &'static str {
+        if self.asking.is_some() {
+            "Answer above first..."
+        } else if self.streaming || self.in_flight_turn {
+            "Waiting for the answer..."
+        } else if self.turns.is_empty() {
+            "Ask anything..."
+        } else {
+            "Ask a follow-up..."
+        }
+    }
+
+    /// What the composer was last told to show while it is empty.
+    pub fn composer_says(&self) -> &'static str {
+        self.placeholder_said
+    }
+
+    fn say_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self.composer_placeholder();
+        if self.placeholder_said != wanted {
+            self.placeholder_said = wanted;
+            self.composer
+                .update(cx, |input, cx| input.set_placeholder(wanted, window, cx));
+        }
+    }
+
+    /// Sill's paperclip: the file dialog, then [`Self::attach_paths`].
+    fn pick_attachments(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn(async move |view, cx| {
+            polled("ask pick attachments", async move {
+                if let Ok(Ok(Some(paths))) = chosen.await {
+                    let _ = view.update(cx, |view, cx| view.attach_paths(paths, cx));
+                }
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// Each file read into something the model can take and carried with the next question;
+    /// what cannot be taken is said on the trouble line, all of it at once.
+    pub fn attach_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        let answers: Vec<_> = paths
+            .into_iter()
+            .map(|path| self.brain.ai_attach(path.to_string_lossy().into_owned()))
+            .collect();
+        cx.spawn(async move |view, cx| {
+            polled("ask attach", async move {
+                let mut refused = Vec::new();
+                for answer in answers {
+                    match answer.await {
+                        Ok(attached) => {
+                            let _ = view.update(cx, |view, cx| {
+                                view.attachments.push(attached);
+                                cx.notify();
+                            });
+                        }
+                        Err(why) => refused.push(why),
+                    }
+                }
+                if !refused.is_empty() {
+                    let _ = view.update(cx, |view, cx| {
+                        view.error = Some(refused.join(" "));
+                        view.error_retryable = false;
+                        cx.notify();
+                    });
+                }
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// Sill's composer: one raised card holding what is carried, the words, and a row of the
+    /// paperclip, who answers, what it has cost, the key that sends and the round button that
+    /// sends or stops. The card is the window's one glazed object, lit only while the window is
+    /// in front. Its face is laid over the window's own background, since a shadow here is drawn
+    /// under the whole card rather than only outside it, and would darken a face it shows
+    /// through.
     fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.tokens;
+        let glass = theme::colours_of(&self.look).glaze;
         let focused = self.asking.is_none()
             && self.composer.read(cx).focus_handle(cx).is_focused(window);
         let has_text = !self.composer.read(cx).value().trim().is_empty();
         let can_send = !self.in_flight_turn
             && self.ready.ready
             && (has_text || !self.attachments.is_empty());
-        let send_hov = self.is_hovered("ask-send-btn");
+        let mut shadows = vec![
+            crate::ui::glaze::shadow(glass.edge, 0., 0., 0., 1., false),
+            crate::ui::glaze::shadow(
+                hsla(0., 0., 0., theme::ELEVATION_2.2),
+                0.,
+                theme::ELEVATION_2.0,
+                theme::ELEVATION_2.1,
+                0.,
+                false,
+            ),
+        ];
+        if focused {
+            shadows.push(crate::ui::glaze::shadow(theme::fill_2(t.light), 0., 0., 0., 1., true));
+        }
 
-        let focus_border = if t.light {
-            hsla(0.0, 0.0, 0.0, 0.28)
-        } else {
-            hsla(0.0, 0.0, 1.0, 0.28)
-        };
-        let composer_shadows = if focused {
-            vec![
-                top_bevel_shadow(t.top_bevel),
-                BoxShadow {
-                    color: hsla(0.0, 0.0, 0.0, if t.light { 0.06 } else { 0.22 }),
-                    offset: point(px(0.0), px(2.0)),
-                    blur_radius: px(10.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                },
-            ]
-        } else {
-            vec![top_bevel_shadow(t.top_bevel)]
-        };
-
-        let attachment_chips: Vec<AnyElement> = self
+        let carried: Vec<AnyElement> = self
             .attachments
             .iter()
             .enumerate()
-            .map(|(i, att)| {
-                div()
-                    .id(("ask-att", i))
-                    .h(px(22.0))
-                    .px(px(8.0))
-                    .rounded(px(5.0))
-                    .bg(t.control_bg)
-                    .border_1()
-                    .border_color(t.control_border)
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .text_size(px(11.0))
-                    .text_color(t.text_secondary)
-                    .child(att.name.clone())
-                    .child(
-                        div()
-                            .cursor_pointer()
-                            .text_color(t.text_muted)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |view, _: &MouseDownEvent, _, cx| {
-                                    guard("ask remove attachment", || {
-                                        if i < view.attachments.len() {
-                                            view.attachments.remove(i);
-                                            cx.notify();
-                                        }
-                                    })
-                                }),
-                            )
-                            .child("×"),
-                    )
-                    .into_any_element()
-            })
+            .map(|(i, att)| self.render_carried(i, att, cx))
             .collect();
 
-        div()
+        let face = (
+            theme::over(glass.panel.0, t.window_bg),
+            theme::over(glass.panel.1, t.window_bg),
+        );
+        let card = crate::ui::glaze::face(face, COMPOSER_RADIUS, div())
+            .id("ask-composer")
+            .debug_selector(|| "ask-composer".to_string())
+            .relative()
             .w_full()
-            .flex_none()
-            .px(px(20.0))
-            .pt(px(8.0))
-            .pb(px(14.0))
+            .max_w(px(READING_MAX_WIDTH))
+            .rounded(px(COMPOSER_RADIUS))
+            .shadow(shadows)
+            .when(self.window_active, |card| {
+                card.child(glass.menu_rim(COMPOSER_RADIUS, COMPOSER_DEPTH))
+                    .child(glass.menu_spec(COMPOSER_RADIUS, READING_MAX_WIDTH))
+            })
             .child(
                 div()
+                    .relative()
                     .w_full()
-                    .max_w(px(READING_MAX_WIDTH))
-                    .mx_auto()
-                    .p(px(10.0))
-                    .rounded(px(12.0))
-                    .bg(t.section_bg)
-                    .border_1()
-                    .border_color(if focused {
-                        focus_border
-                    } else {
-                        t.section_border
-                    })
-                    .shadow(composer_shadows)
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
-                    .when(!attachment_chips.is_empty(), |box_el| {
-                        box_el.child(
+                    .when(!carried.is_empty(), |card| {
+                        card.child(
                             div()
                                 .flex()
                                 .flex_wrap()
-                                .gap(px(6.0))
-                                .children(attachment_chips),
+                                .gap(px(8.0))
+                                .px(px(12.0))
+                                .pt(px(12.0))
+                                .children(carried),
                         )
                     })
                     .child(
                         div()
                             .w_full()
-                            .px(px(4.0))
-                            .text_size(px(13.5))
+                            .min_h(px(COMPOSER_MIN))
+                            .px(px(16.0))
+                            .pt(px(12.0))
+                            .pb(px(4.0))
+                            .text_size(px(COMPOSER_TEXT))
+                            .line_height(px(COMPOSER_LINE))
                             .text_color(t.text_primary)
                             .child(Textarea::new(&self.composer)),
                     )
@@ -3459,78 +3534,314 @@ impl AskView {
                             .w_full()
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(t.text_muted)
-                                    .child("Enter to send · Shift+Enter for new line"),
-                            )
+                            .gap(px(8.0))
+                            .px(px(8.0))
+                            .pt(px(4.0))
+                            .pb(px(8.0))
+                            .child(self.render_attach_button(cx))
+                            .child(self.render_whom(cx))
+                            .child(div().flex_1())
+                            .when_some(self.render_tally(), |row, tally| row.child(tally))
+                            .child(self.render_send_key())
                             .child(if self.streaming {
-                                div()
-                                    .id("ask-stop-btn")
-                                    .debug_selector(|| "ask-stop-btn".to_string())
-                                    .h(px(28.0))
-                                    .px(px(12.0))
-                                    .rounded(px(CONTROL_RADIUS))
-                                    .bg(t.danger_fill)
-                                    .border_1()
-                                    .border_color(t.danger_border)
-                                    .flex()
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(t.danger_text)
-                                    .on_click(cx.listener(|view, _: &ClickEvent, _, _| {
-                                        guard("ask stop click", || view.brain.ai_stop())
-                                    }))
-                                    .child("Stop")
-                                    .into_any_element()
+                                self.render_stop_button(cx)
                             } else {
-                                div()
-                                    .id("ask-send-btn")
-                                    .debug_selector(|| "ask-send-btn".to_string())
-                                    .h(px(28.0))
-                                    .px(px(14.0))
-                                    .rounded(px(CONTROL_RADIUS))
-                                    .bg(if can_send { t.accent } else { t.control_bg })
-                                    .border_1()
-                                    .border_color(if can_send {
-                                        gpui_kit::transparent_black()
-                                    } else {
-                                        t.control_border
-                                    })
-                                    .opacity(if can_send && send_hov { 0.9 } else { 1.0 })
-                                    .flex()
-                                    .items_center()
-                                    .when(can_send, |el| el.cursor_pointer())
-                                    .on_hover(cx.listener(|view, over: &bool, _, cx| {
-                                        guard("ask send hover", || {
-                                            view.set_hovered(
-                                                SharedString::from("ask-send-btn"),
-                                                *over,
-                                                cx,
-                                            );
-                                        })
-                                    }))
-                                    .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
-                                        guard("ask send click", || view.send_composer(window, cx))
-                                    }))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(if can_send {
-                                                t.accent_text
-                                            } else {
-                                                t.text_secondary.opacity(0.78)
-                                            })
-                                            .child("Send"),
-                                    )
-                                    .into_any_element()
+                                self.render_send_button(can_send, cx)
                             }),
                     ),
+            );
+
+        div()
+            .w_full()
+            .flex_none()
+            .flex()
+            .justify_center()
+            .px(px(DOCK_SIDE))
+            .pt(px(DOCK_TOP))
+            .pb(px(DOCK_BOTTOM))
+            .child(card)
+            .into_any_element()
+    }
+
+    /// A round button of the composer's row: `ROUND` across, its glyph centred.
+    fn round(&self, key: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
+        div()
+            .id(key)
+            .debug_selector(move || key.to_string())
+            .size(px(ROUND))
+            .flex_none()
+            .rounded(px(ROUND))
+            .flex()
+            .items_center()
+            .justify_center()
+    }
+
+    fn render_attach_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        const KEY: &str = "ask-attach-btn";
+        let t = self.tokens;
+        let hovered = self.is_hovered(KEY);
+        let glyph = crate::ui::extension::icon::render_phosphor_mark(
+            "paperclip",
+            ROUND_GLYPH,
+            if hovered { t.text_primary } else { t.text_secondary },
+            t.light,
+            &mut self.icons.borrow_mut(),
+        );
+        self.round(KEY)
+            .cursor_pointer()
+            .when(hovered, |button| button.bg(theme::fill_2(t.light)))
+            .on_hover(cx.listener(|view, over: &bool, _, cx| {
+                guard("ask attach hover", || view.set_hovered(KEY.into(), *over, cx))
+            }))
+            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                guard("ask attach click", || view.pick_attachments(cx))
+            }))
+            .children(glyph)
+            .into_any_element()
+    }
+
+    /// Who answers, said where the question is typed: the provider's mark and the model, or
+    /// what to do while nothing is set up. Pressing it opens where that is chosen.
+    fn render_whom(&self, cx: &mut Context<Self>) -> AnyElement {
+        const KEY: &str = "ask-whom-chip";
+        let t = self.tokens;
+        let hovered = self.is_hovered(KEY);
+        let ready = self.ready.ready;
+        let ink = if !ready {
+            t.accent
+        } else if hovered {
+            t.text_primary
+        } else {
+            t.text_secondary
+        };
+        let whom = if ready {
+            if self.ready.model.is_empty() {
+                self.ready.name.clone()
+            } else {
+                self.ready.model.clone()
+            }
+        } else if self.ready_loaded {
+            "Set up AI Chat".to_string()
+        } else {
+            "Loading...".to_string()
+        };
+        let mark = ready.then(|| {
+            let rgb = ink.to_rgb();
+            let side = (CHIP_MARK * self.scale.max(1.0)).round() as u32;
+            let picture = self.icons.borrow_mut().ai_mark(
+                &self.ready.id,
+                side,
+                (
+                    (rgb.r * 255.0).round() as u8,
+                    (rgb.g * 255.0).round() as u8,
+                    (rgb.b * 255.0).round() as u8,
+                ),
+            );
+            gpui_kit::img(picture).size(px(CHIP_MARK)).flex_none()
+        });
+        div()
+            .id(KEY)
+            .debug_selector(|| KEY.to_string())
+            .h(px(CHIP_HEIGHT))
+            .flex_none()
+            .rounded(px(CHIP_HEIGHT))
+            .pl(px(if ready { 6.0 } else { 8.0 }))
+            .pr(px(8.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .cursor_pointer()
+            .when(hovered, |chip| chip.bg(theme::fill_2(t.light)))
+            .shadow(vec![crate::ui::glaze::shadow(
+                theme::fill_2(t.light),
+                0.,
+                0.,
+                0.,
+                1.,
+                true,
+            )])
+            .text_size(px(LABEL_TEXT))
+            .text_color(ink)
+            .on_hover(cx.listener(|view, over: &bool, _, cx| {
+                guard("ask whom hover", || view.set_hovered(KEY.into(), *over, cx))
+            }))
+            .on_click(cx.listener(|view, _: &ClickEvent, _, _| {
+                guard("ask whom settings", || {
+                    view.brain.open_settings(Some("ai".to_string()))
+                })
+            }))
+            .children(mark)
+            .child(whom)
+            .into_any_element()
+    }
+
+    /// What the conversation has cost, at the far end of the row from the paperclip; its dot
+    /// breathes while an answer is arriving.
+    fn render_tally(&self) -> Option<AnyElement> {
+        let parts = self.tally();
+        if parts.is_empty() {
+            return None;
+        }
+        let t = self.tokens;
+        let mut pill = div()
+            .id("ask-tally")
+            .debug_selector(|| "ask-tally".to_string())
+            .h(px(CHIP_HEIGHT))
+            .flex_none()
+            .px(px(8.0))
+            .rounded(px(CHIP_HEIGHT))
+            .bg(t.success_fill)
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .text_size(px(META_TEXT))
+            .text_color(t.success_accent)
+            .whitespace_nowrap()
+            .child(
+                div()
+                    .size(px(TALLY_DOT))
+                    .flex_none()
+                    .rounded(px(TALLY_DOT))
+                    .bg(t.success_accent)
+                    .opacity(if self.streaming { pulse_now() } else { 1.0 }),
+            );
+        for (at, part) in parts.into_iter().enumerate() {
+            if at > 0 {
+                pill = pill.child(div().opacity(0.5).child("·"));
+            }
+            pill = pill.child(part);
+        }
+        Some(pill.into_any_element())
+    }
+
+    /// The key that does the obvious thing now, in a keycap: Enter sends, or Esc stops.
+    fn render_send_key(&self) -> AnyElement {
+        let t = self.tokens;
+        let (key, does) = if self.streaming {
+            ("Esc", "stops")
+        } else {
+            ("Enter", "sends")
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.0))
+            .text_size(px(LABEL_TEXT))
+            .text_color(t.text_muted)
+            .child(crate::ui::settings::controls::keycap(key, &t))
+            .child(does)
+            .into_any_element()
+    }
+
+    /// Sends: the accent, round, an arrow up; nothing to send reads as nothing to press.
+    fn render_send_button(&self, can_send: bool, cx: &mut Context<Self>) -> AnyElement {
+        const KEY: &str = "ask-send-btn";
+        let t = self.tokens;
+        let hovered = self.is_hovered(KEY);
+        let glyph = crate::ui::extension::icon::render_phosphor_mark(
+            "arrow-up",
+            ROUND_GLYPH,
+            if can_send { t.accent_text } else { t.text_muted },
+            t.light,
+            &mut self.icons.borrow_mut(),
+        );
+        self.round(KEY)
+            .bg(if can_send { t.accent } else { theme::fill_2(t.light) })
+            .opacity(if can_send && hovered { 0.9 } else { 1.0 })
+            .when(can_send, |button| button.cursor_pointer())
+            .on_hover(cx.listener(|view, over: &bool, _, cx| {
+                guard("ask send hover", || view.set_hovered(KEY.into(), *over, cx))
+            }))
+            .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
+                guard("ask send click", || view.send_composer(window, cx))
+            }))
+            .children(glyph)
+            .into_any_element()
+    }
+
+    /// Stops: a plain round control with a square in it, since stopping keeps what arrived.
+    fn render_stop_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        const KEY: &str = "ask-stop-btn";
+        let t = self.tokens;
+        let hovered = self.is_hovered(KEY);
+        self.round(KEY)
+            .cursor_pointer()
+            .bg(if hovered {
+                theme::hairline_strong(t.light)
+            } else {
+                theme::fill_3(t.light)
+            })
+            .on_hover(cx.listener(|view, over: &bool, _, cx| {
+                guard("ask stop hover", || view.set_hovered(KEY.into(), *over, cx))
+            }))
+            .on_click(cx.listener(|view, _: &ClickEvent, _, _| {
+                guard("ask stop click", || view.brain.ai_stop())
+            }))
+            .child(
+                div()
+                    .size(px(STOP_SQUARE))
+                    .rounded(px(1.5))
+                    .bg(t.text_primary),
+            )
+            .into_any_element()
+    }
+
+    /// One thing carried with the next question: its name, its size and a way to drop it.
+    fn render_carried(&self, i: usize, att: &Attached, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let drop_key = SharedString::from(format!("ask-att-drop-{i}"));
+        let drop_hovered = self.is_hovered(&drop_key);
+        div()
+            .id(("ask-att", i))
+            .debug_selector(move || format!("ask-att-{i}"))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .py(px(3.0))
+            .pl(px(8.0))
+            .pr(px(4.0))
+            .rounded(px(CHIP_HEIGHT))
+            .bg(theme::fill_2(t.light))
+            .text_size(px(META_TEXT))
+            .child(
+                div()
+                    .max_w(px(CARRIED_NAME))
+                    .truncate()
+                    .text_color(t.text_primary)
+                    .child(att.name.clone()),
+            )
+            .child(
+                div()
+                    .text_size(px(MICRO_TEXT))
+                    .text_color(t.text_muted)
+                    .child(said_size(att.bytes)),
+            )
+            .child(
+                div()
+                    .id(("ask-att-drop", i))
+                    .size(px(18.0))
+                    .rounded(px(9.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .when(drop_hovered, |drop| drop.bg(theme::fill_3(t.light)))
+                    .text_color(if drop_hovered { t.text_primary } else { t.text_muted })
+                    .on_hover(cx.listener(move |view, over: &bool, _, cx| {
+                        guard("ask carried hover", || {
+                            view.set_hovered(drop_key.clone(), *over, cx)
+                        })
+                    }))
+                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                        guard("ask remove attachment", || {
+                            if i < view.attachments.len() {
+                                view.attachments.remove(i);
+                                cx.notify();
+                            }
+                        })
+                    }))
+                    .child("×"),
             )
             .into_any_element()
     }
@@ -3546,6 +3857,9 @@ impl Render for AskView {
                 cx.drop_image(image, Some(window));
             }
             self.orb_shown.set(false);
+            if !self.embedded {
+                self.say_placeholder(window, cx);
+            }
             let drawn = self.render_window(window, cx);
             if !self.orb_shown.get() {
                 self.orb.borrow_mut().forget();

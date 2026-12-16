@@ -12,6 +12,7 @@ mod capture_aux;
 mod capture_overlay;
 mod chip;
 mod compact;
+mod composer;
 mod elsewhere;
 mod footer;
 mod hint;

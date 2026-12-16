@@ -117,6 +117,22 @@ pub fn hairline(light: bool) -> Hsla {
     ink(light, if light { 0.09 } else { 0.07 })
 }
 
+/// `--fill-2`: a quiet control's fill and soft ring, ink thin enough to show on whatever it
+/// sits on.
+pub fn fill_2(light: bool) -> Hsla {
+    ink(light, 0.07)
+}
+
+/// `--fill-3`: the same a step stronger, for a control that is pressed or hovered.
+pub fn fill_3(light: bool) -> Hsla {
+    ink(light, 0.1)
+}
+
+/// `--hairline-strong`: a filled control's hover, a step past [`fill_3`].
+pub fn hairline_strong(light: bool) -> Hsla {
+    ink(light, if light { 0.16 } else { 0.12 })
+}
+
 /// The quiet fill a lettered tile sits on.
 ///
 /// On light a lift of white, so the face reads raised beside the chip's, as its lit edge says
@@ -255,6 +271,7 @@ pub fn glaze(p: Palette) -> crate::ui::glaze::Glaze {
         control: sheen(light, tinted(ink(light, 0.04))),
         unset: sheen(light, accent(0.16)),
         card: sheen(light, tinted(menu_base(p))),
+        panel: sheen(light, tinted(white(0.03))),
         menu: sheen(light, menu_fill(p)),
         edge: hsla(0., 0., 0., pick(0.3, 0.1)),
         ring: accent(pick(0.3, 0.26)),
@@ -419,6 +436,7 @@ pub fn spectral_colours_with_glass(
             control: flat(s.elevated),
             unset: flat(s.elevated),
             card: flat(s.elevated),
+            panel: flat(s.elevated),
             menu: flat(s.elevated),
             edge: clear,
             ring: s.border,
@@ -630,6 +648,10 @@ pub fn pill_face(p: Palette) -> (Hsla, Hsla) {
 /// blur and spread in CSS pixels, at [`PILL_ELEVATION_ALPHA`] black.
 pub const PILL_ELEVATION: (f32, f32, f32) = (10.0, 30.0, -8.0);
 pub const PILL_ELEVATION_ALPHA: f32 = 0.7;
+
+/// `--elevation-2`, the short shadow that gives a raised card contact with the surface it rests
+/// on: its offset down and its blur in CSS pixels, and its strength.
+pub const ELEVATION_2: (f32, f32, f32) = (1.0, 3.0, 0.4);
 
 /// The theme's deepest surface: a switch's knob when it is on.
 pub fn core_background(p: Palette) -> Hsla {

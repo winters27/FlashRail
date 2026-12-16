@@ -15,7 +15,7 @@ use flashrail_core::ai::approval::{AiAsking, Asking};
 use flashrail_core::ai::chat::{
     AiDone, AiSaid, AiUsed, AiUsing, Finished, Spent, Step, Summary, Turn, Used,
 };
-use flashrail_core::ai::openai::Part;
+use flashrail_core::ai::openai::{Attached, Part};
 use flashrail_core::clipboard::commands::RawDetail;
 use flashrail_core::clipboard::kind::Kind;
 use flashrail_core::clipboard::monitor::Skipped;
@@ -380,6 +380,28 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
 
                 // 06: AI Chat Ready Hero (Dark Spectral)
                 record(a_hwnd, "06_ask_hero_dark");
+
+                let _ = a_win.update(cx, |_, _, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.attachments.push(Attached {
+                            name: "release-notes.md".into(),
+                            kind: "text".into(),
+                            body: String::new(),
+                            bytes: 18_400,
+                        });
+                        cx.notify();
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(350))
+                    .await;
+                record(a_hwnd, "06b_ask_carrying_dark");
+                let _ = a_win.update(cx, |_, _, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.attachments.clear();
+                        cx.notify();
+                    });
+                });
 
                 // 07: AI Chat Rich Conversation (Thinking + Tool Step + Markdown Code Block + Tally)
                 let _ = a_win.update(cx, |_, _, cx| {
