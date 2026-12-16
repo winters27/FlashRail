@@ -435,6 +435,33 @@ fn fix_on_a_past_row_changes_only_that_row() {
 }
 
 #[test]
+fn a_fix_in_a_chat_whose_first_question_failed_keeps_the_default() {
+    let refused = "{\"error\":{\"code\":429,\"message\":\"Resource has been exhausted.\",\"status\":\"RESOURCE_EXHAUSTED\"}}";
+    let reply = format!(
+        "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{refused}",
+        refused.len()
+    );
+    let (google_port, google) = answering_each(vec![reply]);
+    let (_temp, core) = two_answerers(google_port, 1, "gemini-3.8-flash");
+
+    assert!(block(core, ai::ai_ask(core, "one".into(), None)).is_err(), "the first question fails");
+    google.join().expect("served");
+    let rows = block(core, ai::ai_conversations(core));
+    let one = rows.iter().find(|summary| summary.title == "one").expect("one").id.clone();
+
+    let rows = block(core, ai::ai_fix(core, one.clone(), "local".into(), "a-model".into())).expect("fixed");
+    let who = rows
+        .iter()
+        .find(|summary| summary.id == one)
+        .and_then(|summary| summary.who.as_ref())
+        .map(|who| who.provider_id.clone());
+    assert_eq!(who.as_deref(), Some("local"));
+    let settings = ai_settings(core);
+    assert_eq!(settings.provider, "google", "a Fix never moves the default");
+    assert_eq!(settings.providers[0].model, "gemini-3.8-flash");
+}
+
+#[test]
 fn switching_is_refused_mid_turn() {
     use std::io::{Read, Write};
 

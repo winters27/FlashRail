@@ -663,6 +663,32 @@ pub async fn ai_switch(
     provider_id: String,
     model: String,
 ) -> Result<Vec<Summary>, String> {
+    switch_answerer(core, conversation, provider_id, model, Picked::FromPicker).await
+}
+
+/// A Fix's "Continue with": changes only that conversation's answerer, never the default.
+pub async fn ai_fix(
+    core: &'static Core,
+    conversation: String,
+    provider_id: String,
+    model: String,
+) -> Result<Vec<Summary>, String> {
+    switch_answerer(core, Some(conversation), provider_id, model, Picked::FromFix).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Picked {
+    FromPicker,
+    FromFix,
+}
+
+async fn switch_answerer(
+    core: &'static Core,
+    conversation: Option<String>,
+    provider_id: String,
+    model: String,
+    picked: Picked,
+) -> Result<Vec<Summary>, String> {
     if let Some(id) = conversation.as_deref() {
         if core.chat.in_flight(id) {
             return Err(words::wait_to_switch());
@@ -680,7 +706,7 @@ pub async fn ai_switch(
             return Err("That conversation is no longer here.".to_string());
         }
         core.chat.save(core);
-        if !answered {
+        if !answered && picked == Picked::FromPicker {
             keys::set_default(core, &provider_id, &model).await?;
         }
     } else {
