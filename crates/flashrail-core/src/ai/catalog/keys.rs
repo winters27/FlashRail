@@ -866,11 +866,16 @@ pub async fn choices(core: &'static Core, conversation: Option<String>) -> Choic
         .iter()
         .map(|provider| {
             let held = facts.get(&provider.id);
+            let new_chats_use_it = provider.id == ai.provider;
             let offers = listing_for(provider, held)
                 .map(|listing| offers_for(provider, held, &listing, &usage))
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|offer| offer.group != Group::NotForChat)
+                .map(|mut offer| {
+                    offer.default &= new_chats_use_it;
+                    offer
+                })
                 .collect();
             ChoiceGroup {
                 provider_id: provider.id.clone(),

@@ -139,6 +139,10 @@ fn model_name(inputs: &HealthInputs, target: &Target) -> String {
     if let Some(name) = listed {
         return name;
     }
+    let google = target.provider.is_some_and(|provider| Service::of(provider) == Service::Google);
+    if google && !target.model.trim().is_empty() {
+        return words::google_model_name(&target.model);
+    }
     let wire = target.provider.map(|provider| provider.wire).unwrap_or_default();
     let short = short_model(wire, &target.model);
     if !short.is_empty() {

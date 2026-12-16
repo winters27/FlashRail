@@ -693,7 +693,25 @@ pub fn gemma_paid() -> String {
 
 /// Label for a model with no known price.
 pub fn unchecked() -> String {
-    "FlashRail hasn't checked this model's price yet".to_string()
+    "Price not checked yet".to_string()
+}
+
+/// A readable name for a Google model id that no listing names any more: "gemini-2.5-pro" reads
+/// "Gemini 2.5 Pro", "gemini-3.1-flash-lite-preview" reads "Gemini 3.1 Flash-Lite Preview".
+pub fn google_model_name(id: &str) -> String {
+    let id = id.trim().trim_start_matches("models/");
+    let words: Vec<String> = id
+        .split('-')
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut letters = word.chars();
+            match letters.next() {
+                Some(first) => first.to_uppercase().chain(letters).collect(),
+                None => String::new(),
+            }
+        })
+        .collect();
+    words.join(" ").replace("Flash Lite", "Flash-Lite")
 }
 
 /// Label for every Anthropic model.
@@ -956,6 +974,13 @@ pub fn plan_button(button: PlanButton) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_google_id_no_listing_names_reads_as_a_name() {
+        assert_eq!(google_model_name("gemini-2.5-pro"), "Gemini 2.5 Pro");
+        assert_eq!(google_model_name("models/gemini-3.1-flash-lite-preview"), "Gemini 3.1 Flash-Lite Preview");
+        assert_eq!(google_model_name("gemma-4"), "Gemma 4");
+    }
 
     #[test]
     fn status_words_never_say_works_for_a_refused_key() {

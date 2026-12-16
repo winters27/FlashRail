@@ -969,8 +969,8 @@ fn tone_ink(tone: Tone, t: &SettingsTokens) -> Hsla {
 fn tone_glyph(tone: Tone) -> Option<&'static str> {
     match tone {
         Tone::Free => Some("check"),
-        Tone::Caution | Tone::Unavailable => Some("warning"),
-        Tone::Paid | Tone::Neutral => None,
+        Tone::Caution => Some("warning"),
+        Tone::Paid | Tone::Neutral | Tone::Unavailable => None,
     }
 }
 

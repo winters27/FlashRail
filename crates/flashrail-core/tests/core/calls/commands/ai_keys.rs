@@ -959,9 +959,19 @@ fn a_working_default_is_kept_and_offered() {
     };
     assert_eq!((provider_id.as_str(), model.as_str()), ("openai", "gpt-6-luna"));
     assert_eq!(words::key_button(&check.buttons[1]), format!("Use {name} for new chats"));
+    let marked = || -> Vec<(String, String)> {
+        block(core, ai::ai_choices(core, None))
+            .groups
+            .iter()
+            .flat_map(|group| group.offers.iter().filter(|offer| offer.default).map(|offer| (group.provider_id.clone(), offer.id.clone())))
+            .collect()
+    };
+    assert_eq!(marked().len(), 1, "only the model new chats use is marked: {:?}", marked());
+    assert_eq!(marked()[0].0, "google");
 
     block(core, ai::ai_set_default(core, provider_id.clone(), model.clone())).expect("set");
     assert_eq!(ai_settings(core).provider, "openai");
+    assert_eq!(marked(), vec![("openai".to_string(), "gpt-6-luna".to_string())]);
 }
 
 #[test]

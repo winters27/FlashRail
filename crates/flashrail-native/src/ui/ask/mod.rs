@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use flashrail_core::ai::approval::Asking;
 use flashrail_core::ai::catalog::recognize::{self, Screened};
 use flashrail_core::ai::catalog::{
-    words, FixAction, Health, Spending, Surface, SETTINGS_KEYS, SETTINGS_SPENDING,
+    words, FixAction, Health, PlanChoice, Spending, Surface, SETTINGS_KEYS, SETTINGS_SPENDING,
 };
 use flashrail_core::ai::chat::{local_midnight, Day, Spent, Summary, Turn};
 use flashrail_core::ai::openai::{Attached, Part};
@@ -2358,7 +2358,7 @@ impl AskView {
             return Vec::new();
         }
         let mut parts = Vec::new();
-        let money = words::spent(&s).short;
+        let money = words::spent_on(&s, self.answering_plan()).short;
         if !money.is_empty() {
             parts.push(money);
         }
@@ -2376,6 +2376,13 @@ impl AskView {
         parts
     }
 
+    /// The plan of the key answering this chat, which settles its "free plan or about 1¢" words.
+    fn answering_plan(&self) -> PlanChoice {
+        self.open_summary()
+            .and_then(|summary| summary.who.as_ref())
+            .map_or(PlanChoice::Unknown, |who| who.plan)
+    }
+
     /// Whether the model answering runs on this PC or the network, so its speed is worth saying.
     fn answers_locally(&self) -> bool {
         self.open_summary()
@@ -2391,7 +2398,7 @@ impl AskView {
             return Vec::new();
         }
         let mut lines = Vec::new();
-        let long = words::spent(&s).long;
+        let long = words::spent_on(&s, self.answering_plan()).long;
         if !long.is_empty() {
             lines.push(long);
         }
