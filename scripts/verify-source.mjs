@@ -5959,6 +5959,45 @@ if (tracked.status !== 0) {
 }
 
 /*
+ * The AI setup's own views (the model picker, the health banner and Settings' key section) take
+ * sizes, radii and colours from named constants or the theme: no `text_size(px(<number>))`, no
+ * `rounded(px(<number>))`, no `rgb(0x..)`, `rgba(0x..)` or `hsla(..)` written inline.
+ */
+{
+  const TOKEN_ONLY = [
+    pin(`${NATIVE_CRATE}/src/ui/ask/picker.rs`),
+    pin(`${NATIVE_CRATE}/src/ui/ask/standing.rs`),
+    pin(`${NATIVE_CRATE}/src/ui/settings/panels/ai_keys.rs`),
+  ];
+  const INLINE = /\btext_size\(\s*px\(\s*[\d.]|\brounded\(\s*px\(\s*[\d.]|\brgba?\(\s*0x|\bhsla\(/g;
+  const tokenProblems = (text) => {
+    const body = text.replace(/\r\n/g, "\n").replace(/\/\/[^\n]*/g, "");
+    return [...body.matchAll(INLINE)].map((m) => [
+      lineOf(body, m.index),
+      `writes \`${m[0]}\` inline; take the size, radius or colour from a named constant or ui/theme.rs`,
+    ]);
+  };
+  const selfTest = [
+    ["fn f() { div().text_size(px(13.0)); }", 1],
+    ["fn f() { div().rounded(px(6.)); }", 1],
+    ["fn f() { div().bg(rgb(0x1f1f21)); }", 1],
+    ["fn f() { div().bg(rgba(0xffffff14)); }", 1],
+    ["fn f() { div().bg(hsla(0., 0., 1., 0.1)); }", 1],
+    ["const BODY: f32 = 13.0;\nfn f() { div().text_size(px(BODY)).rounded(px(theme::RADIUS)); }", 0],
+    ["// text_size(px(13.0)) is what this avoids\nfn f() {}", 0],
+  ];
+  for (const [text, expected] of selfTest) {
+    if (tokenProblems(text).length !== expected) {
+      fail("scripts/verify-source.mjs", null, `the AI views' token rule miscounts \`${text.split("\n").pop()}\` (self-test)`);
+    }
+  }
+  for (const path of TOKEN_ONLY) {
+    if (!existsSync(path)) continue;
+    for (const [line, what] of tokenProblems(readFileSync(path, "utf8"))) fail(path, line, what);
+  }
+}
+
+/*
  * The launcher's foot floats in capsules (`ui/foot.rs`): no view lays out a full-width footer
  * band by the old chin's height. Its name stays gone so nothing is sized off a bar that is not
  * drawn; heights and anchors take `foot::FOOT_ROOM` / `foot::foot_anchor()`.
@@ -6108,7 +6147,7 @@ if (tracked.status !== 0) {
  * went.
  */
 {
-  const PINS_EXPECTED = 50;
+  const PINS_EXPECTED = 53;
   const RETIRED = [
     "the renderer-exemption rule (`suspend` asks `may_suspend`): the renderer timer it guarded " +
       "left sleep.rs with the webview, and whatever draws the dictation panel keeps it painted",
