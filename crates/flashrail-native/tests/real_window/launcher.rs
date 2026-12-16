@@ -1507,6 +1507,9 @@ impl Brain for Counting {
     fn open_ask(&self, intent: flashrail_core::commands::ai::AskOpen) {
         self.inner.open_ask(intent);
     }
+    fn ask_brain(&self) -> Arc<dyn flashrail_native::ui::ask::brain::AskBrain> {
+        self.inner.ask_brain()
+    }
     fn emoji_tone(&self) -> Answer<flashrail_core::emoji::Tone> {
         self.inner.emoji_tone()
     }

@@ -3774,7 +3774,10 @@ impl LauncherView {
         self.permission_ask.as_ref().map(|p| p.settle_gen)
     }
 
+    /// Holds the approval card `asking` for the launcher to draw over everything, or takes it
+    /// down. In Answer mode the answer under the field draws the same card in place instead.
     pub fn show_permission_ask(&mut self, asking: Option<Asking>, cx: &mut Context<Self>) {
+        let asking = asking.filter(|_| !matches!(self.mode, LauncherMode::Answer(_)));
         match asking {
             Some(ask) => {
                 let same = self

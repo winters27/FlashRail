@@ -222,6 +222,8 @@ pub trait Brain: Send + Sync + 'static {
 
     /// Opens the standalone AI Chat window with `intent`.
     fn open_ask(&self, intent: flashrail_core::commands::ai::AskOpen);
+    /// What the launcher's own answer asks of the AI, as the AI Chat window does.
+    fn ask_brain(&self) -> std::sync::Arc<dyn crate::ui::ask::brain::AskBrain>;
 
     // ------------------------------------------------------------- emoji picker
 
@@ -1245,6 +1247,10 @@ impl Brain for CoreBrain {
                 flashrail_core::say!("AI Chat did not open: {why}");
             }
         }));
+    }
+
+    fn ask_brain(&self) -> std::sync::Arc<dyn crate::ui::ask::brain::AskBrain> {
+        std::sync::Arc::new(crate::ui::ask::brain::CoreAskBrain(self.0))
     }
 
     fn emoji_tone(&self) -> Answer<flashrail_core::emoji::Tone> {
@@ -2350,6 +2356,7 @@ pub struct FakeBrain {
     launched: Mutex<Result<flashrail_core::commands::launch::LaunchedCommand, String>>,
     question: Mutex<Option<flashrail_core::questions::FrontQuestion>>,
     settings_brain: std::sync::Arc<crate::ui::settings::brain::FakeSettingsBrain>,
+    ask: std::sync::Arc<crate::ui::ask::brain::FakeAskBrain>,
 }
 
 impl Default for FakeBrain {
@@ -2448,11 +2455,18 @@ impl Default for FakeBrain {
             settings_brain: std::sync::Arc::new(
                 crate::ui::settings::brain::FakeSettingsBrain::new(),
             ),
+            ask: std::sync::Arc::new(crate::ui::ask::brain::FakeAskBrain::new()),
         }
     }
 }
 
 impl FakeBrain {
+    /// What the launcher's answer asks of the AI: its calls, and the bus a case publishes the
+    /// stream on.
+    pub fn fake_ask(&self) -> std::sync::Arc<crate::ui::ask::brain::FakeAskBrain> {
+        self.ask.clone()
+    }
+
     /// The question in front from now on, as `question` answers it; an answer takes it away.
     pub fn set_question(&self, front: Option<flashrail_core::questions::FrontQuestion>) {
         *self.question.lock().unwrap_or_else(|p| p.into_inner()) = front;
@@ -3627,6 +3641,10 @@ impl Brain for FakeBrain {
 
     fn open_ask(&self, intent: flashrail_core::commands::ai::AskOpen) {
         self.record(BrainCall::OpenAsk(intent));
+    }
+
+    fn ask_brain(&self) -> std::sync::Arc<dyn crate::ui::ask::brain::AskBrain> {
+        self.ask.clone()
     }
 
     fn emoji_tone(&self) -> Answer<flashrail_core::emoji::Tone> {

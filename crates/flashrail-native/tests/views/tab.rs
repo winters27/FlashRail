@@ -1,8 +1,10 @@
 //! Tab and `?` at the root: Tab finishes a path or asks the model what was typed, and `?` on an
 //! empty field is the keyboard reference's; neither types itself.
 
+use flashrail_core::ai::chat::{AiDone, Finished};
 use flashrail_core::launcher::chip::Asker;
 use flashrail_core::launcher::enter::not_drawn;
+use flashrail_native::ui::ask::brain::AskCall;
 use flashrail_native::ui::brain::{BrainCall, FakeBrain};
 use gpui::TestAppContext;
 
@@ -142,8 +144,9 @@ fn a_stuck_completion_holds_no_tab_for_other_text(cx: &mut TestAppContext) {
     );
 }
 
-/// Words and Tab: nobody set up says why on the status line and stays; somebody set up would
-/// open the AI chat, which is named as not drawn natively; the brain failing says why.
+/// Words and Tab: nobody set up says why on the status line and stays; somebody set up answers
+/// in place, in the launcher, asking the model and opening no window; the brain failing says
+/// why.
 #[gpui::test]
 fn tab_asks_the_model_or_says_why_it_cannot(cx: &mut TestAppContext) {
     let brain = std::sync::Arc::new(FakeBrain::new());
@@ -168,11 +171,26 @@ fn tab_asks_the_model_or_says_why_it_cannot(cx: &mut TestAppContext) {
     launcher.pressed("tab");
     assert_eq!(named(&mut launcher), None);
     assert!(
-        launcher.calls().contains(&BrainCall::OpenAsk(
-            flashrail_core::commands::ai::AskOpen::Ask("what is rust".into())
-        )),
-        "Tab with a ready AI provider should open native AI Chat with the typed question"
+        brain
+            .fake_ask()
+            .calls()
+            .contains(&AskCall::Ask("what is rust".into())),
+        "Tab with a ready AI provider did not ask the typed question"
     );
+    assert!(
+        !launcher
+            .calls()
+            .iter()
+            .any(|call| matches!(call, BrainCall::OpenAsk(_))),
+        "Tab with a ready AI provider opened the AI Chat window"
+    );
+    brain
+        .fake_ask()
+        .bus
+        .publish::<AiDone>(Finished::default());
+    launcher.cx.run_until_parked();
+    launcher.pressed("escape");
+    launcher.typed("what is rust");
     brain.set_ai(Err("the brain stopped".into()));
     launcher.pressed("tab");
     assert_eq!(status(&mut launcher), "The brain stopped");
