@@ -24,7 +24,9 @@ use std::time::{Duration, Instant};
 
 use flashrail_core::ai::approval::Asking;
 use flashrail_core::ai::catalog::recognize::{self, Screened};
-use flashrail_core::ai::catalog::{words, Health, Spending, Surface, SETTINGS_SPENDING};
+use flashrail_core::ai::catalog::{
+    words, FixAction, Health, Spending, Surface, SETTINGS_KEYS, SETTINGS_SPENDING,
+};
 use flashrail_core::ai::chat::{local_midnight, Day, Spent, Summary, Turn};
 use flashrail_core::ai::openai::{Attached, Part};
 use flashrail_core::commands::ai::{AskOpen, Ready};
@@ -43,7 +45,7 @@ use gpui_kit::{
 use crate::ui::ask::brain::AskBrain;
 use crate::ui::ask::events::{AskChanges, AskEvents, AskStreamEvent};
 use crate::ui::ask::picker::Picker;
-use crate::ui::ask::standing::{Pasted, TipOn};
+use crate::ui::ask::standing::{standing_banner, Banner, BannerButton, Pasted, Press, TipOn};
 use crate::ui::ask::markdown::{
     parse_blocks, render_heading_interactive, render_inline_interactive,
     render_inline_muted_interactive, render_table_interactive, LinkOpener, MdBlock,
@@ -141,6 +143,24 @@ fn said_size(bytes: usize) -> String {
         format!("{bytes} bytes")
     }
 }
+
+/// What the tally's card says a token is, after how many the chat used.
+const TOKENS_ARE: &str = "Services count text in tokens, about three quarters of a word each.";
+/// The rail's Fix tooltip.
+const FIX_TIP: &str = "Fix  Ctrl+Enter";
+
+/// `count` with its thousands set apart: 12,400.
+fn grouped(count: u64) -> String {
+    let digits = count.to_string();
+    let mut out = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
 /// Sill's AI Chat chrome: the bar floating over the window, its mark, its who-answers capsule
 /// with the provider's mark and the live pip, and the rail's controls, rows, glyphs and the
 /// tile the new conversation's plus sits on.
@@ -170,13 +190,13 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-/// Where the answer comes from, in three words: this machine, a tool already signed in, or a
-/// key.
+/// Where the default's answer comes from: this machine or a tool already signed in; nothing for
+/// a key.
 fn where_from(ready: &Ready) -> &'static str {
     match ready.kind.as_str() {
         "local" => "on this PC",
         "cli" => "through Claude Code",
-        _ => "by key",
+        _ => "",
     }
 }
 
@@ -649,6 +669,7 @@ pub struct AskView {
     thinking_started_at: Option<Instant>,
     pub error: Option<String>,
     pub error_retryable: bool,
+    error_from_turn: Option<String>,
     pub last_prompt: Option<(String, Vec<Attached>)>,
 
     /// Pending approval card + settle timestamp (700 ms guard against stray Enter).
@@ -714,6 +735,7 @@ pub struct AskView {
     chip_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     capsule_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     tally_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    fix_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -820,6 +842,7 @@ impl AskView {
             thinking_started_at: None,
             error: None,
             error_retryable: false,
+            error_from_turn: None,
             last_prompt: None,
             asking: None,
             approval_shown_at: None,
@@ -867,6 +890,7 @@ impl AskView {
             chip_bounds: Rc::new(Cell::new(None)),
             capsule_bounds: Rc::new(Cell::new(None)),
             tally_bounds: Rc::new(Cell::new(None)),
+            fix_bounds: Rc::new(Cell::new(None)),
             _subscriptions: vec![filter_sub, composer_sub, activation_sub],
         };
         view.load_initial(cx);
@@ -1092,18 +1116,21 @@ impl AskView {
 
     /// Asks `question` next in this conversation. Refused (`false`) while an answer is still
     /// arriving, with nothing but spaces to ask, when it holds a key, or when whoever answers
-    /// cannot; the last two say why ([`Self::refused`]).
+    /// cannot; the last two say why ([`Self::refused`]) for the launcher's status line alone.
     pub fn follow_up(&mut self, question: &str, cx: &mut Context<Self>) -> bool {
         let question = question.trim();
         self.refused = None;
         if self.streaming || self.in_flight_turn || question.is_empty() {
             return false;
         }
-        if self.screened(question, cx) {
+        if let Some(screened) = recognize::screen(question) {
+            self.refused = Some(screened.words);
+            cx.notify();
             return false;
         }
         if self.ready_loaded && self.send_block() {
-            self.refuse(self.block_sentence(), cx);
+            self.refused = Some(self.block_sentence());
+            cx.notify();
             return false;
         }
         self.send_question(question.to_string(), Vec::new(), cx);
@@ -1129,6 +1156,47 @@ impl AskView {
             .map(|who| who.standing.blocks_send)
             .or(self.ready.standing.as_ref().map(|standing| standing.blocks_send))
             .unwrap_or(!self.ready.ready)
+    }
+
+    /// Whether the empty window shows how to set AI Chat up, in place of the health banner.
+    pub(super) fn shows_setup(&self) -> bool {
+        !self.embedded
+            && self.ready_loaded
+            && !self.ready.ready
+            && self.turns.is_empty()
+            && !self.streaming
+    }
+
+    /// The setup hero's words and buttons (the first primary), from the default's standing.
+    pub fn setup_hero(&self) -> Option<Banner> {
+        if !self.shows_setup() {
+            return None;
+        }
+        Some(match &self.ready.standing {
+            Some(standing) => standing_banner(standing),
+            None => Banner {
+                words: self.ready.why_not.clone(),
+                buttons: vec![BannerButton {
+                    label: "Open AI Settings".to_string(),
+                    press: Press::Fix(FixAction::OpenSettings {
+                        section: SETTINGS_KEYS.to_string(),
+                    }),
+                    enabled: true,
+                }],
+                glyph: None,
+            },
+        })
+    }
+
+    fn press_hero(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let press = self
+            .setup_hero()
+            .and_then(|hero| hero.buttons.into_iter().nth(at))
+            .map(|button| button.press);
+        if let Some(Press::Fix(action)) = press {
+            self.run_fix(action, window, cx);
+        }
+        cx.notify();
     }
 
     /// What blocks sending, in the standing's own words.
@@ -1157,18 +1225,19 @@ impl AskView {
         if self.embedded {
             self.refuse(screened.words, cx);
         } else {
-            self.show_screened(screened, cx);
+            let only_key = question.trim() == screened.key;
+            self.show_screened(screened, only_key, cx);
         }
         true
     }
 
-    fn show_screened(&mut self, screened: Screened, cx: &mut Context<Self>) {
+    fn show_screened(&mut self, screened: Screened, only_key: bool, cx: &mut Context<Self>) {
         let same = self
             .pasted
             .as_ref()
             .is_some_and(|pasted| pasted.screened.key == screened.key);
         if !same {
-            self.hold_pasted(screened);
+            self.hold_pasted(screened, only_key);
         }
         cx.notify();
     }
@@ -1585,6 +1654,7 @@ impl AskView {
                     }
                     self.streaming = false;
                     self.expanded_thinking.retain(|(t, _)| *t != usize::MAX);
+                    self.error_from_turn = Some(why.clone());
                     self.error = Some(why);
                     self.error_retryable = true;
                     turn_ended = true;
@@ -1607,6 +1677,7 @@ impl AskView {
             self.refresh_conversations(cx);
             if !self.embedded {
                 self.refresh_spending(cx);
+                self.fetch_choices(cx);
             }
         }
         if applied_stream && near_bottom {
@@ -1736,6 +1807,7 @@ impl AskView {
                 self.streaming = false;
             }
             if self.error.is_none() {
+                self.error_from_turn = Some(why.clone());
                 self.error = Some(why);
                 self.error_retryable = true;
             }
@@ -1900,7 +1972,16 @@ impl AskView {
         if trimmed.is_empty() && self.attachments.is_empty() {
             return;
         }
-        if self.screened(&trimmed, cx) || self.send_block() {
+        if self.screened(&trimmed, cx) {
+            return;
+        }
+        if self.send_block() {
+            let first = self
+                .banner()
+                .and_then(|banner| banner.buttons.iter().position(|button| button.enabled));
+            if let Some(handle) = first.and_then(|at| self.banner_focus.get(at)).cloned() {
+                window.focus(&handle, cx);
+            }
             return;
         }
         let attachments = std::mem::take(&mut self.attachments);
@@ -2140,8 +2221,7 @@ impl AskView {
         let composing = self.ime_composing(window, cx);
 
         if !composing {
-            let plain = !mods.shift && !mods.control && !mods.alt && !mods.platform;
-            if let Some(taken) = self.picker_key(key, plain, window, cx) {
+            if let Some(taken) = self.picker_key(event, window, cx) {
                 return taken;
             }
             if self.typed_on_banner(event, window, cx) {
@@ -2288,7 +2368,7 @@ impl AskView {
         } else if total_tok > 0 {
             parts.push(format!("{total_tok} tokens"));
         }
-        if self.ready.kind == "local" {
+        if self.answers_locally() {
             if let Some(rate) = s.rate.filter(|rate| *rate >= 1.0) {
                 parts.push(format!("{:.0} tok/s", rate));
             }
@@ -2296,8 +2376,15 @@ impl AskView {
         parts
     }
 
-    /// The tally's card: what the conversation cost in full, what a token is, the model's
-    /// price and how fast it answered.
+    /// Whether the model answering runs on this PC or the network, so its speed is worth saying.
+    fn answers_locally(&self) -> bool {
+        self.open_summary()
+            .and_then(|summary| summary.who.as_ref())
+            .map_or(self.ready.kind == "local", |who| who.local)
+    }
+
+    /// The tally's card: what the conversation cost in full, how many tokens it used and what a
+    /// token is, the model's price and, for a model on this machine, how fast it answered.
     pub fn tally_card(&self) -> Vec<String> {
         let s = self.spent;
         if s.answers == 0 {
@@ -2310,7 +2397,11 @@ impl AskView {
         }
         let total = s.input + s.output;
         if total > 0 {
-            lines.push(words::tokens_explained(total));
+            lines.push(format!(
+                "This chat used {} tokens. {}",
+                grouped(total),
+                TOKENS_ARE
+            ));
         }
         let follows_default = self
             .open_summary()
@@ -2323,7 +2414,7 @@ impl AskView {
                 words::rate_line(&self.ready.model, price)
             });
         }
-        if let Some(rate) = s.rate.filter(|rate| *rate >= 1.0) {
+        if let Some(rate) = s.rate.filter(|rate| *rate >= 1.0 && self.answers_locally()) {
             lines.push(words::speed(rate));
         }
         lines
@@ -2497,6 +2588,13 @@ impl AskView {
     /// Who answers what is asked next: the open conversation's answerer, else the default for
     /// new chats; its provider, its model's name and whether it works. Nothing while nothing is
     /// set up.
+    /// Where the answer comes from, as the title capsule says it; empty for a key.
+    pub fn place(&self) -> String {
+        self.open_summary()
+            .and_then(|summary| summary.who.as_ref())
+            .map_or_else(|| where_from(&self.ready).to_string(), |who| who.place.clone())
+    }
+
     fn answerer(&self) -> Option<(String, String, bool)> {
         if let Some(who) = self.open_summary().and_then(|summary| summary.who.as_ref()) {
             return Some((
@@ -2557,6 +2655,7 @@ impl AskView {
             .items_center()
             .gap(px(8.0));
         if let Some((provider, model, works)) = answerer {
+            let place = self.place();
             let pip = if works {
                 Some(
                     div()
@@ -2585,13 +2684,15 @@ impl AskView {
                         .text_color(t.text_primary)
                         .child(model),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(MICRO_TEXT))
-                        .text_color(t.text_muted)
-                        .child(where_from(&self.ready)),
-                );
+                .when(!place.is_empty(), |content| {
+                    content.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(MICRO_TEXT))
+                            .text_color(t.text_muted)
+                            .child(place),
+                    )
+                });
         } else {
             content = content.child(
                 div()
@@ -2667,7 +2768,7 @@ impl AskView {
                     .into_any_element(),
             );
             for (at, row) in rows {
-                list_items.push(self.render_rail_row(at, row, &colours, cx));
+                list_items.push(self.render_rail_row(at, row, &colours, window, cx));
             }
         }
 
@@ -2867,6 +2968,7 @@ impl AskView {
         at: usize,
         row: &Summary,
         colours: &crate::ui::launcher::RowColours,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.tokens;
@@ -2910,6 +3012,13 @@ impl AskView {
                 let fix_id = row.id.clone();
                 let fix_key = SharedString::from(format!("ask-fix-{}", row.id));
                 let fix_hovered = self.is_hovered(&fix_key);
+                let tip = self
+                    .tip_shown(TipOn::Fix(at))
+                    .then(|| self.fix_bounds.get())
+                    .flatten()
+                    .map(|bounds| {
+                        self.glass_card(vec![FIX_TIP.to_string()], "ask-fix-tip", bounds, false, window)
+                    });
                 line = line
                     .children(crate::ui::extension::icon::render_phosphor_mark(
                         "warning",
@@ -2942,11 +3051,16 @@ impl AskView {
                             .items_center()
                             .cursor_pointer()
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(if fix_hovered { t.text_primary } else { t.text_secondary })
-                            .when(fix_hovered, |fix| fix.bg(theme::fill_2(t.light)))
+                            .text_color(t.text_primary)
+                            .bg(if fix_hovered {
+                                theme::fill_3(t.light)
+                            } else {
+                                theme::fill_2(t.light)
+                            })
                             .on_hover(cx.listener(move |view, over: &bool, _, cx| {
                                 guard("ask fix hover", || {
-                                    view.set_hovered(fix_key.clone(), *over, cx)
+                                    view.set_hovered(fix_key.clone(), *over, cx);
+                                    view.tip_hovered(TipOn::Fix(at), *over, cx);
                                 })
                             }))
                             .on_mouse_down(
@@ -2954,11 +3068,18 @@ impl AskView {
                                 cx.listener(move |view, _: &MouseDownEvent, _, cx| {
                                     guard("ask fix press", || {
                                         cx.stop_propagation();
+                                        view.hide_tip(cx);
                                         view.fix_row(fix_id.clone(), cx);
                                     })
                                 }),
                             )
-                            .child("Fix"),
+                            .relative()
+                            .when(
+                                self.tip.is_some_and(|(on, _, _)| on == TipOn::Fix(at)),
+                                |fix| fix.child(noted(self.fix_bounds.clone())),
+                            )
+                            .child("Fix")
+                            .children(tip),
                     );
             }
             line
@@ -3801,14 +3922,55 @@ impl AskView {
                 .into_any_element();
         }
 
-        if !self.ready.ready {
-            let setup_hov = self.is_hovered("ask-open-settings");
-            let why = if self.ready.why_not.is_empty() {
-                "Connect OpenAI, Anthropic, Claude Code, or a local Ollama model in Settings."
-                    .to_string()
-            } else {
-                self.ready.why_not.clone()
-            };
+        if let Some(setup) = self.setup_hero() {
+            let buttons: Vec<AnyElement> = setup
+                .buttons
+                .iter()
+                .enumerate()
+                .map(|(at, button)| {
+                    let key = SharedString::from(format!("ask-hero-btn-{at}"));
+                    let hovered = self.is_hovered(&key);
+                    let primary = at == 0;
+                    div()
+                        .id(("ask-hero-btn", at))
+                        .debug_selector(move || format!("ask-hero-btn-{at}"))
+                        .role(Role::Button)
+                        .aria_label(button.label.clone())
+                        .h(px(34.0))
+                        .px(px(16.0))
+                        .rounded(px(CONTROL_RADIUS))
+                        .map(|this| {
+                            if primary {
+                                this.bg(t.accent)
+                                    .opacity(if hovered { 0.92 } else { 1.0 })
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.accent_text)
+                            } else {
+                                this.bg(if hovered {
+                                    theme::fill_3(t.light)
+                                } else {
+                                    theme::fill_2(t.light)
+                                })
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.text_primary)
+                            }
+                        })
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(px(13.0))
+                        .on_hover(cx.listener(move |view, over: &bool, _, cx| {
+                            guard("ask setup btn hover", || {
+                                view.set_hovered(key.clone(), *over, cx);
+                            })
+                        }))
+                        .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                            guard("ask setup btn click", || view.press_hero(at, window, cx))
+                        }))
+                        .child(button.label.clone())
+                        .into_any_element()
+                })
+                .collect();
             return div()
                 .w_full()
                 .max_w(px(READING_MAX_WIDTH))
@@ -3826,45 +3988,25 @@ impl AskView {
                         .text_color(t.text_primary)
                         .child("Set up AI Chat"),
                 )
+                .when(!setup.words.is_empty(), |hero| {
+                    hero.child(
+                        div()
+                            .debug_selector(|| "ask-hero-words".to_string())
+                            .max_w(px(420.0))
+                            .text_center()
+                            .text_size(px(13.0))
+                            .line_height(px(20.0))
+                            .text_color(t.text_secondary)
+                            .child(setup.words.clone()),
+                    )
+                })
                 .child(
                     div()
-                        .max_w(px(420.0))
-                        .text_center()
-                        .text_size(px(13.0))
-                        .line_height(px(20.0))
-                        .text_color(t.text_secondary)
-                        .child(why),
-                )
-                .child(
-                    div()
-                        .id("ask-open-settings")
                         .mt(px(6.0))
-                        .h(px(34.0))
-                        .px(px(16.0))
-                        .rounded(px(CONTROL_RADIUS))
-                        .bg(t.accent)
-                        .opacity(if setup_hov { 0.92 } else { 1.0 })
                         .flex()
                         .items_center()
-                        .cursor_pointer()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.accent_text)
-                        .on_hover(cx.listener(|view, over: &bool, _, cx| {
-                            guard("ask setup btn hover", || {
-                                view.set_hovered(
-                                    SharedString::from("ask-open-settings"),
-                                    *over,
-                                    cx,
-                                );
-                            })
-                        }))
-                        .on_click(cx.listener(|view, _: &ClickEvent, _, _| {
-                            guard("ask setup btn click", || {
-                                view.brain.open_settings(Some("ai".to_string()));
-                            })
-                        }))
-                        .child("Open AI Settings"),
+                        .gap(px(8.0))
+                        .children(buttons),
                 )
                 .into_any_element();
         }
@@ -4061,6 +4203,11 @@ impl AskView {
         self.composer.read(cx).value().to_string()
     }
 
+    /// The byte range selected in the composer.
+    pub fn composer_selection(&self, cx: &App) -> std::ops::Range<usize> {
+        self.composer.read(cx).selected_range()
+    }
+
     /// Whether the composer has the keyboard.
     pub fn composer_focused(&self, window: &Window, cx: &App) -> bool {
         self.composer.read(cx).focus_handle(cx).is_focused(window)
@@ -4234,7 +4381,7 @@ impl AskView {
                             .pt(px(4.0))
                             .pb(px(8.0))
                             .child(self.render_attach_button(cx))
-                            .child(self.render_whom(cx))
+                            .child(self.render_whom(window, cx))
                             .child(div().flex_1())
                             .when_some(self.render_tally(window, cx), |row, tally| row.child(tally))
                             .child(self.render_send_key())
@@ -4295,10 +4442,19 @@ impl AskView {
             .into_any_element()
     }
 
+    /// What the composer's chip names: the model that answers next, or what to do first.
+    pub fn whom(&self) -> String {
+        match self.answerer() {
+            Some((_, model, _)) => model,
+            None if self.ready_loaded => "Set up AI Chat".to_string(),
+            None => "Loading...".to_string(),
+        }
+    }
+
     /// Who answers, said where the question is typed: the provider's mark (the warning glyph
     /// when it does not work) and the model, or what to do while nothing is set up. Pressing it
     /// opens the model picker over it, and pressing it again closes it.
-    fn render_whom(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_whom(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         const KEY: &str = "ask-whom-chip";
         let t = self.tokens;
         let hovered = self.is_hovered(KEY);
@@ -4309,11 +4465,7 @@ impl AskView {
         } else {
             t.text_secondary
         };
-        let whom = match &answerer {
-            Some((_, model, _)) => model.clone(),
-            None if self.ready_loaded => "Set up AI Chat".to_string(),
-            None => "Loading...".to_string(),
-        };
+        let whom = self.whom();
         let mark = answerer.as_ref().and_then(|(provider, _, works)| {
             if *works {
                 Some(self.ai_mark(provider, CHIP_MARK, ink).into_any_element())
@@ -4336,7 +4488,7 @@ impl AskView {
                 } else {
                     words::chip_tooltip()
                 };
-                self.glass_card(vec![says], "ask-chip-tip", bounds, false)
+                self.glass_card(vec![says], "ask-chip-tip", bounds, false, window)
             });
         div()
             .id(KEY)
@@ -4402,7 +4554,7 @@ impl AskView {
         let card = carded
             .then(|| self.tally_bounds.get())
             .flatten()
-            .map(|bounds| self.glass_card(self.tally_card(), "ask-tally-card", bounds, true));
+            .map(|bounds| self.glass_card(self.tally_card(), "ask-tally-card", bounds, true, window));
         let mut pill = div()
             .id("ask-tally")
             .debug_selector(|| "ask-tally".to_string())
@@ -5009,7 +5161,7 @@ impl AskView {
                                             .id("ask-docked-tray")
                                             .flex_none()
                                             .w_full()
-                                            .px(px(20.0))
+                                            .px(px(DOCK_SIDE))
                                             .pt(px(8.0))
                                             .pb(px(2.0))
                                             .child(
@@ -5033,10 +5185,12 @@ impl AskView {
         })
     }
 
-    /// The trouble line steps aside only when the banner shows a standing the failed turn
-    /// itself taught; a failure that taught nothing always shows.
+    /// The trouble line steps aside only when it holds the failed turn's own error and the
+    /// banner shows a standing that turn taught; anything else always shows.
     fn error_hidden(&self) -> bool {
         self.turn_started_at > 0
+            && self.error.is_some()
+            && self.error == self.error_from_turn
             && self.pasted.is_none()
             && self.banner_standing().is_some_and(|standing| {
                 standing

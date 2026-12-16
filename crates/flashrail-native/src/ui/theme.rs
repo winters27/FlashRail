@@ -254,6 +254,11 @@ pub fn menu_base(p: Palette) -> Hsla {
 /// elevation; its strength is per tone, [`popover_drop`].
 pub const POPOVER_DROP: (f32, f32, f32) = (4.0, 12.0, -2.0);
 
+/// The overlay layer a menu opened from a control draws on (`deferred(..).with_priority`).
+pub const LAYER_MENU: usize = 30;
+/// The overlay layer a tooltip draws on, above any menu.
+pub const LAYER_TIP: usize = 40;
+
 /// How dark [`POPOVER_DROP`] is on each tone: a light ground shows a black shadow several times
 /// more than a dark one does, so the light theme's is lighter to read as the same height.
 pub fn popover_drop(light: bool) -> Hsla {

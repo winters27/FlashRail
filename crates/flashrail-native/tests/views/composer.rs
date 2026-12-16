@@ -96,11 +96,29 @@ fn the_composer_says_what_it_takes_and_what_enter_or_esc_will_do(cx: &mut TestAp
     });
 }
 
+/// The tally's card says how many tokens the chat used before what a token is.
+#[gpui::test]
+fn the_tally_card_says_the_tokens_first(cx: &mut TestAppContext) {
+    let (view, vcx, _) = open(cx);
+    vcx.update(|window, cx| {
+        view.update(cx, |v, cx| v.apply_intent(AskOpen::Ask("How big is it?".into()), window, cx))
+    });
+    vcx.run_until_parked();
+    finish(&view, vcx);
+    let card = view.read_with(vcx, |v, _| v.tally_card());
+    assert!(
+        card.iter().any(|line| line
+            == "This chat used 1,240 tokens. Services count text in tokens, about three quarters of a word each."),
+        "{card:?}"
+    );
+}
+
 /// The chip names the model that answers and opens the model picker, where it is chosen.
 #[gpui::test]
-fn the_chip_names_who_answers_and_opens_its_settings(cx: &mut TestAppContext) {
+fn the_chip_names_who_answers_and_opens_the_picker(cx: &mut TestAppContext) {
     let (view, vcx, fake) = open(cx);
     drawn(vcx);
+    assert_eq!(view.read_with(vcx, |v, _| v.whom()), "gpt-5.2");
     let chip = vcx.debug_bounds("ask-whom-chip").expect("the chip is drawn");
     vcx.simulate_click(chip.center(), gpui::Modifiers::none());
     vcx.run_until_parked();

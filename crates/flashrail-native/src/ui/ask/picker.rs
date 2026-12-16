@@ -1,13 +1,15 @@
 //! AI Chat's model picker: every model the configured keys can use, the recent ones first and
 //! the rest grouped by key, opened above the composer's chip or below the title capsule. Rows
-//! keep one height; a row its key cannot use is dimmed and the arrows pass over it.
+//! keep one height; a row its key cannot use is quieter and the arrows pass over it.
+
+use std::time::Duration;
 
 use flashrail_core::ai::catalog::{words, Choices, ModelOffer, Surface, SETTINGS_KEYS};
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     anchored, deferred, div, point, prelude::*, px, Anchor, AnyElement, Bounds, ClickEvent,
-    Context, Entity, FocusHandle, Focusable, FontWeight, MouseDownEvent, Pixels, Role, ScrollHandle,
-    SharedString, Subscription, Window,
+    Context, Entity, FocusHandle, Focusable, FontWeight, KeystrokeEvent, MouseDownEvent, Pixels,
+    Role, ScrollHandle, SharedString, Subscription, Window,
 };
 
 use super::AskView;
@@ -32,8 +34,8 @@ const SMALL_TEXT: f32 = 10.0;
 const TALLEST: f32 = 0.6;
 const SEARCH_FROM: usize = 10;
 const PAGE: usize = 6;
-const DIMMED: f32 = 0.45;
-const PRIORITY: usize = 30;
+const TYPED_RESETS: Duration = Duration::from_secs(1);
+const DEFAULT_MARK: &str = "Default";
 const RECENT: &str = "Recent";
 const LOADING: &str = "Loading\u{2026}";
 const SEARCH_PLACEHOLDER: &str = "Search models";
@@ -64,7 +66,13 @@ pub(super) struct Picker {
     pub(super) focus: FocusHandle,
     pub(super) scroll: ScrollHandle,
     pub(super) from_capsule: bool,
+    pub(super) for_default: bool,
     pub(super) focus_search: bool,
+    typed: String,
+    typed_round: u64,
+    search_focus: FocusHandle,
+    manage_focus: FocusHandle,
+    add_focus: FocusHandle,
     _search: Subscription,
 }
 
@@ -172,14 +180,45 @@ impl Picker {
             (Some(at), true) => (at + by).min(last),
             (Some(at), false) => at.saturating_sub(by),
         };
-        let row = pickable[next];
-        self.highlighted = Some(row);
+        self.highlighted = Some(pickable[next]);
+        self.reveal(&lines);
+    }
+
+    fn reveal(&self, lines: &[Line]) {
+        let Some(row) = self.highlighted else {
+            return;
+        };
         if let Some(line) = lines
             .iter()
             .position(|line| matches!(line, Line::Row(at) if *at == row))
         {
             self.scroll.scroll_to_item(line);
         }
+    }
+
+    fn jump_to_typed(&mut self) {
+        let typed = self.typed.to_lowercase();
+        let (rows, lines) = self.layout();
+        if let Some(at) = rows
+            .iter()
+            .position(|row| row.offer.pickable && row.offer.name.to_lowercase().starts_with(&typed))
+        {
+            self.highlighted = Some(at);
+            self.reveal(&lines);
+        }
+    }
+
+    fn stops(&self) -> Vec<FocusHandle> {
+        let mut stops = Vec::new();
+        if self.has_search() {
+            stops.push(self.search_focus.clone());
+        }
+        stops.push(self.focus.clone());
+        if self.choices.as_ref().is_some_and(|choices| choices.empty.is_some()) {
+            stops.push(self.add_focus.clone());
+        }
+        stops.push(self.manage_focus.clone());
+        stops
     }
 }
 
@@ -202,6 +241,29 @@ impl AskView {
         self.picker.as_ref().is_some_and(Picker::has_search)
     }
 
+    /// What the open picker's footer says.
+    pub fn picker_footer(&self) -> Option<String> {
+        let picker = self.picker.as_ref()?;
+        if picker.for_default {
+            return Some(words::footer_new_chat());
+        }
+        picker.choices.as_ref().map(|choices| choices.footer.clone())
+    }
+
+    /// Which part of the open picker has the keyboard: "search", "list", "add-key" or "manage".
+    pub fn picker_stop(&self, window: &Window) -> Option<&'static str> {
+        let picker = self.picker.as_ref()?;
+        [
+            (&picker.search_focus, "search"),
+            (&picker.focus, "list"),
+            (&picker.add_focus, "add-key"),
+            (&picker.manage_focus, "manage"),
+        ]
+        .into_iter()
+        .find(|(handle, _)| handle.is_focused(window))
+        .map(|(_, stop)| stop)
+    }
+
     /// Puts `text` in the picker's search field.
     pub fn search_picker(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(picker) = &self.picker {
@@ -221,11 +283,18 @@ impl AskView {
         if self.picker.is_some() {
             self.close_picker(window, cx);
         } else {
-            self.open_picker(from_capsule, window, cx);
+            self.open_picker(from_capsule, false, window, cx);
         }
     }
 
-    fn open_picker(&mut self, from_capsule: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the picker; `for_default` picks the model new chats use.
+    pub(super) fn open_picker(
+        &mut self,
+        from_capsule: bool,
+        for_default: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.embedded || self.asking.is_some() {
             return;
         }
@@ -254,6 +323,7 @@ impl AskView {
             },
         );
         let focus = cx.focus_handle();
+        let search_focus = search.read(cx).focus_handle(cx);
         self.picker = Some(Picker {
             choices: None,
             highlighted: None,
@@ -262,7 +332,13 @@ impl AskView {
             focus: focus.clone(),
             scroll: ScrollHandle::new(),
             from_capsule,
+            for_default,
             focus_search: false,
+            typed: String::new(),
+            typed_round: 0,
+            search_focus,
+            manage_focus: cx.focus_handle(),
+            add_focus: cx.focus_handle(),
             _search: subscription,
         });
         window.focus(&focus, cx);
@@ -281,10 +357,15 @@ impl AskView {
 
     /// Asks the core again what the open picker offers.
     pub(super) fn fetch_choices(&mut self, cx: &mut Context<Self>) {
-        if self.picker.is_none() {
+        let Some(picker) = &self.picker else {
             return;
-        }
-        let answer = self.brain.ai_choices(self.conversation_id());
+        };
+        let conversation = if picker.for_default {
+            None
+        } else {
+            self.conversation_id()
+        };
+        let answer = self.brain.ai_choices(conversation);
         cx.spawn(async move |view, cx| {
             polled("ask picker choices", async move {
                 let choices = answer.await;
@@ -322,6 +403,10 @@ impl AskView {
         } else {
             still.or_else(|| picker.first_pickable())
         };
+        if first {
+            let (_, lines) = picker.layout();
+            picker.reveal(&lines);
+        }
         if first && picker.has_search() {
             picker.focus_search = true;
         }
@@ -329,17 +414,26 @@ impl AskView {
     }
 
     /// The picker's keys, run right after the window's own chords: the arrows and the page keys
-    /// move, Enter picks, Escape closes. With a search field, everything else reaches it.
+    /// move, Enter picks (or presses the footer control the keyboard is on), Tab walks the
+    /// search, the list and the footer, Escape closes. With a search field, everything else
+    /// reaches it; without one, typed letters jump to the first model they start.
     pub(super) fn picker_key(
         &mut self,
-        key: &str,
-        plain: bool,
+        event: &KeystrokeEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<bool> {
-        let (searches, highlighted) = {
+        let key = event.keystroke.key.as_str();
+        let mods = &event.keystroke.modifiers;
+        let plain = !mods.shift && !mods.control && !mods.alt && !mods.platform;
+        let (searches, highlighted, on_manage, on_add) = {
             let picker = self.picker.as_ref()?;
-            (picker.has_search(), picker.highlighted)
+            (
+                picker.has_search(),
+                picker.highlighted,
+                picker.manage_focus.is_focused(window),
+                picker.add_focus.is_focused(window),
+            )
         };
         let moved = match key {
             "up" | "arrowup" if plain => Some((false, 1)),
@@ -355,21 +449,84 @@ impl AskView {
             true
         } else {
             match key {
+                "enter" | "space" if plain && (on_manage || on_add) => {
+                    self.manage_keys(window, cx);
+                    true
+                }
                 "enter" if plain => {
                     if let Some(at) = highlighted {
                         self.pick(at, window, cx);
                     }
                     true
                 }
+                "tab" if !mods.control && !mods.alt && !mods.platform => {
+                    self.walk_picker(mods.shift, window, cx);
+                    true
+                }
                 "escape" => {
                     self.close_picker(window, cx);
                     true
                 }
-                _ => !searches,
+                _ if searches => false,
+                _ => {
+                    self.type_ahead(event, cx);
+                    true
+                }
             }
         };
         cx.notify();
         Some(taken)
+    }
+
+    fn walk_picker(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.picker.as_ref() else {
+            return;
+        };
+        let stops = picker.stops();
+        let count = stops.len();
+        let next = match stops.iter().position(|handle| handle.is_focused(window)) {
+            Some(at) if back => (at + count - 1) % count,
+            Some(at) => (at + 1) % count,
+            None => 0,
+        };
+        window.focus(&stops[next], cx);
+    }
+
+    fn type_ahead(&mut self, event: &KeystrokeEvent, cx: &mut Context<Self>) {
+        let mods = &event.keystroke.modifiers;
+        if mods.control || mods.alt || mods.platform {
+            return;
+        }
+        let Some(text) = event.keystroke.key_char.clone() else {
+            return;
+        };
+        let Some(picker) = self.picker.as_mut() else {
+            return;
+        };
+        if text.is_empty() || text.chars().any(char::is_control) || (text == " " && picker.typed.is_empty()) {
+            return;
+        }
+        picker.typed.push_str(&text);
+        picker.typed_round = picker.typed_round.wrapping_add(1);
+        let round = picker.typed_round;
+        picker.jump_to_typed();
+        cx.spawn(async move |view, cx| {
+            polled("ask picker typed prefix", async move {
+                cx.background_executor().timer(TYPED_RESETS).await;
+                let _ = view.update(cx, |view, _| {
+                    if let Some(picker) = view.picker.as_mut().filter(|picker| picker.typed_round == round) {
+                        picker.typed.clear();
+                    }
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    fn manage_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_picker(window, cx);
+        self.brain.open_settings(Some(SETTINGS_KEYS.to_string()));
     }
 
     fn pick(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -388,13 +545,14 @@ impl AskView {
             cx.notify();
             return;
         }
+        let for_default = self.picker.as_ref().is_some_and(|picker| picker.for_default);
         self.close_picker(window, cx);
-        self.switch_to(row.provider_id, row.offer.id, cx);
-    }
-
-    /// Who answers the open conversation from now on (with none open, new chats).
-    pub(super) fn switch_to(&mut self, provider: String, model: String, cx: &mut Context<Self>) {
-        let answer = self.brain.ai_switch(self.conversation_id(), provider, model);
+        let conversation = if for_default {
+            None
+        } else {
+            self.conversation_id()
+        };
+        let answer = self.brain.ai_switch(conversation, row.provider_id, row.offer.id);
         self.take_switched(answer, cx);
     }
 
@@ -500,7 +658,7 @@ impl AskView {
             ),
             Some(choices) => {
                 if let Some(empty) = &choices.empty {
-                    list.push(self.picker_empty(empty.clone(), cx));
+                    list.push(self.picker_empty(empty.clone(), &picker.add_focus, window, cx));
                 }
                 for line in &lines {
                     match line {
@@ -532,17 +690,18 @@ impl AskView {
                 .text_color(t.text_primary)
                 .child(Input::new(&picker.search))
         });
-        let footer = picker
-            .choices
-            .as_ref()
-            .map(|choices| choices.footer.clone())
-            .unwrap_or_default();
+        let footer = self.picker_footer().unwrap_or_default();
+        let manage_lit = self.is_hovered("ask-picker-manage") || picker.manage_focus.is_focused(window);
         let manage = div()
             .id("ask-picker-manage")
             .debug_selector(|| "ask-picker-manage".to_string())
+            .role(Role::Button)
+            .aria_label(words::manage_keys())
+            .track_focus(&picker.manage_focus)
             .flex_none()
             .cursor_pointer()
-            .text_color(if self.is_hovered("ask-picker-manage") {
+            .when(picker.manage_focus.is_focused(window), |link| link.underline())
+            .text_color(if manage_lit {
                 t.text_primary
             } else {
                 t.text_secondary
@@ -553,10 +712,7 @@ impl AskView {
                 })
             }))
             .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
-                guard("ask picker manage keys", || {
-                    view.close_picker(window, cx);
-                    view.brain.open_settings(Some(SETTINGS_KEYS.to_string()));
-                })
+                guard("ask picker manage keys", || view.manage_keys(window, cx))
             }))
             .child(words::manage_keys());
 
@@ -636,13 +792,21 @@ impl AskView {
         };
         Some(
             deferred(placed.snap_to_window().child(card))
-                .with_priority(PRIORITY)
+                .with_priority(theme::LAYER_MENU)
                 .into_any_element(),
         )
     }
 
-    fn picker_empty(&self, empty: String, cx: &mut Context<Self>) -> AnyElement {
+    fn picker_empty(
+        &self,
+        empty: String,
+        focus: &FocusHandle,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.tokens;
+        let colours = theme::colours_of(&self.look);
+        let focused = focus.is_focused(window);
         div()
             .debug_selector(|| "ask-picker-empty".to_string())
             .px(px(ROW_INSET))
@@ -663,10 +827,17 @@ impl AskView {
                     .debug_selector(|| "ask-picker-add-key".to_string())
                     .role(Role::Button)
                     .aria_label(words::add_a_key())
+                    .track_focus(focus)
                     .h(px(HEAD_HEIGHT))
                     .px(px(ROW_INSET))
                     .flex_none()
                     .rounded(px(ROW_RADIUS))
+                    .border_1()
+                    .border_color(if focused {
+                        colours.card.focus
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
                     .bg(if self.is_hovered("ask-picker-add-key") {
                         theme::fill_3(t.light)
                     } else {
@@ -684,10 +855,7 @@ impl AskView {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(t.text_primary)
                     .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
-                        guard("ask picker add key", || {
-                            view.close_picker(window, cx);
-                            view.brain.open_settings(Some(SETTINGS_KEYS.to_string()));
-                        })
+                        guard("ask picker add key", || view.manage_keys(window, cx))
                     }))
                     .child(words::add_a_key()),
             )
@@ -743,13 +911,6 @@ impl AskView {
         let t = self.tokens;
         let colours = theme::colours_of(&self.look);
         let pickable = row.offer.pickable;
-        let second: Vec<String> = [
-            row.offer.default.then(words::default_mark),
-            (!row.offer.detail.is_empty()).then(|| row.offer.detail.clone()),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
         let name = SharedString::from(format!("{}, {}", row.offer.name, row.offer.label));
         let key = SharedString::from(format!("ask-picker-row-{at}"));
         let hovered = self.is_hovered(&key);
@@ -767,7 +928,6 @@ impl AskView {
             .flex_col()
             .justify_center()
             .gap(px(LINE_GAP))
-            .when(!pickable, |row| row.opacity(DIMMED))
             .when(highlighted, |row| row.bg(colours.selected))
             .when(pickable && !highlighted && hovered, |row| row.bg(theme::fill_1(t.light)))
             .on_hover(cx.listener(move |view, over: &bool, _, cx| {
@@ -789,13 +949,22 @@ impl AskView {
                     .gap(px(ITEM_GAP))
                     .child(
                         div()
-                            .flex_1()
                             .min_w_0()
                             .truncate()
                             .text_size(px(NAME_TEXT))
-                            .text_color(t.text_primary)
+                            .text_color(if pickable { t.text_primary } else { t.text_muted })
                             .child(row.offer.name.clone()),
                     )
+                    .when(row.offer.default, |line| {
+                        line.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(SMALL_TEXT))
+                                .text_color(t.text_muted)
+                                .child(DEFAULT_MARK),
+                        )
+                    })
+                    .child(div().flex_1())
                     .child(
                         div()
                             .flex_none()
@@ -804,14 +973,16 @@ impl AskView {
                             .child(row.offer.label.clone()),
                     ),
             )
-            .child(
-                div()
-                    .w_full()
-                    .truncate()
-                    .text_size(px(SMALL_TEXT))
-                    .text_color(t.text_muted)
-                    .child(second.join(" \u{b7} ")),
-            )
+            .when(!row.offer.detail.is_empty(), |row_el| {
+                row_el.child(
+                    div()
+                        .w_full()
+                        .truncate()
+                        .text_size(px(SMALL_TEXT))
+                        .text_color(t.text_muted)
+                        .child(row.offer.detail.clone()),
+                )
+            })
             .into_any_element()
     }
 }

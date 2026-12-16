@@ -12,9 +12,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use flashrail_core::ai::approval::{AiAsking, Asking};
+use flashrail_core::ai::catalog::offers::{self, OfferInputs};
 use flashrail_core::ai::catalog::{
-    words, Access, Choice, ChoiceGroup, Choices, Fix, FixAction, Group, Health, ModelOffer,
-    PlanChoice, Service, Standing, Tone, Who, SETTINGS_KEYS,
+    plans, words, Access, Choice, ChoiceGroup, Choices, Fix, FixAction, Group, Health, KeyFacts,
+    ListedModel, Listing, ModelOffer, PlanChoice, Service, Standing, Tone, Verdict, Who,
+    SETTINGS_KEYS,
 };
 use flashrail_core::ai::chat::{
     AiDone, AiSaid, AiUsed, AiUsing, Finished, Spent, Step, Summary, Turn, Used,
@@ -527,6 +529,7 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                 let _ = a_win.update(cx, |_, _, cx| {
                     a_view.update(cx, |v: &mut AskView, cx| {
                         v.conversations = health_rows("c2");
+                        v.turns = plain_turns();
                         cx.notify();
                     });
                 });
@@ -540,11 +543,15 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                         v.conversations = health_rows("");
                         v.turns.clear();
                         v.spent = Spent::default();
-                        v.ready.standing = Some(shot_standing(
-                            Health::Retired,
-                            "Gemini 2.5 Pro",
-                            true,
-                        ));
+                        v.ready = Ready {
+                            ready: true,
+                            id: "google".into(),
+                            name: Service::Google.name().into(),
+                            model: "gemini-2.5-pro".into(),
+                            kind: "key".into(),
+                            standing: Some(shot_standing(Health::Retired, "Gemini 2.5 Pro", true)),
+                            ..Ready::default()
+                        };
                         cx.notify();
                     });
                 });
@@ -614,7 +621,7 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                 record(a_hwnd, "07o_ask_add_key_checking_dark");
                 let _ = a_win.update(cx, |_, window, cx| {
                     a_view.update(cx, |v: &mut AskView, cx| {
-                        v.press_banner(1, window, cx);
+                        v.press_banner(2, window, cx);
                         v.compose("", window, cx);
                     });
                 });
@@ -1117,39 +1124,86 @@ fn shot_offer(id: &str, name: &str, label: String, cost: Option<f64>, pickable: 
     }
 }
 
+/// The offers the core builds for a key of `service` from `listed`, its default `model`, as the
+/// picker lists them (nothing that cannot chat).
+fn built_offers(id: &str, service: Service, model: &str, listed: &[(&str, &str)]) -> Vec<ModelOffer> {
+    let mut provider = flashrail_core::ai::provider::KNOWN
+        .iter()
+        .find(|known| known.id == id)
+        .map(|known| known.provider())
+        .unwrap_or_default();
+    provider.api_key = "x".repeat(39);
+    provider.model = model.to_string();
+    let listing = Listing {
+        models: listed
+            .iter()
+            .map(|(id, name)| ListedModel {
+                id: (*id).to_string(),
+                name: (*name).to_string(),
+                chat: match service {
+                    Service::Google => plans::google_chats(id),
+                    Service::OpenAi => plans::openai_chats(id),
+                    _ => true,
+                },
+                ..ListedModel::default()
+            })
+            .collect(),
+        ..Listing::default()
+    };
+    let facts = KeyFacts {
+        verdict: Some(Verdict::Accepted),
+        listing: Some(listing.clone()),
+        ..KeyFacts::default()
+    };
+    offers::build(&OfferInputs {
+        service,
+        provider: &provider,
+        listing: &listing,
+        facts: Some(&facts),
+        usage: None,
+        today: flashrail_core::dates::today(),
+    })
+    .into_iter()
+    .filter(|offer| offer.group != Group::NotForChat)
+    .collect()
+}
+
 /// What the picker offers two keys; `many` lists enough Google versions to bring the search.
 fn shot_choices(many: bool) -> Choices {
-    let mut flash = shot_offer(
-        "gemini-3.8-flash",
-        "Gemini 3.8 Flash",
-        words::free_or_paid(),
-        Some(0.005),
-        true,
-    );
-    flash.default = true;
-    let mut google = vec![
-        flash.clone(),
-        shot_offer("gemini-3.8-pro", "Gemini 3.8 Pro", words::paid_only(Some(0.02)), Some(0.02), true),
-        shot_offer("gemini-3.8-flash-lite", "Gemini 3.8 Flash-Lite", words::free_or_paid(), Some(0.001), true),
-        shot_offer("gemini-2.5-pro", "Gemini 2.5 Pro", words::retired(), None, false),
+    let mut listed = vec![
+        ("gemini-3.8-flash", "Gemini 3.8 Flash"),
+        ("gemini-3.8-pro", "Gemini 3.8 Pro"),
+        ("gemini-3.8-flash-lite", "Gemini 3.8 Flash-Lite"),
+        ("gemini-2.5-pro", "Gemini 2.5 Pro"),
     ];
     if many {
-        for (id, name) in [
-            ("gemini-3.8-flash-preview", "Gemini 3.8 Flash Preview"),
-            ("gemini-3.7-flash", "Gemini 3.7 Flash"),
-            ("gemini-3.7-pro", "Gemini 3.7 Pro"),
-            ("gemini-3.5-flash", "Gemini 3.5 Flash"),
-            ("gemini-3.5-pro", "Gemini 3.5 Pro"),
-            ("gemini-3.0-flash", "Gemini 3.0 Flash"),
-        ] {
-            google.push(shot_offer(id, name, words::free_or_paid(), Some(0.004), true));
-        }
+        listed.extend([
+            ("gemini-3-flash-preview", "Gemini 3 Flash Preview"),
+            ("gemini-3.6-flash", "Gemini 3.6 Flash"),
+            ("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"),
+            ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+            ("gemini-4-carbon", "Gemini 4 Carbon"),
+            ("gemini-4-neon", "Gemini 4 Neon"),
+            ("gemma-4", "Gemma 4"),
+        ]);
     }
-    Choices {
-        recent: vec![Choice {
+    let google = built_offers("google", Service::Google, "gemini-3.8-flash", &listed);
+    let openai = built_offers(
+        "openai",
+        Service::OpenAi,
+        "gpt-6-luna",
+        &[("gpt-6-luna", "GPT-6 Luna"), ("gpt-5.4-mini", "GPT-5.4 mini")],
+    );
+    let recent = google
+        .iter()
+        .find(|offer| offer.default)
+        .cloned()
+        .map(|offer| Choice {
             provider_id: "google".into(),
-            offer: flash,
-        }],
+            offer,
+        });
+    Choices {
+        recent: recent.into_iter().collect(),
         groups: vec![
             ChoiceGroup {
                 provider_id: "google".into(),
@@ -1163,7 +1217,7 @@ fn shot_choices(many: bool) -> Choices {
                 name: Service::OpenAi.name().into(),
                 tail: "m2Fd".into(),
                 status: "Works".into(),
-                offers: vec![shot_offer("gpt-5.2", "GPT-5.2", words::paid_only(Some(0.03)), Some(0.03), true)],
+                offers: openai,
             },
         ],
         footer: words::footer_this_chat(),
@@ -1188,6 +1242,24 @@ fn shot_empty_choices() -> Choices {
         footer: words::footer_this_chat(),
         empty: Some(words::nothing_pickable()),
     }
+}
+
+/// A short exchange in ordinary sentences, for a conversation shown under its banner.
+fn plain_turns() -> Vec<Turn> {
+    vec![
+        Turn {
+            role: "user".into(),
+            text: "Why does a maximized window report bounds past the screen edge?".into(),
+            attachments: Vec::new(),
+            parts: Vec::new(),
+        },
+        Turn {
+            role: "assistant".into(),
+            text: "Windows keeps an invisible resize border around the frame, and GetWindowRect counts it. Ask DWM for the extended frame bounds instead and you get the edges you see.".into(),
+            attachments: Vec::new(),
+            parts: Vec::new(),
+        },
+    ]
 }
 
 fn sample_turns() -> Vec<Turn> {

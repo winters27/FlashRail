@@ -8,12 +8,13 @@ use std::time::Duration;
 use flashrail_core::ai::catalog::recognize::Screened;
 use flashrail_core::ai::catalog::{words, FixAction, Health, KeyButton, KeyCheck, Standing, Verdict};
 use flashrail_core::launcher::hint;
+use gpui_kit::base::input::Paste;
 use gpui_kit::{
     anchored, deferred, div, point, prelude::*, px, Anchor, AnyElement, Bounds, ClickEvent,
     Context, Focusable, FontWeight, KeystrokeEvent, Pixels, Role, SharedString, Window,
 };
 
-use super::AskView;
+use super::{AskView, LABEL_TEXT, META_TEXT};
 use crate::ui::guard::{guard, polled};
 use crate::ui::launcher::{HINT_RADIUS, META_LINE, META_SIZE};
 use crate::ui::theme;
@@ -23,26 +24,29 @@ const PAD: f32 = 12.0;
 const GAP: f32 = 10.0;
 const BUTTON_GAP: f32 = 8.0;
 const GLYPH: f32 = 14.0;
-const WORDS_TEXT: f32 = 12.5;
 const WORDS_LINE: f32 = 18.0;
 const BUTTON_HEIGHT: f32 = 26.0;
 const BUTTON_RADIUS: f32 = 6.0;
 const BUTTON_PAD: f32 = 10.0;
-const BUTTON_TEXT: f32 = 11.5;
 const TIP_GAP: f32 = 6.0;
-const TIP_LINE_GAP: f32 = 2.0;
-const TIP_PRIORITY: usize = 40;
+const TIP_LINE_GAP: f32 = 6.0;
 const CHECKING_LONG: Duration = Duration::from_secs(4);
 const VERDICT_HOLDS: Duration = Duration::from_secs(6);
 const ADD_THIS_KEY: &str = "Add this key";
+const ADD_THESE_KEYS: &str = "Add these keys";
+const STOP_CHECKING: &str = "Stop checking";
 const EDIT_MESSAGE: &str = "Edit message";
 const CHECKING: &str = "Checking\u{2026}";
+const KEY_GLYPH: &str = "key";
+const WARNING_GLYPH: &str = "warning";
 
 /// What a banner button does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Press {
     Fix(FixAction),
     AddKey,
+    AddKeys,
+    StopChecking,
     EditMessage,
     Key(KeyButton),
 }
@@ -55,25 +59,53 @@ pub struct BannerButton {
     pub enabled: bool,
 }
 
-/// The banner above the composer: what it says and the buttons under the words.
+/// The banner above the composer: its glyph, its words (a line per key for several) and buttons.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Banner {
     pub words: String,
     pub buttons: Vec<BannerButton>,
+    pub glyph: Option<&'static str>,
 }
 
-/// Where Add this key stands.
+/// Where Add this key, or Add these keys, stands.
 pub(super) enum Check {
     Idle,
     Checking { long: bool },
     Done(KeyCheck),
+    DoneMany(Vec<KeyCheck>),
 }
 
-/// A message held back because it holds a key, and the check of that key.
+/// A message held back because it holds a key, whether that is all it holds, and its check.
 pub(super) struct Pasted {
     pub(super) screened: Screened,
+    pub(super) only_key: bool,
     pub(super) check: Check,
     pub(super) round: u64,
+}
+
+fn taken(check: &KeyCheck) -> bool {
+    check.saved || check.verdict == Verdict::AlreadyAdded
+}
+
+/// A standing as a banner: its sentence and a button per fix, the key glyph when no key is set.
+pub(super) fn standing_banner(standing: &Standing) -> Banner {
+    Banner {
+        words: standing.sentence.clone(),
+        buttons: standing
+            .fixes
+            .iter()
+            .map(|fix| BannerButton {
+                label: fix.label.clone(),
+                press: Press::Fix(fix.action.clone()),
+                enabled: true,
+            })
+            .collect(),
+        glyph: Some(if standing.health == Health::NoKey {
+            KEY_GLYPH
+        } else {
+            WARNING_GLYPH
+        }),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -88,6 +120,7 @@ enum KeyMode {
 pub(super) enum TipOn {
     Chip,
     Tally,
+    Fix(usize),
 }
 
 impl Pasted {
@@ -106,11 +139,24 @@ impl Pasted {
         match &self.check {
             Check::Idle if self.screened.several => Banner {
                 words: self.screened.words.clone(),
-                buttons: vec![edit],
+                buttons: vec![
+                    BannerButton {
+                        label: ADD_THESE_KEYS.to_string(),
+                        press: Press::AddKeys,
+                        enabled: true,
+                    },
+                    edit,
+                ],
+                glyph: Some(KEY_GLYPH),
             },
             Check::Idle => Banner {
-                words: self.screened.words.clone(),
+                words: if self.only_key {
+                    words::pasted_key_offer(service)
+                } else {
+                    self.screened.words.clone()
+                },
                 buttons: vec![add(ADD_THIS_KEY, true), edit],
+                glyph: Some(KEY_GLYPH),
             },
             Check::Checking { long } => Banner {
                 words: if *long {
@@ -118,11 +164,21 @@ impl Pasted {
                 } else {
                     words::checking(service)
                 },
-                buttons: vec![add(CHECKING, false), edit],
+                buttons: vec![
+                    add(CHECKING, false),
+                    BannerButton {
+                        label: STOP_CHECKING.to_string(),
+                        press: Press::StopChecking,
+                        enabled: true,
+                    },
+                    edit,
+                ],
+                glyph: None,
             },
-            Check::Done(check) if check.saved || check.verdict == Verdict::AlreadyAdded => Banner {
+            Check::Done(check) if taken(check) => Banner {
                 words: check.words.clone(),
                 buttons: Vec::new(),
+                glyph: Some(KEY_GLYPH),
             },
             Check::Done(check) => Banner {
                 words: check.words.clone(),
@@ -137,7 +193,20 @@ impl Pasted {
                     })
                     .chain(std::iter::once(edit))
                     .collect(),
+                glyph: Some(WARNING_GLYPH),
             },
+            Check::DoneMany(checks) => {
+                let any = checks.iter().any(taken);
+                Banner {
+                    words: checks
+                        .iter()
+                        .map(|check| check.words.clone())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    buttons: if any { Vec::new() } else { vec![edit] },
+                    glyph: Some(if any { KEY_GLYPH } else { WARNING_GLYPH }),
+                }
+            }
         }
     }
 }
@@ -147,7 +216,7 @@ impl AskView {
     /// none is open or the open one follows the default. Nothing when it works, or in the
     /// launcher.
     pub(super) fn banner_standing(&self) -> Option<&Standing> {
-        if self.embedded {
+        if self.embedded || self.shows_setup() {
             return None;
         }
         let standing = match self.open_summary().and_then(|summary| summary.who.as_ref()) {
@@ -166,19 +235,14 @@ impl AskView {
         if let Some(pasted) = &self.pasted {
             return Some(pasted.banner());
         }
-        let standing = self.banner_standing()?;
-        Some(Banner {
-            words: standing.sentence.clone(),
-            buttons: standing
-                .fixes
-                .iter()
-                .map(|fix| BannerButton {
-                    label: fix.label.clone(),
-                    press: Press::Fix(fix.action.clone()),
-                    enabled: true,
-                })
-                .collect(),
-        })
+        self.banner_standing().map(standing_banner)
+    }
+
+    /// Whether the health banner speaks of the default for new chats rather than this chat.
+    pub(super) fn banner_for_default(&self) -> bool {
+        self.open_summary()
+            .and_then(|summary| summary.who.as_ref())
+            .is_none_or(|who| who.follows_default)
     }
 
     /// Which banner button has the keyboard.
@@ -189,13 +253,39 @@ impl AskView {
     }
 
     /// Holds a message that carries a key back: the banner says so and offers to add it.
-    pub(super) fn hold_pasted(&mut self, screened: Screened) {
+    pub(super) fn hold_pasted(&mut self, screened: Screened, only_key: bool) {
         self.key_rounds = self.key_rounds.wrapping_add(1);
         self.pasted = Some(Pasted {
             screened,
+            only_key,
             check: Check::Idle,
             round: self.key_rounds,
         });
+    }
+
+    fn take_key_out(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).value().to_string();
+        if !text.contains(key) {
+            return;
+        }
+        let spaced = format!(" {key}");
+        let rest = if text.contains(&spaced) {
+            text.replacen(&spaced, "", 1)
+        } else {
+            text.replacen(key, "", 1)
+        };
+        let rest = rest.trim().to_string();
+        self.composer
+            .update(cx, |input, cx| input.set_value(rest, window, cx));
+    }
+
+    fn select_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).value().to_string();
+        if let Some(start) = text.find(key) {
+            self.composer.update(cx, |input, cx| {
+                input.set_selected_range(start..start + key.len(), cx)
+            });
+        }
     }
 
     /// Presses banner button `at`; the keyboard then goes back to the composer.
@@ -210,19 +300,24 @@ impl AskView {
             return;
         }
         let opens_picker = button.press == Press::Fix(FixAction::OpenPicker);
+        let mut select = None;
         match button.press {
             Press::Fix(action) => self.run_fix(action, window, cx),
             Press::AddKey | Press::Key(KeyButton::CheckAgain) => {
                 self.check_pasted(KeyMode::Add, window, cx)
             }
+            Press::AddKeys => self.check_pasted_keys(window, cx),
+            Press::StopChecking => self.stop_checking(),
             Press::Key(KeyButton::Replace) => self.check_pasted(KeyMode::Replace, window, cx),
             Press::Key(KeyButton::SaveAnyway) => self.check_pasted(KeyMode::Unchecked, window, cx),
             Press::Key(KeyButton::KeepOld) => {
-                self.pasted = None;
-                self.composer
-                    .update(cx, |input, cx| input.set_value("", window, cx));
+                if let Some(pasted) = self.pasted.take() {
+                    self.take_key_out(&pasted.screened.key, window, cx);
+                }
             }
-            Press::EditMessage => self.pasted = None,
+            Press::EditMessage => {
+                select = self.pasted.take().map(|pasted| pasted.screened.key);
+            }
             Press::Key(
                 KeyButton::ChooseService | KeyButton::OpenChat | KeyButton::UseForNewChats { .. },
             ) => {}
@@ -230,10 +325,30 @@ impl AskView {
         if !opens_picker {
             self.composer.update(cx, |input, cx| input.focus(window, cx));
         }
+        if let Some(key) = select {
+            self.select_key(&key, cx);
+        }
         cx.notify();
     }
 
-    fn run_fix(&mut self, action: FixAction, window: &mut Window, cx: &mut Context<Self>) {
+    fn stop_checking(&mut self) {
+        let checking = self
+            .pasted
+            .as_ref()
+            .is_some_and(|pasted| matches!(pasted.check, Check::Checking { .. }));
+        if !checking {
+            return;
+        }
+        self.brain.ai_cancel_key_check();
+        self.key_rounds = self.key_rounds.wrapping_add(1);
+        let round = self.key_rounds;
+        if let Some(pasted) = self.pasted.as_mut() {
+            pasted.check = Check::Idle;
+            pasted.round = round;
+        }
+    }
+
+    pub(super) fn run_fix(&mut self, action: FixAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             FixAction::Switch { provider, model } => self.fix_to(provider, model, cx),
             FixAction::SetDefault { provider, model } => {
@@ -257,7 +372,8 @@ impl AskView {
             }
             FixAction::OpenPicker => {
                 if self.picker.is_none() {
-                    self.toggle_picker(false, window, cx);
+                    let for_default = self.banner_for_default();
+                    self.open_picker(false, for_default, window, cx);
                 }
             }
             FixAction::OpenSettings { section } => self.brain.open_settings(Some(section)),
@@ -302,6 +418,56 @@ impl AskView {
             KeyMode::Replace => self.brain.ai_add_key(key, service, true),
             KeyMode::Unchecked => self.brain.ai_add_key_unchecked(key, service),
         };
+        self.say_when_slow(round, cx);
+        cx.spawn_in(window, async move |view, cx| {
+            polled("ask key check", async move {
+                let check = answer.await;
+                let _ = view.update_in(cx, |view, window, cx| {
+                    view.key_checked(round, check, window, cx)
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    fn check_pasted_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ready = self
+            .pasted
+            .as_ref()
+            .is_some_and(|pasted| !matches!(pasted.check, Check::Checking { .. }));
+        if !ready {
+            return;
+        }
+        self.key_rounds = self.key_rounds.wrapping_add(1);
+        let round = self.key_rounds;
+        let Some(pasted) = self.pasted.as_mut() else {
+            return;
+        };
+        pasted.check = Check::Checking { long: false };
+        pasted.round = round;
+        let keys = pasted
+            .screened
+            .keys
+            .iter()
+            .map(|(_, key)| key.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let answer = self.brain.ai_add_keys(keys);
+        self.say_when_slow(round, cx);
+        cx.spawn_in(window, async move |view, cx| {
+            polled("ask keys check", async move {
+                let checks = answer.await;
+                let _ = view.update_in(cx, |view, window, cx| {
+                    view.keys_checked(round, checks, window, cx)
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    fn say_when_slow(&mut self, round: u64, cx: &mut Context<Self>) {
         cx.spawn(async move |view, cx| {
             polled("ask key check is slow", async move {
                 cx.background_executor().timer(CHECKING_LONG).await;
@@ -312,16 +478,6 @@ impl AskView {
                             cx.notify();
                         }
                     }
-                });
-            })
-            .await
-        })
-        .detach();
-        cx.spawn_in(window, async move |view, cx| {
-            polled("ask key check", async move {
-                let check = answer.await;
-                let _ = view.update_in(cx, |view, window, cx| {
-                    view.key_checked(round, check, window, cx)
                 });
             })
             .await
@@ -338,31 +494,62 @@ impl AskView {
             cx.notify();
             return;
         }
-        let taken = check.saved || check.verdict == Verdict::AlreadyAdded;
+        let key = pasted.screened.key.clone();
+        let saved = taken(&check);
         pasted.check = Check::Done(check);
-        if taken {
-            self.composer
-                .update(cx, |input, cx| input.set_value("", window, cx));
+        if saved {
+            self.take_key_out(&key, window, cx);
             self.refresh_ready(cx);
-            cx.spawn(async move |view, cx| {
-                polled("ask key verdict", async move {
-                    cx.background_executor().timer(VERDICT_HOLDS).await;
-                    let _ = view.update(cx, |view, cx| {
-                        if view.pasted.as_ref().is_some_and(|pasted| pasted.round == round) {
-                            view.pasted = None;
-                            cx.notify();
-                        }
-                    });
-                })
-                .await
-            })
-            .detach();
+            self.hold_verdict(round, cx);
         }
         cx.notify();
     }
 
+    fn keys_checked(
+        &mut self,
+        round: u64,
+        checks: Vec<KeyCheck>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pasted) = self.pasted.as_mut().filter(|pasted| pasted.round == round) else {
+            return;
+        };
+        let saved: Vec<String> = checks
+            .iter()
+            .zip(&pasted.screened.keys)
+            .filter(|(check, _)| taken(check))
+            .map(|(_, (_, key))| key.clone())
+            .collect();
+        pasted.check = Check::DoneMany(checks);
+        if !saved.is_empty() {
+            for key in &saved {
+                self.take_key_out(key, window, cx);
+            }
+            self.refresh_ready(cx);
+            self.hold_verdict(round, cx);
+        }
+        cx.notify();
+    }
+
+    fn hold_verdict(&mut self, round: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |view, cx| {
+            polled("ask key verdict", async move {
+                cx.background_executor().timer(VERDICT_HOLDS).await;
+                let _ = view.update(cx, |view, cx| {
+                    if view.pasted.as_ref().is_some_and(|pasted| pasted.round == round) {
+                        view.pasted = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
     /// A printable key pressed on a banner button is typed into the composer, which takes the
-    /// keyboard; Space and Enter stay the button's.
+    /// keyboard, and Ctrl+V or Shift+Insert pastes there; Space and Enter stay the button's.
     pub(super) fn typed_on_banner(
         &mut self,
         event: &KeystrokeEvent,
@@ -370,6 +557,19 @@ impl AskView {
         cx: &mut Context<Self>,
     ) -> bool {
         let mods = &event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        let pastes = (mods.control && !mods.shift && !mods.alt && !mods.platform && key == "v")
+            || (mods.shift && !mods.control && !mods.alt && !mods.platform && key == "insert");
+        if pastes {
+            if self.banner_focused(window).is_none() {
+                return false;
+            }
+            let composer = self.composer.read(cx).focus_handle(cx);
+            window.focus(&composer, cx);
+            window.defer(cx, |window, cx| window.dispatch_action(Box::new(Paste), cx));
+            cx.notify();
+            return true;
+        }
         if mods.control || mods.alt || mods.platform {
             return false;
         }
@@ -440,8 +640,8 @@ impl AskView {
         }
     }
 
-    /// The banner: the warning glyph, its words, and its buttons, each reachable by the
-    /// keyboard in order.
+    /// The banner: its glyph, its words, and its buttons, each reachable by the keyboard in
+    /// order.
     pub(super) fn render_banner(
         &self,
         banner: &Banner,
@@ -450,13 +650,15 @@ impl AskView {
     ) -> AnyElement {
         let t = self.tokens;
         let colours = theme::colours_of(&self.look);
-        let glyph = crate::ui::extension::icon::render_phosphor_mark(
-            "warning",
-            GLYPH,
-            t.text_secondary,
-            t.light,
-            &mut self.icons.borrow_mut(),
-        );
+        let glyph = banner.glyph.and_then(|mark| {
+            crate::ui::extension::icon::render_phosphor_mark(
+                mark,
+                GLYPH,
+                t.text_secondary,
+                t.light,
+                &mut self.icons.borrow_mut(),
+            )
+        });
         let mut row = div().flex().flex_wrap().gap(px(BUTTON_GAP));
         for (at, button) in banner.buttons.iter().enumerate() {
             let handle = self.banner_focus.get(at).cloned();
@@ -483,7 +685,7 @@ impl AskView {
                 }))
                 .flex()
                 .items_center()
-                .text_size(px(BUTTON_TEXT))
+                .text_size(px(LABEL_TEXT))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if enabled { t.text_primary } else { t.text_muted })
                 .border_1()
@@ -528,10 +730,12 @@ impl AskView {
                     .child(
                         div()
                             .debug_selector(|| "ask-banner-words".to_string())
-                            .text_size(px(WORDS_TEXT))
+                            .flex()
+                            .flex_col()
+                            .text_size(px(META_TEXT))
                             .line_height(px(WORDS_LINE))
                             .text_color(t.text_primary)
-                            .child(banner.words.clone()),
+                            .children(banner.words.lines().map(|line| div().child(line.to_string()))),
                     )
                     .when(!banner.buttons.is_empty(), |words| words.child(row)),
             )
@@ -588,10 +792,13 @@ impl AskView {
         selector: &'static str,
         opener: Bounds<Pixels>,
         right: bool,
+        window: &Window,
     ) -> AnyElement {
         let colours = theme::colours_of(&self.look);
         let glaze = colours.glaze;
-        let depth = lines.len() as f32 * META_LINE + 2.0 * hint::INSET_Y;
+        let gaps = lines.len().saturating_sub(1) as f32 * TIP_LINE_GAP;
+        let tall: f32 = lines.iter().map(|line| paragraph_height(line, window)).sum();
+        let depth = tall + gaps + 2.0 * hint::INSET_Y;
         let wraps = lines.len() > 1;
         let card = crate::ui::glaze::face(glaze.card, HINT_RADIUS, div())
             .debug_selector(move || selector.to_string())
@@ -629,7 +836,26 @@ impl AskView {
                 .snap_to_window()
                 .child(card),
         )
-        .with_priority(TIP_PRIORITY)
+        .with_priority(theme::LAYER_TIP)
         .into_any_element()
     }
+}
+
+fn paragraph_height(text: &str, window: &Window) -> f32 {
+    let run = window.text_style().to_run(text.len());
+    window
+        .text_system()
+        .shape_text(
+            SharedString::from(text.to_string()),
+            px(META_SIZE),
+            &[run],
+            Some(px(hint::MAX_WIDTH - 2.0 * hint::INSET_X)),
+            None,
+        )
+        .map_or(META_LINE, |shaped| {
+            shaped
+                .iter()
+                .map(|line| f32::from(line.size(px(META_LINE)).height))
+                .sum()
+        })
 }

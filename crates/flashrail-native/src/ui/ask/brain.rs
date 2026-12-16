@@ -68,6 +68,10 @@ pub trait AskBrain: Send + Sync + 'static {
     fn ai_add_key(&self, text: String, service: Option<Service>, replace: bool) -> Answer<KeyCheck>;
     /// Saves a key without checking it.
     fn ai_add_key_unchecked(&self, text: String, service: Option<Service>) -> Answer<KeyCheck>;
+    /// Checks each key in `text` in turn and saves those their services accept.
+    fn ai_add_keys(&self, text: String) -> Answer<Vec<KeyCheck>>;
+    /// Stops the key check running.
+    fn ai_cancel_key_check(&self);
     /// A surface that shows models opened.
     fn ai_surface_opened(&self, surface: Surface);
     /// The model new chats and Quick AI use.
@@ -309,6 +313,21 @@ impl AskBrain for CoreAskBrain {
         Box::pin(async move { work.await.ok().flatten().unwrap_or_else(stopped_check) })
     }
 
+    fn ai_add_keys(&self, text: String) -> Answer<Vec<KeyCheck>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_add_keys(core, text));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| vec![stopped_check()])
+        })
+    }
+
+    fn ai_cancel_key_check(&self) {
+        flashrail_core::commands::ai::ai_cancel_key_check(self.0);
+    }
+
     fn ai_surface_opened(&self, surface: Surface) {
         let core = self.0;
         drop(core.run(async move {
@@ -356,6 +375,8 @@ pub enum AskCall {
     Spending,
     AddKey(String, Option<Service>, bool),
     AddKeyUnchecked(String, Option<Service>),
+    AddKeys(String),
+    CancelKeyCheck,
     SurfaceOpened(Surface),
     SetDefault(String, String),
 }
@@ -372,6 +393,8 @@ pub struct FakeAskBrain {
     pub spending: Mutex<Spending>,
     /// What a key check answers.
     pub key_check: Mutex<KeyCheck>,
+    /// What a check of several keys answers.
+    pub key_checks: Mutex<Vec<KeyCheck>>,
     /// While set, a key check waits until a message arrives on it or it closes.
     pub key_check_held: Mutex<Option<async_channel::Receiver<()>>>,
     pub calls: Mutex<Vec<AskCall>>,
@@ -400,6 +423,7 @@ impl Default for FakeAskBrain {
             choices: Mutex::new(Choices::default()),
             spending: Mutex::new(Spending::default()),
             key_check: Mutex::new(KeyCheck::default()),
+            key_checks: Mutex::new(Vec::new()),
             key_check_held: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
             bus: Bus::new(),
@@ -631,6 +655,20 @@ impl AskBrain for FakeAskBrain {
     fn ai_add_key_unchecked(&self, text: String, service: Option<Service>) -> Answer<KeyCheck> {
         self.record(AskCall::AddKeyUnchecked(text, service));
         self.checked()
+    }
+
+    fn ai_add_keys(&self, text: String) -> Answer<Vec<KeyCheck>> {
+        self.record(AskCall::AddKeys(text));
+        let checks = self
+            .key_checks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(checks))
+    }
+
+    fn ai_cancel_key_check(&self) {
+        self.record(AskCall::CancelKeyCheck);
     }
 
     fn ai_surface_opened(&self, surface: Surface) {

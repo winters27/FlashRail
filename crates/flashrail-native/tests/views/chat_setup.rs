@@ -8,7 +8,7 @@ use flashrail_core::ai::catalog::{
     words, Access, ChoiceGroup, Choices, Fix, FixAction, Group, Health, KeyCheck, ModelOffer,
     PlanChoice, Service, Spending, Standing, Tone, Verdict, Who,
 };
-use flashrail_core::ai::chat::{AiSaid, Finished, Summary, Turn};
+use flashrail_core::ai::chat::{AiDone, AiSaid, Finished, Summary, Turn};
 use flashrail_core::commands::ai::AskOpen;
 use flashrail_core::launcher::chip::Asker;
 use flashrail_core::presenter::Look;
@@ -385,10 +385,10 @@ fn a_key_in_the_composer_is_never_sent(cx: &mut TestAppContext) {
     assert_eq!(banner_labels(&view, vcx), ["Add this key", "Edit message"]);
 }
 
-/// Add this key checks the key; once it is saved the composer empties and the verdict shows for
-/// a while.
+/// Add this key checks the key; once it is saved the key alone leaves the composer and the
+/// verdict shows for a while.
 #[gpui::test]
-fn add_this_key_clears_the_composer_on_saved(cx: &mut TestAppContext) {
+fn add_this_key_takes_only_the_key_out_of_the_composer(cx: &mut TestAppContext) {
     let (view, vcx, fake) = open(cx, |fake| {
         *fake.key_check.lock().unwrap() = KeyCheck {
             service: Some(Service::Google),
@@ -399,13 +399,13 @@ fn add_this_key_clears_the_composer_on_saved(cx: &mut TestAppContext) {
         };
     });
     let key = google_key('x');
-    compose(&view, vcx, &key);
+    compose(&view, vcx, &format!("my key is {key}"));
     press(vcx, "enter");
     click(vcx, "ask-banner-btn-0");
     assert!(fake
         .calls()
         .contains(&AskCall::AddKey(key.clone(), Some(Service::Google), false)));
-    assert_eq!(composer_text(&view, vcx), "");
+    assert_eq!(composer_text(&view, vcx), "my key is");
     assert_eq!(banner_words(&view, vcx).as_deref(), Some("Google accepted this key."));
     assert!(sent(&fake).is_empty());
     vcx.executor().advance_clock(Duration::from_secs(7));
@@ -622,22 +622,25 @@ fn switching_mid_turn_says_to_wait(cx: &mut TestAppContext) {
         .any(|call| matches!(call, AskCall::Switch(..))));
 }
 
-/// With no key the banner says how to start and its first button has the keyboard; a key typed
-/// there lands in the composer, and sending it offers to add it.
+/// With no key the hero says how to start, with Get a Gemini key first and Add a key opening
+/// Settings at the keys, and no banner beside it; a key sent alone is offered to be added.
 #[gpui::test]
 fn a_first_timer_without_a_key_sees_how_to_start_and_a_pasted_key_offers_add(
     cx: &mut TestAppContext,
 ) {
     let (view, vcx, fake) = open(cx, no_key);
-    assert_eq!(banner_words(&view, vcx).as_deref(), Some("NoKey sentence"));
-    assert_eq!(banner_labels(&view, vcx), [words::get_a_gemini_key(), words::add_a_key()]);
-    assert_eq!(banner_focus(&view, vcx), Some(0));
+    let hero = view.read_with(vcx, |v, _| v.setup_hero()).expect("the setup hero");
+    assert_eq!(hero.words, "NoKey sentence");
+    let labels: Vec<String> = hero.buttons.into_iter().map(|button| button.label).collect();
+    assert_eq!(labels, [words::get_a_gemini_key(), words::add_a_key()]);
+    assert_eq!(banner_words(&view, vcx), None);
+    assert!(vcx.debug_bounds("ask-banner").is_none());
+    click(vcx, "ask-hero-btn-1");
+    assert!(fake.calls().contains(&AskCall::OpenSettings(Some("ai:keys".into()))));
     let key = google_key('x');
-    vcx.simulate_input(&key);
-    vcx.run_until_parked();
-    assert_eq!(composer_text(&view, vcx), key);
+    compose(&view, vcx, &key);
     press(vcx, "enter");
-    assert_eq!(banner_words(&view, vcx), Some(words::pasted_key(Service::Google)));
+    assert_eq!(banner_words(&view, vcx), Some(words::pasted_key_offer(Service::Google)));
     assert_eq!(banner_labels(&view, vcx), ["Add this key", "Edit message"]);
     assert!(sent(&fake).is_empty());
 }
@@ -785,15 +788,44 @@ fn add_this_key_waits_with_words_and_ignores_a_second_press(cx: &mut TestAppCont
     vcx.run_until_parked();
 }
 
-/// Two keys in one message: held back, with nothing to add.
+/// Two keys in one message: held back, Add these keys checks each, the banner says a line per
+/// key, and a key that was saved leaves the composer.
 #[gpui::test]
-fn two_keys_in_a_message_offer_no_add(cx: &mut TestAppContext) {
-    let (view, vcx, fake) = open(cx, |_| {});
-    compose(&view, vcx, &format!("{} and {}", google_key('x'), google_key('y')));
+fn two_keys_in_a_message_offer_to_add_each(cx: &mut TestAppContext) {
+    let second_words =
+        "Google accepted this key. To use it instead of your key ending x7Qa, add it on its own.";
+    let (view, vcx, fake) = open(cx, |fake| {
+        *fake.key_checks.lock().unwrap() = vec![
+            KeyCheck {
+                service: Some(Service::Google),
+                verdict: Verdict::Accepted,
+                words: "Google accepted this key.".into(),
+                saved: true,
+                ..KeyCheck::default()
+            },
+            KeyCheck {
+                service: Some(Service::Google),
+                verdict: Verdict::Accepted,
+                words: second_words.into(),
+                saved: false,
+                ..KeyCheck::default()
+            },
+        ];
+    });
+    let (first, second) = (google_key('x'), google_key('y'));
+    compose(&view, vcx, &format!("{first} and {second}"));
     press(vcx, "enter");
     assert!(sent(&fake).is_empty());
     assert_eq!(banner_words(&view, vcx), Some(words::pasted_keys()));
-    assert_eq!(banner_labels(&view, vcx), ["Edit message"]);
+    assert_eq!(banner_labels(&view, vcx), ["Add these keys", "Edit message"]);
+    click(vcx, "ask-banner-btn-0");
+    assert!(fake.calls().contains(&AskCall::AddKeys(format!("{first}\n{second}"))));
+    assert_eq!(
+        banner_words(&view, vcx),
+        Some(format!("Google accepted this key.\n{second_words}"))
+    );
+    assert_eq!(composer_text(&view, vcx), format!("and {second}"));
+    assert!(sent(&fake).is_empty());
 }
 
 /// A key asked from the launcher, first or as a follow-up, is never sent, and the launcher says
@@ -849,17 +881,21 @@ fn the_default_banner_sets_the_default(cx: &mut TestAppContext) {
         .any(|call| matches!(call, AskCall::Switch(..) | AskCall::Fix(..))));
 }
 
-/// Edit message takes the banner away and gives the composer back, its words untouched.
+/// Edit message takes the banner away and gives the composer back, its words untouched and the
+/// key selected.
 #[gpui::test]
 fn edit_message_keeps_the_text_and_focuses_the_composer(cx: &mut TestAppContext) {
     let (view, vcx, _) = open(cx, |_| {});
-    let text = format!("use {}", google_key('x'));
+    let key = google_key('x');
+    let text = format!("use {key}");
     compose(&view, vcx, &text);
     press(vcx, "enter");
     click(vcx, "ask-banner-btn-1");
     assert_eq!(banner_words(&view, vcx), None);
     assert_eq!(composer_text(&view, vcx), text);
     assert!(composer_focused(&view, vcx));
+    let selected = view.read_with(vcx, |v, cx| v.composer_selection(cx));
+    assert_eq!(selected, 4..4 + key.len(), "the key is selected");
 }
 
 /// The arrows pass over a model its key cannot use.
@@ -906,12 +942,304 @@ fn an_approval_card_closes_the_picker(cx: &mut TestAppContext) {
     assert!(!picker_open(&view, vcx), "the picker does not open over a card");
 }
 
-/// A letter typed on a banner button goes into the composer.
+fn blocked_chat(fake: &FakeAskBrain) {
+    one_open_chat(fake, standing(Health::KeyRemoved, true, fixes()));
+}
+
+/// A letter typed on a banner button is typed into the composer.
 #[gpui::test]
-fn a_typed_key_on_a_banner_button_lands_in_the_composer(cx: &mut TestAppContext) {
-    let (view, vcx, _) = open(cx, no_key);
+fn a_letter_on_a_banner_button_is_typed_into_the_composer(cx: &mut TestAppContext) {
+    let (view, vcx, _) = open(cx, blocked_chat);
     assert_eq!(banner_focus(&view, vcx), Some(0));
     press(vcx, "h");
     assert_eq!(composer_text(&view, vcx), "h");
     assert!(composer_focused(&view, vcx));
+}
+
+/// Ctrl+V on a banner button pastes into the composer, which takes the keyboard; so does
+/// Shift+Insert.
+#[gpui::test]
+fn a_paste_on_a_banner_button_lands_in_the_composer(cx: &mut TestAppContext) {
+    let (view, vcx, fake) = open(cx, blocked_chat);
+    assert_eq!(banner_focus(&view, vcx), Some(0));
+    vcx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("pasted words".into())));
+    press(vcx, "ctrl-v");
+    assert_eq!(composer_text(&view, vcx), "pasted words");
+    assert!(composer_focused(&view, vcx));
+    press(vcx, "enter");
+    assert!(sent(&fake).is_empty());
+    assert_eq!(banner_focus(&view, vcx), Some(0));
+    press(vcx, "shift-insert");
+    assert_eq!(composer_text(&view, vcx), "pasted wordspasted words");
+    assert!(composer_focused(&view, vcx));
+}
+
+/// Enter on a chat that cannot send puts the keyboard on the banner's first button.
+#[gpui::test]
+fn enter_on_a_blocked_chat_moves_to_the_banner(cx: &mut TestAppContext) {
+    let (view, vcx, fake) = open(cx, blocked_chat);
+    compose(&view, vcx, "still there?");
+    assert!(composer_focused(&view, vcx));
+    press(vcx, "enter");
+    assert!(sent(&fake).is_empty());
+    assert_eq!(banner_focus(&view, vcx), Some(0));
+}
+
+/// The picker opened from a banner about the default sets the default, and says so.
+#[gpui::test]
+fn the_picker_from_a_default_banner_sets_the_default(cx: &mut TestAppContext) {
+    let (view, vcx, fake) = open(cx, |fake| {
+        let mut follows = chat("c1", 10, true, works());
+        if let Some(who) = follows.who.as_mut() {
+            who.follows_default = true;
+        }
+        *fake.conversations.lock().unwrap() = vec![follows];
+        *fake.turns.lock().unwrap() = spoken();
+        *fake.choices.lock().unwrap() = three();
+        fake.ready.lock().unwrap().standing = Some(standing(Health::Retired, false, fixes()));
+    });
+    assert_eq!(banner_words(&view, vcx).as_deref(), Some("Retired sentence"));
+    click(vcx, "ask-banner-btn-1");
+    assert!(picker_open(&view, vcx));
+    assert!(fake.calls().contains(&AskCall::Choices(None)));
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.picker_footer()),
+        Some(words::footer_new_chat())
+    );
+    press(vcx, "enter");
+    assert!(fake
+        .calls()
+        .contains(&AskCall::Switch(None, "google".into(), "m-a".into())));
+}
+
+/// While Add this key checks, Stop checking ends the check and leaves the key to add again.
+#[gpui::test]
+fn stop_checking_ends_the_check_and_keeps_the_key(cx: &mut TestAppContext) {
+    let (gate, held) = async_channel::bounded::<()>(1);
+    let (view, vcx, fake) = open(cx, |fake| {
+        *fake.key_check_held.lock().unwrap() = Some(held);
+        *fake.key_check.lock().unwrap() = KeyCheck {
+            service: Some(Service::Google),
+            verdict: Verdict::Accepted,
+            words: "Google accepted this key.".into(),
+            saved: true,
+            ..KeyCheck::default()
+        };
+    });
+    let key = google_key('x');
+    compose(&view, vcx, &key);
+    press(vcx, "enter");
+    click(vcx, "ask-banner-btn-0");
+    assert_eq!(
+        banner_labels(&view, vcx),
+        ["Checking\u{2026}", "Stop checking", "Edit message"]
+    );
+    click(vcx, "ask-banner-btn-1");
+    assert!(fake.calls().contains(&AskCall::CancelKeyCheck));
+    assert_eq!(banner_labels(&view, vcx), ["Add this key", "Edit message"]);
+    let _ = gate.try_send(());
+    vcx.run_until_parked();
+    assert_eq!(banner_labels(&view, vcx), ["Add this key", "Edit message"]);
+    assert_eq!(composer_text(&view, vcx), key);
+}
+
+/// Without a search field, letters jump to the first model they start, and the typed start is
+/// forgotten after a second.
+#[gpui::test]
+fn picker_letters_jump_to_a_model(cx: &mut TestAppContext) {
+    let (view, vcx, _) = open(cx, |fake| {
+        *fake.choices.lock().unwrap() = choices(vec![
+            offer("m-a", "Alpha", true),
+            offer("m-b", "Beta", true),
+            offer("m-c", "Bravo", true),
+        ]);
+    });
+    press(vcx, "ctrl-m");
+    assert_eq!(highlighted(&view, vcx).as_deref(), Some("m-a"));
+    press(vcx, "b");
+    assert_eq!(highlighted(&view, vcx).as_deref(), Some("m-b"));
+    press(vcx, "r");
+    assert_eq!(highlighted(&view, vcx).as_deref(), Some("m-c"));
+    vcx.executor().advance_clock(Duration::from_millis(1100));
+    vcx.run_until_parked();
+    press(vcx, "a");
+    assert_eq!(highlighted(&view, vcx).as_deref(), Some("m-a"));
+}
+
+/// Tab walks the picker's search, its list and its footer link, and round again.
+#[gpui::test]
+fn tab_walks_the_picker(cx: &mut TestAppContext) {
+    let (view, vcx, fake) = open(cx, |fake| {
+        let offers: Vec<ModelOffer> = (0..11)
+            .map(|at| offer(&format!("m-{at}"), &format!("Model {at}"), true))
+            .collect();
+        *fake.choices.lock().unwrap() = choices(offers);
+    });
+    press(vcx, "ctrl-m");
+    let stop = |view: &Entity<AskView>, vcx: &mut VisualTestContext| {
+        let view = view.clone();
+        vcx.update(|window, cx| view.read(cx).picker_stop(window))
+    };
+    assert_eq!(stop(&view, vcx), Some("search"));
+    press(vcx, "tab");
+    assert_eq!(stop(&view, vcx), Some("list"));
+    press(vcx, "tab");
+    assert_eq!(stop(&view, vcx), Some("manage"));
+    press(vcx, "tab");
+    assert_eq!(stop(&view, vcx), Some("search"));
+    press(vcx, "shift-tab");
+    assert_eq!(stop(&view, vcx), Some("manage"));
+    press(vcx, "enter");
+    assert!(fake.calls().contains(&AskCall::OpenSettings(Some("ai:keys".into()))));
+    assert!(!picker_open(&view, vcx));
+}
+
+/// Resting on the rail's Fix shows what it does and its keys.
+#[gpui::test]
+fn the_rail_fix_says_its_keys(cx: &mut TestAppContext) {
+    let (_view, vcx, _) = open(cx, |fake| {
+        *fake.conversations.lock().unwrap() = vec![
+            chat("c1", 10, true, works()),
+            chat("c2", 20, false, standing(Health::Retired, false, fixes())),
+        ];
+    });
+    let at = vcx.debug_bounds("ask-fix-c2").expect("the Fix").center();
+    vcx.simulate_mouse_move(at, None, Modifiers::none());
+    vcx.run_until_parked();
+    drawn(vcx);
+    vcx.executor().advance_clock(Duration::from_millis(400));
+    vcx.run_until_parked();
+    drawn(vcx);
+    assert!(vcx.debug_bounds("ask-fix-tip").is_some());
+}
+
+/// The capsule says where an answer comes from only off a key, and the tally gives speed only
+/// for a model on this machine.
+#[gpui::test]
+fn place_and_speed_show_only_for_a_local_model(cx: &mut TestAppContext) {
+    let (view, vcx, fake) = open(cx, |fake| one_open_chat(fake, works()));
+    let spent = flashrail_core::ai::chat::Spent {
+        input: 900,
+        output: 340,
+        rate: Some(72.0),
+        answers: 1,
+        ..Default::default()
+    };
+    vcx.update(|_, cx| view.update(cx, |v, _| v.spent = spent));
+    assert_eq!(view.read_with(vcx, |v, _| v.place()), "");
+    assert!(!view.read_with(vcx, |v, _| v.tally()).iter().any(|part| part.contains("tok/s")));
+    assert!(!view
+        .read_with(vcx, |v, _| v.tally_card())
+        .contains(&words::speed(72.0)));
+
+    let mut local = chat("c1", 10, true, works());
+    if let Some(who) = local.who.as_mut() {
+        who.place = "on this PC".into();
+        who.local = true;
+    }
+    *fake.conversations.lock().unwrap() = vec![local];
+    changes(&view, vcx, Vec::new(), true);
+    assert_eq!(view.read_with(vcx, |v, _| v.place()), "on this PC");
+    assert!(view.read_with(vcx, |v, _| v.tally()).contains(&"72 tok/s".to_string()));
+    assert!(view
+        .read_with(vcx, |v, _| v.tally_card())
+        .contains(&words::speed(72.0)));
+}
+
+/// The trouble line steps aside only for the failed turn's own error: a later one shows.
+#[gpui::test]
+fn a_later_error_shows_beside_a_taught_banner(cx: &mut TestAppContext) {
+    let (view, vcx, fake) = open(cx, |fake| one_open_chat(fake, works()));
+    compose(&view, vcx, "a question");
+    press(vcx, "enter");
+    let mut taught = standing(
+        Health::NoCredit,
+        false,
+        vec![Fix {
+            label: "Add credit".into(),
+            action: FixAction::OpenUrl {
+                url: "https://example.com/billing".into(),
+            },
+        }],
+    );
+    taught.learned_at = Some(now() + 5);
+    *fake.conversations.lock().unwrap() = vec![chat("c1", 10, true, taught)];
+    changes(&view, vcx, vec![AskStreamEvent::Failed("Out of credit".into())], false);
+    assert!(vcx.debug_bounds("ask-error-banner").is_none());
+    *fake.open_url_result.lock().unwrap() = Err("The link did not open".into());
+    click(vcx, "ask-banner-btn-0");
+    assert!(vcx.debug_bounds("ask-error-banner").is_some());
+}
+
+/// The picker scrolls the row it opens on into view.
+#[gpui::test]
+fn the_picker_opens_on_its_row_in_view(cx: &mut TestAppContext) {
+    let (view, vcx, _) = open(cx, |fake| {
+        let mut current = chat("c1", 10, true, works());
+        if let Some(who) = current.who.as_mut() {
+            who.model = "m-29".into();
+        }
+        *fake.conversations.lock().unwrap() = vec![current];
+        *fake.turns.lock().unwrap() = spoken();
+        let offers: Vec<ModelOffer> = (0..30)
+            .map(|at| offer(&format!("m-{at}"), &format!("Model {at}"), true))
+            .collect();
+        *fake.choices.lock().unwrap() = choices(offers);
+    });
+    press(vcx, "ctrl-m");
+    drawn(vcx);
+    assert_eq!(highlighted(&view, vcx).as_deref(), Some("m-29"));
+    let card = vcx.debug_bounds("ask-picker").expect("the picker");
+    let row = vcx.debug_bounds("ask-picker-row-29").expect("the row");
+    assert!(
+        row.bottom() <= card.bottom() && row.top() >= card.top(),
+        "the row it opened on is out of view: {row:?} in {card:?}"
+    );
+}
+
+/// The picker's choices are read again when an answer ends.
+#[gpui::test]
+fn the_picker_reads_its_choices_again_at_turn_end(cx: &mut TestAppContext) {
+    let (view, vcx, fake) = open(cx, |fake| {
+        one_open_chat(fake, works());
+        *fake.choices.lock().unwrap() = three();
+    });
+    compose(&view, vcx, "a question");
+    press(vcx, "enter");
+    press(vcx, "ctrl-m");
+    let asked = |fake: &FakeAskBrain| {
+        fake.calls()
+            .iter()
+            .filter(|call| matches!(call, AskCall::Choices(_)))
+            .count()
+    };
+    let before = asked(&fake);
+    changes(&view, vcx, vec![AskStreamEvent::Done(Finished::default())], false);
+    assert!(asked(&fake) > before);
+}
+
+/// A key asked as a launcher follow-up is said once, on the status line, not on the answer's
+/// trouble line too.
+#[gpui::test]
+fn a_refused_launcher_follow_up_is_said_once(cx: &mut TestAppContext) {
+    let mut launcher = open_over(cx, launcher_brain(|_| {}));
+    launcher.typed("what is rust");
+    launcher.pressed("tab");
+    launcher.brain.fake_ask().bus.publish::<AiSaid>("Rust.".into());
+    launcher
+        .brain
+        .fake_ask()
+        .bus
+        .publish::<AiDone>(Finished::default());
+    launcher.cx.run_until_parked();
+    launcher.typed(&format!("my key {}", google_key('x')));
+    launcher.pressed("enter");
+    let status = launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.status().to_string());
+    assert_eq!(status, words::pasted_key(Service::Google));
+    let error = launcher.view.read_with(launcher.cx, |view, cx| {
+        view.answer_view().and_then(|answer| answer.read(cx).error.clone())
+    });
+    assert_eq!(error, None);
 }
