@@ -314,6 +314,44 @@ fn a_card_in_the_answer_takes_enter_once_settled_and_escape(cx: &mut TestAppCont
     assert!(in_answer(&mut launcher), "Escape on a card left the answer");
 }
 
+/// A card left up across a hide counts its settle again from the summon: the Enter that brings
+/// the launcher back to something else never allows it.
+#[gpui::test]
+fn a_card_settles_again_after_a_summon(cx: &mut TestAppContext) {
+    let mut launcher = open_over(cx, ready_brain());
+    asked(&mut launcher, QUESTION);
+    launcher
+        .brain
+        .fake_ask()
+        .bus
+        .publish::<AiAsking>(Some(Asking {
+            id: "ask:9".into(),
+            title: "Run PowerShell script".into(),
+            subject: "Get-Volume".into(),
+            touches: "Reads this machine's volume".into(),
+            instead: None,
+            lasting: None,
+        }));
+    launcher.cx.run_until_parked();
+    let view = launcher.view.clone();
+    launcher.cx.update(|_, cx| {
+        let answer = view.read(cx).answer_view().cloned();
+        if let Some(answer) = answer {
+            answer.update(cx, |answer, _| answer.mark_approval_settled_for_test());
+        }
+    });
+    hide(&mut launcher);
+    summon(&mut launcher);
+    launcher.pressed("enter");
+    assert!(
+        !ask_calls(&launcher)
+            .iter()
+            .any(|call| matches!(call, AskCall::Decide(..))),
+        "the first Enter after a summon allowed a card settled before the hide"
+    );
+    assert!(moment(&mut launcher).asking);
+}
+
 /// A hide keeps the answer for the next summon, its orb still while hidden.
 #[gpui::test]
 fn a_hide_keeps_the_answer_and_its_orb_rests(cx: &mut TestAppContext) {
@@ -342,8 +380,9 @@ fn reset_on_summon_lets_the_answer_go(cx: &mut TestAppContext) {
     let mut launcher = open_over(cx, brain);
     asked(&mut launcher, QUESTION);
     arrives(&mut launcher, ANSWER);
+    assert!(in_answer(&mut launcher));
     hide(&mut launcher);
     summon(&mut launcher);
-    assert!(!in_answer(&mut launcher));
+    assert!(!in_answer(&mut launcher), "a reset summon kept the answer");
     assert_eq!(hearing(&launcher), 0);
 }
