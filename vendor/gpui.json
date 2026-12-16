@@ -18,7 +18,8 @@
     "H15",
     "H16",
     "H17",
-    "H18"
+    "H18",
+    "H19"
   ],
   "crates": [
     {
@@ -651,18 +652,18 @@
         },
         "src/events.rs": {
           "pristine": "110f57879a626d2f09db307824b6cb47ad37765d873ca9203154eceb60190dfd",
-          "patched": "ba804583c57fd13e331131209ae658f21c5b5b52e74ea7f5ded550950b2acb7d"
+          "patched": "c3aece768f525d64e690b443d84969a818a91865c94d068d4e8ad1e45651165b"
         },
         "src/gpui_windows.rs": {
           "pristine": "75343c98433a942fa1f4a700592e11361edb9a236a5523fd9a6327523b0c9b6a",
-          "patched": "697bd4c247f25e47249deb95d0722f1f7fd53803866defa6b48acf17fa66ec7e"
+          "patched": "5d8ce72f1a103a05fa94b7ca9460c59b3d30e1069cd09afca873677c46c54588"
         },
         "src/keyboard.rs": {
           "pristine": "4e373ce1a3f23b6527b1abb3051b59c96d5cc2b0f777d4d4097dd27dd1673516"
         },
         "src/platform.rs": {
           "pristine": "2249e81cbdd101f26cafa43aa03fdaaa5d52dbf819d100f1592c472e5c2f39d0",
-          "patched": "59ced14c3917e744b199ad4c0d68ef120d31131b158871adcb7f5b6d4e82426d"
+          "patched": "e7d4626878337c7edc7d38aa065d4ecc6aa5178e20616fd72afa93ef8ec1eed1"
         },
         "src/shaders.hlsl": {
           "pristine": "16045fea900725fcd9cc349266207078c7fe774507d38ed0b5832a320c7c55c5",
@@ -1613,6 +1614,54 @@
       "kind": "replace",
       "old": "        let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, false) }?;\n",
       "new": "        // H18: the top of the window's two composition targets, so a window may lay Windows'\n        // host backdrop (a WinRT `DesktopWindowTarget`) in the bottom one, under what GPUI draws.\n        let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, true) }?;\n"
+    },
+    {
+      "id": "H19",
+      "crate": "gpui-pre-windows",
+      "file": "src/events.rs",
+      "kind": "replace",
+      "old": "pub(crate) const WM_GPUI_DISPLAYS_CHANGED: u32 = WM_USER + 10;\n",
+      "new": "pub(crate) const WM_GPUI_DISPLAYS_CHANGED: u32 = WM_USER + 10;\n/// H19: asks the platform window to trim the GPU driver's memory (`trim_gpu`).\npub(crate) const WM_GPUI_TRIM_GPU: u32 = WM_USER + 11;\n"
+    },
+    {
+      "id": "H19",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "        let handle = result?;\n",
+      "new": "        let handle = result?;\n        PLATFORM_WINDOW.store(handle.0 as isize, std::sync::atomic::Ordering::Release);\n"
+    },
+    {
+      "id": "H19",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "            WM_QUERYENDSESSION => Some(1),\n",
+      "new": "            WM_GPUI_TRIM_GPU => self.trim_gpu_memory(),\n            WM_QUERYENDSESSION => Some(1),\n"
+    },
+    {
+      "id": "H19",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "        if current.is_some() {\n            *current = Some(directx_devices.clone());\n        }\n\n        Some(0)\n    }\n}\n",
+      "new": "        if current.is_some() {\n            *current = Some(directx_devices.clone());\n        }\n\n        Some(0)\n    }\n\n    /// H19: unbinds the shader resources and render target the last frame left on the\n    /// immediate context, flushes, and has DXGI give back what the driver holds for later work\n    /// and the objects whose release Direct3D deferred. Every draw binds those slots again; the\n    /// rasterizer state, which a renderer sets once, stays, which is why this is not\n    /// `ClearState`.\n    fn trim_gpu_memory(&self) -> Option<isize> {\n        let Ok(devices) = self.state.directx_devices.try_borrow() else {\n            return Some(0);\n        };\n        let Some(devices) = devices.clone() else {\n            return Some(0);\n        };\n        let unbound: [Option<windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView>; 2] =\n            [None, None];\n        unsafe {\n            devices.device_context.VSSetShaderResources(0, Some(&unbound[..]));\n            devices.device_context.PSSetShaderResources(0, Some(&unbound[..]));\n            devices.device_context.OMSetRenderTargets(None, None);\n            devices.device_context.Flush();\n        }\n        match devices\n            .device\n            .cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice3>()\n        {\n            Ok(dxgi) => unsafe { dxgi.Trim() },\n            Err(error) => {\n                log::warn!(\"GPU memory not trimmed, the device has no IDXGIDevice3: {error}\");\n                return Some(0);\n            }\n        }\n        GPU_TRIMS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);\n        Some(0)\n    }\n}\n"
+    },
+    {
+      "id": "H19",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "static END_SESSION_FALLBACK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();\n",
+      "new": "/// H19: the platform window, where `trim_gpu` posts; zero before one exists.\nstatic PLATFORM_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);\n\n/// H19: how many trims the platform window has carried out.\nstatic GPU_TRIMS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);\n\n/// H19: asks the main thread to give the GPU driver's spare memory back to Windows. The driver\n/// keeps what uploads used for the next ones, and Direct3D defers releasing objects, so a few\n/// full-screen frames can leave hundreds of megabytes committed until the driver ages them out.\n/// Callable from any thread: it posts to the platform window, so the trim runs between frames.\n/// The first frames after it may be a little slower while the driver allocates again. Gives\n/// whether the message was posted.\npub fn trim_gpu() -> bool {\n    let window = PLATFORM_WINDOW.load(std::sync::atomic::Ordering::Acquire);\n    if window == 0 {\n        return false;\n    }\n    unsafe { PostMessageW(Some(HWND(window as _)), WM_GPUI_TRIM_GPU, WPARAM(0), LPARAM(0)) }\n        .is_ok()\n}\n\n/// H19: how many GPU trims the platform window has carried out.\npub fn gpu_trims() -> u64 {\n    GPU_TRIMS.load(std::sync::atomic::Ordering::Relaxed)\n}\n\nstatic END_SESSION_FALLBACK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();\n"
+    },
+    {
+      "id": "H19",
+      "crate": "gpui-pre-windows",
+      "file": "src/gpui_windows.rs",
+      "kind": "replace",
+      "old": "pub use platform::{WindowsPlatform, message_steps, message_time, set_end_session_fallback};\n",
+      "new": "pub use platform::{\n    WindowsPlatform, gpu_trims, message_steps, message_time, set_end_session_fallback, trim_gpu,\n};\n"
     }
   ]
 }

@@ -1,4 +1,4 @@
-// Modified for Flashrail: H2, H3, H9, H10. Pristine and patched hashes are in vendor/gpui.json.
+// Modified for Flashrail: H2, H3, H9, H10, H19. Pristine and patched hashes are in vendor/gpui.json.
 use std::{
     cell::{Cell, RefCell},
     ffi::{OsStr, OsString},
@@ -279,6 +279,7 @@ impl WindowsPlatform {
             .take()
             .context("CreateWindowExW did not run correctly")?;
         let handle = result?;
+        PLATFORM_WINDOW.store(handle.0 as isize, std::sync::atomic::Ordering::Release);
         // H2: the session lock and the console display state count as not visible, so the
         // platform window hears both (`vsync_park::platform_route`). Registering the display
         // state sends its current value at once.
@@ -1462,6 +1463,7 @@ impl WindowsPlatformInner {
             | WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(msg, wparam, lparam),
             WM_POWERBROADCAST => self.handle_power_broadcast(wparam, lparam),
             WM_DISPLAYCHANGE => self.handle_display_change(handle),
+            WM_GPUI_TRIM_GPU => self.trim_gpu_memory(),
             WM_QUERYENDSESSION => Some(1),
             WM_ENDSESSION if wparam.0 != 0 => self.handle_end_session(),
             _ => None,
@@ -1709,6 +1711,40 @@ impl WindowsPlatformInner {
             *current = Some(directx_devices.clone());
         }
 
+        Some(0)
+    }
+
+    /// H19: unbinds the shader resources and render target the last frame left on the
+    /// immediate context, flushes, and has DXGI give back what the driver holds for later work
+    /// and the objects whose release Direct3D deferred. Every draw binds those slots again; the
+    /// rasterizer state, which a renderer sets once, stays, which is why this is not
+    /// `ClearState`.
+    fn trim_gpu_memory(&self) -> Option<isize> {
+        let Ok(devices) = self.state.directx_devices.try_borrow() else {
+            return Some(0);
+        };
+        let Some(devices) = devices.clone() else {
+            return Some(0);
+        };
+        let unbound: [Option<windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView>; 2] =
+            [None, None];
+        unsafe {
+            devices.device_context.VSSetShaderResources(0, Some(&unbound[..]));
+            devices.device_context.PSSetShaderResources(0, Some(&unbound[..]));
+            devices.device_context.OMSetRenderTargets(None, None);
+            devices.device_context.Flush();
+        }
+        match devices
+            .device
+            .cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice3>()
+        {
+            Ok(dxgi) => unsafe { dxgi.Trim() },
+            Err(error) => {
+                log::warn!("GPU memory not trimmed, the device has no IDXGIDevice3: {error}");
+                return Some(0);
+            }
+        }
+        GPU_TRIMS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Some(0)
     }
 }
@@ -2115,6 +2151,32 @@ fn handle_gpu_device_lost(
         }
     }
     Ok(())
+}
+
+/// H19: the platform window, where `trim_gpu` posts; zero before one exists.
+static PLATFORM_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// H19: how many trims the platform window has carried out.
+static GPU_TRIMS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// H19: asks the main thread to give the GPU driver's spare memory back to Windows. The driver
+/// keeps what uploads used for the next ones, and Direct3D defers releasing objects, so a few
+/// full-screen frames can leave hundreds of megabytes committed until the driver ages them out.
+/// Callable from any thread: it posts to the platform window, so the trim runs between frames.
+/// The first frames after it may be a little slower while the driver allocates again. Gives
+/// whether the message was posted.
+pub fn trim_gpu() -> bool {
+    let window = PLATFORM_WINDOW.load(std::sync::atomic::Ordering::Acquire);
+    if window == 0 {
+        return false;
+    }
+    unsafe { PostMessageW(Some(HWND(window as _)), WM_GPUI_TRIM_GPU, WPARAM(0), LPARAM(0)) }
+        .is_ok()
+}
+
+/// H19: how many GPU trims the platform window has carried out.
+pub fn gpu_trims() -> u64 {
+    GPU_TRIMS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 static END_SESSION_FALLBACK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();

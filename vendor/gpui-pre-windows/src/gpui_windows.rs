@@ -1,4 +1,4 @@
-// Modified for Flashrail: H2, H9, H10. Pristine and patched hashes are in vendor/gpui.json.
+// Modified for Flashrail: H2, H9, H10, H19. Pristine and patched hashes are in vendor/gpui.json.
 #![cfg(target_os = "windows")]
 
 mod clipboard;
@@ -40,7 +40,9 @@ pub(crate) use vsync::*;
 pub(crate) use window::*;
 pub(crate) use wrapper::*;
 
-pub use platform::{WindowsPlatform, message_steps, message_time, set_end_session_fallback};
+pub use platform::{
+    WindowsPlatform, gpu_trims, message_steps, message_time, set_end_session_fallback, trim_gpu,
+};
 pub use vsync_park::wake_counts;
 pub use direct_write::{LETTER_SPACING_TAG, letter_spacing_feature};
 

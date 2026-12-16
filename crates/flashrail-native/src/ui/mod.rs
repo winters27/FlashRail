@@ -139,6 +139,26 @@ impl flashrail_core::resources::Resource for LauncherImages {
     }
 }
 
+/// The GPU driver's spare memory, as the brain's memory registry sees it: what uploads left
+/// for later ones and the objects whose release Direct3D deferred. Windows says nothing of how
+/// much that is, so it counts nothing; every trim asks GPUI to give it back between frames.
+struct GpuDriver {
+    trim: fn() -> bool,
+}
+
+impl flashrail_core::resources::Resource for GpuDriver {
+    fn name(&self) -> &'static str {
+        "gpu driver"
+    }
+    fn bytes(&self) -> usize {
+        0
+    }
+    fn trim(&self, _level: flashrail_core::resources::Trim) -> flashrail_core::resources::Trimmed {
+        (self.trim)();
+        flashrail_core::resources::Trimmed::Freed(0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,6 +207,28 @@ mod tests {
         images.pressure_over();
         assert_eq!(sent(&queue), ["PressureOver"]);
     }
+
+    static GPU_TRIMS_ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn count_gpu_trim() -> bool {
+        GPU_TRIMS_ASKED.fetch_add(1, SeqCst);
+        true
+    }
+
+    /// The driver's memory goes at every trim, a rest's included: a hidden launcher is the
+    /// moment to give back what a capture's frames left with the driver.
+    #[test]
+    fn every_trim_asks_the_gpu_driver_to_give_memory_back() {
+        let driver = GpuDriver {
+            trim: count_gpu_trim,
+        };
+        let levels = [Trim::Hidden, Trim::Background, Trim::Pressure, Trim::Critical];
+        for level in levels {
+            assert!(driver.acts_at(level), "{level:?} would not wake for the driver");
+            assert_eq!(driver.trim(level), Trimmed::Freed(0));
+        }
+        assert_eq!(GPU_TRIMS_ASKED.load(SeqCst), levels.len());
+    }
 }
 
 /// The launcher's window, made and dressed: its handle, its view and its HWND, and whether the
@@ -231,6 +273,9 @@ pub fn open_launcher(
             held: view.read(cx).images_held(),
             in_use: view.read(cx).images_in_use(),
             send: send.clone(),
+        }));
+        core.resources.register(Arc::new(GpuDriver {
+            trim: gpui_windows::trim_gpu,
         }));
     }
     let mine = hwnd;

@@ -1,4 +1,4 @@
-// Modified for Flashrail: H2. Pristine and patched hashes are in vendor/gpui.json.
+// Modified for Flashrail: H2, H19. Pristine and patched hashes are in vendor/gpui.json.
 use std::{cell::Cell, rc::Rc, sync::atomic::Ordering};
 
 use anyhow::Context as _;
@@ -29,6 +29,8 @@ pub(crate) const WM_GPUI_FORCE_UPDATE_WINDOW: u32 = WM_USER + 5;
 pub(crate) const WM_GPUI_KEYBOARD_LAYOUT_CHANGED: u32 = WM_USER + 6;
 pub(crate) const WM_GPUI_GPU_DEVICE_LOST: u32 = WM_USER + 7;
 pub(crate) const WM_GPUI_DISPLAYS_CHANGED: u32 = WM_USER + 10;
+/// H19: asks the platform window to trim the GPU driver's memory (`trim_gpu`).
+pub(crate) const WM_GPUI_TRIM_GPU: u32 = WM_USER + 11;
 
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 

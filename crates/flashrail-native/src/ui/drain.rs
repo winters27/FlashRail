@@ -261,6 +261,11 @@ enum TrayCaptureMode {
 /// Minimum delay after closing the tray menu before a tray icon click reopens it.
 const MENU_REOPEN_GUARD: Duration = Duration::from_millis(250);
 
+/// How long after a capture window is removed the GPU driver is asked for its memory back:
+/// GPUI destroys a removed window from a task of its own, and the frozen screen's textures go
+/// with it, so the trim waits for that rather than running before it.
+const GPU_TRIM_AFTER_CLOSE: Duration = Duration::from_secs(1);
+
 struct OpenedDictation {
     window: AnyWindowHandle,
     view: Entity<DictationView>,
@@ -2770,6 +2775,13 @@ fn remove_capture(opened: OpenedCapture, cx: &mut AsyncApp) -> isize {
         view.update(cx, |v, cx| v.close(window, cx));
         window.remove_window();
     });
+    let destroyed = cx.background_executor().timer(GPU_TRIM_AFTER_CLOSE);
+    cx.background_executor()
+        .spawn(async move {
+            destroyed.await;
+            gpui_windows::trim_gpu();
+        })
+        .detach();
     h
 }
 
