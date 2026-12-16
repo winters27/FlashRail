@@ -65,8 +65,10 @@ const EMBEDDED_TURN_GAP: f32 = 14.0;
 /// line up under the field; its top and foot room inside the body.
 const EMBEDDED_TOP: f32 = 14.0;
 const EMBEDDED_FOOT: f32 = 6.0;
-/// The room above the cards and the trouble line docked under the launcher's answer.
+/// The room above the card or the trouble line docked under the launcher's answer, and under
+/// it: with the foot's own margin over its capsules, as much as the answer's sides.
 const EMBEDDED_DOCK_TOP: f32 = 6.0;
+const EMBEDDED_DOCK_FOOT: f32 = 8.0;
 
 /// The openers an empty chat offers, as Sill's: `(question, what it reaches, Phosphor mark)`.
 /// Each needs a different tool, so between them they say what the model can read on this
@@ -730,16 +732,6 @@ impl AskView {
             view.feed = Some(Feed::bridge(events, cx));
         }
         view
-    }
-
-    /// Whether this is the launcher's answer rather than the AI Chat window.
-    pub fn is_embedded(&self) -> bool {
-        self.embedded
-    }
-
-    /// Whether the embedded view still hears the AI stream.
-    pub fn hearing(&self) -> bool {
-        self.feed.is_some()
     }
 
     pub fn set_loaded(&mut self, loaded: Loaded) {
@@ -3609,6 +3601,7 @@ impl AskView {
                         let copy_key = format!("turn:{turn_idx}");
                         let copied = self.is_copied(&copy_key);
                         let turn_text = turn.text.clone();
+                        let turn_actions = !self.embedded;
 
                         transcript_items.push(
                             div()
@@ -3628,7 +3621,7 @@ impl AskView {
                                     })
                                 }))
                                 .children(rendered_parts)
-                                .child(
+                                .when(turn_actions, |this| this.child(
                                     div()
                                         .h(px(24.0))
                                         .flex()
@@ -3690,7 +3683,7 @@ impl AskView {
                                                     .child("Again"),
                                             )
                                         }),
-                                )
+                                ))
                                 .into_any_element(),
                         );
                     }
@@ -3981,6 +3974,7 @@ impl AskView {
                         .w_full()
                         .px(px(inset))
                         .pt(px(EMBEDDED_DOCK_TOP))
+                        .pb(px(EMBEDDED_DOCK_FOOT))
                         .flex()
                         .flex_col()
                         .gap(px(10.0))

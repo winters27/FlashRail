@@ -289,6 +289,12 @@ fn a_card_in_the_answer_takes_enter_once_settled_and_escape(cx: &mut TestAppCont
         None,
         "the launcher drew the card over the answer as well"
     );
+    drawn(&mut launcher);
+    assert!(
+        launcher.cx.debug_bounds("answer-allow").is_none()
+            && launcher.cx.debug_bounds("answer-keys").is_none(),
+        "the foot offered the card's keys beside the card's own buttons"
+    );
     launcher.pressed("enter");
     assert!(
         !ask_calls(&launcher)

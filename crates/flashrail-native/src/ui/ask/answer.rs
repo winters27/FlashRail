@@ -10,7 +10,7 @@ use gpui_kit::{div, prelude::*, px, AnyElement, Context, Entity, FontWeight, Sub
 
 use crate::ui::ask::AskView;
 use crate::ui::foot;
-use crate::ui::guard::polled;
+use crate::ui::guard::{guard, polled};
 use crate::ui::launcher::{
     LauncherMode, LauncherView, META_SIZE, SPECTRAL_META_SIZE, SPLIT_AFTER, SPLIT_HEIGHT,
 };
@@ -122,8 +122,12 @@ pub fn ctrl_enter_does(now: Moment) -> Option<Offer> {
     (!now.asking && !now.answering).then_some(Offer::Continue)
 }
 
-/// What the foot offers at `now`, in order: Enter's, Ctrl+Enter's, then Escape's.
+/// What the foot offers at `now`, in order: Enter's, Ctrl+Enter's, then Escape's. Nothing while
+/// a card is up: its own buttons carry Enter and Esc beside Allow and Not now.
 pub fn offers(now: Moment) -> Vec<Offer> {
+    if now.asking {
+        return Vec::new();
+    }
     [enter_does(now), ctrl_enter_does(now), Some(escape_does(now))]
         .into_iter()
         .flatten()
@@ -161,7 +165,9 @@ impl LauncherView {
         let (look, face) = (self.look, self.face.clone());
         let view = cx.new(|cx| AskView::embedded(brain, look, face, window, cx));
         view.update(cx, |view, cx| view.ask(question, cx));
-        let changed = cx.observe(&view, |_, _, cx| cx.notify());
+        let changed = cx.observe(&view, |_, _, cx| {
+            guard("the launcher's answer changing", || cx.notify())
+        });
         self.mode = LauncherMode::Answer(AnswerState {
             view,
             _changed: changed,
@@ -325,7 +331,7 @@ impl LauncherView {
     }
 
     /// The foot in Answer mode: the status line, else who answers, on the left; on the right
-    /// what Enter, Ctrl+Enter and Escape do now, each pressable, Enter's the loud one.
+    /// what Enter, Ctrl+Enter and Escape do now, each pressable, the one that matters most loud.
     pub(crate) fn render_answer_chin(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let colours = self.colours;
         self.hints_drawn.clear();
@@ -341,9 +347,10 @@ impl LauncherView {
         let split = colours
             .spectral
             .map_or(colours.hairline_strong, |s| s.border);
-        let loud = enter_does(now).or(Some(escape_does(now)).filter(|_| now.answering));
+        let loud = enter_does(now).or(now.answering.then_some(Offer::Stop));
+        let offered = offers(now);
         let mut keys = foot::capsule(&colours, "answer-keys").flex_none();
-        for (at, offer) in offers(now).into_iter().enumerate() {
+        for (at, offer) in offered.iter().copied().enumerate() {
             let Some((id, chord, words)) = offer.hint() else {
                 continue;
             };
@@ -362,18 +369,24 @@ impl LauncherView {
             } else {
                 (colours.footer, FontWeight::NORMAL)
             };
-            keys = keys.child(self.hint_element(
+            keys = keys.child(self.foot_hint(
                 id,
                 footer::keycaps(chord),
                 words.into(),
                 ink,
-                Some(offer.pressed()),
+                offer.pressed(),
                 cx,
             ));
         }
+        let keys = (!offered.is_empty()).then_some(keys);
         let says = !said.is_empty();
+        let size = if colours.spectral.is_some() {
+            SPECTRAL_META_SIZE
+        } else {
+            META_SIZE
+        };
         foot::row()
-            .text_size(px(SPECTRAL_META_SIZE))
+            .text_size(px(size))
             .text_color(colours.footer)
             .when(!says, |row| row.justify_end())
             .when(says, |row| {
@@ -392,7 +405,7 @@ impl LauncherView {
                     ),
                 )
             })
-            .child(keys)
+            .children(keys)
             .into_any_element()
     }
 }
@@ -422,12 +435,12 @@ mod tests {
     }
 
     #[test]
-    fn a_card_up_takes_enter_and_escape_and_nothing_moves_to_ai_chat() {
+    fn a_card_up_takes_enter_and_escape_and_the_foot_leaves_them_to_it() {
         let now = at(true, true, true, true);
         assert_eq!(enter_does(now), Some(Offer::Allow));
         assert_eq!(escape_does(now), Offer::NotNow);
         assert_eq!(ctrl_enter_does(now), None);
-        assert_eq!(offers(now), [Offer::Allow, Offer::NotNow]);
+        assert_eq!(offers(now), []);
     }
 
     #[test]

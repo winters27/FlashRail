@@ -9092,6 +9092,50 @@ impl LauncherView {
         }
     }
 
+    /// A key a view's foot offers, as the theme's own foot draws one: in Spectral the quiet cap
+    /// then its words ([`Self::hint_element`]); elsewhere the words then a raised cap a key, as
+    /// the root's foot has them. Lit under the pointer, and pressed with the mouse.
+    pub(crate) fn foot_hint(
+        &mut self,
+        id: &'static str,
+        keys: Vec<String>,
+        words: SharedString,
+        (ink, weight): (Hsla, FontWeight),
+        pressed: fn(&mut LauncherView, &mut Window, &mut Context<LauncherView>),
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        if self.colours.spectral.is_some() {
+            return self.hint_element(id, keys, words, (ink, weight), Some(pressed), cx);
+        }
+        let colours = self.colours;
+        self.hints_drawn.push((id, words.to_string()));
+        let (fill, lit) = self.lit(id, false, cx);
+        let on = self.pointer_over(id);
+        let element = div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .flex_none()
+            .h(px(CAPSULE_CONTROL_HEIGHT))
+            .pl(px(CONTROL_INSET))
+            .pr(px((CAPSULE_CONTROL_HEIGHT - CAP_HEIGHT) / 2.0))
+            .flex()
+            .items_center()
+            .gap(px(CHIN_INSET))
+            .rounded(px(CAPSULE_CONTROL_RADIUS))
+            .bg(fill)
+            .font_weight(weight)
+            .text_color(if on { lit } else { ink })
+            .child(div().whitespace_nowrap().child(words))
+            .children(
+                keys.into_iter()
+                    .map(|key| keycap_on(key, colours, CapSeat::Foot)),
+            );
+        self.pointed_at(id, element, cx)
+            .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                guard("a press on the footer", || pressed(view, window, cx))
+            }))
+    }
+
     /// Spectral's foot (SECTION-CE 4.6): in the left capsule the menu button, then the status line
     /// or the update chip while one shows (no arrow-key hint, D287); in the right capsule `Enter`
     /// and what it does on the selected row (the foot's one loud line), then `Ctrl + K Actions`,
