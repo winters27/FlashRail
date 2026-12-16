@@ -50,6 +50,10 @@ pub const CHILDREN: &[(&str, u32)] = &[
         "a_summon_as_another_programs_window_appears_takes_the_keyboard",
         0,
     ),
+    (
+        "a_keyboard_lost_without_a_message_puts_the_launcher_away",
+        0,
+    ),
     ("autohide_off_keeps_it_and_the_key_brings_it_forward", 0),
     ("typing_searches_and_enter_opens_the_selected_row", 0),
     ("the_brains_own_search_answers", 0),
@@ -1021,6 +1025,12 @@ impl Brain for Counting {
     }
     fn stays(&self, stamped: u64) -> bool {
         self.inner.stays(stamped)
+    }
+    fn kept_away(&self) {
+        self.inner.kept_away();
+    }
+    fn regained(&self) {
+        self.inner.regained();
     }
     fn blurred(&self, stamped: u64) -> bool {
         // Asked by the blur guard with the launcher up and another program's window in front,
@@ -2176,6 +2186,9 @@ pub fn child(case: &str) {
                 "a_summon_as_another_programs_window_appears_takes_the_keyboard" => {
                     a_summon_as_another_programs_window_appears(&test, cx).await
                 }
+                "a_keyboard_lost_without_a_message_puts_the_launcher_away" => {
+                    a_keyboard_lost_without_a_message(&test, cx).await
+                }
                 "autohide_off_keeps_it_and_the_key_brings_it_forward" => {
                     autohide_off_keeps_it(&test, cx).await
                 }
@@ -3185,6 +3198,134 @@ async fn a_summon_as_another_programs_window_appears(test: &Case, cx: &mut Async
     drop(foreign);
 }
 
+/// **A loss of the keyboard no message tells of still puts the launcher away** (2026-12-16). A
+/// launcher up without being the active window of its thread hears no `WM_ACTIVATE` as another
+/// program takes the keyboard. With its activation messages kept from it ([`Deaf`]), another
+/// program's window in front puts it away within a second, the keyboard left where it went and
+/// the file index back to reading changes in batches; with a program's taking-back on, it takes
+/// the keyboard back instead.
+async fn a_keyboard_lost_without_a_message(test: &Case, cx: &mut AsyncApp) {
+    let foreign = Foreign::start(cx).await;
+    toggle(test, cx).await;
+    summoned(test, cx, 0).await;
+    assert!(
+        test.core.file_index.is_shown(),
+        "the summon left the file index waiting"
+    );
+    let deaf = Deaf::install(launcher(test));
+    flashrail_core::summon::force_foreground(hwnd(foreign.window));
+    assert_eq!(
+        foreground(),
+        foreign.window,
+        "the other program's window did not take the keyboard"
+    );
+    within(
+        cx,
+        1,
+        "the launcher goes away with no activation message",
+        |_| !shown(test),
+    )
+    .await;
+    assert!(
+        deaf.kept_back() > 0,
+        "no activation message was kept from the launcher, so the case proves nothing"
+    );
+    drop(deaf);
+    assert_eq!(
+        foreground(),
+        foreign.window,
+        "the keyboard was taken back from where it went"
+    );
+    assert_eq!(
+        test.core.launcher.went_away_count(),
+        test.toggled_at.load(Ordering::SeqCst) + 1,
+        "the loss was not counted as one dismissal"
+    );
+    assert!(
+        !test.core.file_index.is_shown(),
+        "the file index still reads every change"
+    );
+
+    test.core.stay_open.set(true);
+    let painted = test.brain.painted.load(Ordering::SeqCst);
+    toggle(test, cx).await;
+    summoned(test, cx, painted).await;
+    let deaf = Deaf::install(launcher(test));
+    flashrail_core::summon::force_foreground(hwnd(foreign.window));
+    within(
+        cx,
+        1,
+        "the launcher takes the keyboard back with no activation message",
+        |_| launcher_has_the_keyboard(test),
+    )
+    .await;
+    assert!(deaf.kept_back() > 0, "no activation message was kept back");
+    drop(deaf);
+    assert!(shown(test), "the launcher was put away");
+    test.core.stay_open.set(false);
+    toggle(test, cx).await;
+    put_away(test, cx, "hidden").await;
+    drop(foreign);
+}
+
+/// What [`Deaf`] kept back.
+static KEPT_BACK: AtomicUsize = AtomicUsize::new(0);
+
+/// Tells [`Deaf`]'s subclass apart from the launcher's own.
+const DEAF_ID: usize = 0xDEAF;
+
+/// Keeps `WM_ACTIVATE` and `WM_ACTIVATEAPP` from everything under it on the launcher's window, its
+/// own subclass and GPUI included, for as long as it lives: a subclass set later runs first. The
+/// launcher then learns of a loss of the keyboard only as one up without being the active window
+/// of its thread does.
+struct Deaf(isize);
+
+unsafe extern "system" fn deaf(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{WM_ACTIVATE, WM_ACTIVATEAPP};
+    if matches!(message, WM_ACTIVATE | WM_ACTIVATEAPP) {
+        KEPT_BACK.fetch_add(1, Ordering::SeqCst);
+        return windows::Win32::Foundation::LRESULT(0);
+    }
+    // SAFETY: the arguments Windows handed in, unchanged.
+    unsafe { windows::Win32::UI::Shell::DefSubclassProc(window, message, wparam, lparam) }
+}
+
+impl Deaf {
+    /// Set on the launcher `raw`, on the thread that owns it.
+    fn install(raw: isize) -> Deaf {
+        KEPT_BACK.store(0, Ordering::SeqCst);
+        // SAFETY: a window of this thread, and a procedure of this executable; removed on drop.
+        let set = unsafe {
+            windows::Win32::UI::Shell::SetWindowSubclass(hwnd(raw), Some(deaf), DEAF_ID, 0)
+        };
+        assert!(
+            set.as_bool(),
+            "the launcher's activation messages could not be kept back"
+        );
+        Deaf(raw)
+    }
+
+    fn kept_back(&self) -> usize {
+        KEPT_BACK.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Deaf {
+    fn drop(&mut self) {
+        // SAFETY: removes the subclass `install` set on the same window.
+        let _ = unsafe {
+            windows::Win32::UI::Shell::RemoveWindowSubclass(hwnd(self.0), Some(deaf), DEAF_ID)
+        };
+    }
+}
+
 /// Whether the launcher is in front and the active window of its own thread.
 fn launcher_has_the_keyboard(test: &Case) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -3738,12 +3879,20 @@ async fn autohide_off_keeps_it(test: &Case, cx: &mut AsyncApp) {
     .await;
     pause(cx, 200).await;
     assert!(shown(test), "the launcher hid with dismissal forced off");
+    assert!(
+        !test.core.file_index.is_shown(),
+        "a launcher kept up away from the keyboard keeps the file index reading every change"
+    );
     toggle_unfocused(test, cx).await;
     until(cx, "the key brings it forward", |_| {
         foreground() == launcher(test)
     })
     .await;
     assert!(shown(test));
+    until(cx, "the keyboard back resumes the file index", |_| {
+        test.core.file_index.is_shown()
+    })
+    .await;
     assert_eq!(test.core.launcher.went_away_count(), 0);
     // SAFETY: destroys a window this case made, on its own thread.
     unsafe { DestroyWindow(hwnd(other)) }.expect("destroyed");
@@ -5548,6 +5697,10 @@ async fn a_compact_launcher_folds_back_when_another_program_takes_the_keyboard(
     );
     assert_eq!(field(cx).0, "fi", "the text went with the fold");
     assert_eq!(client_size(launcher(test)).1, bar);
+    assert!(
+        !test.core.file_index.is_shown(),
+        "a launcher kept up behind another program keeps the file index reading every change"
+    );
 
     // The summon key brings it forward: the results open again over the same text.
     toggle_unfocused(test, cx).await;
@@ -5558,6 +5711,10 @@ async fn a_compact_launcher_folds_back_when_another_program_takes_the_keyboard(
     let seen = fold_readings(test, cx, open).await;
     println!("the fold open again in front: {seen:?}");
     assert_eq!(field(cx).0, "fi");
+    until(cx, "the keyboard back resumes the file index", |_| {
+        test.core.file_index.is_shown()
+    })
+    .await;
     drop(foreign);
 
     test.shell.resize_launcher(open_size);

@@ -8531,6 +8531,7 @@
         "launcher::a_compact_launcher_opens_downward_with_the_blur_guard_on",
         "launcher::a_destroyed_window_is_made_again",
         "launcher::a_file_named_what_was_typed_goes_above_the_typed_address",
+        "launcher::a_keyboard_lost_without_a_message_puts_the_launcher_away",
         "launcher::a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app",
         "launcher::a_long_run_of_folds_stops_climbing",
         "launcher::a_long_run_of_summons_stops_climbing",

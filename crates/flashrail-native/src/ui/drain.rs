@@ -48,16 +48,15 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
 use windows::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONEAREST};
-use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
-    HTCLIENT, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, WM_CHAR, WM_DPICHANGED,
-    WM_KEYDOWN, WM_MOUSEMOVE, WM_NCDESTROY, WM_SETCURSOR, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, IsIconic, IsWindow, SetCursor,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HTCLIENT, HWND_TOPMOST,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, WM_CHAR, WM_DPICHANGED, WM_KEYDOWN, WM_MOUSEMOVE,
+    WM_NCDESTROY, WM_SETCURSOR, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::shell::{is_visible, Command, ConvertKind, NativeShell, Receiver, Sender};
@@ -919,19 +918,6 @@ fn feed(driver: &mut Driver, presenter: &mut Presenter, input: Input, cx: &mut A
         };
         driver.feed(next, &mut Effects { presenter, cx });
     }
-}
-
-/// Whether `window` belongs to this process: its tray menu, the capture overlay, any window
-/// Flashrail made. No window (nothing in front) belongs to nobody.
-fn is_own_window(window: HWND) -> bool {
-    if window.0.is_null() {
-        return false;
-    }
-    let mut owner = 0u32;
-    // SAFETY: a read of the window's process id into a local; a window that has gone leaves 0.
-    unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
-    // SAFETY: takes nothing and returns this process's id.
-    owner != 0 && owner == unsafe { GetCurrentProcessId() }
 }
 
 /// How long after a take-back the launcher `raw` is looked at again for the keyboard it has in
@@ -6773,6 +6759,7 @@ impl Ops for Effects<'_> {
             foreground: fronted.duration_since(showed),
         });
         presenter.brain.shown(took);
+        crate::ui::subclass::hear_front(presenter.hwnd);
         let brain = presenter.brain.clone();
         let raw = presenter.hwnd;
         with_view(presenter, self.cx, move |view, window, cx| {
@@ -6800,11 +6787,20 @@ impl Ops for Effects<'_> {
         // SAFETY: takes nothing and returns a handle or null.
         let front = unsafe { GetForegroundWindow() };
         let in_front = front.0 as isize == raw;
-        let shown = raw != 0 && is_visible(raw) && !in_front;
+        // A loss with the launcher still in front leaves it there without the keyboard, the
+        // state an attach can leave: it takes the keyboard, and nothing is counted.
+        if in_front {
+            flashrail_core::summon::take_the_keyboard_in_front(hwnd(raw));
+            return false;
+        }
+        if raw == 0 || !is_visible(raw) {
+            return false;
+        }
         // The keyboard gone to one of Flashrail's own windows (its tray menu, the capture
         // overlay) is not the person going elsewhere: the launcher stays as it was, and nothing
         // is counted.
-        if !shown || is_own_window(front) {
+        if crate::ui::subclass::is_own_window(front) {
+            self.presenter.brain.kept_away();
             return false;
         }
         if taken
@@ -6823,6 +6819,7 @@ impl Ops for Effects<'_> {
         }
         // The guard kept the window: a compact launcher folds to its bar over a window of
         // another program.
+        self.presenter.brain.kept_away();
         with_view(self.presenter, self.cx, |view, _, cx| view.kept_away(cx));
         false
     }

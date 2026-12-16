@@ -367,14 +367,24 @@ impl FileIndex {
         }
     }
 
+    /// The launcher is up with the keyboard: changes are read as they come. Told once a showing,
+    /// however often it is said.
     pub fn summon(&self) {
-        self.shown.store(true, Ordering::Release);
-        self.send_mail(Mail::Summon);
+        if !self.shown.swap(true, Ordering::AcqRel) {
+            self.send_mail(Mail::Summon);
+        }
     }
 
+    /// The launcher is hidden, or up without the keyboard: changes are read in batches.
     pub fn hide(&self) {
-        self.shown.store(false, Ordering::Release);
-        self.send_mail(Mail::Hide);
+        if self.shown.swap(false, Ordering::AcqRel) {
+            self.send_mail(Mail::Hide);
+        }
+    }
+
+    /// Whether the index reads changes as they come, for a launcher up with the keyboard.
+    pub fn is_shown(&self) -> bool {
+        self.shown.load(Ordering::Acquire)
     }
 
     pub fn trim(&self, level: Trim) {
