@@ -170,6 +170,7 @@ fn paid_seen(facts: &mut KeyFacts, now: i64) {
     if !matches!(facts.plan, Plan::Paid { source: PlanSource::Seen, .. }) {
         facts.plan = Plan::Paid { since: now, source: PlanSource::Seen };
     }
+    facts.conflict = false;
     facts.refused.retain(|_, (kind, _)| *kind != Refused::NotOnPlan);
 }
 
@@ -188,8 +189,10 @@ pub fn learn_refusal(facts: &mut KeyFacts, service: Service, model: &str, refusa
                     Plan::Unknown | Plan::Free { source: PlanSource::Said, .. } => {
                         facts.plan = Plan::Free { since: now, source: PlanSource::Seen };
                     }
-                    Plan::Paid { .. } => facts.conflict = true,
-                    Plan::Free { source: PlanSource::Seen, .. } | Plan::NotOffered { .. } => {}
+                    Plan::Paid { source: PlanSource::Said, .. } => facts.conflict = true,
+                    Plan::Free { source: PlanSource::Seen, .. }
+                    | Plan::Paid { source: PlanSource::Seen, .. }
+                    | Plan::NotOffered { .. } => {}
                 }
                 let none_left = refusal.quotas.iter().any(|quota| {
                     quota.id.contains("FreeTier") && names_model(quota, &key) && quota.value.is_none_or(|value| value == 0)
@@ -251,4 +254,51 @@ pub fn learn_answer(facts: &mut KeyFacts, service: Service, model: &str, now: i6
     facts.limited_at.remove(&key);
 
     *facts != before
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::catalog::listing::refusal_of;
+    use crate::ai::catalog::recognize::fingerprint;
+
+    const NOW: i64 = 1_797_400_000;
+
+    const FREE_TIER: &str = r#"{"error":{"code":429,"message":"Quota exceeded for metric: generate_content_free_tier_requests, limit: 0","status":"RESOURCE_EXHAUSTED"}}"#;
+
+    const BAD_KEY: &str = r#"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}"#;
+
+    #[test]
+    fn apply_with_another_keys_fingerprint_changes_nothing() {
+        let held = Facts::new();
+        let key_a = format!("AIza{}", "a".repeat(35));
+        let key_b = format!("AIza{}", "b".repeat(35));
+        held.reset("google", &fingerprint(&key_b), "bbbb", Verdict::Accepted, None, NOW);
+        let before = held.get("google");
+
+        let refused = refusal_of(400, BAD_KEY, "");
+        let changed = held.apply("google", &fingerprint(&key_a), |facts| {
+            learn_refusal(facts, Service::Google, "gemini-3.8-flash", &refused, Verdict::NotAccepted, NOW + 60)
+        });
+
+        assert!(!changed);
+        assert_eq!(held.get("google"), before);
+    }
+
+    #[test]
+    fn paid_proof_clears_the_conflict() {
+        let mut facts = KeyFacts { plan: Plan::Paid { since: NOW, source: PlanSource::Said }, ..KeyFacts::default() };
+        let free = refusal_of(429, FREE_TIER, "");
+
+        assert!(learn_refusal(&mut facts, Service::Google, "gemini-3.8-flash", &free, Verdict::Unexpected, NOW));
+        assert!(facts.conflict, "free evidence against a said paid plan is a conflict");
+
+        assert!(learn_answer(&mut facts, Service::Google, "gemini-4-neon", NOW + 60));
+        assert!(!facts.conflict);
+        assert!(matches!(facts.plan, Plan::Paid { source: PlanSource::Seen, .. }), "{:?}", facts.plan);
+
+        learn_refusal(&mut facts, Service::Google, "gemini-3.8-flash", &free, Verdict::Unexpected, NOW + 120);
+        assert!(!facts.conflict, "free evidence leaves a seen paid plan alone");
+        assert!(matches!(facts.plan, Plan::Paid { source: PlanSource::Seen, .. }), "{:?}", facts.plan);
+    }
 }

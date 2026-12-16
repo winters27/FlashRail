@@ -6,7 +6,7 @@ use super::plans::{self, GoogleTier};
 use super::{model_key, words, Access, FreeScope, Group, KeyFacts, Listing, ModelOffer, Plan, Refused, Service, Tone, Verdict};
 use crate::ai::chat::Spent;
 use crate::ai::pricing::{self, Rate};
-use crate::ai::provider::Provider;
+use crate::ai::provider::{Provider, Wire};
 
 /// Everything `build` reads; `today` is handed in, never read from the clock here.
 pub struct OfferInputs<'a> {
@@ -146,7 +146,7 @@ pub fn build(inputs: &OfferInputs) -> Vec<ModelOffer> {
             let cost = rate.map(|rate| question_cost(rate, own));
 
             let retired = (service == Service::Google).then(|| plans::retired(&key, inputs.today)).flatten();
-            let (access, mut label, mut tone, mut detail) = if service == Service::Anthropic {
+            let (access, mut label, mut tone, mut detail) = if inputs.provider.wire == Wire::Anthropic {
                 (Access::CantChat, words::cant_chat(), Tone::Unavailable, String::new())
             } else if let Some((since, _)) = retired {
                 (Access::Retired { since: since.to_string() }, words::retired(), Tone::Unavailable, String::new())

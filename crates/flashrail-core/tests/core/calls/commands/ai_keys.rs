@@ -12,8 +12,8 @@ use flashrail_core::ai::catalog::facts::{learn_answer, learn_refusal};
 use flashrail_core::ai::catalog::listing::{refusal_of, verdict_of};
 use flashrail_core::ai::catalog::recognize::fingerprint;
 use flashrail_core::ai::catalog::{
-    AiCatalogChanged, Health, KeyButton, KeyCheck, KeyFacts, Plan, PlanChoice, PlanSource, Refused, Service, Surface,
-    Verdict,
+    AiCatalogChanged, Health, KeyButton, KeyCheck, KeyFacts, ListedModel, Listing, Plan, PlanChoice, PlanSource, Refused,
+    Service, Surface, Verdict,
 };
 use flashrail_core::ai::provider::Provider;
 use flashrail_core::commands::ai;
@@ -747,4 +747,138 @@ fn a_429_without_details_still_teaches_from_the_message() {
     let quiet = refusal_of(429, r#"{"error":{"code":429,"message":"Resource has been exhausted.","status":"RESOURCE_EXHAUSTED"}}"#, "");
     let mut facts = KeyFacts::default();
     assert!(!learn_refusal(&mut facts, Service::Google, "gemini-3.8-flash", &quiet, Verdict::Unexpected, NOW));
+}
+
+#[test]
+fn removing_the_default_without_listings_keeps_one() {
+    let (_temp, core) = two_answerers(1, 1, "gemini-3.8-flash");
+    assert!(core.keys.get("local").is_none());
+
+    let said = block(core, ai::ai_remove_key(core, "google".into())).expect("removed");
+    let settings = ai_settings(core);
+    assert_eq!(settings.provider, "local");
+    assert_eq!(settings.providers.len(), 1);
+    assert_eq!(settings.providers[0].model, "a-model");
+    assert_eq!(said, "New chats now use a-model.");
+}
+
+#[test]
+fn an_unlisted_openai_key_offers_the_priced_chat_models() {
+    let (_temp, core) = fresh();
+    let (_, served) = stand_in(
+        core,
+        Service::OpenAi,
+        vec![reply(403, r#"{"error":{"message":"Missing scopes: api.model.read","code":null}}"#)],
+    );
+    let check = add(core, &openai_key('u'));
+    served.join().expect("served");
+    assert_eq!(check.verdict, Verdict::AcceptedUnlisted);
+    assert!(check.saved);
+
+    let ids: Vec<&str> = check.offers.iter().map(|offer| offer.id.as_str()).collect();
+    for id in ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.4-nano", "gpt-4.1", "gpt-4o-mini"] {
+        assert!(ids.contains(&id), "{id} is not offered: {ids:?}");
+    }
+    for id in ["gpt-5.5-pro", "gpt-5.2-pro", "gpt-5", "o3"] {
+        assert!(!ids.contains(&id), "{id} is offered: {ids:?}");
+    }
+    assert!(check.offers.iter().all(|offer| offer.rate.is_some() && offer.pickable));
+}
+
+#[test]
+fn a_key_copied_with_a_period_is_checked_without_it() {
+    let (_temp, core) = fresh();
+    let key = google_key('p');
+    let (_, served) = stand_in(core, Service::Google, vec![json_ok(&google_models())]);
+    let check = add(core, &format!("My key is {key}."));
+    served.join().expect("served");
+    assert_eq!(check.verdict, Verdict::Accepted);
+    assert!(check.saved);
+    assert_eq!(check.tail, "pppp");
+    assert_eq!(ai_settings(core).providers[0].api_key, key);
+
+    let (_temp, core) = fresh();
+    let short = format!("AIza{}", "s".repeat(30));
+    let (_, served) = stand_in(core, Service::Google, vec![reply(400, include_str!("../../../fixtures/catalog/google-bad-key.json"))]);
+    let check = add(core, &short);
+    served.join().expect("served");
+    assert_eq!(check.verdict, Verdict::NotAccepted);
+    assert!(
+        check.words.ends_with(". This looks shorter than a Google key usually is. If it's refused, copy it again."),
+        "{}",
+        check.words
+    );
+}
+
+#[test]
+fn spending_names_a_custom_service_by_its_name() {
+    let (port, served) = answering(1, BONJOUR.to_string());
+    let (_temp, core) = quiet_core(Some(json!({
+        "provider": "custom-1",
+        "providers": [{
+            "id": "custom-1",
+            "name": "Home server",
+            "wire": "openAi",
+            "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+            "model": "a-model",
+        }]
+    })));
+    assert_eq!(block(core, ai::ai_ask(core, "hello".into(), None)), Ok("bonjour".to_string()));
+    served.join().expect("served");
+
+    let spending = ai::ai_spending(core);
+    let named: Vec<(&str, &str)> =
+        spending.by_service.iter().map(|spend| (spend.provider_id.as_str(), spend.name.as_str())).collect();
+    assert_eq!(named, vec![("custom-1", "Home server")]);
+}
+
+#[test]
+fn a_free_model_answered_under_its_paid_id_is_priced_free() {
+    let answer = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
+        data: {\"model\":\"google/gemma-4-31b-it\",\"choices\":[]}\n\n\
+        data: {\"choices\":[{\"delta\":{\"content\":\"bonjour\"}}]}\n\n\
+        data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3}}\n\n\
+        data: [DONE]\n\n";
+    let key = format!("sk-or-v1-{}", "f".repeat(40));
+    let (port, served) = answering_each(vec![answer.to_string()]);
+    let (_temp, core) = quiet_core(Some(json!({
+        "provider": "openrouter",
+        "providers": [{
+            "id": "openrouter",
+            "name": "OpenRouter",
+            "wire": "openAi",
+            "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+            "apiKey": key.as_str(),
+            "model": "google/gemma-4-31b-it:free",
+        }]
+    })));
+    let listing = Listing {
+        at: NOW,
+        models: vec![
+            ListedModel {
+                id: "google/gemma-4-31b-it:free".into(),
+                name: "Gemma 4 31B (free)".into(),
+                chat: true,
+                input: Some(0.0),
+                output: Some(0.0),
+                created: None,
+            },
+            ListedModel {
+                id: "google/gemma-4-31b-it".into(),
+                name: "Gemma 4 31B".into(),
+                chat: true,
+                input: Some(0.1),
+                output: Some(0.3),
+                created: None,
+            },
+        ],
+        ..Listing::default()
+    };
+    core.keys.reset("openrouter", &fingerprint(&key), "ffff", Verdict::Accepted, Some(listing), NOW);
+
+    assert_eq!(block(core, ai::ai_ask(core, "hello".into(), None)), Ok("bonjour".to_string()));
+    let asked = served.join().expect("served");
+    assert!(asked[0].contains("google/gemma-4-31b-it:free"), "{}", asked[0]);
+    let spent = ai::ai_spent(core);
+    assert_eq!((spent.free, spent.unpriced), (1, 0), "{spent:?}");
 }

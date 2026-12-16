@@ -71,6 +71,13 @@ pub struct Block {
     rows: &'static [Row],
 }
 
+impl Block {
+    /// The model ids this block prices, in its order.
+    pub fn ids(&self) -> impl Iterator<Item = &'static str> {
+        self.rows.iter().map(|row| row.id)
+    }
+}
+
 /// Anthropic's first-party rates: https://platform.claude.com/docs/en/about-claude/pricing
 pub const ANTHROPIC_CHECKED: &str = "2026-12-16";
 /// OpenAI's standard tier: https://developers.openai.com/api/docs/pricing

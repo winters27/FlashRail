@@ -1194,7 +1194,7 @@ fn carried(messages: &[Message], question: &str) -> String {
 fn live_rate(core: &'static crate::core::Core, provider: &Provider, answered: &str) -> Option<super::pricing::Rate> {
     use super::catalog::model_key;
     let listing = core.keys.get(&provider.id)?.listing?;
-    [answered, provider.model.as_str()]
+    [provider.model.as_str(), answered]
         .into_iter()
         .filter(|model| !model.trim().is_empty())
         .find_map(|model| {

@@ -185,6 +185,7 @@ fn standing_in(
         today: crate::dates::today(),
         now: crate::state::now_seconds(),
         scoped_to_default: answerer.is_none(),
+        offers: None,
     })
 }
 
@@ -509,18 +510,21 @@ async fn summaries_with_who(core: &'static Core) -> Vec<Summary> {
     let facts = core.keys.all();
     let default = chosen(&settings);
     let (today, now) = (crate::dates::today(), crate::state::now_seconds());
+    let shared = HealthInputs {
+        answerer: None,
+        default: default.as_ref(),
+        providers: &settings.providers,
+        facts: &facts,
+        today,
+        now,
+        scoped_to_default: false,
+        offers: None,
+    };
+    let offers = health::all_offers(&shared);
     let mut all = core.chat.summaries(now);
     for summary in &mut all {
         let answerer = core.chat.answerer_of(&summary.id);
-        summary.who = health::who(&HealthInputs {
-            answerer: answerer.as_ref(),
-            default: default.as_ref(),
-            providers: &settings.providers,
-            facts: &facts,
-            today,
-            now,
-            scoped_to_default: false,
-        });
+        summary.who = health::who(&HealthInputs { answerer: answerer.as_ref(), offers: Some(&offers), ..shared });
     }
     all
 }
@@ -719,6 +723,7 @@ async fn switch_answerer(
 pub fn ai_spending(core: &'static Core) -> Spending {
     let today = crate::dates::today();
     let report = core.ledger.report(today);
+    let providers = core.prefs.inner.try_lock().map(|prefs| prefs.ai.providers.clone()).unwrap_or_default();
     let mut this_month = Spent::default();
     let mut all_time = Spent::default();
     for usage in &report {
@@ -729,7 +734,7 @@ pub fn ai_spending(core: &'static Core) -> Spending {
         .iter()
         .map(|usage| ServiceSpend {
             provider_id: usage.provider.clone(),
-            name: service_name(&usage.provider),
+            name: service_name(&providers, &usage.provider),
             this_month: words::spent(&usage.month_to_date.spent),
             answers_this_month: usage.month_to_date.spent.answers,
         })
@@ -743,7 +748,15 @@ pub fn ai_spending(core: &'static Core) -> Spending {
     }
 }
 
-fn service_name(provider_id: &str) -> String {
+fn service_name(providers: &[Provider], provider_id: &str) -> String {
+    let configured = providers
+        .iter()
+        .find(|held| held.id == provider_id)
+        .map(|held| held.name.trim())
+        .filter(|name| !name.is_empty());
+    if let Some(name) = configured {
+        return name.to_string();
+    }
     [
         Service::Google,
         Service::OpenAi,

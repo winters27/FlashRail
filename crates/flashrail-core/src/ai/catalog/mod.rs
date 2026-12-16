@@ -258,7 +258,8 @@ pub struct KeyCard {
     pub name: String,
     /// "key ending x7Qa", "On your computer", "On a computer on your network", "Uses Claude Code on this PC".
     pub place: String,
-    /// "Works", "Not accepted", "Out of credit", "Spend limit reached", "Not checked yet", "Can't chat yet".
+    /// "Works", "Not accepted", "Out of credit", "Spend limit reached", "Refused", "Needs billing",
+    /// "Couldn't check", "Couldn't reach", "Not checked yet", "Can't chat yet".
     pub status: String,
     pub status_tone: Tone,
     pub verdict_words: String,
@@ -487,6 +488,11 @@ impl Catalogs {
         if let Some(tried) = self.held().tried.get_mut(provider_id) {
             tried.in_flight = false;
         }
+    }
+
+    /// Drops what is held about a removed provider's listing.
+    pub fn forget(&self, provider_id: &str) {
+        self.held().tried.remove(provider_id);
     }
 
     /// Tests point a service at a stand-in (R22).

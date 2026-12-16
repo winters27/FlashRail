@@ -11,6 +11,7 @@ use super::{
     ListedModel, Listing, ModelOffer, PlanChoice, Service, Surface, Tone, Verdict,
 };
 use crate::ai::ledger::Usage;
+use crate::ai::pricing;
 use crate::ai::provider::{self, chosen, short_model, Provider, Wire};
 use crate::core::Core;
 
@@ -41,7 +42,7 @@ fn preset(service: Service) -> Provider {
 }
 
 fn can_chat(provider: &Provider) -> bool {
-    provider.wire != Wire::Anthropic && Service::of(provider).can_chat()
+    provider.wire != Wire::Anthropic
 }
 
 fn fingerprint_of(provider: &Provider) -> String {
@@ -98,8 +99,11 @@ fn known_openai(now: i64) -> Listing {
     Listing {
         at: now,
         unlisted: true,
-        models: plans::recommended(Service::OpenAi)
+        models: pricing::BLOCKS
             .iter()
+            .filter(|block| block.listed && block.name == "OPENAI")
+            .flat_map(pricing::Block::ids)
+            .filter(|id| plans::openai_chats(id))
             .map(|id| ListedModel {
                 id: (*id).to_string(),
                 name: short_model(Wire::OpenAi, id),
@@ -170,7 +174,11 @@ fn is_valid(verdict: Verdict) -> bool {
     matches!(verdict, Verdict::Accepted | Verdict::AcceptedUnlisted | Verdict::NoCredit | Verdict::SpendLimit)
 }
 
-fn found_key(core: &'static Core, text: &str, given: Option<Service>) -> Result<(String, Service, bool), KeyCheck> {
+fn found_key(
+    core: &'static Core,
+    text: &str,
+    given: Option<Service>,
+) -> Result<(String, Service, bool, Option<String>), KeyCheck> {
     let found = recognize(text);
     if let Some(sentence) = found.not_a_key {
         core.catalogs.cancel_all();
@@ -179,7 +187,7 @@ fn found_key(core: &'static Core, text: &str, given: Option<Service>) -> Result<
     let key = found.key.unwrap_or_default();
     let guessed_openai = given.is_none() && found.service == Some(Service::OpenAi);
     match given.or(found.service) {
-        Some(service) => Ok((key, service, guessed_openai)),
+        Some(service) => Ok((key, service, guessed_openai, found.warning)),
         None => {
             core.catalogs.cancel_all();
             Err(KeyCheck {
@@ -307,7 +315,7 @@ async fn save_checked(core: &'static Core, check: KeyCheck, saving: Saving) -> K
 /// Checks a pasted key with its service and saves it when the service accepts it (4.2, R2, R4,
 /// R17, R18, R29).
 pub async fn add_key(core: &'static Core, text: String, service: Option<Service>, replace: bool) -> KeyCheck {
-    let (key, service, guessed_openai) = match found_key(core, &text, service) {
+    let (key, service, guessed_openai, warning) = match found_key(core, &text, service) {
         Ok(found) => found,
         Err(check) => return check,
     };
@@ -350,9 +358,14 @@ pub async fn add_key(core: &'static Core, text: String, service: Option<Service>
             return superseded(check);
         }
         let verdict = if checked.verdict == Verdict::NotActiveYet { Verdict::NotAccepted } else { checked.verdict };
+        let said = refused_words(service, checked.verdict, checked.refusal.as_ref());
+        let words = match warning.filter(|_| checked.refusal.is_some()) {
+            Some(warning) => format!("{said} {warning}"),
+            None => said,
+        };
         return KeyCheck {
             verdict,
-            words: refused_words(service, checked.verdict, checked.refusal.as_ref()),
+            words,
             buttons: buttons(verdict, service, guessed_openai),
             ..check
         };
@@ -382,7 +395,7 @@ pub async fn add_key(core: &'static Core, text: String, service: Option<Service>
 
 /// Saves a pasted key without checking it, after the service could not be reached.
 pub async fn add_key_unchecked(core: &'static Core, text: String, service: Option<Service>) -> KeyCheck {
-    let (key, service, _) = match found_key(core, &text, service) {
+    let (key, service, _, _) = match found_key(core, &text, service) {
         Ok(found) => found,
         Err(check) => return check,
     };
@@ -537,8 +550,8 @@ fn suggestion(providers: &[Provider], facts: &BTreeMap<String, KeyFacts>, usage:
     })
 }
 
-/// Removes a key; when it answered new chats, the suggestion across the other keys does now.
-/// Answers "New chats now use <model>." or nothing.
+/// Removes a key; when it answered new chats, the suggestion across the other keys does now, else
+/// the first other key that can chat with its own model. Answers "New chats now use <model>." or nothing.
 pub async fn remove_key(core: &'static Core, provider_id: &str) -> Result<String, String> {
     let facts = core.keys.all();
     let usage = core.ledger.report(crate::dates::today());
@@ -560,7 +573,23 @@ pub async fn remove_key(core: &'static Core, provider_id: &str) -> Result<String
                 prefs.ai.provider = id;
                 said = words::new_chats_now_use(&offer.name);
             }
-            None => prefs.ai.provider = String::new(),
+            None => {
+                let first = prefs
+                    .ai
+                    .providers
+                    .iter()
+                    .find(|held| can_chat(held))
+                    .map(|held| (held.id.clone(), model_name(held, facts.get(&held.id))));
+                match first {
+                    Some((id, name)) => {
+                        if !name.trim().is_empty() {
+                            said = words::new_chats_now_use(&name);
+                        }
+                        prefs.ai.provider = id;
+                    }
+                    None => prefs.ai.provider = String::new(),
+                }
+            }
         }
     })
     .await?;
@@ -568,6 +597,7 @@ pub async fn remove_key(core: &'static Core, provider_id: &str) -> Result<String
         return Err(GONE.to_string());
     }
     core.keys.forget(provider_id);
+    core.catalogs.forget(provider_id);
     core.keys.save(core);
     Ok(said)
 }

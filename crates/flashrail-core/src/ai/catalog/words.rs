@@ -453,7 +453,11 @@ pub fn status(verdict: Option<super::Verdict>, can_chat: bool) -> String {
         Some(Verdict::NotAccepted) => "Not accepted",
         Some(Verdict::NoCredit) => "Out of credit",
         Some(Verdict::SpendLimit) => "Spend limit reached",
-        None | Some(Verdict::NotCheckedYet) | Some(Verdict::Unreachable) => "Not checked yet",
+        Some(Verdict::Blocked) => "Refused",
+        Some(Verdict::NotOffered) => "Needs billing",
+        Some(Verdict::Unexpected) => "Couldn't check",
+        Some(Verdict::Unreachable) => "Couldn't reach",
+        None | Some(Verdict::NotCheckedYet) => "Not checked yet",
         Some(_) => "Works",
     }
     .to_string()
@@ -864,6 +868,27 @@ pub fn plan_button(button: PlanButton) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_words_never_say_works_for_a_refused_key() {
+        use super::super::Verdict;
+        for (verdict, said) in [
+            (Some(Verdict::Accepted), "Works"),
+            (Some(Verdict::AcceptedUnlisted), "Works"),
+            (Some(Verdict::NotAccepted), "Not accepted"),
+            (Some(Verdict::NoCredit), "Out of credit"),
+            (Some(Verdict::SpendLimit), "Spend limit reached"),
+            (Some(Verdict::Blocked), "Refused"),
+            (Some(Verdict::NotOffered), "Needs billing"),
+            (Some(Verdict::Unexpected), "Couldn't check"),
+            (Some(Verdict::Unreachable), "Couldn't reach"),
+            (Some(Verdict::NotCheckedYet), "Not checked yet"),
+            (None, "Not checked yet"),
+        ] {
+            assert_eq!(status(verdict, true), said, "{verdict:?}");
+        }
+        assert_eq!(status(Some(Verdict::Accepted), false), "Can't chat yet");
+    }
 
     #[test]
     fn question_cost_bounds() {

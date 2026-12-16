@@ -18,6 +18,7 @@ pub struct Found {
 pub fn recognize(text: &str) -> Found {
     let tokens: Vec<&str> = text
         .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '=' | ':' | ','))
+        .map(bare_token)
         .filter(|token| !token.is_empty() && *token != "Bearer")
         .collect();
 
@@ -48,6 +49,10 @@ pub fn recognize(text: &str) -> Found {
     };
 
     Found { key: Some(key), service, warning, not_a_key: None }
+}
+
+fn bare_token(token: &str) -> &str {
+    token.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | ';' | '.' | ','))
 }
 
 fn refused(sentence: String) -> Found {
@@ -87,7 +92,7 @@ pub struct Screened {
 pub fn screen(text: &str) -> Option<Screened> {
     let mut found: Vec<(String, Service)> = Vec::new();
     for token in text.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '=' | ':' | ',')) {
-        let token = token.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | ';' | '.' | ','));
+        let token = bare_token(token);
         if let Some(service) = full_shape(token) {
             if !found.iter().any(|(seen, _)| seen == token) {
                 found.push((token.to_string(), service));

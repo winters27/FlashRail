@@ -24,6 +24,8 @@ pub struct HealthInputs<'a> {
     pub today: Civil,
     pub now: i64,
     pub scoped_to_default: bool,
+    /// Each provider's offers from `all_offers`, so many standings share one build; built here when absent.
+    pub offers: Option<&'a BTreeMap<String, Vec<ModelOffer>>>,
 }
 
 struct Target<'a> {
@@ -65,7 +67,7 @@ fn health_of(inputs: &HealthInputs, target: Option<&Target>) -> (Health, Option<
         return (Health::KeyRemoved, None);
     };
     let service = Service::of(provider);
-    if !service.can_chat() || provider.wire == crate::ai::provider::Wire::Anthropic {
+    if provider.wire == crate::ai::provider::Wire::Anthropic {
         return (Health::CantChat, None);
     }
 
@@ -153,6 +155,27 @@ fn provider_name(target: &Target) -> String {
     }
 }
 
+fn built_offers(inputs: &HealthInputs, provider: &Provider) -> Option<Vec<ModelOffer>> {
+    let listing = listing_of(inputs, provider)?;
+    Some(offers::build(&OfferInputs {
+        service: Service::of(provider),
+        provider,
+        listing: &listing,
+        facts: facts_for(inputs, provider),
+        usage: None,
+        today: inputs.today,
+    }))
+}
+
+/// Every provider's offers, built once to hand to many standings as `HealthInputs::offers`.
+pub fn all_offers(inputs: &HealthInputs) -> BTreeMap<String, Vec<ModelOffer>> {
+    inputs
+        .providers
+        .iter()
+        .filter_map(|provider| built_offers(inputs, provider).map(|built| (provider.id.clone(), built)))
+        .collect()
+}
+
 fn is_free(access: &Access) -> bool {
     matches!(access, Access::Free { .. } | Access::Local | Access::Included | Access::FreeOrPaid)
 }
@@ -165,17 +188,13 @@ fn suggestion(
 ) -> Option<(String, ModelOffer)> {
     for provider in providers {
         let service = Service::of(provider);
-        let Some(listing) = listing_of(inputs, provider) else {
+        let built = match inputs.offers {
+            Some(all) => all.get(&provider.id).cloned(),
+            None => built_offers(inputs, provider),
+        };
+        let Some(built) = built else {
             continue;
         };
-        let built = offers::build(&OfferInputs {
-            service,
-            provider,
-            listing: &listing,
-            facts: facts_for(inputs, provider),
-            usage: None,
-            today: inputs.today,
-        });
         let kept: Vec<ModelOffer> = built
             .into_iter()
             .filter(|offer| skip.is_none_or(|(id, model)| !(provider.id == id && model_key(&offer.id) == model)))
@@ -385,6 +404,7 @@ mod tests {
                 today: DAY,
                 now: NOW,
                 scoped_to_default: false,
+                offers: None,
             }
         }
 
@@ -577,6 +597,41 @@ mod tests {
 
         let said = Case::new(Some(("google", "gemini-2.5-pro"))).standing();
         assert_eq!(said.learned_at, None);
+    }
+
+    #[test]
+    fn anthropics_openai_endpoint_on_the_openai_wire_still_chats() {
+        let compatible = Provider {
+            id: "custom-1".into(),
+            name: "Claude via OpenAI SDK".into(),
+            wire: crate::ai::provider::Wire::OpenAi,
+            base_url: "https://api.anthropic.com/v1/".into(),
+            api_key: format!("sk-ant-{}", "z".repeat(40)),
+            model: "claude-opus-5-5".into(),
+        };
+        assert_eq!(Service::of(&compatible), Service::Anthropic);
+
+        let mut case = Case::new(Some(("custom-1", "claude-opus-5-5")));
+        case.providers.push(compatible.clone());
+        let said = case.standing();
+        assert_eq!(said.health, Health::Works);
+        assert!(!said.blocks_send);
+
+        let listing = Listing { models: vec![listed("claude-opus-5-5", "Claude Opus 5.5")], ..Listing::default() };
+        let built = offers::build(&OfferInputs {
+            service: Service::Anthropic,
+            provider: &compatible,
+            listing: &listing,
+            facts: None,
+            usage: None,
+            today: DAY,
+        });
+        assert_eq!(built[0].access, Access::Paid);
+        assert!(built[0].pickable);
+
+        let mut claude = Case::new(Some(("anthropic", "claude-opus-5-5")));
+        claude.providers.push(anthropic());
+        assert_eq!(claude.standing().health, Health::CantChat);
     }
 
     #[test]
