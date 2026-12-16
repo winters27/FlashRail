@@ -29,6 +29,7 @@ mod panel;
 mod pointer;
 mod preview;
 mod question;
+mod rail;
 mod route;
 mod scrollbar;
 mod settings_advanced_panels;

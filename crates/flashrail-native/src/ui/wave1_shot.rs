@@ -396,9 +396,21 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     .timer(Duration::from_millis(350))
                     .await;
                 record(a_hwnd, "06b_ask_carrying_dark");
+                let mut kept = Vec::new();
                 let _ = a_win.update(cx, |_, _, cx| {
                     a_view.update(cx, |v: &mut AskView, cx| {
                         v.attachments.clear();
+                        kept = std::mem::take(&mut v.conversations);
+                        cx.notify();
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+                record(a_hwnd, "06c_ask_rail_empty_dark");
+                let _ = a_win.update(cx, |_, _, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.conversations = kept;
                         cx.notify();
                     });
                 });
@@ -423,6 +435,20 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     .timer(Duration::from_millis(420))
                     .await;
                 record(a_hwnd, "07_ask_transcript_dark");
+
+                let _ = a_win.update(cx, |_, _, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| v.press_bin("c2".into(), cx));
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+                record(a_hwnd, "07e_ask_bin_armed_dark");
+                let _ = a_win.update(cx, |_, _, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.disarm_forget();
+                        cx.notify();
+                    });
+                });
 
                 let _ = a_win.update(cx, |_, _, cx| {
                     a_view.update(cx, |v: &mut AskView, cx| {

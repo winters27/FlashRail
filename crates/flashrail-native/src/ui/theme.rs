@@ -133,6 +133,24 @@ pub fn hairline_strong(light: bool) -> Hsla {
     ink(light, if light { 0.16 } else { 0.12 })
 }
 
+/// `--fill-1`: the quietest fill, under a row the pointer is on and inside a well.
+pub fn fill_1(light: bool) -> Hsla {
+    ink(light, 0.04)
+}
+
+/// `--well`: the shade a well is sunk by, [`WELL`] down and across, deeper on the dark themes.
+pub fn well(light: bool) -> Hsla {
+    hsla(0., 0., 0., if light { 0.1 } else { 0.3 })
+}
+
+/// How far `--well`'s shade falls and how soft it is, in CSS pixels.
+pub const WELL: (f32, f32) = (1.0, 2.0);
+
+/// `--catch`: the light a selected row catches along its top edge.
+pub fn catch() -> Hsla {
+    hsla(0., 0., 1., 0.06)
+}
+
 /// The quiet fill a lettered tile sits on.
 ///
 /// On light a lift of white, so the face reads raised beside the chip's, as its lit edge says

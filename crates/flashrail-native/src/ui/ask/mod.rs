@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flashrail_core::ai::approval::Asking;
-use flashrail_core::ai::chat::{Spent, Summary, Turn};
+use flashrail_core::ai::chat::{local_midnight, Day, Spent, Summary, Turn};
 use flashrail_core::ai::openai::{Attached, Part};
 use flashrail_core::commands::ai::{AskOpen, Ready};
 use flashrail_core::commands::settings::fit;
@@ -44,7 +44,7 @@ use crate::ui::guard::{guard, polled};
 use crate::ui::orb;
 use crate::ui::settings::controls::{sidebar_glyph, top_bevel_shadow};
 use crate::ui::settings::tokens::{
-    SettingsTokens, CAPTION_BUTTON_WIDTH, CONTROL_RADIUS, SECTION_RADIUS, TITLEBAR_HEIGHT,
+    SettingsTokens, CAPTION_BUTTON_WIDTH, CONTROL_RADIUS, SECTION_RADIUS,
 };
 use crate::ui::theme::{self, Loaded, Typeface};
 
@@ -133,6 +133,43 @@ fn said_size(bytes: usize) -> String {
         format!("{bytes} bytes")
     }
 }
+/// Sill's AI Chat chrome: the bar floating over the window, its mark, its who-answers capsule
+/// with the provider's mark and the live pip, and the rail's controls, rows, glyphs and the
+/// tile the new conversation's plus sits on.
+const CHAT_BAR: f32 = 42.0;
+const BAR_MARK: f32 = 16.0;
+const WHO_HEIGHT: f32 = 34.0;
+const WHO_MAX: f32 = 320.0;
+const WHO_MARK: f32 = 14.0;
+const WHO_PIP: f32 = 6.0;
+const RAIL_CONTROL: f32 = 30.0;
+const RAIL_ROW: f32 = 32.0;
+const RAIL_RADIUS: f32 = 8.0;
+const RAIL_GLYPH: f32 = 13.0;
+const BIN_WIDTH: f32 = 28.0;
+const BIN_GLYPH: f32 = 12.0;
+const PLUS_TILE: f32 = 16.0;
+const PLUS_TILE_RADIUS: f32 = 3.0;
+/// How long a bin pressed once waits for the second press before it lets go.
+const FORGET_ARMED: Duration = Duration::from_secs(4);
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Where the answer comes from, in three words: this machine, a tool already signed in, or a
+/// key.
+fn where_from(ready: &Ready) -> &'static str {
+    match ready.kind.as_str() {
+        "local" => "on this PC",
+        "cli" => "through Claude Code",
+        _ => "by key",
+    }
+}
+
 const OPENER_TILE: f32 = 26.0;
 const OPENER_GLYPH: f32 = 16.0;
 const OPENER_RADIUS: f32 = 8.0;
@@ -591,6 +628,8 @@ pub struct AskView {
     pub turns: Vec<Turn>,
     pub spent: Spent,
     pub conversations: Vec<Summary>,
+    /// When the list arrived, in seconds since the Unix epoch: each row's age is from then.
+    conversations_at: i64,
     pub streaming: bool,
     pub streaming_parts: Vec<Part>,
     thinking_started_at: Option<Instant>,
@@ -628,6 +667,7 @@ pub struct AskView {
     /// Whether the orb was drawn in the frame being built, so a face no longer shown lets go.
     orb_shown: std::cell::Cell<bool>,
     placeholder_said: &'static str,
+    forget_armings: u64,
     /// The openers' glyphs and the provider's mark, drawn once per size and ink.
     icons: std::cell::RefCell<crate::ui::icons::Icons>,
     /// Windows' "Animation effects" is off: the orb is one still picture.
@@ -662,7 +702,7 @@ impl AskView {
                 .placeholder("Ask anything...")
         });
         let sidebar_filter = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Filter chats...")
+            InputState::new(window, cx).placeholder("Find a conversation")
         });
         let filter_sub = cx.subscribe_in(
             &sidebar_filter,
@@ -724,6 +764,7 @@ impl AskView {
             turns: Vec::new(),
             spent: Spent::default(),
             conversations: Vec::new(),
+            conversations_at: now_secs(),
             streaming: false,
             streaming_parts: Vec::new(),
             thinking_started_at: None,
@@ -749,6 +790,7 @@ impl AskView {
             orb: std::cell::RefCell::new(orb::Face::default()),
             orb_shown: std::cell::Cell::new(false),
             placeholder_said: "Ask anything...",
+            forget_armings: 0,
             icons: std::cell::RefCell::new(crate::ui::icons::Icons::default()),
             reduce_motion: flashrail_core::session::read().reduce_motion,
             window_active: window.is_window_active(),
@@ -1093,7 +1135,7 @@ impl AskView {
                                 c.open = false;
                             }
                         }
-                        view.conversations = convs;
+                        view.take_conversations(convs);
                     }
                     cx.notify();
                 });
@@ -1109,7 +1151,7 @@ impl AskView {
             polled("ask refresh conversations", async move {
                 let convs = convs_ans.await;
                 let _ = view.update(cx, |view, cx| {
-                    view.conversations = convs;
+                    view.take_conversations(convs);
                     cx.notify();
                 });
             })
@@ -1134,12 +1176,91 @@ impl AskView {
         }
     }
 
+    fn take_conversations(&mut self, list: Vec<Summary>) {
+        self.conversations = list;
+        self.conversations_at = now_secs();
+    }
+
+    /// The rail's rows, newest first: those whose title holds what the well says.
     fn filtered_conversations(&self) -> Vec<&Summary> {
-        let needle = self.sidebar_query.trim().to_ascii_lowercase();
+        let needle = self.sidebar_query.trim().to_lowercase();
+        let mut rows: Vec<&Summary> = self
+            .conversations
+            .iter()
+            .filter(|c| needle.is_empty() || c.title.to_lowercase().contains(&needle))
+            .collect();
+        rows.sort_by_key(|c| c.age);
+        rows
+    }
+
+    /// The rail's rows by the calendar day each was last spoken to, each with its place in
+    /// [`Self::filtered_conversations`], which the keyboard walks.
+    fn rail_groups(&self) -> Vec<(Day, Vec<(usize, &Summary)>)> {
+        let midnight = local_midnight();
+        let mut groups: Vec<(Day, Vec<(usize, &Summary)>)> = Vec::new();
+        for (at, row) in self.filtered_conversations().into_iter().enumerate() {
+            let day = Day::of(self.conversations_at - row.age, midnight);
+            match groups.last_mut() {
+                Some((last, rows)) if *last == day => rows.push((at, row)),
+                _ => groups.push((day, vec![(at, row)])),
+            }
+        }
+        groups
+    }
+
+    /// The rail as it reads: each day's label and the titles under it.
+    pub fn rail_days(&self) -> Vec<(&'static str, Vec<String>)> {
+        self.rail_groups()
+            .into_iter()
+            .map(|(day, rows)| {
+                (
+                    day.label(),
+                    rows.into_iter().map(|(_, row)| row.title.clone()).collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// What the window is called: the open conversation's title, or the window's own name.
+    pub fn chat_title(&self) -> &str {
         self.conversations
             .iter()
-            .filter(|c| needle.is_empty() || c.title.to_ascii_lowercase().contains(&needle))
-            .collect()
+            .find(|c| c.open && !c.title.trim().is_empty())
+            .map_or("AI Chat", |c| c.title.as_str())
+    }
+
+    /// The conversation whose bin has been pressed once and waits for the second press.
+    pub fn forget_armed(&self) -> Option<&str> {
+        self.armed_delete.as_deref()
+    }
+
+    /// Lets go of a bin pressed once, as Escape does; whether one was waiting.
+    pub fn disarm_forget(&mut self) -> bool {
+        self.armed_delete.take().is_some()
+    }
+
+    /// The bin's two presses: the first arms it for [`FORGET_ARMED`], the second forgets.
+    pub fn press_bin(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.armed_delete.as_deref() == Some(id.as_str()) {
+            self.forget_conversation(id, cx);
+            return;
+        }
+        self.forget_armings = self.forget_armings.wrapping_add(1);
+        let arming = self.forget_armings;
+        self.armed_delete = Some(id);
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            polled("ask forget disarm", async move {
+                cx.background_executor().timer(FORGET_ARMED).await;
+                let _ = view.update(cx, |view, cx| {
+                    if view.forget_armings == arming && view.armed_delete.take().is_some() {
+                        cx.notify();
+                    }
+                });
+            })
+            .await
+        })
+        .detach();
     }
 
     fn ime_composing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1492,7 +1613,7 @@ impl AskView {
             polled("ask forget conversation", async move {
                 let remaining = ans.await;
                 let _ = view.update(cx, |view, cx| {
-                    view.conversations = remaining;
+                    view.take_conversations(remaining);
                     cx.notify();
                 });
             })
@@ -1898,8 +2019,7 @@ impl AskView {
             if self.stop() {
                 return true;
             }
-            if self.armed_delete.is_some() {
-                self.armed_delete = None;
+            if self.disarm_forget() {
                 cx.notify();
                 return true;
             }
@@ -1946,20 +2066,15 @@ impl AskView {
         parts
     }
 
+    /// Sill's bar: no band of its own, laid over the window so the rail's hairline runs to the
+    /// top edge. The rail's toggle, the mark and what the window is called; then bar to drag
+    /// by, who answers, and the window's own buttons at Windows' geometry.
     fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.tokens;
         let maximized = window.is_maximized();
-        let provider_label = if self.ready.ready {
-            if self.ready.model.is_empty() {
-                self.ready.name.clone()
-            } else {
-                format!("{} · {}", self.ready.name, self.ready.model)
-            }
-        } else if !self.ready_loaded {
-            "Loading...".to_string()
-        } else {
-            "Set up AI".to_string()
-        };
+        let who = self
+            .ready_loaded
+            .then(|| div().flex_none().pl(px(8.0)).pr(px(8.0)).child(self.render_who(cx)));
 
         let cap_btn = |id: &'static str,
                        area: WindowControlArea,
@@ -1979,11 +2094,7 @@ impl AskView {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .bg(if hovered {
-                    hover_bg
-                } else {
-                    gpui_kit::transparent_black()
-                })
+                .when(hovered, |button| button.bg(hover_bg))
                 .on_hover(cx.listener(move |view, over: &bool, _, cx| {
                     guard("ask caption hover", || {
                         view.set_hovered(key.clone(), *over, cx);
@@ -1995,24 +2106,24 @@ impl AskView {
                 .child(caption_glyph(kind, fg))
         };
 
-        let sidebar_hov = self.is_hovered("ask-sidebar-btn");
-        let provider_hov = self.is_hovered("ask-provider-pill");
+        let toggle_hovered = self.is_hovered("ask-sidebar-btn");
 
         div()
-            .w_full()
-            .h(px(TITLEBAR_HEIGHT))
-            .flex_none()
-            .bg(t.sidebar_bg)
-            .border_b_1()
-            .border_color(t.sidebar_border)
+            .id("ask-bar")
+            .debug_selector(|| "ask-bar".to_string())
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(CHAT_BAR))
             .flex()
             .items_center()
-            .justify_between()
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .h_full()
-                    .pl(px(10.0))
+                    .pl(px(8.0))
                     .flex()
                     .items_center()
                     .gap(px(8.0))
@@ -2020,13 +2131,10 @@ impl AskView {
                         div()
                             .id("ask-sidebar-btn")
                             .debug_selector(|| "ask-sidebar-btn".to_string())
-                            .size(px(24.0))
-                            .rounded(px(CONTROL_RADIUS))
-                            .bg(if sidebar_hov {
-                                t.control_hover
-                            } else {
-                                gpui_kit::transparent_black()
-                            })
+                            .size(px(28.0))
+                            .flex_none()
+                            .rounded(px(RAIL_RADIUS))
+                            .when(toggle_hovered, |button| button.bg(theme::fill_2(t.light)))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -2042,83 +2150,46 @@ impl AskView {
                                     cx.notify();
                                 })
                             }))
-                            .child(sidebar_glyph(t.text_secondary)),
+                            .child(sidebar_glyph(if toggle_hovered {
+                                t.text_primary
+                            } else {
+                                t.text_secondary
+                            })),
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .h_full()
                             .flex()
                             .items_center()
-                            .gap(px(7.0))
+                            .gap(px(8.0))
                             .window_control_area(WindowControlArea::Drag)
                             .child(
                                 div()
-                                    .size(px(13.0))
+                                    .size(px(BAR_MARK))
+                                    .flex_none()
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(crate::ui::launcher::mark_vector(t.text_muted, 13.0)),
+                                    .child(crate::ui::launcher::mark_vector(
+                                        t.text_secondary,
+                                        BAR_MARK,
+                                    )),
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(t.text_primary)
-                                    .child("AI Chat"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("ask-provider-pill")
-                            .debug_selector(|| "ask-provider-pill".to_string())
-                            .h(px(22.0))
-                            .px(px(8.0))
-                            .rounded(px(6.0))
-                            .bg(if provider_hov {
-                                t.control_hover
-                            } else {
-                                t.control_bg
-                            })
-                            .border_1()
-                            .border_color(t.control_border)
-                            .flex()
-                            .items_center()
-                            .gap(px(5.0))
-                            .cursor_pointer()
-                            .on_hover(cx.listener(|view, over: &bool, _, cx| {
-                                guard("ask provider pill hover", || {
-                                    view.set_hovered(
-                                        SharedString::from("ask-provider-pill"),
-                                        *over,
-                                        cx,
-                                    )
-                                })
-                            }))
-                            .on_click(cx.listener(|view, _: &ClickEvent, _, _| {
-                                guard("ask provider settings", || {
-                                    view.brain.open_settings(Some("ai".to_string()));
-                                })
-                            }))
-                            .child(
-                                div()
-                                    .size(px(6.0))
-                                    .rounded(px(3.0))
-                                    .bg(if self.ready.ready {
-                                        t.success_accent
-                                    } else {
-                                        t.warning_accent
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .id("ask-title")
+                                    .debug_selector(|| "ask-title".to_string())
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(META_TEXT))
                                     .text_color(t.text_secondary)
-                                    .child(provider_label),
+                                    .child(self.chat_title().to_string()),
                             ),
-                    )
-                    .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag)),
+                    ),
             )
+            .children(who)
             .child(
                 div()
                     .h_full()
@@ -2129,7 +2200,7 @@ impl AskView {
                         "ask-cap-min",
                         WindowControlArea::Min,
                         CaptionKind::Minimize,
-                        t.control_hover,
+                        theme::fill_2(t.light),
                         t.text_primary,
                         Box::new(|_, window, _| window.minimize_window()),
                     ))
@@ -2141,7 +2212,7 @@ impl AskView {
                         } else {
                             CaptionKind::Maximize
                         },
-                        t.control_hover,
+                        theme::fill_2(t.light),
                         t.text_primary,
                         Box::new(|_, window, _| window.zoom_window()),
                     ))
@@ -2160,80 +2231,361 @@ impl AskView {
             .into_any_element()
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Who answers, in the bar: the live pip, the provider's mark, the model and where the
+    /// answer comes from, on the glass every control that opens something is cut from.
+    /// Pressing it goes where that is chosen; nothing set up, it says to set it up.
+    fn render_who(&self, cx: &mut Context<Self>) -> AnyElement {
+        const KEY: &str = "ask-who";
         let t = self.tokens;
-        let new_hov = self.is_hovered("ask-new-chat");
-        let filtered = self.filtered_conversations();
+        let colours = theme::colours_of(&self.look);
+        let glass = colours.glaze;
+        let ready = self.ready.ready;
+        let hovered = self.is_hovered(KEY);
+        let lit = if hovered { 1.0 } else { 0.0 };
+
+        let mut content = div()
+            .relative()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(8.0));
+        if ready {
+            let rgb = t.text_primary.to_rgb();
+            let side = (WHO_MARK * self.scale.max(1.0)).round() as u32;
+            let mark = self.icons.borrow_mut().ai_mark(
+                &self.ready.id,
+                side,
+                (
+                    (rgb.r * 255.0).round() as u8,
+                    (rgb.g * 255.0).round() as u8,
+                    (rgb.b * 255.0).round() as u8,
+                ),
+            );
+            let model = if self.ready.model.is_empty() {
+                self.ready.name.clone()
+            } else {
+                self.ready.model.clone()
+            };
+            content = content
+                .child(
+                    div()
+                        .size(px(WHO_PIP))
+                        .flex_none()
+                        .rounded(px(WHO_PIP))
+                        .bg(t.success_accent),
+                )
+                .child(gpui_kit::img(mark).size(px(WHO_MARK)).flex_none())
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(t.text_primary)
+                        .child(model),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(MICRO_TEXT))
+                        .text_color(t.text_muted)
+                        .child(where_from(&self.ready)),
+                );
+        } else {
+            content = content.child(
+                div()
+                    .text_color(colours.matched)
+                    .child("Set up AI Chat"),
+            );
+        }
+
+        crate::ui::glaze::face(
+            if ready { glass.control } else { glass.unset },
+            WHO_HEIGHT,
+            div(),
+        )
+        .id(KEY)
+        .debug_selector(|| KEY.to_string())
+        .relative()
+        .h(px(WHO_HEIGHT))
+        .max_w(px(WHO_MAX))
+        .px(px(12.0))
+        .rounded(px(WHO_HEIGHT))
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .text_size(px(META_TEXT))
+        .text_color(if hovered { t.text_primary } else { t.text_secondary })
+        .when(ready, |chip| {
+            chip.shadow(vec![crate::ui::glaze::shadow(glass.edge, 0., 0., 0., 1., false)])
+        })
+        .when(self.window_active, |chip| {
+            chip.child(glass.control_rim(WHO_HEIGHT, lit))
+                .child(glass.control_spec(WHO_HEIGHT, WHO_MAX, lit))
+        })
+        .on_hover(cx.listener(|view, over: &bool, _, cx| {
+            guard("ask who hover", || view.set_hovered(KEY.into(), *over, cx))
+        }))
+        .on_click(cx.listener(|view, _: &ClickEvent, _, _| {
+            guard("ask who settings", || {
+                view.brain.open_settings(Some("ai".to_string()))
+            })
+        }))
+        .child(content)
+        .into_any_element()
+    }
+
+    /// Sill's rail, on the window's own surface with a hairline beside it to the top edge: a
+    /// well that narrows the list, a row that starts another conversation and wears its key,
+    /// and the conversations by the day they were last spoken to, the open one marked.
+    fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let colours = theme::colours_of(&self.look);
         let has_query = !self.sidebar_query.trim().is_empty();
+        let finding = self.sidebar_filter.read(cx).focus_handle(cx).is_focused(window);
+        let fresh_hovered = self.is_hovered("ask-new-chat");
 
         let mut list_items: Vec<AnyElement> = Vec::new();
-        let mut last_group: Option<&'static str> = None;
-
-        for (filtered_idx, conv) in filtered.into_iter().enumerate() {
-            let group = if conv.age < 86_400 {
-                "Today"
-            } else if conv.age < 172_800 {
-                "Yesterday"
-            } else {
-                "Earlier"
-            };
-            if last_group != Some(group) {
-                list_items.push(
-                    div()
-                        .pt(px(if last_group.is_none() { 4.0 } else { 12.0 }))
-                        .pb(px(4.0))
-                        .px(px(10.0))
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(t.text_muted)
-                        .child(group)
-                        .into_any_element(),
-                );
-                last_group = Some(group);
-            }
-
-            let id = conv.id.clone();
-            let id_del = conv.id.clone();
-            let row_key = SharedString::from(format!("ask-conv-{}", conv.id));
-            let hovered = self.is_hovered(&row_key);
-            let kbd_selected = self.sidebar_selected == Some(filtered_idx);
-            let armed = self.armed_delete.as_deref() == Some(conv.id.as_str());
-            let active = conv.open;
-
-            // Clean rounded lifted pill (NO vertical left-edge stripe/bar).
-            let bg = if active {
-                t.nav_active
-            } else if hovered || kbd_selected {
-                t.nav_hover
-            } else {
-                gpui_kit::transparent_black()
-            };
-            let border = if active || kbd_selected {
-                t.section_border
-            } else {
-                gpui_kit::transparent_black()
-            };
-
+        for (day, rows) in self.rail_groups() {
             list_items.push(
                 div()
-                    .id(row_key.clone())
-                    .h(px(32.0))
+                    .mt(px(8.0))
+                    .mb(px(2.0))
+                    .ml(px(12.0))
+                    .text_size(px(MICRO_TEXT))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text_muted)
+                    .child(day.label().to_uppercase())
+                    .into_any_element(),
+            );
+            for (at, row) in rows {
+                list_items.push(self.render_rail_row(at, row, &colours, cx));
+            }
+        }
+
+        let magnifier = crate::ui::extension::icon::render_phosphor_mark(
+            "magnifying-glass",
+            RAIL_GLYPH,
+            t.text_muted,
+            t.light,
+            &mut self.icons.borrow_mut(),
+        );
+        let mut well_shadows = vec![crate::ui::glaze::shadow(
+            theme::well(t.light),
+            0.,
+            theme::WELL.0,
+            theme::WELL.1,
+            0.,
+            true,
+        )];
+        if finding {
+            well_shadows.push(crate::ui::glaze::shadow(
+                theme::hairline_strong(t.light),
+                0.,
+                0.,
+                0.,
+                1.,
+                true,
+            ));
+        }
+
+        div()
+            .id("ask-sidebar")
+            .debug_selector(|| "ask-sidebar".to_string())
+            .w(px(SIDEBAR_WIDTH))
+            .h_full()
+            .flex_none()
+            .border_r_1()
+            .border_color(theme::hairline(t.light))
+            .pt(px(CHAT_BAR + 8.0))
+            .px(px(8.0))
+            .pb(px(12.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .id("ask-find")
+                    .debug_selector(|| "ask-find".to_string())
+                    .h(px(RAIL_CONTROL))
                     .w_full()
-                    .px(px(10.0))
-                    .rounded(px(7.0))
-                    .bg(bg)
-                    .border_1()
-                    .border_color(border)
+                    .flex_none()
+                    .px(px(12.0))
+                    .rounded(px(RAIL_RADIUS))
+                    .bg(theme::fill_1(t.light))
+                    .shadow(well_shadows)
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap(px(6.0))
+                    .gap(px(8.0))
+                    .children(magnifier)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(META_TEXT))
+                            .text_color(t.text_primary)
+                            .child(Input::new(&self.sidebar_filter)),
+                    ),
+            )
+            .child(
+                div()
+                    .id("ask-new-chat")
+                    .debug_selector(|| "ask-new-chat".to_string())
+                    .h(px(RAIL_CONTROL))
+                    .w_full()
+                    .flex_none()
+                    .pl(px(12.0))
+                    .pr(px(8.0))
+                    .rounded(px(RAIL_RADIUS))
+                    .when(fresh_hovered, |row| row.bg(theme::fill_1(t.light)))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
                     .cursor_pointer()
-                    .on_hover(cx.listener(move |view, over: &bool, _, cx| {
-                        guard("ask conv hover", || {
-                            view.set_hovered(row_key.clone(), *over, cx);
+                    .text_size(px(META_TEXT))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.text_primary)
+                    .on_hover(cx.listener(|view, over: &bool, _, cx| {
+                        guard("ask new chat hover", || {
+                            view.set_hovered(SharedString::from("ask-new-chat"), *over, cx);
                         })
                     }))
+                    .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
+                        guard("ask new chat click", || {
+                            view.start_new_chat(window, cx);
+                        })
+                    }))
+                    .child(
+                        div()
+                            .size(px(PLUS_TILE))
+                            .flex_none()
+                            .rounded(px(PLUS_TILE_RADIUS))
+                            .bg(theme::fill_2(t.light))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(COMPOSER_TEXT))
+                            .line_height(px(PLUS_TILE))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(t.text_secondary)
+                            .child("+"),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child("New conversation"))
+                    .child(self.quiet_keys(&["Ctrl", "N"])),
+            )
+            .child(
+                div()
+                    .id("ask-sidebar-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.sidebar_scroll)
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .when(list_items.is_empty(), |list| {
+                        list.child(
+                            div()
+                                .id("ask-rail-empty")
+                                .debug_selector(|| "ask-rail-empty".to_string())
+                                .py(px(12.0))
+                                .px(px(16.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(COMPOSER_TEXT))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(t.text_secondary)
+                                        .child(if has_query {
+                                            "Nothing by that name"
+                                        } else {
+                                            "Nothing asked yet"
+                                        }),
+                                )
+                                .when(!has_query, |empty| {
+                                    empty.child(
+                                        div()
+                                            .text_size(px(META_TEXT))
+                                            .text_color(t.text_muted)
+                                            .child("Conversations you start are kept here."),
+                                    )
+                                }),
+                        )
+                    })
+                    .children(list_items),
+            )
+            .into_any_element()
+    }
+
+    /// One conversation in the rail: its title and how many answers it holds, the open one on
+    /// the selection's fill, and a bin that shows under the pointer and forgets on its second
+    /// press.
+    fn render_rail_row(
+        &self,
+        at: usize,
+        row: &Summary,
+        colours: &crate::ui::launcher::RowColours,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.tokens;
+        let row_key = SharedString::from(format!("ask-conv-{}", row.id));
+        let bin_key = SharedString::from(format!("ask-del-{}", row.id));
+        let hovered = self.is_hovered(&row_key) || self.is_hovered(&bin_key);
+        let walked = self.sidebar_selected == Some(at);
+        let armed = self.armed_delete.as_deref() == Some(row.id.as_str());
+        let bin_hovered = self.is_hovered(&bin_key);
+        let open = row.open;
+        let id = row.id.clone();
+        let bin_id = row.id.clone();
+        let bin_ink = if armed || bin_hovered {
+            colours.danger_text
+        } else {
+            t.text_muted
+        };
+        let bin = crate::ui::extension::icon::render_phosphor_mark(
+            "trash",
+            BIN_GLYPH,
+            bin_ink,
+            t.light,
+            &mut self.icons.borrow_mut(),
+        );
+        let selector = format!("ask-conv-{}", row.id);
+
+        div()
+            .id(row_key.clone())
+            .debug_selector(move || selector.clone())
+            .w_full()
+            .h(px(RAIL_ROW))
+            .flex_none()
+            .rounded(px(RAIL_RADIUS))
+            .flex()
+            .items_center()
+            .map(|this| {
+                if open {
+                    this.bg(colours.selected)
+                        .shadow(vec![crate::ui::glaze::shadow(colours.catch, 0., 1., 0., 0., true)])
+                } else if hovered || walked {
+                    this.bg(theme::fill_1(t.light))
+                } else {
+                    this
+                }
+            })
+            .on_hover(cx.listener(move |view, over: &bool, _, cx| {
+                guard("ask conv hover", || {
+                    view.set_hovered(row_key.clone(), *over, cx);
+                })
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .pl(px(12.0))
+                    .pr(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |view, _: &MouseDownEvent, _, cx| {
@@ -2247,166 +2599,54 @@ impl AskView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(12.0))
-                            .font_weight(if active {
-                                FontWeight::MEDIUM
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(if active {
+                            .truncate()
+                            .text_size(px(META_TEXT))
+                            .text_color(if open || hovered || walked {
                                 t.text_primary
                             } else {
                                 t.text_secondary
                             })
-                            .truncate()
-                            .child(conv.title.clone()),
-                    )
-                    .when(hovered || armed, |row| {
-                        row.child(
-                            div()
-                                .id(SharedString::from(format!("ask-del-{}", id_del)))
-                                .h(px(20.0))
-                                .px(px(if armed { 6.0 } else { 4.0 }))
-                                .rounded(px(4.0))
-                                .bg(if armed {
-                                    t.danger_fill
-                                } else {
-                                    t.control_bg
-                                })
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .text_size(px(10.5))
-                                .text_color(if armed {
-                                    t.danger_text
-                                } else {
-                                    t.text_muted
-                                })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |view, _: &MouseDownEvent, _, cx| {
-                                        guard("ask delete conv", || {
-                                            cx.stop_propagation();
-                                            if view.armed_delete.as_deref() == Some(id_del.as_str())
-                                            {
-                                                view.forget_conversation(id_del.clone(), cx);
-                                            } else {
-                                                view.armed_delete = Some(id_del.clone());
-                                                cx.notify();
-                                            }
-                                        })
-                                    }),
-                                )
-                                .child(if armed { "Delete?" } else { "×" }),
-                        )
-                    })
-                    .into_any_element(),
-            );
-        }
-
-        // Frost Light figure-ground lift: raised card fill for "+ New chat", recessed well for Filter.
-        let new_chat_bg = if new_hov {
-            t.control_hover
-        } else if t.light {
-            t.section_bg
-        } else {
-            t.control_bg
-        };
-        let filter_bg = if t.light { t.control_bg } else { t.section_bg };
-
-        div()
-            .id("ask-sidebar")
-            .debug_selector(|| "ask-sidebar".to_string())
-            .w(px(SIDEBAR_WIDTH))
-            .h_full()
-            .flex_none()
-            .bg(t.sidebar_bg)
-            .border_r_1()
-            .border_color(t.sidebar_border)
-            .p(px(10.0))
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .id("ask-new-chat")
-                    .debug_selector(|| "ask-new-chat".to_string())
-                    .h(px(30.0))
-                    .w_full()
-                    .px(px(10.0))
-                    .rounded(px(CONTROL_RADIUS))
-                    .bg(new_chat_bg)
-                    .border_1()
-                    .border_color(t.control_border)
-                    .shadow(vec![top_bevel_shadow(t.top_bevel)])
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .cursor_pointer()
-                    .on_hover(cx.listener(|view, over: &bool, _, cx| {
-                        guard("ask new chat hover", || {
-                            view.set_hovered(SharedString::from("ask-new-chat"), *over, cx);
-                        })
-                    }))
-                    .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
-                        guard("ask new chat click", || {
-                            view.start_new_chat(window, cx);
-                        })
-                    }))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(t.text_primary)
-                            .child("+ New chat"),
+                            .child(row.title.clone()),
                     )
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .flex_none()
+                            .text_size(px(MICRO_TEXT))
                             .text_color(t.text_muted)
-                            .child("Ctrl+N"),
+                            .child(row.replies.to_string()),
                     ),
             )
             .child(
                 div()
-                    .h(px(28.0))
-                    .w_full()
-                    .px(px(8.0))
-                    .rounded(px(CONTROL_RADIUS))
-                    .bg(filter_bg)
-                    .border_1()
-                    .border_color(t.section_border)
+                    .id(bin_key.clone())
+                    .debug_selector({
+                        let selector = format!("ask-del-{}", row.id);
+                        move || selector.clone()
+                    })
+                    .w(px(BIN_WIDTH))
+                    .h_full()
+                    .flex_none()
+                    .rounded(px(RAIL_RADIUS))
                     .flex()
                     .items_center()
-                    .text_size(px(12.0))
-                    .text_color(t.text_primary)
-                    .child(Input::new(&self.sidebar_filter)),
-            )
-            .child(
-                div()
-                    .id("ask-sidebar-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.sidebar_scroll)
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .when(list_items.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .py(px(20.0))
-                                .px(px(10.0))
-                                .text_size(px(11.5))
-                                .text_color(t.text_muted)
-                                .child(if has_query {
-                                    "No matching conversations"
-                                } else {
-                                    "No conversations yet"
-                                }),
-                        )
-                    })
-                    .children(list_items),
+                    .justify_center()
+                    .cursor_pointer()
+                    .opacity(if hovered || armed { 1.0 } else { 0.0 })
+                    .on_hover(cx.listener(move |view, over: &bool, _, cx| {
+                        guard("ask bin hover", || {
+                            view.set_hovered(bin_key.clone(), *over, cx);
+                        })
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |view, _: &MouseDownEvent, _, cx| {
+                            guard("ask bin press", || {
+                                cx.stop_propagation();
+                                view.press_bin(bin_id.clone(), cx);
+                            })
+                        }),
+                    )
+                    .children(bin),
             )
             .into_any_element()
     }
@@ -3729,9 +3969,25 @@ impl AskView {
             .gap(px(6.0))
             .text_size(px(LABEL_TEXT))
             .text_color(t.text_muted)
-            .child(crate::ui::settings::controls::keycap(key, &t))
+            .child(self.quiet_keys(&[key]))
             .child(does)
             .into_any_element()
+    }
+
+    /// Keys drawn as the launcher draws a hint's: Sill's small key, or on Spectral one quiet cap
+    /// for the whole chord.
+    fn quiet_keys(&self, keys: &[&str]) -> gpui_kit::Div {
+        let keys: Vec<String> = keys.iter().map(|key| (*key).to_string()).collect();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.0))
+            .children(crate::ui::launcher::chord_caps(
+                &keys,
+                theme::colours_of(&self.look),
+                crate::ui::launcher::CapSeat::Row,
+            ))
     }
 
     /// Sends: the accent, round, an arrow up; nothing to send reads as nothing to press.
@@ -3880,7 +4136,7 @@ impl AskView {
             let chrome = (!self.embedded).then(|| {
                 (
                     self.render_titlebar(window, cx),
-                    self.sidebar_open.then(|| self.render_sidebar(cx)),
+                    self.sidebar_open.then(|| self.render_sidebar(window, cx)),
                     self.render_composer(window, cx),
                 )
             });
@@ -4201,19 +4457,15 @@ impl AskView {
                 return self.embedded_layout(transcript_items, docked_items);
             };
             div()
+                .relative()
                 .size_full()
                 .bg(t.window_bg)
                 .font_family(self.face.family.clone())
                 .font_features(self.face.features.clone())
-                .flex()
-                .flex_col()
                 .overflow_hidden()
-                .child(titlebar)
                 .child(
                     div()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
+                        .size_full()
                         .flex()
                         .children(sidebar)
                         .child(
@@ -4221,7 +4473,7 @@ impl AskView {
                                 .flex_1()
                                 .min_w_0()
                                 .h_full()
-                                .bg(t.canvas_bg)
+                                .pt(px(CHAT_BAR))
                                 .flex()
                                 .flex_col()
                                 .child(
@@ -4273,6 +4525,7 @@ impl AskView {
                                 .child(composer),
                         ),
                 )
+                .child(titlebar)
                 .into_any_element()
         })
     }

@@ -521,6 +521,48 @@ pub struct Summary {
     pub open: bool,
 }
 
+/// Which day a conversation was last spoken to, as the list of them groups it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Day {
+    Today,
+    Yesterday,
+    Earlier,
+}
+
+impl Day {
+    /// The calendar day of `at`, against `midnight`, the start of today on this machine's
+    /// clock, both in seconds since the Unix epoch. Something asked at 23:50 is yesterday's ten
+    /// minutes later, however few hours ago that was.
+    pub fn of(at: i64, midnight: i64) -> Day {
+        if at >= midnight {
+            Day::Today
+        } else if at >= midnight - 86_400 {
+            Day::Yesterday
+        } else {
+            Day::Earlier
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Day::Today => "Today",
+            Day::Yesterday => "Yesterday",
+            Day::Earlier => "Earlier",
+        }
+    }
+}
+
+/// The start of today on this machine's clock, in seconds since the Unix epoch.
+pub fn local_midnight() -> i64 {
+    use chrono::Timelike;
+    let now = chrono::Local::now();
+    now.date_naive()
+        .and_hms_opt(0, 0, 0)
+        .and_then(|start| start.and_local_timezone(chrono::Local).earliest())
+        .map(|start| start.timestamp())
+        .unwrap_or_else(|| now.timestamp() - i64::from(now.num_seconds_from_midnight()))
+}
+
 /// A conversation offered back, as the root list needs to draw it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
@@ -1473,6 +1515,26 @@ mod tests {
     fn said(chat: &Chat, question: &str, answer: &str, at: i64) {
         chat.said(Message::user(question), at);
         chat.said(Message::assistant(answer), at);
+    }
+
+    #[test]
+    fn a_conversation_belongs_to_the_calendar_day_it_was_spoken_to() {
+        let midnight = 1_765_756_800;
+        assert_eq!(Day::of(midnight, midnight), Day::Today);
+        assert_eq!(Day::of(midnight + 3_600, midnight), Day::Today);
+        assert_eq!(Day::of(midnight - 600, midnight), Day::Yesterday);
+        assert_eq!(Day::of(midnight - 86_400, midnight), Day::Yesterday);
+        assert_eq!(Day::of(midnight - 86_401, midnight), Day::Earlier);
+    }
+
+    #[test]
+    fn local_midnight_is_today_and_no_more_than_a_day_back() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|since| since.as_secs() as i64)
+            .unwrap_or(0);
+        let midnight = local_midnight();
+        assert!(midnight <= now && now - midnight < 90_000, "{midnight} against {now}");
     }
 
     mod what_it_costs {
