@@ -359,6 +359,10 @@ pub(crate) async fn change_preferences(
 
     state.save(&prefs, change)?;
 
+    if previous.ai.providers != prefs.ai.providers || previous.ai.provider != prefs.ai.provider {
+        core.catalogs.publish(core);
+    }
+
     /*
      * A chord recorded a moment ago is still under the finger that recorded
      * it: the recorder saves on the key-down. Windows repeats a held key, and

@@ -38,6 +38,7 @@ fn said(id: &str, title: &str, age: i64, open: bool) -> Summary {
         replies: 2,
         age,
         open,
+        ..Default::default()
     }
 }
 

@@ -755,6 +755,7 @@ impl AskView {
                 kind: String::new(),
                 price: None,
                 why_not: String::new(),
+                ..Default::default()
             },
             ready_loaded: false,
             load_gen: 0,

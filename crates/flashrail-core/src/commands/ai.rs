@@ -1,6 +1,11 @@
 //! What the window can ask of the AI side.
 
-use crate::ai::chat::{Summary, Turn};
+use crate::ai::catalog::health::{self, HealthInputs};
+use crate::ai::catalog::{
+    keys, plans, recognize, words, Choices, KeyCard, KeyCheck, PlanChoice, Service, ServiceSpend, Spending, Standing,
+    Surface,
+};
+use crate::ai::chat::{Answerer, Spent, Summary, Turn};
 use crate::ai::openai::Attached;
 use crate::ai::provider::{self, chosen, what_is_missing, Provider};
 use crate::core::Core;
@@ -43,7 +48,7 @@ pub async fn ai_hello() -> Result<HelloHere, String> {
 /// anybody ever discovers that Tab does anything. So it carries enough to draw
 /// that chip without a second call: the name, the model, and which of the
 /// three kinds of provider it is.
-#[derive(Debug, PartialEq, serde::Serialize)]
+#[derive(Debug, Default, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Ready {
     /// Whether anything is set up at all.
@@ -73,6 +78,8 @@ pub struct Ready {
     pub price: Option<crate::ai::pricing::Rate>,
     /// Why not, when not. Empty when it is ready.
     pub why_not: String,
+    /// How the default for new chats stands; `NoKey` when nothing is set up.
+    pub standing: Option<Standing>,
 }
 
 /// The rate a provider is billed at, when it is billed by the token.
@@ -109,20 +116,20 @@ pub async fn ai_ready(core: &'static Core) -> Result<Ready, String> {
     let settings = core.prefs.inner.lock().await.ai.clone();
 
     let Some(chosen) = chosen(&settings) else {
+        let nobody = settings.providers.is_empty();
         return Ok(Ready {
             ready: false,
-            id: String::new(),
-            name: String::new(),
-            model: String::new(),
-            kind: String::new(),
-            price: None,
-            why_not: if settings.providers.is_empty() {
+            why_not: if nobody {
                 "Nothing is set up to answer yet.".to_string()
             } else {
                 "No provider is chosen.".to_string()
             },
+            standing: nobody.then(|| standing_in(&settings, &Default::default(), None)),
+            ..Ready::default()
         });
     };
+
+    let standing = standing_in(&settings, &core.keys.all(), None);
 
     // A provider missing the one thing it needs is not ready, and saying which
     // thing beats a request that fails with somebody else's error message.
@@ -135,6 +142,20 @@ pub async fn ai_ready(core: &'static Core) -> Result<Ready, String> {
             kind: kind_of(&chosen),
             price: None,
             why_not: missing,
+            standing: Some(standing),
+        });
+    }
+
+    if standing.blocks_send {
+        return Ok(Ready {
+            ready: false,
+            id: chosen.id.clone(),
+            name: chosen.name.clone(),
+            model: provider::short_model(chosen.wire, &chosen.model),
+            kind: kind_of(&chosen),
+            price: None,
+            why_not: standing.sentence.clone(),
+            standing: Some(standing),
         });
     }
 
@@ -146,7 +167,30 @@ pub async fn ai_ready(core: &'static Core) -> Result<Ready, String> {
         kind: kind_of(&chosen),
         price: price_of(&chosen),
         why_not: String::new(),
+        standing: Some(standing),
     })
+}
+
+fn standing_in(
+    settings: &crate::preferences::Ai,
+    facts: &std::collections::BTreeMap<String, crate::ai::catalog::KeyFacts>,
+    answerer: Option<&Answerer>,
+) -> Standing {
+    let default = chosen(settings);
+    health::standing(&HealthInputs {
+        answerer,
+        default: default.as_ref(),
+        providers: &settings.providers,
+        facts,
+        today: crate::dates::today(),
+        now: crate::state::now_seconds(),
+        scoped_to_default: answerer.is_none(),
+    })
+}
+
+async fn standing_for(core: &'static Core, answerer: Option<&Answerer>) -> Standing {
+    let settings = core.prefs.inner.lock().await.ai.clone();
+    standing_in(&settings, &core.keys.all(), answerer)
 }
 
 /// The conversation so far, for a window that has just opened.
@@ -199,7 +243,14 @@ pub async fn ai_ask(
     question: String,
     attachments: Option<Vec<Attached>>,
 ) -> Result<String, String> {
-    let chosen = who_answers(core).await?;
+    if let Some(screened) = recognize::screen(&question) {
+        return Err(screened.words);
+    }
+    let chosen = default_answerer(core).await?;
+    let standing = standing_for(core, None).await;
+    if standing.blocks_send {
+        return Err(standing.sentence);
+    }
     let attachments = attachments.unwrap_or_default();
 
     // Before the request, not after: the conversation is named by its first
@@ -215,6 +266,7 @@ pub async fn ai_ask(
     };
 
     core.chat.begin(&naming, crate::state::now_seconds());
+    core.chat.set_open_answerer(Answerer { provider: chosen.id.clone(), model: chosen.model.clone() });
     core.chat.save(core);
 
     let answer = crate::ai::chat::ask(core, &chosen, &question, attachments).await;
@@ -228,10 +280,21 @@ pub async fn ai_follow_up(
     question: String,
     attachments: Option<Vec<Attached>>,
 ) -> Result<String, String> {
-    let chosen = who_answers(core).await?;
+    if let Some(screened) = recognize::screen(&question) {
+        return Err(screened.words);
+    }
+    let recorded = core.chat.answerer_of_open();
+    let chosen = open_answerer(core).await?;
+    let standing = standing_for(core, recorded.as_ref()).await;
+    if standing.blocks_send {
+        return Err(standing.sentence);
+    }
 
     let answer =
         crate::ai::chat::ask(core, &chosen, &question, attachments.unwrap_or_default()).await;
+    if answer.is_ok() && recorded.is_none() && core.chat.answerer_of_open().is_none() {
+        core.chat.set_open_answerer(Answerer { provider: chosen.id.clone(), model: chosen.model.clone() });
+    }
     core.chat.save(core);
     answer
 }
@@ -427,18 +490,39 @@ pub fn ai_refuse_pending(core: &'static Core) {
 }
 
 /// Every conversation, newest first.
-pub fn ai_conversations(core: &'static Core) -> Vec<Summary> {
-    core.chat.summaries(crate::state::now_seconds())
+pub async fn ai_conversations(core: &'static Core) -> Vec<Summary> {
+    summaries_with_who(core).await
 }
 
 /// Forgets one.
 ///
 /// Answers with what is left, so the list that asked can redraw without a
 /// second call and without working out for itself what removing one did.
-pub fn ai_forget(core: &'static Core, id: String) -> Vec<Summary> {
+pub async fn ai_forget(core: &'static Core, id: String) -> Vec<Summary> {
     core.chat.forget(&id);
     core.chat.save(core);
-    core.chat.summaries(crate::state::now_seconds())
+    summaries_with_who(core).await
+}
+
+async fn summaries_with_who(core: &'static Core) -> Vec<Summary> {
+    let settings = core.prefs.inner.lock().await.ai.clone();
+    let facts = core.keys.all();
+    let default = chosen(&settings);
+    let (today, now) = (crate::dates::today(), crate::state::now_seconds());
+    let mut all = core.chat.summaries(now);
+    for summary in &mut all {
+        let answerer = core.chat.answerer_of(&summary.id);
+        summary.who = health::who(&HealthInputs {
+            answerer: answerer.as_ref(),
+            default: default.as_ref(),
+            providers: &settings.providers,
+            facts: &facts,
+            today,
+            now,
+            scoped_to_default: false,
+        });
+    }
+    all
 }
 
 /// Forgets all of them.
@@ -471,7 +555,7 @@ pub fn ai_resume(core: &'static Core, id: String) -> Result<Vec<Turn>, String> {
 /// The same two checks in front of both ways of asking. Written once, because
 /// the failure it guards against is a request going out shaped for a provider
 /// that has no address.
-async fn who_answers(core: &'static Core) -> Result<Provider, String> {
+async fn default_answerer(core: &'static Core) -> Result<Provider, String> {
     let settings = core.prefs.inner.lock().await.ai.clone();
 
     let chosen = chosen(&settings)
@@ -481,6 +565,171 @@ async fn who_answers(core: &'static Core) -> Result<Provider, String> {
         Some(missing) => Err(missing),
         None => Ok(chosen),
     }
+}
+
+async fn open_answerer(core: &'static Core) -> Result<Provider, String> {
+    let Some(answerer) = core.chat.answerer_of_open() else {
+        return default_answerer(core).await;
+    };
+    let settings = core.prefs.inner.lock().await.ai.clone();
+    let Some(held) = settings.providers.iter().find(|held| held.id == answerer.provider) else {
+        return Err(standing_in(&settings, &core.keys.all(), Some(&answerer)).sentence);
+    };
+    let mut provider = held.clone();
+    if !answerer.model.trim().is_empty() {
+        provider.model = answerer.model.clone();
+    }
+    match what_is_missing(&provider) {
+        Some(missing) => Err(missing),
+        None => Ok(provider),
+    }
+}
+
+/// Checks a pasted key and saves it when its service accepts it.
+pub async fn ai_add_key(core: &'static Core, text: String, service: Option<Service>, replace: bool) -> KeyCheck {
+    keys::add_key(core, text, service, replace).await
+}
+
+/// Saves a pasted key without checking it.
+pub async fn ai_add_key_unchecked(core: &'static Core, text: String, service: Option<Service>) -> KeyCheck {
+    keys::add_key_unchecked(core, text, service).await
+}
+
+/// Checks and saves a service at the person's own address.
+pub async fn ai_add_custom(core: &'static Core, name: String, address: String, key: Option<String>) -> KeyCheck {
+    keys::add_custom(core, name, address, key).await
+}
+
+/// Adds Ollama or Claude Code on this PC.
+pub async fn ai_add_local(core: &'static Core, service: Service) -> KeyCheck {
+    keys::add_local(core, service).await
+}
+
+/// Supersedes a key check still waiting.
+pub fn ai_cancel_key_check(core: &'static Core) {
+    keys::cancel(core);
+}
+
+/// Removes a key; answers "New chats now use <model>." when the default moved.
+pub async fn ai_remove_key(core: &'static Core, provider_id: String) -> Result<String, String> {
+    keys::remove_key(core, &provider_id).await
+}
+
+/// The model new chats and Quick AI use.
+pub async fn ai_set_default(core: &'static Core, provider_id: String, model: String) -> Result<(), String> {
+    keys::set_default(core, &provider_id, &model).await
+}
+
+/// The Google plan the person said.
+pub async fn ai_set_plan(core: &'static Core, provider_id: String, plan: PlanChoice) {
+    keys::set_plan(core, &provider_id, plan).await;
+}
+
+/// Where a key's requests go.
+pub async fn ai_set_address(core: &'static Core, provider_id: String, url: String) -> Result<(), String> {
+    keys::set_address(core, &provider_id, &url).await
+}
+
+/// The model id a key asks for, as typed.
+pub async fn ai_set_model_id(core: &'static Core, provider_id: String, id: String) -> Result<(), String> {
+    keys::set_model_id(core, &provider_id, &id).await
+}
+
+/// Lists a key's models again now.
+pub async fn ai_check_again(core: &'static Core, provider_id: String) -> KeyCard {
+    keys::check_again(core, &provider_id).await
+}
+
+/// Every key's card.
+pub async fn ai_keys(core: &'static Core) -> Vec<KeyCard> {
+    keys::cards(core).await
+}
+
+/// What the model picker offers for a conversation, or for new chats.
+pub async fn ai_choices(core: &'static Core, conversation: Option<String>) -> Choices {
+    keys::choices(core, conversation).await
+}
+
+/// A surface that shows models opened.
+pub fn ai_surface_opened(core: &'static Core, surface: Surface) {
+    keys::surface_opened(core, surface);
+}
+
+/// Changes who answers a conversation; with none, or one with no answers yet, also the default.
+/// Refused while that conversation waits for an answer.
+pub async fn ai_switch(
+    core: &'static Core,
+    conversation: Option<String>,
+    provider_id: String,
+    model: String,
+) -> Result<Vec<Summary>, String> {
+    if let Some(id) = conversation.as_deref() {
+        if core.chat.in_flight(id) {
+            return Err(words::wait_to_switch());
+        }
+        let settings = core.prefs.inner.lock().await.ai.clone();
+        let current = core
+            .chat
+            .answerer_of(id)
+            .map(|answerer| answerer.provider)
+            .or_else(|| chosen(&settings).map(|default| default.id));
+        let clear_session = current.as_deref() != Some(provider_id.as_str());
+        let answered = core.chat.has_answers(id);
+        let answerer = Answerer { provider: provider_id.clone(), model: model.clone() };
+        if !core.chat.set_answerer(id, answerer, clear_session) {
+            return Err("That conversation is no longer here.".to_string());
+        }
+        core.chat.save(core);
+        if !answered {
+            keys::set_default(core, &provider_id, &model).await?;
+        }
+    } else {
+        keys::set_default(core, &provider_id, &model).await?;
+    }
+    Ok(summaries_with_who(core).await)
+}
+
+/// What AI Chat has cost this calendar month and in all, by service.
+pub fn ai_spending(core: &'static Core) -> Spending {
+    let today = crate::dates::today();
+    let report = core.ledger.report(today);
+    let mut this_month = Spent::default();
+    let mut all_time = Spent::default();
+    for usage in &report {
+        this_month.merge(&usage.month_to_date.spent);
+        all_time.merge(&usage.all.spent);
+    }
+    let by_service = report
+        .iter()
+        .map(|usage| ServiceSpend {
+            provider_id: usage.provider.clone(),
+            name: service_name(&usage.provider),
+            this_month: words::spent(&usage.month_to_date.spent),
+            answers_this_month: usage.month_to_date.spent.answers,
+        })
+        .collect();
+    Spending {
+        this_month: words::spent(&this_month),
+        all_time: words::spent(&all_time),
+        rail_foot: words::this_month(&this_month),
+        by_service,
+        checked: words::checked(plans::oldest_checked(), today),
+    }
+}
+
+fn service_name(provider_id: &str) -> String {
+    [
+        Service::Google,
+        Service::OpenAi,
+        Service::Anthropic,
+        Service::Xai,
+        Service::OpenRouter,
+        Service::Local,
+        Service::ClaudeCode,
+    ]
+    .into_iter()
+    .find(|service| service.preset_id() == Some(provider_id))
+    .map_or_else(|| provider_id.to_string(), |service| service.name().to_string())
 }
 
 /// One model somebody can choose.

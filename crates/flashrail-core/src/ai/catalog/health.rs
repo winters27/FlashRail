@@ -93,8 +93,8 @@ fn health_of(inputs: &HealthInputs, target: Option<&Target>) -> (Health, Option<
         }
     }
 
-    if facts.and_then(|facts| facts.limited_until.get(&key)).is_some_and(|until| *until > inputs.now) {
-        return (Health::DailyLimit, None);
+    if let Some(facts) = facts.filter(|facts| facts.limited_until.get(&key).is_some_and(|until| *until > inputs.now)) {
+        return (Health::DailyLimit, facts.limited_at.get(&key).copied());
     }
 
     if service == Service::Google && plans::retired(&key, inputs.today).is_some() {

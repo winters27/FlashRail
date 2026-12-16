@@ -12,6 +12,7 @@
     "ClipboardSkipped": { "kind": "object", "keys": ["what", "length"], "from": "src-tauri/src/clipboard/monitor.rs:567 Skipped" },
     "ExtensionUpdatesChanged": { "kind": "object", "keys": ["behind", "doing", "asking", "failed", "checkedAt"], "from": "src-tauri/src/store/updates.rs:365 Standing" },
     "FileIndexChanged": { "kind": "number", "from": "none: native file index generation event added in F1.6" },
+    "AiCatalogChanged": { "kind": "number", "from": "none: native, added with friendly AI setup" },
     "PreferencesChanged": { "kind": "object", "keys": ["general", "dictation", "tts", "widgets", "hotkey", "clipboard", "snippets", "taps", "ai", "appearance", "sources", "files", "browsers", "store", "webSearch", "search", "screenshot", "scripts", "hyper", "bindings", "aliases", "navigation", "actionKeys", "emoji", "privacy", "mcp", "layouts"], "optional": ["search"], "added": { "search": "D235, the fallback commands: a key v0.4.8 did not send, which its page ignores" }, "from": "src-tauri/src/preferences.rs:1184 Preferences" },
     "ScriptDone": { "kind": "object", "keys": ["job", "title", "stdout", "stderr", "code", "ended", "truncated", "tookMs"], "from": "src-tauri/src/commands/scripts.rs:79 Finished" },
     "VoiceDownload": { "kind": "object", "keys": ["fraction", "stage"], "from": "src-tauri/src/commands/system.rs:1241 json!" },

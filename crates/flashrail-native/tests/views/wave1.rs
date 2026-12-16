@@ -242,6 +242,7 @@ fn ask_view_streams_ordered_parts_and_guards_approval_settle(cx: &mut TestAppCon
         replies: 2,
         age: 120,
         open: true,
+        ..Default::default()
     }];
     let brain: Arc<dyn AskBrain> = fake.clone();
     let look = Look::of(&flashrail_core::preferences::Appearance::default());

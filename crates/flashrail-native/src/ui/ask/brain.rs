@@ -76,7 +76,7 @@ impl AskBrain for CoreAskBrain {
 
     fn ai_conversations(&self) -> Answer<Vec<Summary>> {
         let core = self.0;
-        let work = core.run(async move { flashrail_core::commands::ai::ai_conversations(core) });
+        let work = core.run(async move { flashrail_core::commands::ai::ai_conversations(core).await });
         Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
     }
 
@@ -144,7 +144,7 @@ impl AskBrain for CoreAskBrain {
 
     fn ai_forget(&self, id: String) -> Answer<Vec<Summary>> {
         let core = self.0;
-        let work = core.run(async move { flashrail_core::commands::ai::ai_forget(core, id) });
+        let work = core.run(async move { flashrail_core::commands::ai::ai_forget(core, id).await });
         Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
     }
 
@@ -252,6 +252,7 @@ impl Default for FakeAskBrain {
                 kind: "key".into(),
                 price: None,
                 why_not: String::new(),
+                ..Default::default()
             }),
             turns: Mutex::new(Vec::new()),
             spent: Mutex::new(Spent::default()),
@@ -292,6 +293,7 @@ impl AskBrain for FakeAskBrain {
             kind: r.kind.clone(),
             price: r.price,
             why_not: r.why_not.clone(),
+            standing: r.standing.clone(),
         };
         Box::pin(std::future::ready(Ok(cloned)))
     }

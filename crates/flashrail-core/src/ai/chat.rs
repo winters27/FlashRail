@@ -86,6 +86,20 @@ pub struct Finished {
     pub cost: Option<f64>,
     /// The conversation's running total once this turn is counted in.
     pub spent: Spent,
+    /// Who pays for this answer. Not sent to the window.
+    #[serde(skip)]
+    pub billed: Billed,
+}
+
+/// Who pays for an answer, decided after it is priced (4.9).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Billed {
+    #[default]
+    Yes,
+    Free,
+    FreePlan,
+    Maybe,
+    Included,
 }
 
 /// What a conversation has cost so far.
@@ -138,17 +152,38 @@ impl Spent {
         self.answers += 1;
         self.generating_ms += finished.generating_ms;
 
-        if let Some(cost) = finished.cost {
-            self.cost = Some(self.cost.unwrap_or(0.0) + cost);
+        let unpriced = finished.usage.is_some() && finished.cost.is_none();
+        match finished.billed {
+            Billed::Yes => {
+                if let Some(cost) = finished.cost {
+                    self.cost = Some(self.cost.unwrap_or(0.0) + cost);
+                }
+                if unpriced {
+                    self.unpriced += 1;
+                }
+            }
+            Billed::Free => self.free += 1,
+            Billed::FreePlan => self.free_plan += 1,
+            Billed::Maybe => {
+                if let Some(cost) = finished.cost {
+                    self.maybe = Some(self.maybe.unwrap_or(0.0) + cost);
+                }
+                if unpriced {
+                    self.unpriced += 1;
+                }
+            }
+            Billed::Included => {
+                self.included += 1;
+                if let Some(cost) = finished.cost {
+                    self.worth = Some(self.worth.unwrap_or(0.0) + cost);
+                }
+            }
         }
 
         match finished.usage {
             Some(usage) => {
                 self.input += usage.input;
                 self.output += usage.output;
-                if finished.cost.is_none() {
-                    self.unpriced += 1;
-                }
                 self.rate = (finished.generating_ms > 0 && usage.output > 0)
                     .then(|| usage.output as f64 * 1000.0 / finished.generating_ms as f64);
             }
@@ -538,6 +573,10 @@ pub struct Conversation {
     /// that is not there.
     #[serde(skip)]
     session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answerer: Option<Answerer>,
+    #[serde(skip)]
+    session_cost: f64,
 }
 
 impl Conversation {
@@ -551,7 +590,7 @@ impl Conversation {
 }
 
 /// One conversation, as the list of them needs to draw it.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
     pub id: String,
@@ -561,6 +600,9 @@ pub struct Summary {
     pub age: i64,
     /// Whether this is the one currently open.
     pub open: bool,
+    /// Who answers it and how that stands.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub who: Option<super::catalog::Who>,
 }
 
 /// Which day a conversation was last spoken to, as the list of them groups it.
@@ -638,6 +680,7 @@ struct Held {
     past: Vec<Conversation>,
     /// Counts conversations, so two begun in the same second differ.
     begun: u64,
+    asking: Option<String>,
 }
 
 impl Held {
@@ -657,7 +700,13 @@ impl Held {
             messages: Vec::new(),
             spent: Spent::default(),
             session: None,
+            answerer: None,
+            session_cost: 0.0,
         });
+    }
+
+    fn find(&mut self, id: &str) -> Option<&mut Conversation> {
+        self.open.iter_mut().chain(self.past.iter_mut()).find(|one| one.id == id)
     }
 }
 
@@ -789,6 +838,7 @@ impl Chat {
                 replies: one.replies(),
                 age: now.saturating_sub(one.last).max(0),
                 open,
+                who: None,
             })
             .collect();
 
@@ -954,6 +1004,10 @@ impl Chat {
             held.open_a_new_one(&message.content, now);
         }
 
+        let asking = message.role == "user";
+        let open_id = held.open.as_ref().map(|open| open.id.clone());
+        held.asking = if asking { open_id } else { None };
+
         if let Some(open) = held.open.as_mut() {
             open.messages.push(message);
             open.last = now;
@@ -1011,6 +1065,182 @@ impl Chat {
             }
             None => Spent::default(),
         }
+    }
+
+    /// Records who answers the open conversation.
+    pub fn set_open_answerer(&self, answerer: Answerer) {
+        if let Ok(mut held) = self.held.lock() {
+            if let Some(open) = held.open.as_mut() {
+                open.answerer = Some(answerer);
+            }
+        }
+    }
+
+    /// Records who answers one conversation, open or past; false when there is none.
+    pub fn set_answerer(&self, id: &str, answerer: Answerer, clear_session: bool) -> bool {
+        let Ok(mut held) = self.held.lock() else {
+            return false;
+        };
+        let Some(found) = held.find(id) else {
+            return false;
+        };
+        found.answerer = Some(answerer);
+        if clear_session {
+            found.session = None;
+            found.session_cost = 0.0;
+        }
+        true
+    }
+
+    /// Who answers the open conversation, when one is recorded.
+    pub fn answerer_of_open(&self) -> Option<Answerer> {
+        self.held.lock().ok()?.open.as_ref()?.answerer.clone()
+    }
+
+    /// Who answers one conversation, when one is recorded.
+    pub fn answerer_of(&self, id: &str) -> Option<Answerer> {
+        self.held.lock().ok()?.find(id)?.answerer.clone()
+    }
+
+    /// Whether a conversation holds an answer.
+    pub fn has_answers(&self, id: &str) -> bool {
+        self.held
+            .lock()
+            .ok()
+            .and_then(|mut held| held.find(id).map(|one| one.replies() > 0))
+            .unwrap_or(false)
+    }
+
+    /// Whether a conversation's question is still waiting for its answer or failure.
+    pub fn in_flight(&self, id: &str) -> bool {
+        self.held
+            .lock()
+            .ok()
+            .is_some_and(|held| held.asking.as_deref() == Some(id))
+    }
+
+    /// Whether there is no conversation at all.
+    pub fn is_empty(&self) -> bool {
+        self.held
+            .lock()
+            .ok()
+            .is_none_or(|held| held.open.is_none() && held.past.is_empty())
+    }
+
+    fn settle(&self) {
+        if let Ok(mut held) = self.held.lock() {
+            held.asking = None;
+        }
+    }
+
+    fn session_cost(&self) -> f64 {
+        self.held
+            .lock()
+            .ok()
+            .and_then(|held| held.open.as_ref().map(|open| open.session_cost))
+            .unwrap_or(0.0)
+    }
+
+    fn set_session_cost(&self, total: f64) {
+        if let Ok(mut held) = self.held.lock() {
+            if let Some(open) = held.open.as_mut() {
+                open.session_cost = total;
+            }
+        }
+    }
+}
+
+fn cli_turn_cost(total: Option<f64>, stopped: bool, session_cost: f64) -> (Option<f64>, f64) {
+    match total {
+        Some(total) if !stopped && total > 0.0 => {
+            let turn = if total >= session_cost { total - session_cost } else { total };
+            (Some(turn), total)
+        }
+        other => (other, session_cost),
+    }
+}
+
+fn carried(messages: &[Message], question: &str) -> String {
+    let mut earlier: Vec<&Message> = messages
+        .iter()
+        .filter(|message| message.role == "user" || message.role == "assistant")
+        .collect();
+    if earlier.last().is_some_and(|last| last.role == "user") {
+        earlier.pop();
+    }
+    if earlier.is_empty() {
+        return question.to_string();
+    }
+    let mut text = String::from("Here is our conversation so far.\n\n");
+    for message in earlier {
+        if message.role == "user" {
+            text.push_str("Me: ");
+            text.push_str(message.content.trim());
+            let names: Vec<&str> = message.attachments.iter().map(|attached| attached.name.as_str()).collect();
+            if !names.is_empty() {
+                text.push_str(&format!(" (attached: {})", names.join(", ")));
+            }
+        } else {
+            text.push_str("You: ");
+            text.push_str(message.content.trim());
+        }
+        text.push_str("\n\n");
+    }
+    text.push_str("Now: ");
+    text.push_str(question);
+    text
+}
+
+fn live_rate(core: &'static crate::core::Core, provider: &Provider, answered: &str) -> Option<super::pricing::Rate> {
+    use super::catalog::model_key;
+    let listing = core.keys.get(&provider.id)?.listing?;
+    [answered, provider.model.as_str()]
+        .into_iter()
+        .filter(|model| !model.trim().is_empty())
+        .find_map(|model| {
+            let key = model_key(model);
+            listing.models.iter().find(|listed| model_key(&listed.id) == key).and_then(|listed| match (listed.input, listed.output) {
+                (Some(input), Some(output)) => Some(super::pricing::Rate { input, output }),
+                _ => None,
+            })
+        })
+}
+
+fn billed_of(core: &'static crate::core::Core, provider: &Provider, answered: &str) -> Billed {
+    use super::catalog::{plans, Plan, Service};
+    match Service::of(provider) {
+        Service::ClaudeCode => Billed::Included,
+        Service::Local => Billed::Free,
+        Service::OpenRouter
+            if live_rate(core, provider, answered).is_some_and(|rate| rate.input == 0.0 && rate.output == 0.0) =>
+        {
+            Billed::Free
+        }
+        Service::Google => match core.keys.get(&provider.id).map(|facts| facts.plan).unwrap_or_default() {
+            Plan::Free { .. } => Billed::FreePlan,
+            Plan::Paid { .. } | Plan::NotOffered { .. } => Billed::Yes,
+            Plan::Unknown => {
+                let model = if answered.trim().is_empty() { provider.model.as_str() } else { answered };
+                match plans::google_tier(model) {
+                    plans::GoogleTier::Free | plans::GoogleTier::Gemma => Billed::Maybe,
+                    plans::GoogleTier::PaidOnly | plans::GoogleTier::Unknown => Billed::Yes,
+                }
+            }
+        },
+        _ => Billed::Yes,
+    }
+}
+
+fn learn(
+    core: &'static crate::core::Core,
+    provider: &Provider,
+    change: impl FnOnce(&mut super::catalog::KeyFacts, super::catalog::Service, &str) -> bool,
+) {
+    let key = provider.api_key.trim();
+    let fingerprint = if key.is_empty() { String::new() } else { super::catalog::recognize::fingerprint(key) };
+    let service = super::catalog::Service::of(provider);
+    if core.keys.apply(&provider.id, &fingerprint, |facts| change(facts, service, key)) {
+        core.catalogs.publish(core);
     }
 }
 
@@ -1147,6 +1377,7 @@ pub async fn ask_finding_cli(
                 &provider.model,
                 super::provider::is_on_this_network(&provider.base_url),
             );
+            answer.finished.billed = billed_of(core, provider, &answer.finished.model);
 
             chat.said(
                 Message::assistant(&answer.text).with_parts(answer.parts),
@@ -1176,6 +1407,7 @@ pub async fn ask_finding_cli(
             Ok(answer.text)
         }
         Err(why) => {
+            chat.settle();
             core.bus.publish::<AiFailed>(why.clone());
             Err(why)
         }
@@ -1245,22 +1477,54 @@ async fn over_http(
         finished.generating_ms += said.generating_ms;
     };
 
-    let done = |telling: Telling, finished: Finished| Answer {
-        text: telling.whole.clone(),
-        parts: telling.finish(),
-        finished,
+    let local = super::provider::is_on_this_network(&provider.base_url);
+    let done = |telling: Telling, mut finished: Finished| {
+        if !local && finished.cost.is_none() {
+            if let Some(usage) = finished.usage {
+                let answered = if finished.model.is_empty() { provider.model.as_str() } else { finished.model.as_str() };
+                let rate = live_rate(core, provider, answered).or_else(|| super::pricing::rate_for(answered));
+                finished.cost = price_at(rate, usage);
+            }
+        }
+        Answer {
+            text: telling.whole.clone(),
+            parts: telling.finish(),
+            finished,
+        }
+    };
+
+    let heard_back = |result: Result<super::openai::Said, super::openai::AskFailure>| match result {
+        Ok(said) => {
+            let now = crate::state::now_seconds();
+            learn(core, provider, |facts, service, _| {
+                super::catalog::facts::learn_answer(facts, service, &provider.model, now)
+            });
+            Ok(said)
+        }
+        Err(super::openai::AskFailure::Refused(refused)) => {
+            let now = crate::state::now_seconds();
+            learn(core, provider, |facts, service, key| {
+                let refusal = super::catalog::listing::refusal_of(refused.status, &refused.body, key);
+                let verdict = super::catalog::listing::verdict_of(service, key, &refusal);
+                super::catalog::facts::learn_refusal(facts, service, &provider.model, &refusal, verdict, now)
+            });
+            Err(refused.sentence)
+        }
+        Err(super::openai::AskFailure::Other(why)) => Err(why),
     };
 
     for step in 0..MOST_STEPS {
-        let said = super::openai::ask(
-            &client,
-            provider,
-            &conversation,
-            Some(&tools),
-            &give_up,
-            |piece| heard(&mut telling, piece),
-        )
-        .await?;
+        let said = heard_back(
+            super::openai::ask_heard(
+                &client,
+                provider,
+                &conversation,
+                Some(&tools),
+                &give_up,
+                |piece| heard(&mut telling, piece),
+            )
+            .await,
+        )?;
 
         add_up(&mut finished, &said);
 
@@ -1332,10 +1596,12 @@ async fn over_http(
 
     // One more, with no tools, so a model that kept calling them still ends
     // with words rather than with nothing.
-    let said = super::openai::ask(&client, provider, &conversation, None, &give_up, |piece| {
-        heard(&mut telling, piece)
-    })
-    .await?;
+    let said = heard_back(
+        super::openai::ask_heard(&client, provider, &conversation, None, &give_up, |piece| {
+            heard(&mut telling, piece)
+        })
+        .await,
+    )?;
 
     add_up(&mut finished, &said);
 
@@ -1429,6 +1695,11 @@ async fn through_the_cli(
     let tools = the_toolset(core, &data_dir).await;
 
     let chat = &core.chat;
+    let session = chat.session();
+    let handed = match session {
+        Some(_) => question.to_string(),
+        None => carried(&chat.context(), question),
+    };
 
     // The reason for the folder is in `claude_code.rs`: a session that is not
     // bare runs the hooks and servers of wherever it starts.
@@ -1436,7 +1707,7 @@ async fn through_the_cli(
         core,
         &binary,
         super::claude_code::arguments(
-            chat.session().as_deref(),
+            session.as_deref(),
             Some(&provider.model)
                 .filter(|m| !m.is_empty())
                 .map(|m| m.as_str()),
@@ -1449,7 +1720,7 @@ async fn through_the_cli(
     // The question goes in on stdin, so a long one cannot run into a
     // command-line length limit and nothing has to be quoted.
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(question.as_bytes()).await;
+        let _ = stdin.write_all(handed.as_bytes()).await;
         // Closed, or it waits for more.
         drop(stdin);
     }
@@ -1530,6 +1801,10 @@ async fn through_the_cli(
     }
 
     let _ = child.wait().await;
+
+    let (turn_cost, session_cost) = cli_turn_cost(finished.cost, stopped, chat.session_cost());
+    finished.cost = turn_cost;
+    chat.set_session_cost(session_cost);
 
     let answer = Answer {
         text: telling.whole.clone(),
@@ -2657,6 +2932,82 @@ mod tests {
 
             assert_eq!(messages.len(), before.len());
             assert_eq!(messages[0].content, "hello");
+        }
+    }
+
+    mod who_pays {
+        use super::*;
+
+        fn billed(billed: Billed, cost: Option<f64>) -> Finished {
+            Finished {
+                usage: Some(Usage { input: 10, output: 5 }),
+                cost,
+                billed,
+                ..Finished::default()
+            }
+        }
+
+        #[test]
+        fn claude_code_counts_only_the_new_turn_after_resume() {
+            let (first, total) = cli_turn_cost(Some(0.25), false, 0.0);
+            assert_eq!((first, total), (Some(0.25), 0.25));
+            let (second, total) = cli_turn_cost(Some(0.40), false, total);
+            assert!((second.expect("priced") - 0.15).abs() < 1e-12);
+            assert_eq!(total, 0.40);
+            let (restarted, total) = cli_turn_cost(Some(0.05), false, total);
+            assert_eq!((restarted, total), (Some(0.05), 0.05));
+        }
+
+        #[test]
+        fn a_stopped_turn_keeps_the_session_total() {
+            assert_eq!(cli_turn_cost(None, true, 0.40), (None, 0.40));
+            assert_eq!(cli_turn_cost(Some(0.55), true, 0.40), (Some(0.55), 0.40));
+            assert_eq!(cli_turn_cost(None, false, 0.40), (None, 0.40));
+            assert_eq!(cli_turn_cost(Some(0.0), false, 0.40), (Some(0.0), 0.40));
+        }
+
+        #[test]
+        fn switching_to_claude_code_carries_the_transcript_without_the_new_question() {
+            let picture = Message::with(
+                "what is this",
+                vec![Attached {
+                    name: "shot.png".into(),
+                    kind: "image".into(),
+                    body: "data:image/png;base64,AAAA".into(),
+                    bytes: 4,
+                }],
+            );
+            let messages = vec![
+                Message::system("be brief"),
+                picture,
+                Message::assistant("a cat"),
+                Message::user("and its name?"),
+            ];
+            assert_eq!(
+                carried(&messages, "and its name?"),
+                "Here is our conversation so far.\n\nMe: what is this (attached: shot.png)\n\nYou: a cat\n\nNow: and its name?"
+            );
+            assert_eq!(carried(&[Message::user("hello")], "hello"), "hello");
+        }
+
+        #[test]
+        fn spent_add_per_billing() {
+            let mut spent = Spent::default();
+            spent.add(&billed(Billed::Yes, Some(0.02)));
+            spent.add(&billed(Billed::Yes, None));
+            spent.add(&billed(Billed::Free, Some(0.0)));
+            spent.add(&billed(Billed::FreePlan, Some(0.01)));
+            spent.add(&billed(Billed::Maybe, Some(0.03)));
+            spent.add(&billed(Billed::Maybe, None));
+            spent.add(&billed(Billed::Included, Some(0.5)));
+
+            assert_eq!(spent.answers, 7);
+            assert_eq!(spent.cost, Some(0.02));
+            assert_eq!(spent.unpriced, 2);
+            assert_eq!((spent.free, spent.free_plan, spent.included), (1, 1, 1));
+            assert_eq!(spent.maybe, Some(0.03));
+            assert_eq!(spent.worth, Some(0.5));
+            assert_eq!((spent.input, spent.output), (70, 35));
         }
     }
 }

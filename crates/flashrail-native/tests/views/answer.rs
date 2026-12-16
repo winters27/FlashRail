@@ -42,6 +42,7 @@ fn ready_brain() -> Arc<FakeBrain> {
         replies: 1,
         age: 0,
         open: true,
+        ..Default::default()
     }];
     brain
 }

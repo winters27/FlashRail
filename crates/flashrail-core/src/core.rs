@@ -84,6 +84,10 @@ pub struct Core {
     pub chat: crate::ai::chat::Chat,
     /// What every AI provider has cost, read from the data folder by `build`.
     pub ledger: crate::ai::ledger::Ledger,
+    /// Each AI service's check generations, listing refreshes and addresses, in memory.
+    pub catalogs: crate::ai::catalog::Catalogs,
+    /// What FlashRail learned about each AI key, read from the data folder by `build`.
+    pub keys: crate::ai::catalog::facts::Facts,
     /// Flashrail's own MCP server for Claude Code, started the first time a turn needs it.
     pub mcp_link: crate::ai::mcp::link::Link,
     /// The extension store's catalogue while the store is open.
@@ -362,6 +366,8 @@ impl Core {
         chat.load(config.paths.data_dir());
         let ledger = crate::ai::ledger::Ledger::new();
         ledger.load(config.paths.data_dir());
+        let keys = crate::ai::catalog::facts::Facts::new();
+        keys.load(config.paths.data_dir());
         let memory = Arc::new(flashrail_index::engine::memory::MemoryState::new(
             #[cfg(windows)]
             flashrail_index::engine::memory::Rules::Windows,
@@ -418,6 +424,8 @@ impl Core {
             sums: crate::sums::Sums::default(),
             chat,
             ledger,
+            catalogs: crate::ai::catalog::Catalogs::new(),
+            keys,
             mcp_link: crate::ai::mcp::link::Link::new(),
             store: crate::store::StoreState::default(),
             notes: crate::notes::Notes::default(),

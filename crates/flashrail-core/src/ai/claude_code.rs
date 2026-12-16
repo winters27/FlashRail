@@ -272,6 +272,7 @@ pub fn outcome(line: &str) -> super::chat::Finished {
         generating_ms: 0,
         cost: value.get("total_cost_usd").and_then(serde_json::Value::as_f64),
         spent: super::chat::Spent::default(),
+        billed: super::chat::Billed::Included,
     }
 }
 

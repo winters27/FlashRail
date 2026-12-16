@@ -35,3 +35,4 @@ files the person acts on | files_ops.rs, images.rs:153, tts/mod.rs:171, tts/pipe
 downloads and unpacked packages | dictation/fetch.rs, dictation/engine.rs:214-372, store/packages.rs:522, store/source.rs:441, extension_install.rs:1135 | someone else's bytes
 copies of browser history | browsers.rs:417 | a copy of another program's database
 the dictation engine's log | dictation/engine.rs:266 | a child process's output
+ai-keys.json | ai/catalog/facts.rs Facts::save | new after v0.4.8

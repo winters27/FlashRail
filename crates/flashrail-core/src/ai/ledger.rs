@@ -156,6 +156,8 @@ pub struct Usage {
     pub today: Window,
     /// The last thirty days, today included.
     pub month: Window,
+    /// This calendar month on this machine's clock, today included.
+    pub month_to_date: Window,
     /// Most answers first.
     pub models: Vec<ModelUsage>,
     pub first: i64,
@@ -199,7 +201,10 @@ impl Ledger {
 
     /// Reads what was counted before Flashrail was last closed.
     pub fn load(&self, dir: &std::path::Path) {
-        let book: Book = crate::json_store::load(&dir.join(FILE), &SCHEMA);
+        let mut book: Book = crate::json_store::load(&dir.join(FILE), &SCHEMA);
+        if let Some(account) = book.providers.get_mut(CLAUDE_CODE) {
+            account_to_worth(account);
+        }
 
         if let Ok(mut held) = self.held.lock() {
             *held = book;
@@ -260,6 +265,7 @@ impl Ledger {
 
         let today_key = day_key(today);
         let month_key = day_key(days_ago(today, MONTH - 1));
+        let first_key = day_key(Civil { day: 1, ..today });
 
         held.providers
             .iter()
@@ -280,6 +286,7 @@ impl Ledger {
                     all: Window::from(account.all),
                     today: Window::from(account.days.get(&today_key).copied().unwrap_or_default()),
                     month: Window::from(account.since(&month_key)),
+                    month_to_date: Window::from(account.since(&first_key)),
                     models,
                     first: account.first,
                     last: account.last,
@@ -293,6 +300,22 @@ impl Ledger {
 fn mean_rate(spent: &Spent) -> Option<f64> {
     (spent.generating_ms > 0 && spent.output > 0)
         .then(|| spent.output as f64 * 1000.0 / spent.generating_ms as f64)
+}
+
+const CLAUDE_CODE: &str = "claudeCode";
+
+fn spent_to_worth(spent: &mut Spent) {
+    if let Some(cost) = spent.cost.take() {
+        spent.worth = Some(spent.worth.unwrap_or(0.0) + cost);
+        spent.included = spent.answers;
+        spent.unpriced = 0;
+    }
+}
+
+fn account_to_worth(account: &mut Account) {
+    spent_to_worth(&mut account.all);
+    account.models.values_mut().for_each(spent_to_worth);
+    account.days.values_mut().for_each(spent_to_worth);
 }
 
 /// A calendar day as the file keys it: sortable as text.
@@ -478,6 +501,52 @@ mod tests {
         ledger.record("p", "m", &turn(1, None), 0, "2026-09-05");
         ledger.write_to(&dir).expect("refusing is not failing");
         assert!(!dir.join(FILE).exists(), "wrote over a file it never read");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn month_to_date_starts_on_the_first() {
+        let ledger = Ledger::new();
+        ledger.record("p", "m", &turn(1, None), 0, "2026-12-01");
+        ledger.record("p", "m", &turn(2, None), 0, "2026-12-16");
+        ledger.record("p", "m", &turn(4, None), 0, "2026-11-30");
+
+        let report = ledger.report(day(2026, 12, 16));
+        assert_eq!(report[0].month_to_date.spent.output, 3);
+        assert_eq!(report[0].month.spent.output, 7);
+
+        let report = ledger.report(day(2027, 1, 2));
+        assert_eq!(report[0].month_to_date.spent.output, 0);
+    }
+
+    #[test]
+    fn claude_code_cost_moves_to_worth_once() {
+        let dir = std::env::temp_dir().join(format!("flashrail-ledger-claude-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("made");
+
+        let ledger = Ledger::new();
+        ledger.load(&dir);
+        ledger.record(CLAUDE_CODE, "opus", &turn(10, Some(0.25)), 1, "2026-12-16");
+        ledger.record(CLAUDE_CODE, "opus", &turn(10, Some(0.5)), 2, "2026-12-16");
+        ledger.record("openai", "gpt-5.2", &turn(10, Some(0.1)), 3, "2026-12-16");
+        ledger.write_to(&dir).expect("written");
+
+        for _ in 0..2 {
+            let again = Ledger::new();
+            again.load(&dir);
+            let report = again.report(day(2026, 12, 16));
+            let claude = report.iter().find(|one| one.provider == CLAUDE_CODE).expect("claude code");
+            for spent in [claude.all.spent, claude.today.spent, claude.models[0].window.spent] {
+                assert_eq!(spent.cost, None);
+                assert_eq!(spent.worth, Some(0.75));
+                assert_eq!((spent.included, spent.answers, spent.unpriced), (2, 2, 0));
+            }
+            let openai = report.iter().find(|one| one.provider == "openai").expect("openai");
+            assert_eq!(openai.all.spent.cost, Some(0.1));
+            again.write_to(&dir).expect("written again");
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -550,5 +550,7 @@ pub struct KeyFacts {
     pub daily: std::collections::BTreeMap<String, u32>,
     /// Model key -> the moment its daily allowance comes back (seconds).
     pub limited_until: std::collections::BTreeMap<String, i64>,
+    /// Model key -> when its daily limit was learned (seconds), written and cleared with `limited_until`.
+    pub limited_at: std::collections::BTreeMap<String, i64>,
     pub listing: Option<Listing>,
 }

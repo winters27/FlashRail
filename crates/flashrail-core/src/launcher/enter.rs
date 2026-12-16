@@ -388,7 +388,7 @@ pub async fn open(core: &'static Core, row: Row, query: String) -> Result<Opened
         }
         Enter::OpenConversations => {
             count(core, &row, &query, true).await;
-            if crate::commands::ai::ai_conversations(core).is_empty() {
+            if core.chat.is_empty() {
                 return Ok(Opened::said(NOTHING_ASKED, Follow::Nothing));
             }
             let route = crate::commands::ai::encode_ask_route(

@@ -3,15 +3,14 @@
 //! A model is a one-request server on 127.0.0.1 named in a preferences file
 //! written before the core is built, so nothing leaves this machine.
 
-use std::io::{Read, Write};
-
 use serde_json::json;
+use flashrail_core::ai::catalog::Health;
 use flashrail_core::ai::provider::{Provider, Wire};
 use flashrail_core::commands::ai;
 use flashrail_core::core::Core;
 use flashrail_core::presenter::{Call, Window};
 
-use crate::support::core_in;
+use crate::support::{answering, core_in};
 
 fn block<T>(core: &'static Core, work: impl std::future::Future<Output = T>) -> T {
     core.threads.handle().block_on(work)
@@ -23,45 +22,6 @@ const BONJOUR: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCon
     data: {\"choices\":[{\"delta\":{\"content\":\"jour\"}}]}\n\n\
     data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3}}\n\n\
     data: [DONE]\n\n";
-
-/// Answers `times` requests on 127.0.0.1 with `answer`, handing back each request.
-fn answering(times: usize, answer: String) -> (u16, std::thread::JoinHandle<Vec<String>>) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
-    let port = listener.local_addr().expect("its port").port();
-    let serving = std::thread::spawn(move || {
-        let mut asked = Vec::new();
-        for _ in 0..times {
-            let (mut stream, _) = listener.accept().expect("the request");
-            let mut seen = Vec::new();
-            let mut buffer = [0u8; 8192];
-            loop {
-                let read = stream.read(&mut buffer).expect("the request reads");
-                seen.extend_from_slice(&buffer[..read]);
-                let text = String::from_utf8_lossy(&seen);
-                if let Some(end) = text.find("\r\n\r\n") {
-                    let length = text[..end]
-                        .to_ascii_lowercase()
-                        .lines()
-                        .find_map(|line| {
-                            line.strip_prefix("content-length:")
-                                .and_then(|value| value.trim().parse::<usize>().ok())
-                        })
-                        .unwrap_or(0);
-                    if seen.len() >= end + 4 + length {
-                        break;
-                    }
-                }
-                if read == 0 {
-                    break;
-                }
-            }
-            stream.write_all(answer.as_bytes()).expect("the answer is written");
-            asked.push(String::from_utf8_lossy(&seen).into_owned());
-        }
-        asked
-    });
-    (port, serving)
-}
 
 /// A data folder whose preferences choose the model served at `port`.
 fn set_up(port: u16) -> crate::support::DataDir {
@@ -142,9 +102,11 @@ fn ai_hello() {
 fn ai_ready() {
     let temp = crate::support::data_dir();
     let core = core_in(temp.path()).core;
+    let nobody = block(core, ai::ai_ready(core)).expect("ready");
+    assert_eq!(nobody.standing.as_ref().map(|standing| standing.health), Some(Health::NoKey));
     assert_eq!(
-        block(core, ai::ai_ready(core)),
-        Ok(ai::Ready {
+        ai::Ready { standing: None, ..nobody },
+        ai::Ready {
             ready: false,
             id: String::new(),
             name: String::new(),
@@ -152,14 +114,17 @@ fn ai_ready() {
             kind: String::new(),
             price: None,
             why_not: "Nothing is set up to answer yet.".to_string(),
-        })
+            ..Default::default()
+        }
     );
 
     let local = set_up(1);
     let core = core_in(local.path()).core;
+    let ready = block(core, ai::ai_ready(core)).expect("ready");
+    assert_eq!(ready.standing.as_ref().map(|standing| standing.health), Some(Health::Works));
     assert_eq!(
-        block(core, ai::ai_ready(core)),
-        Ok(ai::Ready {
+        ai::Ready { standing: None, ..ready },
+        ai::Ready {
             ready: true,
             id: "local".to_string(),
             name: "Local".to_string(),
@@ -167,7 +132,8 @@ fn ai_ready() {
             kind: "local".to_string(),
             price: None,
             why_not: String::new(),
-        })
+            ..Default::default()
+        }
     );
 }
 
@@ -226,7 +192,7 @@ fn ai_clear() {
 
     ai::ai_clear(core);
     assert!(ai::ai_transcript(core).is_empty());
-    assert!(ai::ai_conversations(core).is_empty());
+    assert!(block(core, ai::ai_conversations(core)).is_empty());
 }
 
 /// The first question begins a conversation named by it, answered by the chosen
@@ -246,7 +212,7 @@ fn ai_ask() {
     assert_eq!(block(core, ai::ai_ask(core, "hello".into(), None)), Ok("bonjour".to_string()));
     let asked = serving.join().expect("served");
     assert!(asked[0].starts_with("POST /v1/chat/completions "), "{}", asked[0]);
-    let conversations = ai::ai_conversations(core);
+    let conversations = block(core, ai::ai_conversations(core));
     assert_eq!(conversations.len(), 1);
     assert_eq!(conversations[0].title, "hello");
 }
@@ -273,7 +239,7 @@ fn ai_follow_up() {
             turn("assistant", "bonjour"),
         ]
     );
-    assert_eq!(ai::ai_conversations(core).len(), 1);
+    assert_eq!(block(core, ai::ai_conversations(core)).len(), 1);
 }
 
 /// Four megabytes of picture and a hundred thousand characters of text.
@@ -373,22 +339,25 @@ fn ai_refuse_pending() {
 #[test]
 fn ai_conversations() {
     let temp = crate::support::data_dir();
-    assert!(ai::ai_conversations(core_in(temp.path()).core).is_empty());
+    let empty = core_in(temp.path()).core;
+    assert!(block(empty, ai::ai_conversations(empty)).is_empty());
 
     let (_temp, core) = talked();
-    let all = ai::ai_conversations(core);
+    let all = block(core, ai::ai_conversations(core));
     assert_eq!(all.len(), 1);
     assert_eq!((all[0].title.as_str(), all[0].replies, all[0].open), ("hello", 1, true));
+    let who = all[0].who.as_ref().expect("who answers");
+    assert_eq!((who.provider_id.as_str(), who.model.as_str()), ("local", "a-model"));
 }
 
 /// One goes by its id and the rest is answered; a name that is not one leaves them.
 #[test]
 fn ai_forget() {
     let (_temp, core) = talked();
-    let id = ai::ai_conversations(core)[0].id.clone();
+    let id = block(core, ai::ai_conversations(core))[0].id.clone();
 
-    assert_eq!(ai::ai_forget(core, "nobody".into()).len(), 1);
-    assert!(ai::ai_forget(core, id).is_empty());
+    assert_eq!(block(core, ai::ai_forget(core, "nobody".into())).len(), 1);
+    assert!(block(core, ai::ai_forget(core, id)).is_empty());
     assert!(ai::ai_transcript(core).is_empty());
 }
 
@@ -398,9 +367,10 @@ fn ai_forget_all() {
     let (temp, core) = talked();
 
     ai::ai_forget_all(core);
-    assert!(ai::ai_conversations(core).is_empty());
+    assert!(block(core, ai::ai_conversations(core)).is_empty());
+    let again = core_in(temp.path()).core;
     assert!(
-        ai::ai_conversations(core_in(temp.path()).core).is_empty(),
+        block(again, ai::ai_conversations(again)).is_empty(),
         "the file says so too"
     );
 }
@@ -412,7 +382,7 @@ fn ai_new() {
 
     ai::ai_new(core);
     assert!(ai::ai_transcript(core).is_empty());
-    let all = ai::ai_conversations(core);
+    let all = block(core, ai::ai_conversations(core));
     assert_eq!(all.len(), 1);
     assert!(!all[0].open);
 }
@@ -421,7 +391,7 @@ fn ai_new() {
 #[test]
 fn ai_resume() {
     let (_temp, core) = talked();
-    let id = ai::ai_conversations(core)[0].id.clone();
+    let id = block(core, ai::ai_conversations(core))[0].id.clone();
     ai::ai_new(core);
 
     let back: Vec<(String, String)> = ai::ai_resume(core, id)

@@ -391,6 +391,7 @@ mod tests {
             all: window,
             today: window,
             month: window,
+            month_to_date: window,
             models: vec![crate::ai::ledger::ModelUsage { model: "gpt-6-luna".into(), label: "gpt-6-luna".into(), window }],
             first: 0,
             last: 0,

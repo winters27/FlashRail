@@ -99,6 +99,7 @@ fn every_event() -> Vec<Sample> {
             },
         ),
         sample::<flashrail_core::file_index::FileIndexChanged>("FileIndexChanged", 1),
+        sample::<flashrail_core::ai::catalog::AiCatalogChanged>("AiCatalogChanged", 1),
         sample::<flashrail_core::commands::settings::PreferencesChanged>(
             "PreferencesChanged",
             flashrail_core::preferences::Preferences::default(),

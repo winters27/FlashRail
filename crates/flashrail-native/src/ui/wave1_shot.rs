@@ -766,6 +766,7 @@ fn seeded_ask_brain() -> FakeAskBrain {
             replies: 3,
             age: 180,
             open: true,
+            ..Default::default()
         },
         Summary {
             id: "c2".into(),
@@ -773,6 +774,7 @@ fn seeded_ask_brain() -> FakeAskBrain {
             replies: 2,
             age: 5_400,
             open: false,
+            ..Default::default()
         },
         Summary {
             id: "c3".into(),
@@ -780,6 +782,7 @@ fn seeded_ask_brain() -> FakeAskBrain {
             replies: 4,
             age: 100_000,
             open: false,
+            ..Default::default()
         },
         Summary {
             id: "c4".into(),
@@ -787,6 +790,7 @@ fn seeded_ask_brain() -> FakeAskBrain {
             replies: 1,
             age: 420_000,
             open: false,
+            ..Default::default()
         },
     ];
     brain
