@@ -31,6 +31,7 @@ pub mod material;
 pub mod media;
 pub mod motion;
 pub mod note;
+pub mod orb;
 pub mod paint;
 pub mod placed;
 pub mod settings;

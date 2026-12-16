@@ -11,6 +11,7 @@
 pub mod brain;
 pub mod events;
 pub mod markdown;
+pub mod verbs;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -39,6 +40,7 @@ use crate::ui::ask::markdown::{
     render_inline_muted_interactive, render_table_interactive, LinkOpener, MdBlock,
 };
 use crate::ui::guard::{guard, polled};
+use crate::ui::orb;
 use crate::ui::settings::controls::{sidebar_glyph, top_bevel_shadow};
 use crate::ui::settings::tokens::{
     SettingsTokens, CAPTION_BUTTON_WIDTH, CONTROL_RADIUS, SECTION_RADIUS, TITLEBAR_HEIGHT,
@@ -55,29 +57,34 @@ const APPROVAL_SETTLE: Duration = Duration::from_millis(700);
 const COPIED_FEEDBACK: Duration = Duration::from_millis(1400);
 const NEAR_BOTTOM_SLOP_PX: f32 = 48.0;
 
-/// `(title, subtitle, composer_prefill)` for each ready-state starter card.
-const STARTERS: [(&str, &str, &str); 4] = [
+/// The openers an empty chat offers, as Sill's: `(question, what it reaches, Phosphor mark)`.
+/// Each needs a different tool, so between them they say what the model can read on this
+/// machine, which nothing else does; each fills the composer rather than sending, because an
+/// example that sends itself spends money on a question somebody was only reading.
+pub const OPENERS: [(&str, &str, &str); 4] = [
+    ("What windows do I have open?", "Looks at what is open", "app-window"),
+    ("What did I copy earlier?", "Reads your clipboard", "clipboard"),
     (
-        "Explain a command",
-        "Break down what a shell or PowerShell command does flag by flag before running it.",
-        "Explain what this command does flag by flag:\n",
+        "Find the largest files in my Downloads folder",
+        "Searches your files",
+        "magnifying-glass",
     ),
-    (
-        "Draft a concise reply",
-        "Turn rough bullet points into a clear, polite email or message.",
-        "Turn these bullet points into a clear, concise reply:\n- ",
-    ),
-    (
-        "Debug an error trace",
-        "Paste a stack trace or compiler error and pinpoint the root cause.",
-        "Pinpoint the root cause and fix for this error:\n",
-    ),
-    (
-        "Summarize my notes",
-        "Condense long notes into key decisions, open questions, and next steps.",
-        "Summarize these notes into key decisions, open questions, and next steps:\n",
-    ),
+    ("What is my volume set to?", "Checks this machine", "desktop"),
 ];
+/// What the opening says the model can reach, under "Ask ... anything".
+pub const REACH: &str = "It can look through this machine to answer: what is installed and \
+open, what you have copied or selected, a file or a folder, and what is on screen. Anything \
+that changes something stops to ask you first.";
+/// The opening's measures, from Sill's `Opening.svelte` in its stage form.
+const OPENING_TITLE: f32 = 20.0;
+const OPENING_BODY: f32 = 13.0;
+const OPENING_BODY_LINE: f32 = 20.8;
+const OPENING_BODY_WIDTH: f32 = 440.0;
+const OPENING_GRID_WIDTH: f32 = 540.0;
+const OPENER_TILE: f32 = 26.0;
+const OPENER_GLYPH: f32 = 16.0;
+const OPENER_RADIUS: f32 = 8.0;
+const OPENER_TILE_RADIUS: f32 = 5.0;
 
 #[derive(Clone, Copy)]
 enum CaptionKind {
@@ -135,6 +142,117 @@ fn caption_glyph(kind: CaptionKind, colour: Hsla) -> impl IntoElement {
     )
     .size(px(10.0))
     .flex_none()
+}
+
+/// `--motion-shimmer`: how long the light takes to cross "Thinking".
+const SHIMMER_SECONDS: f32 = 2.6;
+/// `--motion-pulse`: one breath of the three dots after it.
+const PULSE_SECONDS: f32 = 1.4;
+/// The gap between the live orb and the words beside it (`--space-2`).
+const WORKING_GAP: f32 = 8.0;
+/// How far a working line under an answer sits up toward it: a mark on that answer, not the
+/// next thing in the conversation.
+const WORKING_TRAIL: f32 = 8.0;
+
+/// "Thinking" with a band of light crossing it, `elapsed` seconds into the turn, and three
+/// dots breathing in turn; `calm` holds both still. `quiet` is the ink the band rises from,
+/// `lit` the ink at its crest, as Sill's `--shimmer-ink` runs `--text-3` to `--text-1`.
+fn working_words(elapsed: f32, calm: bool, quiet: Hsla, lit: Hsla) -> gpui_kit::StyledText {
+    const WORD: &str = "Thinking";
+    let letters = WORD.len() as f32;
+    let head = if calm {
+        f32::NAN
+    } else {
+        ((elapsed / SHIMMER_SECONDS).fract() * 2.0 - 0.5) * letters
+    };
+    let mut highlights: Vec<(std::ops::Range<usize>, gpui_kit::HighlightStyle)> = Vec::new();
+    for (at, _) in WORD.char_indices() {
+        let from = (at as f32 + 0.5 - head).abs() / (letters * 0.35);
+        let crest = if calm { 0.0 } else { (1.0 - from).clamp(0.0, 1.0) };
+        let colour = if calm {
+            quiet
+        } else {
+            crate::ui::glaze::mixed(quiet, lit, crest * crest * (3.0 - 2.0 * crest))
+        };
+        highlights.push((
+            at..at + 1,
+            gpui_kit::HighlightStyle {
+                color: Some(colour),
+                ..Default::default()
+            },
+        ));
+    }
+    let mut text = String::from(WORD);
+    for dot in 0..3 {
+        let start = text.len();
+        text.push('.');
+        let phase = ((elapsed / PULSE_SECONDS) - dot as f32 * 0.14).rem_euclid(1.0);
+        let breath = if calm {
+            1.0
+        } else if phase < 0.3 {
+            0.25 + 0.75 * (phase / 0.3)
+        } else if phase < 0.6 {
+            1.0 - 0.75 * ((phase - 0.3) / 0.3)
+        } else {
+            0.25
+        };
+        highlights.push((
+            start..start + 1,
+            gpui_kit::HighlightStyle {
+                color: Some(lit.opacity(breath)),
+                ..Default::default()
+            },
+        ));
+    }
+    gpui_kit::StyledText::new(SharedString::from(text)).with_highlights(highlights)
+}
+
+/// Sill's timeline measures: the node a step's mark sits in, the mark, the pip before a
+/// disclosure's words, and the line a thought or a step reads at.
+const TIMELINE_NODE: f32 = 18.0;
+const TIMELINE_MARK: f32 = 10.0;
+const PIP: f32 = 4.0;
+const QUIET_TEXT: f32 = 12.0;
+const QUIET_LINE: f32 = 19.5;
+
+/// 0.25 to 1 and back once a `--motion-pulse`: the pip of something still happening.
+fn pulse_now() -> f32 {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let seconds = EPOCH.get_or_init(Instant::now).elapsed().as_secs_f32();
+    let phase = (seconds / PULSE_SECONDS).fract();
+    0.25 + 0.75 * (0.5 - 0.5 * (phase * std::f32::consts::TAU).cos())
+}
+
+/// One line of a timeline: a step in words, or the same finished step repeated in a row.
+struct TimelineRow {
+    said: String,
+    mark: &'static str,
+    repeats: usize,
+    running: bool,
+    failed: bool,
+}
+
+/// The quiet line a thought or a timeline opens from: a pip, its words, and a chevron that
+/// turns over when it is open. No box: provenance, not a control competing with the answer.
+fn quiet_head(
+    key: SharedString,
+    words: AnyElement,
+    pip: Hsla,
+    open: bool,
+    hovered: bool,
+    t: &SettingsTokens,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(key)
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .cursor_pointer()
+        .text_size(px(QUIET_TEXT))
+        .text_color(if hovered { t.text_secondary } else { t.text_muted })
+        .child(div().size(px(PIP)).flex_none().rounded(px(PIP)).bg(pip))
+        .child(div().min_w_0().truncate().child(words))
+        .child(chevron_glyph(open, if hovered { t.text_secondary } else { t.text_muted }))
 }
 
 /// Crisp 10 x 10 dp vector chevron for Thinking disclosure headers.
@@ -401,6 +519,17 @@ pub struct AskView {
     hovered: Option<SharedString>,
     hovered_turn: Option<usize>,
 
+    /// Sill's orb: the hero an empty chat opens with, and the face of a turn in flight.
+    orb: std::cell::RefCell<orb::Face>,
+    /// Whether the orb was drawn in the frame being built, so a face no longer shown lets go.
+    orb_shown: std::cell::Cell<bool>,
+    /// The openers' glyphs and the provider's mark, drawn once per size and ink.
+    icons: std::cell::RefCell<crate::ui::icons::Icons>,
+    /// Windows' "Animation effects" is off: the orb is one still picture.
+    reduce_motion: bool,
+    window_active: bool,
+    scale: f32,
+
     closed: bool,
     on_closed: Option<Arc<dyn Fn() + Send + Sync>>,
     _subscriptions: Vec<Subscription>,
@@ -446,6 +575,17 @@ impl AskView {
                     if matches!(event, InputEvent::Change) {
                         cx.notify();
                     }
+                })
+            },
+        );
+
+        let activation_sub = cx.observe_window_activation(
+            window,
+            |view: &mut AskView, window, cx| {
+                guard("ask window activation", || {
+                    view.window_active = window.is_window_active();
+                    view.keep_orb_moving(cx);
+                    cx.notify();
                 })
             },
         );
@@ -496,9 +636,15 @@ impl AskView {
             copied_key: None,
             hovered: None,
             hovered_turn: None,
+            orb: std::cell::RefCell::new(orb::Face::default()),
+            orb_shown: std::cell::Cell::new(false),
+            icons: std::cell::RefCell::new(crate::ui::icons::Icons::default()),
+            reduce_motion: flashrail_core::session::read().reduce_motion,
+            window_active: window.is_window_active(),
+            scale: f32::from(window.scale_factor()),
             closed: false,
             on_closed: None,
-            _subscriptions: vec![filter_sub, composer_sub],
+            _subscriptions: vec![filter_sub, composer_sub, activation_sub],
         };
         view.load_initial(cx);
         view
@@ -528,6 +674,108 @@ impl AskView {
 
     pub fn theme(&self) -> Theme {
         self.look.theme
+    }
+
+    /// How the orb moves now: a turn in flight churns, an empty chat drifts while its window is
+    /// in front, and anything else holds one still picture. Still for somebody who asked for
+    /// less motion or fewer effects.
+    pub fn orb_motion(&self) -> orb::Motion {
+        let calm = self.reduce_motion
+            || self.look.effects == flashrail_core::preferences::Effects::Reduced;
+        if calm || self.closed {
+            orb::Motion::Still
+        } else if self.streaming {
+            orb::Motion::Live
+        } else if self.turns.is_empty() && self.ready.ready && self.window_active {
+            orb::Motion::Drift
+        } else {
+            orb::Motion::Still
+        }
+    }
+
+    /// The orb, `size` logical pixels across, in the theme's colours.
+    fn render_orb(&self, size: f32) -> AnyElement {
+        self.orb_shown.set(true);
+        let colours = orb::Colours::of(theme::palette(self.look.theme));
+        let image = self
+            .orb
+            .borrow_mut()
+            .current(orb::side(size, self.scale), colours);
+        gpui_kit::img(image)
+            .size(px(size))
+            .flex_none()
+            .into_any_element()
+    }
+
+    /// Starts the orb's ticker when it should move and nothing is redrawing it: one picture
+    /// worked out on a background thread per [`orb::Motion::interval`], for as long as the
+    /// motion holds. Ends on its own when the orb goes still, is no longer drawn, or the window
+    /// closes.
+    fn keep_orb_moving(&mut self, cx: &mut Context<Self>) {
+        if self.orb_motion() == orb::Motion::Still {
+            return;
+        }
+        {
+            let mut face = self.orb.borrow_mut();
+            if face.ticking || face.drawn().is_none() {
+                return;
+            }
+            face.ticking = true;
+        }
+        cx.spawn(async move |view, cx| {
+            polled("the AI chat's orb", async move {
+                loop {
+                    let Some(interval) = view
+                        .update(cx, |view, _| view.orb_motion().interval())
+                        .ok()
+                        .flatten()
+                    else {
+                        break;
+                    };
+                    cx.background_executor().timer(interval).await;
+                    let job = view
+                        .update(cx, |view, _| {
+                            let motion = view.orb_motion();
+                            if motion == orb::Motion::Still {
+                                return None;
+                            }
+                            let mut face = view.orb.borrow_mut();
+                            let (side, colours) = face.drawn()?;
+                            let (time, breathe) =
+                                face.clock.advance(Instant::now(), motion);
+                            Some((side, colours, time, breathe))
+                        })
+                        .ok()
+                        .flatten();
+                    let Some((side, colours, time, breathe)) = job else {
+                        break;
+                    };
+                    let bgra = cx
+                        .background_executor()
+                        .spawn(async move { orb::paint(side, time, breathe, colours) })
+                        .await;
+                    let alive = view
+                        .update(cx, |view, cx| {
+                            view.orb.borrow_mut().take(side, colours, bgra);
+                            cx.notify();
+                        })
+                        .is_ok();
+                    if !alive {
+                        break;
+                    }
+                }
+                let _ = view.update(cx, |view, cx| {
+                    {
+                        let mut face = view.orb.borrow_mut();
+                        face.ticking = false;
+                        face.clock.settle();
+                    }
+                    view.keep_orb_moving(cx);
+                });
+            })
+            .await
+        })
+        .detach();
     }
 
     pub fn set_frosted(&mut self, frosted: bool, cx: &mut Context<Self>) {
@@ -1947,142 +2195,82 @@ impl AskView {
         let mono_font = crate::ui::launcher::mono_font().family;
         let mut out = Vec::new();
 
-        for (part_idx, part) in parts.iter().enumerate() {
+        let mut part_idx = 0;
+        while part_idx < parts.len() {
+            let part = &parts[part_idx];
             match part {
                 Part::Thinking { text, ms } => {
-                    let expanded = self.expanded_thinking.contains(&(turn_key, part_idx));
+                    let thinking_now = is_live && ms.is_none();
+                    let open = thinking_now
+                        ^ self.expanded_thinking.contains(&(turn_key, part_idx));
                     let label = match ms {
-                        Some(d) => format!("Thought for {:.1}s", *d as f64 / 1000.0),
-                        None if is_live => "Thinking...".to_string(),
-                        None => "Reasoning".to_string(),
+                        _ if thinking_now => "Thinking".to_string(),
+                        Some(d) => format!("Thought for {:.1} s", *d as f64 / 1000.0),
+                        None => "Thought about it".to_string(),
                     };
                     let btn_key = SharedString::from(format!("think-{turn_key}-{part_idx}"));
                     let hovered = self.is_hovered(&btn_key);
+                    let pip = t
+                        .accent
+                        .opacity(if thinking_now { 0.7 * pulse_now() } else { 0.7 });
+                    let toggle = (turn_key, part_idx);
                     out.push(
                         div()
                             .w_full()
                             .flex()
                             .flex_col()
-                            .gap(px(6.0))
+                            .gap(px(8.0))
                             .child(
-                                div()
-                                    .id(btn_key.clone())
-                                    .h(px(24.0))
-                                    .px(px(8.0))
-                                    .rounded(px(6.0))
-                                    .bg(if hovered {
-                                        t.control_hover
-                                    } else {
-                                        t.section_bg
+                                quiet_head(
+                                    btn_key.clone(),
+                                    label.into_any_element(),
+                                    pip,
+                                    open,
+                                    hovered,
+                                    &t,
+                                )
+                                .on_hover(cx.listener(move |view, over: &bool, _, cx| {
+                                    guard("ask think hover", || {
+                                        view.set_hovered(btn_key.clone(), *over, cx);
                                     })
-                                    .border_1()
-                                    .border_color(t.section_border)
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .cursor_pointer()
-                                    .on_hover(cx.listener(move |view, over: &bool, _, cx| {
-                                        guard("ask think hover", || {
-                                            view.set_hovered(btn_key.clone(), *over, cx);
-                                        })
-                                    }))
-                                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                                        guard("ask toggle thinking", || {
-                                            let k = (turn_key, part_idx);
-                                            if !view.expanded_thinking.remove(&k) {
-                                                view.expanded_thinking.insert(k);
-                                            }
-                                            cx.notify();
-                                        })
-                                    }))
-                                    .child(chevron_glyph(expanded, t.text_muted))
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(t.text_secondary)
-                                            .child(label),
-                                    ),
+                                }))
+                                .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                                    guard("ask toggle thinking", || {
+                                        if !view.expanded_thinking.remove(&toggle) {
+                                            view.expanded_thinking.insert(toggle);
+                                        }
+                                        cx.notify();
+                                    })
+                                })),
                             )
-                            .when(expanded, |this| {
+                            .when(open, |this| {
                                 this.child(
                                     div()
-                                        .w_full()
+                                        .ml(px(4.0))
                                         .pl(px(12.0))
-                                        .py(px(6.0))
-                                        .border_l_2()
+                                        .border_l_1()
                                         .border_color(t.section_border)
-                                        .text_size(px(12.0))
-                                        .line_height(px(18.0))
+                                        .text_size(px(QUIET_TEXT))
+                                        .line_height(px(QUIET_LINE))
                                         .text_color(t.text_muted)
                                         .child(text.clone()),
                                 )
                             })
                             .into_any_element(),
                     );
+                    part_idx += 1;
                 }
-                Part::Step {
-                    tool, subject, ok, ..
-                } => {
-                    let (dot_color, status_text) = match ok {
-                        None => (t.info_dot, "Running"),
-                        Some(true) => (t.success_accent, "Done"),
-                        Some(false) => (t.warning_accent, "Failed"),
-                    };
-                    out.push(
-                        div()
-                            .w_full()
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .rounded(px(7.0))
-                            .bg(t.section_bg)
-                            .border_1()
-                            .border_color(t.section_border)
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(7.0))
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .size(px(7.0))
-                                            .rounded(px(3.5))
-                                            .flex_none()
-                                            .bg(dot_color),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_family(mono_font.clone())
-                                            .text_size(px(11.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(t.text_primary)
-                                            .flex_none()
-                                            .child(tool.clone()),
-                                    )
-                                    .when(!subject.is_empty(), |row| {
-                                        row.child(
-                                            div()
-                                                .text_size(px(11.5))
-                                                .text_color(t.text_muted)
-                                                .truncate()
-                                                .child(subject.clone()),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(t.text_muted)
-                                    .flex_none()
-                                    .child(status_text),
-                            )
-                            .into_any_element(),
-                    );
+                Part::Step { .. } => {
+                    let first = part_idx;
+                    let mut steps: Vec<(&str, &str, Option<bool>)> = Vec::new();
+                    while let Some(Part::Step {
+                        tool, subject, ok, ..
+                    }) = parts.get(part_idx)
+                    {
+                        steps.push((tool.as_str(), subject.as_str(), *ok));
+                        part_idx += 1;
+                    }
+                    out.push(self.render_timeline(turn_key, first, &steps, is_live, cx));
                 }
                 Part::Text { text } => {
                     for (blk_idx, block) in parse_blocks(text).into_iter().enumerate() {
@@ -2095,10 +2283,167 @@ impl AskView {
                             cx,
                         ));
                     }
+                    part_idx += 1;
                 }
             }
         }
         out
+    }
+
+    /// Consecutive tool steps as Sill's timeline: a quiet head (what it looked at, or the first
+    /// step and how many more when folded) and, when open, one sentence per step on a rail of
+    /// marked nodes, repeats folded into a count.
+    fn render_timeline(
+        &self,
+        turn_key: usize,
+        first: usize,
+        steps: &[(&str, &str, Option<bool>)],
+        is_live: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.tokens;
+        let running = |ok: Option<bool>| is_live && ok.is_none();
+        let working = steps.iter().any(|(_, _, ok)| running(*ok));
+        let toggle = (turn_key, first);
+        let open = is_live ^ self.expanded_thinking.contains(&toggle);
+        let heading = if open {
+            if working {
+                "Working".to_string()
+            } else {
+                "What it looked at".to_string()
+            }
+        } else {
+            let lead = verbs::describe(steps[0].0, steps[0].1, false);
+            if steps.len() == 1 {
+                lead
+            } else {
+                format!("{lead} +{} more", steps.len() - 1)
+            }
+        };
+
+        let mut rows: Vec<TimelineRow> = Vec::new();
+        for (tool, subject, ok) in steps {
+            let now = running(*ok);
+            let said = verbs::describe(tool, subject, now);
+            match rows.last_mut() {
+                Some(last) if last.said == said && !last.running && !now => last.repeats += 1,
+                _ => rows.push(TimelineRow {
+                    said,
+                    mark: verbs::verb_for(tool).mark,
+                    repeats: 1,
+                    running: now,
+                    failed: *ok == Some(false),
+                }),
+            }
+        }
+
+        let key = SharedString::from(format!("steps-{turn_key}-{first}"));
+        let hovered = self.is_hovered(&key);
+        let pip = t
+            .accent
+            .opacity(if working { 0.7 * pulse_now() } else { 0.7 });
+        let count = rows.len();
+        let rail = |at: usize, mark: &'static str, now: bool, failed: bool| {
+            let ink = if failed {
+                t.warning_accent
+            } else if now {
+                t.accent.opacity(pulse_now())
+            } else {
+                t.text_secondary
+            };
+            let glyph = crate::ui::extension::icon::render_phosphor_mark(
+                mark,
+                TIMELINE_MARK,
+                ink,
+                t.light,
+                &mut self.icons.borrow_mut(),
+            );
+            div()
+                .w(px(TIMELINE_NODE))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(
+                    div()
+                        .size(px(TIMELINE_NODE))
+                        .flex_none()
+                        .rounded(px(TIMELINE_NODE))
+                        .bg(t.control_bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .children(glyph),
+                )
+                .when(at + 1 < count, |rail| {
+                    rail.child(div().flex_1().w(px(1.0)).min_h(px(8.0)).bg(t.section_border))
+                })
+        };
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                quiet_head(key.clone(), heading.into_any_element(), pip, open, hovered, &t)
+                    .on_hover(cx.listener(move |view, over: &bool, _, cx| {
+                        guard("ask steps hover", || {
+                            view.set_hovered(key.clone(), *over, cx);
+                        })
+                    }))
+                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                        guard("ask toggle steps", || {
+                            if !view.expanded_thinking.remove(&toggle) {
+                                view.expanded_thinking.insert(toggle);
+                            }
+                            cx.notify();
+                        })
+                    })),
+            )
+            .when(open, |this| {
+                this.child(div().flex().flex_col().children(rows.into_iter().enumerate().map(
+                    |(
+                        at,
+                        TimelineRow {
+                            said,
+                            mark,
+                            repeats,
+                            running: now,
+                            failed,
+                        },
+                    )| {
+                        div()
+                            .flex()
+                            .gap(px(8.0))
+                            .child(rail(at, mark, now, failed))
+                            .child(
+                                div()
+                                    .pb(px(8.0))
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(px(4.0))
+                                    .text_size(px(QUIET_TEXT))
+                                    .line_height(px(TIMELINE_NODE))
+                                    .text_color(if now { t.text_secondary } else { t.text_muted })
+                                    .child(if repeats > 1 {
+                                        format!("{said} x{repeats}")
+                                    } else {
+                                        said
+                                    })
+                                    .when(failed, |line| {
+                                        line.child(
+                                            div()
+                                                .text_color(t.warning_text)
+                                                .child("did not work"),
+                                        )
+                                    }),
+                            )
+                    },
+                )))
+            })
+            .into_any_element()
     }
 
     pub fn open_markdown_link(&mut self, url: String, cx: &mut Context<Self>) {
@@ -2623,44 +2968,43 @@ impl AskView {
                 .into_any_element();
         }
 
-        // Ready empty hero with 4 clickable starter cards that pre-fill the composer.
-        let cards: Vec<AnyElement> = STARTERS
+        let openers: Vec<AnyElement> = OPENERS
             .iter()
             .enumerate()
-            .map(|(idx, (title, subtitle, prefill))| {
-                let key = SharedString::from(format!("ask-starter-{idx}"));
+            .map(|(idx, (question, reaches, mark))| {
+                let key = SharedString::from(format!("ask-opener-{idx}"));
                 let hovered = self.is_hovered(&key);
-                let prefill_text = (*prefill).to_string();
+                let question_text = (*question).to_string();
+                let glyph = crate::ui::extension::icon::render_phosphor_mark(
+                    mark,
+                    OPENER_GLYPH,
+                    if hovered { t.text_primary } else { t.text_secondary },
+                    t.light,
+                    &mut self.icons.borrow_mut(),
+                );
                 div()
                     .id(key.clone())
-                    .flex_1()
-                    .min_w(px(240.0))
-                    .p(px(14.0))
-                    .rounded(px(SECTION_RADIUS))
-                    .bg(if hovered {
-                        t.control_hover
-                    } else {
-                        t.section_bg
-                    })
+                    .debug_selector(move || format!("ask-opener-{idx}"))
+                    .min_w_0()
+                    .py(px(8.0))
+                    .pl(px(8.0))
+                    .pr(px(12.0))
+                    .rounded(px(OPENER_RADIUS))
+                    .bg(if hovered { t.control_hover } else { t.section_bg })
                     .border_1()
-                    .border_color(if hovered {
-                        t.control_border_lit
-                    } else {
-                        t.section_border
-                    })
-                    .shadow(vec![top_bevel_shadow(t.top_bevel)])
+                    .border_color(t.section_border)
                     .cursor_pointer()
                     .flex()
-                    .flex_col()
-                    .gap(px(4.0))
+                    .items_center()
+                    .gap(px(12.0))
                     .on_hover(cx.listener(move |view, over: &bool, _, cx| {
-                        guard("ask starter hover", || {
+                        guard("ask opener hover", || {
                             view.set_hovered(key.clone(), *over, cx);
                         })
                     }))
                     .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
-                        guard("ask starter click", || {
-                            let text = prefill_text.clone();
+                        guard("ask opener click", || {
+                            let text = question_text.clone();
                             view.composer.update(cx, |input, cx| {
                                 input.set_value(text, window, cx);
                                 input.focus(window, cx);
@@ -2670,69 +3014,120 @@ impl AskView {
                     }))
                     .child(
                         div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(t.text_primary)
-                            .child(*title),
+                            .size(px(OPENER_TILE))
+                            .flex_none()
+                            .rounded(px(OPENER_TILE_RADIUS))
+                            .bg(t.control_bg)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .children(glyph),
                     )
                     .child(
                         div()
-                            .text_size(px(12.0))
-                            .line_height(px(17.0))
-                            .text_color(t.text_muted)
-                            .child(*subtitle),
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(t.text_primary)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(*question),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(t.text_muted)
+                                    .child(*reaches),
+                            ),
                     )
                     .into_any_element()
             })
             .collect();
 
-        let mut iter = cards.into_iter();
+        let mut iter = openers.into_iter();
         let top_row: Vec<AnyElement> = iter.by_ref().take(2).collect();
         let bot_row: Vec<AnyElement> = iter.collect();
-        let answering_with = if self.ready.model.is_empty() {
-            format!("Answering with {}", self.ready.name)
+        let who = if self.ready.model.is_empty() {
+            self.ready.name.clone()
         } else {
-            format!("Answering with {} ({})", self.ready.name, self.ready.model)
+            self.ready.model.clone()
+        };
+        let ink = t.text_primary.to_rgb();
+        let provider_mark = self.icons.borrow_mut().ai_mark(
+            &self.ready.id,
+            18,
+            (
+                (ink.r * 255.0).round() as u8,
+                (ink.g * 255.0).round() as u8,
+                (ink.b * 255.0).round() as u8,
+            ),
+        );
+        let row = |cells: Vec<AnyElement>| {
+            div()
+                .w_full()
+                .flex()
+                .gap(px(8.0))
+                .children(cells.into_iter().map(|cell| div().flex_1().min_w_0().child(cell)))
         };
 
         div()
             .w_full()
             .max_w(px(READING_MAX_WIDTH))
             .mx_auto()
-            .py(px(28.0))
+            .py(px(24.0))
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(22.0))
+            .gap(px(20.0))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(8.0))
-                    .child(crate::ui::launcher::mark_vector(t.text_primary, 28.0))
+                    .gap(px(16.0))
+                    .child(self.render_orb(orb::HERO))
                     .child(
                         div()
-                            .text_size(px(20.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.text_primary)
-                            .child("Ask anything"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(t.text_muted)
-                            .child(answering_with),
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .text_size(px(OPENING_TITLE))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.text_primary)
+                                    .child(gpui_kit::img(provider_mark).size(px(18.0)).flex_none())
+                                    .child(format!("Ask {who} anything")),
+                            )
+                            .child(
+                                div()
+                                    .max_w(px(OPENING_BODY_WIDTH))
+                                    .text_center()
+                                    .text_size(px(OPENING_BODY))
+                                    .line_height(px(OPENING_BODY_LINE))
+                                    .text_color(t.text_secondary)
+                                    .child(REACH),
+                            ),
                     ),
             )
             .child(
                 div()
                     .w_full()
+                    .max_w(px(OPENING_GRID_WIDTH))
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
-                    .child(div().w_full().flex().gap(px(10.0)).children(top_row))
-                    .child(div().w_full().flex().gap(px(10.0)).children(bot_row)),
+                    .gap(px(8.0))
+                    .child(row(top_row))
+                    .child(row(bot_row)),
             )
             .into_any_element()
     }
@@ -2932,6 +3327,24 @@ impl AskView {
 
 impl Render for AskView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.scale = f32::from(window.scale_factor());
+        self.window_active = window.is_window_active();
+        let stale = self.orb.borrow_mut().stale();
+        for image in stale {
+            cx.drop_image(image, Some(window));
+        }
+        self.orb_shown.set(false);
+        let drawn = self.render_window(window, cx);
+        if !self.orb_shown.get() {
+            self.orb.borrow_mut().forget();
+        }
+        self.keep_orb_moving(cx);
+        drawn
+    }
+}
+
+impl AskView {
+    fn render_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         guard("ask render", || {
             let t = self.tokens;
             let show_hero = self.turns.is_empty() && !self.streaming;
@@ -3097,11 +3510,12 @@ impl Render for AskView {
                 if self.streaming {
                     let live_parts =
                         self.render_parts(usize::MAX, &self.streaming_parts, true, cx);
-                    let status_word = match self.streaming_parts.last() {
-                        Some(Part::Thinking { .. }) => "Thinking...",
-                        Some(Part::Step { ok: None, .. }) => "Running tool...",
-                        _ => "Writing...",
-                    };
+                    let writing = !self.streaming_parts.is_empty();
+                    let elapsed = self
+                        .thinking_started_at
+                        .map(|at| at.elapsed().as_secs_f32())
+                        .unwrap_or_else(|| self.orb.borrow().clock.time());
+                    let calm = self.orb_motion() != orb::Motion::Live;
                     transcript_items.push(
                         div()
                             .id("ask-streaming-turn")
@@ -3113,21 +3527,26 @@ impl Render for AskView {
                             .children(live_parts)
                             .child(
                                 div()
+                                    .id("ask-working")
+                                    .debug_selector(|| "ask-working".to_string())
+                                    .when(writing, |line| line.mt(px(-WORKING_TRAIL)))
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
-                                    .child(
-                                        div()
-                                            .size(px(6.0))
-                                            .rounded(px(3.0))
-                                            .bg(t.info_dot),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .text_color(t.text_muted)
-                                            .child(status_word),
-                                    ),
+                                    .gap(px(WORKING_GAP))
+                                    .child(self.render_orb(orb::INLINE))
+                                    .when(!writing, |line| {
+                                        line.child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(working_words(
+                                                    elapsed,
+                                                    calm,
+                                                    t.text_muted,
+                                                    t.text_primary,
+                                                )),
+                                        )
+                                    }),
                             )
                             .into_any_element(),
                     );

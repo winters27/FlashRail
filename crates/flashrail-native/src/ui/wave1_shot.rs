@@ -263,6 +263,45 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     .await;
                 record(a_hwnd, "07_ask_transcript_dark");
 
+                let _ =a_win.update(cx, |_, _, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.turns.push(Turn {
+                            role: "user".into(),
+                            text: "And on the light theme?".into(),
+                            attachments: Vec::new(),
+                            parts: Vec::new(),
+                        });
+                        v.streaming = true;
+                        v.streaming_parts.clear();
+                        cx.notify();
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(900))
+                    .await;
+                record(a_hwnd, "07b_ask_thinking_dark");
+
+                let _ =a_win.update(cx, |_, _, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.streaming_parts = vec![Part::Text {
+                            text: "The same path works on the light theme; only the ink".into(),
+                        }];
+                        cx.notify();
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(600))
+                    .await;
+                record(a_hwnd, "07c_ask_writing_dark");
+                let _ = a_win.update(cx, |_, _, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.streaming = false;
+                        v.streaming_parts.clear();
+                        v.turns.pop();
+                        cx.notify();
+                    });
+                });
+
                 // 08: AI Chat Approval Card (Frost Light)
                 let shown_light = flashrail_core::summon::apply_backdrop(
                     a_hwnd,

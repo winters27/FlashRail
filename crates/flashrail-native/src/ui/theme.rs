@@ -587,10 +587,30 @@ pub fn row_colours(theme: flashrail_core::preferences::Theme, glass: f32) -> Row
     }
 }
 
-/// The brightest step of the accent: an alias chip's text.
+/// The brightest step of the accent: an alias chip's text, and the dictation pill's waveform and
+/// words, the one token bright enough to read at a line a pixel and a half wide.
 pub fn accent_bright(p: Palette) -> Hsla {
     gpui_kit::rgb(p.accent_bright).into()
 }
+
+/// The dictation pill's face, its top and its foot: `.sill-glaze` on `--glaze-base:
+/// var(--shade-5)`, the glaze's tint mixed into a deep shade and the light off its top over
+/// that. It is the one glazed surface with nothing under it but the desktop, so it keeps its own
+/// deep base, the same on every theme.
+pub fn pill_face(p: Palette) -> (Hsla, Hsla) {
+    let base = hsla(0., 0., 0., 0.86);
+    let tinted = if p.light {
+        mix(hsla(0., 0., 1., 1.), 0.4, base)
+    } else {
+        mix(accent(p, 1.0), 0.06, base)
+    };
+    sheen(p.light, tinted)
+}
+
+/// `--elevation-pill`, the long shadow the dictation pill casts on the desktop: its offset down,
+/// blur and spread in CSS pixels, at [`PILL_ELEVATION_ALPHA`] black.
+pub const PILL_ELEVATION: (f32, f32, f32) = (10.0, 30.0, -8.0);
+pub const PILL_ELEVATION_ALPHA: f32 = 0.7;
 
 /// The theme's deepest surface: a switch's knob when it is on.
 pub fn core_background(p: Palette) -> Hsla {

@@ -7,14 +7,15 @@ use flashrail_core::bus::{Bus, Subscription};
 use flashrail_core::dictation::panel::{DictationBands, DictationHidden, DictationStatus, PanelStatus};
 use flashrail_core::presenter::Look;
 use gpui_kit::{
-    canvas, div, hsla, point, prelude::*, px, size, App, Bounds, BoxShadow, Context, DisplayId,
+    canvas, div, hsla, prelude::*, px, size, App, Bounds, Context, DisplayId,
     FontWeight, Hsla, Point, Render, Size, TitlebarOptions, Window, WindowBackgroundAppearance,
     WindowBounds, WindowKind, WindowOptions,
 };
 
+use crate::ui::glaze;
 use crate::ui::guard::{guard, polled};
 use crate::ui::settings::tokens::SettingsTokens;
-use crate::ui::theme::Typeface;
+use crate::ui::theme::{self, Typeface};
 
 pub const DICTATION_WINDOW_TITLE: &str = "FlashRail Dictation";
 pub const COUNT: usize = 29;
@@ -35,8 +36,14 @@ pub const SCAN_PEAK: f32 = 0.85;
 pub const SCAN_FLOOR: f32 = 0.08;
 pub const SCAN_LEAD: f32 = 0.20;
 pub const BOX_PAD_Y: f32 = 8.0;
+pub const BOX_PAD_X: f32 = 16.0;
 pub const BOX_HEIGHT: f32 = PILL_HEIGHT + BOX_PAD_Y * 2.0;
 pub const PILL_MIN_WIDTH: f32 = 174.0;
+/// `--text-meta`, the size of every word the pill says.
+pub const LABEL_SIZE: f32 = 12.0;
+pub const LABEL_LINE: f32 = 15.0;
+/// `--space-1`, between "Transcribing" and the pulse running under it.
+pub const STACK_GAP: f32 = 4.0;
 pub const WINDOW_WIDTH: f32 = 276.0;
 pub const WINDOW_HEIGHT: f32 = 108.0;
 pub const BOTTOM_MARGIN_PX: i32 = 10;
@@ -474,11 +481,17 @@ impl DictationView {
     }
 
     fn accent_color(&self) -> Hsla {
-        if self.tokens.light {
-            hsla(0.0, 0.0, 0.14, 1.0)
-        } else {
-            hsla(0.54, 0.28, 0.85, 1.0)
-        }
+        theme::accent_bright(theme::palette(self.look.theme))
+    }
+
+    fn label(&self, colour: Hsla, words: impl Into<gpui_kit::SharedString>) -> gpui_kit::Div {
+        div()
+            .text_size(px(LABEL_SIZE))
+            .line_height(px(LABEL_LINE))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(colour)
+            .whitespace_nowrap()
+            .child(words.into())
     }
 
     fn render_bars(&self, height: f32) -> impl IntoElement {
@@ -533,19 +546,9 @@ impl Render for DictationView {
                 return div().size_full().into_any_element();
             }
 
-            let t = self.tokens;
-            let pill_bg = if t.light {
-                hsla(0.0, 0.0, 0.97, 0.97)
-            } else {
-                hsla(240.0 / 360.0, 0.08, 0.09, 0.96)
-            };
-            let pill_border = if t.light {
-                hsla(0.0, 0.0, 0.0, 0.18)
-            } else {
-                hsla(0.0, 0.0, 1.0, 0.14)
-            };
+            let palette = theme::palette(self.look.theme);
+            let glass = theme::glaze(palette);
             let label_color = self.accent_color();
-            let danger_color = t.danger_text;
             let confirm_text = format!("Press {} again to discard", self.cancel_key);
 
             let content = match self.status {
@@ -555,68 +558,53 @@ impl Render for DictationView {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap(px(5.0))
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .line_height(px(13.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(label_color)
-                            .child("Transcribing"),
-                    )
+                    .gap(px(STACK_GAP))
+                    .child(self.label(label_color, "Transcribing"))
                     .child(self.render_bars(SCAN_HEIGHT))
                     .into_any_element(),
-                PanelStatus::Copied => div()
-                    .text_size(px(12.0))
-                    .line_height(px(15.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(label_color)
-                    .child("Copied")
+                PanelStatus::Copied => self.label(label_color, "Copied").into_any_element(),
+                PanelStatus::Saved => self
+                    .label(label_color, "Saved to history")
                     .into_any_element(),
-                PanelStatus::Saved => div()
-                    .text_size(px(12.0))
-                    .line_height(px(15.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(label_color)
-                    .child("Saved to history")
-                    .into_any_element(),
-                PanelStatus::Confirming => div()
-                    .text_size(px(12.0))
-                    .line_height(px(15.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(danger_color)
-                    .child(confirm_text)
+                PanelStatus::Confirming => self
+                    .label(self.tokens.danger_text, confirm_text)
                     .into_any_element(),
             };
 
-            let shadow = vec![BoxShadow {
-                color: hsla(0.0, 0.0, 0.0, if t.light { 0.16 } else { 0.52 }),
-                offset: point(px(0.0), px(8.0)),
-                blur_radius: px(20.0),
-                spread_radius: px(-2.0),
-                inset: false,
-            }];
+            let radius = BOX_HEIGHT * 0.5;
+            let (drop_y, drop_blur, drop_spread) = theme::PILL_ELEVATION;
+            let pill = div()
+                .relative()
+                .min_w(px(PILL_MIN_WIDTH))
+                .h(px(BOX_HEIGHT))
+                .px(px(BOX_PAD_X))
+                .py(px(BOX_PAD_Y))
+                .rounded(px(radius))
+                .shadow(vec![
+                    glaze::shadow(glass.edge, 0., 0., 0., 1., false),
+                    glaze::shadow(
+                        hsla(0., 0., 0., theme::PILL_ELEVATION_ALPHA),
+                        0.,
+                        drop_y,
+                        drop_blur,
+                        drop_spread,
+                        false,
+                    ),
+                ])
+                .flex()
+                .items_center()
+                .justify_center();
 
             div()
                 .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
-                .font_family(self.face.display.clone())
+                .font_family(self.face.family.clone())
                 .child(
-                    div()
-                        .min_w(px(PILL_MIN_WIDTH))
-                        .h(px(BOX_HEIGHT))
-                        .px(px(18.0))
-                        .py(px(BOX_PAD_Y))
-                        .rounded(px(BOX_HEIGHT * 0.5))
-                        .bg(pill_bg)
-                        .border_1()
-                        .border_color(pill_border)
-                        .shadow(shadow)
-                        .flex()
-                        .items_center()
-                        .justify_center()
+                    glaze::face(theme::pill_face(palette), radius, pill)
+                        .child(glass.control_rim(radius, 0.0))
+                        .child(glass.control_spec(radius, PILL_MIN_WIDTH, 0.0))
                         .child(content),
                 )
                 .into_any_element()
