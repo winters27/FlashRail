@@ -3509,19 +3509,21 @@ impl AskView {
 
 impl Render for AskView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.scale = f32::from(window.scale_factor());
-        self.window_active = window.is_window_active();
-        let stale = self.orb.borrow_mut().stale();
-        for image in stale {
-            cx.drop_image(image, Some(window));
-        }
-        self.orb_shown.set(false);
-        let drawn = self.render_window(window, cx);
-        if !self.orb_shown.get() {
-            self.orb.borrow_mut().forget();
-        }
-        self.keep_orb_moving(cx);
-        drawn
+        guard("ask frame", || {
+            self.scale = f32::from(window.scale_factor());
+            self.window_active = window.is_window_active();
+            let stale = self.orb.borrow_mut().stale();
+            for image in stale {
+                cx.drop_image(image, Some(window));
+            }
+            self.orb_shown.set(false);
+            let drawn = self.render_window(window, cx);
+            if !self.orb_shown.get() {
+                self.orb.borrow_mut().forget();
+            }
+            self.keep_orb_moving(cx);
+            drawn
+        })
     }
 }
 
