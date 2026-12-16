@@ -1161,13 +1161,15 @@ fn cli_turn_cost(total: Option<f64>, stopped: bool, session_cost: f64) -> (Optio
 }
 
 fn carried(messages: &[Message], question: &str) -> String {
-    let mut earlier: Vec<&Message> = messages
+    let spoken: Vec<&Message> = messages
         .iter()
         .filter(|message| message.role == "user" || message.role == "assistant")
         .collect();
-    if earlier.last().is_some_and(|last| last.role == "user") {
-        earlier.pop();
-    }
+    let earlier: Vec<&Message> = spoken
+        .windows(2)
+        .filter(|pair| pair[0].role == "user" && pair[1].role == "assistant" && !pair[1].content.trim().is_empty())
+        .flat_map(|pair| [pair[0], pair[1]])
+        .collect();
     if earlier.is_empty() {
         return question.to_string();
     }
@@ -2988,6 +2990,11 @@ mod tests {
                 "Here is our conversation so far.\n\nMe: what is this (attached: shot.png)\n\nYou: a cat\n\nNow: and its name?"
             );
             assert_eq!(carried(&[Message::user("hello")], "hello"), "hello");
+            assert_eq!(
+                carried(&[Message::user("hello"), Message::user("hello")], "hello"),
+                "hello",
+                "a question that failed is not carried as history"
+            );
         }
 
         #[test]
