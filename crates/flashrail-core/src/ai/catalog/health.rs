@@ -306,6 +306,12 @@ pub fn standing(inputs: &HealthInputs) -> Standing {
     standing_of(inputs, target(inputs).as_ref())
 }
 
+/// The name a person reads for the model that answers: the key's listing name, a readable
+/// Google name, or the id without its publisher; `None` with no answerer and no default.
+pub fn model_name_of(inputs: &HealthInputs) -> Option<String> {
+    target(inputs).map(|target| model_name(inputs, &target))
+}
+
 /// Who answers a conversation and how that stands; `None` with no answerer and no default.
 pub fn who(inputs: &HealthInputs) -> Option<Who> {
     let target = target(inputs)?;

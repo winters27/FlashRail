@@ -129,7 +129,9 @@ pub async fn ai_ready(core: &'static Core) -> Result<Ready, String> {
         });
     };
 
-    let standing = standing_in(&settings, &core.keys.all(), None);
+    let facts = core.keys.all();
+    let standing = standing_in(&settings, &facts, None);
+    let model = model_shown(&settings, &facts, &chosen);
 
     // A provider missing the one thing it needs is not ready, and saying which
     // thing beats a request that fails with somebody else's error message.
@@ -138,7 +140,7 @@ pub async fn ai_ready(core: &'static Core) -> Result<Ready, String> {
             ready: false,
             id: chosen.id.clone(),
             name: chosen.name.clone(),
-            model: provider::short_model(chosen.wire, &chosen.model),
+            model: model.clone(),
             kind: kind_of(&chosen),
             price: None,
             why_not: missing,
@@ -151,7 +153,7 @@ pub async fn ai_ready(core: &'static Core) -> Result<Ready, String> {
             ready: false,
             id: chosen.id.clone(),
             name: chosen.name.clone(),
-            model: provider::short_model(chosen.wire, &chosen.model),
+            model: model.clone(),
             kind: kind_of(&chosen),
             price: None,
             why_not: standing.sentence.clone(),
@@ -163,7 +165,7 @@ pub async fn ai_ready(core: &'static Core) -> Result<Ready, String> {
         ready: true,
         id: chosen.id.clone(),
         name: chosen.name.clone(),
-        model: provider::short_model(chosen.wire, &chosen.model),
+        model,
         kind: kind_of(&chosen),
         price: price_of(&chosen),
         why_not: String::new(),
@@ -187,6 +189,28 @@ fn standing_in(
         scoped_to_default: answerer.is_none(),
         offers: None,
     })
+}
+
+fn model_shown(
+    settings: &crate::preferences::Ai,
+    facts: &std::collections::BTreeMap<String, crate::ai::catalog::KeyFacts>,
+    chosen: &Provider,
+) -> String {
+    let short = provider::short_model(chosen.wire, &chosen.model);
+    if short.is_empty() {
+        return short;
+    }
+    health::model_name_of(&HealthInputs {
+        answerer: None,
+        default: Some(chosen),
+        providers: &settings.providers,
+        facts,
+        today: crate::dates::today(),
+        now: crate::state::now_seconds(),
+        scoped_to_default: true,
+        offers: None,
+    })
+    .unwrap_or(short)
 }
 
 async fn standing_for(core: &'static Core, answerer: Option<&Answerer>) -> Standing {

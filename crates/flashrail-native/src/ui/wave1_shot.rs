@@ -547,7 +547,7 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                             ready: true,
                             id: "google".into(),
                             name: Service::Google.name().into(),
-                            model: "gemini-2.5-pro".into(),
+                            model: "Gemini 2.5 Pro".into(),
                             kind: "key".into(),
                             standing: Some(shot_standing(Health::Retired, "Gemini 2.5 Pro", true)),
                             ..Ready::default()
@@ -1188,12 +1188,15 @@ fn shot_choices(many: bool) -> Choices {
         ]);
     }
     let google = built_offers("google", Service::Google, "gemini-3.8-flash", &listed);
-    let openai = built_offers(
+    let openai: Vec<ModelOffer> = built_offers(
         "openai",
         Service::OpenAi,
         "gpt-6-luna",
         &[("gpt-6-luna", "GPT-6 Luna"), ("gpt-5.4-mini", "GPT-5.4 mini")],
-    );
+    )
+    .into_iter()
+    .map(|offer| ModelOffer { default: false, ..offer })
+    .collect();
     let recent = google
         .iter()
         .find(|offer| offer.default)

@@ -945,6 +945,11 @@ fn a_working_default_is_kept_and_offered() {
     let (_, served) = stand_in(core, Service::Google, vec![json_ok(&google_models())]);
     assert!(add(core, &google_key('k')).saved);
     served.join().expect("served");
+    assert_eq!(
+        block(core, ai::ai_ready(core)).expect("ready").model,
+        "Gemini 3.8 Flash",
+        "the default is named as the key's listing names it"
+    );
     let (_, served) = stand_in(core, Service::OpenAi, vec![json_ok(r#"{"data":[{"id":"gpt-6-luna","created":2},{"id":"gpt-5.4-mini","created":1}]}"#)]);
 
     let check = add(core, &openai_key('k'));
