@@ -5366,6 +5366,7 @@ if (tracked.status !== 0) {
     "Extract text hotkey",
     "Read QR code hotkey",
     "Scrolling capture hotkey",
+    "Spending",
   ];
 
   // Each indexed title neither drawn nor listed, and each listed title the index lacks or the

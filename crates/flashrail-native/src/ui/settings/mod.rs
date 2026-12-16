@@ -16,7 +16,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use flashrail_core::ai::provider::{Provider, Wire};
 use flashrail_core::commands::settings::{fit, merge_preferences, SETTINGS_LEAST, SETTINGS_SIZE};
 use flashrail_core::commands::system::VoiceDownloading;
 use flashrail_core::dictation::models::SetupProgress;
@@ -764,6 +763,21 @@ impl SettingsView {
         &self.troubles
     }
 
+    /// Settings > AI's keys, verdict and spending as last read.
+    pub fn ai_keys(&self) -> &panels::ai_keys::KeysState {
+        &self.panels.ai
+    }
+
+    /// Runs one paste-field event through the same rules the field's own events follow.
+    pub fn ai_paste_event(
+        &mut self,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        panels::ai_keys::paste_event(self, event, window, cx);
+    }
+
     /// Current scroll offset (for headless `M6` scroll verification).
     pub fn scroll_offset_y(&self) -> f32 {
         f32::from(self.scroll_handle.offset().y)
@@ -880,68 +894,6 @@ impl SettingsView {
                     },
                     cx,
                 );
-            }
-            panels::ai::SELECT_AI_MODEL => {
-                let chosen = value.to_string();
-                let active_id = panels::ai::active_provider(&self.prefs.ai)
-                    .map(|p| p.id.clone())
-                    .unwrap_or_default();
-                if !active_id.is_empty() {
-                    self.update_prefs(
-                        |p| {
-                            if let Some(prov) =
-                                p.ai.providers.iter_mut().find(|x| x.id == active_id)
-                            {
-                                prov.model = chosen;
-                            }
-                        },
-                        cx,
-                    );
-                    self.panels.ai_fields_dirty = false;
-                    self.panels.custom_url_needs_sync = true;
-                }
-            }
-            panels::ai::SELECT_AI_ADD_PROVIDER if !value.is_empty() => {
-                let new_provider = if value == "custom" {
-                    let mut n = 1usize;
-                    let id = loop {
-                        let candidate = format!("custom-{n}");
-                        if !self.prefs.ai.providers.iter().any(|p| p.id == candidate) {
-                            break candidate;
-                        }
-                        n += 1;
-                    };
-                    Provider {
-                        id: id.clone(),
-                        name: format!("Custom {n}"),
-                        wire: Wire::OpenAi,
-                        base_url: "https://api.example.com/v1".to_string(),
-                        api_key: String::new(),
-                        model: String::new(),
-                    }
-                } else if let Some(offer) = self
-                    .panels
-                    .ai_offers
-                    .iter()
-                    .find(|o| o.provider.id == value)
-                {
-                    offer.provider.clone()
-                } else {
-                    return;
-                };
-                let added_id = new_provider.id.clone();
-                self.update_prefs(
-                    |p| {
-                        if !p.ai.providers.iter().any(|x| x.id == added_id) {
-                            p.ai.providers.push(new_provider);
-                        }
-                        p.ai.provider = added_id;
-                    },
-                    cx,
-                );
-                self.panels.ai_fields_dirty = false;
-                self.panels.ai_models.clear();
-                self.panels.custom_url_needs_sync = true;
             }
             panels::dictation::SELECT_DICTATION_LANGUAGE => {
                 let lang = if value.is_empty() {
@@ -2219,116 +2171,9 @@ impl SettingsView {
         .detach();
     }
 
-    /// Switches the active AI provider and re-syncs the AI text inputs.
-    pub(crate) fn select_ai_provider(
-        &mut self,
-        id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.stage_ai_fields(cx);
-        let chosen = id.to_string();
-        self.update_prefs(|p| p.ai.provider = chosen, cx);
-        self.panels.ai_fields_dirty = false;
-        self.panels.ai_models.clear();
-        self.panels.ai_address_error = None;
-        self.panels.ai_key_revealed = false;
-        self.panels
-            .ai_key_input
-            .update(cx, |f, cx| f.set_masked(true, window, cx));
-        let prefs = self.prefs.clone();
-        self.panels.sync_from_prefs(&prefs, window, cx);
-        cx.notify();
-    }
-
-    /// Removes an AI provider from `prefs.ai.providers` and re-syncs inputs.
-    pub(crate) fn remove_ai_provider(
-        &mut self,
-        id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let target = id.to_string();
-        self.update_prefs(
-            |p| {
-                p.ai.providers.retain(|x| x.id != target);
-                if p.ai.provider == target {
-                    p.ai.provider =
-                        p.ai.providers
-                            .first()
-                            .map(|x| x.id.clone())
-                            .unwrap_or_default();
-                }
-            },
-            cx,
-        );
-        self.panels.ai_fields_dirty = false;
-        self.panels.ai_models.clear();
-        self.panels.ai_address_error = None;
-        self.panels.ai_key_revealed = false;
-        self.panels
-            .ai_key_input
-            .update(cx, |f, cx| f.set_masked(true, window, cx));
-        let prefs = self.prefs.clone();
-        self.panels.sync_from_prefs(&prefs, window, cx);
-        cx.notify();
-    }
-
-    /// Stages edited AI provider & SearXNG fields into `self.prefs`.
+    /// Stages the edited SearXNG field into `self.prefs`.
     fn stage_ai_fields(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
-        if self.panels.ai_fields_dirty {
-            let active_id = panels::ai::active_provider(&self.prefs.ai)
-                .map(|p| p.id.clone())
-                .unwrap_or_default();
-            if !active_id.is_empty() {
-                let addr = self
-                    .panels
-                    .ai_address_input
-                    .read(cx)
-                    .value()
-                    .trim()
-                    .to_string();
-                let is_cli = self
-                    .prefs
-                    .ai
-                    .providers
-                    .iter()
-                    .find(|p| p.id == active_id)
-                    .is_some_and(|p| p.wire == Wire::ClaudeCode);
-                if !is_cli {
-                    if let Some(err) = panels::ai::validate_http_url(&addr, "Address") {
-                        self.panels.ai_address_error = Some(err);
-                        cx.notify();
-                        return false;
-                    }
-                }
-                let model = self
-                    .panels
-                    .ai_model_input
-                    .read(cx)
-                    .value()
-                    .trim()
-                    .to_string();
-                let key = self.panels.ai_key_input.read(cx).value().trim().to_string();
-                if let Some(prov) = self
-                    .prefs
-                    .ai
-                    .providers
-                    .iter_mut()
-                    .find(|p| p.id == active_id)
-                {
-                    prov.model = model;
-                    if !is_cli {
-                        prov.base_url = addr;
-                        prov.api_key = key;
-                    }
-                    changed = true;
-                }
-            }
-            self.panels.ai_fields_dirty = false;
-            self.panels.ai_address_error = None;
-        }
         if self.panels.ai_searxng_dirty {
             let searx = self
                 .panels
@@ -2753,6 +2598,7 @@ impl SettingsView {
 
     /// Applies a drained batch of window-scoped bus [`events::SettingsChanges`].
     pub fn apply_changes(&mut self, changes: events::SettingsChanges, cx: &mut Context<Self>) {
+        let preferences_changed = changes.preferences.is_some();
         if let Some(prefs) = changes.preferences {
             self.apply_preferences(prefs, cx);
         }
@@ -2776,6 +2622,14 @@ impl SettingsView {
         }
         if let Some(sys) = changes.system_settings {
             self.set_reduce_motion(sys.reduce_motion, cx);
+        }
+        if self.panels.ai_loaded {
+            if changes.ai_catalog.is_some() || preferences_changed {
+                panels::ai_keys::refresh_keys(self, cx);
+            }
+            if changes.ai_catalog.is_some() || changes.ai_done.is_some() {
+                panels::ai_keys::refresh_spending(self, cx);
+            }
         }
     }
 
@@ -2922,6 +2776,13 @@ impl SettingsView {
         if anchor.is_some_and(RowAnchor::in_more_speech_engines) {
             self.panels.dictation_more_engines = Some(true);
         }
+        self.panels.ai.opened_card = None;
+        self.panels.ai.pending_card = None;
+        if anchor.is_some_and(RowAnchor::in_ai_advanced) {
+            if let Some(id) = panels::ai::active_provider(&self.prefs.ai).map(|held| held.id.clone()) {
+                panels::ai_keys::open_advanced(self, &id, window, cx);
+            }
+        }
         self.panels.sync_from_prefs(&self.prefs, window, cx);
 
         if let Some(target) = anchor {
@@ -3000,6 +2861,13 @@ impl SettingsView {
     ) {
         if section == onboarding::WELCOME {
             onboarding::open(self, false, window, cx);
+            return;
+        }
+        let key_card = flashrail_core::ai::catalog::settings_key("");
+        if let Some(id) = section.trim().strip_prefix(key_card.as_str()) {
+            self.onboarding = None;
+            self.select_panel(PanelId::Ai, Some(RowAnchor::AiProvider), window, cx);
+            self.panels.ai.pending_card = Some(id.to_string());
             return;
         }
         if let Some((panel, anchor)) = PanelId::resolve_deep_link(section) {
@@ -3464,6 +3332,28 @@ impl SettingsView {
                     return true;
                 }
                 _ => {}
+            }
+        }
+
+        if key_lower == "tab"
+            && !input.shift
+            && !input.ctrl
+            && !input.alt
+            && !input.meta
+            && self.active == PanelId::Ai
+        {
+            let paste_focused = self
+                .panels
+                .ai
+                .paste
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window);
+            if let (true, Some(first)) = (paste_focused, self.panels.ai.verdict_first_control) {
+                window.focus(&self.focus_handle, cx);
+                self.kbd_focus = FocusZone::Panel(first);
+                cx.notify();
+                return true;
             }
         }
 

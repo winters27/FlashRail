@@ -829,7 +829,7 @@ fn more(view: &mut SettingsView, fit: Fit, cx: &mut Context<SettingsView>) -> Di
         Offer {
             id: "welcome-store",
             title: "Raycast extensions",
-            words: "Search Raycast's own store and install from it. Their lists, grids, forms and widgets are drawn by FlashRail itself.",
+            words: "Search Raycast's own store and install from it. Their lists, grids, forms and widgets are drawn by FlashRail itself.".to_string(),
             button: "Browse the store",
         },
         store_mark.into_iter().collect(),
@@ -843,7 +843,7 @@ fn more(view: &mut SettingsView, fit: Fit, cx: &mut Context<SettingsView>) -> Di
         Offer {
             id: "welcome-ai",
             title: "Your own AI",
-            words: "Use a key you already have, or a model running on this PC. Windows seals your keys, and nothing is sent until you ask.",
+            words: flashrail_core::ai::catalog::words::onboarding(),
             button: if has_ai { "AI settings" } else { "Set up AI" },
         },
         marks,
@@ -864,7 +864,7 @@ fn more(view: &mut SettingsView, fit: Fit, cx: &mut Context<SettingsView>) -> Di
 struct Offer {
     id: &'static str,
     title: &'static str,
-    words: &'static str,
+    words: String,
     button: &'static str,
 }
 

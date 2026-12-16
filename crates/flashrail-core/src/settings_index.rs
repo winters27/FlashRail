@@ -255,8 +255,14 @@ pub const SETTINGS: &[Setting] = &[
         "ai",
         "AI Chat",
         "Key",
-        "ai api key token secret credential paste anthropic openrouter",
+        "ai api key token secret credential paste anthropic openrouter gemini google ai studio aistudio free grok xai deepseek",
         "mark:key",
+    ),
+    s(
+        "ai",
+        "AI Chat",
+        "Spending",
+        "ai cost costs money price prices spent spend bill billing usage month dollars cents tokens",
     ),
     m(
         "ai",

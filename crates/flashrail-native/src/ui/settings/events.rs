@@ -6,6 +6,8 @@
 
 use std::sync::{Arc, Mutex};
 
+use flashrail_core::ai::catalog::AiCatalogChanged;
+use flashrail_core::ai::chat::AiDone;
 use flashrail_core::bus::{Bus, Event, Subscription};
 use flashrail_core::commands::extension_updates::ExtensionUpdatesChanged;
 use flashrail_core::commands::settings::PreferencesChanged;
@@ -46,6 +48,8 @@ pub struct SettingsChanges {
     pub dictation_setup: Option<<DictationSetup as Event>::Payload>,
     pub voice_download: Option<<VoiceDownload as Event>::Payload>,
     pub system_settings: Option<<SystemSettingChanged as Event>::Payload>,
+    pub ai_catalog: Option<<AiCatalogChanged as Event>::Payload>,
+    pub ai_done: Option<<AiDone as Event>::Payload>,
 }
 
 impl SettingsChanges {
@@ -58,11 +62,13 @@ impl SettingsChanges {
             && self.dictation_setup.is_none()
             && self.voice_download.is_none()
             && self.system_settings.is_none()
+            && self.ai_catalog.is_none()
+            && self.ai_done.is_none()
     }
 }
 
 /// The names of the events [`SettingsEvents::subscribe`] listens to.
-pub const SUBSCRIBED: [&str; 8] = [
+pub const SUBSCRIBED: [&str; 10] = [
     PreferencesChanged::NAME,
     StatusChanged::NAME,
     UpdateChanged::NAME,
@@ -71,6 +77,8 @@ pub const SUBSCRIBED: [&str; 8] = [
     DictationSetup::NAME,
     VoiceDownload::NAME,
     SystemSettingChanged::NAME,
+    AiCatalogChanged::NAME,
+    AiDone::NAME,
 ];
 
 /// Window-scoped subscriptions for an open Settings window.
@@ -83,6 +91,8 @@ pub struct SettingsEvents {
     dictation_setup: Slot<DictationSetup>,
     voice_download: Slot<VoiceDownload>,
     system_settings: Slot<SystemSettingChanged>,
+    ai_catalog: Slot<AiCatalogChanged>,
+    ai_done: Slot<AiDone>,
     wake: async_channel::Sender<()>,
     woken: async_channel::Receiver<()>,
     subscriptions: Mutex<Vec<Subscription>>,
@@ -102,6 +112,8 @@ impl SettingsEvents {
             dictation_setup: Slot::default(),
             voice_download: Slot::default(),
             system_settings: Slot::default(),
+            ai_catalog: Slot::default(),
+            ai_done: Slot::default(),
             wake,
             woken,
             subscriptions: Mutex::new(Vec::new()),
@@ -115,6 +127,8 @@ impl SettingsEvents {
             follow::<DictationSetup>(bus, &events, |e| &e.dictation_setup),
             follow::<VoiceDownload>(bus, &events, |e| &e.voice_download),
             follow::<SystemSettingChanged>(bus, &events, |e| &e.system_settings),
+            follow::<AiCatalogChanged>(bus, &events, |e| &e.ai_catalog),
+            follow::<AiDone>(bus, &events, |e| &e.ai_done),
         ];
         *events
             .subscriptions
@@ -145,6 +159,8 @@ impl SettingsEvents {
             dictation_setup: self.dictation_setup.take(),
             voice_download: self.voice_download.take(),
             system_settings: self.system_settings.take(),
+            ai_catalog: self.ai_catalog.take(),
+            ai_done: self.ai_done.take(),
         }
     }
 

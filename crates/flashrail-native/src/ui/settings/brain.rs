@@ -9,6 +9,9 @@
 use std::sync::{Arc, Mutex};
 
 use flashrail_core::action::Capability;
+use flashrail_core::ai::catalog::{
+    KeyCard, KeyCheck, PlanChoice, Service, Spending, Surface as AiSurface,
+};
 use flashrail_core::ai::ledger::Usage;
 use flashrail_core::ai::mcp::client::Tool as McpTool;
 use flashrail_core::ai::provider::Provider;
@@ -152,6 +155,27 @@ pub trait SettingsBrain: Send + Sync + 'static {
     fn ai_models(&self, provider: Provider) -> Answer<Result<Vec<AiModel>, String>>;
     fn ai_usage(&self) -> Answer<Vec<Usage>>;
     fn ai_usage_reset(&self, provider: String) -> Answer<Vec<Usage>>;
+    fn ai_add_key(
+        &self,
+        text: String,
+        service: Option<Service>,
+        replace: bool,
+    ) -> Answer<KeyCheck>;
+    fn ai_add_key_unchecked(&self, text: String, service: Option<Service>) -> Answer<KeyCheck>;
+    fn ai_add_custom(&self, name: String, address: String, key: Option<String>)
+        -> Answer<KeyCheck>;
+    fn ai_add_local(&self, service: Service) -> Answer<KeyCheck>;
+    fn ai_cancel_key_check(&self);
+    fn ai_remove_key(&self, id: String) -> Answer<Result<String, String>>;
+    fn ai_set_default(&self, id: String, model: String) -> Answer<Result<(), String>>;
+    fn ai_set_plan(&self, id: String, plan: PlanChoice) -> Answer<()>;
+    fn ai_set_address(&self, id: String, url: String) -> Answer<Result<(), String>>;
+    fn ai_set_model_id(&self, id: String, model: String) -> Answer<Result<(), String>>;
+    fn ai_check_again(&self, id: String) -> Answer<KeyCard>;
+    fn ai_keys(&self) -> Answer<Vec<KeyCard>>;
+    fn ai_spending(&self) -> Answer<Spending>;
+    fn ai_surface_opened(&self, surface: AiSurface);
+    fn open_url(&self, url: String) -> Answer<Result<(), String>>;
     fn open_ask(&self) -> Answer<Result<(), String>>;
     /// How FlashRail is opened and where its icon is, once Windows has answered for the key.
     fn welcome(&self) -> Answer<Option<flashrail_core::welcome::Welcome>>;
@@ -602,6 +626,117 @@ impl SettingsBrain for CoreSettingsBrain {
         let work =
             self.blocking(move |core| flashrail_core::commands::ai::ai_usage_reset(core, provider));
         Box::pin(async move { work.await.unwrap_or_default() })
+    }
+
+    fn ai_add_key(
+        &self,
+        text: String,
+        service: Option<Service>,
+        replace: bool,
+    ) -> Answer<KeyCheck> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_add_key(
+            core, text, service, replace,
+        ));
+        Box::pin(async move { work.await.ok().flatten().unwrap_or_else(stopped_check) })
+    }
+
+    fn ai_add_key_unchecked(&self, text: String, service: Option<Service>) -> Answer<KeyCheck> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_add_key_unchecked(
+            core, text, service,
+        ));
+        Box::pin(async move { work.await.ok().flatten().unwrap_or_else(stopped_check) })
+    }
+
+    fn ai_add_custom(
+        &self,
+        name: String,
+        address: String,
+        key: Option<String>,
+    ) -> Answer<KeyCheck> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_add_custom(
+            core, name, address, key,
+        ));
+        Box::pin(async move { work.await.ok().flatten().unwrap_or_else(stopped_check) })
+    }
+
+    fn ai_add_local(&self, service: Service) -> Answer<KeyCheck> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_add_local(core, service));
+        Box::pin(async move { work.await.ok().flatten().unwrap_or_else(stopped_check) })
+    }
+
+    fn ai_cancel_key_check(&self) {
+        flashrail_core::commands::ai::ai_cancel_key_check(self.0);
+    }
+
+    fn ai_remove_key(&self, id: String) -> Answer<Result<String, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_remove_key(core, id));
+        Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
+    }
+
+    fn ai_set_default(&self, id: String, model: String) -> Answer<Result<(), String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_set_default(core, id, model));
+        Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
+    }
+
+    fn ai_set_plan(&self, id: String, plan: PlanChoice) -> Answer<()> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_set_plan(core, id, plan));
+        Box::pin(async move {
+            let _ = work.await;
+        })
+    }
+
+    fn ai_set_address(&self, id: String, url: String) -> Answer<Result<(), String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_set_address(core, id, url));
+        Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
+    }
+
+    fn ai_set_model_id(&self, id: String, model: String) -> Answer<Result<(), String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_set_model_id(core, id, model));
+        Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
+    }
+
+    fn ai_check_again(&self, id: String) -> Answer<KeyCard> {
+        let core = self.0;
+        let fallback = id.clone();
+        let work = core.run(flashrail_core::commands::ai::ai_check_again(core, id));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| stopped_card(fallback))
+        })
+    }
+
+    fn ai_keys(&self) -> Answer<Vec<KeyCard>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_keys(core));
+        Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
+    }
+
+    fn ai_spending(&self) -> Answer<Spending> {
+        let work = self.blocking(flashrail_core::commands::ai::ai_spending);
+        Box::pin(async move { work.await.unwrap_or_default() })
+    }
+
+    fn ai_surface_opened(&self, surface: AiSurface) {
+        flashrail_core::commands::ai::ai_surface_opened(self.0, surface);
+    }
+
+    fn open_url(&self, url: String) -> Answer<Result<(), String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::extensions::open_safe_url(
+            core, url,
+        ));
+        Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
     }
 
     fn welcome(&self) -> Answer<Option<flashrail_core::welcome::Welcome>> {
@@ -1156,6 +1291,30 @@ impl SettingsBrain for CoreSettingsBrain {
     }
 }
 
+fn stopped_check() -> KeyCheck {
+    KeyCheck {
+        verdict: flashrail_core::ai::catalog::Verdict::Unexpected,
+        words: STOPPING.to_string(),
+        ..KeyCheck::default()
+    }
+}
+
+fn stopped_card(provider_id: String) -> KeyCard {
+    KeyCard {
+        provider_id,
+        service: Service::Custom,
+        name: String::new(),
+        place: String::new(),
+        status: String::new(),
+        status_tone: flashrail_core::ai::catalog::Tone::Neutral,
+        verdict_words: STOPPING.to_string(),
+        plan: None,
+        default_model: None,
+        notice: None,
+        offers: Vec::new(),
+    }
+}
+
 fn default_local_dictation_status() -> LocalSetupStatus {
     LocalSetupStatus {
         engine_installed: false,
@@ -1229,6 +1388,22 @@ pub enum SettingsCall {
     InstallLocalDictation(String),
     StopLocalDictationInstall,
     OpenLauncher(Option<String>),
+    AiAddKey(String, Option<Service>, bool),
+    AiAddKeyUnchecked(String, Option<Service>),
+    AiAddCustom(String, String, Option<String>),
+    AiAddLocal(Service),
+    AiCancelKeyCheck,
+    AiRemoveKey(String),
+    AiSetDefault(String, String),
+    AiSetPlan(String, PlanChoice),
+    AiSetAddress(String, String),
+    AiSetModelId(String, String),
+    AiCheckAgain(String),
+    AiKeys,
+    AiSpending,
+    AiSurfaceOpened(AiSurface),
+    AiUsageReset(String),
+    OpenUrl(String),
 }
 
 /// Mutable in-memory state behind [`FakeSettingsBrain`].
@@ -1287,6 +1462,16 @@ pub struct FakeSettingsState {
     pub hook_capture_tx: Option<KeyCaptureTx>,
     pub hook_capture_seq: u64,
     pub hook_capture_active: Option<u64>,
+    /// What `ai_keys` answers.
+    pub ai_cards: Vec<KeyCard>,
+    /// What `ai_spending` answers.
+    pub ai_spending: Spending,
+    /// The answers key checks give, in order; an empty queue answers a default check.
+    pub ai_checks: std::collections::VecDeque<KeyCheck>,
+    /// When set, the next key check answers with what this sends.
+    pub ai_check_gate: Option<async_channel::Receiver<KeyCheck>>,
+    /// What `ai_remove_key` answers.
+    pub ai_removed: String,
     pub calls: Vec<SettingsCall>,
 }
 
@@ -1350,6 +1535,11 @@ impl Default for FakeSettingsState {
             hook_capture_tx: None,
             hook_capture_seq: 0,
             hook_capture_active: None,
+            ai_cards: Vec::new(),
+            ai_spending: Spending::default(),
+            ai_checks: std::collections::VecDeque::new(),
+            ai_check_gate: None,
+            ai_removed: String::new(),
             calls: Vec::new(),
         }
     }
@@ -1397,6 +1587,17 @@ impl FakeSettingsBrain {
 
     pub fn set_print_screen_status(&self, status: PrintScreenStatus) {
         self.with_state(|s| s.print_screen_status = status);
+    }
+
+    fn next_check(&self) -> Answer<KeyCheck> {
+        let (gate, queued) = self.with_state(|s| match s.ai_check_gate.take() {
+            Some(rx) => (Some(rx), None),
+            None => (None, s.ai_checks.pop_front()),
+        });
+        match gate {
+            Some(rx) => Box::pin(async move { rx.recv().await.unwrap_or_default() }),
+            None => Box::pin(std::future::ready(queued.unwrap_or_default())),
+        }
     }
 
     /// Sends a simulated low-level hook key into the active `FakeSettingsBrain`
@@ -1797,8 +1998,105 @@ impl SettingsBrain for FakeSettingsBrain {
         Box::pin(std::future::ready(Vec::new()))
     }
 
-    fn ai_usage_reset(&self, _provider: String) -> Answer<Vec<Usage>> {
+    fn ai_usage_reset(&self, provider: String) -> Answer<Vec<Usage>> {
+        self.with_state(|s| s.calls.push(SettingsCall::AiUsageReset(provider)));
         Box::pin(std::future::ready(Vec::new()))
+    }
+
+    fn ai_add_key(
+        &self,
+        text: String,
+        service: Option<Service>,
+        replace: bool,
+    ) -> Answer<KeyCheck> {
+        self.with_state(|s| s.calls.push(SettingsCall::AiAddKey(text, service, replace)));
+        self.next_check()
+    }
+
+    fn ai_add_key_unchecked(&self, text: String, service: Option<Service>) -> Answer<KeyCheck> {
+        self.with_state(|s| s.calls.push(SettingsCall::AiAddKeyUnchecked(text, service)));
+        self.next_check()
+    }
+
+    fn ai_add_custom(
+        &self,
+        name: String,
+        address: String,
+        key: Option<String>,
+    ) -> Answer<KeyCheck> {
+        self.with_state(|s| s.calls.push(SettingsCall::AiAddCustom(name, address, key)));
+        self.next_check()
+    }
+
+    fn ai_add_local(&self, service: Service) -> Answer<KeyCheck> {
+        self.with_state(|s| s.calls.push(SettingsCall::AiAddLocal(service)));
+        self.next_check()
+    }
+
+    fn ai_cancel_key_check(&self) {
+        self.with_state(|s| s.calls.push(SettingsCall::AiCancelKeyCheck));
+    }
+
+    fn ai_remove_key(&self, id: String) -> Answer<Result<String, String>> {
+        let said = self.with_state(|s| {
+            s.ai_cards.retain(|card| card.provider_id != id);
+            s.calls.push(SettingsCall::AiRemoveKey(id));
+            s.ai_removed.clone()
+        });
+        Box::pin(std::future::ready(Ok(said)))
+    }
+
+    fn ai_set_default(&self, id: String, model: String) -> Answer<Result<(), String>> {
+        self.with_state(|s| s.calls.push(SettingsCall::AiSetDefault(id, model)));
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn ai_set_plan(&self, id: String, plan: PlanChoice) -> Answer<()> {
+        self.with_state(|s| s.calls.push(SettingsCall::AiSetPlan(id, plan)));
+        Box::pin(std::future::ready(()))
+    }
+
+    fn ai_set_address(&self, id: String, url: String) -> Answer<Result<(), String>> {
+        self.with_state(|s| s.calls.push(SettingsCall::AiSetAddress(id, url)));
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn ai_set_model_id(&self, id: String, model: String) -> Answer<Result<(), String>> {
+        self.with_state(|s| s.calls.push(SettingsCall::AiSetModelId(id, model)));
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn ai_check_again(&self, id: String) -> Answer<KeyCard> {
+        let card = self.with_state(|s| {
+            s.calls.push(SettingsCall::AiCheckAgain(id.clone()));
+            s.ai_cards.iter().find(|card| card.provider_id == id).cloned()
+        });
+        Box::pin(std::future::ready(card.unwrap_or_else(|| stopped_card(id))))
+    }
+
+    fn ai_keys(&self) -> Answer<Vec<KeyCard>> {
+        let cards = self.with_state(|s| {
+            s.calls.push(SettingsCall::AiKeys);
+            s.ai_cards.clone()
+        });
+        Box::pin(std::future::ready(cards))
+    }
+
+    fn ai_spending(&self) -> Answer<Spending> {
+        let spending = self.with_state(|s| {
+            s.calls.push(SettingsCall::AiSpending);
+            s.ai_spending.clone()
+        });
+        Box::pin(std::future::ready(spending))
+    }
+
+    fn ai_surface_opened(&self, surface: AiSurface) {
+        self.with_state(|s| s.calls.push(SettingsCall::AiSurfaceOpened(surface)));
+    }
+
+    fn open_url(&self, url: String) -> Answer<Result<(), String>> {
+        self.with_state(|s| s.calls.push(SettingsCall::OpenUrl(url)));
+        Box::pin(std::future::ready(Ok(())))
     }
 
     fn welcome(&self) -> Answer<Option<flashrail_core::welcome::Welcome>> {

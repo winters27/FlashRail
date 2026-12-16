@@ -223,6 +223,15 @@ impl PanelId {
         if trimmed.starts_with("widgets:") {
             return Some((PanelId::Widgets, None));
         }
+        if trimmed == flashrail_core::ai::catalog::SETTINGS_KEYS {
+            return Some((PanelId::Ai, Some(RowAnchor::AiKey)));
+        }
+        if trimmed == flashrail_core::ai::catalog::SETTINGS_SPENDING {
+            return Some((PanelId::Ai, Some(RowAnchor::AiSpending)));
+        }
+        if trimmed.starts_with(&flashrail_core::ai::catalog::settings_key("")) {
+            return Some((PanelId::Ai, Some(RowAnchor::AiProvider)));
+        }
         PanelId::ALL
             .into_iter()
             .find(|panel| panel.id() == trimmed)
@@ -404,6 +413,7 @@ pub enum RowAnchor {
     AiModel,
     AiAddress,
     AiKey,
+    AiSpending,
     AiSearxng,
     AiWindowsHello,
 
@@ -646,6 +656,7 @@ impl RowAnchor {
             ("ai", "Model") => AiModel,
             ("ai", "Address") => AiAddress,
             ("ai", "Key") => AiKey,
+            ("ai", "Spending") => AiSpending,
             ("ai", "SearXNG address") => AiSearxng,
             ("ai", "Windows Hello to run a command or write a file") => AiWindowsHello,
 
@@ -866,7 +877,9 @@ impl RowAnchor {
             | ScreenshotUploadFormField
             | ScreenshotUploadJsonPath => PanelId::Screenshot,
 
-            AiProvider | AiModel | AiAddress | AiKey | AiSearxng | AiWindowsHello => PanelId::Ai,
+            AiProvider | AiModel | AiAddress | AiKey | AiSpending | AiSearxng | AiWindowsHello => {
+                PanelId::Ai
+            }
 
             DictationEnabled
             | DictationTrigger
@@ -937,6 +950,11 @@ impl RowAnchor {
                 | ScreenshotRecordCursor
                 | ScreenshotRecordGifWidth
         )
+    }
+
+    /// Whether this anchor lives inside the default key card's Advanced disclosure.
+    pub const fn in_ai_advanced(self) -> bool {
+        matches!(self, RowAnchor::AiAddress)
     }
 
     /// Whether this anchor lives inside the Dictation panel's "More engines" disclosure.

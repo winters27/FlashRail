@@ -11,6 +11,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use flashrail_core::ai::catalog::offers::{self, OfferInputs};
+use flashrail_core::ai::catalog::{
+    plans, words, KeyButton, KeyCard, KeyCheck, KeyFacts, ListedModel, Listing, Plan, PlanSource,
+    Service, ServiceSpend, Spending, Tone, Verdict,
+};
+use flashrail_core::ai::chat::Spent;
 use flashrail_core::ai::provider::{Provider, Wire};
 use flashrail_core::catalog::{Drive, Kind as DriveKind};
 use flashrail_core::commands::diagnostics::Diagnostics;
@@ -37,6 +43,7 @@ use crate::ui::drain::{place_window_between_updates, show_window_between_updates
 use crate::ui::guard::polled;
 use crate::ui::settings::brain::FakeSettingsBrain;
 use crate::ui::settings::onboarding::{self, Step};
+use crate::ui::settings::panels::ai_keys::{Checking, Run};
 use crate::ui::settings::search::{PanelId, RowAnchor};
 use crate::ui::settings::{open_settings_window, FocusZone, SettingsView};
 use crate::ui::theme;
@@ -607,7 +614,37 @@ const SHOTS: &[ShotSpec] = &[
         anchor: None,
         screenshot_more_open: false,
     },
+    ai_shot("40_ai_empty_dark", Theme::Spectral, None),
+    ai_shot("41_ai_checking_dark", Theme::Spectral, None),
+    ai_shot("42_ai_google_unknown_plan_dark", Theme::Spectral, None),
+    ai_shot("43_ai_need_service_dark", Theme::Spectral, None),
+    ai_shot("44_ai_replace_ask_dark", Theme::Spectral, None),
+    ai_shot("45_ai_free_plan_dark", Theme::Spectral, None),
+    ai_shot("46_ai_billed_dark", Theme::Spectral, None),
+    ai_shot("47_ai_three_keys_dark", Theme::Spectral, Some(RowAnchor::AiProvider)),
+    ai_shot("48_ai_not_for_chat_open_dark", Theme::Spectral, Some(RowAnchor::AiModel)),
+    ai_shot("49_ai_spending_dark", Theme::Spectral, Some(RowAnchor::AiSpending)),
+    ai_shot("50_ai_advanced_dark", Theme::Spectral, Some(RowAnchor::AiAddress)),
+    ai_shot("51_ai_google_light", Theme::FrostLight, None),
+    ai_shot("52_ai_refused_dark", Theme::Spectral, None),
+    ai_shot("53_ai_still_checking_dark", Theme::Spectral, None),
+    ai_shot("54_ai_custom_form_dark", Theme::Spectral, Some(RowAnchor::AiKey)),
 ];
+
+const fn ai_shot(name: &'static str, theme: Theme, anchor: Option<RowAnchor>) -> ShotSpec {
+    ShotSpec {
+        name,
+        panel: PanelId::Ai,
+        theme,
+        width: 1040,
+        height: 900,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor,
+        screenshot_more_open: false,
+    }
+}
 
 /// The step of the welcome a capture shows, when it shows one.
 fn welcome_step(shot: &str) -> Option<Step> {
@@ -794,7 +831,14 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                             view.panels.dictation_install = shot_name
                                 .starts_with("08d_dictation_installing")
                                 .then(installing_preview);
+                            let ai_shot = shot_name.contains("_ai_");
+                            if ai_shot {
+                                seed_ai_shot(&brain, view, shot_name);
+                            }
                             view.select_panel(target_panel, want_anchor, window, cx);
+                            if ai_shot {
+                                ai_shot_state(view, shot_name, window, cx);
+                            }
                             view.set_screenshot_more_recording_open(want_more, cx);
                             view.set_drawer_open_for_preview(want_drawer, cx);
                             view.set_search_query_for_preview(
@@ -1229,4 +1273,285 @@ fn seeded_preview_brain() -> Arc<FakeSettingsBrain> {
         };
     });
     brain
+}
+
+fn now_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() as i64)
+}
+
+/// A key made of one repeated character after `prefix`, `length` characters in all.
+fn preview_key(prefix: &str, fill: char, length: usize) -> String {
+    let mut key = prefix.to_string();
+    key.extend(std::iter::repeat_n(fill, length.saturating_sub(prefix.len())));
+    key
+}
+
+fn preview_provider(id: &str, key: String, model: &str) -> Provider {
+    let mut provider = flashrail_core::ai::provider::KNOWN
+        .iter()
+        .find(|known| known.id == id)
+        .map(|known| known.provider())
+        .unwrap_or_default();
+    provider.api_key = key;
+    provider.model = model.to_string();
+    provider
+}
+
+fn preview_card(
+    provider: &Provider,
+    service: Service,
+    listed: &[(&str, &str)],
+    plan: Option<Plan>,
+) -> KeyCard {
+    let listing = Listing {
+        models: listed
+            .iter()
+            .map(|(id, name)| ListedModel {
+                id: (*id).to_string(),
+                name: (*name).to_string(),
+                chat: match service {
+                    Service::Google => plans::google_chats(id),
+                    Service::OpenAi => plans::openai_chats(id),
+                    _ => true,
+                },
+                ..ListedModel::default()
+            })
+            .collect(),
+        ..Listing::default()
+    };
+    let facts = KeyFacts {
+        verdict: Some(Verdict::Accepted),
+        plan: plan.unwrap_or_default(),
+        listing: Some(listing.clone()),
+        ..KeyFacts::default()
+    };
+    let offers = offers::build(&OfferInputs {
+        service,
+        provider,
+        listing: &listing,
+        facts: Some(&facts),
+        usage: None,
+        today: flashrail_core::dates::today(),
+    });
+    let default_model = offers
+        .iter()
+        .find(|offer| offer.default)
+        .map(|offer| offer.name.clone());
+    let place = match service {
+        Service::ClaudeCode => words::place_claude_code(),
+        _ => words::key_ending(&provider.api_key[provider.api_key.len().saturating_sub(4)..]),
+    };
+    KeyCard {
+        provider_id: provider.id.clone(),
+        service,
+        name: service.name().to_string(),
+        place,
+        status: words::status(Some(Verdict::Accepted), service.can_chat()),
+        status_tone: Tone::Neutral,
+        verdict_words: String::new(),
+        plan: plan.map(|plan| words::plan_line(plan, false)),
+        default_model,
+        notice: None,
+        offers,
+    }
+}
+
+const GOOGLE_LISTED: &[(&str, &str)] = &[
+    ("gemini-2.5-pro", "Gemini 2.5 Pro"),
+    ("gemini-3-flash-preview", "Gemini 3 Flash Preview"),
+    ("gemma-4", "Gemma 4"),
+    ("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"),
+    ("gemini-3.6-flash", "Gemini 3.6 Flash"),
+    ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+    ("gemini-4-carbon", "Gemini 4 Carbon"),
+    ("gemini-4-neon", "Gemini 4 Neon"),
+    ("gemini-3.8-flash", "Gemini 3.8 Flash"),
+    ("gemini-3.8-flash-tts", "Gemini 3.8 Flash TTS"),
+    ("gemini-embedding-002", "Gemini Embedding 2"),
+    ("imagen-5", "Imagen 5"),
+    ("veo-4", "Veo 4"),
+    ("lyria-3", "Lyria 3"),
+];
+
+const OPENAI_LISTED: &[(&str, &str)] = &[
+    ("gpt-5.4-mini", "GPT-5.4 mini"),
+    ("gpt-6-luna", "GPT-6 Luna"),
+    ("gpt-6.1-terra", "GPT-6.1 Terra"),
+    ("text-embedding-4", "Text Embedding 4"),
+];
+
+const CLAUDE_CODE_LISTED: &[(&str, &str)] = &[("sonnet", "Sonnet"), ("opus", "Opus")];
+
+fn google_preview(plan: Plan) -> (Provider, KeyCard) {
+    let google = preview_provider("google", preview_key("AIza", 'x', 39), "gemini-3.8-flash");
+    let card = preview_card(&google, Service::Google, GOOGLE_LISTED, Some(plan));
+    (google, card)
+}
+
+fn spending_preview() -> Spending {
+    let google = Spent {
+        answers: 31,
+        free_plan: 31,
+        maybe: Some(0.16),
+        ..Spent::default()
+    };
+    let openai = Spent {
+        answers: 11,
+        cost: Some(0.42),
+        ..Spent::default()
+    };
+    let mut month = google.clone();
+    month.merge(&openai);
+    let mut all = month.clone();
+    all.merge(&Spent {
+        answers: 64,
+        cost: Some(1.18),
+        ..Spent::default()
+    });
+    Spending {
+        this_month: words::spent(&month),
+        all_time: words::spent(&all),
+        rail_foot: words::this_month(&month),
+        by_service: vec![
+            ServiceSpend {
+                provider_id: "google".into(),
+                name: Service::Google.name().into(),
+                this_month: words::spent(&google),
+                answers_this_month: google.answers,
+            },
+            ServiceSpend {
+                provider_id: "openai".into(),
+                name: Service::OpenAi.name().into(),
+                this_month: words::spent(&openai),
+                answers_this_month: openai.answers,
+            },
+        ],
+        checked: words::checked(plans::oldest_checked(), flashrail_core::dates::today()),
+    }
+}
+
+/// Puts the keys an AI shot shows into the fake brain and the view's preferences.
+fn seed_ai_shot(brain: &FakeSettingsBrain, view: &mut SettingsView, shot: &str) {
+    let unknown = google_preview(Plan::Unknown);
+    let (providers, cards) = if shot.contains("_empty_") || shot.contains("_checking_") {
+        (Vec::new(), Vec::new())
+    } else if shot.contains("_free_plan_") {
+        let (google, card) = google_preview(Plan::Free {
+            since: now_seconds(),
+            source: PlanSource::Said,
+        });
+        (vec![google], vec![card])
+    } else if shot.contains("_billed_") {
+        let (google, card) = google_preview(Plan::Paid {
+            since: now_seconds(),
+            source: PlanSource::Said,
+        });
+        (vec![google], vec![card])
+    } else if shot.contains("_three_keys_") || shot.contains("_spending_") {
+        let openai = preview_provider("openai", preview_key("sk-", 'y', 48), "gpt-6-luna");
+        let claude = preview_provider("claudeCode", String::new(), "sonnet");
+        let openai_card = preview_card(&openai, Service::OpenAi, OPENAI_LISTED, None);
+        let claude_card = preview_card(&claude, Service::ClaudeCode, CLAUDE_CODE_LISTED, None);
+        (
+            vec![unknown.0, openai, claude],
+            vec![unknown.1, openai_card, claude_card],
+        )
+    } else {
+        (vec![unknown.0], vec![unknown.1])
+    };
+    let ai = brain.with_state(|s| {
+        s.prefs.ai.provider = providers.first().map(|p| p.id.clone()).unwrap_or_default();
+        s.prefs.ai.providers = providers;
+        s.ai_cards = cards;
+        s.ai_spending = spending_preview();
+        s.prefs.ai.clone()
+    });
+    view.prefs.ai = ai;
+    let state = &mut view.panels.ai;
+    state.checking = None;
+    state.check = None;
+    state.choosing_service = false;
+    state.custom_open = false;
+    state.note = None;
+    state.open.clear();
+}
+
+/// Sets the paste field, verdict and disclosures an AI shot shows.
+fn ai_shot_state(
+    view: &mut SettingsView,
+    shot: &str,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::Context<SettingsView>,
+) {
+    let google_key = preview_key("AIza", 'x', 39);
+    let pasted = if shot.contains("_checking_") || shot.contains("_refused_") {
+        google_key.clone()
+    } else if shot.contains("_need_service_") || shot.contains("_replace_") {
+        preview_key("", 'z', 44)
+    } else {
+        String::new()
+    };
+    let state = &mut view.panels.ai;
+    state
+        .paste
+        .update(cx, |field, cx| field.set_value(pasted.clone(), window, cx));
+
+    let checking = |long: bool| Checking {
+        run: Run::Check {
+            text: google_key.clone(),
+            service: None,
+            replace: false,
+        },
+        long,
+    };
+    if shot.contains("_still_checking_") {
+        state.checking = Some(checking(true));
+    } else if shot.contains("_checking_") {
+        state.checking = Some(checking(false));
+    } else if shot.contains("_need_service_") {
+        state.check = Some(KeyCheck {
+            verdict: Verdict::NeedService,
+            words: words::need_service(),
+            ..KeyCheck::default()
+        });
+        state.choosing_service = true;
+    } else if shot.contains("_replace_") {
+        state.check = Some(KeyCheck {
+            service: Some(Service::Google),
+            verdict: Verdict::AskReplace,
+            words: words::ask_replace(Service::Google, "xxxx"),
+            buttons: vec![KeyButton::Replace, KeyButton::KeepOld],
+            ..KeyCheck::default()
+        });
+    } else if shot.contains("_refused_") {
+        state.check = Some(KeyCheck {
+            service: Some(Service::Google),
+            verdict: Verdict::NotAccepted,
+            words: words::not_accepted(Service::Google),
+            buttons: vec![KeyButton::CheckAgain],
+            ..KeyCheck::default()
+        });
+    } else if shot.contains("_unknown_plan_") || shot.contains("_google_light") {
+        state.check = Some(KeyCheck {
+            service: Some(Service::Google),
+            verdict: Verdict::Accepted,
+            words: words::accepted(Service::Google, "Gemini 3.8 Flash"),
+            saved: true,
+            buttons: vec![KeyButton::OpenChat],
+            ..KeyCheck::default()
+        });
+    } else if shot.contains("_not_for_chat_") {
+        state.open.insert("google:notchat".to_string());
+    } else if shot.contains("_custom_form_") {
+        state.custom_open = true;
+        state
+            .custom_name
+            .update(cx, |field, cx| field.set_value("Home server", window, cx));
+        state.custom_address.update(cx, |field, cx| {
+            field.set_value("https://ai.example.com/v1", window, cx)
+        });
+    }
+    cx.notify();
 }

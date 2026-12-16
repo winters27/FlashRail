@@ -6,6 +6,7 @@
 pub mod about;
 pub mod advanced;
 pub mod ai;
+pub mod ai_keys;
 pub mod appearance;
 pub mod automations;
 pub mod clipboard;
@@ -29,10 +30,9 @@ pub mod widgets;
 use std::collections::HashMap;
 
 use flashrail_core::activity::Done;
-use flashrail_core::ai::ledger::Usage;
 use flashrail_core::ai::mcp::client::Tool as McpTool;
 use flashrail_core::catalog::Drive;
-use flashrail_core::commands::ai::{HelloHere, Model as AiModel, Offer as AiOffer};
+use flashrail_core::commands::ai::HelloHere;
 use flashrail_core::commands::automation::{Offer as AutomationOffer, Row as AutomationRow};
 use flashrail_core::commands::diagnostics::Diagnostics;
 use flashrail_core::commands::extensions::{ExtensionCost, GrantedTo};
@@ -165,19 +165,10 @@ pub struct PanelsState {
 
     // AI Chat
     pub ai_loaded: bool,
-    pub ai_offers: Vec<AiOffer>,
     pub ai_hello: Option<HelloHere>,
-    pub ai_models: Vec<AiModel>,
-    pub ai_models_loading: bool,
-    pub ai_usage: Vec<Usage>,
-    pub ai_model_input: Entity<InputState>,
-    pub ai_address_input: Entity<InputState>,
-    pub ai_key_input: Entity<InputState>,
-    pub ai_key_revealed: bool,
+    pub ai: ai_keys::KeysState,
     pub ai_searxng_input: Entity<InputState>,
-    pub ai_fields_dirty: bool,
     pub ai_searxng_dirty: bool,
-    pub ai_address_error: Option<SharedString>,
     pub ai_searxng_error: Option<SharedString>,
     pub ai_error: Option<SharedString>,
 
@@ -361,15 +352,7 @@ impl PanelsState {
             cx.new(|cx| InputState::new(window, cx).placeholder("data.link (optional)"));
 
         // AI Chat inputs
-        let ai_model_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Model ID (e.g. gpt-5.2)"));
-        let ai_address_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("https://api.openai.com/v1"));
-        let ai_key_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("API key")
-                .masked(true)
-        });
+        let (ai, ai_paste_sub) = ai_keys::KeysState::new(window, cx);
         let ai_searxng_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://search.example.com"));
 
@@ -807,61 +790,6 @@ impl PanelsState {
             },
         );
 
-        let ai_model_sub = cx.subscribe_in(
-            &ai_model_input,
-            window,
-            |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings ai model input", || match event {
-                    InputEvent::Change => {
-                        view.panels.ai_fields_dirty = true;
-                        cx.notify();
-                    }
-                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                        if view.panels.ai_fields_dirty {
-                            view.flush_ai_fields(cx);
-                        }
-                    }
-                    InputEvent::Focus => {}
-                })
-            },
-        );
-        let ai_address_sub = cx.subscribe_in(
-            &ai_address_input,
-            window,
-            |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings ai address input", || match event {
-                    InputEvent::Change => {
-                        view.panels.ai_fields_dirty = true;
-                        view.panels.ai_address_error = None;
-                        cx.notify();
-                    }
-                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                        if view.panels.ai_fields_dirty {
-                            view.flush_ai_fields(cx);
-                        }
-                    }
-                    InputEvent::Focus => {}
-                })
-            },
-        );
-        let ai_key_sub = cx.subscribe_in(
-            &ai_key_input,
-            window,
-            |view: &mut SettingsView, _, event: &InputEvent, _, cx| {
-                guard("settings ai key input", || match event {
-                    InputEvent::Change => {
-                        view.panels.ai_fields_dirty = true;
-                        cx.notify();
-                    }
-                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                        if view.panels.ai_fields_dirty {
-                            view.flush_ai_fields(cx);
-                        }
-                    }
-                    InputEvent::Focus => {}
-                })
-            },
-        );
         let ai_searxng_sub = cx.subscribe_in(
             &ai_searxng_input,
             window,
@@ -1301,19 +1229,10 @@ impl PanelsState {
             screenshot_upload_dirty: false,
             screenshot_upload_error: None,
             ai_loaded: false,
-            ai_offers: Vec::new(),
             ai_hello: None,
-            ai_models: Vec::new(),
-            ai_models_loading: false,
-            ai_usage: Vec::new(),
-            ai_model_input,
-            ai_address_input,
-            ai_key_input,
-            ai_key_revealed: false,
+            ai,
             ai_searxng_input,
-            ai_fields_dirty: false,
             ai_searxng_dirty: false,
-            ai_address_error: None,
             ai_searxng_error: None,
             ai_error: None,
             dictation_loaded: false,
@@ -1441,9 +1360,7 @@ impl PanelsState {
                 screenshot_url_sub,
                 screenshot_field_sub,
                 screenshot_json_sub,
-                ai_model_sub,
-                ai_address_sub,
-                ai_key_sub,
+                ai_paste_sub,
                 ai_searxng_sub,
                 dict_key_sub,
                 dict_ep_sub,
@@ -1478,9 +1395,7 @@ impl PanelsState {
         self.weather_error = None;
         self.screenshot_upload_dirty = false;
         self.screenshot_upload_error = None;
-        self.ai_fields_dirty = false;
         self.ai_searxng_dirty = false;
-        self.ai_address_error = None;
         self.ai_searxng_error = None;
         self.ai_error = None;
         self.dictation_fields_dirty = false;
@@ -1544,19 +1459,7 @@ impl PanelsState {
             });
             self.screenshot_upload_dirty = false;
         }
-        if !self.ai_fields_dirty {
-            let active = ai::active_provider(&prefs.ai);
-            let model = active.map(|p| p.model.clone()).unwrap_or_default();
-            let addr = active.map(|p| p.base_url.clone()).unwrap_or_default();
-            let key = active.map(|p| p.api_key.clone()).unwrap_or_default();
-            self.ai_model_input
-                .update(cx, |f, cx| f.set_value(model, window, cx));
-            self.ai_address_input
-                .update(cx, |f, cx| f.set_value(addr, window, cx));
-            self.ai_key_input
-                .update(cx, |f, cx| f.set_value(key, window, cx));
-            self.ai_fields_dirty = false;
-        }
+        ai_keys::sync_advanced(&mut self.ai, prefs, window, cx);
         if !self.ai_searxng_dirty {
             let searx = prefs.ai.search.clone();
             self.ai_searxng_input
@@ -1757,9 +1660,12 @@ pub fn ensure_loaded(view: &mut SettingsView, panel: PanelId, cx: &mut Context<S
             view.panels.emoji_loaded = true;
             refresh_emoji(view, cx);
         }
-        PanelId::Ai if !view.panels.ai_loaded => {
-            view.panels.ai_loaded = true;
-            refresh_ai(view, cx);
+        PanelId::Ai => {
+            if !view.panels.ai_loaded {
+                view.panels.ai_loaded = true;
+                refresh_ai(view, cx);
+            }
+            ai_keys::shown(view, cx);
         }
         PanelId::Dictation => {
             view.panels.dictation_loaded = true;
@@ -1914,48 +1820,14 @@ pub fn refresh_emoji(view: &SettingsView, cx: &mut Context<SettingsView>) {
     .detach();
 }
 
-/// Refreshes AI known offers, Windows Hello readiness, and usage ledger.
+/// Refreshes Windows Hello readiness.
 pub fn refresh_ai(view: &mut SettingsView, cx: &mut Context<SettingsView>) {
-    view.panels.ai_offers = view.brain.ai_known();
     let brain = view.brain.clone();
     cx.spawn(async move |weak, cx| {
         polled("settings refresh ai", async move {
             let hello = brain.ai_hello().await.ok();
-            let usage = brain.ai_usage().await;
             let _ = weak.update(cx, |view, cx| {
                 view.panels.ai_hello = hello;
-                view.panels.ai_usage = usage;
-                cx.notify();
-            });
-        })
-        .await
-    })
-    .detach();
-}
-
-/// Fetches available models for the currently active AI provider.
-pub fn refresh_ai_models(view: &mut SettingsView, cx: &mut Context<SettingsView>) {
-    let Some(provider) = ai::active_provider(&view.prefs.ai).cloned() else {
-        return;
-    };
-    view.panels.ai_models_loading = true;
-    view.panels.ai_error = None;
-    cx.notify();
-    let brain = view.brain.clone();
-    cx.spawn(async move |weak, cx| {
-        polled("settings refresh ai models", async move {
-            let res = brain.ai_models(provider).await;
-            let _ = weak.update(cx, |view, cx| {
-                view.panels.ai_models_loading = false;
-                match res {
-                    Ok(models) => {
-                        view.panels.ai_models = models;
-                        view.panels.ai_error = None;
-                    }
-                    Err(err) => {
-                        view.panels.ai_error = Some(err.into());
-                    }
-                }
                 cx.notify();
             });
         })

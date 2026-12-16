@@ -1,1 +1,768 @@
 //! Settings > AI: the key field, its verdicts, the key cards and Spending.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use flashrail_core::ai::catalog::health::{self, HealthInputs};
+use flashrail_core::ai::catalog::{
+    settings_key, words, Access, FixAction, Group, KeyButton, KeyCard, KeyCheck, KeyFacts,
+    ModelOffer, Plan, PlanChoice, Service, ServiceSpend, Spending, SpentWords, Tone, Verdict,
+};
+use flashrail_core::ai::chat::Finished;
+use flashrail_core::ai::provider::{Provider, Wire};
+use flashrail_core::preferences::Appearance;
+use flashrail_core::presenter::Look;
+use flashrail_native::ui::launcher::gpui_key_input;
+use flashrail_native::ui::settings::brain::{FakeSettingsBrain, FakeSettingsState, SettingsCall};
+use flashrail_native::ui::settings::events::SettingsChanges;
+use flashrail_native::ui::settings::search::{PanelId, RowAnchor};
+use flashrail_native::ui::settings::{intercept_settings_keys, FocusZone, SettingsView};
+use flashrail_native::ui::theme::{self, Loaded};
+use gpui::{px, size, Entity, Modifiers, TestAppContext, VisualTestContext};
+use gpui_kit::base::input::{InputEvent, InputState};
+
+struct Ai<'a> {
+    view: Entity<SettingsView>,
+    cx: &'a mut VisualTestContext,
+    brain: Arc<FakeSettingsBrain>,
+}
+
+fn key_of(prefix: &str, fill: char, length: usize) -> String {
+    let mut key = prefix.to_string();
+    key.extend(std::iter::repeat_n(fill, length - prefix.len()));
+    key
+}
+
+fn google_key() -> String {
+    key_of("AIza", 'x', 39)
+}
+
+fn bare_key() -> String {
+    key_of("", 'q', 44)
+}
+
+fn provider(id: &str, model: &str) -> Provider {
+    Provider {
+        id: id.to_string(),
+        name: id.to_string(),
+        wire: Wire::OpenAi,
+        base_url: "https://api.example.com/v1".to_string(),
+        api_key: key_of("", 'k', 40),
+        model: model.to_string(),
+    }
+}
+
+fn offer(id: &str, group: Group, default: bool) -> ModelOffer {
+    ModelOffer {
+        id: id.to_string(),
+        name: id.to_string(),
+        label: words::free_or_paid(None),
+        detail: words::if_billed(0.005),
+        tone: Tone::Neutral,
+        access: Access::FreeOrPaid,
+        chat: group != Group::NotForChat,
+        key_working: true,
+        group,
+        pickable: group == Group::Main,
+        default,
+        rate: None,
+    }
+}
+
+fn card(id: &str, service: Service, offers: Vec<ModelOffer>, plan: Option<Plan>) -> KeyCard {
+    KeyCard {
+        provider_id: id.to_string(),
+        service,
+        name: service.name().to_string(),
+        place: words::key_ending("kkkk"),
+        status: words::status(Some(Verdict::Accepted), true),
+        status_tone: Tone::Neutral,
+        verdict_words: String::new(),
+        plan: plan.map(|plan| words::plan_line(plan, false)),
+        default_model: None,
+        notice: None,
+        offers,
+    }
+}
+
+fn google_card() -> KeyCard {
+    card(
+        "google",
+        Service::Google,
+        vec![
+            offer("gemini-3.8-flash", Group::Main, true),
+            offer("gemini-3.6-flash", Group::Main, false),
+            offer("gemini-3.5-flash-lite", Group::Main, false),
+            offer("gemini-4-hydrogen", Group::Main, false),
+            offer("imagen-5", Group::NotForChat, false),
+        ],
+        Some(Plan::Unknown),
+    )
+}
+
+fn openai_card() -> KeyCard {
+    card(
+        "openai",
+        Service::OpenAi,
+        vec![
+            offer("gpt-6-luna", Group::Main, true),
+            offer("text-embedding-4", Group::NotForChat, false),
+        ],
+        None,
+    )
+}
+
+fn checked(verdict: Verdict, saved: bool, buttons: Vec<KeyButton>) -> KeyCheck {
+    KeyCheck {
+        service: Some(Service::Google),
+        verdict,
+        words: format!("{verdict:?}"),
+        saved,
+        buttons,
+        ..KeyCheck::default()
+    }
+}
+
+fn spending(said: &str) -> Spending {
+    Spending {
+        this_month: SpentWords {
+            short: said.to_string(),
+            long: said.to_string(),
+        },
+        all_time: SpentWords {
+            short: said.to_string(),
+            long: said.to_string(),
+        },
+        rail_foot: String::new(),
+        by_service: vec![ServiceSpend {
+            provider_id: "google".to_string(),
+            name: Service::Google.name().to_string(),
+            this_month: SpentWords {
+                short: said.to_string(),
+                long: said.to_string(),
+            },
+            answers_this_month: 3,
+        }],
+        checked: String::new(),
+    }
+}
+
+fn open(cx: &mut TestAppContext, seed: impl FnOnce(&mut FakeSettingsState)) -> Ai<'_> {
+    let brain = Arc::new(FakeSettingsBrain::new());
+    brain.with_state(|s| {
+        s.prefs.ai.provider = "google".to_string();
+        s.prefs.ai.providers = vec![provider("google", "gemini-3.8-flash")];
+        s.ai_cards = vec![google_card()];
+        s.ai_spending = spending("About 3¢ so far");
+        seed(s);
+    });
+    let look = Look::of(&Appearance::default());
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply(look, Loaded::default(), cx);
+    });
+    let face = theme::typeface(look.font, Loaded::default());
+    let theirs = brain.clone();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = SettingsView::new(theirs, look, face, true, window, cx);
+        view.read_keys_with(gpui_key_input);
+        view
+    });
+    cx.update(|_, cx| intercept_settings_keys(&view, |_| true, cx));
+    cx.simulate_resize(size(px(1240.0), px(2600.0)));
+    cx.run_until_parked();
+    let mut ai = Ai { view, cx, brain };
+    ai.cx.update(|window, cx| {
+        ai.view
+            .update(cx, |view, cx| view.select_panel(PanelId::Ai, None, window, cx))
+    });
+    ai.draw();
+    ai
+}
+
+impl Ai<'_> {
+    fn draw(&mut self) {
+        self.cx.run_until_parked();
+        self.cx.update(|window, cx| window.draw(cx).clear(cx));
+        self.cx.run_until_parked();
+        self.cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    fn click(&mut self, probe: &'static str) {
+        let at = self
+            .cx
+            .debug_bounds(probe)
+            .unwrap_or_else(|| panic!("{probe} is drawn"))
+            .center();
+        self.cx.simulate_click(at, Modifiers::none());
+        self.draw();
+    }
+
+    fn field(&self) -> Entity<InputState> {
+        self.view
+            .read_with(&*self.cx, |view, _| view.ai_keys().paste.clone())
+    }
+
+    fn insert(&mut self, text: &str) {
+        let field = self.field();
+        let text = text.to_string();
+        self.cx
+            .update(|window, cx| field.update(cx, |field, cx| field.insert(text, window, cx)));
+        self.draw();
+    }
+
+    fn type_each(&mut self, text: &str) {
+        for typed in text.chars() {
+            self.insert(&typed.to_string());
+        }
+    }
+
+    fn empty_field(&mut self) {
+        let field = self.field();
+        self.cx
+            .update(|window, cx| field.update(cx, |field, cx| field.replace_all("", window, cx)));
+        self.draw();
+    }
+
+    fn event(&mut self, event: InputEvent) {
+        self.cx.update(|window, cx| {
+            self.view
+                .update(cx, |view, cx| view.ai_paste_event(&event, window, cx))
+        });
+        self.draw();
+    }
+
+    fn field_text(&self) -> String {
+        let field = self.field();
+        field.read_with(&*self.cx, |field, _| field.value().to_string())
+    }
+
+    fn check(&self) -> Option<KeyCheck> {
+        self.view
+            .read_with(&*self.cx, |view, _| view.ai_keys().check.clone())
+    }
+
+    fn calls(&self) -> Vec<SettingsCall> {
+        self.brain.calls()
+    }
+
+    fn checks_sent(&self) -> Vec<(String, Option<Service>, bool)> {
+        self.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                SettingsCall::AiAddKey(text, service, replace) => Some((text, service, replace)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn queue(&self, check: KeyCheck) {
+        self.brain.with_state(|s| s.ai_checks.push_back(check));
+    }
+
+    fn gate(&self) -> async_channel::Sender<KeyCheck> {
+        let (tx, rx) = async_channel::bounded(1);
+        self.brain.with_state(|s| s.ai_check_gate = Some(rx));
+        tx
+    }
+
+    fn navigate(&mut self, section: &str) {
+        let section = section.to_string();
+        self.cx.update(|window, cx| {
+            self.view
+                .update(cx, |view, cx| view.navigate_deep_link(&section, window, cx))
+        });
+        self.draw();
+    }
+}
+
+#[gpui::test]
+fn pasting_a_key_checks_once_and_shows_the_verdict(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    ai.queue(KeyCheck {
+        words: words::accepted(Service::Google, "Gemini 3.8 Flash"),
+        ..checked(Verdict::Accepted, true, vec![KeyButton::OpenChat])
+    });
+    let key = google_key();
+    ai.insert(&key);
+    assert_eq!(ai.checks_sent(), vec![(key, None, false)]);
+    assert_eq!(
+        ai.check().map(|check| check.words),
+        Some(words::accepted(Service::Google, "Gemini 3.8 Flash"))
+    );
+    assert!(ai.cx.debug_bounds("ai-verdict").is_some());
+
+    ai.event(InputEvent::PressEnter {
+        secondary: false,
+        shift: false,
+    });
+    ai.event(InputEvent::Blur);
+    assert_eq!(ai.checks_sent().len(), 1, "the finished check is not run again");
+}
+
+#[gpui::test]
+fn a_saved_key_clears_the_field_and_its_undo(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    ai.queue(checked(Verdict::Accepted, true, vec![KeyButton::OpenChat]));
+    ai.insert(&google_key());
+    assert_eq!(ai.field_text(), "");
+
+    let field = ai.field();
+    ai.cx
+        .update(|window, cx| field.update(cx, |field, cx| field.focus(window, cx)));
+    ai.draw();
+    ai.cx.simulate_keystrokes("ctrl-z");
+    ai.draw();
+    assert_eq!(ai.field_text(), "", "undo does not bring the key back");
+}
+
+#[gpui::test]
+fn a_refused_key_stays_selected_with_check_again(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    ai.queue(checked(Verdict::NotAccepted, false, vec![KeyButton::CheckAgain]));
+    ai.queue(checked(Verdict::NotAccepted, false, vec![KeyButton::CheckAgain]));
+    let key = google_key();
+    ai.insert(&key);
+    assert_eq!(ai.field_text(), key);
+    let field = ai.field();
+    let selected = field.read_with(&*ai.cx, |field, _| field.selected_range());
+    assert_eq!(selected, 0..key.len(), "the refused text is selected");
+    assert_eq!(
+        ai.check().map(|check| check.buttons),
+        Some(vec![KeyButton::CheckAgain])
+    );
+
+    ai.click("ai-verdict-button-0");
+    assert_eq!(
+        ai.checks_sent(),
+        vec![(key.clone(), None, false), (key, None, false)],
+        "Check again runs the same text again"
+    );
+}
+
+#[gpui::test]
+fn need_service_chips_send_the_chosen_service(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    ai.queue(KeyCheck {
+        verdict: Verdict::NeedService,
+        words: words::need_service(),
+        ..KeyCheck::default()
+    });
+    let key = bare_key();
+    ai.insert(&key);
+    assert!(ai.cx.debug_bounds("ai-service-google").is_some());
+    ai.click("ai-service-openai");
+    assert_eq!(
+        ai.checks_sent().last().cloned(),
+        Some((key, Some(Service::OpenAi), false))
+    );
+}
+
+#[gpui::test]
+fn replace_asks_after_acceptance(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    ai.queue(checked(
+        Verdict::AskReplace,
+        false,
+        vec![KeyButton::Replace, KeyButton::KeepOld],
+    ));
+    ai.queue(checked(Verdict::Accepted, true, vec![KeyButton::OpenChat]));
+    let key = google_key();
+    ai.insert(&key);
+    assert_eq!(ai.check().map(|check| check.verdict), Some(Verdict::AskReplace));
+    ai.click("ai-verdict-button-0");
+    assert_eq!(
+        ai.checks_sent(),
+        vec![(key.clone(), None, false), (key, None, true)]
+    );
+    assert_eq!(ai.field_text(), "");
+}
+
+#[gpui::test]
+fn plan_buttons_set_the_plan(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    ai.click("ai-plan-FreePlan-google");
+    ai.click("ai-plan-Billed-google");
+    let plans: Vec<SettingsCall> = ai
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, SettingsCall::AiSetPlan(..)))
+        .collect();
+    assert_eq!(
+        plans,
+        vec![
+            SettingsCall::AiSetPlan("google".into(), PlanChoice::Free),
+            SettingsCall::AiSetPlan("google".into(), PlanChoice::Billed),
+        ]
+    );
+}
+
+#[gpui::test]
+fn clicking_a_model_sets_the_default(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    ai.click("ai-model-google-1");
+    assert!(ai.calls().contains(&SettingsCall::AiSetDefault(
+        "google".into(),
+        "gemini-3.6-flash".into()
+    )));
+}
+
+#[gpui::test]
+fn disclosures_are_per_provider(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |s| {
+        s.prefs.ai.providers.push(provider("openai", "gpt-6-luna"));
+        s.ai_cards = vec![google_card(), openai_card()];
+    });
+    ai.click("ai-disclosure-google:notchat");
+    let (google, openai) = ai.view.read_with(&*ai.cx, |view, _| {
+        (
+            view.ai_keys().is_open("google:notchat"),
+            view.ai_keys().is_open("openai:notchat"),
+        )
+    });
+    assert!(google);
+    assert!(!openai);
+    assert!(ai.cx.debug_bounds("ai-model-google-4").is_some());
+}
+
+#[gpui::test]
+fn search_for_spending_lands_on_spending(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    ai.cx.update(|window, cx| {
+        ai.view.update(cx, |view, cx| {
+            view.select_panel(PanelId::General, None, window, cx);
+            view.set_search_query_for_preview("Spending", window, cx);
+            view.commit_search_selection(window, cx);
+        })
+    });
+    ai.draw();
+    let (panel, anchor) = ai.view.read_with(&*ai.cx, |view, _| {
+        (view.active_panel(), view.highlighted_anchor())
+    });
+    assert_eq!(panel, PanelId::Ai);
+    assert_eq!(anchor, Some(RowAnchor::AiSpending));
+    assert!(ai.cx.debug_bounds("ai-spending").is_some());
+}
+
+#[gpui::test]
+fn search_for_address_opens_advanced(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    let first = ai.cx.update(|window, cx| {
+        ai.view.update(cx, |view, cx| {
+            view.select_panel(PanelId::General, None, window, cx);
+            view.set_search_query_for_preview("lm studio", window, cx);
+            let first = view.search_matches().first().and_then(|found| found.anchor);
+            view.commit_search_selection(window, cx);
+            first
+        })
+    });
+    ai.draw();
+    assert_eq!(first, Some(RowAnchor::AiAddress));
+    let opened = ai.view.read_with(&*ai.cx, |view, _| {
+        view.ai_keys().is_open("google:advanced") && view.ai_keys().advanced.contains_key("google")
+    });
+    assert!(opened, "the default card's Advanced opens on landing");
+    assert!(ai.cx.debug_bounds("ai-advanced-google").is_some());
+}
+
+#[gpui::test]
+fn catalog_changed_refetches_the_cards(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    assert_eq!(
+        ai.view
+            .read_with(&*ai.cx, |view, _| view.ai_keys().cards.len()),
+        1
+    );
+    ai.brain
+        .with_state(|s| s.ai_cards = vec![google_card(), openai_card()]);
+    ai.view.update(ai.cx, |view, cx| {
+        view.apply_changes(
+            SettingsChanges {
+                ai_catalog: Some(2),
+                ..Default::default()
+            },
+            cx,
+        )
+    });
+    ai.draw();
+    assert_eq!(
+        ai.view
+            .read_with(&*ai.cx, |view, _| view.ai_keys().cards.len()),
+        2
+    );
+}
+
+#[gpui::test]
+fn remove_is_two_step(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    ai.click("ai-remove-google");
+    assert!(!ai.calls().contains(&SettingsCall::AiRemoveKey("google".into())));
+    ai.click("ai-remove-google");
+    assert!(ai.calls().contains(&SettingsCall::AiRemoveKey("google".into())));
+}
+
+#[gpui::test]
+fn reset_spending_is_two_step(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    ai.click("ai-reset-google");
+    assert!(!ai.calls().contains(&SettingsCall::AiUsageReset("google".into())));
+    ai.click("ai-reset-google");
+    assert!(ai.calls().contains(&SettingsCall::AiUsageReset("google".into())));
+}
+
+#[gpui::test]
+fn a_long_check_says_google_can_take_a_minute(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    let release = ai.gate();
+    ai.insert(&google_key());
+    let long = |ai: &Ai| {
+        ai.view.read_with(&*ai.cx, |view, _| {
+            view.ai_keys().checking.as_ref().map(|checking| checking.long)
+        })
+    };
+    assert_eq!(long(&ai), Some(false));
+    assert!(ai.cx.debug_bounds("ai-checking").is_some());
+    ai.cx.executor().advance_clock(Duration::from_secs(5));
+    ai.draw();
+    assert_eq!(long(&ai), Some(true));
+    assert_eq!(
+        words::checking_long(Service::Google),
+        "Still checking. Google can take up to a minute to switch on a new key."
+    );
+    release
+        .try_send(checked(Verdict::Accepted, true, Vec::new()))
+        .expect("the check waits");
+    ai.draw();
+    assert_eq!(long(&ai), None);
+}
+
+#[gpui::test]
+fn emptying_the_field_cancels_the_check(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    let release = ai.gate();
+    ai.insert(&google_key());
+    ai.empty_field();
+    assert!(ai.calls().contains(&SettingsCall::AiCancelKeyCheck));
+    let checking = ai
+        .view
+        .read_with(&*ai.cx, |view, _| view.ai_keys().checking.is_some());
+    assert!(!checking);
+    release
+        .try_send(checked(Verdict::Accepted, true, vec![KeyButton::OpenChat]))
+        .expect("the check waits");
+    ai.draw();
+    assert_eq!(ai.check(), None, "the cancelled check's answer is not shown");
+}
+
+#[gpui::test]
+fn typing_part_of_a_key_checks_nothing(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    let key = google_key();
+    ai.type_each(&key[..12]);
+    assert!(ai.checks_sent().is_empty());
+}
+
+#[gpui::test]
+fn blur_and_enter_do_not_restart_a_check_in_flight(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    let _release = ai.gate();
+    ai.insert(&google_key());
+    assert_eq!(ai.checks_sent().len(), 1);
+    ai.event(InputEvent::PressEnter {
+        secondary: false,
+        shift: false,
+    });
+    ai.event(InputEvent::Blur);
+    assert_eq!(ai.checks_sent().len(), 1);
+}
+
+#[gpui::test]
+fn unreachable_offers_save_anyway(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    ai.queue(checked(
+        Verdict::Unreachable,
+        false,
+        vec![KeyButton::CheckAgain, KeyButton::SaveAnyway],
+    ));
+    let key = google_key();
+    ai.insert(&key);
+    ai.click("ai-verdict-button-1");
+    assert!(ai
+        .calls()
+        .contains(&SettingsCall::AiAddKeyUnchecked(key, None)));
+}
+
+#[gpui::test]
+fn something_else_opens_the_form_with_the_key(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    ai.queue(KeyCheck {
+        verdict: Verdict::NeedService,
+        words: words::need_service(),
+        ..KeyCheck::default()
+    });
+    let key = bare_key();
+    ai.insert(&key);
+    ai.click("ai-service-something-else");
+    let (open, held) = ai.view.read_with(&*ai.cx, |view, cx| {
+        (
+            view.ai_keys().custom_open,
+            view.ai_keys().custom_key.read(cx).value().to_string(),
+        )
+    });
+    assert!(open);
+    assert_eq!(held, key);
+    assert!(ai.cx.debug_bounds("ai-custom-form").is_some());
+}
+
+#[gpui::test]
+fn every_fix_section_resolves_to_the_ai_panel(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    let google = provider("google", "gemini-3.8-flash");
+    let rejected = BTreeMap::from([(
+        "google".to_string(),
+        KeyFacts {
+            verdict: Some(Verdict::NotAccepted),
+            ..KeyFacts::default()
+        },
+    )]);
+    let nobody = BTreeMap::new();
+    let standings = [
+        health::standing(&HealthInputs {
+            answerer: None,
+            default: None,
+            providers: &[],
+            facts: &nobody,
+            today: flashrail_core::dates::today(),
+            now: 1_765_000_000,
+            scoped_to_default: true,
+            offers: None,
+        }),
+        health::standing(&HealthInputs {
+            answerer: None,
+            default: Some(&google),
+            providers: std::slice::from_ref(&google),
+            facts: &rejected,
+            today: flashrail_core::dates::today(),
+            now: 1_765_000_000,
+            scoped_to_default: true,
+            offers: None,
+        }),
+    ];
+    let sections: Vec<String> = standings
+        .iter()
+        .flat_map(|standing| standing.fixes.iter())
+        .filter_map(|fix| match &fix.action {
+            FixAction::OpenSettings { section } => Some(section.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(sections.len() >= 2, "{sections:?}");
+    for section in sections {
+        ai.cx.update(|window, cx| {
+            ai.view
+                .update(cx, |view, cx| view.select_panel(PanelId::General, None, window, cx))
+        });
+        ai.navigate(&section);
+        assert_eq!(
+            ai.view.read_with(&*ai.cx, |view, _| view.active_panel()),
+            PanelId::Ai,
+            "{section}"
+        );
+    }
+}
+
+#[gpui::test]
+fn a_key_link_opens_that_card(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |s| {
+        s.prefs.ai.providers.push(provider("openai", "gpt-6-luna"));
+        s.ai_cards = vec![google_card(), openai_card()];
+    });
+    ai.cx.update(|window, cx| {
+        ai.view
+            .update(cx, |view, cx| view.select_panel(PanelId::General, None, window, cx))
+    });
+    ai.navigate(&settings_key("openai"));
+    ai.draw();
+    let (panel, opened, pending) = ai.view.read_with(&*ai.cx, |view, _| {
+        (
+            view.active_panel(),
+            view.ai_keys().opened_card.clone(),
+            view.ai_keys().pending_card.clone(),
+        )
+    });
+    assert_eq!(panel, PanelId::Ai);
+    assert_eq!(opened.as_deref(), Some("openai"));
+    assert_eq!(pending, None);
+
+    ai.navigate(&settings_key("gone"));
+    ai.draw();
+    let (panel, opened) = ai.view.read_with(&*ai.cx, |view, _| {
+        (view.active_panel(), view.ai_keys().opened_card.clone())
+    });
+    assert_eq!(panel, PanelId::Ai, "a key no longer here lands on the keys");
+    assert_eq!(opened, None);
+}
+
+#[gpui::test]
+fn hovering_a_row_moves_no_other_row(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    let before = ai
+        .cx
+        .debug_bounds("ai-model-google-3")
+        .expect("row 3 is drawn");
+    let first = ai
+        .cx
+        .debug_bounds("ai-model-google-0")
+        .expect("row 1 is drawn");
+    ai.cx
+        .simulate_mouse_move(first.center(), None, Modifiers::none());
+    ai.draw();
+    let after = ai
+        .cx
+        .debug_bounds("ai-model-google-3")
+        .expect("row 3 is drawn");
+    assert_eq!(before, after);
+}
+
+#[gpui::test]
+fn an_answer_refreshes_spending(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    ai.brain
+        .with_state(|s| s.ai_spending = spending("About 5¢ so far"));
+    ai.view.update(ai.cx, |view, cx| {
+        view.apply_changes(
+            SettingsChanges {
+                ai_done: Some(Finished::default()),
+                ..Default::default()
+            },
+            cx,
+        )
+    });
+    ai.draw();
+    let said = ai.view.read_with(&*ai.cx, |view, _| {
+        view.ai_keys().spending.this_month.long.clone()
+    });
+    assert_eq!(said, "About 5¢ so far");
+}
+
+#[gpui::test]
+fn tab_leaves_the_paste_field_for_the_verdict(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    ai.queue(checked(Verdict::NotAccepted, false, vec![KeyButton::CheckAgain]));
+    ai.insert(&google_key());
+    let field = ai.field();
+    ai.cx
+        .update(|window, cx| field.update(cx, |field, cx| field.focus(window, cx)));
+    ai.draw();
+    let first = ai
+        .view
+        .read_with(&*ai.cx, |view, _| view.ai_keys().verdict_first_control)
+        .expect("the verdict has a button");
+    ai.cx.simulate_keystrokes("tab");
+    ai.draw();
+    assert_eq!(
+        ai.view.read_with(&*ai.cx, |view, _| view.focus_zone()),
+        FocusZone::Panel(first)
+    );
+}
