@@ -267,6 +267,7 @@ fn ask_view_streams_ordered_parts_and_guards_approval_settle(cx: &mut TestAppCon
         rate: Some(64.0),
         answers: 1,
         generating_ms: 1875,
+        ..Default::default()
     };
     vcx.update(|_, cx| {
         view.update(cx, |v, cx| {

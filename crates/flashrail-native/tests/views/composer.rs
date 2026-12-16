@@ -45,6 +45,7 @@ fn finish(view: &Entity<AskView>, vcx: &mut VisualTestContext) {
         rate: Some(72.0),
         answers: 1,
         generating_ms: 1200,
+        ..Default::default()
     };
     vcx.update(|_, cx| {
         view.update(cx, |v, cx| {

@@ -436,7 +436,15 @@ fn read_usage(value: &serde_json::Value) -> Option<Usage> {
     };
 
     let input = count(["prompt_tokens", "input_tokens"]);
-    let output = count(["completion_tokens", "output_tokens"]);
+    let completion = count(["completion_tokens", "output_tokens"]);
+    let total = value.get("total_tokens").and_then(serde_json::Value::as_u64);
+
+    let output = match (completion, total) {
+        (completion, Some(total)) => {
+            Some(completion.unwrap_or(0).max(total.saturating_sub(input.unwrap_or(0))))
+        }
+        (completion, None) => completion,
+    };
 
     match (input, output) {
         (None, None) => None,
@@ -575,11 +583,44 @@ pub async fn ask(
      * fail to compile with an error that names the await rather than this.
      */
     give_up: &(dyn Fn() -> bool + Sync),
-    mut on_piece: impl FnMut(Piece),
+    on_piece: impl FnMut(Piece),
 ) -> Result<Said, String> {
+    ask_heard(client, provider, messages, tools, give_up, on_piece)
+        .await
+        .map_err(|failure| match failure {
+            AskFailure::Refused(refused) => refused.sentence,
+            AskFailure::Other(said) => said,
+        })
+}
+
+/// A refusal as the service sent it, beside the sentence made from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    pub status: u16,
+    pub body: String,
+    pub sentence: String,
+}
+
+/// Why an ask ended without an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskFailure {
+    Refused(Refused),
+    Other(String),
+}
+
+/// `ask`, keeping a refusal's status and body for whoever learns from them.
+pub async fn ask_heard(
+    client: &reqwest::Client,
+    provider: &Provider,
+    messages: &[Message],
+    tools: Option<&serde_json::Value>,
+    give_up: &(dyn Fn() -> bool + Sync),
+    mut on_piece: impl FnMut(Piece),
+) -> Result<Said, AskFailure> {
     use futures_util::StreamExt;
 
-    super::provider::check(&provider.base_url).map_err(|why| why.message().to_string())?;
+    super::provider::check(&provider.base_url)
+        .map_err(|why| AskFailure::Other(why.message().to_string()))?;
 
     let mut request = client
         .post(endpoint(&provider.base_url))
@@ -592,14 +633,14 @@ pub async fn ask(
     let response = request
         .send()
         .await
-        .map_err(|err| format!("could not reach {}: {err}", provider.name))?;
+        .map_err(|err| AskFailure::Other(format!("could not reach {}: {err}", provider.name)))?;
 
     if !response.status().is_success() {
-        let status = response.status();
+        let status = response.status().as_u16();
         // The body, because a provider's own message says far more than the
         // number does: a wrong model name and an unpaid account are both 400.
         let said = response.text().await.unwrap_or_default();
-        return Err(complaint(status.as_u16(), &said));
+        return Err(AskFailure::Refused(Refused { status, body: said.clone(), sentence: complaint(status, &said) }));
     }
 
     let mut stream = response.bytes_stream();
@@ -624,7 +665,8 @@ pub async fn ask(
             return Ok(said);
         }
 
-        let chunk = chunk.map_err(|err| format!("the answer stopped part way: {err}"))?;
+        let chunk = chunk
+            .map_err(|err| AskFailure::Other(format!("the answer stopped part way: {err}")))?;
         pending.push_str(&String::from_utf8_lossy(&chunk));
 
         // Everything up to the last newline is whole lines; what follows it is
@@ -1625,6 +1667,21 @@ mod tests {
 
             assert_eq!(parse_line(with), Event::Text("x".into()));
             assert_eq!(parse_line(without), Event::Text("x".into()));
+        }
+
+        #[test]
+        fn thinking_tokens_count_as_written() {
+            let usage = serde_json::json!({"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 40});
+            assert_eq!(read_usage(&usage), Some(Usage { input: 10, output: 30 }));
+
+            let usage = serde_json::json!({"prompt_tokens": 10, "completion_tokens": 5});
+            assert_eq!(read_usage(&usage), Some(Usage { input: 10, output: 5 }));
+        }
+
+        #[test]
+        fn a_total_smaller_than_the_prompt_does_not_wrap() {
+            let usage = serde_json::json!({"prompt_tokens": 100, "completion_tokens": 5, "total_tokens": 50});
+            assert_eq!(read_usage(&usage), Some(Usage { input: 100, output: 5 }));
         }
     }
 

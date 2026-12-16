@@ -1,0 +1,620 @@
+//! Whether a conversation's model still works with the keys configured now, and the ways forward.
+
+use std::collections::BTreeMap;
+
+use chrono::TimeZone;
+
+use super::offers::{self, OfferInputs};
+use super::{
+    listing, model_key, plans, recognize, settings_key, words, Access, Fix, FixAction, Health, KeyFacts, ModelOffer,
+    Plan, PlanSource, Refused, Service, Standing, Verdict, Who, SETTINGS_KEYS,
+};
+use crate::ai::chat::Answerer;
+use crate::ai::provider::{short_model, Provider};
+use crate::dates::Civil;
+
+const LISTING_FRESH_FOR: i64 = 7 * 86_400;
+
+/// Everything a standing is worked out from.
+pub struct HealthInputs<'a> {
+    pub answerer: Option<&'a Answerer>,
+    pub default: Option<&'a Provider>,
+    pub providers: &'a [Provider],
+    pub facts: &'a BTreeMap<String, KeyFacts>,
+    pub today: Civil,
+    pub now: i64,
+    pub scoped_to_default: bool,
+}
+
+struct Target<'a> {
+    provider_id: String,
+    model: String,
+    provider: Option<&'a Provider>,
+}
+
+fn target<'a>(inputs: &HealthInputs<'a>) -> Option<Target<'a>> {
+    match inputs.answerer {
+        Some(answerer) => Some(Target {
+            provider_id: answerer.provider.clone(),
+            model: answerer.model.clone(),
+            provider: inputs.providers.iter().find(|provider| provider.id == answerer.provider),
+        }),
+        None => inputs.default.map(|default| Target {
+            provider_id: default.id.clone(),
+            model: default.model.clone(),
+            provider: inputs.providers.iter().find(|provider| provider.id == default.id).or(Some(default)),
+        }),
+    }
+}
+
+fn facts_for<'a>(inputs: &HealthInputs<'a>, provider: &Provider) -> Option<&'a KeyFacts> {
+    let facts = inputs.facts.get(&provider.id)?;
+    let key = provider.api_key.trim();
+    let foreign = !key.is_empty() && !facts.fingerprint.is_empty() && facts.fingerprint != recognize::fingerprint(key);
+    (!foreign).then_some(facts)
+}
+
+fn health_of(inputs: &HealthInputs, target: Option<&Target>) -> (Health, Option<i64>) {
+    if inputs.providers.is_empty() {
+        return (Health::NoKey, None);
+    }
+    let Some(target) = target else {
+        return (Health::NoKey, None);
+    };
+    let Some(provider) = target.provider else {
+        return (Health::KeyRemoved, None);
+    };
+    let service = Service::of(provider);
+    if !service.can_chat() || provider.wire == crate::ai::provider::Wire::Anthropic {
+        return (Health::CantChat, None);
+    }
+
+    let key = model_key(&target.model);
+    let facts = facts_for(inputs, provider);
+    let refused = |kind: Refused| {
+        facts.and_then(|facts| facts.refused.get(&key)).filter(|(refused, _)| *refused == kind).map(|(_, at)| *at)
+    };
+
+    if let Some(facts) = facts {
+        match facts.verdict {
+            Some(Verdict::NotAccepted) => return (Health::KeyRejected, Some(facts.verdict_at)),
+            Some(Verdict::NoCredit) => return (Health::NoCredit, Some(facts.verdict_at)),
+            Some(Verdict::SpendLimit) => return (Health::SpendLimit, Some(facts.verdict_at)),
+            _ => {}
+        }
+    }
+
+    if let Some(at) = refused(Refused::NotOnPlan) {
+        return (Health::NotOnPlan, Some(at));
+    }
+    if service == Service::Google && plans::google_tier(&key) == plans::GoogleTier::PaidOnly {
+        if let Some(Plan::Free { since, source }) = facts.map(|facts| facts.plan) {
+            return (Health::NotOnPlan, (source == PlanSource::Seen).then_some(since));
+        }
+    }
+
+    if facts.and_then(|facts| facts.limited_until.get(&key)).is_some_and(|until| *until > inputs.now) {
+        return (Health::DailyLimit, None);
+    }
+
+    if service == Service::Google && plans::retired(&key, inputs.today).is_some() {
+        return (Health::Retired, refused(Refused::NotFound));
+    }
+
+    if let Some(at) = refused(Refused::NotFound) {
+        return (Health::NotFound, Some(at));
+    }
+
+    if let Some(facts) = facts {
+        if let Some(listing) = &facts.listing {
+            let fresh = inputs.now - listing.at < LISTING_FRESH_FOR;
+            let unlisted = listing.unlisted || facts.verdict == Some(Verdict::AcceptedUnlisted);
+            let missing = !listing.models.iter().any(|model| model_key(&model.id) == key);
+            if fresh && !unlisted && !key.is_empty() && missing {
+                return (Health::NotListed, None);
+            }
+        }
+    }
+
+    (Health::Works, None)
+}
+
+fn listing_of(inputs: &HealthInputs, provider: &Provider) -> Option<super::Listing> {
+    if Service::of(provider) == Service::ClaudeCode {
+        return Some(listing::claude_code_listing());
+    }
+    facts_for(inputs, provider).and_then(|facts| facts.listing.clone())
+}
+
+fn model_name(inputs: &HealthInputs, target: &Target) -> String {
+    let key = model_key(&target.model);
+    let listed = target
+        .provider
+        .and_then(|provider| listing_of(inputs, provider))
+        .and_then(|listing| listing.models.into_iter().find(|model| model_key(&model.id) == key))
+        .map(|model| model.name)
+        .filter(|name| !name.trim().is_empty());
+    if let Some(name) = listed {
+        return name;
+    }
+    let wire = target.provider.map(|provider| provider.wire).unwrap_or_default();
+    let short = short_model(wire, &target.model);
+    if !short.is_empty() {
+        return short;
+    }
+    provider_name(target)
+}
+
+fn provider_name(target: &Target) -> String {
+    match target.provider {
+        Some(provider) if !provider.name.trim().is_empty() => provider.name.clone(),
+        Some(provider) => Service::of(provider).name().to_string(),
+        None => target.provider_id.clone(),
+    }
+}
+
+fn is_free(access: &Access) -> bool {
+    matches!(access, Access::Free { .. } | Access::Local | Access::Included | Access::FreeOrPaid)
+}
+
+fn suggestion(
+    inputs: &HealthInputs,
+    providers: &[&Provider],
+    skip: Option<(&str, &str)>,
+    free_only: bool,
+) -> Option<(String, ModelOffer)> {
+    for provider in providers {
+        let service = Service::of(provider);
+        let Some(listing) = listing_of(inputs, provider) else {
+            continue;
+        };
+        let built = offers::build(&OfferInputs {
+            service,
+            provider,
+            listing: &listing,
+            facts: facts_for(inputs, provider),
+            usage: None,
+            today: inputs.today,
+        });
+        let kept: Vec<ModelOffer> = built
+            .into_iter()
+            .filter(|offer| skip.is_none_or(|(id, model)| !(provider.id == id && model_key(&offer.id) == model)))
+            .filter(|offer| !free_only || is_free(&offer.access))
+            .collect();
+        if let Some(offer) = offers::suggest(&kept, service) {
+            return Some((provider.id.clone(), offer.clone()));
+        }
+    }
+    None
+}
+
+fn continue_fix(found: Option<(String, ModelOffer)>, scoped: bool) -> Option<Fix> {
+    let (provider, offer) = found?;
+    let cost = offer.rate.map(|rate| offers::question_cost(rate, None));
+    let note = words::access_note(&offer.access, cost);
+    let model = offer.id.clone();
+    Some(if scoped {
+        Fix { label: words::use_for_new_chats(&offer.name, note.as_deref()), action: FixAction::SetDefault { provider, model } }
+    } else {
+        Fix { label: words::continue_with(&offer.name, note.as_deref()), action: FixAction::Switch { provider, model } }
+    })
+}
+
+fn fixes(inputs: &HealthInputs, health: Health, target: Option<&Target>, scoped: bool) -> Vec<Fix> {
+    let add_a_key = || Fix { label: words::add_a_key(), action: FixAction::OpenSettings { section: SETTINGS_KEYS.to_string() } };
+    let choose = || Fix { label: words::choose_another_model(), action: FixAction::OpenPicker };
+    let own_id = target.map(|target| target.provider_id.as_str()).unwrap_or_default();
+    let own_model = target.map(|target| model_key(&target.model)).unwrap_or_default();
+    let service = target.and_then(|target| target.provider).map(Service::of);
+    let everyone: Vec<&Provider> = inputs.providers.iter().collect();
+    let others: Vec<&Provider> = inputs.providers.iter().filter(|provider| provider.id != own_id).collect();
+    let own_first: Vec<&Provider> = inputs
+        .providers
+        .iter()
+        .filter(|provider| provider.id == own_id)
+        .chain(inputs.providers.iter().filter(|provider| provider.id != own_id))
+        .collect();
+    let skip_own = Some((own_id, own_model.as_str()));
+    let billing = |label: String| {
+        service.and_then(Service::billing_page).map(|url| Fix { label, action: FixAction::OpenUrl { url: url.to_string() } })
+    };
+
+    let list: Vec<Option<Fix>> = match health {
+        Health::Works => Vec::new(),
+        Health::NoKey => vec![
+            Service::Google.key_page().map(|url| Fix {
+                label: words::get_a_gemini_key(),
+                action: FixAction::OpenUrl { url: url.to_string() },
+            }),
+            Some(add_a_key()),
+        ],
+        Health::KeyRemoved => vec![continue_fix(suggestion(inputs, &everyone, None, false), scoped), Some(add_a_key())],
+        Health::CantChat => vec![continue_fix(suggestion(inputs, &others, None, false), scoped), Some(add_a_key())],
+        Health::KeyRejected => vec![
+            Some(Fix { label: words::check_key(), action: FixAction::OpenSettings { section: settings_key(own_id) } }),
+            continue_fix(suggestion(inputs, &others, None, false), scoped),
+        ],
+        Health::NoCredit => vec![billing(words::add_credit()), continue_fix(suggestion(inputs, &everyone, None, true), scoped)],
+        Health::SpendLimit => vec![billing(words::change_limit()), continue_fix(suggestion(inputs, &everyone, None, true), scoped)],
+        Health::NotOnPlan | Health::DailyLimit => {
+            vec![continue_fix(suggestion(inputs, &own_first, skip_own, true), scoped), Some(choose())]
+        }
+        Health::Retired | Health::NotFound => {
+            vec![continue_fix(suggestion(inputs, &own_first, skip_own, false), scoped), Some(choose())]
+        }
+        Health::NotListed => vec![Some(choose())],
+    };
+    list.into_iter().flatten().collect()
+}
+
+fn local_offset(at: i64) -> i32 {
+    chrono::Local
+        .timestamp_opt(at, 0)
+        .single()
+        .map_or(0, |moment| moment.offset().local_minus_utc())
+}
+
+fn standing_of(inputs: &HealthInputs, target: Option<&Target>) -> Standing {
+    let scoped = inputs.scoped_to_default || inputs.answerer.is_none();
+    let (health, learned_at) = health_of(inputs, target);
+    let name = target.map(|target| model_name(inputs, target)).unwrap_or_default();
+    let service = target.and_then(|target| target.provider).map_or(Service::Custom, Service::of);
+    let back_at = target
+        .and_then(|target| {
+            let provider = target.provider?;
+            facts_for(inputs, provider)?.limited_until.get(&model_key(&target.model)).copied()
+        })
+        .map(|until| words::clock_words(until, local_offset(until)))
+        .unwrap_or_default();
+
+    Standing {
+        health,
+        word: words::health_word(health, &name),
+        sentence: words::health_sentence(health, service, &name, &back_at, scoped),
+        fixes: fixes(inputs, health, target, scoped),
+        blocks_send: matches!(health, Health::NoKey | Health::KeyRemoved | Health::CantChat),
+        learned_at,
+    }
+}
+
+/// Whether whoever answers next can (4.8, R10, R27, R30, R36, R37).
+pub fn standing(inputs: &HealthInputs) -> Standing {
+    standing_of(inputs, target(inputs).as_ref())
+}
+
+/// Who answers a conversation and how that stands; `None` with no answerer and no default.
+pub fn who(inputs: &HealthInputs) -> Option<Who> {
+    let target = target(inputs)?;
+    let model_name = model_name(inputs, &target);
+    let follows_default = inputs.answerer.is_none();
+    Some(Who {
+        provider_id: target.provider_id.clone(),
+        provider_name: provider_name(&target),
+        model: target.model.clone(),
+        line: if follows_default { format!("Next answer: {model_name}") } else { model_name.clone() },
+        model_name,
+        standing: standing_of(inputs, Some(&target)),
+        follows_default,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::catalog::{ListedModel, Listing};
+
+    const DAY: Civil = Civil { year: 2026, month: 12, day: 16 };
+    const NOW: i64 = 1_797_400_000;
+
+    fn listed(id: &str, name: &str) -> ListedModel {
+        ListedModel { id: id.into(), name: name.into(), chat: true, ..ListedModel::default() }
+    }
+
+    fn google() -> Provider {
+        let mut provider = crate::ai::provider::KNOWN.iter().find(|known| known.id == "google").expect("google").provider();
+        provider.api_key = format!("AIza{}", "x".repeat(35));
+        provider.model = "gemini-3.8-flash".into();
+        provider
+    }
+
+    fn openai() -> Provider {
+        let mut provider = crate::ai::provider::KNOWN.iter().find(|known| known.id == "openai").expect("openai").provider();
+        provider.api_key = format!("sk-proj-{}", "y".repeat(40));
+        provider.model = "gpt-6-luna".into();
+        provider
+    }
+
+    fn anthropic() -> Provider {
+        let mut provider = crate::ai::provider::KNOWN.iter().find(|known| known.id == "anthropic").expect("anthropic").provider();
+        provider.api_key = format!("sk-ant-{}", "z".repeat(40));
+        provider
+    }
+
+    fn google_facts() -> KeyFacts {
+        KeyFacts {
+            listing: Some(Listing {
+                at: NOW - 3_600,
+                models: vec![
+                    listed("gemini-2.5-pro", "Gemini 2.5 Pro"),
+                    listed("gemini-3.6-flash", "Gemini 3.6 Flash"),
+                    listed("gemini-3.8-flash", "Gemini 3.8 Flash"),
+                    listed("gemini-4-neon", "Gemini 4 Neon"),
+                ],
+                ..Listing::default()
+            }),
+            ..KeyFacts::default()
+        }
+    }
+
+    fn openai_facts() -> KeyFacts {
+        KeyFacts {
+            listing: Some(Listing { at: NOW - 3_600, models: vec![listed("gpt-6-luna", "GPT-6 Luna")], ..Listing::default() }),
+            ..KeyFacts::default()
+        }
+    }
+
+    struct Case {
+        providers: Vec<Provider>,
+        facts: BTreeMap<String, KeyFacts>,
+        answerer: Option<Answerer>,
+    }
+
+    impl Case {
+        fn new(answerer: Option<(&str, &str)>) -> Self {
+            let mut facts = BTreeMap::new();
+            facts.insert("google".to_string(), google_facts());
+            facts.insert("openai".to_string(), openai_facts());
+            Case {
+                providers: vec![google(), openai()],
+                facts,
+                answerer: answerer.map(|(provider, model)| Answerer { provider: provider.into(), model: model.into() }),
+            }
+        }
+
+        fn facts(mut self, id: &str, change: impl FnOnce(&mut KeyFacts)) -> Self {
+            change(self.facts.entry(id.to_string()).or_default());
+            self
+        }
+
+        fn inputs(&self) -> HealthInputs<'_> {
+            HealthInputs {
+                answerer: self.answerer.as_ref(),
+                default: self.providers.first(),
+                providers: &self.providers,
+                facts: &self.facts,
+                today: DAY,
+                now: NOW,
+                scoped_to_default: false,
+            }
+        }
+
+        fn standing(&self) -> Standing {
+            standing(&self.inputs())
+        }
+    }
+
+    fn switch(provider: &str, model: &str) -> FixAction {
+        FixAction::Switch { provider: provider.into(), model: model.into() }
+    }
+
+    #[test]
+    fn each_health_row_and_its_fixes() {
+        let mut empty = Case::new(None);
+        empty.providers.clear();
+        let said = empty.standing();
+        assert_eq!(said.health, Health::NoKey);
+        assert_eq!(said.word, "No AI key yet");
+        assert_eq!(
+            said.sentence,
+            "Add an API key to start chatting. Google AI Studio gives one with a free plan in most countries."
+        );
+        assert_eq!(
+            said.fixes,
+            vec![
+                Fix {
+                    label: "Get a Gemini key".into(),
+                    action: FixAction::OpenUrl { url: "https://aistudio.google.com/apikey".into() }
+                },
+                Fix { label: "Add a key".into(), action: FixAction::OpenSettings { section: "ai:keys".into() } },
+            ]
+        );
+
+        let said = Case::new(Some(("gone", "gemini-3.8-flash"))).standing();
+        assert_eq!((said.health, said.word.as_str()), (Health::KeyRemoved, "Key removed"));
+        assert_eq!(said.fixes.len(), 2);
+        assert_eq!(said.fixes[0].action, switch("google", "gemini-3.8-flash"));
+        assert_eq!(said.fixes[1].label, "Add a key");
+
+        let mut claude = Case::new(Some(("anthropic", "claude-opus-5-5")));
+        claude.providers.push(anthropic());
+        let said = claude.standing();
+        assert_eq!((said.health, said.word.as_str()), (Health::CantChat, "Can't chat yet"));
+        assert_eq!(said.fixes[0].action, switch("google", "gemini-3.8-flash"));
+
+        let said = Case::new(Some(("google", "gemini-3.8-flash")))
+            .facts("google", |facts| facts.verdict = Some(Verdict::NotAccepted))
+            .standing();
+        assert_eq!((said.health, said.word.as_str()), (Health::KeyRejected, "Key not accepted"));
+        assert_eq!(said.fixes[0], Fix { label: "Check key".into(), action: FixAction::OpenSettings { section: "ai:key:google".into() } });
+        assert_eq!(said.fixes[1].action, switch("openai", "gpt-6-luna"));
+
+        let said = Case::new(Some(("openai", "gpt-6-luna")))
+            .facts("openai", |facts| facts.verdict = Some(Verdict::NoCredit))
+            .standing();
+        assert_eq!((said.health, said.word.as_str()), (Health::NoCredit, "Out of credit"));
+        assert_eq!(
+            said.sentence,
+            "OpenAI says this account is out of credit. Add credit, or continue this chat on a free model."
+        );
+        assert_eq!(
+            said.fixes[0].action,
+            FixAction::OpenUrl { url: "https://platform.openai.com/settings/organization/billing".into() }
+        );
+        assert_eq!(said.fixes[1].label, "Continue with Gemini 3.8 Flash (free on the free plan, about 0.5¢ if billed)");
+        assert_eq!(said.fixes[1].action, switch("google", "gemini-3.8-flash"));
+
+        let said = Case::new(Some(("openai", "gpt-6-luna")))
+            .facts("openai", |facts| facts.verdict = Some(Verdict::SpendLimit))
+            .standing();
+        assert_eq!((said.health, said.word.as_str()), (Health::SpendLimit, "Spend limit reached"));
+        assert_eq!(said.fixes[0].label, "Change limit");
+        assert_eq!(said.fixes[1].action, switch("google", "gemini-3.8-flash"));
+
+        let said = Case::new(Some(("google", "gemini-4-neon")))
+            .facts("google", |facts| facts.plan = Plan::Free { since: NOW, source: PlanSource::Said })
+            .standing();
+        assert_eq!((said.health, said.word.as_str()), (Health::NotOnPlan, "Not on free plan"));
+        assert_eq!(said.fixes[0].label, "Continue with Gemini 3.8 Flash (free on Google's free plan)");
+        assert_eq!(said.fixes[1].action, FixAction::OpenPicker);
+
+        let said = Case::new(Some(("google", "gemini-3.8-flash")))
+            .facts("google", |facts| {
+                facts.limited_until.insert("gemini-3.8-flash".into(), NOW + 3_600);
+            })
+            .standing();
+        assert_eq!((said.health, said.word.as_str()), (Health::DailyLimit, "Free limit reached"));
+        assert!(said.sentence.starts_with("You've used today's free questions for Gemini 3.8 Flash. They come back at "));
+        assert_eq!(said.fixes[0].action, switch("google", "gemini-3.6-flash"));
+        assert_eq!(said.fixes[1].action, FixAction::OpenPicker);
+
+        let said = Case::new(Some(("google", "gemini-2.5-pro"))).standing();
+        assert_eq!((said.health, said.word.as_str()), (Health::Retired, "Model retired"));
+        assert_eq!(said.sentence, "Google retired Gemini 2.5 Pro. Your next message may fail or be answered by a different model.");
+        assert_eq!(said.fixes[0].action, switch("google", "gemini-3.8-flash"));
+        assert_eq!(said.fixes[1].label, "Choose another model");
+
+        let said = Case::new(Some(("google", "gemini-3.6-flash")))
+            .facts("google", |facts| {
+                facts.refused.insert("gemini-3.6-flash".into(), (Refused::NotFound, NOW - 60));
+            })
+            .standing();
+        assert_eq!((said.health, said.word.as_str()), (Health::NotFound, "Not found"));
+        assert_eq!(said.learned_at, Some(NOW - 60));
+        assert_eq!(said.fixes[0].action, switch("google", "gemini-3.8-flash"));
+
+        let said = Case::new(Some(("google", "gemini-0-gone"))).standing();
+        assert_eq!((said.health, said.word.as_str()), (Health::NotListed, "No longer listed"));
+        assert_eq!(said.fixes, vec![Fix { label: "Choose another model".into(), action: FixAction::OpenPicker }]);
+
+        let said = Case::new(Some(("google", "gemini-0-gone")))
+            .facts("google", |facts| facts.verdict = Some(Verdict::AcceptedUnlisted))
+            .standing();
+        assert_eq!(said.health, Health::Works);
+
+        let said = Case::new(Some(("google", "gemini-3.8-flash"))).standing();
+        assert_eq!((said.health, said.word.as_str()), (Health::Works, "Gemini 3.8 Flash"));
+        assert!(said.fixes.is_empty());
+        assert_eq!(said.sentence, "");
+    }
+
+    #[test]
+    fn only_no_key_a_removed_key_or_anthropic_blocks() {
+        let mut empty = Case::new(None);
+        empty.providers.clear();
+        let mut claude = Case::new(Some(("anthropic", "claude-opus-5-5")));
+        claude.providers.push(anthropic());
+        let cases = vec![
+            empty,
+            Case::new(Some(("gone", "gemini-3.8-flash"))),
+            claude,
+            Case::new(Some(("google", "gemini-3.8-flash"))).facts("google", |facts| facts.verdict = Some(Verdict::NotAccepted)),
+            Case::new(Some(("google", "gemini-3.8-flash"))).facts("google", |facts| facts.verdict = Some(Verdict::NoCredit)),
+            Case::new(Some(("google", "gemini-3.8-flash"))).facts("google", |facts| facts.verdict = Some(Verdict::SpendLimit)),
+            Case::new(Some(("google", "gemini-2.5-pro"))),
+            Case::new(Some(("google", "gemini-0-gone"))),
+            Case::new(Some(("google", "gemini-3.8-flash"))),
+        ];
+        for case in cases {
+            let said = case.standing();
+            let blocks = matches!(said.health, Health::NoKey | Health::KeyRemoved | Health::CantChat);
+            assert_eq!(said.blocks_send, blocks, "{:?}", said.health);
+        }
+    }
+
+    #[test]
+    fn the_key_comes_before_the_model_in_standing_order() {
+        let said = Case::new(Some(("google", "gemini-2.5-pro")))
+            .facts("google", |facts| {
+                facts.verdict = Some(Verdict::NotAccepted);
+                facts.refused.insert("gemini-2.5-pro".into(), (Refused::NotFound, NOW));
+            })
+            .standing();
+        assert_eq!(said.health, Health::KeyRejected);
+
+        let said = Case::new(Some(("google", "gemini-4-neon")))
+            .facts("google", |facts| {
+                facts.verdict = Some(Verdict::NoCredit);
+                facts.refused.insert("gemini-4-neon".into(), (Refused::NotOnPlan, NOW));
+            })
+            .standing();
+        assert_eq!(said.health, Health::NoCredit);
+
+        let said = Case::new(Some(("google", "gemini-2.5-pro")))
+            .facts("google", |facts| {
+                facts.limited_until.insert("gemini-2.5-pro".into(), NOW + 60);
+            })
+            .standing();
+        assert_eq!(said.health, Health::DailyLimit);
+
+        let said = Case::new(Some(("google", "gemini-4-neon")))
+            .facts("google", |facts| {
+                facts.refused.insert("gemini-4-neon".into(), (Refused::NotOnPlan, NOW));
+                facts.limited_until.insert("gemini-4-neon".into(), NOW + 60);
+            })
+            .standing();
+        assert_eq!(said.health, Health::NotOnPlan);
+    }
+
+    #[test]
+    fn a_retired_model_with_a_learned_404_carries_its_time() {
+        let said = Case::new(Some(("google", "gemini-2.5-pro")))
+            .facts("google", |facts| {
+                facts.refused.insert("gemini-2.5-pro".into(), (Refused::NotFound, 1_234));
+            })
+            .standing();
+        assert_eq!(said.health, Health::Retired);
+        assert_eq!(said.learned_at, Some(1_234));
+
+        let said = Case::new(Some(("google", "gemini-2.5-pro"))).standing();
+        assert_eq!(said.learned_at, None);
+    }
+
+    #[test]
+    fn a_prefixed_model_id_still_works() {
+        assert_eq!(model_key("models/gemini-3.8-flash"), "gemini-3.8-flash");
+        let case = Case::new(Some(("google", "models/gemini-3.8-flash")));
+        let said = case.standing();
+        assert_eq!(said.health, Health::Works);
+        assert_eq!(said.word, "Gemini 3.8 Flash");
+
+        let said = Case::new(Some(("google", "models/gemini-2.5-pro"))).standing();
+        assert_eq!(said.health, Health::Retired);
+    }
+
+    #[test]
+    fn a_conversation_without_an_answerer_reads_next_answer_and_follows_the_default() {
+        let case = Case::new(None);
+        let who = who(&case.inputs()).expect("who");
+        assert!(who.follows_default);
+        assert_eq!(who.provider_id, "google");
+        assert_eq!(who.model_name, "Gemini 3.8 Flash");
+        assert_eq!(who.line, "Next answer: Gemini 3.8 Flash");
+        assert_eq!(who.standing.health, Health::Works);
+
+        let mut retired = Case::new(None);
+        retired.providers[0].model = "gemini-2.5-pro".into();
+        let who = super::who(&retired.inputs()).expect("who");
+        assert_eq!(who.standing.health, Health::Retired);
+        assert_eq!(
+            who.standing.sentence,
+            "Your default model, Gemini 2.5 Pro, was retired by Google. New chats may fail or be answered by a different model."
+        );
+        assert_eq!(who.standing.fixes[0].action, FixAction::SetDefault { provider: "google".into(), model: "gemini-3.8-flash".into() });
+        assert!(who.standing.fixes[0].label.starts_with("Use Gemini 3.8 Flash for new chats ("));
+
+        let answered = Case::new(Some(("openai", "gpt-6-luna")));
+        let who = super::who(&answered.inputs()).expect("who");
+        assert!(!who.follows_default);
+        assert_eq!(who.line, "GPT-6 Luna");
+    }
+}

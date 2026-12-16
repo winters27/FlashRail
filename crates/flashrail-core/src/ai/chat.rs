@@ -32,10 +32,18 @@
 use std::sync::Mutex;
 use std::time::Instant;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::openai::{Attached, Message, Part, Usage};
 use super::provider::{Provider, Wire};
+
+/// Who answers a conversation: a configured provider and one of its models.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Answerer {
+    pub provider: String,
+    pub model: String,
+}
 
 /// One tool being used, as the window draws it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -103,6 +111,25 @@ pub struct Spent {
     pub answers: u32,
     /// Every timed millisecond, so a total can also say its mean speed.
     pub generating_ms: u64,
+    /// Answers that cost nothing: a local model or a zero-priced one.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub free: u32,
+    /// Answers on Google's free plan.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub free_plan: u32,
+    /// Answers included in a Claude plan.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub included: u32,
+    /// Dollars these answers would cost if the Google account is billed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maybe: Option<f64>,
+    /// Dollars the included answers would have cost at API prices.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worth: Option<f64>,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 impl Spent {
@@ -143,6 +170,15 @@ impl Spent {
         if let Some(cost) = other.cost {
             self.cost = Some(self.cost.unwrap_or(0.0) + cost);
         }
+        self.free += other.free;
+        self.free_plan += other.free_plan;
+        self.included += other.included;
+        if let Some(maybe) = other.maybe {
+            self.maybe = Some(self.maybe.unwrap_or(0.0) + maybe);
+        }
+        if let Some(worth) = other.worth {
+            self.worth = Some(self.worth.unwrap_or(0.0) + worth);
+        }
         if other.rate.is_some() {
             self.rate = other.rate;
         }
@@ -170,7 +206,13 @@ pub fn price(finished: &mut Finished, asked_for: &str, local: bool) {
         &finished.model
     };
 
-    finished.cost = super::pricing::cost(model, usage);
+    finished.cost = price_at(super::pricing::rate_for(model), usage);
+}
+
+/// What `usage` costs at `rate`, in dollars; nothing without a rate.
+pub fn price_at(rate: Option<super::pricing::Rate>, usage: Usage) -> Option<f64> {
+    let rate = rate?;
+    Some((usage.input as f64 * rate.input + usage.output as f64 * rate.output) / 1_000_000.0)
 }
 
 /// One exchange, as the window draws it.

@@ -427,6 +427,7 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                             rate: Some(74.0),
                             answers: 2,
                             generating_ms: 5_560,
+                            ..Default::default()
                         };
                         cx.notify();
                     });
