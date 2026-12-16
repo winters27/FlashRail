@@ -7348,6 +7348,7 @@
         "a_rebuild_of_an_emptied_unit_installs",
         "a_refused_append_s_bytes_are_never_replayed",
         "a_removed_named_root_s_files_answer_nothing_from_its_chain",
+        "a_rewrite_is_asked_once_the_launcher_hides",
         "a_rewrite_keeps_the_newest_content_stamp",
         "an_excluded_folder_keeps_only_its_way_to_a_named_root",
         "an_installed_base_opens_without_a_crc_pass",
@@ -7364,6 +7365,7 @@
         "the_job_unit_is_the_job_s_or_the_busiest",
         "the_list_is_mapped_again_past_each_growth",
         "the_store_check_names_an_entry_the_walk_hides",
+        "the_tally_equals_the_parts_it_stands_for",
         "unplaced_folder_leaves_the_known_set_at_a_rebuild",
         "wide_folder_edit_appends_the_change"
       ]

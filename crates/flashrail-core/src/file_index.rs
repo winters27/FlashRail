@@ -710,13 +710,9 @@ impl FileIndex {
         prev_gen: &mut u64,
         prev_settled: &mut bool,
     ) {
-        if let Ok(parts) = engine.index.parts(platform) {
-            self.entries.store(
-                parts.base_entries.saturating_add(parts.changed),
-                Ordering::Release,
-            );
-            self.private_bytes.store(parts.private, Ordering::Release);
-        }
+        let tally = engine.index.tally();
+        self.entries.store(tally.entries, Ordering::Release);
+        self.private_bytes.store(tally.private, Ordering::Release);
         self.mapped_bytes
             .store(platform.storage.mapped_bytes(), Ordering::Release);
         let gen = engine.index.published_generation();

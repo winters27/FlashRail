@@ -2254,7 +2254,10 @@ impl Index {
     }
 
     /// The job the bounds or a mark make due, if any (design 4.1, SECTION-SCOPE 6.2, D323). A
-    /// rebuild that may not begin holds nothing else up.
+    /// rebuild that may not begin holds nothing else up. While the launcher shows, no rewrite is
+    /// asked, as no marked rebuild starts: the live bytes its test reads cost a walk of every
+    /// folder with records, and a shown launcher wakes the index at every change; the first wake
+    /// after the hide asks it.
     fn due(&mut self, io: &mut dyn EngineIo) -> Result<Option<Job>, StoreError> {
         let ids: Vec<u32> = self.units.keys().copied().collect();
         let rebuild = |unit: u32| Job::Rebuild {
@@ -2285,7 +2288,7 @@ impl Index {
             let unit = &self.units[&id];
             // While a deep listing or compare crawl runs, no rewrite is asked: its test reads
             // every folder with records (D323, F1.7).
-            if unit.paying || unit.comparing {
+            if unit.paying || unit.comparing || self.shown {
                 continue;
             }
             self.counts.live_checks += 1;
@@ -3209,6 +3212,25 @@ impl Index {
             .scan_bytes(io.stored());
         Ok(parts)
     }
+
+    /// The entries the index answers from and the private bytes of its publish, from what it
+    /// holds in memory: no file of the store is opened or read, so it costs the same at every
+    /// wake however long the change tail grows. The equal fields of [`Index::parts`].
+    pub fn tally(&self) -> Tally {
+        let mut tally = Tally::default();
+        for unit in self.units.values().filter(|unit| unit.made) {
+            tally.entries += u64::from(unit.tables.base.entries()) + unit.tree.changed;
+            tally.private += unit.tree.private_bytes();
+        }
+        tally
+    }
+}
+
+/// [`Index::tally`]: the entries, base and changed, and the private bytes of the publish.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub entries: u64,
+    pub private: u64,
 }
 
 /// The parts of the index's size (design 6.2), and the counts the rates are taken over.
